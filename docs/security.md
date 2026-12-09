@@ -72,6 +72,16 @@ and returns the exit code and output when the command finishes in time, or a job
 stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
 machine; one whose exit was never returned stays.
 
+`nexus_ssh` reaches every machine the registry lists by its name, the same way for each (Linux, macOS, Windows'
+WSL): ssh is given the registry's address as `HostName` and its user as `User` on the command line, so the server's ssh
+config never decides where a name goes. A machine whose registry note says "managed host only" or "never work"
+(git-mas, git-robot, mail, web) is refused, and so is one the server's tailscale says is offline, each with its reason
+and a pointer to the fleet walk, `nexus_agent hosts` ([nexus-agent.md](nexus-agent.md)).
+
+A child agent an AI starts with `nexus_agent` runs on an account's login, in a private home made for the run and
+removed at its every end; how, and why each harness may or may not run on a fleet machine, is in
+[nexus-agent.md](nexus-agent.md), and the lifecycle in `models/AgentRun.tla`.
+
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
 
