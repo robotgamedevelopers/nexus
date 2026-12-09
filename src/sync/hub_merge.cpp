@@ -312,6 +312,16 @@ std::string Hub::mergeWait(SessionId id) {
         if (out) return "its work waits to resume when its account has credits" + archive;
         return "its turn is running" + archive;
     }
+    // Messages held for it move to the new session when it is archived, and an archived new session takes none: they
+    // wait for it to be loaded back (Command-L), and so does this session.
+    readHeld();
+    if (const auto it = std::find_if(merges_.begin(), merges_.end(), [&](const auto& kv) {
+            const auto& src = kv.second.run.sources();
+            return std::find(src.begin(), src.end(), id) != src.end();
+        });
+        it != merges_.end() && store_.find(it->second.made) == nullptr &&
+        std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; }))
+        return "messages held for it move to the new session once that is loaded back (Command-L)";
     if (activity == Activity::Down || out || d.modelLimitPending) return {};
     if (activity == Activity::Busy) return "its turn is running" + archive;
     const auto kids = childCounts_.find(id);
@@ -893,11 +903,10 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
     }
     // The messages given back wait in their sessions again once those are open (deliverHeld gives them when it can).
     std::vector<std::string> mailBack;
-    for (const auto& [source, mails] : givenBack) {
-        mailBack.push_back(merge::label(ai, source));
-        if (store_.find(source) == nullptr) continue;       // still archived: held there when it is loaded again
-        for (const auto& h : mails) held_.push_back(h);
-    }
+    for (const auto& [source, mails] : givenBack) mailBack.push_back(merge::label(ai, source));
+    // Read again from the store as it stands: a session still archived holds them when it is loaded again.
+    held_.clear();
+    heldRead_ = false;
     if (!mailBack.empty()) {
         text += " Messages from other AIs held for these went back to them:";
         for (std::size_t i = 0; i < mailBack.size(); ++i) text += (i ? ", " : " ") + mailBack[i];

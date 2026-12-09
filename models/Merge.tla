@@ -69,23 +69,28 @@ VARIABLES fresh,     \* /close all (TRUE) or /merge (FALSE)
           mails,     \* messages held in this merge
           movedFrom, \* the sessions whose messages moved to the new session
           crashed,   \* the server stopped between a move's two steps (only a restart follows)
+          madeArchived, \* the new session is archived (the person's Command-W): the merge goes on in it
+          pending,   \* the merge is done while its new session is archived: its opening waits for it to be loaded
+          cleared,   \* /clear in the new session turned the merge into /close all
           begins, restarts, merges
 
-vars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed, begins,
-          restarts, merges>>
+vars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
+          madeArchived, pending, cleared, begins, restarts, merges>>
+newVars == <<madeArchived, pending, cleared>>
 mailVars == <<back, heldIn, heldMade, mails, movedFrom, crashed>>
 
 Init == /\ fresh \in BOOLEAN /\ phase = "none" /\ busy \in SUBSET Sources /\ archived = {} /\ passes = 0
         /\ opened = FALSE /\ early = FALSE /\ back = {} /\ heldIn = {} /\ heldMade = FALSE /\ mails = 0
-        /\ movedFrom = {} /\ crashed = FALSE
+        /\ movedFrom = {} /\ crashed = FALSE /\ madeArchived = FALSE /\ pending = FALSE /\ cleared = FALSE
         /\ begins = 0 /\ restarts = 0 /\ merges = 1
 
 \* The hub's pass (Run::tick): each session not busy is archived; once all are, the one summary pass starts, or a
-\* /close all is done.
+\* /close all is done. A session holding messages waits while the new session is archived: they move to it, which
+\* takes none archived.
 TickBody ==
     LET next == IF Fault = "killbusy" THEN Sources
                 ELSE IF Fault = "rearchive" THEN archived \cup (Sources \ busy)
-                ELSE archived \cup ((Sources \ busy) \ back)
+                ELSE archived \cup (((Sources \ busy) \ back) \ (IF madeArchived THEN heldIn ELSE {}))
         done == next \cup back = Sources
     IN /\ archived' = next
        /\ back' = back
@@ -105,51 +110,76 @@ TickBody ==
           ELSE IF done \/ (Fault = "early" /\ next # {})
           THEN phase' = "compacting" /\ passes' = passes + 1
           ELSE phase' = "waiting" /\ UNCHANGED passes
-       /\ UNCHANGED <<fresh, busy, opened, early, begins, restarts, merges>>
+       /\ UNCHANGED <<fresh, busy, opened, early, begins, restarts, merges>> /\ UNCHANGED newVars
 
 \* The person types /merge or /close all: the new session is made, and the first tick runs at once.
 Start == phase = "none" /\ TickBody
 
 Tick == \/ phase = "waiting" /\ TickBody
         \/ /\ phase = "compacting" /\ Fault = "twice" /\ passes' = passes + 1
-           /\ UNCHANGED <<fresh, phase, busy, archived, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars
+           /\ UNCHANGED <<fresh, phase, busy, archived, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars /\ UNCHANGED newVars
 
 \* A session's live turn ends.
 End(s) == /\ s \in busy
           /\ busy' = busy \ {s}
-          /\ UNCHANGED <<fresh, phase, archived, passes, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars
+          /\ UNCHANGED <<fresh, phase, archived, passes, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars /\ UNCHANGED newVars
 
 \* A session not archived starts a turn (the person's prompt, a queued one).
 Begin(s) == /\ s \notin busy /\ s \notin archived /\ begins < MaxBegins
             /\ busy' = busy \cup {s} /\ begins' = begins + 1
-            /\ UNCHANGED <<fresh, phase, archived, passes, opened, early, restarts, merges>> /\ UNCHANGED mailVars
+            /\ UNCHANGED <<fresh, phase, archived, passes, opened, early, restarts, merges>> /\ UNCHANGED mailVars /\ UNCHANGED newVars
 
 \* The person archives a session themselves while the merge waits (Command-W): it counts as archived, its turn ended.
 Gone(s) == /\ phase = "waiting" /\ s \notin archived /\ s \notin back /\ s \notin heldIn
            /\ archived' = archived \cup {s} /\ busy' = busy \ {s}
-           /\ UNCHANGED <<fresh, phase, passes, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars
+           /\ UNCHANGED <<fresh, phase, passes, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars /\ UNCHANGED newVars
 
 \* The person loads back a session the merge archived (Command-L) while it runs: out of the merge for good.
 LoadBack(s) == /\ phase \in {"waiting", "compacting"} /\ s \in archived
                /\ archived' = archived \ {s} /\ back' = back \cup {s}
                /\ UNCHANGED <<fresh, phase, busy, passes, opened, early, heldIn, heldMade, mails, movedFrom, crashed, begins,
-                              restarts, merges>>
+                              restarts, merges>> /\ UNCHANGED newVars
 
 \* Another AI's message to the AI waits in its first session (the AI is off duty, say), before that session is archived.
 MailHeld == /\ phase \in {"none", "waiting"} /\ 1 \notin archived /\ 1 \notin back /\ 1 \notin movedFrom /\ mails < 2
             /\ heldIn' = heldIn \cup {1} /\ mails' = mails + 1
             /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, back, heldMade, movedFrom, crashed, begins,
-                           restarts, merges>>
+                           restarts, merges>> /\ UNCHANGED newVars
 
 \* The person sends to the new session before its opening: it waits, and no turn starts there.
-Hold == /\ phase \in {"waiting", "compacting"} /\ ~fresh
+Hold == /\ phase \in {"waiting", "compacting"} /\ ~fresh /\ ~madeArchived
         /\ early' = (Fault = "nohold")
-        /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, begins, restarts, merges>> /\ UNCHANGED mailVars
+        /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, begins, restarts, merges>> /\ UNCHANGED mailVars /\ UNCHANGED newVars
 
 \* The pass answered with text: the merged session is sent its opening.
 Opened == /\ phase = "compacting"
-          /\ phase' = "done" /\ opened' = TRUE
-          /\ UNCHANGED <<fresh, busy, archived, passes, early, begins, restarts, merges>> /\ UNCHANGED mailVars
+          /\ phase' = "done"
+          \* its opening goes now, or, the new session archived, once it is loaded back (LoadNew)
+          /\ opened' = ~madeArchived /\ pending' = madeArchived
+          /\ UNCHANGED <<fresh, busy, archived, passes, early, begins, restarts, merges, madeArchived, cleared>>
+          /\ UNCHANGED mailVars
+
+\* The person archives the new session (Command-W) while the merge runs: archived like any tab, the merge goes on in
+\* it (Glenn, 2026-12-08), nothing restored.
+ArchiveNew == /\ phase \in {"waiting", "compacting"} /\ ~madeArchived
+              /\ madeArchived' = TRUE
+              /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, pending, cleared>>
+              /\ UNCHANGED mailVars
+
+\* The person loads the new session back (Command-L): an opening that waited for it goes now.
+LoadNew == /\ madeArchived
+           /\ madeArchived' = FALSE /\ pending' = FALSE /\ opened' = (opened \/ pending)
+           /\ UNCHANGED <<fresh, phase, busy, archived, passes, early, begins, restarts, merges, cleared>>
+           /\ UNCHANGED mailVars
+
+\* /clear in the new session before its opening (Glenn, 2026-12-08: "/clear doesn't cancel the merge. it clears the
+\* current session, and all the sessions that are merging are archived."): the merge goes on as /close all, with no
+\* summary: a pass running is dropped and, every session archived already, it is done; nothing is restored.
+ClearMerge == /\ phase \in {"waiting", "compacting"} /\ ~fresh /\ ~madeArchived
+              /\ fresh' = TRUE /\ cleared' = TRUE
+              /\ phase' = IF phase = "compacting" THEN "done" ELSE "waiting"
+              /\ UNCHANGED <<busy, archived, passes, opened, early, begins, restarts, merges, madeArchived, pending>>
+              /\ UNCHANGED mailVars
 
 \* The merge fails (the pass went down or answered nothing, the opening could not go, the new session was closed):
 \* every session archived comes back.
@@ -157,7 +187,7 @@ Fail == /\ phase \in {"waiting", "compacting"}
         /\ phase' = "failed"
         /\ archived' = IF Fault = "norestore" THEN archived ELSE {}
         /\ heldIn' = heldIn \cup movedFrom /\ heldMade' = FALSE /\ movedFrom' = {}
-        /\ UNCHANGED <<fresh, busy, passes, opened, early, begins, restarts, merges, back, mails, crashed>>
+        /\ UNCHANGED <<fresh, busy, passes, opened, early, begins, restarts, merges, back, mails, crashed>> /\ UNCHANGED newVars
 
 \* The server stops between the two steps of moving the first session's held message: the copy is in the new session,
 \* the mark that it moved is not, and the source is not archived yet.
@@ -165,7 +195,7 @@ CrashMove == /\ phase = "waiting" /\ 1 \in heldIn /\ 1 \notin busy /\ 1 \notin a
              /\ restarts < MaxRestarts
              /\ heldMade' = TRUE /\ crashed' = TRUE
              /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, mails, movedFrom, begins,
-                            restarts, merges>>
+                            restarts, merges>> /\ UNCHANGED newVars
 
 \* The server stops and starts again mid-merge: taken up from the store, a running pass started again.
 Restart == /\ phase \in {"waiting", "compacting"} /\ restarts < MaxRestarts
@@ -174,17 +204,19 @@ Restart == /\ phase \in {"waiting", "compacting"} /\ restarts < MaxRestarts
            /\ heldIn' = IF crashed /\ Fault # "nodedupe" THEN heldIn \ {1} ELSE heldIn
            /\ movedFrom' = IF crashed THEN movedFrom \cup {1} ELSE movedFrom
            /\ crashed' = FALSE
-           /\ UNCHANGED <<fresh, busy, archived, opened, early, begins, merges, back, heldMade, mails>>
+           /\ UNCHANGED <<fresh, busy, archived, opened, early, begins, merges, back, heldMade, mails>> /\ UNCHANGED newVars
 
 \* Another merge, of the AI's sessions as they are then.
-Again == /\ phase \in {"done", "failed"} /\ merges < MaxMerges
+Again == /\ phase \in {"done", "failed"} /\ merges < MaxMerges /\ ~madeArchived
          /\ phase' = "none" /\ archived' = {} /\ busy' \in SUBSET Sources /\ fresh' \in BOOLEAN
          /\ passes' = 0 /\ opened' = FALSE /\ early' = FALSE /\ merges' = merges + 1
          /\ back' = {} /\ heldIn' = {} /\ heldMade' = FALSE /\ mails' = 0 /\ movedFrom' = {} /\ crashed' = FALSE
+         /\ madeArchived' = FALSE /\ pending' = FALSE /\ cleared' = FALSE
          /\ UNCHANGED <<begins, restarts>>
 
 Next == \/ crashed /\ Restart
         \/ ~crashed /\ (\/ Start \/ Tick \/ Hold \/ Opened \/ Fail \/ Restart \/ Again \/ MailHeld \/ CrashMove
+                        \/ ArchiveNew \/ LoadNew \/ ClearMerge
                         \/ \E s \in Sources : End(s) \/ Begin(s) \/ Gone(s) \/ LoadBack(s))
 
 Spec == Init /\ [][Next]_vars
@@ -215,10 +247,11 @@ NoDoubleMail == ~crashed => heldIn \cap movedFrom = {}
 OnePass == passes <= 1
 
 \* /close all carries no summary: no pass, ever.
-NoPassForCloseAll == fresh => passes = 0
+NoPassForCloseAll == (fresh /\ ~cleared) => passes = 0
 
 \* The opening goes out exactly when a merge is done, and never for /close all.
-OpenedOnlyDone == opened <=> (phase = "done" /\ ~fresh)
+OpenedOnlyDone == /\ opened => (phase = "done" /\ ~fresh)
+                  /\ (phase = "done" /\ ~fresh /\ ~madeArchived) => opened
 
 \* The new session never starts a turn before its opening.
 NoTurnBeforeOpening == ~early

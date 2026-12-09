@@ -16,6 +16,9 @@
 //   gone     the person archives a session while the merge waits
 //   loadback the person loads back a session archived while the merge runs (Command-L)
 //   mail     another AI's message to the AI is held (the AI off duty), in its first session
+//   archivenew the person archives the new session while the merge runs (the merge goes on in it)
+//   loadnew  the person loads the new session back (an opening that waited for it goes)
+//   clear    the person types /clear in the new session before its opening (the merge goes on as /close all)
 //   crashmove the server stops between the two steps of moving that message to the new session (the copy made, the
 //            mark that it moved not), then starts again (recorded as crashmove, then restart)
 //   hold     the person sends a prompt to the new session before its opening
@@ -224,7 +227,8 @@ private:
             ops.push_back({"tick"});
             ops.push_back({"tick"});
         }
-        if ((p == "waiting" || p == "compacting") && !fresh_) ops.push_back({"hold"});
+        if ((p == "waiting" || p == "compacting") && !fresh_ && made_ != 0 && store_.find(made_) != nullptr)
+            ops.push_back({"hold"});
         if ((p == "none" || p == "waiting") && !archived(1) && !back_.contains(1) && mails_ < 2 && !movedAway(ids_[0]))
             ops.push_back({"mail"});
         // The model moves a session's held messages as one: the walk's crash comes with exactly one held.
@@ -236,9 +240,13 @@ private:
             ops.push_back({"opened"});
             ops.push_back({"fail"});
         }
-        if (p == "waiting" && rng_.below(4) == 0) ops.push_back({"fail"});
+        const bool madeOpen = made_ != 0 && store_.find(made_) != nullptr;
+        const bool madeArchived = made_ != 0 && store_.archived(made_);
+        if ((p == "waiting" || p == "compacting") && madeOpen) ops.push_back({"archivenew"});
+        if (madeArchived) ops.push_back({"loadnew"});
+        if ((p == "waiting" || p == "compacting") && madeOpen && !fresh_) ops.push_back({"clear"});
         if ((p == "waiting" || p == "compacting") && restarts_ < kRestarts) ops.push_back({"restart"});
-        if ((p == "done" || p == "failed") && merges_ < kMerges) ops.push_back({"again"});
+        if ((p == "done" || p == "failed") && merges_ < kMerges && !madeArchived) ops.push_back({"again"});
         return ops;
     }
 
@@ -274,12 +282,12 @@ private:
             Hub::LedgerAsk off;
             off.action = "duty";
             off.state = "off";
-            const std::string duty = hub_->ledgerAsk(ids_[0], off, why);
+            const std::string duty = hub_->ledgerAsk(anyOpen(), off, why);
             const std::string receipt = hub_->sendBus(bea_, nonce(++nonce_), kAi, "a note", "hello", {}, why);
             (void)duty;
             Hub::LedgerAsk on = off;
             on.state = "on";
-            (void)hub_->ledgerAsk(ids_[0], on, why);
+            (void)hub_->ledgerAsk(anyOpen(), on, why);
             ++mails_;
         } else if (op.name == "crashmove") {
             hub_->testCrashAfterMailCopy();
@@ -304,8 +312,14 @@ private:
         } else if (op.name == "fail") {
             const auto* m = hub_->mergeOf(kAi);
             if (m && m->summary != 0) (void)hub_->setActivity(m->summary, Activity::Down);
-            else (void)apply(ActionKind::Close, made_, std::string(kArchiveClose));
             (void)hub_->serveMerges();
+        } else if (op.name == "archivenew") {
+            (void)apply(ActionKind::Close, made_, std::string(kArchiveClose));
+        } else if (op.name == "loadnew") {
+            (void)apply(ActionKind::Load, made_);
+        } else if (op.name == "clear") {
+            (void)apply(ActionKind::Send, made_, "/clear");
+            fresh_ = true;
         } else if (op.name == "restart") {
             olds_.push_back(std::move(hub_));
             hub_ = newHub();
@@ -316,6 +330,13 @@ private:
             prepare();
         }
         record(op);
+    }
+
+    // An open session of the AI, to ask the ledger from (its duty is the AI's).
+    SessionId anyOpen() const {
+        for (const SessionId id : store_.ids())
+            if (store_.find(id)->info.aiName == kAi) return id;
+        return ids_[0];
     }
 
     // A send's nonce: 32 lowercase hex digits.
@@ -390,7 +411,8 @@ private:
           << ", phase |-> \"" << phase() << "\", busy |-> " << set(busy) << ", archived |-> " << set(archived)
           << ", passes |-> " << countPasses() - passesBefore_ << ", opened |-> " << (opened ? "TRUE" : "FALSE")
           << ", early |-> " << (early ? "TRUE" : "FALSE") << ", back |-> " << set(back_) << ", heldIn |-> " << set(heldIn)
-          << ", heldMade |-> " << (heldMade ? "TRUE" : "FALSE") << "]";
+          << ", heldMade |-> " << (heldMade ? "TRUE" : "FALSE") << ", madeArchived |-> "
+          << (made_ != 0 && store_.archived(made_) ? "TRUE" : "FALSE") << "]";
         records_.push_back(r.str());
     }
 

@@ -18,8 +18,8 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MergeTraceData
 
-VARIABLES fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed, begins,
-          restarts, merges, i
+VARIABLES fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
+          madeArchived, pending, cleared, begins, restarts, merges, i
 
 Q == INSTANCE Merge WITH N <- TraceN, MaxBegins <- TraceBegins, MaxRestarts <- TraceRestarts,
                          MaxMerges <- TraceMerges, Fault <- "none"
@@ -34,6 +34,9 @@ Step(r) ==
       [] r.op = "loadback" -> Q!LoadBack(r.s)
       [] r.op = "mail"     -> Q!MailHeld
       [] r.op = "crashmove" -> Q!CrashMove
+      [] r.op = "archivenew" -> Q!ArchiveNew
+      [] r.op = "loadnew"  -> Q!LoadNew
+      [] r.op = "clear"    -> Q!ClearMerge
       [] r.op = "hold"     -> Q!Hold
       [] r.op = "tick"     -> Q!Tick
       [] r.op = "opened"   -> Q!Opened
@@ -45,17 +48,18 @@ Step(r) ==
 \* The model's merge is the code's in record r.
 Is(r) == /\ fresh = r.fresh /\ phase = r.phase /\ busy = r.busy /\ archived = r.archived /\ passes = r.passes
          /\ opened = r.opened /\ early = r.early /\ back = r.back /\ heldIn = r.heldIn /\ heldMade = r.heldMade
+         /\ madeArchived = r.madeArchived
 
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
-               begins, restarts, merges, i>>
+               madeArchived, pending, cleared, begins, restarts, merges, i>>
 
 TraceInit == Q!Init /\ fresh = TraceFresh /\ busy = TraceBusy /\ i = 1
 
 Becomes(r) == /\ fresh' = r.fresh /\ phase' = r.phase /\ busy' = r.busy /\ archived' = r.archived
               /\ passes' = r.passes /\ opened' = r.opened /\ early' = r.early /\ back' = r.back /\ heldIn' = r.heldIn
-              /\ heldMade' = r.heldMade
+              /\ heldMade' = r.heldMade /\ madeArchived' = r.madeArchived
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1
 

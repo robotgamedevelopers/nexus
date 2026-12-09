@@ -531,7 +531,7 @@ foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRes
     string(TOLOWER ${name} lower)
     tlc_test(tlc_merge_witness_${lower} Merge witnesses/WMerge${name}.cfg invariant PROPERTY ${property})
 endforeach()
-foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 16 18 23)   # 12, 16, 18 and 23 walk a crash mid-move
+foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 12, 21, 39 and 52 walk a crash mid-move
     tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
              DATA MergeTraceData SEED ${seed} STEPS 400)
 endforeach()
