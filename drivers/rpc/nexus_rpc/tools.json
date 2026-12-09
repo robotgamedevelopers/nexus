@@ -129,7 +129,7 @@
   "nexus_agent": {
     "description": "A child agent with an explicit harness, model and effort, on the nexus server or a fleet machine by name, beside your harness's own. spawn answers its id and what it resolved (harness, model, effort, account, host); then status, result (final text, transcript path), cancel, list. hosts walks the fleet; host shows one machine. Manual: nexus_tools help tool agent.",
     "timeoutSeconds": {
-      "*": 120
+      "*": 240
     },
     "inputSchema": {
       "type": "object",
@@ -483,6 +483,7 @@
         "tool": {
           "type": "string",
           "enum": [
+            "agent",
             "bus",
             "cairn",
             "config",
@@ -494,7 +495,7 @@
             "secrets",
             "sprint"
           ],
-          "description": "A family (a nova-* command); left out with help, the whole catalog"
+          "description": "A family (a nova-* command, or agent: nexus_agent); left out with help, the whole catalog"
         },
         "name": {
           "type": "string",

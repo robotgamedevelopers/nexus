@@ -9,7 +9,7 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, type BrokerContext, type BrokerRun } from '../../src/broker.js';
+import { agentTool, brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, type AgentContext, type BrokerContext, type BrokerRun } from '../../src/broker.js';
 import type { LedgerArgs, LedgerAsk } from '../../src/bus-sender.js';
 import { secretMcpServer } from '../../src/driver.js';
 import { brokerTmps, claudeTmpOf } from '../../src/env.js';
@@ -218,4 +218,45 @@ void test('unfinished nexus_ssh jobs are declared on the ledger and released whe
     assert.ok(brokenSsh);
     const ok = await brokenSsh.handler({action: 'run', host: 'b1', command: 'true'}, {});
     assert.equal(ok.isError, false);
+});
+
+// nexus_agent (drivers/rpc/nexus_rpc/agent_tool.py): every Claude AI has it, the admin too, bound by the server with
+// whether the AI is the admin (its --no-sandbox), never by the AI; each call goes to agent_tool's mcp-call.
+void test('nexus_agent is every AI\'s, the admin\'s too, with the admin flag from the server', async () => {
+    const {host} = await walled({busSender: 'aurora@studio'}, {toolPrincipal: 'aurora', vault: '/b/nexus-secrets', vaultContext: '/s/store'});
+    assert.deepEqual(host.harness.start.agent?.(), {ai: 'aurora', home: '/work', admin: false, registry: ['/b/nexus-secrets', '/s/store', '/work']});
+    const admin = await walled({noSandbox: true}, {toolPrincipal: 'rowan'});
+    assert.deepEqual(admin.host.harness.start.agent?.(), {ai: 'rowan', home: '/work', admin: true});
+    const names = await listed(secretMcpServer(admin.host.harness.start.askSecret, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, undefined, undefined, undefined, undefined, admin.host.harness.start.agent));
+    assert.ok(names.includes('nexus_agent'), names.join(' '));
+
+    const bodies: unknown[] = [];
+    const run: BrokerRun = body => {
+        bodies.push(JSON.parse(body));
+        return Promise.resolve({code: 0, stdout: JSON.stringify({content: [{type: 'text', text: 'Spawned child a-000000000001.'}], isError: false}), stderr: ''});
+    };
+    const context: AgentContext = {ai: 'rowan', home: '/work', admin: true};
+    const mcp = createSdkMcpServer({name: 'nexus', version: '1', tools: [agentTool(() => context, run)]});
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({name: 'agent-call', version: '1'});
+    await mcp.instance.connect(b);
+    await client.connect(a);
+    try {
+        const args = {action: 'spawn', harness: 'claude', model: 'opus', effort: 'high', prompt: 'p', host: 'amd-1'};
+        const answer = await client.callTool({name: 'nexus_agent', arguments: args});
+        assert.deepEqual(answer, {content: [{type: 'text', text: 'Spawned child a-000000000001.'}], isError: false});
+        assert.deepEqual(bodies, [{name: 'nexus_agent', arguments: args, ai: 'rowan', home: '/work', registry: null, admin: true}]);
+        const bad = await client.callTool({name: 'nexus_agent', arguments: {action: 'spawn', harness: 'gemini'}});
+        assert.equal(bad.isError, true);
+        assert.equal(bodies.length, 1, 'the schema refuses an unknown harness before any run');
+    } finally {
+        await client.close();
+        await mcp.instance.close();
+    }
+    const failed = agentTool(() => context, () => Promise.resolve({code: 'error', stdout: '', stderr: 'spawn ENOENT'}));
+    const result = await failed.handler({action: 'list'}, {});
+    assert.equal(result.isError, true);
+    assert.match(JSON.stringify(result.content), /RPC driver runtime is not at/);
 });
