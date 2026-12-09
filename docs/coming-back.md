@@ -59,7 +59,10 @@ is kept in the server's store, so it survives a restart, a swap to a new build a
 While an unreleased declaration is active on your ledger (including an automatic `nexus_ssh` job declaration), the
 session it belongs to—falling back to your continuing session if that conversation was closed—shows as waiting
 (pulsing blue cursor in the window, and `working` in `nexus_bus_status who`) rather than grey/stopped until you
-release it or the job completes.
+release it or the job completes. A conversation the person started fresh (`/clear`, Command-W or `/close` on the AI's
+last tab, the fresh session `/close all` leaves) is held blue by no declaration made before it began: nothing of the
+old conversation follows the person in (Glenn, 2026-12-09: a stop ends grey). The declaration stays on your ledger,
+and `nexus_own list` still shows it.
 
 ## The return summary
 
