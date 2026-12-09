@@ -27,7 +27,8 @@
 //     to select", "or esc to abort", "i want the up/down to wrap around, not clamp on sessions");
 //   - plain Left and Right are no keys of the open menu: taken, nothing moves, nothing plays (Glenn, 2026-12-04: "skip
 //     the left/right without cmd");
-//   - Command-Left/Right and Command-1/2/3 select their tab as always, across every group; with the menu open, or
+//   - Command-Left/Right and Command-1/2/3 select their tab as always, across every group, Command-Left/Right round
+//     the row's ends (tab_navigation_wrap, shipped true since 2026-12-09); with the menu open, or
 //     following since such a key found it open while Command stays held, the menu follows: under the AI's tab
 //     selected, in the frame of the press, its shown session lit, the tab cue alone; none on a terminal's tab; nothing
 //     of the menu left behind applied (Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai

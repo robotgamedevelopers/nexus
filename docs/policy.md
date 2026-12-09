@@ -91,8 +91,10 @@ profile: the shipped `client/window.star` returns it as a number from 0 (clear) 
 ## Tab and account navigation
 
 The client window event supplies `active_tab` (zero-based) and `tab_count` in current strip order. Stock
-`client/window.star` binds Command-Left and Command-Right to the previous and next positions, stopping at each
-end by default. Set `tab_navigation_wrap` to `true` in client `config.json` to wrap around. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
+`client/window.star` binds Command-Left and Command-Right to the previous and next positions, wrapping around the
+ends by default (Command-Left on the first tab selects the last, Command-Right on the last the first), with the session
+menu open too, and plain Left and Right on a focused tab step the same way. Set `tab_navigation_wrap` to `false` in
+client `config.json` to stop at each end. Numbered shortcuts still select positions directly. In client `config.json`, `tab_navigation` maps chords
 to signed offsets.
 
 On an AI tab, Command-Option-Up and Command-Option-Down scroll to the transcript edges; Command-Up and Command-Down open the session menu (AGENTS.md "Sessions"). Plain Up and Down are the prompt's and switch no account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."): the shipped `account_switch_keys` map is empty. A person's own map (chord to -1 or 1) binds keys that cycle through signed-in accounts in roster order for the current session, on an empty prompt only: with any text in the draft they are not bound, whatever has the focus. Use `/login` to enroll a configured slot and `/logout` to log out of the active account.
