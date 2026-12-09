@@ -37,54 +37,6 @@ Action internal(ActionKind kind, SessionId id, std::string text = {}) {
     return a;
 }
 
-// What a harness's model catalog (Responder::catalog) says, for the choice of model and effort: its default model,
-// each alias's full id, each model's default effort and the efforts each takes. Empty for a catalog that says nothing.
-merge::Catalog catalogOf(const std::string& catalog) {
-    merge::Catalog out;
-    if (catalog.empty()) return out;
-    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
-    auto* d = doc.get();
-    if (!prJsonParse(d, {catalog.data(), catalog.size()}, nullptr) || prJsonKind(d, 0) != PrJsonKind_Object)
-        return out;
-    const auto text = [&](PrJsonValueIndex v) {
-        const auto t = prJsonString(d, v);
-        return std::string(t.data, t.size);
-    };
-    const auto strings = [&](const char* name, std::map<std::string, std::string>& into) {
-        const auto obj = prJsonMember(d, 0, {name, std::strlen(name)});
-        if (obj == kPrJsonMissing || prJsonKind(d, obj) != PrJsonKind_Object) return;
-        for (auto k = prJsonFirst(d, obj); k != kPrJsonMissing; k = prJsonAfter(d, obj, k)) {
-            const auto key = prJsonString(d, k);
-            const auto v = prJsonMember(d, obj, key);
-            if (v != kPrJsonMissing && prJsonKind(d, v) == PrJsonKind_String) into[std::string(key.data, key.size)] = text(v);
-        }
-    };
-    const auto def = prJsonMember(d, 0, {"default", 7});
-    if (def != kPrJsonMissing && prJsonKind(d, def) == PrJsonKind_String) out.defaultModel = text(def);
-    // Every model it lists. No "default": the harness picks its own (Claude Code with no --model may pick any of them),
-    // which is not known, and never taken to be the first of the order.
-    const auto order = prJsonMember(d, 0, {"order", 5});
-    if (order != kPrJsonMissing && prJsonKind(d, order) == PrJsonKind_Array)
-        for (std::uint32_t i = 0; i < prJsonCount(d, order); ++i)
-            if (const auto el = prJsonElement(d, order, i); prJsonKind(d, el) == PrJsonKind_String)
-                out.order.push_back(text(el));
-    strings("resolved", out.resolved);
-    strings("values", out.values);
-    strings("default_efforts", out.defaultEfforts);
-    const auto models = prJsonMember(d, 0, {"models", 6});
-    if (models != kPrJsonMissing && prJsonKind(d, models) == PrJsonKind_Object) {
-        for (auto k = prJsonFirst(d, models); k != kPrJsonMissing; k = prJsonAfter(d, models, k)) {
-            const auto key = prJsonString(d, k);
-            const auto levels = prJsonMember(d, models, key);
-            if (levels == kPrJsonMissing || prJsonKind(d, levels) != PrJsonKind_Array) continue;
-            auto& list = out.efforts[std::string(key.data, key.size)];
-            for (std::uint32_t i = 0; i < prJsonCount(d, levels); ++i)
-                if (const auto el = prJsonElement(d, levels, i); prJsonKind(d, el) == PrJsonKind_String)
-                    list.push_back(text(el));
-        }
-    }
-    return out;
-}
 
 // A merge's record in the store (Hub::resumeMerges): "nexus:merge:<ai>:<made>:<m|c>:<id>,<id>,...", its counter the
 // phase. The summary pass's session: "nexus:merge-pass:<ai>:<made>", its counter the session's id. A prompt held for the
@@ -181,6 +133,60 @@ std::string archKey(SessionId made, SessionId id) {
 
 } // namespace
 
+// What a harness's model catalog (Responder::catalog) says, for the choice of model and effort: its default model,
+// each alias's full id, each model's default effort and the efforts each takes. Empty for a catalog that says nothing.
+merge::Catalog merge::catalogOf(const std::string& catalog) {
+    merge::Catalog out;
+    if (catalog.empty()) return out;
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, {catalog.data(), catalog.size()}, nullptr) || prJsonKind(d, 0) != PrJsonKind_Object)
+        return out;
+    const auto text = [&](PrJsonValueIndex v) {
+        const auto t = prJsonString(d, v);
+        return std::string(t.data, t.size);
+    };
+    const auto strings = [&](const char* name, std::map<std::string, std::string>& into) {
+        const auto obj = prJsonMember(d, 0, {name, std::strlen(name)});
+        if (obj == kPrJsonMissing || prJsonKind(d, obj) != PrJsonKind_Object) return;
+        for (auto k = prJsonFirst(d, obj); k != kPrJsonMissing; k = prJsonAfter(d, obj, k)) {
+            const auto key = prJsonString(d, k);
+            const auto v = prJsonMember(d, obj, key);
+            if (v != kPrJsonMissing && prJsonKind(d, v) == PrJsonKind_String) into[std::string(key.data, key.size)] = text(v);
+        }
+    };
+    const auto def = prJsonMember(d, 0, {"default", 7});
+    if (def != kPrJsonMissing && prJsonKind(d, def) == PrJsonKind_String) out.defaultModel = text(def);
+    // Every model it lists. No "default": the harness picks its own (Claude Code with no --model may pick any of them),
+    // which is not known, and never taken to be the first of the order.
+    const auto order = prJsonMember(d, 0, {"order", 5});
+    if (order != kPrJsonMissing && prJsonKind(d, order) == PrJsonKind_Array)
+        for (std::uint32_t i = 0; i < prJsonCount(d, order); ++i)
+            if (const auto el = prJsonElement(d, order, i); prJsonKind(d, el) == PrJsonKind_String)
+                out.order.push_back(text(el));
+    strings("resolved", out.resolved);
+    strings("values", out.values);
+    strings("default_efforts", out.defaultEfforts);
+    const auto models = prJsonMember(d, 0, {"models", 6});
+    if (models != kPrJsonMissing && prJsonKind(d, models) == PrJsonKind_Object) {
+        for (auto k = prJsonFirst(d, models); k != kPrJsonMissing; k = prJsonAfter(d, models, k)) {
+            const auto key = prJsonString(d, k);
+            const auto levels = prJsonMember(d, models, key);
+            if (levels == kPrJsonMissing || prJsonKind(d, levels) != PrJsonKind_Array) continue;
+            auto& list = out.efforts[std::string(key.data, key.size)];
+            for (std::uint32_t i = 0; i < prJsonCount(d, levels); ++i)
+                if (const auto el = prJsonElement(d, levels, i); prJsonKind(d, el) == PrJsonKind_String)
+                    list.push_back(text(el));
+        }
+    }
+    return out;
+}
+
+merge::SettingWords Hub::settingShown(const SessionInfo& info) const {
+    return merge::settingWords(merge::catalogOf(responder_ ? responder_->catalog(info) : std::string()), info.model,
+                               info.effort);
+}
+
 bool Hub::mergeRecord(MergeState& m, std::uint64_t phase) {
     std::string failed;
     const std::uint64_t to = std::min(phase, kDone);
@@ -248,7 +254,7 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
             choice.effort = session.info.effort;
         }
     } else {
-        choice = merge::highest(info.harness, ranking, found, catalogOf(responder_ ? responder_->catalog(info) : std::string()));
+        choice = merge::highest(info.harness, ranking, found, merge::catalogOf(responder_ ? responder_->catalog(info) : std::string()));
     }
     if (!choice.ok) return refuse(choice.why);
     if (!choice.note.empty()) logQuiet(action.session, ai, "merge: " + choice.note);

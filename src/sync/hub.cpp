@@ -873,14 +873,18 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
             if (session->id > after && accounts_->aiNamed(owner) && (ai == "*" || ai == owner))
                 matches.emplace(session->id, session);
         }
-        std::string out = "ID\tAI\tTab name\tAddress";
+        // Each tab's model and effort as it runs now (Hub::settingShown): read only, after the address so a reader of
+        // the first four columns reads them as before.
+        std::string out = "ID\tAI\tTab name\tAddress\tModel\tEffort";
         unsigned count = 0;
         for (const auto& [id, session] : matches) {
             if (++count > 32) return out + "\nMore sessions: repeat with after=" + std::to_string(after);
             const auto& owner = session->info.aiName;
             auto title = sessionLabel(*session, SessionWords{"new session", ""});
             for (char& c : title) if (c == '\n' || c == '\t' || c == '\r') c = ' ';
-            out += "\n" + std::to_string(id) + "\t" + owner + "\t" + title + "\tnexus-" + owner + "-" + std::to_string(id);
+            const auto setting = settingShown(session->info);
+            out += "\n" + std::to_string(id) + "\t" + owner + "\t" + title + "\tnexus-" + owner + "-" + std::to_string(id) +
+                   "\t" + setting.model + "\t" + setting.effort;
             after = id;
         }
         return out;
@@ -1007,6 +1011,24 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                 line(f.name + "\tgoal\t" + (f.goal.empty() ? "none" : f.goal));
                 line(f.name + "\tmodel\t" + (f.model.empty() ? "default" : f.model) + "\teffort " +
                      (f.effort.empty() ? "default" : f.effort));
+                // Each of its open sessions (tabs), oldest first, with the model and effort it runs now: the line above
+                // is its busiest session's (Glenn, 2026-12-08: "other AIs can read what model and effort each other AI
+                // tab session is set to"). Read only: nothing here changes them.
+                std::map<SessionId, SessionRef> tabs;
+                for (const auto& s : state_.sessions())
+                    if (s->info.aiName == f.name && !store_.closed(s->id) &&
+                            (f.name != kPrimaryChat || isPrimary(s->id)))
+                        tabs.emplace(s->id, s);
+                for (const auto& [id, s] : tabs) {
+                    auto title = sessionLabel(*s, SessionWords{"new session", ""});
+                    for (char& c : title) if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+                    const auto setting = settingShown(s->info);
+                    // The primary conversation is one session with no tab address (a send names it by its AI).
+                    const std::string at = f.name == kPrimaryChat ? std::to_string(id)
+                                                                  : "nexus-" + f.name + "-" + std::to_string(id);
+                    line(f.name + "\tsession\t" + at + "\t" + title + "\tmodel " +
+                         setting.model + "\teffort " + setting.effort);
+                }
                 std::string credits = f.outOfCredits ? "out of credits, back " + resetText(f.resetAt) : std::string{};
                 for (const auto& window : f.credits) credits += (credits.empty() ? "" : ", ") + window;
                 line(f.name + "\taccount\t" + (f.account.empty() ? "none" : f.account) + "\tcredits " +

@@ -932,6 +932,105 @@ void hub_ranks_by_the_catalog() {
     k.prompt(x, "/merge");          // opus is the top of everything listed: provably at or above the default
     CHECK(k.hub.mergeOf("ada") && k.store.find(k.hub.mergeOf("ada")->made)->info.model == "opus");
 }
+// A session's model and effort as another AI reads them: its own, or "default"; with what each runs as when the catalog
+// says, and never a guess where it does not.
+void setting_words_resolve_what_the_catalog_says() {
+    const auto none = merge::settingWords({}, "", "");
+    CHECK(none.model == "default" && none.effort == "default");
+    const auto named = merge::settingWords({}, "opus", "high");
+    CHECK(named.model == "opus" && named.effort == "high");
+    CHECK(merge::settingWords({}, "default", "default").model == "default");
+    const auto claude = merge::catalogOf(
+        R"({"order":["sonnet","fable","opus"],"models":{"sonnet":["low","high"],"fable":["low","high"],"opus":["low","high"]},)"
+        R"("resolved":{"sonnet":"claude-sonnet-5-5","fable":"claude-fable-5-2","opus":"claude-opus-5-5"},)"
+        R"("values":{"fable":"claude-fable-5-2[1m]"}})");
+    // An alias runs as its full id, a variant its value carries included; the default model the harness picks.
+    CHECK(merge::settingWords(claude, "opus", "high").model == "opus (claude-opus-5-5)");
+    CHECK(merge::settingWords(claude, "fable", "").model == "fable (claude-fable-5-2[1m])");
+    CHECK(merge::settingWords(claude, "", "").model == "default");
+    CHECK(merge::settingWords(claude, "opus", "").effort == "default");          // no default effort listed
+    CHECK(merge::settingWords(claude, "claude-opus-5-5", "low").model == "claude-opus-5-5");
+    const auto grok = merge::catalogOf(
+        R"({"order":["grok-4.7","grok-4.6"],"models":{"grok-4.7":["low","high"],"grok-4.6":["low"]},)"
+        R"("default":"grok-4.7","default_efforts":{"grok-4.7":"high"}})");
+    CHECK(merge::settingWords(grok, "", "").model == "default (grok-4.7)");
+    CHECK(merge::settingWords(grok, "", "").effort == "default (high)");      // the default model's default effort
+    CHECK(merge::settingWords(grok, "grok-4.7", "").effort == "default (high)");
+    CHECK(merge::settingWords(grok, "grok-4.6", "").effort == "default");
+    CHECK(merge::settingWords(grok, "grok-4.7", "low").effort == "low");
+    const auto aliased = merge::catalogOf(R"({"models":{"opus":["high"]},"default":"opus",)"
+                                          R"("resolved":{"opus":"claude-opus-5-5"},"default_efforts":{"claude-opus-5-5":"high"}})");
+    CHECK(merge::settingWords(aliased, "", "").model == "default (opus, claude-opus-5-5)");
+    CHECK(merge::settingWords(aliased, "", "").effort == "default (high)");    // listed under the full id
+    // One field per column: a tab or newline in a setting never splits the line.
+    CHECK(merge::settingWords({}, "a\tb", "c\nd").model == "a b" && merge::settingWords({}, "a\tb", "c\nd").effort == "c d");
+    CHECK(merge::catalogOf("").order.empty() && merge::catalogOf("not json").defaultModel.empty());
+}
+
+// Any AI reads each tab of every AI with its model and effort (show sessions, and who <name>), as each runs now: the
+// harness's default, one set explicitly, and one changed mid-session by /model and /effort. Reading changes nothing.
+void hub_shows_each_sessions_setting() {
+    Fixture f;
+    f.ai.catalogJson = R"({"order":["sonnet","opus"],"models":{"sonnet":["low","high"],"opus":["low","high"]},)"
+                       R"("resolved":{"sonnet":"claude-sonnet-5-5","opus":"claude-opus-5-5"},)"
+                       R"("default_efforts":{"opus":"high"}})";
+    const SessionId plain = f.session(), named = f.session();
+    set(f.hub, named, "sonnet", "low");
+    Action create;
+    create.kind = ActionKind::Create;
+    create.aiName = "bea";
+    std::string why;
+    CHECK(f.hub.apply(create, &why));
+    const SessionId asker = f.store.ids().back();
+    const auto has = [](const std::string& text, const std::string& part) {
+        if (text.find(part) != std::string::npos) return true;
+        std::fprintf(stderr, "missing [%s] in:\n%s\n", part.c_str(), text.c_str());
+        return false;
+    };
+    const std::string p = std::to_string(plain), n = std::to_string(named), a = std::to_string(asker);
+    std::string all = f.hub.busStatus(asker, "show sessions * 0");
+    CHECK(all.starts_with("ID\tAI\tTab name\tAddress\tModel\tEffort\n"));
+    CHECK(has(all, "\tnexus-ada-" + p + "\tdefault\tdefault\n"));
+    CHECK(has(all, "\tnexus-ada-" + n + "\tsonnet (claude-sonnet-5-5)\tlow\n"));
+    CHECK(has(all, "\tnexus-bea-" + a + "\tdefault\tdefault"));
+    // Changed mid-session, by the person's /model and /effort: read as it is now.
+    Action model;
+    model.kind = ActionKind::SetModel;
+    model.session = plain;
+    model.text = "opus";
+    CHECK(f.hub.apply(model, &why));
+    std::string one = f.hub.busStatus(asker, "show sessions ada 0");
+    CHECK(has(one, "\tnexus-ada-" + p + "\topus (claude-opus-5-5)\tdefault (high)\n"));
+    CHECK(one.find("nexus-bea-") == std::string::npos);
+    Action effort;
+    effort.kind = ActionKind::SetEffort;
+    effort.session = plain;
+    effort.text = "low";
+    CHECK(f.hub.apply(effort, &why));
+    CHECK(has(f.hub.busStatus(asker, "show sessions ada 0"), "\tnexus-ada-" + p + "\topus (claude-opus-5-5)\tlow\n"));
+    // who <name>: every tab of that AI, oldest first, beside the AI's own line.
+    const std::string who = f.hub.busStatus(asker, "who ada");
+    CHECK(has(who, "\nada\tsession\tnexus-ada-" + p + "\t"));
+    CHECK(has(who, "\tmodel opus (claude-opus-5-5)\teffort low\n"));
+    CHECK(has(who, "\nada\tsession\tnexus-ada-" + n + "\t"));
+    CHECK(has(who, "\tmodel sonnet (claude-sonnet-5-5)\teffort low\n"));
+    CHECK(who.find("ada\tsession\tnexus-ada-" + p) < who.find("ada\tsession\tnexus-ada-" + n));
+    CHECK(who.find("nexus-bea-") == std::string::npos);
+    // Every line of either answer is tab-separated with no empty field.
+    for (const std::string& text : {all, one, who})
+        CHECK(text.find("\t\t") == std::string::npos && text.find("\t\n") == std::string::npos);
+    // Read only: the sessions keep their settings, and no action of the asker's names another AI's session.
+    CHECK(f.store.find(plain)->info.model == "opus" && f.store.find(plain)->info.effort == "low");
+    CHECK(f.store.find(named)->info.model == "sonnet" && f.store.find(named)->info.effort == "low");
+    // A closed tab is gone from both.
+    Action archive;
+    archive.kind = ActionKind::Close;
+    archive.session = named;
+    CHECK(f.hub.apply(archive, &why));
+    CHECK(f.hub.busStatus(asker, "show sessions ada 0").find("nexus-ada-" + n) == std::string::npos);
+    CHECK(f.hub.busStatus(asker, "who ada").find("nexus-ada-" + n) == std::string::npos);
+}
+
 
 // A newer window on an older server says so, and sends nothing (the older server would hand "/merge" to the AI): the
 // server says "merge" among its Hello's capabilities, which go through the Hello's own text and back.
@@ -1186,6 +1285,10 @@ int main() {
     hub_waits_for_work_to_resume();
     std::fprintf(stderr, "- hub_ranks_by_the_catalog\n");
     hub_ranks_by_the_catalog();
+    std::fprintf(stderr, "- setting_words_resolve_what_the_catalog_says\n");
+    setting_words_resolve_what_the_catalog_says();
+    std::fprintf(stderr, "- hub_shows_each_sessions_setting\n");
+    hub_shows_each_sessions_setting();
     std::fprintf(stderr, "- window_refuses_on_an_older_server\n");
     window_refuses_on_an_older_server();
     std::fprintf(stderr, "- hub_moved_mail_goes_back\n");

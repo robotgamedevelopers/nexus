@@ -70,6 +70,7 @@ merge_functional_restart                    pr       NEXUS_LINK          # /merg
 merge_functional_failure                    pr       NEXUS_LINK          # /merge whose pass fails: its sessions back, the failure said
 merge_functional_clear                      pr       NEXUS_LINK          # /clear in a merging session: the merge ends as /close all, no pass
 merge_functional_archived                   pr       NEXUS_LINK          # the Merging tab archived: the merge completes in it, its opening on load
+session_settings_functional                pr       NEXUS_LINK          # each tab's model and effort read by another AI: default, set, changed mid-session
 link_e2e_install_interrupt                  pr       NEXUS_LINK          # install --interrupt mid-turn: never a swap; the turn stopped as asked, the target started fresh, confirmed (the studio, 2026-11-30)
 link_e2e_install_rollback_supervised        nightly  NEXUS_LINK+APPLE    # 41 to 46 s on the Studio, alone as long as the rest of the job (PR #775 and #781, 2026-12-03: cut at the 2 minutes with a cold build before it, and a pass on the re-run); it holds the server for 6 s on purpose. A rollback under a real supervisor of the build before, its swap back's answer lost: the same server, its turn done, no start (the studio, 2026-12-02). The install's happy paths stay per pull request: link_e2e_install_swap, _stale_supervisor and _interrupt
 ais_functional_health                       pr       NEXUS_SERVER_PARTS  # each harness's start check, and a default AI ready

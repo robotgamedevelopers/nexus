@@ -428,6 +428,38 @@ Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, 
     return out;
 }
 
+SettingWords settingWords(const Catalog& catalog, std::string_view model, std::string_view effort) {
+    const auto clean = [](std::string text) {
+        for (char& c : text) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        return text;
+    };
+    const auto with = [&](std::string head, const std::string& runs) {
+        return clean(runs.empty() || runs == head ? std::move(head) : std::move(head) + " (" + runs + ")");
+    };
+    // What a model runs as: its full id (claude-opus-5-5), with the variant its value carries (fable runs as
+    // claude-fable-5-2[1m]), as highest() ranks it; empty when the catalog does not say.
+    const auto runsAs = [&](const std::string& name) {
+        const std::string value = lookup(catalog.values, name);
+        std::string full = lookup(catalog.resolved, name);
+        if (full.empty()) return value;
+        if (value.find('[') != std::string::npos && full.find('[') == std::string::npos) full += value.substr(value.find('['));
+        return full;
+    };
+    SettingWords out;
+    const std::string runs = isDefault(model) ? catalog.defaultModel : std::string(model);
+    const std::string full = runs.empty() ? std::string() : runsAs(runs);
+    if (isDefault(model)) out.model = with("default", full.empty() || runs == full ? runs : runs + ", " + full);
+    else out.model = with(std::string(model), full);
+    if (isDefault(effort)) {
+        std::string level = runs.empty() ? std::string() : lookup(catalog.defaultEfforts, runs);
+        if (level.empty() && !full.empty()) level = lookup(catalog.defaultEfforts, full);
+        out.effort = with("default", level);
+    } else {
+        out.effort = clean(std::string(effort));
+    }
+    return out;
+}
+
 std::string lowered(std::string_view name) {
     std::string out(name);
     for (char& c : out)
