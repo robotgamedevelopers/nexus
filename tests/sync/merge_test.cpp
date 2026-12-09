@@ -131,14 +131,25 @@ void highest_setting_and_its_refusal() {
     cat.resolved = {{"opus", "claude-opus-5-5"}, {"opus41", "claude-opus-4-1"}};
     c = merge::highest("claude", claude, {{"r.1", "opus", "low"}, {"r.2", "opus41", "low"}}, cat);
     CHECK(c.ok && c.model == "opus");
-    // A default is resolved first: the catalog's, else the ranking's; one that cannot be, against a named model, refuses.
+    // A default is resolved first: the catalog's, else the ranking's. One that cannot be (the harness picks it) is
+    // never downgraded: a named model is taken over it only when provably at or above every model the catalog lists.
     c = merge::highest("claude", claude, {{"r.1", "", "high"}, {"r.2", "sonnet", "high"}});
-    CHECK(!c.ok && c.why.find("r.1") != std::string::npos && c.why.find("default_model") != std::string::npos);
+    CHECK(c.ok && c.model.empty() && c.note.find("not provably") != std::string::npos);     // no catalog: unknowable
+    merge::Catalog listed;
+    listed.order = {"haiku", "sonnet", "opus"};
+    c = merge::highest("claude", claude, {{"r.1", "", "high"}, {"r.2", "sonnet", "high"}}, listed);
+    CHECK(c.ok && c.model.empty());                              // the default could be opus: sonnet would downgrade
+    c = merge::highest("claude", claude, {{"r.1", "", "high"}, {"r.2", "haiku", "high"}}, listed);
+    CHECK(c.ok && c.model.empty());                              // default plus haiku never opens on haiku or sonnet
+    c = merge::highest("claude", claude, {{"r.1", "", "high"}, {"r.2", "opus", "high"}}, listed);
+    CHECK(c.ok && c.model == "opus");                            // at or above anything the default could be
     cat.defaultModel = "opus";
     c = merge::highest("claude", claude, {{"r.1", "", "high"}, {"r.2", "sonnet", "high"}}, cat);
     CHECK(c.ok && c.model == "opus");
     c = merge::highest("claude", claude, {{"r.1", "opus", ""}, {"r.2", "opus", "low"}});
-    CHECK(!c.ok && c.why.find("default_effort") != std::string::npos);
+    CHECK(c.ok && c.effort.empty());                             // the default effort could be higher than low
+    c = merge::highest("claude", claude, {{"r.1", "opus", ""}, {"r.2", "opus", "max"}});
+    CHECK(c.ok && c.effort == "max");                            // nothing is above max
     cat.defaultEfforts = {{"opus", "high"}};
     c = merge::highest("claude", claude, {{"r.1", "opus", ""}, {"r.2", "opus", "low"}}, cat);
     CHECK(c.ok && c.effort == "high");                           // the default was the higher
@@ -785,7 +796,7 @@ void hub_held_prompts_never_lost() {
     close.session = made;
     close.text = "archive";
     CHECK(f.hub.apply(close));                                           // the person archives it before its opening
-    CHECK(f.hub.serveMerges() && f.hub.mergePhase("ada") == "failed");
+    CHECK(f.hub.mergePhase("ada") == "failed" && f.store.archived(made));    // the merge ends failed, the close goes
     CHECK(f.store.find(one) != nullptr && f.store.find(two) != nullptr);
     const auto& said = f.store.find(one)->transcript.back()->text;
     CHECK(said.find("Not sent") != std::string::npos && said.find("please also check the CI") != std::string::npos);
@@ -895,8 +906,17 @@ void hub_ranks_by_the_catalog() {
     auto info = g.store.find(a)->info;
     info.effort = "low";
     CHECK(g.hub.commit(a, {infoChange(info)}));
-    g.prompt(a, "/merge");                                              // a's default is sonnet: opus is higher
-    CHECK(g.hub.mergeOf("ada") && g.store.find(g.hub.mergeOf("ada")->made)->info.model == "opus");
+    g.prompt(a, "/merge");          // a runs the harness's own pick, which may be fable, above opus: the default stays
+    CHECK(g.hub.mergeOf("ada") && g.store.find(g.hub.mergeOf("ada")->made)->info.model.empty());
+    Fixture k;
+    k.ai.catalogJson = R"({"order":["sonnet","opus"],"models":{"sonnet":["low","high"],"opus":["low","high"]}})";
+    const SessionId x = k.session(), y = k.session();
+    set(k.hub, y, "opus", "high");
+    info = k.store.find(x)->info;
+    info.effort = "low";
+    CHECK(k.hub.commit(x, {infoChange(info)}));
+    k.prompt(x, "/merge");          // opus is the top of everything listed: provably at or above the default
+    CHECK(k.hub.mergeOf("ada") && k.store.find(k.hub.mergeOf("ada")->made)->info.model == "opus");
 }
 
 // A newer window on an older server says so, and sends nothing (the older server would hand "/merge" to the AI): the
@@ -920,6 +940,127 @@ void window_refuses_on_an_older_server() {
     CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/close all", std::string("merge")) &&
           send.text == "/close all");
     CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/merge", std::nullopt));     // not known: sent
+}
+
+// Whether session `id` holds another AI's message: held, not given, not moved away by a merge, nor given back.
+bool holds(const MemoryStore& store, SessionId id) {
+    const std::string prefix = "nexus:held:" + std::to_string(id) + ":";
+    for (const auto& [key, n] : store.appliedFrom(prefix)) {
+        const std::string mail = key.substr(prefix.size());
+        if (n && !store.applied("nexus:mail:" + std::to_string(id) + ":" + mail) &&
+                store.applied(merge::movedKey(id, mail)) % 2 == 0 && !store.applied(merge::mailBackKey(id, mail)))
+            return true;
+    }
+    return false;
+}
+
+// Closing a merge's new session that holds moved messages goes through: the merge ends failed, the messages go back to
+// their session, and the failure says so; a crash between the two steps of a move never gives a message twice.
+void hub_moved_mail_goes_back() {
+    Fixture f;
+    Action c;
+    c.kind = ActionKind::Create;
+    c.aiName = "bea";
+    CHECK(f.hub.apply(c));
+    const SessionId bea = f.store.ids().back();
+    const SessionId one = f.session(), two = f.session();
+    std::string why;
+    Hub::LedgerAsk duty;
+    duty.action = "duty";
+    duty.state = "off";
+    (void)f.hub.ledgerAsk(one, duty, why);
+    CHECK(!f.hub.sendBus(bea, nonce(1), "ada", "a note", "hello", {}, why).empty());
+    f.prompt(two, "working");                       // the merge waits on two
+    f.prompt(one, "/merge");
+    const SessionId made = f.hub.mergeOf("ada")->made;
+    CHECK(f.store.archived(one) && holds(f.store, made) && !holds(f.store, one));
+    Action close;
+    close.kind = ActionKind::Close;
+    close.session = made;
+    close.text = "archive";
+    CHECK(f.hub.apply(close));                      // never trapped by the moved message
+    CHECK(f.store.archived(made) && f.hub.mergePhase("ada") == "failed");
+    CHECK(f.store.find(one) != nullptr && holds(f.store, one) && !holds(f.store, made));
+    CHECK(f.store.find(one)->transcript.back()->text.find("went back to them: ada." + std::to_string(one)) !=
+          std::string::npos);
+    // A restart reads it held in one again; given when the AI can take it, once.
+    Hub& again = f.restart();
+    duty.state = "on";
+    (void)again.ledgerAsk(one, duty, why);
+    CHECK(again.deliverHeld());
+    CHECK(!again.deliverHeld());
+    // The crash between the copy and the mark that it moved: the restart settles it held in the new session alone.
+    Fixture g;
+    CHECK(g.hub.apply(c));
+    const SessionId gb = g.store.ids().back();
+    const SessionId x = g.session(), y = g.session();
+    duty.state = "off";
+    (void)g.hub.ledgerAsk(x, duty, why);
+    CHECK(!g.hub.sendBus(gb, nonce(2), "ada", "a note", "hello", {}, why).empty());
+    g.prompt(y, "working");
+    g.hub.testCrashAfterMailCopy();
+    g.prompt(x, "/merge");
+    const SessionId gm = g.store.ids().back();
+    CHECK(holds(g.store, x) && holds(g.store, gm));     // held in both: the crash
+    (void)g.restart();
+    CHECK(!holds(g.store, x) && holds(g.store, gm));    // settled: once
+}
+
+// A model-limited session is not running: it is waited for only with work to resume, said as its choice of model;
+// every wait says the person may archive it to merge it as it stands.
+void hub_model_limit_wait_is_said() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session();
+    DriverState held;
+    held.continuationPrompt = "go on";
+    held.modelLimitPending = true;
+    CHECK(f.hub.commit(two, {SessionChange{nullptr, {}, held}}));
+    f.prompt(one, "/merge");
+    const SessionId made = f.hub.mergeOf("ada")->made;
+    const auto& said = f.store.find(made)->transcript.back()->text;
+    CHECK(said.find("waits for a choice of model at its usage limit") != std::string::npos);
+    CHECK(said.find("archive it to merge it as it stands") != std::string::npos);
+    CHECK(said.find("its turn is running") == std::string::npos);
+}
+
+// /clear and /compact wait in a session being merged (its held prompts are kept by place); a session loaded back while
+// the summary is written is named so in the opening; every session loaded back fails the merge with words.
+void hub_clear_late_back_and_all_back() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session();
+    f.prompt(two, "working");
+    f.prompt(one, "/merge");
+    const SessionId made = f.hub.mergeOf("ada")->made;
+    (void)f.tryPrompt(made, "/clear");
+    CHECK(f.store.find(made)->transcript.back()->text.find("being merged") != std::string::npos);
+    answer(f.hub, two, "done");
+    CHECK(f.hub.serveMerges() && f.hub.mergeOf("ada") && f.hub.mergeOf("ada")->run.phase() == merge::Phase::Compacting);
+    if (!f.hub.mergeOf("ada")) return;
+    Action load;
+    load.kind = ActionKind::Load;
+    load.session = two;
+    CHECK(f.hub.apply(load));
+    answer(f.hub, f.hub.mergeOf("ada")->summary, "S");
+    CHECK(f.hub.serveMerges());
+    CHECK(f.ai.sends.back().second.find("loaded back while this summary was written") != std::string::npos);
+    CHECK(f.ai.sends.back().second.find("ada." + std::to_string(two)) != std::string::npos);
+    Fixture g;
+    const SessionId a = g.session(), b = g.session();
+    g.prompt(b, "working");
+    g.prompt(a, "/merge");
+    const SessionId gm = g.hub.mergeOf("ada") ? g.hub.mergeOf("ada")->made : 0;
+    load.session = a;
+    CHECK(g.hub.apply(load));                       // a, archived by the merge, back
+    Action close;
+    close.kind = ActionKind::Close;
+    close.session = b;
+    close.text = "archive";
+    CHECK(g.hub.apply(close));                      // b, at work, archived by the person
+    load.session = b;
+    CHECK(g.hub.apply(load));                       // and back
+    (void)g.hub.serveMerges();
+    CHECK(g.hub.mergePhase("ada") == "failed");
+    CHECK(g.store.find(gm) && g.store.find(gm)->transcript.back()->text.find("nothing to merge") != std::string::npos);
 }
 
 // Every entry the hub stores carries its time.
@@ -982,6 +1123,12 @@ int main() {
     hub_ranks_by_the_catalog();
     std::fprintf(stderr, "- window_refuses_on_an_older_server\n");
     window_refuses_on_an_older_server();
+    std::fprintf(stderr, "- hub_moved_mail_goes_back\n");
+    hub_moved_mail_goes_back();
+    std::fprintf(stderr, "- hub_model_limit_wait_is_said\n");
+    hub_model_limit_wait_is_said();
+    std::fprintf(stderr, "- hub_clear_late_back_and_all_back\n");
+    hub_clear_late_back_and_all_back();
     std::fprintf(stderr, "- entries_carry_their_time\n");
     entries_carry_their_time();
     if (failures) {

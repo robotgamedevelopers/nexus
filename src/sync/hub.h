@@ -486,6 +486,8 @@ public:
         SessionId typedIn = 0;       // the session the command was typed in (0: not known after a restart)
         std::vector<std::string> leftOut;   // sessions loaded back during the merge, left out of its summary
         std::string waitSaid;        // what the merged session was last told it waits for
+        std::vector<std::string> lateBack;  // loaded back while the summary was written: in it, but not their later work
+        bool abandoned = false;      // the person is closing its new session before it finished (mergeAbandon)
     };
     const MergeState* mergeOf(const std::string& ai) const {
         const auto it = merges_.find(ai);
@@ -497,6 +499,10 @@ public:
     // is sent to it waits (merged session) or is refused (summary pass).
     bool mergeHolds(SessionId id) const;
     bool mergePass(SessionId id) const;
+    // The trace walk's crash (tests/sync/merge_walk.cpp, models/Merge.tla CrashMove): the next move of a held message
+    // stops after its copy in the new session, before the mark that it moved, and this hub does nothing more, as a
+    // server that stopped there. Test-only; the server never calls it.
+    void testCrashAfterMailCopy() { crashAfterCopy_ = true; }
     // What the harness of session `id` said of its native goal (Responder::nativeGoal; driver::GoalReport): `state`
     // "set" with the goal's text, "cleared" (by /goal clear, or met), or "refused" with the harness's cause. Only this
     // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
@@ -1151,9 +1157,13 @@ private:
     // A session was archived or closed, or loaded back: a merge it is a source of hears of it at once, and keeps what a
     // restart needs (a source archived while the merge ran and open again later was loaded back).
     void mergeNoteClosed(SessionId id);
+    void mergeAbandon(SessionId id);
     void mergeNoteLoaded(SessionId id);
     std::map<std::string, MergeState> merges_;    // by AI: the merge of its sessions under way
     bool mergesResumed_ = false;
+    bool crashAfterCopy_ = false;   // testCrashAfterMailCopy
+    bool crashed_ = false;
+    std::set<std::string> mergeFailing_;  // the AIs whose merge is being failed now (a close it makes is not a new end)
     bool loadSession(const Action& action, std::string* why, const std::string& client);
     bool prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
                             SessionInfo& info, std::string* why);
@@ -1325,6 +1335,8 @@ private:
         std::string id, prompt;
     };
     std::vector<HeldMail> held_;
+    // A failed merge's moved messages, given back to their source sessions (hub_merge.cpp).
+    std::map<SessionId, std::vector<HeldMail>> mergeGiveBack(MergeState& m);
     bool heldRead_ = false;
     void readHeld();
     // Why session `id` cannot be given another AI's message now, in words for its sender; empty when it can.

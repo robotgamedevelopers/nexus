@@ -100,7 +100,8 @@ struct Ranking {
 // What the harness's own catalog says (Responder::catalog): its default model, each alias's full id ("opus" ->
 // "claude-opus-5-5"), each model's default effort and the efforts each takes. Empty: it says nothing.
 struct Catalog {
-    std::string defaultModel;                       // its "default", else the first of its "order" (the driver's own)
+    std::string defaultModel;                       // its "default" (none: the harness picks it, not known)
+    std::vector<std::string> order;                 // every model it lists
     std::map<std::string, std::string> resolved;
     std::map<std::string, std::string> values;      // what an alias runs as ("fable" -> "claude-fable-5-2[1m]")
     std::map<std::string, std::string> defaultEfforts;
@@ -126,11 +127,14 @@ struct Choice {
     std::string model;          // empty: every session runs the harness's default, which stays the AI's own
     std::string effort;
     std::string why;            // refused: why, in words that say how to fix it
+    std::string note;           // taken: a setting left at the harness's default, and why (for the server log)
 };
 // The highest model and the highest effort among `settings`, each on its own (Glenn, 2026-12-08: the new session starts
 // on "the HIGHEST model and effort found among the merged tabs"), for harness `harness` with `ranking` (none: the
 // harness has no ranking, and the merge is refused). A session's default is resolved first (the catalog's, else the
-// ranking's); one that cannot be, while another session names its own, refuses, since nobody can say which is higher.
+// ranking's). One that cannot be (the harness picks it) is never downgraded: a named model or effort is taken over it
+// only when provably at or above every one the catalog lists, else the setting stays the harness's default (empty),
+// and Choice::note says so.
 // A model or effort the ranking does not name, or two models it cannot order, refuses too, naming the sessions, so a
 // merge never quietly starts lower than a session it took in. An effort the chosen model does not take (the catalog's
 // list for it) falls to the highest it does that is no higher.
@@ -153,9 +157,15 @@ inline constexpr char kBubblePrefix[] = "Merging ";
 // all"): every session of the AI archived, and one fresh session left, its bubble "Closed all: rowan.112, rowan.113."
 // (drawn as transcript_style.compaction.closed_all). The same machine (Run with `fresh`), with no summary pass.
 inline constexpr char kClosedPrefix[] = "Closed all: ";
-// A message held for session `source` (Hub::heldKey) that a merge moved to its new session: the source holds it no more.
+// A message held for session `source` (Hub::heldKey) that a merge moved to its new session: the source holds it no
+// more while the counter is odd (moved), and holds it again once it is even (a failed merge gave it back).
 inline std::string movedKey(SessionId source, const std::string& id) {
     return "nexus:merge-moved:" + std::to_string(source) + ":" + id;
+}
+// The new session's copy of a moved message, given back to its source by a failed merge: the new session holds it no
+// more.
+inline std::string mailBackKey(SessionId made, const std::string& id) {
+    return "nexus:merge-mail-back:" + std::to_string(made) + ":" + id;
 }
 std::string bubbleText(const std::vector<std::string>& labels, bool closeAll = false);
 // The labels a bubble's text names; empty for text that is no merge or close-all bubble's. `closeAll`, when given,

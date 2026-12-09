@@ -573,6 +573,11 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         return counted(action, "no session " + std::to_string(id) + " to close", why, client);
     if (isPrimary(id) || session->info.aiName == kPrimaryChat)
         return counted(action, "The primary conversation cannot be closed.", why, client);
+    // A merge's new session closed before the merge finished ends the merge as failed first (docs/merge.md), so the
+    // messages it moved there go back and the close goes through; the failure may have archived it already.
+    mergeAbandon(id);
+    session = store_.find(id);
+    if (session == nullptr) return count(action, why, client);
     const auto activity = activity_.find(id);
     const bool working = activity != activity_.end() &&
         (activity->second.first == Activity::Busy || activity->second.first == Activity::Working);
@@ -1898,7 +1903,7 @@ void Hub::readHeld() {
             (void)index;
             const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
             if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])) &&
-                    !store_.applied(merge::movedKey(id, ids[0])))
+                    store_.applied(merge::movedKey(id, ids[0])) % 2 == 0 && !store_.applied(merge::mailBackKey(id, ids[0])))
                 held_.push_back(HeldMail{id, ids[0], prompt});
         }
     }
@@ -2452,7 +2457,11 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
             if (plan.delivery == policy::Delivery::Clear || plan.delivery == policy::Delivery::Compact) {
                 const bool compact = plan.delivery == policy::Delivery::Compact;
-                if (compact && (session.driver.openTurn || !session.driver.waiting.empty() || !session.queue.empty() ||
+                // A merge's new session before its opening keeps the prompts held for it by their place in its
+                // transcript (Hub::mergeHold): nothing resets that transcript until the opening has gone.
+                if (mergeHolds(action.session)) {
+                    refused = "This session is being merged: /clear and /compact work once it has opened.";
+                } else if (compact && (session.driver.openTurn || !session.driver.waiting.empty() || !session.queue.empty() ||
                         !session.driver.continuationPrompt.empty())) {
                     refused = "Finish or stop the current work before changing its context.";
                 } else {

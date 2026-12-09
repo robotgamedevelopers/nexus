@@ -298,20 +298,16 @@ Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, 
         anyModel = anyModel || !isDefault(s.model);
         anyEffort = anyEffort || !s.effort.empty();
     }
-    const std::string fixModel = "set its model with /model, or name " + h + "'s default under \"merge\" \"ranking\" \"" +
-                                 h + "\" \"default_model\" (docs/merge.md), then /merge again.";
-    const std::string fixEffort = "set its effort with /effort, or name " + h + "'s default under \"merge\" \"ranking\" \"" +
-                                  h + "\" \"default_effort\" (docs/merge.md), then /merge again.";
+    // A default that cannot be known (no "default" in the catalog, none in the ranking): the harness picks it, maybe the
+    // highest it has. Never a downgrade: a named model or effort is taken over it only when it is provably at or above
+    // anything the default could be (every model, every effort the catalog lists); else the default stays (unset).
+    bool unknownModel = false, unknownEffort = false;
     for (const Setting& s : settings) {
         Seen x;
         x.label = s.label;
         x.model = s.model;
         if (isDefault(x.model)) x.model = !catalog.defaultModel.empty() ? catalog.defaultModel : ranking->defaultModel;
-        if (anyModel && isDefault(x.model)) {
-            out.why = "/merge cannot tell how " + s.label + "'s model, " + h + "'s default, ranks against the others: " +
-                      fixModel;
-            return out;
-        }
+        if (isDefault(x.model)) unknownModel = true;
         if (!isDefault(x.model)) {
             // Ranked by what it runs as: the catalog's value ("fable" runs as claude-fable-5-2[1m]), else its full id.
             const std::string value = lookup(catalog.values, x.model);
@@ -339,11 +335,7 @@ Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, 
             if (x.effort.empty()) x.effort = lookup(catalog.defaultEfforts, x.full);
             if (x.effort.empty()) x.effort = ranking->defaultEffort;
         }
-        if (anyEffort && x.effort.empty()) {
-            out.why = "/merge cannot tell how " + s.label + "'s effort, " + h + "'s default, ranks against the others: " +
-                      fixEffort;
-            return out;
-        }
+        if (x.effort.empty()) unknownEffort = true;
         if (!x.effort.empty()) {
             x.effortRank = effortRank(*ranking, x.effort);
             if (x.effortRank < 0) {
@@ -373,12 +365,48 @@ Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, 
         }
     }
     if (top != nullptr) out.model = top->model;
+    if (top != nullptr && unknownModel && anyModel) {
+        // Provably at or above every model the default could be: each the catalog lists, ranked as above.
+        bool provable = !catalog.order.empty();
+        for (const auto& name : catalog.order) {
+            const std::string value = lookup(catalog.values, name);
+            std::string full = lookup(catalog.resolved, name);
+            if (full.empty()) full = value.empty() ? name : value;
+            if (!value.empty() && value.find('[') != std::string::npos && full.find('[') == std::string::npos)
+                full += value.substr(value.find('['));
+            int fam = family(*ranking, full);
+            if (fam < 0) fam = family(*ranking, name);
+            int variant = 0;
+            for (std::size_t v = 0; v < ranking->variants.size(); ++v)
+                if (name.find(ranking->variants[v]) != std::string::npos || full.find(ranking->variants[v]) != std::string::npos)
+                    variant = static_cast<int>(v) + 1;
+            const auto ver = version(full);
+            if (fam < 0 || std::tie(fam, ver, variant) > std::tie(top->fam, top->ver, top->variant)) provable = false;
+        }
+        if (!provable) {
+            out.model.clear();
+            out.note = "the model stays the harness's default: " + top->model + " (" + top->label + ") is not provably "
+                       "at or above every model " + h + "'s default could be";
+        }
+    }
     int bestEffort = -1;
     for (const Seen& x : seen)
         if (x.effortRank > bestEffort) {
             bestEffort = x.effortRank;
             out.effort = x.effort;
         }
+    if (unknownEffort && anyEffort && !out.effort.empty()) {
+        // Every level the catalog lists for any model, else the ranking's: the default could be any of them.
+        int ceiling = -1;
+        for (const auto& [name, levels] : catalog.efforts)
+            for (const auto& level : levels) ceiling = std::max(ceiling, effortRank(*ranking, level));
+        if (catalog.efforts.empty()) ceiling = static_cast<int>(ranking->efforts.size()) - 1;
+        if (bestEffort < ceiling) {
+            out.effort.clear();
+            out.note += std::string(out.note.empty() ? "" : "; ") + "the effort stays the harness's default: no session "
+                        "names one provably at or above it";
+        }
+    }
     if (!out.effort.empty() && !out.model.empty()) {
         std::vector<std::string> takes = catalog.efforts.contains(out.model) ? catalog.efforts.at(out.model)
                                                                              : std::vector<std::string>{};
