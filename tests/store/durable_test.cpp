@@ -663,6 +663,46 @@ void test_compaction_reconnect() {
     }
 }
 
+// Every entry the hub stores keeps its time (StoredSession::entryMs, docs/formats.md "An entry's time") through the
+// durable store, across journal recovery and a snapshot, and an archived session's transcript keeps it too (what /merge
+// reads). Plant: drop the time from put_entry (store.cpp), and it comes back 0.
+void test_entry_time() {
+    for (bool compact : {false, true}) {
+        store::MemFs fs;
+        {
+            server::DurableStore ds;
+            store::StoreOptions options;
+            if (compact) options.compact_bytes = 0;
+            CHECK(openOn(fs, ds, options));
+            Hub hub(ds);
+            std::uint64_t now = 1796762460000ull;
+            hub.goalsWith([&] { return now; });
+            CHECK(hub.apply(ensure(1, "ada"), nullptr, "w"));
+            CHECK(hub.commit(1, {{entry(EntryKind::Person, "one"), {}}}, nullptr));
+            now += 60000;
+            CHECK(hub.commit(1, {{entry(EntryKind::AI, "two"), {}}, {entry(EntryKind::Tool, "three"), {}}}, nullptr));
+            CHECK(ds.find(1) && ds.find(1)->entryMs == (std::vector<std::uint64_t>{1796762460000ull, 1796762520000ull,
+                                                                                    1796762520000ull}));
+        }
+        fs.crash(fs.plan_all(false));
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        const auto* got = ds.find(1);
+        CHECK(got && got->entryMs == (std::vector<std::uint64_t>{1796762460000ull, 1796762520000ull, 1796762520000ull}));
+        Hub hub(ds);
+        Action close;
+        close.kind = ActionKind::Close;
+        close.session = 1;
+        close.text = "archive";
+        close.num = 1;
+        std::string why;
+        CHECK(hub.apply(close, &why, "w2"));
+        if (!why.empty()) std::fprintf(stderr, "close: %s\n", why.c_str());
+        const auto kept = ds.archivedSession(1);
+        CHECK(kept && kept->entryMs.size() == 3 && kept->entryMs.front() == 1796762460000ull);
+    }
+}
+
 // A new window can reconstruct the sender and body after journal recovery or compaction. An
 // identical human-authored payload remains a human entry, even when it resembles a bus record.
 void test_bus_reconnect() {
@@ -2938,6 +2978,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"compaction_reconnect", test_compaction_reconnect},
+                         {"entry_time", test_entry_time},
                          {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text}, {"ledger_backlog", test_ledger_backlog}, {"return_brief", test_return_brief},
                          {"native_bus_outside", test_native_bus_outside},
                          {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},

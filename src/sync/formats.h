@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace nexus::sync {
 
@@ -92,7 +93,7 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // through: an older window skips it and asks before it archives; an older server leaves it false.
 // Hello.version (the nexus build version that sent Hello, docs/formats.md "Agreeing on a format when the window
 // connects: the Hello") reads through: an older peer skips it, and a newer peer reads its absence as empty.
-constexpr std::uint64_t kSchemaBuild = 0x39584af31757bb13ull;
+constexpr std::uint64_t kSchemaBuild = 0x90696e6e3e7667b5ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before
@@ -103,8 +104,16 @@ struct Hello {
     std::uint32_t minPeer = 0;
     std::uint64_t schema = 0;
     std::string version = {};
+    // What this end does that an older end of the same proto may not, words separated by single spaces (kCapMerge);
+    // empty from an end before it. Read through (docs/formats.md, "Capabilities in the Hello").
+    std::string capabilities = {};
     bool operator==(const Hello&) const = default;
 };
+
+// A server that carries out /merge and /close all (docs/merge.md): a window sends neither to one whose Hello lacks it.
+inline constexpr char kCapMerge[] = "merge";
+// Whether `capabilities` (a Hello's) names `word`.
+bool hasCapability(std::string_view capabilities, std::string_view word);
 
 // This build's Hello as a server says it: it serves every window from kMinPeer.
 extern const Hello kHello;

@@ -1,5 +1,7 @@
 #include "sync/tab_sessions.h"
 
+#include "sync/formats.h"
+
 #include <algorithm>
 #include <string>
 #include <utility>
@@ -30,6 +32,32 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     action.session = shown;
     action.aiName = std::string(ai);
     *create = std::move(action);
+    *mark = highest;
+    return true;
+}
+
+bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, Action* send, SessionId* mark,
+                   std::string* why, std::string_view text, const std::optional<std::string>& capabilities) {
+    if (capabilities && !hasCapability(*capabilities, kCapMerge)) {
+        if (why) *why = "This nexus server has no " + std::string(text) + ": update nexus-server.";
+        return false;
+    }
+    if (ai == kPrimaryChat) {
+        if (why) *why = "The primary conversation is one session: there is nothing to merge.";
+        return false;
+    }
+    if (shown == 0 || ai.empty()) {
+        if (why) *why = "This tab shows no session to merge yet.";
+        return false;
+    }
+    SessionId highest = shown;
+    for (const auto& s : state.sessions())
+        if (s->info.aiName == ai) highest = std::max(highest, s->id);
+    Action action;
+    action.kind = ActionKind::Send;
+    action.session = shown;
+    action.text = std::string(text);
+    *send = std::move(action);
     *mark = highest;
     return true;
 }

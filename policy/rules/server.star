@@ -60,6 +60,11 @@ def decide(event, context, config):
         if context["turn_open"] and context["queued"] > 0:
             return {"join": config.get("take_queue", {}).get("join", "\n\n")}
         return None
+    if event == "merge":
+        # /merge (docs/merge.md): the per-harness ranking of models and efforts that picks the merged session's
+        # highest, and how many bytes of merged transcript the one summary pass is given.
+        merge = config.get("merge", {})
+        return {"ranking": merge.get("ranking", {}), "input_bytes": merge.get("input_bytes", 480000)}
     if event == "model_after_limit":
         return config.get("fable_fallback_model", "opus")
     if event == "switch_model_after_limit":

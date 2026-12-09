@@ -78,6 +78,14 @@
     "child_stall_ms": 900000
   },
   "harness_updates": {"every_seconds": 86400, "pins": {}},
+  "merge": {
+    "input_bytes": 480000,
+    "ranking": {
+      "claude": {"models": ["*haiku*", "*sonnet*", "*opus*", "*fable*"], "efforts": ["low", "medium", "high", "xhigh", "max"], "variants": ["[1m]"]},
+      "codex": {"models": ["gpt-5*-mini*", "gpt-5*"], "efforts": ["minimal", "low", "medium", "high", "xhigh"]},
+      "grok": {"models": ["grok-4*-fast*", "grok-4*"], "efforts": ["low", "medium", "high", "xhigh"]}
+    }
+  },
   "take_queue": {"join": "\n\n"},
   "notification_quiet_ais": [],
   "hide_when_apps_open": ["com.blacktree.Quicksilver"],
@@ -297,6 +305,8 @@
       "done": "Compacted",
       "fill": "#1479b0",
       "ink": "oklch(1 0 0)",
+      "closed_all": "Closed all",
+      "merging": "Merging",
       "outline": "#5cb4ef",
       "running": "Compacting…"
     },

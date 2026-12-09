@@ -11,6 +11,7 @@
 #include "store/fs.h"
 #include "store/journal.h"
 #include "store/store.h"
+#include "fixtures/entry_time_store.h"
 #include "fixtures/main_store.h"
 
 #include <algorithm>
@@ -1613,6 +1614,72 @@ void test_formats() {
     }
 }
 
+// An entry's time (Entry::at_ms, docs/formats.md "An entry's time"): the bytes the build that added it wrote (a record
+// and a snapshot, fixtures/entry_time_fixture.cpp) read back with every time and every other tail field; main's stores
+// from before it read every time as 0; and a store this build writes keeps them across recovery and a snapshot.
+void test_entry_time() {
+    const auto check = [](const Store& s) {
+        const Session* got = s.session(1);
+        CHECK(got != nullptr && got->transcript.size() == 6);
+        if (got == nullptr || got->transcript.size() != 6) return;
+        const auto& t = got->transcript;
+        CHECK(t[0].kind == 0 && t[0].text == "Why?" && t[0].at_ms == 1000);
+        CHECK(t[1].kind == 1 && t[1].continues && !t[1].peer && t[1].at_ms == 2000);
+        CHECK(t[2].kind == 2 && t[2].compaction && !t[2].answer && t[2].at_ms == 3000);
+        CHECK(t[3].kind == 3 && t[3].peer && t[3].at_ms == 4000);
+        CHECK(t[4].kind == 5 && t[4].bus_prompt == "Message from bo" && !t[4].peer && t[4].at_ms == 5000);
+        CHECK(t[5].kind == 1 && t[5].text == "untimed" && t[5].at_ms == 0 && !t[5].continues);
+    };
+    {
+        MemFs fs = journaled({fixture(kEntryTimeRecord)});
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        if (o.s != nullptr) check(*o.s);
+        CHECK(o.report.skipped == 0);
+    }
+    {
+        MemFs fs = journaled({}, fixture(kEntryTimeSnapshot));
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        if (o.s != nullptr) check(*o.s);
+    }
+    {
+        MemFs fs = journaled({fixture(kMainRecord2First), fixture(kMainRecord2Second)});
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        if (o.s != nullptr && o.s->session(1) != nullptr)
+            for (const auto& e : o.s->session(1)->transcript) CHECK(e.at_ms == 0);
+    }
+    for (bool compact : {false, true}) {
+        MemFs fs;
+        StoreOptions options;
+        if (compact) options.compact_bytes = 1;
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            if (o.s == nullptr) continue;
+            Change info;
+            info.kind = Change::Kind::SetInfo;
+            info.info = Info{"ada", "claude", "", "", ""};
+            std::vector<Change> step{info};
+            for (std::uint8_t kind : {0, 1, 2, 3, 5}) {
+                Change c = append("t" + std::to_string(kind), kind);
+                c.entry.at_ms = 1796762460000ull + kind;
+                step.push_back(c);
+            }
+            CHECK_OK(o.s->commit(1, step, "w1", 1));
+        }
+        Opened o = open_store(fs, options);
+        CHECK_OK(o.st);
+        const Session* got = o.s ? o.s->session(1) : nullptr;
+        CHECK(got != nullptr && got->transcript.size() == 5);
+        if (got != nullptr && got->transcript.size() == 5) {
+            std::size_t i = 0;
+            for (std::uint8_t kind : {0, 1, 2, 3, 5}) CHECK(got->transcript[i++].at_ms == 1796762460000ull + kind);
+        }
+    }
+}
+
 // A session's info and driver as main writes them in the framed formats, before the tails (store.h): an info of five
 // fields, and a driver of four.
 void put_main_info(Writer& w, std::initializer_list<const char*> fields) {
@@ -2489,6 +2556,7 @@ const Group kGroups[] = {
     {"clean", test_clean},
     {"ended_work", test_ended_work},
     {"formats", test_formats},
+    {"entry_time", test_entry_time},
     {"lock", test_lock},
     {"start_order", test_start_order},
 };

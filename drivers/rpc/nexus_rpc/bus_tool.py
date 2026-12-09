@@ -75,7 +75,7 @@ def native_args(args):
 STATUS = "nexus_bus_status"
 NOTES_ACTIONS = ["scheduled", "cancel", "board", "board all", "board post", "board read", "board save", "board take"]
 ACTIONS = ["show sessions", "who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
-           "notify", "start"] + NOTES_ACTIONS
+           "notify", "start", "name"] + NOTES_ACTIONS
 KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
 NOTES_ID = r"n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18}"
@@ -84,7 +84,7 @@ STATUS_TOOL = served.tool("nexus_bus_status")
 
 
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
-                  "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; status takes "
+                  "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes "
                   "text, taking or both; notify may take "
                   "on or off; cancel, board read, board save and board take take the id scheduled or board lists; board "
                   "post takes text, and to and attach if given; board save also a name if given; the others take "
@@ -121,6 +121,12 @@ def status_line(args):
         if set(args) != {"action", "id"} or not isinstance(args["id"], str) or not re.fullmatch(NATIVE_ID, args["id"]):
             return None
         return "delivery " + args["id"]
+    if args["action"] == "name":
+        # The session's own name, as the session menu shows it (docs/merge.md): nexus keeps it lowercase.
+        text = args.get("text")
+        if set(args) != {"action", "text"} or not isinstance(text, str) or not text.strip() or len(text) > 1024:
+            return None
+        return "name " + text
     if args["action"] == "status":
         # Any words, punctuation and all, as the schema allows (STATUS_TEXT_LIMIT); the server keeps the first 200
         # bytes as one line and its answer says when it cut (Hub::busStatus; Johnny, 2026-12-05).

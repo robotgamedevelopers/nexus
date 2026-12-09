@@ -43,6 +43,13 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
         return {line: `show sessions ${name ?? '*'} ${a.after ?? '0'}`, problem: ''};
     }
     if (a.after !== undefined) return refuse('Only show sessions takes after.');
+    if (action === 'name') {
+        // The session's own name, as the session menu shows it (docs/merge.md): nexus keeps it lowercase.
+        if (Object.keys(a).some(k => !['action', 'text'].includes(k)) || text === undefined || text.trim() === '' ||
+            text.length > 1024)
+            return refuse('Give the name action the session\'s name as text (some words), and nothing else.');
+        return {line: `name ${text}`, problem: ''};
+    }
     if (a.to !== undefined || a.attach !== undefined) return refuse('Only board post takes to and attach.');
     if ((on !== undefined || off !== undefined) && (action !== 'notify' || (on !== undefined && off !== undefined)))
         return refuse('Give the notify action one of on or off, or neither to see your settings.');

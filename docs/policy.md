@@ -1094,6 +1094,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/name <words>`, `/name clear`, `/name` | server | no | names the session, clears its name, or answers with its name | names the session, clears its name, or answers with its name |
 | `/compact` | server | no | marks the next turn | marks the next turn |
 | `/clear` | server | no | clears | clears the window's own copy |
+| `/merge` | window, then server | no | merges every session of the AI into one (docs/merge.md) | merges (docs/merge.md) |
 | `/quiet`, `/quiet off`, `/loud` | window | no | sets | sets |
 | `/secrets` | window | no | opens the vault | opens the vault |
 | `/stop` | window | no | stops | stops |
@@ -1101,6 +1102,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/new`, `/new <name>` | window | no | a new session, as Command-N | a new session, as Command-N |
 | `/terminal` | window | no | opens a terminal tab, as Command-T | opens a terminal tab, as Command-T |
 | `/close` | window | no | closes the session, or on the last clears it | closes the session, or on the last clears the window's own copy |
+| `/close all` | window, then server | no | archives every session of the AI, one fresh one left (docs/merge.md) | the same (docs/merge.md) |
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 

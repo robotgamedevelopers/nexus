@@ -53,6 +53,12 @@
 //   record-send <path>   in a send block: append to <path> `send <turn>:`, a newline, the send's prompt and a newline
 //   count-starts <path>  count this start in the file <path> (which holds the count of earlier starts, or is absent)
 //   on-start <n> <step>  run <step> only on the <n>th start, as counted by an earlier count-starts
+//   if-file <path> <step>      run <step> only when <path> exists as the step comes (the test switches what the AI
+//                              does from outside: tests/server/merge_functional.py)
+//   unless-file <path> <step>  run <step> only when <path> does not exist
+//   job <path>           start a background job as a harness's shell starts one: a child in a process group of its own,
+//                        its parent this driver, which runs `sleep 600`, and write its pid to <path> (a server's
+//                        driver jobs follow it: server/driver_jobs.h)
 //   await-steer          in a send block: read until a steer or follow-up of this turn is taken (its queue written),
 //                        or a stop of this turn arrives (settled, aborted, written), then go on with the block
 //   boundary             in a send block: a tool-call boundary: every steer pending goes in (the queue written)
@@ -173,6 +179,8 @@ struct Step {
     std::string arg;
     int lineNumber = 0;
     int onStart = 0;            // run only on this start; 0 for every start
+    std::string ifFile{};       // run only when this path exists (if-file) or does not (unless-file); empty: always
+    bool unless = false;
 };
 
 struct Script {
@@ -184,7 +192,7 @@ struct Script {
 
 const std::set<std::string> kSteps = {"emit", "raw", "tail", "flood", "await-stop", "await-secret", "hang", "exit",
     "signal", "stderr", "record", "record-env", "record-send", "record-login", "count-starts", "stream", "pause",
-    "await-file", "await-steer", "boundary", "settle"};
+    "await-file", "await-steer", "boundary", "settle", "job"};
 const std::set<std::string> kOptions = {"ignore-eof", "ignore-sigterm", "stop-any-turn", "accept-bad-input",
     "done-without-cause", "echo-input", "cycle"};
 
@@ -244,6 +252,14 @@ Script parseScript(std::istream& in, const std::string& path) {
             std::tie(step.op, step.arg) = split(rest);
             if (step.onStart < 1)
                 scriptBug(where + "on-start takes a start number from 1 and a step");
+        }
+        if (step.op == "if-file" || step.op == "unless-file") {
+            auto [path, rest] = split(step.arg);
+            step.unless = step.op == "unless-file";
+            step.ifFile = path;
+            std::tie(step.op, step.arg) = split(rest);
+            if (path.empty())
+                scriptBug(where + "if-file and unless-file take a path and a step");
         }
         if (!kSteps.contains(step.op))
             scriptBug(where + "unknown step \"" + step.op + "\"; see the steps at the top of src/driver/scripted.cpp");
@@ -474,6 +490,8 @@ private:
         for (const Step& step : steps) {
             if (stopped_)
                 return;     // a stop ended the turn: nothing more of its block
+            if (!step.ifFile.empty() && std::filesystem::exists(step.ifFile) == step.unless)
+                continue;
             if (step.onStart != 0) {
                 if (start_ == 0)
                     scriptBug("script line " + std::to_string(step.lineNumber) + ": on-start needs a count-starts "
@@ -551,6 +569,18 @@ private:
             recordEnv(step.arg);
         } else if (step.op == "record-login") {
             recordLogin(step.arg);
+        } else if (step.op == "job") {
+            const pid_t child = ::fork();
+            if (child == 0) {
+                ::setpgid(0, 0);
+                ::execl("/bin/sleep", "sleep", "600", static_cast<char*>(nullptr));
+                ::_exit(127);
+            }
+            if (child < 0)
+                scriptBug("job: cannot fork: " + std::string(std::strerror(errno)));
+            ::setpgid(child, child);
+            std::ofstream out(step.arg);
+            out << child << "\n";
         } else if (step.op == "record-send") {
             std::ofstream out(step.arg, std::ios::app);
             out << "send " << turn << ":\n" << lastPrompt_ << "\n";

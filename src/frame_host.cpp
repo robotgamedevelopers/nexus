@@ -657,6 +657,7 @@ void FrameHost::pollLink() {
     LinkState s;
     if (link == nullptr || !link->poll(&s))
         return;
+    if (s.capabilitiesKnown) serverCapabilities_ = s.serverCapabilities;
     if (!s.cut.empty()) {
         showCut(s.cut);
         if (pickedLogin_ && std::find(s.cut.begin(), s.cut.end(), pickedLogin_->action) != s.cut.end())
@@ -2272,6 +2273,24 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         // afterCreate_ and goes in order once it does (sendAfterCreate).
         mirror.awaitNewShown(*model, model->active(), mark, number);
         queueOpening(model->tab(model->active()).id);
+    };
+    // /merge: the send to the session the tab shows, for the server to merge every session of its AI (docs/merge.md);
+    // the tab shows the merged session as soon as a state holds it (Mirror::awaitNew), as Command-N's new one.
+    view->mergeSessions = [this](const std::string& text) {
+        if (!model->tab_count()) return;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return;
+        sync::Action send;
+        sync::SessionId mark = 0;
+        std::string why;
+        if (!sync::mergeSessions(accountState_, tab.name, mirror.session(tab.id), &send, &mark, &why, text,
+                                 serverCapabilities_)) {
+            view->problem = why;
+            return;
+        }
+        const std::size_t id = tab.id;
+        const std::uint64_t number = link->send(std::move(send));
+        mirror.awaitNew(id, std::max(mark, mirror.highestSeen(id)), number);
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {

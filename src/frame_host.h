@@ -519,6 +519,7 @@ private:
     };
     std::future<UploadResult> upload_;
     sync::Sessions accountState_;
+    std::optional<std::string> serverCapabilities_;   // what the server says it does (LinkState); none: not known
     sync::AttentionReporter viewReporter_;
     sync::AttentionNotifier notifier_;
     bool attentionChanged_ = true;          // a new state since the notifications were last worked out

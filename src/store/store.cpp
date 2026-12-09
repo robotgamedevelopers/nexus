@@ -20,28 +20,39 @@ void put_entry(Writer& w, const Entry& e) {
     frame.u8(e.kind);
     frame.u8(e.closed ? 1 : 0);
     frame.str(e.text);
-    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction) {
+    // When the entry was stored (at_ms) is the last field of each kind's tail: the fields before it are written, at
+    // their defaults when unset, so that it stands after them (docs/formats.md, "An entry's time"). A reader from
+    // before it counts it as skipped.
+    const bool timed = e.at_ms != 0;
+    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction || (timed && e.kind == 2)) {
         // A notice's tail: where its highlighted email ends, then (when set) where its technical detail starts, then
         // (when set) a byte 1 saying it answers the person's own command, then (when set) a byte 1 saying it is a
         // compaction (docs/formats.md). A reader from before detail_start, answer or compaction takes what it knows
         // and counts the rest as skipped.
         frame.u32(e.account_email_end);
-        if (e.detail_start != 0 || e.answer || e.compaction) frame.u32(e.detail_start);
-        if (e.answer || e.compaction) frame.u8(e.answer ? 1 : 0);
-        if (e.compaction) frame.u8(1);
-    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer)) {
+        if (e.detail_start != 0 || e.answer || e.compaction || timed) frame.u32(e.detail_start);
+        if (e.answer || e.compaction || timed) frame.u8(e.answer ? 1 : 0);
+        if (e.compaction || timed) frame.u8(e.compaction ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer || timed)) {
         // A bus message's tail: its original envelope, then (when set) a byte 1 saying it is peer talk.
         frame.str(e.bus_prompt);
-        if (e.peer) frame.u8(1);
-    } else if (e.kind == 1 && (e.continues || e.peer)) {
+        if (e.peer || timed) frame.u8(e.peer ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 1 && (e.continues || e.peer || timed)) {
         // An AI entry's tail: 1 when its text goes on the block before it (else 0), then (when set) a byte 1 saying it
         // is peer talk (docs/formats.md). A reader from before either counts what it does not know as skipped.
         frame.u8(e.continues ? 1 : 0);
-        if (e.peer) frame.u8(1);
-    } else if (e.kind == 3 && e.peer) {
+        if (e.peer || timed) frame.u8(e.peer ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 3 && (e.peer || timed)) {
         // A tool line's tail: a byte 1 saying it is peer talk (docs/formats.md). A reader from before it counts the
         // byte as skipped.
-        frame.u8(1);
+        frame.u8(e.peer ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 0 && timed) {
+        // The person's entry's tail: its time alone.
+        frame.u64(e.at_ms);
     }
     w.bytes(frame.out());
 }
@@ -67,6 +78,10 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
         if (in.ok() && !in.done()) e.peer = in.u8() == 1;
     } else if (e.kind == 3 && in.ok() && !in.done()) {
         e.peer = in.u8() == 1;
+    }
+    // Its time, last of the tail of every kind that has one (put_entry).
+    if (e.kind <= 3 || e.kind == 5) {
+        if (in.ok() && !in.done()) e.at_ms = in.u64();
     }
     if (in.ok() && !in.done() && skipped != nullptr) {
         ++*skipped;

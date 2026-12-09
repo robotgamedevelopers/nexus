@@ -1121,7 +1121,8 @@ void shippedEssentialsAndNoReload() {
         // /new and /terminal after the keys they type (Glenn, 2026-12-08).
         {"Tabs", {"tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
                   "/terminal", "tab_close", "tab_move"}},
-        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/goal", "/goal", "/name", "/stop"}},
+        // /merge after /compact (docs/merge.md; Glenn, 2026-12-08).
+        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/goal", "/name", "/stop"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
