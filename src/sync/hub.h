@@ -626,7 +626,16 @@ public:
     // is left to open a turn by itself, and the pip goes grey once the stopped turns are done (models/StopGrey.tla
     // BlankSlateEmpty, BlankSlateGoesGrey). Plain /stop and Command-Escape stop the session on screen only and keep its
     // queue; /close all keeps its own design (docs/merge.md). The server log says what it did.
-    void blankSlate(const std::string& ai);
+    // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
+    // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
+    // fresh one made for it when there is none, and given there as any message is, so friends' mail is never lost
+    // on either path (models/BusMail.tla NoLoss; Johnny's review of #1223, the coordinator's decision, 2026-12-09).
+    // /stop all carries none: there they stay in their open session (blankDriverState).
+    struct CarriedMail {
+        std::string prompt;     // as the driver was to be written it
+        std::string display;    // its Bus entry's text, as the closed session showed it
+    };
+    void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {});
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
     // The mail held is read from the store first, so the ledger is whole from a server's first moment.

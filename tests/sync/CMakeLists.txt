@@ -479,6 +479,11 @@ foreach(row "queue;Queue" "wake;Wake" "own;Own" "agents;Agents")
 endforeach()
 tlc_test(tlc_stop_grey_witness_stop_drops_queue WStopGreyStopDropsQueue witnesses/WStopGreyStopDropsQueue.cfg action
          PROPERTY StopKeepsQueue)
+# Another AI's message waiting for the AI's next turn is never lost by the blank slate (MailKept): closing every tab
+# carries it to the session that remains; rejected when it is left in the archive.
+tlc_test(tlc_stop_grey_mail_spec StopGrey StopGreyMail.cfg pass)
+tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesses/WStopGreyBlankLosesMail.cfg invariant
+         PROPERTY MailKept)
 
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit

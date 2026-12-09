@@ -60,10 +60,11 @@ is kept in the server's store, so it survives a restart, a swap to a new build a
 While an unreleased declaration is active on your ledger (including an automatic `nexus_ssh` job declaration), the
 session it belongs to—falling back to your continuing session if that conversation was closed—shows as waiting
 (pulsing blue cursor in the window, and `working` in `nexus_bus_status who`) rather than grey/stopped until you
-release it or the job completes. A conversation the person started fresh (`/clear`, Command-W or `/close` on the AI's
-last tab, the fresh session `/close all` leaves) is held blue by no declaration made before it began: nothing of the
-old conversation follows the person in (Glenn, 2026-12-09: a stop ends grey). The declaration stays on your ledger,
-and `nexus_own list` still shows it. A plain stop (Command-Escape, `/stop`) leaves a declaration of the current
+release it or the job completes. A conversation the person started fresh with `/clear`, or the fresh session `/close
+all` leaves, is held blue by no declaration made before it began: nothing of the old conversation follows the person in
+(Glenn, 2026-12-09: a stop ends grey). Those two keep the declaration on your ledger, and `nexus_own list` still shows
+it. Closing the AI's last session tab (Command-W or `/close` on it) and `/stop all` keep none: they are the blank slate
+below, which drops every declaration. A plain stop (Command-Escape, `/stop`) leaves a declaration of the current
 conversation holding it blue, as before, until it is released or its job completes (models/StopGrey.tla
 `StopMeansGrey` counts it live work).
 
@@ -75,8 +76,10 @@ ends at the harness; its queued prompts are dropped; its pending self-wakes, one
 itself, are cancelled (another AI's wake for it is kept); every declaration on its ledger is dropped, automatic
 `nexus_ssh` job declarations included; its sub-agents and background programs are stopped; the pip goes grey, and
 nothing re-arms a turn by itself. A remote job's declaration goes, but nexus_ssh has no verb that stops a remote job:
-the process keeps running on its machine, and nexus no longer tracks it. A message another AI already sent stays and
-goes as any new message would. Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
+the process keeps running on its machine, and nexus no longer tracks it. A message another AI already sent is never
+lost: with `/stop all` it stays in its session, and when the last tab is closed it is carried to the fresh session
+that remains; either way it goes as any new message would (Johnny's review of #1223, the coordinator's decision,
+2026-12-09; models/StopGrey.tla `MailKept`). Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
 `/close all` waits for busy sessions and carries their background programs to the ledger, as docs/merge.md says
 (models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`, `StopKeepsQueue`).
 

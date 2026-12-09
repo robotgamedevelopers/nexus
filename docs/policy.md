@@ -1165,8 +1165,9 @@ tabs are closed."). `/stop all`, and closing every session tab of an AI (Command
 open session), run one server action, `Hub::blankSlate`: every turn of that AI ends at the harness; its queued
 prompts are dropped; its pending self-wakes, one-shot and repeating timers it set for itself, are cancelled (another
 AI's wake for it is kept); its ledger declarations are dropped; its sub-agents and background programs are stopped;
-the pip goes grey, and nothing re-arms a turn by itself. A message another AI already sent it is kept and goes as any
-new message would. A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a remote
+the pip goes grey, and nothing re-arms a turn by itself. A message another AI already sent it is never lost: with
+`/stop all` it stays in its session, and when the last tab is closed it is carried to the fresh session that remains;
+it goes as any new message would (models/StopGrey.tla `MailKept`). A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a remote
 job, so the process keeps running on its machine. The window sends `/stop all` as one stop that says `all` to a server
 whose Hello names `blank-slate`, and as a plain stop of every session to one that does not. `/close all` is unchanged:
 it still waits for busy sessions (docs/merge.md). Models: `BlankSlateEmpty`, `BlankSlateGoesGrey` and

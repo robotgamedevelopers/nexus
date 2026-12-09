@@ -30,6 +30,7 @@
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/hub.h"
+#include "sync/bus_peer.h"
 #include "sync/notes.h"
 
 namespace {
@@ -2512,6 +2513,66 @@ void closingEveryTabMakesABlankSlate() {
     fs::remove_all(root);
 }
 
+// The last tab closed with another AI's message waiting for the AI's next turn (Johnny's review of #1223; the
+// coordinator's decision, 2026-12-09): the blank slate carries it onto the session that remains, the fresh one, where
+// it is given as any message is; friends' mail is never lost on either path (models/BusMail.tla NoLoss). The person's
+// queued prompt stays dropped.
+void closingEveryTabCarriesFriendsMail() {
+    const fs::path root = fs::current_path() / "close-every-carries-mail";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    const sync::SessionId only = g.ids["ada"];
+    g.prompt("ada", "go available");
+    {
+        driver::LedgerQuery q;
+        q.turn = g.turnOf("ada");
+        q.nonce = "0000000000000000000000000000d07e";
+        q.action = "duty";
+        q.state = "available";
+        g.says("ada", q);
+        CHECK(has(g.answer("ada", q.nonce), "available"));
+    }
+    // Available: bo's message, sent while ada works, waits for ada's next turn.
+    g.prompt("bo", "tell ada");
+    CHECK(has(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"), "nx-"));
+    g.done("bo");
+    blank::queueIn(g, only, "queued for later", num);
+    {
+        const Supervisor* sup = g.drivers->supervisor(only);
+        CHECK(sup != nullptr && sup->state().waiting.size() == 1 && sync::busPrompt(sup->state().waiting.front()) &&
+              has(sup->state().waiting.front(), "bo's results for ada"));
+    }
+    // ada's only tab closed (Command-W: a stop, the archive, an ensure).
+    std::string why;
+    CHECK(blank::stopIn(g, only, "", num, &why));
+    sync::Action close;
+    close.num = num++;
+    close.kind = sync::ActionKind::Close;
+    close.session = only;
+    close.text = std::string(sync::kArchiveClose);
+    CHECK(g.hub->apply(close, &why, "window"));
+    sync::Action ensure;
+    ensure.num = num++;
+    ensure.kind = sync::ActionKind::Ensure;
+    ensure.aiName = "ada";
+    CHECK(g.hub->apply(ensure, &why, "window"));
+    g.serve();
+    sync::SessionId fresh = 0;
+    for (const auto& v : g.hub->state().sessions())
+        if (v->info.aiName == "ada") fresh = v->id;
+    CHECK(fresh != 0 && fresh != only);
+    // bo's message arrives in the fresh session; the person's queued prompt does not.
+    g.ids["ada"] = fresh;
+    g.serve();
+    g.opened("ada");
+    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(!has(g.toDriver("ada"), "queued for later"));
+    CHECK(g.hub->state().find(fresh)->queue.empty());
+    fs::remove_all(root);
+}
+
 void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
     const fs::path root = fs::current_path() / "waiting-credits-return";
     fs::remove_all(root);
@@ -2853,6 +2914,7 @@ int main() {
     plainStopKeepsTheQueue();
     stopAllMakesABlankSlate();
     closingEveryTabMakesABlankSlate();
+    closingEveryTabCarriesFriendsMail();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
