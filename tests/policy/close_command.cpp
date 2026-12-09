@@ -2,9 +2,9 @@
 // the client-only `close` operation, at once and never a confirm (Glenn, 2026-12-08: "please add /close which means
 // close the current AI tab session. When done this way there is no confirm dialog."): no draft, no notice, nothing sent.
 // The window closes the session the tab shows, or on the AI's last does what /clear does (src/view.cpp
-// closeShownSession; tests/window/test_session_menu.cpp slashCloseClosesAtOnce). Enter on /close confirm is still the
-// client-only `close_session` operation; Command+Enter there, text after /close, and text that merely starts with it
-// close nothing and send nothing. /help leaves /close off. Pure logic: no files, no clock, no network. Plant: put back
+// closeShownSession; tests/window/test_session_menu.cpp slashCloseClosesAtOnce). /close confirm is still the
+// client-only `close_session` operation, on each send key as on Enter; text after /close, and text that merely starts
+// with it, close nothing and send nothing. /help leaves /close off. Pure logic: no files, no clock, no network. Plant: put back
 // the /close draft-and-notice answer in prompt_key (the first checks go red).
 #include "policy/application.h"
 #include "policy/host.h"
@@ -38,16 +38,18 @@ nexus::policy::MessagePlan plan(nexus::policy::Host& host, const char* key, cons
 int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
-    for (const char* key : {"Enter", "Command+Enter"}) {
+    for (const char* key : {"Enter", "Command+Enter", "Command+Shift+Enter"}) {
         for (const char* typed : {"/close", "  /close "}) {
             const auto close = plan(host, key, typed);
             CHECK(close.delivery == Delivery::Close && !close.text && close.notices.empty());
         }
     }
-    const auto confirmed = plan(host, "Enter", "/close confirm");
-    CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());
-    const auto queued = plan(host, "Command+Enter", "/close confirm");
-    CHECK(queued.delivery == Delivery::None && !queued.text && queued.notices.size() == 1);
+    // Every send key closes with the confirming words, as Enter does (Glenn, 2026-12-08: "please make sure any slash
+    // command can do enter, cmd-enter, cmd-shift-enter").
+    for (const char* key : {"Enter", "Command+Enter", "Command+Shift+Enter"}) {
+        const auto confirmed = plan(host, key, "/close confirm");
+        CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());
+    }
     const auto extra = plan(host, "Enter", "/close everything");
     CHECK(extra.delivery == Delivery::None && !extra.text && extra.notices.size() == 1);
     CHECK(plan(host, "Enter", "/closer").delivery != Delivery::CloseSession);
