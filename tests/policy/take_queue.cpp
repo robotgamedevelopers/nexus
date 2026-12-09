@@ -102,11 +102,15 @@ int main() {
     }
     // A nexus command (window.star _COMMANDS) runs directly, never held or queued behind a bubble (AGENTS.md "Slash
     // commands run directly"; "A command nexus answers ... is never sent to the AI as a prompt and runs in every
-    // state"): Enter sends it at once, Command-Enter as ever, with no nudge.
+    // state"): Enter sends it at once, and Command-Enter and Command-Shift-Enter run it as Enter does, with no nudge and
+    // no interrupt (Glenn, 2026-12-08: "please make sure any slash command can do enter, cmd-enter, cmd-shift-enter";
+    // window.star _slash_command; every command and key in policy_unit_slash_send_keys).
     for (const std::string text : {"/info", "/model opus", "/goal ship it", "/usage"}) {
         CHECK(plan("Enter", text, 0, true, true) == Delivery::Send && !nudged && !interrupted);
         CHECK(plan("Enter", text, 0, false, false) == Delivery::Send && !nudged && !interrupted);
-        CHECK(plan("Command+Enter", text, 0, true, true) == Delivery::Queue && !nudged && !interrupted);
+        CHECK(plan("Command+Enter", text, 0, true, true) == Delivery::Send && !nudged && !interrupted);
+        CHECK(plan("Command+Shift+Enter", text, 2, true, true) == Delivery::Send && !nudged && !interrupted);
+        CHECK(plan("Command+Shift+Enter", text, 0, false, false) == Delivery::Send && !nudged && !interrupted);
     }
     // The one interrupt (Glenn, 2026-12-02: "I should only be able to interrupt, if there are queued up messages
     // ready to send, and I have sent them, but the AI has not actually processed them yet."): over every prompt key,

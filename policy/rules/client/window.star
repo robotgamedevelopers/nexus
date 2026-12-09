@@ -240,6 +240,31 @@ def _nexus_command(text, config):
     words = text.split()
     return bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
 
+# The three keys that send from the prompt, as prompt_key gets them (view.cpp submitPromptKey): Enter, Command-Enter
+# (the full send) and Command-Shift-Enter (the force full send).
+_PROMPT_SEND_KEYS = ["Enter", "Command+Enter", "Command+Shift+Enter"]
+
+# The same three as the window's chords, for the bindings a typed command makes (/account, /model and /effort alone).
+def _send_chords(config):
+    keys = config.get("ui_keys", {})
+    return [keys.get("submit", "Enter"), keys.get("queue", "Command+Enter"), keys.get("force_send", "Command+Shift+Enter")]
+
+# Whether a prompt's text is a slash command the window or the server runs itself, never a prompt for the AI: a Nexus
+# command (_nexus_command), a window command (_COMMANDS "window") or one taken out (_REMOVED_COMMANDS). A slash command
+# is local, so each of the three send keys runs it as Enter does (Glenn, 2026-12-08: "if I go just "/info" and then try
+# to full send cmd-shift-enter, it wont send. please make sure any slash command can do enter, cmd-enter,
+# cmd-shift-enter."): there is no queue to send or AI to interrupt for a command. prompt_key decides this once, at its
+# top, so a command added later gets all three keys with nothing more. A "/" line that is no command is a prompt, and
+# keeps every row of the LOCKED table (AGENTS.md "Prompts and sending").
+def _slash_command(text, config):
+    words = text.split()
+    if not words:
+        return False
+    if _nexus_command(text, config) or words[0] in _REMOVED_COMMANDS:
+        return True
+    answered, needs_model = _COMMANDS.get(words[0], ("", True))
+    return answered == "window" or not needs_model
+
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
 _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
@@ -1122,7 +1147,8 @@ def handle(event, state, config):
             kind = ui.get("choice_kind", "")
             lists = {"model": order, "effort": efforts}
             if not kind and len(words) == 1 and words[0] in ["/model", "/effort"] and not window.get("account_items") and not state.get("account_picker_open"):
-                window["shortcuts"] = _bind(window["shortcuts"], "Enter", ["account_action", "picker:" + words[0][1:]])
+                for chord in _send_chords(config):     # a slash command runs on each send key (_slash_command)
+                    window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", "picker:" + words[0][1:]])
             # One selector for every choice list: the model and effort pickers and Command-L's Load (Glenn, 2026-12-05:
             # "It should just be a standard selection dialog, like with models, and for the current AI only"; "it should
             # scroll and wrap around"; "up/down"). Plain Up and Down move the highlight, wrapping at the ends
@@ -1224,7 +1250,7 @@ def handle(event, state, config):
             # card of every linked account.
             verb = command.split()[:1]
             if verb == ["/account"]:
-                for chord in ["Enter", "Command+Enter"]:
+                for chord in _send_chords(config):     # a slash command runs on each send key (_slash_command)
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):
             ui = state.get("ui", {})
@@ -1281,6 +1307,11 @@ def handle(event, state, config):
         window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
         return window
     if event == "prompt_key":
+        # A slash command runs the same on every send key: Command-Enter and Command-Shift-Enter on one are Enter
+        # (_slash_command). Every row below then sees Enter, the one place this is decided.
+        if state["key"] in _PROMPT_SEND_KEYS and _slash_command(state["text"], config):
+            state = dict(state)
+            state["key"] = "Enter"
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop
         # anything stops), and otherwise one short line says what is wrong with them; a window command is never sent
         # (Glenn, 2026-12-01: "Please do not show me noise like this", of a generic line saying it was not sent).

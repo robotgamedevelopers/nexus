@@ -262,6 +262,13 @@ starts or stops being one, so typing plain text runs no Starlark and never waits
 about on every keystroke. The stock rules return it unless a `prompt_commands` entry does not start with `/`; a fork
 that reads more of the draft leaves it out, and every keystroke is asked about as before (`keystroke_rules_unit`).
 Enter, Command-Enter and Command-Shift-Enter are decided on the press by `app.prompt_key`, as ever.
+A slash command runs the same on all three (Glenn, 2026-12-08: "please make sure any slash command can do enter,
+cmd-enter, cmd-shift-enter"): a command is local, with no queue to send nor AI to interrupt for it, so the stock
+`prompt_key` treats Command-Enter and Command-Shift-Enter on one as Enter, once at its top (`_slash_command`: a Nexus
+command, a window command or a removed one), and a command added later gets all three with nothing more. The bindings a
+typed command makes (`/account`, `/model` and `/effort` alone) take the three chords (`ui_keys` `submit`, `queue` and
+`force_send`), and the window's own ops that needed Enter itself (`sign_out`, `close_session`) take any of the three
+(`policy_unit_slash_send_keys`). A `/` line that is no command is a prompt and keeps every row of the LOCKED table.
 The prompt handler receives `signed_out` and can return `clear_local` to clear the active
 AI's visible history and draft. The window can bind a key to `["replace_draft", text]`.
 The stock Tab binding derives its completions from `ui.catalog.models` and `ui.model`.
@@ -846,7 +853,7 @@ echo '{"ai":"reviewer","intent":"send","text":"hello","model":"","queued":0,"bus
 | Event | State and return value |
 |---|---|
 | Client `window` | Receives the active tab kind, registered type ID, prompt availability and presence of link status. Returns the ordered panel list, keyboard shortcuts, and optional tab registrations and label. The window caches this description until its state changes or it observes an applied revision during a frame. |
-| Client `prompt_key` | Receives `key` (`Enter` or `Command+Enter`), `text`, `ai`, `model`, queue length `queued`, and displayed `busy` state. Returns a command list. |
+| Client `prompt_key` | Receives `key` (`Enter`, `Command+Enter` or `Command+Shift+Enter`; on a slash command the stock rules treat all three as `Enter`), `text`, `ai`, `model`, queue length `queued`, and displayed `busy` state. Returns a command list. |
 | Server `message` | Receives the same text and session fields with `intent` (`send` or `queue`) and server-side `busy` (an open turn). Returns a command list. |
 | Server `new_session` | Receives `ai`, driver `defaults`, an optional `source` session, and an optional `roster` with `linked`, `preferred`, `instances` and `can_auto_account`. Returns optional boolean `auto_account` (default false) and string fields `account`, `instance`, `model` and `effort`. The host validates these before creating the session. |
 
@@ -1054,7 +1061,7 @@ notice, "nexus never buys usage, changes a plan or turns extra usage on. Do that
 outside nexus.", and is never sent to the AI or its harness (`sync_unit`).
 
 A window row is never sent, in any state (Glenn, 2026-12-01: a typed account switch with an email went to the AI). The
-account command (`/account`) binds Enter and Command-Enter whenever the prompt is open
+account command (`/account`) binds Enter, Command-Enter and Command-Shift-Enter whenever the prompt is open
 and no picker is (the sign-in reminder's card up too). Words after a window command do the obvious thing where there
 is one, and otherwise get one short line saying what is wrong with them, the draft kept; no line ever says that the
 command was a command or was not sent (Glenn, 2026-12-01: "Please do not show me noise like this"). The line goes on
@@ -1196,7 +1203,7 @@ Command-N's own code and, given a name, enters `/name <name>` on the new session
 makes it; it opens the terminal through Command-T's.
 
 `/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
-the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and
+the client-only operation `quit` for it on Enter, Command+Enter or Command+Shift+Enter. The window clears the draft and
 stops its own loop, as Command-Q does: no message goes to the server or any AI, and the server, its
 drivers, sessions and services keep running. It works while signed out.
 
