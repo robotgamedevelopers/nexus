@@ -632,23 +632,28 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     CHECK(takes == 3 && h.stops == 0 && (played == std::vector<std::string>{"nudge"}));
 }
 
+// /logout signs out on each send key, as every slash command runs on Enter, Command-Enter and Command-Shift-Enter
+// (Glenn, 2026-12-08: "please make sure any slash command can do enter, cmd-enter, cmd-shift-enter"; with a server the
+// window asks first, naming the account: view.cpp SignOut), and it never becomes chat.
 void logoutRequiresAnExplicitEnterAndNeverBecomesChat() {
     Harness h;
     int commands = 0;
     h.view.signOut = [&] { ++commands; return true; };
-    h.type("/logout");
-    h.enter(style::kCommand);
-    CHECK(commands == 0 && h.active().queue.empty() && h.active().transcript.empty() && h.active().held.empty());
-    CHECK(h.active().draft == "/logout");
     h.view.activateSignIn = [] { return true; };
-    h.enter();
-    CHECK(commands == 1 && h.active().draft.empty() && h.active().transcript.empty() && h.active().held.empty());
+    const PrAppModifierFlags keys[] = {0, style::kCommand, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift)};
+    for (const auto modifiers : keys) {
+        const int before = commands;
+        h.type("/logout");
+        h.enter(modifiers);
+        CHECK(commands == before + 1 && h.active().draft.empty() && h.active().queue.empty() &&
+              h.active().transcript.empty() && h.active().held.empty());
+    }
     h.view.activateSignIn = {};
     h.type("Explain /logout");
     h.enter();
-    CHECK(commands == 1 && h.active().held == "Explain /logout" && h.active().transcript.empty());
+    CHECK(commands == 3 && h.active().held == "Explain /logout" && h.active().transcript.empty());
     h.enter();
-    CHECK(commands == 1 && h.active().transcript.size() == 1);
+    CHECK(commands == 3 && h.active().transcript.size() == 1);
     CHECK(!h.active().transcript.empty() && h.active().transcript.front().text == "Explain /logout");
 
     Harness offline;
