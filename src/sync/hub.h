@@ -1145,6 +1145,8 @@ private:
     bool startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client,
                     bool closeAll = false);
     std::string mergeWait(SessionId id);    // why the merge waits for session id ("": it does not)
+    // A session's model and effort as another AI reads them (merge::settingWords, against its harness's catalog).
+    merge::SettingWords settingShown(const SessionInfo& info) const;
     bool mergeStep(const std::string& ai);
     bool mergeSummarize(const std::string& ai, MergeState& m, std::string* why);
     bool mergeOpen(const std::string& ai, MergeState& m, const std::string& summary, std::string* why);

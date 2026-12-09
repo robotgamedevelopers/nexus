@@ -141,6 +141,19 @@ struct Choice {
 Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, const std::vector<Setting>& settings,
                const Catalog& catalog = {});
 
+// What a harness's model catalog (Responder::catalog, its JSON) says: empty for none, or one that says nothing.
+Catalog catalogOf(const std::string& json);
+
+// A session's model and effort as another AI reads them (nexus_bus_status show sessions and who <name>): the session's
+// own, or "default" for the harness's default; each followed, in brackets, by what it runs as when `catalog` says so
+// ("opus (claude-opus-5-5)", "default (high)": the default effort of the model it runs). A default the catalog does not
+// name (the harness picks it) is "default" alone, never a guess. Words only: no tab, newline or carriage return.
+struct SettingWords {
+    std::string model;
+    std::string effort;
+};
+SettingWords settingWords(const Catalog& catalog, std::string_view model, std::string_view effort);
+
 // The new session's name to begin with (Glenn, 2026-12-08: "merged" "(or whatever the AI wants to call it.
 // lowercase)").
 inline constexpr char kMergedName[] = "merged";
