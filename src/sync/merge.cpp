@@ -579,6 +579,12 @@ Effects Run::fail() {
     return out;
 }
 
+void Run::makeFresh() {
+    if (phase_ != Phase::Waiting && phase_ != Phase::Compacting) return;
+    fresh_ = true;
+    if (phase_ == Phase::Compacting) phase_ = Phase::Done;
+}
+
 void Run::restarted() {
     if (phase_ == Phase::Compacting) phase_ = Phase::Waiting;
     passes_ = 0;

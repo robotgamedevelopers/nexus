@@ -218,6 +218,9 @@ public:
     // The merge failed (the store refused a step, the new session was closed, the summary's session went down, ...):
     // every session it archived is loaded back. Nothing once Done or Failed.
     Effects fail();
+    // /clear in the new session (docs/merge.md): the merge goes on as /close all, with no summary: a pass running is
+    // dropped and, every session archived, it is done.
+    void makeFresh();
     // The server started again mid-merge: nothing in memory survived, so a pass started is started again from the
     // transcripts as they stand (never two passes in one server life); what was archived stays archived.
     void restarted();

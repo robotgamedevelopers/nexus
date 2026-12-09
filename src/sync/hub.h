@@ -487,7 +487,6 @@ public:
         std::vector<std::string> leftOut;   // sessions loaded back during the merge, left out of its summary
         std::string waitSaid;        // what the merged session was last told it waits for
         std::vector<std::string> lateBack;  // loaded back while the summary was written: in it, but not their later work
-        bool abandoned = false;      // the person is closing its new session before it finished (mergeAbandon)
     };
     const MergeState* mergeOf(const std::string& ai) const {
         const auto it = merges_.find(ai);
@@ -1157,7 +1156,14 @@ private:
     // A session was archived or closed, or loaded back: a merge it is a source of hears of it at once, and keeps what a
     // restart needs (a source archived while the merge ran and open again later was loaded back).
     void mergeNoteClosed(SessionId id);
-    void mergeAbandon(SessionId id);
+    // /clear in a merge's new session: the merge becomes /close all (its record says so), a pass running is dropped,
+    // held prompts are dropped; the one line to say after the clear.
+    std::string mergeToCloseAll(SessionId made);
+    // Whether session `id` is a merge's new session, under way or with its opening waiting for it to be loaded back:
+    // archived like any tab, the messages moved to it kept with it.
+    bool mergeKeeps(SessionId id) const;
+    // A merge's new session loaded back: an opening that waited for it goes now, and what was held for it.
+    void mergeOpenWaiting(SessionId made);
     void mergeNoteLoaded(SessionId id);
     std::map<std::string, MergeState> merges_;    // by AI: the merge of its sessions under way
     bool mergesResumed_ = false;

@@ -573,11 +573,6 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         return counted(action, "no session " + std::to_string(id) + " to close", why, client);
     if (isPrimary(id) || session->info.aiName == kPrimaryChat)
         return counted(action, "The primary conversation cannot be closed.", why, client);
-    // A merge's new session closed before the merge finished ends the merge as failed first (docs/merge.md), so the
-    // messages it moved there go back and the close goes through; the failure may have archived it already.
-    mergeAbandon(id);
-    session = store_.find(id);
-    if (session == nullptr) return count(action, why, client);
     const auto activity = activity_.find(id);
     const bool working = activity != activity_.end() &&
         (activity->second.first == Activity::Busy || activity->second.first == Activity::Working);
@@ -585,7 +580,10 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     // Messages held for it (its AI off duty, signed out, out of credits: holdReason) would have no session to go to
     // once it is closed: a session with several of its AI's open (AGENTS.md "Sessions") is closed once they went.
     readHeld();
-    const bool holding = std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; });
+    // A merge's new session is archived like any tab, the messages moved there with it: they wait in it, and go when
+    // it is loaded back (docs/merge.md).
+    const bool holding = !mergeKeeps(id) &&
+        std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; });
     if (holding) {
         const std::string refused = "This session was not closed: messages to " + session->info.aiName +
             " are held for it until it can take them. Close it once they arrive.";
@@ -2459,19 +2457,31 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 const bool compact = plan.delivery == policy::Delivery::Compact;
                 // A merge's new session before its opening keeps the prompts held for it by their place in its
                 // transcript (Hub::mergeHold): nothing resets that transcript until the opening has gone.
-                if (mergeHolds(action.session)) {
-                    refused = "This session is being merged: /clear and /compact work once it has opened.";
-                } else if (compact && (session.driver.openTurn || !session.driver.waiting.empty() || !session.queue.empty() ||
-                        !session.driver.continuationPrompt.empty())) {
+                // A merge's new session before its opening: /compact waits (the merge's summary is its context to
+                // come); /clear ends the merge as /close all and clears (Glenn, 2026-12-08: "/clear doesn't cancel the
+                // merge. it clears the current session, and all the sessions that are merging are archived."): no
+                // summary, nothing restored, its held prompts go with the clear, and one line says how many.
+                std::string cancelled;
+                if (mergeHolds(action.session) && compact) {
+                    refused = "This session is being merged: /compact works once it has opened.";
+                } else if (mergeHolds(action.session)) {
+                    cancelled = mergeToCloseAll(action.session);
+                }
+                const StoredSession* now = store_.find(action.session);
+                if (!refused.empty()) {
+                } else if (now == nullptr) {
+                    refused = "This session is gone.";
+                } else if (compact && (now->driver.openTurn || !now->driver.waiting.empty() || !now->queue.empty() ||
+                        !now->driver.continuationPrompt.empty())) {
                     refused = "Finish or stop the current work before changing its context.";
                 } else {
                     DriverState fresh;
-                    fresh.nextTurn = session.driver.nextTurn;
+                    fresh.nextTurn = now->driver.nextTurn;
                     fresh.summary = compact;
-                    auto changes = responder_ ? responder_->resetContext(action.session, session.driver, compact)
+                    auto changes = responder_ ? responder_->resetContext(action.session, now->driver, compact)
                                               : std::vector<SessionChange>{{nullptr, {}, fresh}};
                     if (!compact) {
-                        changes.insert(changes.end(), session.queue.size(), takeQueued());
+                        changes.insert(changes.end(), now->queue.size(), takeQueued());
                         SessionChange reset{};
                         reset.clearTranscript = true;
                         changes.push_back(reset);
@@ -2489,6 +2499,14 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         if (compact)
                             owe(action.session, "The person compacted this conversation at " + utcOf(goalClock_()) + ".",
                                 true);
+                        if (!cancelled.empty()) {
+                            std::string failed;
+                            SessionEntry said{EntryKind::Notice, cancelled, true};
+                            said.answer = true;
+                            if (storeCommit(action.session, {{std::make_shared<const SessionEntry>(std::move(said)), {}}},
+                                            std::string(), 0, &failed))
+                                refresh(action.session);
+                        }
                         refresh(action.session);
                     }
                     return ok;

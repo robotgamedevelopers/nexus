@@ -781,9 +781,9 @@ void hub_close_all_moves_held_mail() {
     CHECK(f.hub.deliverHeld());
 }
 
-// Prompts held for the new session are never lost: when it is archived before its opening (by the person, or to make
-// room for a failure's restore), the failure says each one word for word; a merge that ended before its held prompts
-// went gives them after a restart, each once.
+// Prompts held for the new session are never lost: archived before its opening, the merge goes on in it, and when it is
+// loaded back its opening goes, then them (Glenn, 2026-12-08: closing the Merging tab archives it like any tab, and the
+// merge completes inside it); a merge that ended before its held prompts went gives them after a restart, each once.
 void hub_held_prompts_never_lost() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
@@ -796,10 +796,24 @@ void hub_held_prompts_never_lost() {
     close.session = made;
     close.text = "archive";
     CHECK(f.hub.apply(close));                                           // the person archives it before its opening
-    CHECK(f.hub.mergePhase("ada") == "failed" && f.store.archived(made));    // the merge ends failed, the close goes
-    CHECK(f.store.find(one) != nullptr && f.store.find(two) != nullptr);
-    const auto& said = f.store.find(one)->transcript.back()->text;
-    CHECK(said.find("Not sent") != std::string::npos && said.find("please also check the CI") != std::string::npos);
+    CHECK(f.store.archived(made) && f.hub.mergePhase("ada") == "waiting");    // the merge goes on, in it
+    answer(f.hub, two, "done");
+    CHECK(f.hub.serveMerges() && f.store.archived(one) && f.store.archived(two));
+    const auto* fm = f.hub.mergeOf("ada");
+    CHECK(fm && fm->summary != 0);
+    if (!fm) return;
+    answer(f.hub, fm->summary, "The summary.");
+    CHECK(f.hub.serveMerges() && f.hub.mergePhase("ada") == "done");     // done, its opening waiting for the session
+    for (const auto& [id, text] : f.ai.sends) CHECK(id != made);
+    Action load;
+    load.kind = ActionKind::Load;
+    load.session = made;
+    CHECK(f.hub.apply(load));                                            // loaded back: the opening, then the prompt
+    CHECK(!f.ai.sends.empty() && f.ai.sends.back().first == made &&
+          f.ai.sends.back().second.starts_with("You are ada." + std::to_string(made)) &&
+          f.ai.sends.back().second.find("The summary.") != std::string::npos);
+    CHECK((f.ai.queues == std::vector<std::pair<SessionId, std::string>>{{made, "please also check the CI"}}));
+    CHECK(f.store.archived(one) && f.store.archived(two));               // nothing restored
     // After a restart, an ended merge's held prompts that had not gone, go, once.
     Fixture g;
     const SessionId a = g.session();
@@ -954,8 +968,9 @@ bool holds(const MemoryStore& store, SessionId id) {
     return false;
 }
 
-// Closing a merge's new session that holds moved messages goes through: the merge ends failed, the messages go back to
-// their session, and the failure says so; a crash between the two steps of a move never gives a message twice.
+// Archiving a merge's new session that holds moved messages goes through, the merge going on and the messages kept with
+// it; a real failure gives them back to their session and says so; a crash between the two steps of a move never gives
+// a message twice.
 void hub_moved_mail_goes_back() {
     Fixture f;
     Action c;
@@ -974,14 +989,24 @@ void hub_moved_mail_goes_back() {
     f.prompt(one, "/merge");
     const SessionId made = f.hub.mergeOf("ada")->made;
     CHECK(f.store.archived(one) && holds(f.store, made) && !holds(f.store, one));
+    Action load;
+    load.kind = ActionKind::Load;
     Action close;
     close.kind = ActionKind::Close;
     close.session = made;
     close.text = "archive";
-    CHECK(f.hub.apply(close));                      // never trapped by the moved message
-    CHECK(f.store.archived(made) && f.hub.mergePhase("ada") == "failed");
+    CHECK(f.hub.apply(close));                      // archived like any tab, the moved message with it
+    CHECK(f.store.archived(made) && f.hub.mergePhase("ada") == "waiting" && holds(f.store, made));
+    load.session = made;
+    CHECK(f.hub.apply(load));                       // back: still the merge's, still holding the message
+    // A real failure (the pass's driver goes down) gives the message back to its session, said in the failure.
+    answer(f.hub, two, "done");
+    CHECK(f.hub.serveMerges() && f.hub.mergeOf("ada") && f.hub.mergeOf("ada")->summary != 0);
+    if (!f.hub.mergeOf("ada")) return;
+    CHECK(f.hub.setActivity(f.hub.mergeOf("ada")->summary, Activity::Down) && f.hub.serveMerges());
+    CHECK(f.hub.mergePhase("ada") == "failed");
     CHECK(f.store.find(one) != nullptr && holds(f.store, one) && !holds(f.store, made));
-    CHECK(f.store.find(one)->transcript.back()->text.find("went back to them: ada." + std::to_string(one)) !=
+    CHECK(f.store.find(made)->transcript.back()->text.find("went back to them: ada." + std::to_string(one)) !=
           std::string::npos);
     // A restart reads it held in one again; given when the AI can take it, once.
     Hub& again = f.restart();
@@ -1023,15 +1048,15 @@ void hub_model_limit_wait_is_said() {
     CHECK(said.find("its turn is running") == std::string::npos);
 }
 
-// /clear and /compact wait in a session being merged (its held prompts are kept by place); a session loaded back while
-// the summary is written is named so in the opening; every session loaded back fails the merge with words.
+// /compact waits in a session being merged; a session loaded back while the summary is written is named so in the
+// opening; every session loaded back fails the merge with words.
 void hub_clear_late_back_and_all_back() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
     f.prompt(two, "working");
     f.prompt(one, "/merge");
     const SessionId made = f.hub.mergeOf("ada")->made;
-    (void)f.tryPrompt(made, "/clear");
+    (void)f.tryPrompt(made, "/compact");
     CHECK(f.store.find(made)->transcript.back()->text.find("being merged") != std::string::npos);
     answer(f.hub, two, "done");
     CHECK(f.hub.serveMerges() && f.hub.mergeOf("ada") && f.hub.mergeOf("ada")->run.phase() == merge::Phase::Compacting);
@@ -1061,6 +1086,46 @@ void hub_clear_late_back_and_all_back() {
     (void)g.hub.serveMerges();
     CHECK(g.hub.mergePhase("ada") == "failed");
     CHECK(g.store.find(gm) && g.store.find(gm)->transcript.back()->text.find("nothing to merge") != std::string::npos);
+}
+
+// /clear in a merging session ends the merge as /close all (Glenn, 2026-12-08: "/clear doesn't cancel the merge. it
+// clears the current session, and all the sessions that are merging are archived."): no summary pass, nothing
+// restored, a busy session archived once its turn ends, the held prompts dropped with one line saying how many; in a
+// waiting merge and in one whose pass runs.
+void hub_clear_ends_as_close_all() {
+    for (bool compacting : {false, true}) {
+        Fixture f;
+        const SessionId one = f.session(), two = f.session();
+        f.prompt(two, "working");
+        f.prompt(one, "/merge");
+        const SessionId made = f.hub.mergeOf("ada")->made;
+        f.prompt(made, "held one");
+        f.prompt(made, "held two");
+        if (compacting) {
+            answer(f.hub, two, "done");
+            CHECK(f.hub.serveMerges() && f.hub.mergeOf("ada")->run.phase() == merge::Phase::Compacting);
+        }
+        const SessionId pass = compacting ? f.hub.mergeOf("ada")->summary : 0;
+        CHECK(f.tryPrompt(made, "/clear"));
+        const auto* s = f.store.find(made);
+        CHECK(s && s->transcript.size() == 1 &&
+              s->transcript[0]->text == "/clear ended the merge as /close all: its sessions stay archived; 2 held prompts "
+                                        "dropped.");
+        CHECK(f.store.archived(one));
+        if (!compacting) {
+            CHECK(f.store.find(two) != nullptr && f.hub.mergeOf("ada") && f.hub.mergeOf("ada")->run.fresh());
+            answer(f.hub, two, "done");
+            CHECK(f.hub.serveMerges());
+        } else {
+            CHECK(f.store.archived(pass));
+        }
+        CHECK(f.store.archived(two) && f.hub.mergePhase("ada") == "done" && !f.hub.mergeOf("ada"));
+        for (const auto& [id, text] : f.ai.sends) CHECK(!text.starts_with("You are"));
+        if (!compacting) for (const auto& [id, text] : f.ai.sends) CHECK(!text.starts_with("[nexus: /merge]"));
+        CHECK(f.ai.queues.empty());                                     // the held prompts went with the clear
+        f.prompt(made, "after");                                        // an ordinary session now
+        CHECK(f.ai.sends.back().first == made && f.ai.sends.back().second == "after");
+    }
 }
 
 // Every entry the hub stores carries its time.
@@ -1129,6 +1194,8 @@ int main() {
     hub_model_limit_wait_is_said();
     std::fprintf(stderr, "- hub_clear_late_back_and_all_back\n");
     hub_clear_late_back_and_all_back();
+    std::fprintf(stderr, "- hub_clear_ends_as_close_all\n");
+    hub_clear_ends_as_close_all();
     std::fprintf(stderr, "- entries_carry_their_time\n");
     entries_carry_their_time();
     if (failures) {
