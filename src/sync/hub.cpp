@@ -5782,7 +5782,7 @@ void Hub::blankSlate(const std::string& ai) {
     const std::size_t wakes = responder_ != nullptr ? responder_->cancelSelfWakes(ai) : 0;
     for (const SessionId id : sessions) refresh(id);
     friendsChanged();
-    logQuiet(sessions.empty() ? 0 : sessions.front(), ai, "blank slate: " + std::to_string(sessions.size()) +
+    if (quietLog_) quietLog_(ai + ": blank slate: " + std::to_string(sessions.size()) +
              " session(s) stopped, " + std::to_string(queued) + " queued prompt(s) dropped, " +
              std::to_string(wakes) + " self-wake(s) cancelled, " + std::to_string(dropped) +
              " declaration(s) dropped (a remote nexus_ssh job keeps running: nexus_ssh has no verb that stops one)");
