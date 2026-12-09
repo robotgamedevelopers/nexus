@@ -1087,7 +1087,9 @@ def walk_cache(registry):
     """Where the walk keeps its short caches (tailscale's state, the harness CLIs a machine has): the server's own
     directory the vault binding's slot is under (<root>/vault/<ai>/<slot>, as a local fleet job's), or None."""
     if registry and len(registry) >= 2 and Path(registry[1]).parent.parent.name == "vault":
-        return Path(registry[1]).parents[2] / "fleet-walk"
+        root = Path(registry[1]).parents[2]
+        if root.is_dir():  # the server's own directory, not a binding's shape alone
+            return root / "fleet-walk"
     return None
 
 

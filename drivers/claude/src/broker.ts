@@ -259,11 +259,11 @@ export function startAgentSweeper(getContext: () => AgentContext | undefined,
 
 /** nexus_agent as a tool of the in-process nexus MCP server: one call per process of the RPC runtime's agent_tool. */
 export function agentTool(getContext: () => AgentContext | undefined, run: BrokerRun = runAgent) {
-    startAgentSweeper(getContext);
     return tool(...served('nexus_agent'), async args => {
         const context = getContext();
         if (!context) return {isError: true, content: [{type: 'text' as const, text: 'nexus_agent needs a named AI session'}]};
-        startAgentSweeper(() => context);  // the binding may come after the server was made (a later server line)
+        // At its first call: the binding (the vault) comes with the server's line, after the MCP server was made.
+        startAgentSweeper(() => context);
         const r = await run(JSON.stringify({name: 'nexus_agent', arguments: args, ai: context.ai, home: context.home,
             registry: context.registry ?? null, admin: context.admin, ...(context.tmp === undefined ? {} : {tmp: context.tmp})}),
             brokerTimeoutMs('nexus_agent', args));

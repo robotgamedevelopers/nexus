@@ -52,7 +52,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { novaTools, type NovaContext } from './nova.js';
-import { agentTool, brokerTools, type AgentContext, type BrokerContext } from './broker.js';
+import { agentTool, brokerTools, startAgentSweeper, type AgentContext, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -1545,6 +1545,10 @@ export class Driver {
                         ...(m.cairnSession ? {args: [m.cairnSession, ...(m.cairnPrevious ? [m.cairnPrevious] : [])]} : {})} : undefined;
                     this.fleetConfig = m.fleetConfig && m.fleetStore && m.toolPrincipal ? {helper: m.fleetConfig, store: m.fleetStore, principal: m.toolPrincipal, project: this.args.cwd, ...(m.fleetScope ? {scope:m.fleetScope} : {})} : undefined;
                     this.vault = m.vault && m.vaultContext ? {helper: m.vault, store: m.vaultContext, project: this.args.cwd} : undefined;
+                    // nexus_agent's sweeper, from the server's line: every driver sweeps every AI's runs now and every
+                    // ten minutes, whatever its AI does (broker.ts startAgentSweeper, agent_run.py sweep).
+                    if (this.vault) startAgentSweeper(() => ({ai: '', home: this.args.cwd, admin: false,
+                        registry: [this.vault?.helper ?? '', this.vault?.store ?? '']}));
                     this.sprint = m.sprint && m.sprintServices && m.toolPrincipal ? {helper: m.sprint, principal: m.toolPrincipal, services: m.sprintServices, project: this.args.cwd, ...(this.args.noSandbox ? {admin: true} : {})} : undefined;
                     this.toolkit = m.toolkit;
                     this.toolPrincipal = m.toolPrincipal;
