@@ -353,7 +353,7 @@ void test('the machine tool is run on a copy in a folder of its own: sips on mac
     assert.equal(systemScaler(null), null);
 });
 
-void test('on macOS, sips scales the real screenshot to fit', { skip: process.platform !== 'darwin' && 'sips is macOS only' }, async () => {
+void test('the machine\'s own scaler (sips on macOS; ImageMagick, else TypeScript, elsewhere) fits the real screenshot', async () => {
     const files = memory({ ...base, [`/work/incoming/${kHex}/pasted-image.png`]: { bytes: kScreenshot } });
     const images = await promptImages(`incoming/${kHex}/pasted-image.png`, '/work', files, hostScaler());
     assert.deepEqual(images.refused, []);

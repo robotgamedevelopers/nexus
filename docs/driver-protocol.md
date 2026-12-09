@@ -302,13 +302,26 @@ is a bad line: the driver refuses it (`protocol`) and exits, as for any other ba
 
 A prompt can name images the person pasted: the window uploads each before it sends the prompt, and the prompt holds
 its path relative to `--cwd`, `incoming/<24 lowercase hex digits>/<name>` (docs/policy.md). The protocol carries the
-path alone, never the bytes. A driver whose harness takes images reads each such path the prompt names, from inside
-the real `--cwd` only (not through a symlink, a regular file of one name), and gives each that is a PNG, JPEG, GIF or
-WebP by its magic bytes to the harness as an image with the prompt, keeping the path in the prompt's text. One it
-does not give (past its harness's size, side or count, damaged, or a harness that takes none) it names in the prompt's
-text with the reason, and tells the person with an `error` without a `turn` (code `other`), which the server shows as
-a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/nexus_rpc/backends.py`) take at most
-20 images of at most 3.75 MiB and 8000 pixels a side. Nothing in the protocol changes, and the version stays 1.
+path alone, never the bytes. A driver whose harness takes images reads each such path the prompt (or a steer) names,
+from inside the real `--cwd` only (not through a symlink, a regular file of one name), and gives each that is a PNG,
+JPEG, GIF or WebP by its magic bytes to the harness as an image with the prompt, keeping the path in the prompt's text.
+
+A large image is never refused for its size (Glenn, 2026-12-09: "I need to be able to paste large images!"). One past
+the limits is scaled down, in memory, to fit every limit that applies, and the scaled copy is given; the file stays
+the original, and the prompt's text tells the AI it saw a scaled copy, of what size. The limits: 2000 pixels a side
+(the API's limit for each image once a request holds more than 20 images, which a long conversation reaches; Claude
+Code scales its own pastes to it), 3.75 MiB an image (5 MB of base64), and a prompt's images together within 16 MiB,
+each image's share of it its budget, so a prompt of 20 images stays well inside the API's 32 MB a request. A PNG,
+GIF or WebP is scaled to a PNG at 2000 a side; one still too large is tried as a JPEG at that side, then smaller until
+it fits; a JPEG stays a JPEG. The scaling is the machine's own image tool's: sips on macOS, else ImageMagick (`magick`
+or `convert`); the Claude driver also scales a PNG in TypeScript alone, and the rpc drivers use Pillow when it is
+installed. The tool reads a copy in a folder of the driver's own, never the AI's file.
+
+One the driver does not give (damaged, one no tool on the machine can read or scale, past the 32 MiB a paste may be,
+past the 20 a prompt gives, or a harness that takes none) it names in the prompt's text with the reason, and tells
+the person with an `error` without a `turn` (code `other`), which the server shows as a notice (`image_not_seen`).
+The reference drivers are `drivers/claude/src/images.ts` (with `png.ts`) and `drivers/rpc/nexus_rpc/image_fit.py`
+(read by `backends.py`). Nothing in the protocol changes, and the version stays 1.
 
 ## Server to driver
 

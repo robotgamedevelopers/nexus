@@ -17,6 +17,7 @@ from .catalog import (account_lock, account_path, acp_models, acp_option, acp_va
                       listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
+from . import image_fit
 from .codex_account import PERSONAL_PAID_PLANS
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
@@ -364,11 +365,18 @@ def text(value):
 
 # Images the person pasted (docs/driver-protocol.md "Pasted images"), as drivers/claude/src/images.ts reads them: each
 # `incoming/<24 hex>/<name>` the prompt names, from the real --cwd alone, a regular file of one name that is a PNG,
-# JPEG, GIF or WebP by its bytes, within the caps; the path stays in the text.
+# JPEG, GIF or WebP by its bytes; one past the limits scaled down to fit them (image_fit.py); the path stays in the text.
 INCOMING = re.compile(r"(?:^|[^A-Za-z0-9_./-])incoming/([0-9a-f]{24})/")
-IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
-IMAGE_SIDE = 8000
+IMAGE_BYTES = image_fit.IMAGE_BYTES
 IMAGE_COUNT = 20
+_SCALER = []
+
+
+def host_scaler():
+    """The machine's image tool (image_fit.system_scaler), found once."""
+    if not _SCALER:
+        _SCALER.append(image_fit.system_scaler())
+    return _SCALER[0]
 
 
 def image_type(data):
@@ -423,19 +431,21 @@ def image_extent(data, kind):
     return None
 
 
-def pasted_images(prompt, cwd):
-    """[(relative path, media type, bytes)] of the images to give with `prompt`, and why each other pasted image is not.
-    The AI may change its workspace while this reads: each folder is held by descriptor, never through a link, and each
-    file opened once, never through a link, and checked and read (at most one byte past the cap) on that handle."""
-    images, refused = [], []
+def pasted_images(prompt, cwd, scale=None):
+    """[(relative path, media type, bytes)] of the images to give with `prompt`, why each other pasted image is not,
+    and what the AI is told of each given scaled. Each is fitted to every limit (image_fit.fit_image) by `scale`
+    (the machine's tool when None), its budget its share of image_fit.PROMPT_IMAGE_BYTES. The AI may change its
+    workspace while this reads: each folder is held by descriptor, never through a link, and each file opened once,
+    never through a link, and checked and read (at most one byte past the cap) on that handle."""
+    images, refused, scaled = [], [], []
     try:
         root = Path(cwd).resolve(strict=True)
     except OSError:
-        return images, refused
+        return images, refused, scaled
     starts = {}
     for m in INCOMING.finditer(prompt):
         starts.setdefault(m.group(1), []).append(m.start() + m.group(0).index("incoming/"))
-    named, folders = [], {}
+    named, folders, read = [], {}, []
     held = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         for hex_name, at in starts.items():
@@ -462,48 +472,61 @@ def pasted_images(prompt, cwd):
                     st = os.fstat(f.fileno())
                     if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                         continue
-                    data = f.read(IMAGE_BYTES + 1)
+                    data = f.read(image_fit.PASTE_BYTES + 1)
             except OSError:
                 continue
             kind = image_type(data)
             if kind is None:
                 continue
-            if len(data) > IMAGE_BYTES:
-                refused.append(f"{relative} is {st.st_size} bytes, past the {IMAGE_BYTES} an image may be")
+            if len(data) > image_fit.PASTE_BYTES:
+                refused.append(f"{relative} is {st.st_size} bytes, past the {image_fit.PASTE_BYTES} a pasted file may be")
                 continue
             size = image_extent(data, kind)
             if not size or not size[0] or not size[1]:
                 refused.append(f"{relative} is a damaged {kind[6:].upper()}: no size could be read")
-            elif max(size) > IMAGE_SIDE:
-                refused.append(f"{relative} is {size[0]} x {size[1]} pixels, past the {IMAGE_SIDE} a side an image may be")
-            elif len(images) >= IMAGE_COUNT:
+            elif len(read) >= IMAGE_COUNT:
                 refused.append(f"{relative} is past the {IMAGE_COUNT} images one prompt gives")
             else:
-                images.append((relative, kind, data))
+                read.append((relative, kind, data, size))
     finally:
         for fd in folders.values():
             os.close(fd)
-    return images, refused
+    if scale is None and any(max(size) > image_fit.FIT_SIDE or len(data) > image_fit.IMAGE_BYTES
+                             for _, _, data, size in read):
+        scale = host_scaler()
+    budget = min(image_fit.IMAGE_BYTES, image_fit.PROMPT_IMAGE_BYTES // max(1, len(read)))
+    for relative, kind, data, size in read:
+        fit = image_fit.fit_image(data, kind, size, budget, scale, image_type, image_extent)
+        if isinstance(fit, str):
+            refused.append(f"{relative} could not be given as an image: {fit}")
+            continue
+        out, out_kind, out_size, was_scaled = fit
+        if was_scaled:
+            scaled.append(f"{relative} is {size[0]} x {size[1]} pixels and {len(data)} bytes; it was attached scaled to "
+                          f"{out_size[0]} x {out_size[1]} ({out_kind[6:].upper()}, {len(out)} bytes), "
+                          "and the file is the original")
+        images.append((relative, out_kind, out))
+    return images, refused, scaled
 
 
 def with_images(turn, takes_images, prompt=None):
-    """The prompt's text, with a line for each pasted image not given as one; and the images to give. Each one not
-    given is also told to the person, as a notice (an error line with no turn)."""
+    """The prompt's text, with a line for each pasted image given scaled and each not given as one; and the images to
+    give. Each one not given is also told to the person, as a notice (an error line with no turn)."""
     source = turn.prompt if prompt is None else prompt
-    images, refused = pasted_images(source, turn.args.cwd)
+    images, refused, scaled = pasted_images(source, turn.args.cwd)
     if images and not takes_images:
         refused += [f"{relative}: this harness takes no images from nexus" for relative, _, _ in images]
-        images = []
+        images, scaled = [], []
     for why in refused:
         emit_notice(f"A pasted image was not given to {turn.harness} as an image: {why}.")
-    notes = "".join(
+    notes = "".join(f"\n(nexus: {why}.)" for why in scaled) + "".join(
         f"\n(nexus: {why}; it was not attached as an image. Open the file to see it.)" for why in refused)
     return source + ("\n" + notes if notes else ""), images
 
 
 def emit_notice(cause):
     from .driver import emit
-    emit("error", code="other", cause=cause, fix="The AI was told the file's path; paste a smaller image to have it seen as one.")
+    emit("error", code="other", cause=cause, fix="The AI was told the file's path and why.")
 
 
 async def session(call, fresh, resume, session_id, notify, began=None):

@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from nexus_rpc import account_runtime, backends, driver, reach
+from nexus_rpc import account_runtime, backends, driver, image_fit, reach
 
 
 def alive(pid):
@@ -1976,7 +1976,7 @@ class Protocol(unittest.TestCase):
             with self.subTest(h=h), self.driver(h) as (p, account):
                 root = account.parents[4]
                 for folder, name, data in ((shown, "pasted-image.png", png),
-                                           (big, "huge.png", png + bytes(backends.IMAGE_BYTES)),
+                                           (big, "huge.png", SCREENSHOT),
                                            ("ef" * 12, "notes.txt", b"a pasted text, left as its path")):
                     (root / "workspace" / "incoming" / folder).mkdir(parents=True)
                     (root / "workspace" / "incoming" / folder / name).write_bytes(data)
@@ -1989,20 +1989,33 @@ class Protocol(unittest.TestCase):
                     events.append(self.read(p))
                 self.assertEqual(events[-1]["outcome"], "ok", events)
                 seen = json.loads(next(root.rglob("images.json")).read_text())
-                b64 = base64.b64encode(png).decode("ascii")
                 notices = [e["cause"] for e in events if e["kind"] == "error"]
                 self.assertTrue(all("turn" not in e for e in events if e["kind"] == "error"))
-                self.assertTrue(any(f"incoming/{big}/huge.png is " in n for n in notices), notices)
-                self.assertIn(f"(nexus: incoming/{big}/huge.png is ", seen["text"])
                 self.assertTrue(seen["text"].startswith(prompt))
                 # Every harness takes a pasted image as an image: none is left as its path alone.
                 self.assertFalse(any("takes no images" in n for n in notices), notices)
-                if h == "muse":
-                    self.assertEqual(seen["images"], [f"image/png;1x1;{b64}"])
-                elif h == "codex":
-                    self.assertEqual(seen["images"], [f"data:image/png;base64,{b64}"])
+                # The 3292 x 1176 screenshot goes as an image too, scaled to 2000 x 714, where the machine has a tool
+                # to scale it; where it has none, the AI and the person are told so.
+                if image_fit.system_scaler() is None:
+                    self.assertTrue(any(f"incoming/{big}/huge.png could not be given" in n for n in notices), notices)
+                    given = [png]
                 else:
-                    self.assertEqual(seen["images"], [f"image/png;{b64}"])
+                    self.assertEqual(notices, [])
+                    self.assertIn(f"(nexus: incoming/{big}/huge.png is 3292 x 1176 pixels and 546862 bytes; "
+                                  "it was attached scaled to 2000 x 714 (PNG, ", seen["text"])
+                    self.assertEqual(len(seen["images"]), 2)
+                    scaled = base64.b64decode(seen["images"][1].rsplit(";", 1)[-1].rsplit(",", 1)[-1])
+                    self.assertEqual(backends.image_extent(scaled, "image/png"), (2000, 714))
+                    self.assertLessEqual(len(scaled), backends.IMAGE_BYTES)
+                    given = [png, scaled]
+                b64s = [base64.b64encode(g).decode("ascii") for g in given]
+                if h == "muse":
+                    self.assertEqual(seen["images"], [f"image/png;{w}x{hh};{b}" for b, (w, hh)
+                                                      in zip(b64s, [(1, 1), (2000, 714)])])
+                elif h == "codex":
+                    self.assertEqual(seen["images"], [f"data:image/png;base64,{b}" for b in b64s])
+                else:
+                    self.assertEqual(seen["images"], [f"image/png;{b}" for b in b64s])
 
     def test_pasted_images_reach_antigravity_on_steered_prompt(self):
         png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
@@ -2020,6 +2033,44 @@ class Protocol(unittest.TestCase):
             b64 = base64.b64encode(png).decode("ascii")
             steered_imgs = [json.loads(line) for line in (account / "steered-images.jsonl").read_text().splitlines()]
             self.assertEqual(steered_imgs, [[f"image/png;{b64}"]])
+
+
+SCREENSHOT = (Path(__file__).resolve().parent.parent / "claude" / "test" / "fixtures"
+              / "pasted-screenshot-3292x1176.png").read_bytes()
+
+
+def png_of(w, h):
+    """A 1 x 1 PNG's bytes with the header saying `w` x `h`."""
+    b = bytearray(PastedImages.PNG)
+    b[16:20], b[20:24] = w.to_bytes(4, "big"), h.to_bytes(4, "big")
+    return bytes(b)
+
+
+def fake_scaler(size=100, calls=None):
+    """A scaler that writes a header-only image of the size asked for, `size` bytes long (or size(side, to))."""
+    def scale(data, kind, side, to):
+        if calls is not None:
+            calls.append(f"{kind}>{to}@{side}")
+        w, h = image_fit.fitted(backends.image_extent(data, kind) or (1, 1), side)
+        n = size(side, to) if callable(size) else size
+        if to == "image/png":
+            head = png_of(w, h)
+        else:
+            head = bytes([0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8]) + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\x03"
+        return head + bytes(max(0, n - len(head)))
+    return scale
+
+
+def assert_within_limits(case, images):
+    total = 0
+    for _, kind, data in images:
+        case.assertEqual(backends.image_type(data), kind)
+        size = backends.image_extent(data, kind)
+        case.assertTrue(size and min(size) > 0 and max(size) <= image_fit.FIT_SIDE, size)
+        case.assertLessEqual(len(data), backends.IMAGE_BYTES)
+        total += len(data)
+    case.assertLessEqual(total, image_fit.PROMPT_IMAGE_BYTES)
+    case.assertLessEqual(len(images), backends.IMAGE_COUNT)
 
 
 class PastedImages(unittest.TestCase):
@@ -2040,9 +2091,9 @@ class PastedImages(unittest.TestCase):
             (folder / "pasted-image.png").symlink_to(outside)
             looked = os.lstat(outside)
             with patch.object(Path, "lstat", lambda self: looked):
-                images, refused = backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png",
-                                                         root / "workspace")
-            self.assertEqual((images, refused), ([], []))
+                images, refused, scaled = backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png",
+                                                                 root / "workspace")
+            self.assertEqual((images, refused, scaled), ([], [], []))
 
     def test_a_folder_that_is_a_link_is_not_read(self):
         with tempfile.TemporaryDirectory() as root:
@@ -2053,25 +2104,99 @@ class PastedImages(unittest.TestCase):
             (root / "workspace" / "incoming").mkdir(parents=True)
             (root / "workspace" / "incoming" / ("ab" * 12)).symlink_to(real)
             self.assertEqual(backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png", root / "workspace"),
-                             ([], []))
+                             ([], [], []))
             (root / "workspace" / "incoming" / ("ab" * 12)).unlink()
             (root / "workspace" / "incoming").rmdir()
             (root / "other" / ("ab" * 12)).mkdir(parents=True)
             (root / "other" / ("ab" * 12) / "pasted-image.png").write_bytes(self.PNG)
             (root / "workspace" / "incoming").symlink_to(root / "other")
             self.assertEqual(backends.pasted_images(f"see incoming/{'ab' * 12}/pasted-image.png", root / "workspace"),
-                             ([], []))
+                             ([], [], []))
 
-    def test_an_image_past_the_cap_is_read_only_to_the_cap(self):
+    def test_a_file_past_what_a_paste_may_be_is_read_only_to_the_cap(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
             folder = root / "incoming" / ("ab" * 12)
             folder.mkdir(parents=True)
-            (folder / "huge.png").write_bytes(self.PNG + bytes(2 * backends.IMAGE_BYTES))
-            images, refused = backends.pasted_images(f"see incoming/{'ab' * 12}/huge.png", root)
+            (folder / "huge.png").write_bytes(self.PNG + bytes(image_fit.PASTE_BYTES))
+            images, refused, _ = backends.pasted_images(f"see incoming/{'ab' * 12}/huge.png", root, fake_scaler())
             self.assertEqual(images, [])
+            self.assertEqual(refused, [f"incoming/{'ab' * 12}/huge.png is {len(self.PNG) + image_fit.PASTE_BYTES} "
+                                       "bytes, past the 33554432 a pasted file may be"])
+
+    def workspace(self, root, files):
+        for i, (name, data) in enumerate(files):
+            folder = root / "incoming" / f"{i + 1:024x}"
+            folder.mkdir(parents=True)
+            (folder / name).write_bytes(data)
+        return " ".join(f"incoming/{i + 1:024x}/{name}" for i, (name, _) in enumerate(files))
+
+    def test_a_large_image_is_scaled_to_fit_and_given_only_an_unreadable_one_is_not(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            prompt = self.workspace(root, [("big.png", self.PNG + bytes(backends.IMAGE_BYTES)),
+                                           ("wide.png", png_of(9000, 10)), ("broken.png", self.PNG[:12]),
+                                           ("small.png", self.PNG)])
+            images, refused, scaled = backends.pasted_images(prompt, root, fake_scaler())
+            self.assertEqual([r.split("/")[-1] for r, _, _ in images], ["big.png", "wide.png", "small.png"])
+            self.assertEqual([backends.image_extent(d, k) for _, k, d in images], [(1, 1), (2000, 2), (1, 1)])
             self.assertEqual(len(refused), 1)
-            self.assertIn("past the", refused[0])
+            self.assertIn("broken.png is a damaged PNG", refused[0])
+            self.assertEqual(len(scaled), 2)
+            self.assertRegex(scaled[1], r"wide\.png is 9000 x 10 pixels and \d+ bytes; it was attached scaled to "
+                                        r"2000 x 2 \(PNG, 100 bytes\), and the file is the original")
+            assert_within_limits(self, images)
+
+    def test_fitting_goes_png_then_jpeg_then_smaller(self):
+        calls = []
+        scale = fake_scaler(lambda side, to: side * side + 1 if to == "image/png" else side * side // 2, calls)
+        out, kind, size, was = image_fit.fit_image(png_of(4096, 4096) + bytes(13_000_000), "image/png", (4096, 4096),
+                                                   backends.IMAGE_BYTES, scale, backends.image_type,
+                                                   backends.image_extent)
+        self.assertTrue(was)
+        self.assertEqual(kind, "image/jpeg")
+        self.assertLessEqual(len(out), backends.IMAGE_BYTES)
+        self.assertEqual(calls[:2], ["image/png>image/png@2000", "image/png>image/jpeg@2000"])
+        # With no tool on the machine, a large image cannot be scaled, and says so; one that fits goes as it is.
+        self.assertEqual(image_fit.fit_image(png_of(4096, 10), "image/png", (4096, 10), backends.IMAGE_BYTES, None,
+                                             backends.image_type, backends.image_extent),
+                         "this machine has no image tool to scale it (sips, Pillow or ImageMagick)")
+        self.assertEqual(image_fit.fit_image(self.PNG, "image/png", (1, 1), backends.IMAGE_BYTES, None,
+                                             backends.image_type, backends.image_extent), (self.PNG, "image/png", (1, 1), False))
+
+    def test_many_large_images_in_a_prompt_all_fit_and_twenty_go(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            prompt = self.workspace(root, [("p.png", png_of(3292, 1176) + bytes(4_000_000))] * 25)
+            images, refused, scaled = backends.pasted_images(prompt, root, fake_scaler(lambda side, to: side * side // 4))
+            self.assertEqual(len(images), 20)
+            self.assertEqual(len(scaled), 20)
+            self.assertEqual(len(refused), 5)
+            self.assertIn("past the 20 images", refused[0])
+            assert_within_limits(self, images)
+
+    def test_the_machine_tool_runs_on_a_copy(self):
+        runs = []
+
+        def run(argv):
+            runs.append((argv, Path(next(a for a in argv if "/in." in a).removesuffix("[0]")).read_bytes()))
+            return False
+        self.assertIsNone(image_fit.system_scaler("/usr/bin/sips", run)(self.PNG, "image/png", 2000, "image/jpeg"))
+        self.assertIsNone(image_fit.system_scaler("/usr/bin/magick", run)(self.PNG, "image/webp", 1500, "image/png"))
+        self.assertEqual(runs[0][0][:8], ["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z"])
+        self.assertEqual(runs[0][1], self.PNG)
+        self.assertRegex(" ".join(runs[1][0]), r"in\.webp\[0\] -auto-orient -resize 1500x1500> .*out\.png$")
+        self.assertIsNone(image_fit.system_scaler(""))
+
+    def test_the_real_screenshot_is_scaled_by_the_machine_tool(self):
+        # sips, on the Mac runner (.github/python-mac-tests.txt): a Linux runner need not have an image tool.
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            prompt = self.workspace(root, [("pasted-image.png", SCREENSHOT)])
+            images, refused, scaled = backends.pasted_images(prompt, root)
+            self.assertEqual(refused, [])
+            self.assertEqual([backends.image_extent(d, k) for _, k, d in images], [(2000, 714)])
+            assert_within_limits(self, images)
 
 
 class ChildLabels(unittest.TestCase):
