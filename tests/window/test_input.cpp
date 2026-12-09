@@ -228,6 +228,7 @@ struct Harness {
     PrVec2 extent{1000, 780};
     int hides = 0;      // hide requests reaching the host seam (View::hide), which the overlay connects to hideOverlay
     int stops = 0;      // stop requests (View::stop)
+    int stopAlls = 0;   // /stop all requests (View::stopAll)
     int quits = 0;      // /quit requests (View::quit), which main.cpp connects to stopping the app loop
     int saves = 0;      // tab order saves asked for after a move (View::moved)
     uint32_t rounds = 8; // the most rounds a frame runs
@@ -252,6 +253,7 @@ struct Harness {
         view.extent = PrVec2{1000, 780};
         view.hide = [this] { ++hides; };
         view.stop = [this] { ++stops; };
+        view.stopAll = [this] { ++stopAlls; };
         view.quit = [this] { ++quits; };
         view.moved = [this] { ++saves; };
         // Pictures load at once, inside the round that wants them, so that a test that is not about loads sees each
@@ -954,6 +956,15 @@ void typedStopTargetsActiveTurn() {
     h.enter();
     h.frame();
     CHECK(h.stops == 2);
+    // /stop all stops every session of the AI (View::stopAll), never only the shown one; other words stay /stop.
+    h.type(" /stop  all ");
+    h.enter();
+    h.frame();
+    CHECK(h.stopAlls == 1 && h.stops == 2 && h.active().draft.empty());
+    h.type("/stop now");
+    h.enter();
+    h.frame();
+    CHECK(h.stopAlls == 1 && h.stops == 3);
 }
 
 // /quit asks this window alone to quit (View::quit): no message is sent or held, the draft is cleared, and it is
