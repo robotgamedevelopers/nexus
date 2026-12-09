@@ -33,6 +33,33 @@ SessionChange takeQueued() {
     return c;
 }
 
+DriverState blankDriverState(const DriverState& state) {
+    DriverState out = state;
+    out.waiting.clear();
+    out.waitingGoals.clear();
+    for (std::size_t i = 0; i < state.waiting.size(); ++i) {
+        if (!busPrompt(state.waiting[i])) continue;
+        if (std::find(state.waitingGoals.begin(), state.waitingGoals.end(), i) != state.waitingGoals.end())
+            out.waitingGoals.push_back(out.waiting.size());
+        out.waiting.push_back(state.waiting[i]);
+    }
+    if (out.openTurn == 0) {
+        out.continuationPrompt.clear();
+        out.goalTurn = false;
+        out.exhaustedAccounts.clear();
+        out.modelLimitPending = false;
+    }
+    out.queuedGoals.clear();
+    return out;
+}
+
+std::vector<SessionChange> Responder::blankSlate(SessionId id, std::size_t queued, const DriverState& state) {
+    auto changes = stop(id);
+    changes.insert(changes.end(), queued, takeQueued());
+    if (DriverState after = blankDriverState(state); !(after == state)) changes.push_back({nullptr, {}, std::move(after)});
+    return changes;
+}
+
 SessionChange infoChange(SessionInfo info) {
     SessionChange c;
     c.info = std::move(info);
@@ -449,8 +476,33 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     if (action.kind == ActionKind::ResolveLimit)
         return resolveLimit(action, why, client);
-    if (action.kind == ActionKind::Close)
-        return closeSession(action, why, client);
+    if (action.kind == ActionKind::Close) {
+        // The person closing the AI's last open session tab (Command-W, a confirmed /close) is the blank slate
+        // (blankSlate); one tab of several is the close alone. /close all and /merge close their sessions themselves
+        // (hub_merge.cpp), never through here.
+        const StoredSession* closing = store_.find(action.session);
+        const std::string ai = closing != nullptr ? closing->info.aiName : std::string();
+        // Another AI's messages waiting for its next turn, which the archive would keep there: carried by the blank
+        // slate to the session that remains, when this is the AI's last.
+        std::vector<CarriedMail> carried;
+        if (closing != nullptr) {
+            for (const std::string& prompt : closing->driver.waiting) {
+                if (!busPrompt(prompt)) continue;
+                std::string display = prompt.substr(0, prompt.find('\n'));
+                for (const auto& [index, kept] : closing->busPrompts)
+                    if (kept == prompt && index < closing->transcript.size()) display = closing->transcript[index]->text;
+                carried.push_back(CarriedMail{prompt, std::move(display)});
+            }
+        }
+        if (!closeSession(action, why, client)) return false;
+        const std::vector<SessionId> left = store_.ids();
+        const bool open = std::any_of(left.begin(), left.end(), [&](SessionId id) {
+            const StoredSession* s = store_.find(id);
+            return s != nullptr && s->info.aiName == ai;
+        });
+        if (!ai.empty() && ai != kPrimaryChat && !open) blankSlate(ai, carried);
+        return true;
+    }
     if (action.kind == ActionKind::Load)
         return loadSession(action, why, client);
     if (action.kind == ActionKind::View)
@@ -475,6 +527,11 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     if (isSet(action.kind)) {
         return set(action, why, client);
+    }
+    // /stop all: the blank slate of the session's AI, every session of it (blankSlate). Counted in a step of its own.
+    if (action.kind == ActionKind::Stop && action.text == kStopAll) {
+        blankSlate(session->info.aiName);
+        return count(action, why, client);
     }
     std::vector<std::string> notes;
     if ((action.kind == ActionKind::Send || action.kind == ActionKind::Queue) && !client.empty()) {
@@ -5697,6 +5754,105 @@ void Hub::markFresh(SessionId id) {
     std::string failed;
     if (!store_.applied(key) && !storeCommit(0, {}, key, 1, &failed))
         logQuiet(id, std::string(), "its fresh start was not kept: " + failed);
+}
+
+void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried) {
+    std::vector<SessionId> sessions;
+    // A merge's summary pass is the merge's, not the AI's work: it runs on, and the merge completes (docs/merge.md).
+    for (const SessionId id : store_.ids())
+        if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai && !mergePass(id))
+            sessions.push_back(id);
+    std::size_t queued = 0;
+    for (const SessionId id : sessions) {
+        const StoredSession* s = store_.find(id);
+        if (s == nullptr) continue;
+        queued += s->queue.size();
+        std::vector<SessionChange> changes;
+        if (responder_ != nullptr) {
+            changes = responder_->blankSlate(id, s->queue.size(), s->driver);
+        } else {
+            changes.insert(changes.end(), s->queue.size(), takeQueued());
+            if (DriverState after = blankDriverState(s->driver); !(after == s->driver))
+                changes.push_back({nullptr, {}, std::move(after)});
+        }
+        std::string failed;
+        const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+        if (responder_ != nullptr) responder_->sent(id, ok);
+        if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
+        refresh(id);
+    }
+    // Its declarations, every one: released as the AI's own release does (counter 2).
+    std::vector<std::string> held;
+    for (const auto& [key, count] : store_.appliedFrom(ownPrefix(ai)))
+        if (count == 1 && ownFromKey(ai, key)) held.push_back(key);
+    std::size_t dropped = 0;
+    for (const std::string& key : held) {
+        std::string failed;
+        if (storeCommit(0, {}, key, 2, &failed)) ++dropped;
+        else logQuiet(sessions.empty() ? 0 : sessions.front(), ai, "blank slate: a declaration was not dropped: " + failed);
+    }
+    const std::size_t wakes = responder_ != nullptr ? responder_->cancelSelfWakes(ai) : 0;
+    for (const SessionId id : sessions) refresh(id);
+    friendsChanged();
+    if (quietLog_) quietLog_(ai + ": blank slate: " + std::to_string(sessions.size()) +
+             " session(s) stopped, " + std::to_string(queued) + " queued prompt(s) dropped, " +
+             std::to_string(wakes) + " self-wake(s) cancelled, " + std::to_string(dropped) +
+             " declaration(s) dropped (a remote nexus_ssh job keeps running: nexus_ssh has no verb that stops one)");
+    if (carried.empty()) return;
+    // Friends' mail carried onto the session that remains: the AI's open session, else a fresh one made now (the
+    // window's ensure that follows then makes none). Each is given as Hub::sendBus gives one: held while the AI
+    // cannot take it, else to its driver, its Bus entry in the transcript, its receipt in the same step.
+    SessionId to = 0;
+    for (const auto& v : state_.sessions())
+        if (to == 0 && v->info.aiName == ai && !mergePass(v->id)) to = v->id;
+    if (to == 0) {
+        to = store_.nextId();
+        std::string refused;
+        if (!createSession(Action{0, ActionKind::Create, 0, ai, {}, {}}, &refused, {}, true)) {
+            if (quietLog_) quietLog_(ai + ": blank slate: " + std::to_string(carried.size()) + " waiting message(s) "
+                                     "from other AIs stay in the archived session: no session to carry them to: " + refused);
+            return;
+        }
+    }
+    readHeld();
+    std::size_t given = 0;
+    for (const CarriedMail& mail : carried) {
+        const auto ids = nativeIdsIn(mail.prompt.substr(0, mail.prompt.find('\n')));
+        const std::string id = ids.size() == 1 ? ids[0] : std::string();
+        std::string problem;
+        if (!id.empty() && !holdReason(to).empty()) {
+            const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus, mail.display), mail.prompt}};
+            if (storeCommit(to, changes, heldKey(to, id), 1, &problem)) {
+                held_.push_back(HeldMail{to, id, mail.prompt});
+                ++given;
+            } else if (quietLog_) {
+                quietLog_(ai + ": blank slate: a waiting message was not carried: " + problem);
+            }
+            refresh(to);
+            continue;
+        }
+        if (responder_ == nullptr) continue;
+        auto changes = responder_->prepareBus(to, mail.prompt, problem);
+        if (!problem.empty()) {
+            responder_->sent(to, false);
+            if (quietLog_) quietLog_(ai + ": blank slate: a waiting message was not carried: " + problem);
+            continue;
+        }
+        auto at = changes.begin();
+        while (at != changes.end() && at->entry && at->entry->kind == EntryKind::AI) ++at;
+        auto bus = std::make_shared<SessionEntry>(SessionEntry{EntryKind::Bus, mail.display, true});
+        bus->peer = responder_->busPeer();
+        changes.insert(at, SessionChange{std::move(bus), mail.prompt});
+        const std::string receipt = id.empty() ? std::string() : mailKey(to, id);
+        const bool ok = storeCommit(to, changes, receipt, receipt.empty() ? 0 : 1, &problem);
+        if (ok && !id.empty()) mailTimes_[std::to_string(to) + ":" + id].given = goalClock_();
+        responder_->sent(to, ok);
+        if (ok) ++given;
+        else if (quietLog_) quietLog_(ai + ": blank slate: a waiting message was not carried: " + problem);
+        refresh(to);
+    }
+    if (quietLog_) quietLog_(ai + ": blank slate: " + std::to_string(given) + " waiting message(s) from other AIs carried "
+                             "to session " + std::to_string(to));
 }
 
 std::vector<Ownership> Hub::ownedBy(const std::string& ai) const {

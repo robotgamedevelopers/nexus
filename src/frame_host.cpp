@@ -2227,7 +2227,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         if (!model->tab_count() || !link) return;
         const Tab& tab = model->tab(model->active());
         if (tab.kind != TabKind::AI) return;
-        for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id)))
+        for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id), serverCapabilities_))
             link->send(std::move(action));
     };
     view->sendRefused = [this](std::size_t i, const std::string& text) { return sendRefused(i, text); };

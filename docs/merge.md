@@ -83,6 +83,15 @@ and one fresh session is left in the tab, so the AI always has somewhere to type
 was typed in, never the highest across tabs), and the name a new session has. Nothing is sent to the AI. If it fails, it
 says so and the archived sessions are loaded back.
 
+`/close all` is not the blank slate, and stays as above (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal: "/close
+all is unchanged (it still waits for busy sessions)"). Closing every session tab of the AI one by one (Command-W or a
+confirmed `/close` on its last open session) and `/stop all` are the blank slate (his words: "I want to get it back to a
+blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after
+all tabs are closed."): every turn ended, the queue, self-wakes and declarations dropped, sub-agents and background
+programs stopped, the pip grey (docs/policy.md; `Hub::blankSlate`). A merge's summary pass is an open session of the
+AI and the merge's own: the blank slate never stops it, and while it runs the AI's last tab closed is not the last
+session, so the merge completes as above.
+
 ## How it works
 
 - A window checks what the server says it does first: a server of this build says `merge` among its Hello's

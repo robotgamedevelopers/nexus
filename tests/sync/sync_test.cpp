@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -28,6 +29,7 @@
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/codec.h"
+#include "sync/formats.h"
 #include "sync/tables_shared.h"
 #include "sync/ai_strip.h"
 #include "sync/hub.h"
@@ -3997,24 +3999,41 @@ void mirror_forgets_a_removed_tab() {
     CHECK(mirror.session(ada) == 0 && mirror.seen(ada).next == 0 && mirror.activity(ada) == nullptr);
 }
 
-// /stop all (Glenn, 2026-12-09: "I expect the same blank slate after all tabs are closed"): a stop of every live
-// session of the tab's AI, the shown one first, each once; none of another AI's; none for a tab with no AI or session.
+// /stop all (Glenn, 2026-12-09: "I expect the same blank slate after all tabs are closed"; his ruling at 15:15 ET,
+// "Yes fine"): to a server that makes the blank slate (sync::kCapBlankSlate), one stop that says so (kStopAll), naming
+// the shown session; the server stops every session of the AI and clears the rest. To a server known to lack it, a
+// plain stop of every live session of the tab's AI, the shown one first, each once; none of another AI's. To a server
+// whose capabilities are not known, both: the plain stops, then the blank slate's (an older server refuses it, counted).
 void stop_all_stops_every_session_of_the_ai() {
     auto view = [](SessionId id, const std::string& name) {
         return std::make_shared<const SessionView>(tailOf(id, infoOf(name), {}, {}, Tail{}));
     };
     const Sessions state({view(1, "ada"), view(2, "bo"), view(4, "ada"), view(5, "ada")});
-    const auto stops = stopAllActions(state, "ada", 4);
+    const std::optional<std::string> old = std::string("merge"), blank = std::string("merge blank-slate");
+    const auto stops = stopAllActions(state, "ada", 4, old);
     CHECK(stops.size() == 3);
     CHECK(stops.size() == 3 && stops[0].session == 4 && stops[1].session == 1 && stops[2].session == 5);
     CHECK(std::all_of(stops.begin(), stops.end(), [](const Action& a) {
         return a.kind == ActionKind::Stop && a.text.empty();
     }));
-    CHECK(stopAllActions(state, "bo", 2).size() == 1);
-    CHECK(stopAllActions(state, "cy", 0).empty());
+    CHECK(stopAllActions(state, "bo", 2, old).size() == 1);
+    CHECK(stopAllActions(state, "cy", 0, old).empty());
     // The shown session is stopped even before the state holds it (a stop is never filtered by the window).
-    const auto early = stopAllActions(Sessions(), "ada", 7);
+    const auto early = stopAllActions(Sessions(), "ada", 7, old);
     CHECK(early.size() == 1 && early[0].session == 7);
+
+    // The blank slate: one action, the server's to carry out for every session of the AI.
+    const auto one = stopAllActions(state, "ada", 4, blank);
+    CHECK(one.size() == 1 && one[0].kind == ActionKind::Stop && one[0].session == 4 && one[0].text == kStopAll);
+    // No session shown yet: it names the AI's first the state holds; none at all, nothing is sent.
+    const auto first = stopAllActions(state, "ada", 0, blank);
+    CHECK(first.size() == 1 && first[0].session == 1 && first[0].text == kStopAll);
+    CHECK(stopAllActions(state, "cy", 0, blank).empty());
+    // Not known: the plain stops, then the blank slate's.
+    const auto both = stopAllActions(state, "ada", 4, std::nullopt);
+    CHECK(both.size() == 4 && both[0].text.empty() && both[2].text.empty() && both[3].session == 4 &&
+          both[3].text == kStopAll);
+    CHECK(hasCapability(kHello.capabilities, kCapBlankSlate) && hasCapability(kHello.capabilities, kCapMerge));
 }
 
 void stop_target_rules() {

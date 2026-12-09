@@ -998,6 +998,56 @@ Output Supervisor::stop(Millis now) {
     return finish();
 }
 
+Output Supervisor::blankSlate(Millis now) {
+    lastNow_ = now;
+    // The person's queue, every prompt of it: a take each, so the store's queue empties in the same step.
+    if (const std::size_t queued = queue_.size(); queued != 0) {
+        popQueued(queued);
+        out_.taken += queued;
+        out_.durable = true;
+    }
+    joinNext_.reset();
+    // What waits for the driver: another AI's message stays (it is that AI's, and goes as any new message would);
+    // the person's prompts, the server's own and a driver's wake go.
+    if (!state_.waiting.empty()) {
+        std::vector<std::string> kept;
+        std::vector<std::uint64_t> goals;
+        for (std::size_t i = 0; i < state_.waiting.size(); ++i) {
+            if (!sync::busPrompt(state_.waiting[i])) continue;
+            if (std::find(state_.waitingGoals.begin(), state_.waitingGoals.end(), i) != state_.waitingGoals.end())
+                goals.push_back(kept.size());
+            kept.push_back(std::move(state_.waiting[i]));
+        }
+        if (kept.size() != state_.waiting.size()) {
+            if (kept.empty() || state_.waiting.front() != kept.front()) wakeNext_ = false;
+            state_.waiting = std::move(kept);
+            state_.waitingGoals = std::move(goals);
+            out_.durable = true;
+        }
+    }
+    if (state_.openTurn == 0 && !state_.continuationPrompt.empty()) {
+        clearContinuation();
+        out_.durable = true;
+    }
+    heldWake_.reset();
+    if (std::exchange(limitWake_, false)) out_.durable = true;
+    limitInterrupted_ = false;
+    if (std::exchange(owedWork_, false)) out_.durable = true;   // a recovery still owed tells the AI nothing to go on
+    // The work, stopped as stop() stops it.
+    if (phase_ == Phase::Working) {
+        stopOpen(now);
+        blankTurn_ = state_.openTurn;
+        effect(Effect::What::Stopped, "Stopped.");
+    } else if (phase_ == Phase::Stopping) {
+        blankTurn_ = state_.openTurn;
+    } else if (phase_ == Phase::Idle && state_.openTurn == 0 && (childAgents_ != 0 || harnessBusy_) &&
+               state_.nextTurn > 1) {
+        command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
+        effect(Effect::What::Stopped, "Stopped.");
+    }
+    return finish();
+}
+
 // An empty Enter the server policy took: the queue written into the open turn when the driver takes it there; else the
 // next take joined, and the open turn stopped (once) only when no child agent runs, since a stop ends them
 // (fixtures/claude-2.1.322-interrupt-agent.jsonl; docs/driver-protocol.md rule 7). Nothing without a turn open or with
@@ -1423,6 +1473,12 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             joinNext_ = "\n\n";
         }
         close(now);
+        // A turn the blank slate stopped: sub-agents or background work its harness still reports outlive it, and are
+        // stopped as a stop with no turn open stops them (blankSlate).
+        if (std::exchange(blankTurn_, 0) == open && open != 0 && phase_ == Phase::Idle && state_.openTurn == 0 &&
+                (childAgents_ != 0 || harnessBusy_)) {
+            command(Command::Kind::Write, {}, encode(Stop{open}).line);
+        }
     }
 }
 

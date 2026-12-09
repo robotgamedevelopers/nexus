@@ -171,6 +171,9 @@ std::string dropWakeGone(Notes& notes, const std::string& id, std::uint64_t now,
 bool wakeDelivered(Notes& notes, const std::string& id, std::uint64_t now);
 // Cancel a wake, by its author or its recipient: the line to answer with; false with why.
 bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std::string* why);
+// The blank slate (Hub::blankSlate; Glenn, 2026-12-09): every wake `ai` set for itself, one-shot or repeating, is
+// cancelled; a wake another AI (or nexus) set for it, and one it set for another AI, are kept. How many went.
+std::size_t cancelSelfWakes(Notes& notes, const std::string& ai);
 // The earliest wake `ai` set for itself, pending and not a timer; 0 for none (its pip glows while there is one: a timer
 // that comes back every day would keep it glowing, so it does not count).
 std::uint64_t waitingUntil(const Notes& notes, const std::string& ai);

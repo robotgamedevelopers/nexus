@@ -112,6 +112,10 @@ struct Hello {
 
 // A server that carries out /merge and /close all (docs/merge.md): a window sends neither to one whose Hello lacks it.
 inline constexpr char kCapMerge[] = "merge";
+// A server that makes the blank slate (Hub::blankSlate; Glenn, 2026-12-09): it takes a stop that says kStopAll
+// (sync/client.h). A window sends one only to a server whose Hello names it; to one known to lack it, a plain stop of
+// every session of the AI, as before.
+inline constexpr char kCapBlankSlate[] = "blank-slate";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 

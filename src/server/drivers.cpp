@@ -1424,6 +1424,50 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
     return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
+std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::size_t queued,
+                                                    const sync::DriverState& state) {
+    auto it = slots_.find(id);
+    if (it == slots_.end()) {
+        log(id, "blank slate: no driver runs; " + std::to_string(queued) + " queued prompt(s) dropped");
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        std::vector<sync::SessionChange> changes(queued, sync::takeQueued());
+        if (sync::DriverState after = sync::blankDriverState(state); !(after == state))
+            changes.push_back({nullptr, {}, std::move(after)});
+        return changes;
+    }
+    pendingSup_.reset();
+    pendingOut_ = Output{};
+    const Phase before = it->second.sup.phase();
+    const std::uint64_t turn = it->second.sup.state().openTurn;
+    pendingSup_ = it->second.sup;
+    append(pendingOut_, pendingSup_->blankSlate(options_.clock()));
+    log(id, std::string("blank slate: ") +
+        (before == Phase::Working ? "turn " + std::to_string(turn) + " is being stopped"
+         : before == Phase::Stopping ? "turn " + std::to_string(turn) + " is already being stopped"
+         : pendingOut_.commands.empty() ? "no turn running" : "the work outliving the last turn is being stopped") +
+        "; " + std::to_string(pendingOut_.taken) + " queued prompt(s) dropped");
+    return changes(pendingOut_, *pendingSup_, 0, id);
+}
+
+std::size_t Drivers::cancelSelfWakes(const std::string& ai) {
+    NoteStore* book = noteBook();
+    if (book == nullptr) return 0;
+    sync::Notes& notes = book->notes();
+    const sync::Notes before = notes;
+    const std::size_t cancelled = sync::cancelSelfWakes(notes, ai);
+    if (cancelled == 0) return 0;
+    std::string failed;
+    if (!book->save(&failed)) {
+        notes = before;
+        log(0, "notes: the blank slate's " + std::to_string(cancelled) + " self-wake(s) of " + ai +
+            " were not cancelled: " + failed);
+        return 0;
+    }
+    showWaiting(ai, nullptr);
+    return cancelled;
+}
+
 // An empty Enter the server policy took: the open turn stopped, the queue the next turn's one prompt. Logged like a
 // stop, with what it did.
 std::vector<sync::SessionChange> Drivers::takeQueue(sync::SessionId id, const std::string& join) {

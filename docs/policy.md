@@ -1078,7 +1078,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
 | `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
-| `/stop all` | stops the AI in every live session of it, the shown one first |
+| `/stop all` | the blank slate: every turn of the AI ends, its queued prompts, self-wakes and declarations are dropped, its sub-agents and background programs stop, the pip goes grey (below) |
 | `/stop <anything else>` | stops |
 | `/load <anything>` | one line: it takes nothing after it |
 | `/new <name>` | makes a new session, as Command-N does, and names it `<name>`, as `/name <name>` does |
@@ -1158,6 +1158,22 @@ nexus's bounded transcript handoff. Compaction requires an idle conversation. Cl
 When signed out, the stock client clears its own visible messages on `/clear`.
 
 `/stop` in an AI prompt sends the same session stop action as Command–Escape. Enter and Command–Enter both execute it immediately.
+Plain `/stop` and Command–Escape stop the session on screen only and keep its queue: the prompts queued go once the
+stopped turn is done (models/TurnStop.tla `StopKeepsQueue`).
+
+The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
+slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all
+tabs are closed."). `/stop all`, and closing every session tab of an AI (Command-W or a confirmed `/close` on its last
+open session), run one server action, `Hub::blankSlate`: every turn of that AI ends at the harness; its queued
+prompts are dropped; its pending self-wakes, one-shot and repeating timers it set for itself, are cancelled (another
+AI's wake for it is kept); its ledger declarations are dropped; its sub-agents and background programs are stopped;
+the pip goes grey, and nothing re-arms a turn by itself. A message another AI already sent it is never lost: with
+`/stop all` it stays in its session, and when the last tab is closed it is carried to the fresh session that remains;
+it goes as any new message would (models/StopGrey.tla `MailKept`). A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a remote
+job, so the process keeps running on its machine. The window sends `/stop all` as one stop that says `all` to a server
+whose Hello names `blank-slate`, and as a plain stop of every session to one that does not. `/close all` is unchanged:
+it still waits for busy sessions (docs/merge.md). Models: `BlankSlateEmpty`, `BlankSlateGoesGrey` and
+`StopKeepsQueue` in models/StopGrey.tla, with a reversed witness for each thing the blank slate clears.
 
 Any number of prompts may be queued for an AI, or wait for it while it works, of any total size: none is refused for
 how many there are or how large they are together, only a single prompt past the 32 KiB text limit. They go to the AI

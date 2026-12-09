@@ -2818,8 +2818,11 @@ void test_archive_writes_nothing() {
         CHECK(ds.find(1)->transcript.size() == 2);
         CHECK(hub.apply(act(3, ActionKind::Close, 1, "archive"), &why, "w"));   // sync::kArchiveClose
         CHECK(ds.closed(1));
+        // ada's last open session archived: the blank slate (Hub::blankSlate; Glenn, 2026-12-09), said in the log too.
         CHECK((logged == std::vector<std::string>{
-            "session 1 (ada): archived; the server keeps it, its transcript included"}));
+            "session 1 (ada): archived; the server keeps it, its transcript included",
+            "ada: blank slate: 0 session(s) stopped, 0 queued prompt(s) dropped, 0 self-wake(s) cancelled, "
+            "0 declaration(s) dropped (a remote nexus_ssh job keeps running: nexus_ssh has no verb that stops one)"}));
     }
     std::unique_ptr<store::Store> raw;
     CHECK(store::Store::open(fs, "store", {}, raw).is_ok());

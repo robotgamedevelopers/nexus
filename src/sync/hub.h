@@ -253,6 +253,10 @@ struct Limits {
 extern const char* const kReceived;         // the placeholder reply: "(received)"
 extern const char* const kDefaultHarness;   // the harness of a session made with no Responder: "claude"
 
+// A driver's state after the blank slate (Responder::blankSlate): what waits for the driver keeps only other AIs'
+// messages (sync::busPrompt; models/BusMail.tla NoLoss), with their goal marks, and no continuation is owed.
+DriverState blankDriverState(const DriverState& state);
+
 // What a send, a queue, a stop and a change of a session's settings do once they are within the hub's limits.
 using AccountRoutes = std::map<std::string, std::string>; // AI to installed account-capable provider
 
@@ -310,6 +314,16 @@ public:
     virtual std::string aiInfo(const std::string&) const { return {}; }
     virtual std::string catalog(const SessionInfo&) const { return {}; }
     virtual std::vector<SessionChange> stop(SessionId id) = 0;
+    // The blank slate of session `id` (Hub::blankSlate; Glenn, 2026-12-09): its work stopped as stop() stops it, its
+    // `queued` prompts (the store's queue) dropped, and what waits for its driver dropped but another AI's message
+    // (blankDriverState), committed the same way. A plain stop() keeps the queue.
+    virtual std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state);
+    // The blank slate's wakes: every wake AI `ai` set for itself, one-shot or repeating, cancelled (sync::
+    // cancelSelfWakes); how many. None for a responder that keeps no wakes.
+    virtual std::size_t cancelSelfWakes(const std::string& ai) {
+        (void)ai;
+        return 0;
+    }
     // Seals uncommitted streaming AI text before a mid-turn notice/command commits so the notice renders below it.
     virtual std::vector<SessionChange> flushGrowing(SessionId id) {
         (void)id;
@@ -601,6 +615,27 @@ public:
     // ("nexus:fresh:<id>:<ms>"); 0 when never. A declaration made before it holds that conversation blue no more
     // (docs/coming-back.md: a fresh conversation gets none of it; Glenn, 2026-12-09: stop means grey).
     std::uint64_t conversationStart(SessionId id) const;
+    // The blank slate of AI `ai` (Glenn, 2026-12-09, 15:15 ET, "Yes fine"; his words: "I want to get it back to a
+    // blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate
+    // after all tabs are closed."): the one server action /stop all (a stop that says kStopAll) and the close of the
+    // AI's last open session tab both run. In every open session of the AI its work is stopped at the harness, its
+    // queued prompts are dropped, and what waits for its driver is dropped but another AI's message
+    // (Responder::blankSlate); every wake the AI set for itself, one-shot or repeating, is cancelled
+    // (Responder::cancelSelfWakes); every declaration on its ledger is dropped, nexus_ssh jobs' included (nexus_ssh has
+    // no verb that stops a remote job, so a remote process the AI started keeps running: docs/coming-back.md). Nothing
+    // is left to open a turn by itself, and the pip goes grey once the stopped turns are done (models/StopGrey.tla
+    // BlankSlateEmpty, BlankSlateGoesGrey). Plain /stop and Command-Escape stop the session on screen only and keep its
+    // queue; /close all keeps its own design (docs/merge.md). The server log says what it did.
+    // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
+    // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
+    // fresh one made for it when there is none, and given there as any message is, so friends' mail is never lost
+    // on either path (models/BusMail.tla NoLoss; Johnny's review of #1223, the coordinator's decision, 2026-12-09).
+    // /stop all carries none: there they stay in their open session (blankDriverState).
+    struct CarriedMail {
+        std::string prompt;     // as the driver was to be written it
+        std::string display;    // its Bus entry's text, as the closed session showed it
+    };
+    void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {});
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
     // The mail held is read from the store first, so the ledger is whole from a server's first moment.

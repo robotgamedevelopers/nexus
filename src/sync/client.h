@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -122,9 +123,15 @@ AIChanges applyAIs(Model& model, const std::vector<AIInfo>& ais, bool exact,
 // in the window, and is sent whatever the session shows and whether or not the link is up (it waits in the outbox, in
 // order): the server decides, against its state when it processes the stop.
 bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, SessionId* session);
-// /stop all: a stop of every live session of AI `ai` in `state`, `shown` (the session the tab shows, 0 for none)
-// first, each once. As stopTarget's, each is sent whatever the session shows; the server decides.
-std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown);
+// /stop all (Glenn, 2026-12-09: the blank slate). To a server whose Hello names kCapBlankSlate (`capabilities`), one
+// stop that says kStopAll, naming `shown` (the session the tab shows; 0 for none: the AI's first in `state`): the
+// server ends every turn of AI `ai`, drops its queued prompts, self-wakes and declarations, and stops its sub-agents
+// (Hub::blankSlate). To one known to lack it, a plain stop of every live session of the AI, `shown` first, each once.
+// Capabilities not known (nullopt): both, the plain stops first. As stopTarget's, each is sent whatever the session
+// shows; the server decides. Empty when there is no session to name.
+inline constexpr std::string_view kStopAll = "all";
+std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown,
+                                   const std::optional<std::string>& capabilities);
 
 // What a confirmed /close sends from tab i: a close naming the session the tab shows, then an ensure naming its AI, so
 // that the AI has a session to show again once the server has closed this one (an ensure makes one only for an AI

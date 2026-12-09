@@ -48,8 +48,9 @@ the ledger only once you declare it; see "Jobs on other machines" below.
   deadline: nexus never ends or drops a declaration at its time. When the time passes the ledger marks it "past its
   until time", and your next turn opens with the ledger (the return summary, below), once, so you can release it or
   declare it again.
-- `nexus_own` action `release`, `id`: you are done with it. Only a release takes a declaration off the ledger; a
-  restart, a swap, a driver that ends, an account switch, a compaction or the until time never does.
+- `nexus_own` action `release`, `id`: you are done with it. Only a release takes a declaration off the ledger,
+  besides the person's blank slate (below); a restart, a swap, a driver that ends, an account switch, a compaction or
+  the until time never does.
 - `nexus_own` action `list`: the whole ledger.
 
 A declaration belongs to you, the AI, not to one conversation: any of your sessions sees it and can release it. It
@@ -59,12 +60,28 @@ is kept in the server's store, so it survives a restart, a swap to a new build a
 While an unreleased declaration is active on your ledger (including an automatic `nexus_ssh` job declaration), the
 session it belongs to—falling back to your continuing session if that conversation was closed—shows as waiting
 (pulsing blue cursor in the window, and `working` in `nexus_bus_status who`) rather than grey/stopped until you
-release it or the job completes. A conversation the person started fresh (`/clear`, Command-W or `/close` on the AI's
-last tab, the fresh session `/close all` leaves) is held blue by no declaration made before it began: nothing of the
-old conversation follows the person in (Glenn, 2026-12-09: a stop ends grey). The declaration stays on your ledger,
-and `nexus_own list` still shows it. A stop without a fresh start (Command-Escape, `/stop`, `/stop all`) leaves a
-declaration of the current conversation holding it blue, as before, until it is released or its job completes
-(models/StopGrey.tla `StopMeansGrey` counts it live work).
+release it or the job completes. A conversation the person started fresh with `/clear`, or the fresh session `/close
+all` leaves, is held blue by no declaration made before it began: nothing of the old conversation follows the person in
+(Glenn, 2026-12-09: a stop ends grey). Those two keep the declaration on your ledger, and `nexus_own list` still shows
+it. Closing the AI's last session tab (Command-W or `/close` on it) and `/stop all` keep none: they are the blank slate
+below, which drops every declaration. A plain stop (Command-Escape, `/stop`) leaves a declaration of the current
+conversation holding it blue, as before, until it is released or its job completes (models/StopGrey.tla
+`StopMeansGrey` counts it live work).
+
+The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
+slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all
+tabs are closed."). When the person types `/stop all`, or closes every session tab of an AI (its last open session
+closed with Command-W or `/close`), one server action (`Hub::blankSlate`) gives that AI a blank slate: every turn of it
+ends at the harness; its queued prompts are dropped; its pending self-wakes, one-shot and repeating timers it set for
+itself, are cancelled (another AI's wake for it is kept); every declaration on its ledger is dropped, automatic
+`nexus_ssh` job declarations included; its sub-agents and background programs are stopped; the pip goes grey, and
+nothing re-arms a turn by itself. A remote job's declaration goes, but nexus_ssh has no verb that stops a remote job:
+the process keeps running on its machine, and nexus no longer tracks it. A message another AI already sent is never
+lost: with `/stop all` it stays in its session, and when the last tab is closed it is carried to the fresh session
+that remains; either way it goes as any new message would (Johnny's review of #1223, the coordinator's decision,
+2026-12-09; models/StopGrey.tla `MailKept`). Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
+`/close all` waits for busy sessions and carries their background programs to the ledger, as docs/merge.md says
+(models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`, `StopKeepsQueue`).
 
 ## The return summary
 

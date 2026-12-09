@@ -338,6 +338,15 @@ public:
     // The person stopped the AI's work: a stop for the open turn, if one is open and no stop is out; while the
     // driver starts, the turn about to begin is cancelled. Otherwise nothing: no stop is kept for a later turn.
     Output stop(Millis now);
+    // The blank slate (sync::Hub::blankSlate: /stop all, or the AI's every session tab closed; Glenn, 2026-12-09, "I
+    // want to get it back to a blank slate"): the person's queue is dropped (each prompt a take of the store's queue),
+    // what waits for the driver is dropped but another AI's message (models/BusMail.tla NoLoss), a continuation, a
+    // held wake, a limit's wake and the "go on" of a recovery are dropped, and the work is stopped as stop() stops it:
+    // an open turn stopped at the harness, sub-agents or background work outliving the last turn ended. When the
+    // stopped turn's done comes with sub-agents or background work still reported, they are stopped too
+    // (blankTurn_). Nothing is left to open a turn by itself (models/StopGrey.tla BlankSlateEmpty). A plain stop()
+    // keeps the queue (models/TurnStop.tla StopKeepsQueue).
+    Output blankSlate(Millis now);
     // The person pressed Enter on an empty prompt while the AI works with prompts queued, and the server policy took
     // the queue (sync::ActionKind::TakeQueue, decide("take_queue")). It wakes the AI's primary session with the queue
     // and never ends the AI's sub-agents or background work (models/TakeQueue.tla KeepsAgents; Glenn, 2026-11-30:
@@ -850,6 +859,7 @@ private:
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;
+    std::uint64_t blankTurn_ = 0;       // the turn a blank slate stopped: its done stops what outlives it (blankSlate)
     bool finished_ = false;
     int failed_ = 0;
     bool held_ = false;
