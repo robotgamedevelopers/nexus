@@ -6,7 +6,7 @@
 
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {basename, dirname, resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
 import type {LedgerAsk} from './bus-sender.js';
 import {later, served, servedWait} from './served.js';
@@ -229,11 +229,41 @@ export function brokerTools(getContext: () => BrokerContext | undefined, run: Br
  * has it, the admin too (agent_tool.py). */
 export interface AgentContext extends BrokerContext {admin: boolean}
 
+/** The server's agents directory for a context, from the server's own vault binding (<root>/vault/<ai>/<slot>), or
+ * undefined: never a guess, so a test's binding sweeps nothing. */
+export function agentsRoot(context: AgentContext | undefined): string | undefined {
+    const slot = context?.registry?.[1];
+    if (!slot || basename(dirname(dirname(slot))) !== 'vault') return undefined;
+    return resolve(dirname(dirname(dirname(slot))), 'agents');
+}
+
+/** How often every driver sweeps nexus_agent's runs (agent_run.SWEEP_SECONDS). */
+export const kAgentSweepMs = 600_000;
+const sweeping = new Set<string>();
+
+/** nexus_agent's sweeper (agent_run.py sweep): every run no supervisor holds, of every AI, cleaned and ended, now and
+ * every ten minutes, whatever any AI does (models/AgentRun.tla Recover). One per server directory per driver. */
+export function startAgentSweeper(getContext: () => AgentContext | undefined,
+    spawnSweep: (root: string) => void = root => {
+        const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.agent_run', 'sweep', root],
+            {env: process.env, detached: true, stdio: 'ignore'});
+        child.on('error', () => { /* the next sweep tries again */ });
+        child.unref();
+    }, every: (run: () => void, ms: number) => void = (run, ms) => { setInterval(run, ms).unref(); }): void {
+    const root = agentsRoot(getContext());
+    if (!root || sweeping.has(root)) return;
+    sweeping.add(root);
+    spawnSweep(root);
+    every(() => { spawnSweep(root); }, kAgentSweepMs);
+}
+
 /** nexus_agent as a tool of the in-process nexus MCP server: one call per process of the RPC runtime's agent_tool. */
 export function agentTool(getContext: () => AgentContext | undefined, run: BrokerRun = runAgent) {
+    startAgentSweeper(getContext);
     return tool(...served('nexus_agent'), async args => {
         const context = getContext();
         if (!context) return {isError: true, content: [{type: 'text' as const, text: 'nexus_agent needs a named AI session'}]};
+        startAgentSweeper(() => context);  // the binding may come after the server was made (a later server line)
         const r = await run(JSON.stringify({name: 'nexus_agent', arguments: args, ai: context.ai, home: context.home,
             registry: context.registry ?? null, admin: context.admin, ...(context.tmp === undefined ? {} : {tmp: context.tmp})}),
             brokerTimeoutMs('nexus_agent', args));

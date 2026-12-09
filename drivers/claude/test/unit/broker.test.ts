@@ -9,7 +9,7 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { agentTool, brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, type AgentContext, type BrokerContext, type BrokerRun } from '../../src/broker.js';
+import { agentTool, agentsRoot, startAgentSweeper, kAgentSweepMs, brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, type AgentContext, type BrokerContext, type BrokerRun } from '../../src/broker.js';
 import type { LedgerArgs, LedgerAsk } from '../../src/bus-sender.js';
 import { secretMcpServer } from '../../src/driver.js';
 import { brokerTmps, claudeTmpOf } from '../../src/env.js';
@@ -259,4 +259,19 @@ void test('nexus_agent is every AI\'s, the admin\'s too, with the admin flag fro
     const result = await failed.handler({action: 'list'}, {});
     assert.equal(result.isError, true);
     assert.match(JSON.stringify(result.content), /RPC driver runtime is not at/);
+});
+
+// nexus_agent's sweeper (agent_run.py sweep): only with the server's own vault binding, once per server directory, now
+// and every ten minutes; a fake spawner and timer, no process or clock.
+void test('the agent sweeper runs from the server binding only, once per directory, now and every ten minutes', () => {
+    assert.equal(agentsRoot({ai: 'a', home: '/w', admin: false}), undefined);
+    assert.equal(agentsRoot({ai: 'a', home: '/w', admin: false, registry: ['/b/nexus-secrets', '/elsewhere/s']}), undefined);
+    const context: AgentContext = {ai: 'a', home: '/w', admin: false, registry: ['/h', '/srv/.nexus/server/vault/a/slot']};
+    assert.equal(agentsRoot(context), '/srv/.nexus/server/agents');
+    const swept: string[] = [];
+    const timers: number[] = [];
+    startAgentSweeper(() => context, root => { swept.push(root); }, (run, ms) => { timers.push(ms); run(); });
+    startAgentSweeper(() => context, root => { swept.push(root); }, (run, ms) => { timers.push(ms); run(); });
+    assert.deepEqual(swept, ['/srv/.nexus/server/agents', '/srv/.nexus/server/agents']);
+    assert.deepEqual(timers, [kAgentSweepMs]);
 });

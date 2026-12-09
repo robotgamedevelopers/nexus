@@ -1086,6 +1086,26 @@ def room_named_or_removed(room, created):
                           f"{error}", file=sys.stderr, flush=True)
 
 
+def agent_sweeper(broker, sweep=None, sleep=asyncio.sleep):
+    """The task that sweeps nexus_agent's runs (agent_run.sweep) now and every SWEEP_SECONDS, or None: only with the
+    server's own vault binding, whose directory the runs are in (never a test's, never a guess)."""
+    from . import agent_run
+    registry = (broker or {}).get("registry")
+    if not registry or len(registry) < 2 or Path(registry[1]).parent.parent.name != "vault":
+        return None
+    root = agent_tool.server_root_of(registry) / "agents"
+    sweep = sweep or agent_run.sweep
+
+    async def loop():
+        while True:
+            try:
+                await asyncio.to_thread(sweep, root)
+            except Exception:  # noqa: BLE001 - a sweep that fails is tried again at the next
+                pass
+            await sleep(agent_run.SWEEP_SECONDS)
+    return asyncio.get_running_loop().create_task(loop())
+
+
 @asynccontextmanager
 async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
@@ -1264,9 +1284,15 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             spec = mcp or mcp_spec(socket)
             write_project_agents(room / ".agents", json.dumps({"mcpServers": {"nexus_project": spec}}),
                                  instructions=instructions, project=str(root) if root else None)
+            # nexus_agent's sweeper: every run of every AI that no supervisor holds is cleaned and ended, at the
+            # start and every ten minutes, whatever any AI does (agent_run.sweep; models/AgentRun.tla Recover).
+            sweeper = agent_sweeper(broker)
             try:
                 yield room, socket
             finally:
+                if sweeper is not None:
+                    sweeper.cancel()
+                    await asyncio.gather(sweeper, return_exceptions=True)
                 server.close()
                 for client in list(clients):
                     client.cancel()

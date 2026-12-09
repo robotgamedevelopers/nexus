@@ -866,6 +866,32 @@ class ReviewDefects(unittest.TestCase):
         status = text(call({"action": "list"}, self.fakes))
         self.assertIn("being cleaned up now", status) if self.fakes.recovering else None
 
+    def test_5_every_rpc_driver_sweeps_at_its_start_and_every_ten_minutes(self):
+        from nexus_rpc import project_tools
+        self.assertIsNone(asyncio.run(self._sweeper({"registry": ("/h", "/elsewhere/store")})))
+        swept, slept = asyncio.run(self._sweeper({"registry": ("/h", "/srv/.nexus/server/vault/aurora/slot")}))
+        self.assertEqual(swept[:2], [Path("/srv/.nexus/server/agents")] * 2)
+        self.assertEqual(slept[:2], [agent_run.SWEEP_SECONDS] * 2)
+
+    async def _sweeper(self, broker):
+        from nexus_rpc import project_tools
+        swept, slept = [], []
+        gate = asyncio.Event()
+
+        async def sleep(seconds):
+            slept.append(seconds)
+            if len(slept) >= 2:
+                gate.set()
+                await asyncio.Event().wait()
+
+        task = project_tools.agent_sweeper(broker, sweep=swept.append, sleep=sleep)
+        if task is None:
+            return None
+        await asyncio.wait_for(gate.wait(), 5)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return swept, slept
+
     # 7 (medium): a late write moved a run out of done; the limit did not count while it was starting.
     def test_7_done_is_final_and_the_limit_counts_from_spawn(self):
         self.spawn(host="amd-1", limitSeconds=30)
