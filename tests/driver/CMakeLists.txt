@@ -413,6 +413,14 @@ foreach(fault attached prune-exited)
              PROPERTY TraceMatches PYWALK PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+# nexus_agent's child runs (models/AgentRun.tla, drivers/rpc/nexus_rpc/agent_run.py supervise, finish and recover): a
+# run is done only once its credential is gone from the machine, whatever ended it (exit, cancel, its limit, an error,
+# its supervisor's death) and however long the machine is out of reach. The spec, two runs; a reversed witness, a
+# cancel that ends the run without its cleanup, rejected by DoneMeansClean. drivers/rpc/test_agent_tool.py Supervisor
+# holds the code to the same ends.
+tlc_test(tlc_agent_run_spec AgentRun AgentRun.cfg pass)
+tlc_test(tlc_agent_run_witness_cancel_skips_clean WAgentRunCancelSkipsClean WAgentRunCancelSkipsClean.cfg
+         invariant PROPERTY DoneMeansClean)
 # A Muse AI's sub-agent slots (models/SpawnSlots.tla; drivers/rpc/nexus_rpc/spawn_slots.py, backends.muse_slots,
 # muse_owed): a refused spawn is answered in the turn with who holds the slots, and once one frees the AI is told, in
 # the running turn or at its next one, so it never polls. The spec per commit; a reversed witness for the driver
