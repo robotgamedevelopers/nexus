@@ -37,26 +37,39 @@
 (*                      driver): StopMeansGrey                            *)
 (*   "stopAllShownOnly" /stop all stopped the session the tab shows only, *)
 (*                      as any word after /stop did: StopAllEndsEvery     *)
+(*   "noSweep"          an automatic nexus_ssh declaration released only  *)
+(*                      by the AI's own wait (Emma, Johnny, Stella held   *)
+(*                      blue for hours on finished jobs): FinishedReleased *)
+(*   "killedRunning"    a job whose wrapper died with no exit read as     *)
+(*                      running for ever (Johnny's own-30, own-13):       *)
+(*                      FinishedReleased                                  *)
+(*                                                                         *)
+(* Each declaration is of a job (job): running, exited, or killed (its    *)
+(* wrapper died before it wrote an exit code). The driver's sweep         *)
+(* (broker_tools.sweep_ssh_jobs, broker.ts sweepSshJobs) releases one whose *)
+(* job has ended, at each turn's start and end and every 10 minutes while *)
+(* any is held: weakly fair here. One declaration a session, for size.    *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS S, Fault
 
-ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly"} /\ S # {}
+ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning"} /\ S # {}
 
-VARIABLES turn, agents, wake, cur, old, stopped, stopAllAsked
+VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked
 
-vars == <<turn, agents, wake, cur, old, stopped, stopAllAsked>>
+vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked>>
 
 TypeOK ==
     /\ turn \in [S -> {"none", "open", "stopping"}]
     /\ agents \in [S -> BOOLEAN] /\ wake \in [S -> BOOLEAN]
-    /\ cur \in [S -> BOOLEAN] /\ old \in [S -> BOOLEAN]
+    /\ cur \in [S -> BOOLEAN] /\ old \in [S -> BOOLEAN] /\ job \in [S -> {"running", "exited", "killed"}]
     /\ stopped \in [S -> BOOLEAN] /\ stopAllAsked \in BOOLEAN
 
 Init ==
     /\ turn = [s \in S |-> "none"] /\ agents = [s \in S |-> FALSE] /\ wake = [s \in S |-> FALSE]
     /\ cur = [s \in S |-> FALSE] /\ old = [s \in S |-> FALSE] /\ stopped = [s \in S |-> FALSE]
+    /\ job = [s \in S |-> "running"]
     /\ stopAllAsked = FALSE
 
 \* Live work in session s, which the cursor must show.
@@ -78,9 +91,28 @@ Spawn(s) ==
     /\ UNCHANGED <<turn, wake, cur, old, stopped, stopAllAsked>>
 
 Declare(s) ==
-    /\ turn[s] = "open" /\ ~cur[s]
+    /\ turn[s] = "open" /\ ~cur[s] /\ ~old[s]
     /\ cur' = [cur EXCEPT ![s] = TRUE]
+    /\ job' = [job EXCEPT ![s] = "running"]
     /\ UNCHANGED <<turn, agents, wake, old, stopped, stopAllAsked>>
+
+\* The declared job ends on its machine: by itself (exited), or its wrapper killed before it wrote an exit code.
+JobEnds(s) ==
+    /\ (cur[s] \/ old[s]) /\ job[s] = "running"
+    /\ job' \in [S -> {"running", "exited", "killed"}] /\ job'[s] \in {"exited", "killed"}
+    /\ \A t \in S \ {s}: job'[t] = job[t]
+    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, stopAllAsked>>
+
+\* What a wait of no seconds reads as ended (JOB_SCRIPT, job_reply): exited, and a wrapper gone with no exit.
+Ended(j) == j = "exited" \/ (j = "killed" /\ Fault # "killedRunning")
+
+\* The driver's sweep: a declaration whose job has ended is released, whichever conversation it was made in.
+Sweep(s) ==
+    /\ Fault # "noSweep"
+    /\ (cur[s] \/ old[s]) /\ Ended(job[s])
+    /\ cur' = [cur EXCEPT ![s] = FALSE]
+    /\ old' = [old EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked>>
 
 \* Only the AI's release takes a declaration off the ledger (docs/coming-back.md).
 Release(s) ==
@@ -157,10 +189,15 @@ Clear(s) ==
 
 Next ==
     \E s \in S:
-        \/ Prompt(s) \/ Spawn(s) \/ Declare(s) \/ Release(s) \/ SetWake(s) \/ Finish(s) \/ AgentEnds(s)
-        \/ WakeFires(s) \/ Stop(s) \/ StopDone(s) \/ StopAll(s) \/ Clear(s)
+        \/ /\ \/ Prompt(s) \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ Finish(s) \/ AgentEnds(s)
+              \/ WakeFires(s) \/ Stop(s) \/ StopDone(s) \/ StopAll(s) \/ Clear(s)
+           /\ UNCHANGED job
+        \/ Declare(s) \/ JobEnds(s) \/ Sweep(s)
 
 Spec == Init /\ [][Next]_vars
+
+\* The sweep runs at each turn's start and end and every 10 minutes while any declaration is held.
+FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s))
 
 \* After the person's stop completes, no turn is live in the session until something opens one again.
 StopEndsTurn == \A s \in S: stopped[s] => turn[s] = "none"
@@ -175,6 +212,10 @@ GreyMeansStopped == \A s \in S: ~Blue(s) => ~Live(s)
 \* /stop all leaves no session of the AI with an open turn that is not being stopped, until a turn opens again.
 StopAllEndsEvery == stopAllAsked => \A s \in S: turn[s] # "open"
 
-\* No stop path takes a declaration off the ledger: only the AI's release does.
-KeptOnLedger == [][\A s \in S: ~(\E t \in S: Release(t)) => ((cur[s] \/ old[s]) => (cur'[s] \/ old'[s]))]_vars
+\* No stop path takes a declaration off the ledger: only the AI's release does, or the sweep of a job that ended.
+KeptOnLedger ==
+    [][\A s \in S: ~(\E t \in S: Release(t) \/ Sweep(t)) => ((cur[s] \/ old[s]) => (cur'[s] \/ old'[s]))]_vars
+
+\* A declaration whose job has ended (exited, or its wrapper killed) is released, the AI's wait or not.
+FinishedReleased == \A s \in S: ((cur[s] \/ old[s]) /\ job[s] # "running") ~> ~(cur[s] \/ old[s])
 =============================================================================

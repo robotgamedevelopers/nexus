@@ -458,11 +458,16 @@ tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSo
 # StopGrey.tla (models/StopGrey.tla): stop means grey (Glenn, 2026-12-09). The person's stop paths (Command-Escape,
 # /stop, /stop all, /clear and Command-W on an AI's last tab, /close all's fresh session) end the turn and leave the
 # cursor grey unless work is genuinely live; every property, and its reversed witnesses: a declaration of a cleared
-# conversation holding it blue (StopMeansGrey), and /stop all stopping the shown session only (StopAllEndsEvery).
+# conversation holding it blue (StopMeansGrey), /stop all stopping the shown session only (StopAllEndsEvery), and a
+# finished job's declaration never released (FinishedReleased).
 tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
 tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
 tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
          PROPERTY StopAllEndsEvery)
+# A finished job's declaration is released, the AI's wait or not (FinishedReleased): rejected with no sweep, and with a
+# job whose wrapper died before it wrote an exit code read as running.
+tlc_test(tlc_stop_grey_witness_no_sweep WStopGreyNoSweep witnesses/WStopGreyNoSweep.cfg liveness)
+tlc_test(tlc_stop_grey_witness_killed_running WStopGreyKilledRunning witnesses/WStopGreyKilledRunning.cfg liveness)
 
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
