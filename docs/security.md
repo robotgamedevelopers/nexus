@@ -73,8 +73,9 @@ stopping) ends the command. A job is removed a day after its exit code was retur
 machine; one whose exit was never returned stays.
 
 `nexus_ssh` reaches every machine the registry lists by its name, the same way for each (Linux, macOS, Windows'
-WSL): ssh is given the registry's address as `HostName` and its user as `User` on the command line, so the server's ssh
-config never decides where a name goes. A machine whose registry note says "managed host only" or "never work"
+WSL): ssh reads nexus's own config (`-F`: one named fleet key, `IdentitiesOnly`, `IdentityAgent none`, no forwarding)
+and is given the registry's address as `HostName` and its user as `User` on the command line, so neither the login's
+ssh config nor its other keys decide where a name goes or what it offers. A machine whose registry note says "managed host only" or "never work"
 (git-mas, git-robot, mail, web) is refused, and so is one the server's tailscale says is offline, each with its reason
 and a pointer to the fleet walk, `nexus_agent hosts` ([nexus-agent.md](nexus-agent.md)).
 
