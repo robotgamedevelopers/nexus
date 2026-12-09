@@ -310,7 +310,7 @@ class Plan(unittest.TestCase):
         self.assertIn("model: muse-spark-1.3", text(answer))
         # The admin may name any account of the server, and is told it is the admin's grant.
         answer = self.spawn(harness="codex", model="gpt-6.2-sol", effort="low", account="codex-space", host="amd-1")
-        self.assertIn("account: codex-space (an account of the server (rowan is the admin))", text(answer))
+        self.assertIn("account: codex-space (a server account; rowan is the admin)", text(answer))
 
     def test_hosts_that_take_no_child(self):
         self.assertIn("never takes work", text(self.spawn(host="git-robot")))
@@ -567,6 +567,30 @@ class Credentials(unittest.TestCase):
         muse = "\n".join(json.dumps({"payload": {"kind": "run_output_delta", "text": t}}) for t in ("he", "llo"))
         self.assertEqual(agent_tool.final_text("muse", muse), "hello")
         self.assertEqual(agent_tool.final_text("grok", "plain words"), "plain words")
+        self.assertIsNone(agent_tool.final_text("muse", json.dumps({"payload": {"kind": "run_started"}})))
+
+    def test_a_claude_token_is_asked_again_while_its_renewal_is_due(self):
+        server = Server(self)
+        (server.root / "accounts" / "personal").mkdir(parents=True)
+        answers = iter([(14, b""), (15, b""), (0, ACCESS.encode() + b"\n")])
+        seen, pauses = [], []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            code, out = next(answers)
+            return subprocess.CompletedProcess(argv, code, out, b"")
+
+        token = agent_tool.claude_access(server.root, "personal", "p@example.com", helper="/h", claude="/c", run=run,
+                                         sleep=pauses.append)
+        self.assertEqual(token, ACCESS.encode())
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(seen[0][:2], ["/h", "access"])
+        self.assertEqual(pauses, [agent_tool.ACCESS_PAUSE] * 2)
+        with self.assertRaises(ValueError) as caught:
+            agent_tool.claude_access(server.root, "personal", "p@example.com", helper="/h", claude="/c",
+                                     run=lambda argv, **k: subprocess.CompletedProcess(argv, 12, b"", b""),
+                                     sleep=pauses.append)
+        self.assertIn("exit 12", str(caught.exception))
 
 
 class Scripts(unittest.TestCase):

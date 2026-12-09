@@ -327,6 +327,8 @@ def render_hosts(machines, table, *, agent_harnesses, server_name=None):
             agent = "no (never work)"
         elif isinstance(harnesses, str):
             agent = f"no ({harnesses})"
+        elif state == "offline":
+            agent = "offline"
         else:
             agent = ("yes: " + ", ".join(harnesses)) if harnesses else "no harness"
         status = {"server": "this nexus server", "online": "online", "offline": "OFFLINE" + (f" (last seen {seen})" if seen else ""),

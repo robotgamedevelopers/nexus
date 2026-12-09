@@ -187,7 +187,7 @@ def accounts_for(root, ai, provider, admin):
             if name in granted:
                 out.append((name, "ais.json default for " + ai if name == default else "granted to " + ai + " in ais.json"))
             elif admin:
-                out.append((name, "an account of the server (" + ai + " is the admin)"))
+                out.append((name, "a server account; " + ai + " is the admin"))
     return out
 
 
@@ -464,11 +464,9 @@ def final_text(kind, transcript):
                  and e["payload"].get("kind") == "run_output_delta" and isinstance(e["payload"].get("text"), str)]
         if texts:
             return "".join(texts)
-    for event in reversed(events):
-        for key in ("result", "text", "content", "message"):
-            if isinstance(event.get(key), str) and event[key].strip():
-                return event[key]
-    return transcript[-RESULT_LIMIT:]
+    if events:
+        return None  # structured output with no final answer in it: result shows the end of stderr instead
+    return transcript[-RESULT_LIMIT:] if transcript.strip() else None
 
 
 def result(arguments, binding, env):
@@ -479,6 +477,9 @@ def result(arguments, binding, env):
         return said(f"Child {record['id']} is {state_word(state)}: no result yet. status shows how it goes.")
     transcript = (run_dir / "transcript.jsonl").read_text(errors="replace") if (run_dir / "transcript.jsonl").exists() else ""
     text = final_text(record["harness"], transcript)
+    if text is None:
+        err = (run_dir / "stderr.log").read_text(errors="replace") if (run_dir / "stderr.log").exists() else ""
+        text = "(no final answer in its output; the end of its stderr:)\n" + (err[-4096:].strip() or "(empty)")
     cut = len(text.encode()) > RESULT_LIMIT
     text = text.encode()[:RESULT_LIMIT].decode(errors="ignore")
     copies = ""
@@ -651,9 +652,17 @@ async def call(arguments, *, ai, home, registry=None, admin=False, tmp=(), env=N
 
 # --- credentials (agent_run's supervisor calls this, never the tool call) ---------------------------------------------
 
-def claude_access(root, account, email, helper=None, claude=None):
+# The broker's exits that mean "ask again shortly" (verified.ts verifiedAccessWaiting): 14, the stored token has ended
+# and the server's renewer is due to renew it; 15, the account's lock was held past the helper's wait.
+ACCESS_WAIT = (14, 15)
+ACCESS_TRIES = 60
+ACCESS_PAUSE = 5
+
+
+def claude_access(root, account, email, helper=None, claude=None, run=subprocess.run, sleep=None):
     """The Claude account's access token, as the Claude driver gets it: a legacy account's oauth-token file, or the
-    credential broker's `access` for a verified one (it never renews; the server's renewer does)."""
+    credential broker's `access` for a verified one (it never renews; the server's renewer does), asked again while
+    the renewer is due, as the driver asks."""
     directory = root / "accounts" / account
     legacy = directory / "oauth-token"
     if legacy.is_file():
@@ -664,9 +673,16 @@ def claude_access(root, account, email, helper=None, claude=None):
     claude = claude or find_program("claude")
     if not helper or not claude or not email:
         raise ValueError(f"The Claude account {account} has no token nexus can hand a child.")
-    done = subprocess.run([helper, "access", "--account-dir", str(directory), "--email", email, "--claude", claude],
-                          capture_output=True, timeout=120, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
-                          stdin=subprocess.DEVNULL, check=False)
+    import time
+    sleep = sleep or time.sleep
+    for attempt in range(ACCESS_TRIES):
+        done = run([helper, "access", "--account-dir", str(directory), "--email", email, "--claude", claude],
+                   capture_output=True, timeout=90, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                   stdin=subprocess.DEVNULL, check=False)
+        if done.returncode not in ACCESS_WAIT:
+            break
+        if attempt + 1 < ACCESS_TRIES:
+            sleep(ACCESS_PAUSE)
     token = done.stdout.decode(errors="replace").strip()
     if done.returncode or not token or re.search(r"[^!-~]", token):
         raise ValueError(f"The Claude account {account} gave no access token (the broker's exit {done.returncode}): "
