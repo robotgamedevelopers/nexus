@@ -290,7 +290,7 @@ class LaunchSettings(unittest.TestCase):
             expected = {
                 "general-purpose": ("muse-spark-1.3", "medium"),
                 "spark": ("muse-spark-1.3", "medium"),
-                "wonder": ("muse-wonder-1.0", "high"),
+                "wonder": ("muse-wonder-1.0", "medium"),
             }
             self.assertEqual({p.stem for p in agents_dir.iterdir()}, set(expected))
             for name, (model, effort) in expected.items():

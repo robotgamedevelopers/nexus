@@ -21,7 +21,7 @@ class ChildToolsNote(unittest.TestCase):
     def test_the_parent_puts_the_note_at_the_start_of_every_spawn_objective(self):
         said = subagent_instructions()
         self.assertIn("default general-purpose or spark: muse-spark-1.3, medium effort", said)
-        self.assertIn("wonder: muse-wonder-1.0, high", said)
+        self.assertIn("wonder: muse-wonder-1.0, medium", said)
         self.assertIn("begin every subagent_spawn objective with this note, word for word", said)
         self.assertTrue(said.endswith("\n" + CHILD_TOOLS_NOTE))
 
