@@ -21,12 +21,14 @@ The private home is a fresh 0700 directory under a 0700 base, written with umask
 own agents directory, on a fleet machine under the home of the run's own login there, nxa-<ai>, which nexus_ssh's
 login (and every other AI's) cannot read (agent_tool: the login, its key, the fleet play that makes it).
 
-Every process of the run is ended at every end, never by a pid the child could have written: by the run's marker,
-NEXUS_AGENT_RUN=<id> in the environment of every process the child starts, matched by the cleanup running as the
-run's own login; on the server also by the session (Linux) or process group (macOS) of the child as recorded in the
-run's control directory, which the child cannot write (outside its wall), and only when that pid is still the process
-the run started (its start time) or no process holds it. On a fleet machine, the last run of an AI there also ends
-every process left under its login.
+Every process of the run is ended at every end (the spec's proc, part of the credential), and never by a pid taken
+on trust: the child's pid and start time are kept in a control directory (on the server the run's own directory,
+outside the child's wall, which it cannot write; on a fleet machine beside its private home, where whatever the child
+writes there, the cleanup runs as the AI's own login and reaches only that login's processes); a pid that is not a
+number above 1, or that is now another process (its start time differs), is not used. From it the cleanup ends the
+child's session (Linux) or process group (macOS) and every descendant; on Linux also every process carrying the run's
+marker, NEXUS_AGENT_RUN=<id>, in its environment, wherever it went (macOS shows no other process's environment); on a
+fleet machine the last run of an AI there also ends every process left under its login.
 
 Nothing here reads a clock or starts a process but through the Deps it is given (the unit tests give fakes)."""
 import fcntl
@@ -72,6 +74,7 @@ CREDENTIAL_PATH = {"claude": "credential", "codex": ".codex/auth.json", "muse": 
 # NEXUS_AGENT_KEEP_HOME=1 (a walled child: its wall sets HOME itself) HOME is left as it is.
 RUN_SCRIPT = r"""set -u
 id=$2; d="$1/$2"; cwd=$3; kind=$4; ctl=$5; shift 6
+[ "$ctl" = beside ] && { ctl="$d.ctl"; mkdir -p "$ctl" && chmod 700 "$ctl"; }
 [ -d "$d" ] || { echo "nexus-agent: the run's private home is not there" >&2; exit 125; }
 case $cwd in "~") cwd=$HOME ;; "~/"*) cwd="$HOME/${cwd#\~/}" ;; esac
 cd "$cwd" 2>/dev/null || { echo "nexus-agent: no folder $cwd on this machine" >&2; exit 125; }
@@ -130,22 +133,23 @@ mkdir -p "$(dirname "$f")" && cat > "$f" && chmod 600 "$f" && echo nexus-agent-p
 # Prints nexus-agent-clean once the home is gone.
 CLEAN_SCRIPT = r"""set -u
 d="$1/$2"; id=$2; ctl=$3; mode=$4
+[ "$ctl" = beside ] && ctl="$d.ctl"
 linux=; [ -r /proc/self/environ ] && linux=1
 marked() {
-  if [ -n "$linux" ]; then
-    for e in /proc/[0-9]*/environ; do
-      p=${e#/proc/}; p=${p%/environ}
-      [ "$p" = "$$" ] && continue
-      tr '\0' '\n' < "$e" 2>/dev/null | grep -qx "NEXUS_AGENT_RUN=$id" && echo "$p"
-    done
-  else
-    ps -wwE -U "$(id -u)" -o pid= -o command= 2>/dev/null |
-      awk -v k=NEXUS_AGENT_RUN -v v="$id" -v me="$$" '$1 != me { for (i = 2; i <= NF; i++) if ($i == k "=" v) { print $1; break } }'
-  fi
+  [ -n "$linux" ] || return 0
+  for e in /proc/[0-9]*/environ; do
+    p=${e#/proc/}; p=${p%/environ}
+    [ "$p" = "$$" ] && continue
+    tr '\0' '\n' < "$e" 2>/dev/null | grep -qx "NEXUS_AGENT_RUN=$id" && echo "$p"
+  done
 }
-grouped() {
-  if [ -n "$linux" ]; then ps -e -o pid= -o sid= 2>/dev/null | awk -v g="$1" '$2 == g { print $1 }'
-  else ps -A -o pid= -o pgid= 2>/dev/null | awk -v g="$1" '$2 == g { print $1 }'; fi
+family() {
+  if [ -n "$linux" ]; then ps -e -o pid= -o ppid= -o sid= 2>/dev/null
+  else ps -A -o pid= -o ppid= -o pgid= 2>/dev/null; fi |
+    awk -v r="$1" '{ pp[$1] = $2; g[$1] = $3 } END {
+      in_[r] = 1; more = 1
+      while (more) { more = 0; for (p in pp) if (!(p in in_) && ((pp[p] in in_) || g[p] == r)) { in_[p] = 1; more = 1 } }
+      for (p in in_) if (p in pp) print p }'
 }
 leader=
 if [ "$ctl" != - ] && [ -f "$ctl/child.pid" ]; then
@@ -156,14 +160,15 @@ if [ "$ctl" != - ] && [ -f "$ctl/child.pid" ]; then
     if [ -z "$now" ] || [ "$now" = "$(cat "$ctl/child.start" 2>/dev/null)" ]; then leader=$p; fi
   fi
 fi
+procs() { marked; [ -z "$leader" ] || family "$leader"; }
 for sig in TERM KILL; do
-  for p in $(marked) ${leader:+$(grouped "$leader")}; do
+  for p in $(procs | sort -u); do
     [ "$p" -gt 1 ] 2>/dev/null && [ "$p" != "$$" ] && kill "-$sig" "$p" 2>/dev/null
   done
-  i=0; while [ "$i" -lt 5 ] && [ -n "$(marked)" ]; do sleep 1; i=$((i + 1)); done
+  i=0; while [ "$i" -lt 5 ] && [ -n "$(procs)" ]; do sleep 1; i=$((i + 1)); done
 done
 rm -rf "$d"
-[ "$ctl" != - ] && rm -f "$ctl/child.pid" "$ctl/child.start"
+if [ "$ctl" != - ]; then rm -f "$ctl/child.pid" "$ctl/child.start"; [ "$ctl" = "$d.ctl" ] && rmdir "$ctl" 2>/dev/null; fi
 if [ "$mode" = user ] && [ -z "$(ls -A "$1" 2>/dev/null)" ]; then
   keep=" $$ "; p=$$
   while [ -n "$p" ] && [ "$p" -gt 1 ]; do p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); keep="$keep$p "; done
@@ -436,7 +441,10 @@ class Run:
         return self.record.get("host_kind") == "remote"
 
     def ctl(self):
-        return "-" if self.remote else str(self.dir)
+        """Where the run script keeps the child's pid and start time: on the server the run's own directory, which
+        the child cannot write; on a fleet machine beside its private home, under the AI's own login, whose kill
+        reaches only that login's processes."""
+        return "beside" if self.remote else str(self.dir)
 
     def ssh(self, script, *args, data=None, timeout=60):
         argv = [*self.record["ssh_argv"], sh_line(script, *args, base_expr=REMOTE_BASE)]
@@ -478,7 +486,7 @@ class Run:
         cli = list(self.record["argv"])
         if self.remote:
             words = [shlex.quote(w) for w in ("sh", "-c", RUN_SCRIPT, "nexus-agent")] + [f'"{REMOTE_BASE}"'] + [
-                shlex.quote(w) for w in (self.record["id"], self.record["cwd"], kind, "-", "--", *cli)]
+                shlex.quote(w) for w in (self.record["id"], self.record["cwd"], kind, "beside", "--", *cli)]
             return [*self.record["ssh_argv"], " ".join(words)]
         wall = self.record.get("wall")
         if wall:

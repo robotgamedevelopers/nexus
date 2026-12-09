@@ -6,9 +6,11 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -498,7 +500,7 @@ class Supervisor(unittest.TestCase):
         self.assertNotIn("SSH_AUTH_SOCK", self.env)
         self.assertEqual(self.argv[:3], ["/usr/bin/ssh", "-F", "/srv/fleet-agent/config"])
         self.assertIn("-oUser=nxa-rowan", self.argv)
-        self.assertIn("\"$HOME/.nexus-agents\" a-000000000001 '~' claude - --", self.argv[-1])
+        self.assertIn("\"$HOME/.nexus-agents\" a-000000000001 '~' claude beside --", self.argv[-1])
         self.assertTrue(any("nexus-agent-clean" in argv[-1] for argv, _ in self.shells), "cleaned on the machine")
         answer = call({"action": "result", "id": self.run_dir.name}, self.fakes)
         self.assertIn("done; the token was [redacted]", text(answer))
@@ -670,6 +672,284 @@ class Scripts(unittest.TestCase):
         self.assertEqual(ran.returncode, 127)
         self.assertIn(b"no-such-cli-anywhere is not installed", ran.stderr)
         self.assertIn(b"nexus-agent-clean", self.sh(agent_run.CLEAN_SCRIPT, "a-2", "-", "-").stdout)
+
+
+FAKE_KILL = 'kill() { echo "kill $*" >> "$KILLLOG"; }\n'
+
+
+class ReviewDefects(unittest.TestCase):
+    """The cold security review of PR #1218 (2026-12-09): each defect as an attack, shown not to work."""
+
+    def setUp(self):
+        self.server = Server(self)
+        self.fakes = Fakes(self.server)
+        self.work = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.work)
+
+    def spawn(self, ai="rowan", admin=True, home=None, fakes=None, **arguments):
+        base = {"action": "spawn", "harness": "claude", "model": "opus", "effort": "high", "prompt": "p",
+                "cwd": str(self.work)}
+        return call({**base, **arguments}, fakes or self.fakes, ai=ai, admin=admin, home=home)
+
+    def finished(self, run_dir):
+        (run_dir / "stderr.log").write_text("warn\n")
+        (run_dir / "transcript.jsonl").write_text(json.dumps({"type": "result", "result": "R"}) + "\n")
+        agent_run.write_json(run_dir / "state.json", {"phase": "done", "outcome": "finished", "cleaned": True})
+
+    # 1 (critical): result followed a link the AI planted in its home and overwrote the file it pointed at.
+    def test_1_result_writes_nothing_where_the_ai_could_plant_a_link(self):
+        self.spawn(host="amd-1")
+        run_dir = self.server.root / "agents" / "rowan" / "a-000000000001"
+        self.finished(run_dir)
+        victim = self.work / "victim"
+        victim.write_text("precious")
+        planted = self.work / ".nexus-agents" / "a-000000000001"
+        planted.mkdir(parents=True)
+        (planted / "stderr.log").symlink_to(victim)
+        (planted / "transcript.jsonl").symlink_to(victim)
+        answer = call({"action": "result", "id": "a-000000000001"}, self.fakes, home=str(self.work))
+        self.assertIn("Final answer:\nR", text(answer))
+        self.assertIn("Stderr (5 bytes):\nwarn", text(answer))
+        self.assertEqual(victim.read_text(), "precious")
+        # The server's own files of a run are never written through a link either.
+        (run_dir / "state.json").unlink()
+        (run_dir / "state.json").symlink_to(victim)
+        agent_run.write_json(run_dir / "state.json", {"phase": "done"})
+        self.assertEqual(victim.read_text(), "precious")
+        (run_dir / "cancel").symlink_to(victim)
+        with self.assertRaises(OSError):
+            agent_run.write_new(run_dir / "cancel", b"x")
+        self.assertEqual(victim.read_text(), "precious")
+
+    def test_1_cwd_is_a_plain_absolute_existing_folder(self):
+        for cwd in ("relative/path", "/tmp/$(touch x)", "/tmp/a;b", "/tmp/a b", str(self.work / "missing")):
+            self.assertIn("Give cwd", text(self.spawn(cwd=cwd)), cwd)
+        for cwd in ("~/$(id)", "x", "~user", "/a\nb"):
+            self.assertIn("Give cwd", text(self.spawn(cwd=cwd, host="amd-1")), cwd)
+
+    # 2 (high): the cleanup read a pid the child wrote (echo 1 > $HOME/pid) and ran kill -- -1.
+    def clean_with_fake_kill(self, base, run_id, ctl, mode="-"):
+        log = Path(tempfile.mkdtemp()) / "kills"
+        self.addCleanup(shutil.rmtree, log.parent)
+        log.touch()
+        done = subprocess.run(["/bin/sh", "-c", FAKE_KILL + agent_run.CLEAN_SCRIPT, "nexus-agent", str(base), run_id,
+                               ctl, mode], env={**os.environ, "KILLLOG": str(log)}, capture_output=True, timeout=60)
+        return done, log.read_text().split("\n")
+
+    def test_2_the_cleanup_never_signals_a_pid_the_child_wrote(self):
+        base = self.work / "homes"
+        home = base / "a-1"
+        home.mkdir(parents=True)
+        (home / "pid").write_text("1\n")       # the child's own forgery, in the home it writes
+        ctl = self.work / "ctl"
+        ctl.mkdir()
+        for forged in ("1", "0", "-1", "abc", "1 2"):
+            (ctl / "child.pid").write_text(forged + "\n")
+            done, kills = self.clean_with_fake_kill(base, "a-1", str(ctl))
+            self.assertIn(b"nexus-agent-clean", done.stdout)
+            self.assertFalse([k for k in kills if k], f"{forged!r} was signalled: {kills}")
+            home.mkdir(parents=True, exist_ok=True)
+        # A pid that is now another process (its start time differs from the run's) is not signalled.
+        other = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(other.kill)
+        (ctl / "child.pid").write_text(f"{other.pid}\n")
+        (ctl / "child.start").write_text("Thu Jan  1 00:00:00 1970\n")
+        done, kills = self.clean_with_fake_kill(base, "a-1", str(ctl))
+        self.assertFalse([k for k in kills if str(other.pid) in k], kills)
+
+    # 6 (medium): a setsid'd or background descendant survived "done" with the token in its environment.
+    def test_6_every_process_of_the_run_is_ended(self):
+        base = self.work / "homes"
+        (base / "a-2").mkdir(parents=True)
+        ctl = self.work / "ctl"
+        ctl.mkdir()
+        # The child: a session of its own, with a descendant that made a process group of its own.
+        leader = subprocess.Popen(["/bin/sh", "-c", "perl -e 'setpgrp(0, 0); sleep 30' & sleep 30"],
+                                  env={**os.environ, "NEXUS_AGENT_RUN": "a-2"}, start_new_session=True)
+        self.addCleanup(lambda: os.killpg(leader.pid, 9) if leader.poll() is None else None)
+        (ctl / "child.pid").write_text(f"{leader.pid}\n")
+        (ctl / "child.start").write_text(subprocess.run(["ps", "-o", "lstart=", "-p", str(leader.pid)],
+                                                         capture_output=True, text=True).stdout)
+        # On Linux also one that left the session altogether, found by the run's marker.
+        escaped = subprocess.Popen(["sleep", "30"], env={**os.environ, "NEXUS_AGENT_RUN": "a-2"},
+                                   start_new_session=True)
+        bystander = subprocess.Popen(["sleep", "30"], env={**os.environ, "NEXUS_AGENT_RUN": "a-3"})
+        for proc in (escaped, bystander):
+            self.addCleanup(proc.kill)
+        import time as clock
+        deadline = clock.monotonic() + 10
+        tree = []
+        while clock.monotonic() < deadline and len(tree) < 3:
+            tree = subprocess.run(["sh", "-c", f"ps -A -o pid= -o ppid= | awk '$2 == {leader.pid} {{print $1}}'"],
+                                  capture_output=True, text=True).stdout.split()
+            tree = [leader.pid, *map(int, tree)]
+        done, kills = self.clean_with_fake_kill(base, "a-2", str(ctl))
+        for pid in tree:
+            self.assertIn(f"kill -TERM {pid}", kills)
+            self.assertIn(f"kill -KILL {pid}", kills)
+        if sys.platform.startswith("linux"):
+            self.assertIn(f"kill -KILL {escaped.pid}", kills)
+        self.assertFalse([k for k in kills if k.endswith(f" {bystander.pid}")], "another run's process is left alone")
+        self.assertIn(b"nexus-agent-clean", done.stdout)
+
+    # 3 (high): a link swapped in for cwd between spawn's check and the wall's start.
+    def test_3_a_cwd_swapped_for_a_link_is_caught_before_the_start_and_by_the_outer_wall(self):
+        aurora = dict(ai="aurora", admin=False, home=str(self.work), harness="muse", model="muse-spark-1.3",
+                      effort="medium")
+        inside = self.work / "inside"
+        inside.mkdir()
+        self.assertFalse(self.spawn(cwd=str(inside), **aurora)["isError"])
+        run_dir = self.server.root / "agents" / "aurora" / "a-000000000001"
+        run = agent_run.Run(run_dir, agent_run.Deps())
+        env = run.child_env()
+        self.assertEqual(env["NEXUS_WALL_WRITE"].split(":")[:1], [str(self.work)])
+        self.assertIn(run.private_home(), env["NEXUS_WALL_WRITE"].split(":"))
+        self.assertTrue(run.cwd_still_inside())
+        outside = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, outside)
+        inside.rmdir()
+        inside.symlink_to(outside)
+        self.assertFalse(run.cwd_still_inside())
+        started = []
+        deps = agent_run.Deps(now=lambda: 1001.0, sleep=lambda s: None, start=lambda *a: started.append(a),
+                              ssh=lambda argv, data, timeout: (0, b"nexus-agent-placed nexus-agent-clean"),
+                              credential=lambda record: b"x" * 20)
+        state = agent_run.supervise(run_dir, deps)
+        self.assertEqual(started, [], "the child never started")
+        self.assertEqual((state["phase"], state["outcome"]), ("done", "failed"))
+        self.assertIn("no longer resolves inside", state["detail"])
+
+    # 4 (high): a child's token on a bench, readable by everything running as nexus_ssh's login there.
+    def test_4_a_child_on_a_machine_runs_only_as_the_ais_own_login_there(self):
+        answer = self.spawn(host="amd-1", fakes=Fakes(self.server, unprovisioned={"amd-1"}))
+        self.assertTrue(answer["isError"])
+        self.assertIn("amd-1 has no nexus_agent login nxa-rowan", text(answer))
+        self.assertIn("tools/fleet/nexus-agent-users.yml", text(answer))
+        walk = text(call({"action": "hosts"}, Fakes(self.server, unprovisioned={"amd-1"})))
+        self.assertIn("nexus_agent: no (amd-1 has no nexus_agent login nxa-rowan",
+                      walk.split("\namd-1  ")[1].split("\n\n")[0])
+        self.assertFalse(self.spawn(host="amd-1")["isError"])
+        record = json.loads((self.server.root / "agents/rowan/a-000000000001/record.json").read_text())
+        self.assertIn("-oUser=nxa-rowan", record["ssh_argv"])
+        self.assertNotIn("sudo", " ".join(record["ssh_argv"]))
+        config = fleet_walk.ssh_config_text("/home/srv", "/srv/fleet-agent/id_ed25519")
+        for line in ("IdentityFile /srv/fleet-agent/id_ed25519", "IdentitiesOnly yes", "IdentityAgent none",
+                     "ForwardAgent no", "ForwardX11 no", "ClearAllForwardings yes"):
+            self.assertIn(line, config)
+        # A home another login could read is not a private one.
+        fakes = Fakes(self.server)
+        fakes.probe = lambda argv: (0, b"nexus-agent-user nxa-rowan 755\n")
+        fakes.env.probe = fakes.probe
+        self.assertIn("is not private (mode 755)", text(self.spawn(host="mini-m5", fakes=fakes)))
+        with self.assertRaises(ValueError):
+            agent_tool.agent_login("Bad Name")
+
+    # 5 (medium): nothing cleaned a run whose supervisor died unless its AI asked again.
+    def test_5_the_sweeper_cleans_every_orphaned_run_and_leaves_live_ones(self):
+        for _ in range(3):
+            self.spawn(host="amd-1")
+        root = self.server.root / "agents"
+        live, orphan, fresh = (root / "rowan" / f"a-00000000000{i}" for i in (1, 2, 3))
+        for run_dir in (live, orphan):
+            agent_run.write_json(run_dir / "state.json", {"phase": "running", "placed": True, "supervisor": 9})
+        held = agent_run.try_lock(live)
+        self.addCleanup(agent_run.unlock, held)
+        cleaned = []
+        deps = agent_run.Deps(now=lambda: 1010.0, sleep=lambda s: None,
+                              ssh=lambda argv, data, timeout: cleaned.append(argv) or (0, b"nexus-agent-clean"))
+        self.assertEqual(agent_run.sweep(root, deps), ["a-000000000002"], "the fresh one is still launching")
+        self.assertEqual(agent_run.read_json(orphan / "state.json")["phase"], "done")
+        self.assertEqual(agent_run.read_json(live / "state.json")["phase"], "running")
+        self.assertEqual(agent_run.read_json(fresh / "state.json")["phase"], "starting")
+        self.assertEqual(len(cleaned), 1)
+        # A status of an orphaned run hands it to a recoverer, without waiting on it.
+        status = text(call({"action": "list"}, self.fakes))
+        self.assertIn("being cleaned up now", status) if self.fakes.recovering else None
+
+    # 7 (medium): a late write moved a run out of done; the limit did not count while it was starting.
+    def test_7_done_is_final_and_the_limit_counts_from_spawn(self):
+        self.spawn(host="amd-1", limitSeconds=30)
+        run_dir = self.server.root / "agents" / "rowan" / "a-000000000001"
+        run = agent_run.Run(run_dir, agent_run.Deps(now=lambda: 1.0))
+        agent_run.write_json(run_dir / "state.json", {"phase": "done", "outcome": "cancelled", "cleaned": True})
+        with self.assertRaises(agent_run.Done):
+            run.save(phase="cleaning", cleaned=False)
+        self.assertEqual(agent_run.read_json(run_dir / "state.json")["phase"], "done")
+        # Past its limit before the credential is even read: timed-out, and nothing is placed.
+        self.spawn(host="amd-1", limitSeconds=30)
+        run_dir = self.server.root / "agents" / "rowan" / "a-000000000002"
+        shells = []
+        deps = agent_run.Deps(now=lambda: 1000.0 + 31, sleep=lambda s: None,
+                              ssh=lambda argv, data, timeout: shells.append(argv) or (0, b""),
+                              credential=lambda record: self.fail("the credential was read"))
+        state = agent_run.supervise(run_dir, deps)
+        self.assertEqual((state["phase"], state["outcome"], state["cleaned"]), ("done", "timed-out", True))
+        self.assertEqual(shells, [])
+
+    # 8 (low-medium): a host with a newline wrote a line of its own into the server log.
+    def test_8_a_host_with_a_newline_never_reaches_the_log_as_a_line(self):
+        binding = agent_tool.Binding(ai="rowan", home=None, admin=True)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            answer = agent_tool.call_sync({"action": "host", "host": "amd-1\nnexus broker: forged"}, binding,
+                                          self.fakes.env)
+        self.assertTrue(answer["isError"])
+        self.assertEqual(err.getvalue().count("\n"), 1, err.getvalue())
+        self.assertIn("target='amd-1\\nnexus broker: forged'", err.getvalue())
+        pattern = json.loads((Path(agent_tool.__file__).with_name("tools.json")).read_text())[
+            "nexus_agent"]["inputSchema"]["properties"]["host"]["pattern"]
+        self.assertIsNone(re.search(pattern, "amd-1\nx"))
+
+    # 9 (low): the note's words, case and hyphens aside.
+    def test_9_policy_words_case_and_hyphens_aside(self):
+        for note in ("Managed-Host-Only: the git server", "NEVER  WORK here", "never-work"):
+            self.assertTrue(fleet_walk.Machine("m", "", "", "", "", None, "", note).never_work, note)
+        machine = fleet_walk.Machine("m", "", "", "", "", None, "", "Policy (Glenn): reserved for inky.")
+        self.assertIn("reserved for inky", machine.agent_refusal())
+        self.assertFalse(fleet_walk.Machine("m", "", "", "", "", None, "", "a policy-free bench").policy)
+
+    # 10 (low): ssh read the login's config and offered its default keys.
+    def test_10_nexus_ssh_reads_its_own_config_with_one_named_key(self):
+        argv, _ = broker_tools.ssh_argv({"action": "run", "host": "amd-1", "job": "0123456789abcdef",
+                                         "command": "uname -a"}, "/x", "/x", machines=MACHINES,
+                                        local=lambda h: False, ssh_config="/srv/fleet-ssh/config")
+        self.assertEqual(argv[1:3], ["-F", "/srv/fleet-ssh/config"])
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        key = root / "fleet.key"
+        key.write_text("k")
+        shown = lambda host: f"user nova\nidentityfile {key}\nidentityfile ~/.ssh/id_rsa\n"  # noqa: E731
+        self.assertEqual(fleet_walk.fleet_key(root, "amd-1", show=shown), str(key))
+        named = root / "other.key"
+        named.write_text("k")
+        (root / "fleet-ssh").mkdir()
+        (root / "fleet-ssh" / "key").write_text(str(named))
+        self.assertEqual(fleet_walk.fleet_key(root, "amd-1", show=shown), str(named), "the operator's choice wins")
+        path = fleet_walk.write_ssh_config(root / "fleet-ssh", "config", "/home/srv", str(named))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    # 11 (low): a supervisor that never started left a run listed as live.
+    def test_11_a_failed_launch_is_recorded_failed_and_clean(self):
+        answer = self.spawn(host="amd-1", fakes=Fakes(self.server, launch_fails=True))
+        self.assertTrue(answer["isError"])
+        self.assertIn("could not start", text(answer))
+        state = agent_run.read_json(self.server.root / "agents/rowan/a-000000000001/state.json")
+        self.assertEqual((state["phase"], state["outcome"], state["cleaned"], state["placed"]),
+                         ("done", "failed", True, False))
+        self.assertIn("a-000000000001  failed", text(call({"action": "list"}, self.fakes)))
+
+    # 12 (low): only refresh_token was blanked; an API key or a new refresh field went to the bench.
+    def test_12_a_login_file_is_cut_to_its_allowlist(self):
+        raw = json.dumps({"schema_version": 1, "providers": {"meta": {
+            "mechanism": "oauth", "access_token": ACCESS, "api_key": "AK-LONG-LIVED-0123456789",
+            "refreshToken": REFRESH, "rt": "RT-0123456789abcdef", "new_secret": "NS-0123456789abcdef"}}}).encode()
+        out = json.loads(agent_run.without_refresh(raw, "muse"))["providers"]["meta"]
+        self.assertEqual(out["access_token"], ACCESS)
+        self.assertEqual(out["mechanism"], "oauth")
+        for key in ("api_key", "refreshToken", "rt", "new_secret"):
+            self.assertEqual(out[key], "", key)
+        codex = json.loads(agent_run.without_refresh(json.dumps({"auth_mode": "chatgpt", "tokens": {
+            "access_token": ACCESS, "refresh_token": REFRESH, "account_id": "acct"}}).encode(), "codex"))
+        self.assertEqual(codex["tokens"], {"access_token": ACCESS, "refresh_token": "", "account_id": "acct"})
 
 
 class McpCall(unittest.TestCase):
