@@ -372,6 +372,18 @@ if(NEXUS_LINK)
             ${CMAKE_CURRENT_SOURCE_DIR}/bus_chat_functional.py $<TARGET_FILE:nexus-server-seams>
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:bus_chat_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(bus_chat_functional PROPERTIES LABELS functional TIMEOUT 60 NEXUS_NEEDS nexus-server)
+        # /merge and /close all end to end (docs/merge.md): a real nexus-server, its store on disk, the fake harness and a
+        # window linked as a window links (tests/server/merge_functional.py), each case in a directory of its own.
+        add_executable(merge_probe merge_probe.cpp)
+        target_compile_options(merge_probe PRIVATE ${NEXUS_WARNINGS})
+        target_link_libraries(merge_probe PRIVATE nexus_link)
+        foreach(case merge closeall restart failure clear archived)
+            add_test(NAME merge_functional_${case} COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/merge_functional.py $<TARGET_FILE:nexus-server-seams>
+                $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP} ${case})
+            set_tests_properties(merge_functional_${case} PROPERTIES LABELS functional TIMEOUT 90
+                NEXUS_NEEDS nexus-server)
+        endforeach()
     endif()
 endif()
 

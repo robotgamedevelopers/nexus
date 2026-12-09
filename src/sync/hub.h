@@ -487,6 +487,7 @@ public:
         std::vector<std::string> leftOut;   // sessions loaded back during the merge, left out of its summary
         std::string waitSaid;        // what the merged session was last told it waits for
         std::vector<std::string> lateBack;  // loaded back while the summary was written: in it, but not their later work
+        bool cleared = false;        // /clear turned it into /close all: its session is an ordinary one, told nothing more
     };
     const MergeState* mergeOf(const std::string& ai) const {
         const auto it = merges_.find(ai);

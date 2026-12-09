@@ -267,7 +267,7 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
     info.clean = true;
     const SessionId made = store_.nextId();
     MergeState state{merge::Run(sources, closeAll), made, 0, 0, {}, {}, {}, mergeKey(ai, made, closeAll, sources),
-                     action.session, {}, {}, {}};
+                     action.session, {}, {}, {}, false};
     state.labels = std::move(labels);
     // Its record first: a server that stops anywhere after it takes the merge up again (resumeMerges).
     if (!mergeRecord(state, kWaiting)) return refuse(command + " could not start: the store did not take its record.");
@@ -582,7 +582,7 @@ bool Hub::mergeStep(const std::string& ai) {
         std::string said;
         for (const auto& [id, w] : waits) said += (said.empty() ? "" : "; ") + merge::label(ai, id) + ": " + w;
         if (!said.empty()) said = std::string(m.run.fresh() ? "/close all" : "The merge") + " waits for " + said + ".";
-        if (said != m.waitSaid && madeOpen) {
+        if (said != m.waitSaid && madeOpen && !m.cleared) {
             m.waitSaid = said;
             std::string failed;
             if (!said.empty() && storeCommit(m.made, {{notice(said, false, false), {}}}, std::string(), 0, &failed)) {
@@ -974,8 +974,9 @@ void Hub::resumeMerges() {
             continue;
         }
         if (merges_.contains(parsed->ai)) continue;
-        const bool fresh = parsed->closeAll || store_.applied(freshKey(parsed->ai, parsed->made)) != 0;
-        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, {}, key, 0, {}, {}, {}};
+        const bool cleared = store_.applied(freshKey(parsed->ai, parsed->made)) != 0;
+        const bool fresh = parsed->closeAll || cleared;
+        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, {}, key, 0, {}, {}, {}, false};
         for (const SessionId id : parsed->sources) state.labels.push_back(merge::label(parsed->ai, id));
         state.run.restarted();
         // Archived by the merge and open again: loaded back by the person, left out and never archived again.
@@ -992,6 +993,7 @@ void Hub::resumeMerges() {
             }
         }
         logQuiet(parsed->made, parsed->ai, "merge taken up again after the server started");
+        state.cleared = cleared;
         merges_.emplace(parsed->ai, std::move(state));
     }
 }
@@ -1064,6 +1066,7 @@ std::string Hub::mergeToCloseAll(SessionId made) {
         (void)closeSession(internal(ActionKind::Close, m.summary, std::string(kArchiveClose)), &refused, std::string());
     }
     m.run.makeFresh();
+    m.cleared = true;
     logQuiet(made, ai, "merge ended as /close all by /clear; " + std::to_string(dropped) + " held prompt(s) dropped");
     if (m.run.phase() == merge::Phase::Done) {
         mergeRecord(m, kDone);

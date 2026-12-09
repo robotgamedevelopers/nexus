@@ -6,6 +6,7 @@
 //   send <id> <text>       a prompt to session <id> (the rest of the line, with \n for a newline), as the window sends one
 //   create <ai>            a new session of <ai>, as Command-N makes one
 //   archive <id>           Command-W's archive of session <id>
+//   load <id>              Command-L's load of archived session <id>
 //   wait                   the server has acknowledged every action sent
 //   quit                   end
 //
@@ -161,6 +162,9 @@ int main() {
                 } else if (verb == "create") {
                     a.kind = sync::ActionKind::Create;
                     a.aiName = rest;
+                } else if (verb == "load") {
+                    a.kind = sync::ActionKind::Load;
+                    a.session = std::stoull(rest);
                 } else if (verb == "archive") {
                     a.kind = sync::ActionKind::Close;
                     a.session = std::stoull(rest);

@@ -115,3 +115,9 @@ says so and the archived sessions are loaded back.
   session, restarts as a new hub over the same store) and writes traces TLC checks against it
   (`models/MergeTrace.tla`). Unit tests: `tests/sync/merge_test.cpp`; the entry's time: `store_unit_entry_time`
   (with a fixture of the bytes, `tests/store/fixtures/entry_time_store.h`) and `durable_unit_entry_time`.
+- End to end, `tests/server/merge_functional.py` runs a real nexus-server with its store on disk, the fake harness
+  (`nexus_fake_driver`, a script) and a window linked as a window links (`tests/server/merge_probe.cpp`), on every pull
+  request: `merge` (a session at work, one down holding another AI's message, the bubble, the one pass, the opening,
+  the message given after it, the name), `closeall` (a background job lives on and is on the ledger), `restart` (the
+  server killed between an archive and the pass: done once), `failure` (the pass errs: sessions back, said), `clear`
+  (/clear: ends as /close all, no pass) and `archived` (the Merging tab archived: the merge completes in it).

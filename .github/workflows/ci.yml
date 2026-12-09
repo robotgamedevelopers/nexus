@@ -46,7 +46,7 @@ env:
   # Why: one job built the pull request's changes (66 to 94 s of cache misses on the Studio, PRs #775 and #781) and then
   # ran these tests, 41 to 46 s alone at the longest, and went past its 2 minutes with the host busy; the re-run passed
   # because its build directory already held the objects. Neither job takes the other's build time any more.
-  NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$)'
+  NEXUS_MAC_LINK: '^(link_e2e_|setup_functional_|supervision_functional_|claude_auth_|bus_listener_functional$|merge_functional_)'
 
 # A pull request's run is superseded by a newer push to it. A run on main never is: each commit to main has a group of
 # its own (a group holds one pending run, and a newer one cancels it, cancel-in-progress or not), so every merge gets a
