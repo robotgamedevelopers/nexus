@@ -10978,17 +10978,18 @@ void arrowsFollowTheActiveTab() {
     const auto plugin = h.model.active();
     const auto count = h.model.tab_count();
     right();
-    const auto next = std::min(plugin + 1, count - 1);
+    const auto next = (plugin + 1) % count;
     CHECK(h.model.active() == next);
     left();
-    CHECK(h.model.active() == next - 1);
+    CHECK(h.model.active() == (next + count - 1) % count);
+    // Round the row's ends (tab_navigation_wrap, shipped true since 2026-12-09): Command-Left on the first tab, the
+    // dashboard, selects the last, and Command-Right on the last the dashboard again.
     h.commandDigit(1);
-    left();
     CHECK(h.active().kind == TabKind::Dashboard);
-    h.model.select_tab(count - 1);
-    h.frame();
-    right();
+    left();
     CHECK(h.model.active() == count - 1);
+    right();
+    CHECK(h.active().kind == TabKind::Dashboard);
 }
 
 // ---- The client lock (client_lock.h, View::lockScreen) ----
