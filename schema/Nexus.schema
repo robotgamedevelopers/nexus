@@ -27,6 +27,9 @@ table Hello
     min_peer uint32
     schema   uint64
     version  *string
+    // What this end does that an older one of the same proto may not, as words separated by single spaces ("merge":
+    // /merge and /close all, docs/merge.md). Absent from ends before it: none.
+    capabilities *string
 }
 
 // ---- The sessions state, server to window (src/sync/sessions.h) ----

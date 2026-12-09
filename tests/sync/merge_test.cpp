@@ -14,6 +14,7 @@
 #include "accounts/registry.h"
 #include "sync/actions.h"
 #include "sync/client.h"
+#include "sync/formats.h"
 #include "sync/hub.h"
 #include "sync/merge.h"
 #include "sync/sessions.h"
@@ -898,18 +899,27 @@ void hub_ranks_by_the_catalog() {
     CHECK(g.hub.mergeOf("ada") && g.store.find(g.hub.mergeOf("ada")->made)->info.model == "opus");
 }
 
-// A newer window on an older server says so, and sends nothing (the older server would hand "/merge" to the AI).
+// A newer window on an older server says so, and sends nothing (the older server would hand "/merge" to the AI): the
+// server says "merge" among its Hello's capabilities, which go through the Hello's own text and back.
 void window_refuses_on_an_older_server() {
-    CHECK(olderVersion("1.0.58", "1.0.59") && !olderVersion("1.0.59", "1.0.59") && !olderVersion("1.1.0", "1.0.59"));
-    CHECK(!olderVersion("", "1.0.59") && !olderVersion("dev", "1.0.59") && olderVersion("0.9", "1.0.59"));
+    CHECK(hasCapability("merge", kCapMerge) && hasCapability("x merge y", "merge") && !hasCapability("merger", "merge") &&
+          !hasCapability("", "merge"));
+    CHECK(hasCapability(kHello.capabilities, kCapMerge));
+    Hello read;
+    std::string why;
+    CHECK(readHello(helloText(kHello), &read, &why) && read == kHello);
+    Hello older = kHello;
+    older.capabilities.clear();
+    CHECK(readHello(helloText(older), &read, &why) && read.capabilities.empty());
     Sessions state;
     Action send;
     SessionId mark = 0;
-    std::string why;
-    CHECK(!mergeSessions(state, "rowan", 3, &send, &mark, &why, "/merge", "1.0.58"));
-    CHECK(why.find("1.0.58") != std::string::npos && why.find("update nexus-server") != std::string::npos);
-    CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/close all", "1.0.59") && send.text == "/close all");
-    CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/merge", ""));     // not known: sent
+    CHECK(!mergeSessions(state, "rowan", 3, &send, &mark, &why, "/merge", std::string()));
+    CHECK(why.find("update nexus-server") != std::string::npos);
+    CHECK(!mergeSessions(state, "rowan", 3, &send, &mark, &why, "/close all", std::string("other")));
+    CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/close all", std::string("merge")) &&
+          send.text == "/close all");
+    CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/merge", std::nullopt));     // not known: sent
 }
 
 // Every entry the hub stores carries its time.

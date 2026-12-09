@@ -657,7 +657,7 @@ void FrameHost::pollLink() {
     LinkState s;
     if (link == nullptr || !link->poll(&s))
         return;
-    if (!s.serverVersion.empty()) serverVersion_ = s.serverVersion;
+    if (s.capabilitiesKnown) serverCapabilities_ = s.serverCapabilities;
     if (!s.cut.empty()) {
         showCut(s.cut);
         if (pickedLogin_ && std::find(s.cut.begin(), s.cut.end(), pickedLogin_->action) != s.cut.end())
@@ -2284,7 +2284,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         sync::SessionId mark = 0;
         std::string why;
         if (!sync::mergeSessions(accountState_, tab.name, mirror.session(tab.id), &send, &mark, &why, text,
-                                 serverVersion_)) {
+                                 serverCapabilities_)) {
             view->problem = why;
             return;
         }

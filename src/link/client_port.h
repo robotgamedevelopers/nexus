@@ -67,7 +67,8 @@ public:
         out->heardMsAgo = latest_.heardMsAgo;
         out->loopback = latest_.loopback;
         out->refused = latest_.refused;
-        out->serverVersion = latest_.serverVersion;
+        out->capabilitiesKnown = latest_.phase == sync::LinkPhase::Connected;
+        out->serverCapabilities = latest_.serverCapabilities;
         out->sessions = std::move(sessions);
         return true;
     }

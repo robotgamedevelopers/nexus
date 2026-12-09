@@ -758,3 +758,15 @@ unset), its `peer` byte, then the time; a notice's its email end, detail start, 
 the time. An entry of any other kind carries none. A store reader from before it reads what it knows and counts the
 time as skipped; an entry from before it reads 0, which `/merge` orders after the entry above it in its own session.
 It is the store's alone: the sessions state does not carry it, and the window never sees it. No format number moves.
+
+### Capabilities in the Hello
+
+Appended to the Hello (`schema/Nexus.schema` table `Hello`, `sync::Hello::capabilities`): words separated by single
+spaces naming what an end does that an older end of the same proto may not. A server of this build says `merge`
+(`sync::kCapMerge`: it carries out `/merge` and `/close all`, docs/merge.md). A window sends either command only to a
+server whose Hello names `merge`; a server whose Hello lacks it (an older one, which would hand "/merge" to the AI as
+a prompt) is told in one line, under the prompt, to update nexus-server, and nothing is sent. A link that does not
+read the server's Hello (the native window's relay) knows no capabilities, and the window then sends the command and
+lets the server answer. It reads through (rule 5): an older reader skips and counts it; absent reads empty, which
+claims least. `sync::kSchemaBuild` moved with it; no format number moved.
+

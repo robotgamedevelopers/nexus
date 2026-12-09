@@ -29,9 +29,11 @@ struct LinkState {
     // With Failed: the latest attempt was refused for its wire format (sync/formats.h), and problem is the one line that
     // says which side to update, which the window shows centred over the tabs of the server's state.
     bool refused = false;
-    // The server's nexus version, as its Hello said (sync/formats.h Hello::version); empty when not said (a server
-    // before 1.0.27, or a link that does not carry it). What the window checks before a command a server may lack.
-    std::string serverVersion;
+    // What the server says it does (sync/formats.h Hello::capabilities), when this link knows (capabilitiesKnown: a
+    // link that read the server's Hello; a link that does not carry it, the native window's relay, knows nothing, and
+    // the window then sends and lets the server answer). What the window checks before a command a server may lack.
+    bool capabilitiesKnown = false;
+    std::string serverCapabilities;
     // The numbers (send's) of actions the link lost before the server acknowledged them, oldest first, each in exactly
     // one poll: they may not have reached it, and were not sent again. Only the native window on Windows has a link
     // that can lose them (its link in WSL2 ended: relay/relay_life.h); a link that redials sends them again itself.
