@@ -596,6 +596,11 @@ public:
     // The presence AI `ai` last set: on duty when it never set one.
     Presence presenceOf(const std::string& ai) const;
     std::vector<Ownership> ownedBy(const std::string& ai) const;
+    // When session `id`'s conversation began, in ms of the hub's clock: the newest time the person started it fresh in
+    // that session (/clear, or the fresh session /close all leaves), kept in the store as an applied key
+    // ("nexus:fresh:<id>:<ms>"); 0 when never. A declaration made before it holds that conversation blue no more
+    // (docs/coming-back.md: a fresh conversation gets none of it; Glenn, 2026-12-09: stop means grey).
+    std::uint64_t conversationStart(SessionId id) const;
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
     // The mail held is read from the store first, so the ledger is whole from a server's first moment.
@@ -1162,6 +1167,8 @@ private:
     // /clear in a merge's new session: the merge becomes /close all (its record says so), a pass running is dropped,
     // held prompts are dropped; the one line to say after the clear.
     std::string mergeToCloseAll(SessionId made);
+    // The person started session `id`'s conversation fresh now (conversationStart).
+    void markFresh(SessionId id);
     // Whether session `id` is a merge's new session, under way or with its opening waiting for it to be loaded back:
     // archived like any tab, the messages moved to it kept with it.
     bool mergeKeeps(SessionId id) const;

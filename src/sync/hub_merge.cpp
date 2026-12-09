@@ -285,6 +285,8 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
         if (why != nullptr) *why = "no new session made for " + ai + ": " + failed;
         return false;
     }
+    // /close all's session is a fresh start: what was declared before it holds it blue no more (conversationStart).
+    if (closeAll) markFresh(made);
     refresh(made);
     if (responder_ != nullptr) responder_->made(made);
     logQuiet(made, ai, std::string(closeAll ? "close all" : "merge") + " of " + std::to_string(sources.size()) +

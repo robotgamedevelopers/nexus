@@ -2515,6 +2515,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     if (responder_) responder_->sent(action.session, ok);
                     if (ok) {
                         ++contextResets_[ai];
+                        // Cleared, a fresh conversation: what was declared before it holds it blue no more.
+                        if (!compact) markFresh(action.session);
                         if (compact) logQuiet(action.session, ai, "compacted by the person's /compact");
                         // Compacted, its next turn opens with the ledger (docs/coming-back.md): the AI goes on with
                         // less of its context. Cleared, the person chose a fresh start: it is owed nothing.
@@ -5673,6 +5675,28 @@ Presence Hub::presenceOf(const std::string& ai) const {
     }
     presence_[ai] = newest;
     return newest.second;
+}
+
+namespace {
+std::string freshPrefix(SessionId id) { return "nexus:fresh:" + std::to_string(id) + ":"; }
+} // namespace
+
+std::uint64_t Hub::conversationStart(SessionId id) const {
+    std::uint64_t start = 0;
+    const std::string prefix = freshPrefix(id);
+    for (const auto& [key, count] : store_.appliedFrom(prefix)) {
+        const std::string_view ms = std::string_view(key).substr(prefix.size());
+        if (count == 0 || ms.empty() || ms.size() > 20 || ms.find_first_not_of("0123456789") != ms.npos) continue;
+        start = std::max<std::uint64_t>(start, std::stoull(std::string(ms)));
+    }
+    return start;
+}
+
+void Hub::markFresh(SessionId id) {
+    const std::string key = freshPrefix(id) + std::to_string(goalClock_());
+    std::string failed;
+    if (!store_.applied(key) && !storeCommit(0, {}, key, 1, &failed))
+        logQuiet(id, std::string(), "its fresh start was not kept: " + failed);
 }
 
 std::vector<Ownership> Hub::ownedBy(const std::string& ai) const {
