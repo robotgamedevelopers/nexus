@@ -122,6 +122,9 @@ AIChanges applyAIs(Model& model, const std::vector<AIInfo>& ais, bool exact,
 // in the window, and is sent whatever the session shows and whether or not the link is up (it waits in the outbox, in
 // order): the server decides, against its state when it processes the stop.
 bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, SessionId* session);
+// /stop all: a stop of every live session of AI `ai` in `state`, `shown` (the session the tab shows, 0 for none)
+// first, each once. As stopTarget's, each is sent whatever the session shows; the server decides.
+std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown);
 
 // What a confirmed /close sends from tab i: a close naming the session the tab shows, then an ensure naming its AI, so
 // that the AI has a session to show again once the server has closed this one (an ensure makes one only for an AI

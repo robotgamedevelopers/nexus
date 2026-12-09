@@ -789,6 +789,7 @@ struct View {
     std::string notice;                         // shown in place of the transcript when there are no tabs
     std::function<void()> hide;                 // Escape: hides the overlay (overlay.h escape); unset when
                                                 // windowed, where Escape does nothing
+    std::function<void()> stopAll;              // /stop all: a stop of every live session of the tab's AI
     std::function<void()> stop;                 // Command-Escape on an AI's tab: stops the AI's work (with a
                                                 // server, a stop action for the server to decide); unset, nothing
     std::function<void()> takeQueue;            // an empty Enter on an AI's tab while it works with prompts queued:

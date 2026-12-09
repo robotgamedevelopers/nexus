@@ -8,7 +8,7 @@
 #include <vector>
 
 namespace nexus::policy {
-enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop, CloseSession, TakeQueue, Help, Name, Load, UpdateHarness, NewSession, OpenTerminal, Close, Merge, CloseAll };
+enum class Delivery { None, Restart, Quiet, Loud, Hold, Release, Send, Queue, Native, SignOut, ClearLocal, Quit, Clear, Compact, SetModel, SetEffort, Goal, Stop, CloseSession, TakeQueue, Help, Name, Load, UpdateHarness, NewSession, OpenTerminal, Close, Merge, CloseAll, StopAll };
 struct MessagePlan {
     Delivery delivery = Delivery::None;
     std::optional<std::string> text;

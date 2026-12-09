@@ -6160,10 +6160,11 @@ struct Builder {
             else view.problem = look.words.restart_unsupported;
             return;
         }
-        if (plan.delivery == policy::Delivery::Stop) {
-            if (model.tab(active).kind == TabKind::AI && view.stop) {
+        if (plan.delivery == policy::Delivery::Stop || plan.delivery == policy::Delivery::StopAll) {
+            const auto& stop = plan.delivery == policy::Delivery::StopAll && view.stopAll ? view.stopAll : view.stop;
+            if (model.tab(active).kind == TabKind::AI && stop) {
                 model.set_draft(active, {});
-                view.stop();
+                stop();
             } else {
                 view.problem = look.words.stop_needs_ai;
             }

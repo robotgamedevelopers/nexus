@@ -322,6 +322,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = name == "quiet" ? Delivery::Quiet : Delivery::Loud;
         } else if (client && !text.data && name == "stop") {
             plan.delivery = Delivery::Stop;
+        } else if (client && !text.data && name == "stop_all") {
+            plan.delivery = Delivery::StopAll;  // /stop all: a stop of every live session of the tab's AI
         } else if (client && !text.data && name == "take_queue" &&
                    (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter")) {
             plan.delivery = Delivery::TakeQueue;

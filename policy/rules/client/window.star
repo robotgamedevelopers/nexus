@@ -1323,6 +1323,10 @@ def handle(event, state, config):
             return [{"op": "notice", "text": "/restart takes nothing after it. It restarts this window only, never the server or any AI's session."}]
         if state["key"] in ["Enter", "Command+Enter"] and " ".join(state["text"].split()) in ["/quiet", "/quiet on", "/quiet off", "/loud"]:
             return [{"op": "loud" if " ".join(state["text"].split()) in ["/quiet off", "/loud"] else "quiet"}]
+        # /stop all stops the AI in every session of it, not only the one the tab shows (Glenn, 2026-12-09: "I expect
+        # the same blank slate after all tabs are closed").
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split() == ["/stop", "all"]:
+            return [{"op": "stop_all"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/stop"]:
             return [{"op": "stop"}]
         # /load is Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!"):
