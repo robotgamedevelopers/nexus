@@ -759,21 +759,23 @@ class ReviewDefects(unittest.TestCase):
 
     # 6 (medium): a setsid'd or background descendant survived "done" with the token in its environment.
     def test_6_every_process_of_the_run_is_ended(self):
+        # A run id of its own: a marker another test's real cleanup (Scripts) also ends would end these processes.
+        run_id, other_id = (f"a-{os.urandom(6).hex()}" for _ in range(2))
         base = self.work / "homes"
-        (base / "a-2").mkdir(parents=True)
+        (base / run_id).mkdir(parents=True)
         ctl = self.work / "ctl"
         ctl.mkdir()
         # The child: a session of its own, with a descendant that made a process group of its own.
         leader = subprocess.Popen(["/bin/sh", "-c", "perl -e 'setpgrp(0, 0); sleep 30' & sleep 30"],
-                                  env={**os.environ, "NEXUS_AGENT_RUN": "a-2"}, start_new_session=True)
+                                  env={**os.environ, "NEXUS_AGENT_RUN": run_id}, start_new_session=True)
         self.addCleanup(lambda: os.killpg(leader.pid, 9) if leader.poll() is None else None)
         (ctl / "child.pid").write_text(f"{leader.pid}\n")
         (ctl / "child.start").write_text(subprocess.run(["ps", "-o", "lstart=", "-p", str(leader.pid)],
                                                          capture_output=True, text=True).stdout)
         # On Linux also one that left the session altogether, found by the run's marker.
-        escaped = subprocess.Popen(["sleep", "30"], env={**os.environ, "NEXUS_AGENT_RUN": "a-2"},
+        escaped = subprocess.Popen(["sleep", "30"], env={**os.environ, "NEXUS_AGENT_RUN": run_id},
                                    start_new_session=True)
-        bystander = subprocess.Popen(["sleep", "30"], env={**os.environ, "NEXUS_AGENT_RUN": "a-3"})
+        bystander = subprocess.Popen(["sleep", "30"], env={**os.environ, "NEXUS_AGENT_RUN": other_id})
         for proc in (escaped, bystander):
             self.addCleanup(proc.kill)
         import time as clock
@@ -783,7 +785,7 @@ class ReviewDefects(unittest.TestCase):
             tree = subprocess.run(["sh", "-c", f"ps -A -o pid= -o ppid= | awk '$2 == {leader.pid} {{print $1}}'"],
                                   capture_output=True, text=True).stdout.split()
             tree = [leader.pid, *map(int, tree)]
-        done, kills = self.clean_with_fake_kill(base, "a-2", str(ctl))
+        done, kills = self.clean_with_fake_kill(base, run_id, str(ctl))
         for pid in tree:
             self.assertIn(f"kill -TERM {pid}", kills)
             self.assertIn(f"kill -KILL {pid}", kills)
