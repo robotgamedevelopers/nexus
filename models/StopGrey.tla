@@ -114,11 +114,13 @@ Prompt(s) ==
     /\ UNCHANGED <<agents, wake, cur, old, queue>>
 
 \* The person queues a prompt while a turn runs (or is being stopped): it opens the next turn once that one is done.
+\* The person acting, as a prompt is.
 Queue(s) ==
     /\ turn[s] # "none" /\ ~queue[s]
     /\ queue' = [queue EXCEPT ![s] = TRUE]
     /\ blank' = FALSE
-    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, stopAllAsked>>
+    /\ stopAllAsked' = FALSE
+    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped>>
 
 Spawn(s) ==
     /\ turn[s] = "open" /\ ~agents[s]
@@ -208,7 +210,7 @@ StopDone(s) ==
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
     /\ stopped' = [stopped EXCEPT ![s] = ~queue[s]]
-    /\ UNCHANGED <<wake, cur, old, stopAllAsked, blank>>
+    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank>>
 
 \* The blank slate's own part, one server action for both callers (Hub::blankSlate): the AI's queued prompts dropped,
 \* its self-wakes cancelled, its declarations dropped, of every session. Each fault keeps one of them.
