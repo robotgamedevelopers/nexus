@@ -2584,26 +2584,60 @@ void wrapIsASetting() {
     CHECK(w.lit() == std::optional<std::size_t>(2) && w.cues == cues + 1); // on again, live
 }
 
-// Tab stepping by Command-Left/Right with no menu: on the first tab Command-Left changes nothing and plays no cue, a
-// step that moves plays the tab cue, and on the last tab Command-Right plays none (Glenn, 2026-12-04: "and all left/right
-// tab selection :)"). Plant: play the tab cue on every Command-Left/Right (Builder: the selected tab's change test).
-void tabStepAtTheEndsIsQuiet() {
+// Tab stepping by Command-Left/Right with no menu wraps round the row (Glenn, 2026-12-09: "can you please make it so
+// that the tab menu left/right wraps around selection"): on the first of three tabs Command-Left selects the last, and
+// on the last Command-Right the first, each with the tab cue once, and the window then stands still (no tab, strip or
+// cue changes over 60 frames). With tab_navigation_wrap false in a person's layer the ends stop again, quiet (Glenn,
+// 2026-12-04: "and all left/right tab selection :)"). Plant: ship tab_navigation_wrap false (the ends stop).
+void tabStepWrapsAtTheEnds() {
     Window w({{1, "first"}, {2, "second"}});
+    w.model.add_terminal();
+    w.frames(2);
+    const std::size_t last = w.model.tab_count() - 1;
+    CHECK(last == 2);
     w.model.select_tab(0);
     w.frames(3);
     int cues = w.cues;
     w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
     w.frames(2);
-    CHECK(w.model.active() == 0 && w.cues == cues);
-    w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
-    w.frames(2);
-    CHECK(w.model.active() == 1 && w.cues == cues + 1);
-    w.model.select_tab(w.model.tab_count() - 1);
-    w.frames(3);
+    CHECK(w.model.active() == last && w.cues == cues + 1 && w.names.back() == "tab");
     cues = w.cues;
     w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
     w.frames(2);
-    CHECK(w.model.active() == w.model.tab_count() - 1 && w.cues == cues);
+    CHECK(w.model.active() == 0 && w.cues == cues + 1 && w.names.back() == "tab");
+    w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == 1 && w.cues == cues + 2);
+    // Still: after the wrap, nothing moves or plays.
+    w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == last);
+    cues = w.cues;
+    std::vector<PrRect> strip;
+    for (std::size_t i = 0; i < w.model.tab_count(); ++i) strip.push_back(w.bounds(w.view.tabNodes[i]));
+    int moved = 0;
+    for (int i = 0; i < 60; ++i) {
+        w.frame();
+        moved += w.model.active() != last || w.cues != cues;
+        for (std::size_t t = 0; t < strip.size(); ++t) {
+            const PrRect r = w.bounds(w.view.tabNodes[t]);
+            moved += std::memcmp(&r, &strip[t], sizeof(PrRect)) != 0;
+        }
+    }
+    CHECK(moved == 0);
+    // The setting off: the ends stop, and a key that moves nothing plays nothing.
+    w.layer(R"({"tab_navigation_wrap":false})");
+    cues = w.cues;
+    w.key(PrAppKey_Right, PrAppKeyCode_ArrowRight, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == last && w.cues == cues);
+    w.model.select_tab(0);
+    w.frames(3);
+    cues = w.cues;
+    w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.frames(2);
+    CHECK(w.model.active() == 0 && w.cues == cues);
 }
 
 // The bindings window.star _SESSION_MENU_PASSES lists run through the open menu and close it, nothing of the menu
@@ -3075,27 +3109,60 @@ void commandTabKeysCarryTheMenu() {
     w.command(false);
 }
 
-// At an end the Command tab key changes nothing, the carried menu included: on the first tab Command-Left leaves
-// rowan's menu open with its light where Down put it, and plays nothing; the same tab by number likewise. Plant: reopen
-// the menu at an end (its light back on the shown row).
-void commandTabKeyAtAnEndKeepsTheMenu() {
+// With the session menu open the Command tab keys wrap round the row too (Glenn, 2026-12-09: "in all cases, including
+// with menu open"). Following (Command held): on the first tab Command-Left carries rowan's menu to the last tab,
+// stella's, open under it with its shown session lit and the tab cue once, and Command-Right on the last carries it
+// back to rowan's. Not following (session_menu_follows_tab_step false, the select_tab binding passing the menu):
+// Command-Left on the first tab selects the last and closes the menu. With tab_navigation_wrap false the end stops as
+// before: the carried menu stays, its light where Down put it, and nothing plays. Plant: ship tab_navigation_wrap false.
+void commandTabKeyWrapsWithTheMenuOpen() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
-    w.frames(2);
-    const std::size_t rowan = w.tabOf("rowan");
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    const std::size_t rowan = w.tabOf("rowan"), stella = w.tabOf("stella");
     w.model.select_tab(0);
     w.frames(3);
-    CHECK(rowan == 0);
-    if (rowan != 0) return;
+    CHECK(rowan == 0 && stella == w.model.tab_count() - 1);
+    if (rowan != 0 || stella != w.model.tab_count() - 1) return;
+    const auto under = [&](std::size_t tab) {
+        return w.menuShows() && w.model.active() == tab && w.view.sessionMenu.gesture.keyed() &&
+               w.lit() == w.shownRow();
+    };
+    w.command(true);
+    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(w.menuShows() && w.model.active() == rowan);
+    int cues = w.cues;
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(under(stella) && w.cues == cues + 1 && w.names.back() == "tab");
+    cues = w.cues;
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(under(rowan) && w.cues == cues + 1 && w.names.back() == "tab");
+    w.command(false);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.model.active() == rowan);
+    // Not following: the binding passes the open menu, which closes, and the tab beyond the end is the last.
+    w.layer(R"({"ui_flags":{"session_menu_follows_tab_step":false}})");
+    w.commandArrow(false);
+    CHECK(w.menuShows() && w.model.active() == rowan);
+    w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
+    w.frames(2);
+    CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.model.active() == stella);
+    // The wrap off: at the end the key changes nothing, the carried menu included.
+    w.layer(R"({"tab_navigation_wrap":false})");
+    w.model.select_tab(rowan);
+    w.frames(3);
     w.command(true);
     w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);          // "third", one step down from "first", wrapped
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);           // "second"
     const auto lit = w.lit();
     CHECK(w.menuShows() && lit != w.shownRow());
-    const int cues = w.cues;
+    cues = w.cues;
     w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
-    CHECK(w.menuShows() && w.model.active() == 0 && w.lit() == lit && w.cues == cues);
+    CHECK(w.menuShows() && w.model.active() == rowan && w.lit() == lit && w.cues == cues);
     w.held(PrAppKey('1'), PrAppKeyCode_Digit1);
-    CHECK(w.menuShows() && w.model.active() == 0 && w.lit() == lit && w.cues == cues);
+    CHECK(w.menuShows() && w.model.active() == rowan && w.lit() == lit && w.cues == cues);
     w.command(false);
 }
 
@@ -3208,7 +3275,7 @@ int main(int argc, char** argv) {
     slashLoadIsCommandL();
     closedLeaves();
     wrapIsASetting();
-    tabStepAtTheEndsIsQuiet();
+    tabStepWrapsAtTheEnds();
     listedKeysPassTheMenu();
     theMenuIsRounded();
     joinedOutlineGeometry();
@@ -3218,7 +3285,7 @@ int main(int argc, char** argv) {
     heldUpDownRepeatsInTheMenu();
     enterOnTheShownSessionPlaysSelect();
     commandTabKeysCarryTheMenu();
-    commandTabKeyAtAnEndKeepsTheMenu();
+    commandTabKeyWrapsWithTheMenuOpen();
     lettingGoOfCommandEndsTheFollowOnEveryKeyboard();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);

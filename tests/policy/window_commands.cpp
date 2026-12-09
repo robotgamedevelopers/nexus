@@ -152,6 +152,28 @@ int main() {
             CHECK(!help && !chord);
         }
     }
+    // Command-Left/Right wrap round the tab row (Glenn, 2026-12-09: "can you please make it so that the tab menu
+    // left/right wraps around selection", "in all cases, including with menu open"): on the first of three tabs
+    // Command-Left binds the last, on the last Command-Right the first, and between the ends each binds its neighbour.
+    // The open session menu passes the same select_tab binding (view.cpp routeSessionMenu), so this is every case's
+    // target. Plant: ship tab_navigation_wrap false again (the ends bind themselves).
+    for (const int active : {0, 1, 2}) {
+        std::string why;
+        const auto window = host.decide({}, "app.window",
+            R"({"tab":"ai","type":"","prompt_open":true,"has_status":false,"active_tab":)" + std::to_string(active) +
+                R"(,"account_picker_open":false,"needs_sign_in":false,"tab_count":3,"group":"","ui":{},)"
+                R"("sign_in_account":null})",
+            why);
+        CHECK(why.empty());
+        const auto bound = [&](const char* chord, int to) {
+            return std::regex_search(window, std::regex(std::string(R"re(\[\s*")re") + chord +
+                R"re("\s*,\s*"select_tab"\s*,\s*)re" + std::to_string(to) + R"re(\s*\])re"));
+        };
+        const int left = (active + 2) % 3, right = (active + 1) % 3;
+        if (!bound("Command\\+ArrowLeft", left) || !bound("Command\\+ArrowRight", right))
+            std::fprintf(stderr, "tab %d: Command-Left/Right do not bind %d and %d\n", active, left, right);
+        CHECK(bound("Command\\+ArrowLeft", left) && bound("Command\\+ArrowRight", right));
+    }
     {
         std::string why;
         const auto sheet = host.decide({}, "app.help", "{}", why);

@@ -1145,15 +1145,16 @@ void everyBindingRunsOncePerPress() {
         CHECK(h.view.bindingsRun - before == 2);
     }
     {
-        // Tab switching races: a held Command-Right steps a tab at each repeat, to the last.
+        // Tab switching races: a held Command-Right steps a tab at each repeat, round past the last to the first
+        // (tab_navigation_wrap, shipped true since 2026-12-09), and Command-Left back round past the first.
         Harness h(std::vector<AIInfo>{{"a", "m"}, {"b", "m"}, {"c", "m"}, {"d", "m"}, {"e", "m"}});
         CHECK(h.model.active() == 0);
         heldKey(h, PrAppKey_Right, style::kCommand, 2);
         CHECK(h.model.active() == 3);
-        heldKey(h, PrAppKey_Right, style::kCommand, 6);
-        CHECK(h.model.active() == 4);
-        heldKey(h, PrAppKey_Left, style::kCommand, 1);
-        CHECK(h.model.active() == 2);
+        heldKey(h, PrAppKey_Right, style::kCommand, 6);         // seven steps from the fourth of five: the first
+        CHECK(h.model.active() == 0);
+        heldKey(h, PrAppKey_Left, style::kCommand, 1);          // two steps back from the first: the fourth
+        CHECK(h.model.active() == 3);
     }
     {
         // Command-W held closes one tab, not one per repeat; Command-T held opens one terminal.
@@ -12936,6 +12937,37 @@ void hideAndShowKeepTheSelectedTab() {
     CHECK(h.active().name == "emma" && prUiFocus(h.ui) == h.view.prompt);
 }
 
+// Plain Left and Right on the focused tab step as Command-Left/Right do, round the row's ends and across its strips
+// (Glenn, 2026-12-09: "can you please make it so that the tab menu left/right wraps around selection", "in all
+// cases"). The sprint tab has no prompt, so a press leaves the focus on it (keepFocusOnTheActiveTab), and it is alone in
+// its strip, where the kit stops both ways: Left there selects the last tab, F3, and Right the first AI, alex, each with
+// the tab cue once, on the press, and the window then stands still. Plants: leave the kit's stop at a strip's ends (the
+// sprint tab keeps the selection); step on the key's lift.
+void plainArrowsOnTheFocusedTabWrap() {
+    for (const bool right : {false, true}) {
+        Harness h(std::vector<AIInfo>{{"alex", "m"}, {"emma", "m"}, {"f3", "m"}}, true, true);
+        int tabCues = 0;
+        h.view.playChirp = [&](const Chirp& cue) { tabCues += &cue == &h.view.windowApp.surface.tabChirp; };
+        CHECK(h.active().kind == TabKind::Dashboard);
+        const PrVec2 at = h.centre(h.tabs()[0]);
+        h.pointer(PrAppEventKind_PointerDown, at);
+        h.pointer(PrAppEventKind_PointerUp, at);
+        CHECK(h.active().kind == TabKind::Dashboard && prUiFocus(h.ui) == h.tabs()[0]);
+        const auto key = right ? PrAppKey_Right : PrAppKey_Left;
+        const auto code = right ? PrAppKeyCode_ArrowRight : PrAppKeyCode_ArrowLeft;
+        h.push(keyEvent(PrAppEventKind_KeyDown, key, code, 0));
+        h.frame();
+        const std::size_t want = right ? 1 : h.model.tab_count() - 1;
+        if (h.model.active() != want)
+            std::fprintf(stderr, "%s on the focused sprint tab: tab %zu, not %zu\n", right ? "Right" : "Left",
+                         h.model.active(), want);
+        CHECK(h.model.active() == want && tabCues == 1);
+        h.push(keyEvent(PrAppEventKind_KeyUp, key, code, 0));
+        for (int i = 0; i < 60; ++i) h.frame();
+        CHECK(h.model.active() == want && tabCues == 1);
+    }
+}
+
 // A launch with a saved order that puts alex last shows the sprint tab, with no focus on alex.
 void launchWithAlexLastShowsTheSprintTab() {
     std::vector<AIInfo> loaded{{"alex", "m"}, {"emma", "m"}, {"rowan", "m"}};
@@ -14308,6 +14340,7 @@ const InputCase kInputCases[] = {
     {"sprintTabTakesNoText", [] { sprintTabTakesNoText(); }},
     {"sprintTabNeverMoves", [] { sprintTabNeverMoves(); }},
     {"hideAndShowKeepTheSelectedTab", [] { hideAndShowKeepTheSelectedTab(); }},
+    {"plainArrowsOnTheFocusedTabWrap", [] { plainArrowsOnTheFocusedTabWrap(); }},
     {"launchWithAlexLastShowsTheSprintTab", [] { launchWithAlexLastShowsTheSprintTab(); }},
     {"selectionChangesAreSaved", [] { selectionChangesAreSaved(); }},
     {"sprintTabKeysCloseNothing", [] { sprintTabKeysCloseNothing(); }},
