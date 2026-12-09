@@ -235,10 +235,10 @@ void test_hello() {
     CHECK(window.find("too old") != std::string::npos);
     CHECK(server != window);
 
-    // This build's Hello, read by a later end: whole, its schema build version the one field that later end does not
-    // declare (skipped and counted), and no build (this build never writes one).
+    // This build's Hello, read by a later end: whole, its schema build version and its capabilities the two fields that
+    // later end does not declare (skipped and counted), and no build (this build never writes one).
     const wiretest::ReadHello ours = wiretest::nextReadHello(unhex(helloText(kHello)));
-    CHECK(ours.loaded && ours.unknown == 1 && !ours.buildPresent);
+    CHECK(ours.loaded && ours.unknown == 2 && !ours.buildPresent);
     CHECK(ours.proto == kStateFormat && ours.minPeer == kMinPeer && ours.version == kHello.version);
 }
 
