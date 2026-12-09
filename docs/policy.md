@@ -1076,7 +1076,8 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/quiet on`, `/quiet off` | mutes, unmutes; any other word: one line |
 | `/loud <anything>` | one line: it takes nothing after it |
 | `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
-| `/stop <anything>` | stops |
+| `/stop all` | stops the AI in every live session of it, the shown one first |
+| `/stop <anything else>` | stops |
 | `/load <anything>` | one line: it takes nothing after it |
 | `/new <name>` | makes a new session, as Command-N does, and names it `<name>`, as `/name <name>` does |
 | `/terminal <anything>` | one line: it takes nothing after it |

@@ -2234,6 +2234,74 @@ void waitingCursorSurvivesOwnDeclareReleaseRestartAndClose() {
     fs::remove_all(root);
 }
 
+// Stop means grey (Glenn, 2026-12-09: "when I close all AI sessions tabs, or go /stop, or go cmd-ESC, the AI should
+// *stop* and show a grey pip. Instead it holds on blue"; Emma's session 125 held blue with no driver for an hour after
+// Command-W on her last tab ran /clear: three automatic nexus_ssh job declarations from the conversation the person
+// cleared). A conversation the person started fresh (/clear) is held blue by no declaration made before it began
+// (docs/coming-back.md: "A fresh conversation gets none of it ... nothing about it follows them in"); the declarations
+// stay on the ledger, and one made in the new conversation holds it blue as before. Across a cold restart too.
+void clearedConversationIsNotHeldBlueByOldDeclarations() {
+    const fs::path root = fs::current_path() / "cleared-not-blue";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::uint64_t wall = kT0;
+    std::string oldId;
+    {
+        Rig g(shared, root, num);
+        g.hub->goalsWith([&wall] { return wall; });
+        g.prompt("ada", "launch ssh job");
+        const std::string dec = g.askLedger("ada", "declare", "nexus_ssh job 0123456789abcdef on space: cat x", {}, {},
+                                            "nexus_ssh action wait, host space, job 0123456789abcdef");
+        CHECK(has(dec, "Declared own-1"));
+        oldId = "own-1";
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Working);
+
+        // The person clears the conversation (Command-W on the AI's last tab, /close on it, or /clear typed).
+        wall += kMin;
+        std::string why;
+        sync::Action clear;
+        clear.num = num++;
+        clear.kind = sync::ActionKind::Send;
+        clear.session = g.ids["ada"];
+        clear.text = "/clear";
+        CHECK(g.hub->apply(clear, &why, "window"));
+        g.serve();
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+        g.prompt("bo", "who");
+        CHECK(has(g.query("bo", driver::BusQuery{0, {}, "who"}), "ada\\tidle"));
+        g.done("bo");
+
+        // Kept on the ledger: the AI still lists it and may release it.
+        wall += kMin;
+        g.prompt("ada", "list");
+        CHECK(has(g.askLedger("ada", "list"), oldId));
+        // A declaration made in the new conversation holds it blue, as any does.
+        const std::string fresh = g.askLedger("ada", "declare", "bench on vision", {}, {}, "ssh vision pkill bench");
+        CHECK(has(fresh, "Declared own-2"));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Working);
+        g.prompt("ada", "release new");
+        CHECK(has(g.askLedger("ada", "release", {}, "own-2"), "Released own-2"));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+    }
+    {
+        // Cold restart: the conversation's start is in the store, so the old declaration still holds nothing blue.
+        Rig g(shared, root, num);
+        g.hub->goalsWith([&wall] { return wall; });
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+        g.serve();
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+        g.prompt("ada", "release old");
+        CHECK(has(g.askLedger("ada", "release", {}, oldId), "Released " + oldId));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+    }
+    fs::remove_all(root);
+}
+
 void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
     const fs::path root = fs::current_path() / "waiting-credits-return";
     fs::remove_all(root);
@@ -2571,6 +2639,7 @@ int main() {
     adminStartsAFriend();
     adminStartZeroQuota();
     waitingCursorSurvivesOwnDeclareReleaseRestartAndClose();
+    clearedConversationIsNotHeldBlueByOldDeclarations();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());

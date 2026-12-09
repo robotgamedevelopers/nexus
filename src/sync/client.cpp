@@ -210,6 +210,21 @@ bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, Session
     return true;
 }
 
+std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown) {
+    std::vector<Action> out;
+    const auto add = [&out](SessionId id) {
+        if (id == 0 || std::any_of(out.begin(), out.end(), [id](const Action& a) { return a.session == id; })) return;
+        Action stop;
+        stop.kind = ActionKind::Stop;
+        stop.session = id;
+        out.push_back(std::move(stop));
+    };
+    add(shown);
+    for (const auto& s : state.sessions())
+        if (s && s->info.aiName == ai) add(s->id);
+    return out;
+}
+
 std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive,
                                  SessionId session) {
     const SessionId id = session ? session : sessionOf(model, i, mirror);

@@ -59,7 +59,12 @@ is kept in the server's store, so it survives a restart, a swap to a new build a
 While an unreleased declaration is active on your ledger (including an automatic `nexus_ssh` job declaration), the
 session it belongs to—falling back to your continuing session if that conversation was closed—shows as waiting
 (pulsing blue cursor in the window, and `working` in `nexus_bus_status who`) rather than grey/stopped until you
-release it or the job completes.
+release it or the job completes. A conversation the person started fresh (`/clear`, Command-W or `/close` on the AI's
+last tab, the fresh session `/close all` leaves) is held blue by no declaration made before it began: nothing of the
+old conversation follows the person in (Glenn, 2026-12-09: a stop ends grey). The declaration stays on your ledger,
+and `nexus_own list` still shows it. A stop without a fresh start (Command-Escape, `/stop`, `/stop all`) leaves a
+declaration of the current conversation holding it blue, as before, until it is released or its job completes
+(models/StopGrey.tla `StopMeansGrey` counts it live work).
 
 ## The return summary
 
@@ -188,8 +193,14 @@ other AI's message alike; a sender who needs you now asks the person, whose prom
 Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
 a job on that machine. When the server keeps a ledger, nexus automatically declares it on your ledger (`nexus_ssh job
 <job> on <host>: ...`, with `nexus_ssh action wait, host <host>, job <job>` as how to look at it), keeping the
-session's cursor pulsing blue while the job runs, and releases it when a subsequent `nexus_ssh action wait`
-observes that the job finished. Without `nexus_ssh` there are no such jobs, and nothing about them appears.
+session's cursor pulsing blue while the job runs, and releases it once the job has finished: when your own
+`nexus_ssh action wait` sees it, or when your driver's sweep does. The sweep runs at each turn's start and after each
+turn ends (a stopped turn included), and again every 10 minutes while any such declaration is held: a wait of no
+seconds on each job, at most 32 a sweep, one try a machine a sweep. A job still running, one the machine does not
+know, and one on a machine that cannot be reached stay held: nothing is guessed. A job whose wrapper died before it
+wrote an exit code (killed, or ended with its session) has ended: a wait finds no process naming its directory, says
+it ended with no exit code, and it is released. Without `nexus_ssh` there are no such jobs, and nothing about them
+appears.
 
 ## For the person
 

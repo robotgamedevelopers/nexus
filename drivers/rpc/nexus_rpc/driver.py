@@ -1020,7 +1020,31 @@ class Turn:
         limit = getattr(self, "max_subagents", DEFAULT) if knob(self.harness) else None
         return running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
 
-    async def ask_ledger(self, name, args):
+    def kick_job_sweep(self, broker=None):
+        """Sweeps the AI's automatic nexus_ssh declarations (broker_tools.sweep_ssh_jobs) in the background: one loop a
+        driver (on its args, which outlive each Turn), with the broker binding of the newest turn that had one, asking
+        the ledger as the newest turn (the server takes a ledger ask from the open turn, or after the last one), and as
+        no tool call of the AI's. Never fails the turn."""
+        from . import broker_tools
+        args = self.args
+        if broker is not None:
+            args.sweep_broker = broker
+        if not getattr(args, "sweep_broker", None) or not getattr(self, "ledger_ask", False):
+            return
+        try:
+            args.sweep_ledger = lambda name, fields: self.ask_ledger(name, fields, used=False)
+            sweeper = getattr(args, "job_sweeper", None)
+            if sweeper is None:
+                async def ended(host, job):
+                    return await broker_tools.job_ended(host, job, **args.sweep_broker)
+
+                sweeper = args.job_sweeper = broker_tools.JobSweeper(lambda: broker_tools.sweep_ssh_jobs(
+                    lambda name, fields: args.sweep_ledger(name, fields), ended))
+            sweeper.kick()
+        except Exception:
+            pass
+
+    async def ask_ledger(self, name, args, used=True):
         """nexus_own and nexus_duty (docs/coming-back.md): one ledger line, answered as a bus-send is."""
         from .bus_tool import ledger_args
         def result(message, failed=False):
@@ -1028,6 +1052,8 @@ class Turn:
         fields = ledger_args(name, args)
         if fields is None:
             return result("Invalid ledger call: see the tool's schema.", True)
+        if not used:
+            return await self.mail_request("ledger", fields, result, used=False)
         return await self.mail_request("ledger", fields, result)
 
     async def house_request(self, name, args):
@@ -1066,8 +1092,9 @@ class Turn:
             return result(str(why), True)
         return await self.mail_request("bsky", fields, result, wait=35)
 
-    async def mail_request(self, kind, args, result, wait=30):
-        self.tools_used = True
+    async def mail_request(self, kind, args, result, wait=30, used=True):
+        if used:    # the driver's own asks (the job sweep) are no tool call of the AI's
+            self.tools_used = True
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
@@ -1392,6 +1419,9 @@ class Turn:
             toolkit = getattr(self, "toolkit", None)
             # GitHub and ssh as tools on the person's logins (broker_tools), for every AI with tools of its own.
             broker = broker_binding(self.harness, project, ai_name(self), self.cwd, vault)
+            # The AI's automatic nexus_ssh declarations whose jobs have finished are released, now and after the
+            # turn's done (broker_tools.JobSweeper; docs/coming-back.md "Jobs on other machines").
+            self.kick_job_sweep(broker)
             sprint = getattr(self, "sprint", None)
             nova = getattr(self, "nova", None)
             # nexus_ask_secret for every harness (secret_tool), as the Claude driver's AI has it, on a server that
@@ -1621,6 +1651,8 @@ class Turn:
                 if self.usage:
                     spent["usage"] = dict(self.usage)
                 emit("done", turn=self.number, outcome=outcome, **spent)
+                # Stopped or not: finished jobs' declarations go now, and while any is held, every SWEEP_EVERY.
+                self.kick_job_sweep()
         return fatal
 
 

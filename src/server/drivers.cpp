@@ -2142,9 +2142,12 @@ bool Drivers::waitingInSession(sync::SessionId id) {
             if (w.author == ai && w.to == ai && w.every == 0 && hub_->wakeSession(ai, w.session) == id) return true;
     }
     // Unreleased ledger declarations (`nexus_own`, including auto-declared `nexus_ssh` jobs) keep the target
-    // session pulsing blue until released (docs/coming-back.md; Glenn, 2026-12-06).
+    // session pulsing blue until released (docs/coming-back.md; Glenn, 2026-12-06), unless the person started that
+    // conversation fresh after it was made (/clear, /close all): nothing of the old one follows them in, and a stop
+    // ends grey (Glenn, 2026-12-09). The declaration stays on the ledger.
+    const std::uint64_t start = hub_->conversationStart(id);
     for (const sync::Ownership& own : hub_->ownedBy(ai))
-        if (hub_->wakeSession(ai, own.session) == id) return true;
+        if (hub_->wakeSession(ai, own.session) == id && own.since >= start) return true;
     return std::any_of(fileJobs_.begin(), fileJobs_.end(), [id](const FileJob& j) { return j.id == id; });
 }
 

@@ -52,7 +52,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { novaTools, type NovaContext } from './nova.js';
-import { brokerTools, type BrokerContext } from './broker.js';
+import { brokerTools, JobSweeper, jobEnded, sweepSshJobs, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -647,6 +647,15 @@ export class Driver {
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
+    // The sweep of the AI's automatic nexus_ssh declarations whose jobs finished (broker.ts JobSweeper): one a driver,
+    // through the newest harness's ledger and broker binding.
+    private sweepLedger: LedgerAsk | undefined;
+    private sweepBroker: (() => BrokerContext | undefined) | undefined;
+    private readonly jobSweeper = new JobSweeper(async () => {
+        const ledger = this.sweepLedger, broker = this.sweepBroker?.();
+        if (!ledger || !broker || !this.ledger) return null;
+        return sweepSshJobs(ledger, (host, job) => jobEnded(broker, host, job));
+    });
     /** The server repeats timed messages: nexus_bus_send's `every` (docs/notes.md, "Timers"). */
     private repeatWakes = false;
     private reserve: ReserveContext | undefined;
@@ -1217,6 +1226,8 @@ export class Driver {
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
         else start.broker = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
             ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
+        this.sweepLedger = start.ledger;
+        this.sweepBroker = start.broker;
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
@@ -1595,6 +1606,7 @@ export class Driver {
             textOpen: false, held: '', streamed: new Set(), steers: [],
         };
         this.open = t;
+        this.jobSweeper.kick();     // finished jobs' declarations go as the turn starts (docs/coming-back.md)
         this.pending = {};
         this.finished = [];
         this.commands = 0;
@@ -2550,6 +2562,8 @@ export class Driver {
             }
         }
         this.write(done);
+        // Stopped or not: finished jobs' declarations go now, and while any is held, every kSweepEveryMs.
+        this.jobSweeper.kick();
         this.reportTitle();
     }
 }

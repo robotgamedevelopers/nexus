@@ -2221,6 +2221,15 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             link->send(std::move(action));
         }
     };
+    // /stop all: a stop of every live session of the tab's AI, the shown one first (sync::stopAllActions), sent as
+    // Command-Escape's is, whatever the window shows.
+    view->stopAll = [this] {
+        if (!model->tab_count() || !link) return;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return;
+        for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id)))
+            link->send(std::move(action));
+    };
     view->sendRefused = [this](std::size_t i, const std::string& text) { return sendRefused(i, text); };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
     // names it; the server gives the AI every queued prompt as one message. Its one sound is the nudge the view played
