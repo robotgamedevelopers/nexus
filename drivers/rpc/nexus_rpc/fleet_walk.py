@@ -28,8 +28,8 @@ from pathlib import Path
 
 MANAGED = re.compile(r"managed host only|never work", re.I)
 POLICY = re.compile(r"\bPOLICY\b[^:]*:\s*(.+)", re.S)
-# Memory as the note gives it ("30 GB", "128 GB"), not a disk or a volume's size in parentheses.
-MEMORY = re.compile(r"(?<![(\d])\b(\d{1,4}) ?GB\b(?! (?:volume|NVMe|disk|SSD))")
+# Memory as the note gives it ("30 GB", "128 GB", "(54 GB to WSL)"), not a disk or a volume's size ("(100 GB)").
+MEMORY = re.compile(r"(?<!\d)\b(\d{1,4}) ?GB\b(?!\))(?! (?:volume|NVMe|disk|SSD))")
 TAILSCALE_TTL = 30
 CLI_TTL = 600
 TAILSCALE_PATHS = ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale", "/usr/bin/tailscale",

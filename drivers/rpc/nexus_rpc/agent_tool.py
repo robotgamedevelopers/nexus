@@ -263,6 +263,27 @@ def plan(arguments, binding, env):
         raise ValueError("Give prompt: the child's whole task.")
     if len(prompt.encode()) > PROMPT_LIMIT:
         raise ValueError(f"The prompt is over {PROMPT_LIMIT} bytes: put the detail in a file the child reads.")
+    host = arguments.get("host", "server")
+    cwd = arguments.get("cwd")
+    if not isinstance(host, str) or not host:
+        raise ValueError(f"Give host: server, or a fleet machine's name ({fleet_walk.WALK_HINT}).")
+    machine = None
+    if host.lower() not in SERVER_WORDS:
+        machines = env.machines()
+        machine = fleet_walk.find(machines, host)
+        if machine is None:
+            raise ValueError(f"{host} is not a fleet machine. {fleet_walk.WALK_HINT}.")
+        if env.this_machine(machine.name):
+            machine = None  # the server, by its fleet name
+    if machine is not None:
+        refusal = machine.agent_refusal()
+        if refusal:
+            raise ValueError(f"nexus_agent refuses {machine.name}: {refusal}. {fleet_walk.WALK_HINT}.")
+        if not harness.remote:
+            raise ValueError(f"{kind} runs on the server only: {harness.server_only_why}. Give host server.")
+        offline = fleet_walk.offline_refusal(machine, env.online(), "nexus_agent")
+        if offline:
+            raise ValueError(offline)
     accounts = accounts_for(env.server_root, binding.ai, harness.provider, binding.admin)
     asked = arguments.get("account")
     if asked is not None:
@@ -281,18 +302,6 @@ def plan(arguments, binding, env):
     timeout = arguments.get("limitSeconds")
     if timeout is not None:
         timeout = served.seconds(timeout, None)
-    host = arguments.get("host", "server")
-    cwd = arguments.get("cwd")
-    if not isinstance(host, str) or not host:
-        raise ValueError(f"Give host: server, or a fleet machine's name ({fleet_walk.WALK_HINT}).")
-    machine = None
-    if host.lower() not in SERVER_WORDS:
-        machines = env.machines()
-        machine = fleet_walk.find(machines, host)
-        if machine is None:
-            raise ValueError(f"{host} is not a fleet machine. {fleet_walk.WALK_HINT}.")
-        if env.this_machine(machine.name):
-            machine = None  # the server, by its fleet name
     record = {"ai": binding.ai, "harness": kind, "provider": harness.provider, "account": account,
               "account_why": account_why, "model_asked": model, "model": key, "model_value": value,
               "model_resolved": resolved, "effort": effort, "timeout_seconds": timeout,
@@ -322,14 +331,6 @@ def plan(arguments, binding, env):
             record.update(wall=str(wall), wall_reads=sorted({os.path.dirname(real), os.path.dirname(program)}))
         record["argv"] = argv
         return record, prompt
-    refusal = machine.agent_refusal()
-    if refusal:
-        raise ValueError(f"nexus_agent refuses {machine.name}: {refusal}. {fleet_walk.WALK_HINT}.")
-    if not harness.remote:
-        raise ValueError(f"{kind} runs on the server only: {harness.server_only_why}. Give host server.")
-    offline = fleet_walk.offline_refusal(machine, env.online(), "nexus_agent")
-    if offline:
-        raise ValueError(offline)
     cwd = "~" if cwd is None else cwd
     if not isinstance(cwd, str) or not cwd or "\n" in cwd or "\0" in cwd or cwd.startswith("-"):
         raise ValueError("Give cwd: the folder on the machine (an absolute path, or ~ and below; ~ when left out).")

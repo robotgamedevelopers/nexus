@@ -61,6 +61,8 @@ CREDENTIAL_PATH = {"claude": "credential", "codex": ".codex/auth.json", "muse": 
 
 # Runs the CLI in the private home: $1 base, $2 run id, $3 working directory, $4 harness kind, $5 "--", then the
 # program and its arguments. The program is found before HOME moves (the login's PATH, then the usual install places).
+# An argument @PROMPT_FILE@ becomes the prompt's path in the private home, @PROMPT_TEXT@ the prompt itself (for a CLI
+# that reads it from neither stdin nor a file); the prompt is also the child's stdin.
 # The child is a session of its own (setsid, or perl's on a Mac, as nexus_ssh's jobs), so a cancel ends its whole
 # group; its pid is written for the cleanup, and `exited` once it ends, so the cleanup never signals a reused pid.
 RUN_SCRIPT = r"""set -u
@@ -77,6 +79,11 @@ case $prog in
    done ;;
 esac
 [ -n "$path" ] || { echo "nexus-agent: $prog is not installed on this machine" >&2; exit 127; }
+for a do
+  shift
+  case $a in @PROMPT_FILE@) a="$d/prompt" ;; @PROMPT_TEXT@) a=$(cat "$d/prompt") ;; esac
+  set -- "$@" "$a"
+done
 PATH="$(dirname "$path"):$PATH"
 export PATH HOME="$d" XDG_CONFIG_HOME="$d/.config" XDG_DATA_HOME="$d/.local/share" XDG_CACHE_HOME="$d/.cache"
 export XDG_STATE_HOME="$d/.local/state" TMPDIR="$d/tmp"
