@@ -20,15 +20,17 @@
 (*                                                                         *)
 (* The person's stop paths: Stop (Command-Escape, /stop, the stop an      *)
 (* archive sends first), StopAll (/stop all: a stop of every live session *)
-(* of the AI), and Clear (the conversation started fresh: its driver ends, *)
-(* and with it the turn and the sub-agents). `stopped` is a ghost: the     *)
-(* person's stop completed in the session and nothing opened a turn since. *)
+(* of the AI, and the blank slate), CloseEvery (every session tab of the  *)
+(* AI closed: the blank slate), and Clear (the conversation started       *)
+(* fresh: its driver ends, and with it the turn and the sub-agents).      *)
+(* `stopped` is a ghost: the person's stop completed in the session and    *)
+(* nothing opened a turn since.                                            *)
 (*                                                                         *)
-(* What a stop keeps, by the owner's rules, is kept here too, and keeps   *)
-(* the cursor blue while it is live: a self-wake (it will open a turn), a *)
-(* declaration of the current conversation (Glenn, 2026-12-06), and the   *)
-(* prompts queued for the next turn (TurnStop.tla StopKeepsQueue; not     *)
-(* modelled: a queued prompt opens the next turn at once).                *)
+(* What a plain stop keeps, by the owner's rules, is kept here too, and   *)
+(* keeps the cursor blue while it is live: a self-wake (it will open a    *)
+(* turn), a declaration of the current conversation (Glenn, 2026-12-06),  *)
+(* and the prompts queued for the next turn (TurnStop.tla StopKeepsQueue: *)
+(* the queue opens the next turn at once when the stopped one is done).   *)
 (*                                                                         *)
 (* Fault, one bug each, for its reversed witness (witnesses/WStopGrey...):   *)
 (*   "oldHoldsBlue"     the code before this change: a declaration of a   *)
@@ -44,6 +46,27 @@
 (*                      running for ever (Johnny's own-30, own-13):       *)
 (*                      FinishedReleased                                  *)
 (*                                                                         *)
+(* The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the       *)
+(* proposal; his words: "I want to get it back to a blank slate when I go  *)
+(* /stop, when I go and close all sessions, or I go /stop all, I expect   *)
+(* the same blank slate after all tabs are closed."): /stop all (StopAll)  *)
+(* and closing every session tab of the AI (CloseEvery) run one shared     *)
+(* server action, BlankSlate (Hub::blankSlate): every turn of the AI ends  *)
+(* at the harness, its queued prompts are dropped, its self-wakes are      *)
+(* cancelled, its declarations are dropped, its sub-agents and background *)
+(* programs are stopped, and nothing re-arms a turn by itself; the pip    *)
+(* goes grey once the stopped turns are done. Plain Stop (Command-Escape,  *)
+(* /stop) keeps the queue (StopKeepsQueue, TurnStop.tla's own), and the   *)
+(* queue opens the next turn once the stopped one is done. `blank` is a   *)
+(* ghost: a blank slate was made and the person has not prompted since.   *)
+(*                                                                         *)
+(* Faults of the blank slate, one each, each with its reversed witness:   *)
+(*   "blankKeepsQueue"  the queue kept: BlankSlateEmpty                    *)
+(*   "blankKeepsWake"   a self-wake kept: BlankSlateEmpty                  *)
+(*   "blankKeepsOwn"    a declaration kept: BlankSlateEmpty                *)
+(*   "blankKeepsAgents" sub-agents of a session at rest left: BlankSlateEmpty *)
+(*   "stopDropsQueue"   plain Stop dropped the queue: StopKeepsQueue       *)
+(*                                                                         *)
 (* Each declaration is of a job (job): running, exited, or killed (its    *)
 (* wrapper died before it wrote an exit code). The driver's sweep         *)
 (* (broker_tools.sweep_ssh_jobs, broker.ts sweepSshJobs) releases one whose *)
@@ -54,23 +77,26 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS S, Fault
 
-ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning"} /\ S # {}
+ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
+                  "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "stopDropsQueue"} /\ S # {}
 
-VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked
+VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank
 
-vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked>>
+vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank>>
 
 TypeOK ==
     /\ turn \in [S -> {"none", "open", "stopping"}]
     /\ agents \in [S -> BOOLEAN] /\ wake \in [S -> BOOLEAN]
     /\ cur \in [S -> BOOLEAN] /\ old \in [S -> BOOLEAN] /\ job \in [S -> {"running", "exited", "killed"}]
     /\ stopped \in [S -> BOOLEAN] /\ stopAllAsked \in BOOLEAN
+    /\ queue \in [S -> BOOLEAN] /\ blank \in BOOLEAN
 
 Init ==
     /\ turn = [s \in S |-> "none"] /\ agents = [s \in S |-> FALSE] /\ wake = [s \in S |-> FALSE]
     /\ cur = [s \in S |-> FALSE] /\ old = [s \in S |-> FALSE] /\ stopped = [s \in S |-> FALSE]
     /\ job = [s \in S |-> "running"]
     /\ stopAllAsked = FALSE
+    /\ queue = [s \in S |-> FALSE] /\ blank = FALSE
 
 \* Live work in session s, which the cursor must show.
 Live(s) == turn[s] # "none" \/ agents[s] \/ wake[s] \/ cur[s]
@@ -78,30 +104,39 @@ Live(s) == turn[s] # "none" \/ agents[s] \/ wake[s] \/ cur[s]
 \* The cursor the server shows: blue (Busy or Working) or grey (Idle).
 Blue(s) == Live(s) \/ (Fault = "oldHoldsBlue" /\ old[s])
 
+\* The person's prompt opens a turn; the person acting ends the blank slate.
 Prompt(s) ==
     /\ turn[s] = "none"
     /\ turn' = [turn EXCEPT ![s] = "open"]
     /\ stopped' = [stopped EXCEPT ![s] = FALSE]
     /\ stopAllAsked' = FALSE
-    /\ UNCHANGED <<agents, wake, cur, old>>
+    /\ blank' = FALSE
+    /\ UNCHANGED <<agents, wake, cur, old, queue>>
+
+\* The person queues a prompt while a turn runs (or is being stopped): it opens the next turn once that one is done.
+Queue(s) ==
+    /\ turn[s] # "none" /\ ~queue[s]
+    /\ queue' = [queue EXCEPT ![s] = TRUE]
+    /\ blank' = FALSE
+    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, stopAllAsked>>
 
 Spawn(s) ==
     /\ turn[s] = "open" /\ ~agents[s]
     /\ agents' = [agents EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<turn, wake, cur, old, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, wake, cur, old, stopped, stopAllAsked, queue, blank>>
 
 Declare(s) ==
     /\ turn[s] = "open" /\ ~cur[s] /\ ~old[s]
     /\ cur' = [cur EXCEPT ![s] = TRUE]
     /\ job' = [job EXCEPT ![s] = "running"]
-    /\ UNCHANGED <<turn, agents, wake, old, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, agents, wake, old, stopped, stopAllAsked, queue, blank>>
 
 \* The declared job ends on its machine: by itself (exited), or its wrapper killed before it wrote an exit code.
 JobEnds(s) ==
     /\ (cur[s] \/ old[s]) /\ job[s] = "running"
     /\ job' \in [S -> {"running", "exited", "killed"}] /\ job'[s] \in {"exited", "killed"}
     /\ \A t \in S \ {s}: job'[t] = job[t]
-    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, stopAllAsked, queue, blank>>
 
 \* What a wait of no seconds reads as ended (JOB_SCRIPT, job_reply): exited, and a wrapper gone with no exit.
 Ended(j) == j = "exited" \/ (j = "killed" /\ Fault # "killedRunning")
@@ -112,38 +147,40 @@ Sweep(s) ==
     /\ (cur[s] \/ old[s]) /\ Ended(job[s])
     /\ cur' = [cur EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked, queue, blank>>
 
-\* Only the AI's release takes a declaration off the ledger (docs/coming-back.md).
+\* Only the AI's release takes a declaration off the ledger (docs/coming-back.md), besides the blank slate.
 Release(s) ==
     /\ turn[s] = "open"
     /\ \/ cur[s] /\ cur' = [cur EXCEPT ![s] = FALSE] /\ UNCHANGED old
        \/ old[s] /\ old' = [old EXCEPT ![s] = FALSE] /\ UNCHANGED cur
-    /\ UNCHANGED <<turn, agents, wake, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, agents, wake, stopped, stopAllAsked, queue, blank>>
 
 SetWake(s) ==
     /\ turn[s] = "open" /\ ~wake[s]
     /\ wake' = [wake EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<turn, agents, cur, old, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, agents, cur, old, stopped, stopAllAsked, queue, blank>>
 
+\* A turn's end: a prompt queued for the next turn opens it at once (Supervisor::take), else none is open.
 Finish(s) ==
     /\ turn[s] = "open"
-    /\ turn' = [turn EXCEPT ![s] = "none"]
-    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked>>
+    /\ turn' = [turn EXCEPT ![s] = IF queue[s] THEN "open" ELSE "none"]
+    /\ queue' = [queue EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank>>
 
 AgentEnds(s) ==
     /\ agents[s]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<turn, wake, cur, old, stopped, stopAllAsked>>
+    /\ UNCHANGED <<turn, wake, cur, old, stopped, stopAllAsked, queue, blank>>
 
-\* A self-wake comes back as a turn: work the person's stop does not cancel (reported to the owner, 2026-12-09).
+\* A self-wake comes back as a turn, by itself: what the blank slate cancels.
 WakeFires(s) ==
     /\ wake[s] /\ turn[s] = "none"
     /\ turn' = [turn EXCEPT ![s] = "open"]
     /\ wake' = [wake EXCEPT ![s] = FALSE]
     /\ stopped' = [stopped EXCEPT ![s] = FALSE]
     /\ stopAllAsked' = FALSE
-    /\ UNCHANGED <<agents, cur, old>>
+    /\ UNCHANGED <<agents, cur, old, queue, blank>>
 
 \* The person's stop of session s (Supervisor::stop): an open turn is stopped (its done, or the stop's deadline, ends
 \* it, StopDone); with no turn open, sub-agents or harness work outliving the last turn are ended; with nothing
@@ -157,47 +194,76 @@ StopOne(s) ==
          /\ stopped' = [stopped EXCEPT ![s] = TRUE]
          /\ UNCHANGED turn
 
-Stop(s) == StopOne(s) /\ UNCHANGED <<wake, cur, old, stopAllAsked>>
+\* Plain Stop (Command-Escape, /stop): the session on screen only, and its queue kept (TurnStop.tla StopKeepsQueue).
+Stop(s) ==
+    /\ StopOne(s)
+    /\ queue' = IF Fault = "stopDropsQueue" THEN [queue EXCEPT ![s] = FALSE] ELSE queue
+    /\ UNCHANGED <<wake, cur, old, stopAllAsked, blank>>
 
-\* The driver's done for the stopped turn: the harness, its tool commands and its sub-agents ended (TurnStop.tla).
+\* The driver's done for the stopped turn: the harness, its tool commands and its sub-agents ended (TurnStop.tla). A
+\* prompt queued opens the next turn at once: the stop kept it.
 StopDone(s) ==
     /\ turn[s] = "stopping"
-    /\ turn' = [turn EXCEPT ![s] = "none"]
+    /\ turn' = [turn EXCEPT ![s] = IF queue[s] THEN "open" ELSE "none"]
+    /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
-    /\ stopped' = [stopped EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<wake, cur, old, stopAllAsked>>
+    /\ stopped' = [stopped EXCEPT ![s] = ~queue[s]]
+    /\ UNCHANGED <<wake, cur, old, stopAllAsked, blank>>
 
-\* /stop all: a stop of every live session of the AI, in one press. The faulty one stops the shown session only.
+\* The blank slate's own part, one server action for both callers (Hub::blankSlate): the AI's queued prompts dropped,
+\* its self-wakes cancelled, its declarations dropped, of every session. Each fault keeps one of them.
+BlankSlate ==
+    /\ queue' = IF Fault = "blankKeepsQueue" THEN queue ELSE [s \in S |-> FALSE]
+    /\ wake' = IF Fault = "blankKeepsWake" THEN wake ELSE [s \in S |-> FALSE]
+    /\ cur' = IF Fault = "blankKeepsOwn" THEN cur ELSE [s \in S |-> FALSE]
+    /\ old' = IF Fault = "blankKeepsOwn" THEN old ELSE [s \in S |-> FALSE]
+    /\ blank' = TRUE
+
+\* /stop all: a stop of every live session of the AI, in one press, and the blank slate. The faulty one stops the shown
+\* session only.
 StopAll(shown) ==
     /\ LET Stopping == IF Fault = "stopAllShownOnly" THEN {shown} ELSE S
            Next1(s) == IF turn[s] = "open" THEN "stopping" ELSE turn[s]
+           Ends(s) == s \in Stopping /\ turn[s] = "none" /\ Fault # "blankKeepsAgents"
        IN /\ turn' = [s \in S |-> IF s \in Stopping THEN Next1(s) ELSE turn[s]]
-          /\ agents' = [s \in S |-> IF s \in Stopping /\ turn[s] = "none" THEN FALSE ELSE agents[s]]
+          /\ agents' = [s \in S |-> IF Ends(s) THEN FALSE ELSE agents[s]]
           /\ stopped' = [s \in S |-> IF s \in Stopping /\ turn[s] = "none" THEN TRUE ELSE stopped[s]]
     /\ stopAllAsked' = TRUE
-    /\ UNCHANGED <<wake, cur, old>>
+    /\ BlankSlate
 
-\* The conversation started fresh: its driver is ended (Supervisor::resetContext), and with it the turn and the
-\* sub-agents; its declarations stay on the ledger, of a conversation the person left.
+\* The person closed every session tab of the AI (Command-W or /close on each, the last one leaving the AI none
+\* open): each archive ended its session's driver, and with it the turn and the sub-agents; then the blank slate.
+CloseEvery ==
+    /\ turn' = [s \in S |-> "none"]
+    /\ agents' = [s \in S |-> FALSE]
+    /\ stopped' = [s \in S |-> TRUE]
+    /\ stopAllAsked' = TRUE
+    /\ BlankSlate
+
+\* The conversation started fresh (/clear): its driver is ended (Supervisor::resetContext), and with it the turn, the
+\* sub-agents and the queue; its declarations stay on the ledger, of a conversation the person left.
 Clear(s) ==
     /\ turn' = [turn EXCEPT ![s] = "none"]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = old[s] \/ cur[s]]
     /\ cur' = [cur EXCEPT ![s] = FALSE]
     /\ stopped' = [stopped EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<wake, stopAllAsked>>
+    /\ queue' = [queue EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<wake, stopAllAsked, blank>>
 
 Next ==
-    \E s \in S:
-        \/ /\ \/ Prompt(s) \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ Finish(s) \/ AgentEnds(s)
+    \/ \E s \in S:
+        \/ /\ \/ Prompt(s) \/ Queue(s) \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ Finish(s) \/ AgentEnds(s)
               \/ WakeFires(s) \/ Stop(s) \/ StopDone(s) \/ StopAll(s) \/ Clear(s)
            /\ UNCHANGED job
         \/ Declare(s) \/ JobEnds(s) \/ Sweep(s)
+    \/ CloseEvery /\ UNCHANGED job
 
 Spec == Init /\ [][Next]_vars
 
-\* The sweep runs at each turn's start and end and every 10 minutes while any declaration is held.
-FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s))
+\* The sweep runs at each turn's start and end and every 10 minutes while any declaration is held; a stopped turn's
+\* done comes (or the stop's deadline ends the driver).
+FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s)) /\ WF_vars(StopDone(s))
 
 \* After the person's stop completes, no turn is live in the session until something opens one again.
 StopEndsTurn == \A s \in S: stopped[s] => turn[s] = "none"
@@ -212,9 +278,25 @@ GreyMeansStopped == \A s \in S: ~Blue(s) => ~Live(s)
 \* /stop all leaves no session of the AI with an open turn that is not being stopped, until a turn opens again.
 StopAllEndsEvery == stopAllAsked => \A s \in S: turn[s] # "open"
 
-\* No stop path takes a declaration off the ledger: only the AI's release does, or the sweep of a job that ended.
+\* The blank slate, until the person acts again: no queued prompt, no self-wake, no declaration, no turn open (nothing
+\* re-armed one by itself), and each session whose stopped turn is done has no sub-agent and a grey pip.
+BlankSlateEmpty ==
+    blank => \A s \in S:
+        /\ ~queue[s] /\ ~wake[s] /\ ~cur[s] /\ ~old[s]
+        /\ turn[s] # "open"
+        /\ turn[s] = "none" => (~agents[s] /\ ~Blue(s))
+
+\* And the pip goes grey: every stopped turn's done comes, and nothing is left blue.
+BlankSlateGoesGrey == blank ~> (~blank \/ \A s \in S: turn[s] = "none" /\ ~Blue(s))
+
+\* Plain Stop keeps the queue (TurnStop.tla StopKeepsQueue): the prompts queued go once the stopped turn is done.
+StopKeepsQueue == [][\A t \in S: Stop(t) => queue' = queue]_vars
+
+\* No stop path but the blank slate takes a declaration off the ledger: only the AI's release does, the sweep of a job
+\* that ended, or the blank slate the person asked for.
 KeptOnLedger ==
-    [][\A s \in S: ~(\E t \in S: Release(t) \/ Sweep(t)) => ((cur[s] \/ old[s]) => (cur'[s] \/ old'[s]))]_vars
+    [][\A s \in S: ~((\E t \in S: Release(t) \/ Sweep(t) \/ StopAll(t)) \/ CloseEvery)
+                    => ((cur[s] \/ old[s]) => (cur'[s] \/ old'[s]))]_vars
 
 \* A declaration whose job has ended (exited, or its wrapper killed) is released, the AI's wait or not.
 FinishedReleased == \A s \in S: ((cur[s] \/ old[s]) /\ job[s] # "running") ~> ~(cur[s] \/ old[s])

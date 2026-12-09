@@ -2302,6 +2302,210 @@ void clearedConversationIsNotHeldBlueByOldDeclarations() {
     fs::remove_all(root);
 }
 
+// The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a
+// blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after
+// all tabs are closed."). /stop all (a stop that says kStopAll) and closing the AI's every session tab run one server
+// action (Hub::blankSlate): every turn of the AI ends at the harness, its queued prompts are dropped, its self-wakes
+// (one-shot and repeating) are cancelled, its ledger declarations are dropped, its sub-agents and background programs
+// are stopped, and nothing re-arms a turn by itself: the pip is grey. Another AI's wake for it is kept. Plain /stop and
+// Command-Escape are unchanged: the session on screen only, its queue kept (TurnStop.tla StopKeepsQueue).
+namespace blank {
+
+std::string stopLine(std::uint64_t turn) { return "{\"kind\":\"stop\",\"turn\":" + std::to_string(turn) + "}"; }
+
+// The driver's end of a stopped turn: its settled, then its done.
+void stoppedDone(Rig& g, const std::string& ai, std::uint64_t turn) {
+    g.says(ai, driver::Settled{turn, false});
+    g.says(ai, driver::Done{turn, driver::Outcome::Stopped, std::nullopt, std::nullopt});
+}
+
+sync::SessionId secondOf(Rig& g, const std::string& ai, std::uint64_t& num) {
+    const sync::SessionId first = g.ids[ai];
+    std::string why;
+    sync::Action create;
+    create.num = num++;
+    create.kind = sync::ActionKind::Create;
+    create.aiName = ai;
+    create.session = first;
+    CHECK(g.hub->apply(create, &why, "window"));
+    g.serve();
+    sync::SessionId second = 0;
+    for (const auto& s : g.hub->state().sessions())
+        if (s->info.aiName == ai && s->id != first) second = s->id;
+    CHECK(second != 0);
+    return second;
+}
+
+void queueIn(Rig& g, sync::SessionId id, const std::string& text, std::uint64_t& num) {
+    std::string why;
+    sync::Action q;
+    q.num = num++;
+    q.kind = sync::ActionKind::Queue;
+    q.session = id;
+    q.text = text;
+    CHECK(g.hub->apply(q, &why, "window"));
+    g.serve();
+}
+
+bool stopIn(Rig& g, sync::SessionId id, std::string_view text, std::uint64_t& num, std::string* why) {
+    sync::Action stop;
+    stop.num = num++;
+    stop.kind = sync::ActionKind::Stop;
+    stop.session = id;
+    stop.text = std::string(text);
+    const bool ok = g.hub->apply(stop, why, "window");
+    g.serve();
+    return ok;
+}
+
+// What the AI holds that the blank slate clears, in session `id` of ada (its turn open at the end): a declaration, a
+// self-wake, a repeating timer of its own, a prompt queued; and bo's wake for ada, which is bo's and stays.
+void loadUp(Rig& g, std::uint64_t& num) {
+    g.prompt("bo", "remind ada");
+    CHECK(has(g.sendTimed("bo", "ada", "", "3h", "From bo", "bo's reminder for ada"), "Scheduled"));
+    g.done("bo");
+    g.prompt("ada", "long work");
+    CHECK(has(g.askLedger("ada", "declare", "bench on vision", {}, {}, "ssh vision pkill bench"), "Declared own-"));
+    CHECK(has(g.sendTimed("ada", "ada", "", "40m", "Self", "ada's own wake"), "Scheduled"));
+    CHECK(has(g.sendTimed("ada", "ada", "", "", "Tick", "ada's own timer", "tick", "1h"), "timer"));
+    queueIn(g, g.ids["ada"], "queued for later", num);
+    CHECK(g.hub->state().find(g.ids["ada"])->queue.size() == 1);
+}
+
+// Nothing of ada's comes back by itself: past every due time, no turn opens, none of its wakes or its queue reach a
+// driver, and bo's wake for ada is still pending.
+void nothingRearms(Rig& g, const std::vector<sync::SessionId>& sessions) {
+    for (std::uint64_t step = 1; step <= 4; ++step) {
+        g.wall = kT0 + step * 50 * kMin;
+        g.serve();
+        g.serve();
+    }
+    for (const sync::SessionId id : sessions) {
+        const sync::SessionView* v = g.hub->state().find(id);
+        if (v == nullptr) continue;     // archived
+        CHECK(v->queue.empty());
+        CHECK(v->activity == sync::Activity::Idle);
+        g.ids["ada"] = id;
+        CHECK(g.turnOf("ada") == 0);
+        CHECK(!has(g.toDriver("ada"), "ada's own wake") && !has(g.toDriver("ada"), "ada's own timer"));
+    }
+    CHECK(g.hub->ownedBy("ada").empty());
+    g.prompt("bo", "what is pending");
+    const std::string pending = g.query("bo", driver::BusQuery{0, {}, "scheduled"});
+    CHECK(has(pending, "bo's reminder for ada") || has(pending, "From bo"));
+    g.done("bo");
+}
+
+} // namespace blank
+
+void plainStopKeepsTheQueue() {
+    const fs::path root = fs::current_path() / "plain-stop-keeps-queue";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    blank::queueIn(g, g.ids["ada"], "queued for later", num);
+    CHECK(has(g.sendTimed("ada", "ada", "", "40m", "Self", "ada's own wake"), "Scheduled"));
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    CHECK(has(g.toDriver("ada"), blank::stopLine(turn)));
+    blank::stoppedDone(g, "ada", turn);
+    // The queue went on as the next turn (StopKeepsQueue), and the self-wake is still pending.
+    CHECK(g.turnOf("ada") != 0 && g.turnOf("ada") != turn);
+    CHECK(has(g.toDriver("ada"), "queued for later"));
+    CHECK(has(g.query("ada", driver::BusQuery{0, {}, "scheduled"}), "Pending 1"));
+    g.done("ada");
+    fs::remove_all(root);
+}
+
+void stopAllMakesABlankSlate() {
+    const fs::path root = fs::current_path() / "stop-all-blank-slate";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    const sync::SessionId first = g.ids["ada"];
+    // A second session of ada, at rest with a sub-agent still running from its last turn.
+    const sync::SessionId second = blank::secondOf(g, "ada", num);
+    g.ids["ada"] = second;
+    g.prompt("ada", "spawn a helper");
+    g.says("ada", driver::ChildAgents{1});
+    g.done("ada");
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    g.ids["ada"] = first;
+    blank::loadUp(g, num);
+    const std::uint64_t turn = g.turnOf("ada");
+    CHECK(turn != 0);
+
+    // /stop all, from the first session's tab.
+    std::string why;
+    CHECK(blank::stopIn(g, first, sync::kStopAll, num, &why));
+    // Every turn ends at the harness: the open one is stopped, and the session at rest has its sub-agent stopped.
+    CHECK(has(g.toDriver("ada"), blank::stopLine(turn)));
+    g.ids["ada"] = second;
+    CHECK(count(g.toDriver("ada"), "\"kind\":\"stop\"") == 1);
+    g.says("ada", driver::ChildAgents{0});
+    g.ids["ada"] = first;
+    blank::stoppedDone(g, "ada", turn);
+    // The queue is gone, not taken as the next turn; the declaration is dropped; the pip is grey.
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(!has(g.toDriver("ada"), "queued for later"));
+    CHECK(g.hub->state().find(first)->activity == sync::Activity::Idle);
+    CHECK(g.hub->state().find(second)->activity == sync::Activity::Idle);
+    blank::nothingRearms(g, {first, second});
+    fs::remove_all(root);
+}
+
+void closingEveryTabMakesABlankSlate() {
+    const fs::path root = fs::current_path() / "close-every-blank-slate";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    const sync::SessionId first = g.ids["ada"];
+    const sync::SessionId second = blank::secondOf(g, "ada", num);
+    blank::loadUp(g, num);
+    g.done("ada");
+    CHECK(g.shown("ada") != sync::Activity::Idle);  // the queued prompt's turn, the wake, the declaration
+    const auto archive = [&](sync::SessionId id) {
+        std::string why;
+        sync::Action stop;
+        stop.num = num++;
+        stop.kind = sync::ActionKind::Stop;
+        stop.session = id;
+        CHECK(g.hub->apply(stop, &why, "window"));
+        sync::Action close;
+        close.num = num++;
+        close.kind = sync::ActionKind::Close;
+        close.session = id;
+        close.text = std::string(sync::kArchiveClose);
+        CHECK(g.hub->apply(close, &why, "window"));
+        sync::Action ensure;
+        ensure.num = num++;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "ada";
+        CHECK(g.hub->apply(ensure, &why, "window"));
+        g.serve();
+    };
+    // One tab closed, another still open: nothing of the AI's is cleared yet (the declaration moves to the session
+    // still open, as before).
+    archive(second);
+    CHECK(!g.hub->ownedBy("ada").empty());
+    // The last one: the blank slate. The ensure leaves one fresh session, grey, and nothing comes back into it.
+    archive(first);
+    CHECK(g.hub->ownedBy("ada").empty());
+    sync::SessionId fresh = 0;
+    for (const auto& s : g.hub->state().sessions())
+        if (s->info.aiName == "ada") fresh = s->id;
+    CHECK(fresh != 0 && fresh != first && fresh != second);
+    g.ids["ada"] = fresh;
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    blank::nothingRearms(g, {fresh});
+    fs::remove_all(root);
+}
+
 void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
     const fs::path root = fs::current_path() / "waiting-credits-return";
     fs::remove_all(root);
@@ -2640,6 +2844,9 @@ int main() {
     adminStartZeroQuota();
     waitingCursorSurvivesOwnDeclareReleaseRestartAndClose();
     clearedConversationIsNotHeldBlueByOldDeclarations();
+    plainStopKeepsTheQueue();
+    stopAllMakesABlankSlate();
+    closingEveryTabMakesABlankSlate();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());

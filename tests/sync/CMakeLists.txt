@@ -468,6 +468,17 @@ tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WS
 # job whose wrapper died before it wrote an exit code read as running.
 tlc_test(tlc_stop_grey_witness_no_sweep WStopGreyNoSweep witnesses/WStopGreyNoSweep.cfg liveness)
 tlc_test(tlc_stop_grey_witness_killed_running WStopGreyKilledRunning witnesses/WStopGreyKilledRunning.cfg liveness)
+# The blank slate (Glenn, 2026-12-09: /stop all and every session tab closed): one server action that ends every turn,
+# drops the queue, the self-wakes and the declarations, and stops the sub-agents (BlankSlateEmpty), rejected when it
+# keeps any one of them; and plain Stop keeps the queue (StopKeepsQueue), rejected when it drops it.
+foreach(row "queue;Queue" "wake;Wake" "own;Own" "agents;Agents")
+    list(GET row 0 slug)
+    list(GET row 1 part)
+    tlc_test(tlc_stop_grey_witness_blank_keeps_${slug} WStopGreyBlankKeeps${part}
+             witnesses/WStopGreyBlankKeeps${part}.cfg invariant PROPERTY BlankSlateEmpty)
+endforeach()
+tlc_test(tlc_stop_grey_witness_stop_drops_queue WStopGreyStopDropsQueue witnesses/WStopGreyStopDropsQueue.cfg action
+         PROPERTY StopKeepsQueue)
 
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit

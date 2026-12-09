@@ -210,7 +210,9 @@ bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, Session
     return true;
 }
 
-std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown) {
+std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown,
+                                   const std::optional<std::string>& capabilities) {
+    (void)capabilities;
     std::vector<Action> out;
     const auto add = [&out](SessionId id) {
         if (id == 0 || std::any_of(out.begin(), out.end(), [id](const Action& a) { return a.session == id; })) return;
