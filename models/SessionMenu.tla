@@ -87,8 +87,9 @@ ASSUME WrapRows \in BOOLEAN /\ FollowsTabStep \in BOOLEAN
 ThreeRows == <<"r1", "r2", "r3">>
 
 Rows == {Order[i] : i \in 1..Len(Order)}
-\* The tabs in the strip's order: two AIs' and a terminal's between them. Command-Left/Right stop at the ends (the
-\* shipped tab_navigation_wrap false).
+\* The tabs in the strip's order: two AIs' and a terminal's between them. Command-Left/Right wrap round the ends (the
+\* shipped tab_navigation_wrap true, since 2026-12-09: "can you please make it so that the tab menu left/right wraps
+\* around selection", "in all cases, including with menu open"; a person's false, which stops them, is not modelled).
 TabOrder == <<"a1", "t", "a2">>
 Tabs == {TabOrder[i] : i \in 1..Len(TabOrder)}
 AIs == {"a1", "a2"}
@@ -108,7 +109,8 @@ Phases == {"closed", "held", "open", "tabmove"}
 Shows == {"held", "open"}
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
-Beside(a, d) == TabOrder[IF d = "right" THEN Min(TIdx(a) + 1, Len(TabOrder)) ELSE Max(TIdx(a) - 1, 1)]
+Beside(a, d) == TabOrder[IF d = "right" THEN (TIdx(a) % Len(TabOrder)) + 1
+                         ELSE IF TIdx(a) = 1 THEN Len(TabOrder) ELSE TIdx(a) - 1]
 
 VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, follow, last
 
@@ -383,8 +385,8 @@ EscapeRestores ==
 \* The menu always drops from the selected tab, an AI's.
 MenuUnderTheSelectedAI == phase \in Shows => menuAI = ai /\ ai \in AIs
 
-\* A Command tab key selects its tab as it always does: Command-Left/Right the tab beside, stopping at the ends; no
-\* session changes anywhere.
+\* A Command tab key selects its tab as it always does: Command-Left/Right the tab beside, round the ends (the last
+\* from the first, the first from the last); no session changes anywhere.
 TabKeyIsStandard ==
     last.op \in TabOps =>
         /\ ai = last.at /\ shownOf = last.shown

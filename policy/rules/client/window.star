@@ -983,9 +983,14 @@ def handle(event, state, config):
             shortcuts = _bind(shortcuts, chord, ["hide_mode"])
         count = state.get("tab_count", 0)
         if count:
+            # Command-Left/Right wrap round the row: the last from the first, the first from the last, menu open or not
+            # (Glenn, 2026-12-09: "can you please make it so that the tab menu left/right wraps around selection", "in
+            # all cases, including with menu open"). The open session menu passes this binding (_SESSION_MENU_PASSES
+            # select_tab), and plain Left/Right on a focused tab at its strip's end run it (src/view.cpp strip), so this
+            # is every left/right tab step's target. tab_navigation_wrap false in config.json stops them at the ends.
             for chord, direction in config.get("tab_navigation", {"Command+ArrowLeft": -1, "Command+ArrowRight": 1}).items():
                 target = state["active_tab"] + direction
-                target = target % count if config.get("tab_navigation_wrap", False) else max(0, min(target, count - 1))
+                target = target % count if config.get("tab_navigation_wrap", True) else max(0, min(target, count - 1))
                 shortcuts = _bind(shortcuts, chord, ["select_tab", target])
             for chord, direction in config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}).items():
                 shortcuts = _bind(shortcuts, chord, ["move_tab", direction])

@@ -209,14 +209,14 @@ int main(int argc, char** argv) {
             if (wasClosed && gesture.open()) home = active, menuTab = active;
             record("cmd", "off", "down", down ? "down" : "up", std::nullopt);
         } else if (kind < 15) {
-            // A Command tab key: Command-Left/Right (the tab beside, stopping at the ends) or Command-1/2/3 (any tab).
+            // A Command tab key: Command-Left/Right (the tab beside, round the ends: window.star tab_navigation_wrap,
+            // shipped true) or Command-1/2/3 (any tab).
             // The view's tabStep (followSessionMenu): the menu follows the selection when it was open or following. A
             // press held on the menu, or a tab's move, takes no tab key here.
             if (gesture.phase() == SessionMenuGesture::Phase::Held || gesture.phase() == SessionMenuGesture::Phase::TabMove)
                 continue;
             const unsigned which = rng.below(3);
-            const std::size_t to = which == 0 ? (active ? active - 1 : 0) : which == 1 ? std::min<std::size_t>(active + 1, 2)
-                                                                                       : rng.below(3);
+            const std::size_t to = which == 0 ? (active + 2) % 3 : which == 1 ? (active + 1) % 3 : rng.below(3);
             const bool moved = to != active;
             gesture.tabStep(follows, moved, isAI[to], kRows,
                             isAI[to] ? std::optional<std::size_t>(shown[slot(to)]) : std::nullopt);

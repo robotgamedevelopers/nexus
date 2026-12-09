@@ -862,7 +862,8 @@ tlc_test(tlc_session_menu_spec_wrap SessionMenu SessionMenuWrap.cfg pass)
 # Escape that keeps it, arrows that wrap or clamp against the setting, a press off the rows that keeps it; and for Command-Up/Down, a
 # step that shows the session at once, a menu opened with its top row lit, an Escape that picks, a key that closes the
 # menu and goes on, and a keyed menu that loses its light to the pointer; for the Command tab keys, a menu left open on
-# the terminal, following that ends there, a session switched in the tab left behind, a menu opened unasked; for the
+# the terminal, following that ends there, a session switched in the tab left behind, a menu opened unasked, keys that
+# stop at the row's ends rather than wrap round it; for the
 # bindings that pass, every binding passing and a listed one swallowed.
 foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
         "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
@@ -874,7 +875,7 @@ foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpe
         "follow_stays_on_terminal;FollowStaysOnTerminal;MenuUnderTheSelectedAI"
         "follow_forgets;FollowForgets;FollowLastsWhileHeld" "follow_switches;FollowSwitches;TabKeyIsStandard"
         "follow_unasked;FollowUnasked;NoFollowUnasked" "unlisted_passes;UnlistedPasses;OnlyListedLeave"
-        "pass_swallowed;PassSwallowed;PassClosesOnTheAI")
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI" "tabs_clamp;TabsClamp;TabKeyIsStandard")
     list(GET w 0 name)
     list(GET w 1 module)
     list(GET w 2 property)

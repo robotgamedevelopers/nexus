@@ -2151,8 +2151,27 @@ struct Builder {
         // A click on a tab, or Left or Right on a focused one, selects in the kit: made through the model's select_tab.
         // Right on the last tab selects kNoTab, which selects nothing: the next round puts the selection back.
         const uint64_t now = prKitTabsSelected(tabs);
-        if (now != selected && now != kNoTab)
+        if (now != selected && now != kNoTab) {
             select(first + prKitTabsIndex(tabs, now));
+            return;
+        }
+        // Left on the focused tab first in its strip, or Right on the last, where the kit stops: the key steps as its
+        // Command chord does, the window's select_tab binding on that arrow (window.star tab_navigation, round the
+        // row's ends with tab_navigation_wrap), across strips, with that binding's cue and repeat (Glenn, 2026-12-09:
+        // "can you please make it so that the tab menu left/right wraps around selection", "in all cases").
+        const std::size_t active = model.active();
+        if (active < first || active >= end || active >= view.tabNodes.size() ||
+                view.tabNodes[active] == kPrLayoutNodeNone || prUiFocus(ui) != view.tabNodes[active])
+            return;
+        for (const auto& [arrow, edge] : {std::pair{PrAppKey_Left, first}, std::pair{PrAppKey_Right, end - 1}}) {
+            if (active != edge || !prUiKeyPressed(ui, view.tabNodes[active], arrow, 0)) continue;
+            const auto& bindings = view.windowApp.shortcuts;
+            const auto step = std::find_if(bindings.begin(), bindings.end(), [&](const Shortcut& s) {
+                return s.command == WindowCommand::SelectTab && s.key == arrow;
+            });
+            if (step != bindings.end() && (step->repeats || !prUiKeyRepeated(ui))) shortcut(*step);
+            return;
+        }
     }
 
     // Prax keeps click selection independent of drag admission. Every contiguous group has its own strip. A fork
