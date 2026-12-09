@@ -61,7 +61,13 @@ merge::Catalog catalogOf(const std::string& catalog) {
     };
     const auto def = prJsonMember(d, 0, {"default", 7});
     if (def != kPrJsonMissing && prJsonKind(d, def) == PrJsonKind_String) out.defaultModel = text(def);
+    // No "default": the driver runs the first of its order (Claude's catalog names none).
+    const auto order = prJsonMember(d, 0, {"order", 5});
+    if (out.defaultModel.empty() && order != kPrJsonMissing && prJsonKind(d, order) == PrJsonKind_Array &&
+            prJsonCount(d, order) > 0 && prJsonKind(d, prJsonElement(d, order, 0)) == PrJsonKind_String)
+        out.defaultModel = text(prJsonElement(d, order, 0));
     strings("resolved", out.resolved);
+    strings("values", out.values);
     strings("default_efforts", out.defaultEfforts);
     const auto models = prJsonMember(d, 0, {"models", 6});
     if (models != kPrJsonMissing && prJsonKind(d, models) == PrJsonKind_Object) {
@@ -134,23 +140,9 @@ std::string failedKey(const std::string& ai, SessionId made) {
 }
 
 std::string heldPrefix(SessionId made) { return "nexus:merge-held:" + std::to_string(made) + ":"; }
-
-std::string hexOf(std::string_view text) {
-    static const char* digits = "0123456789abcdef";
-    std::string out;
-    out.reserve(text.size() * 2);
-    for (unsigned char c : text) {
-        out += digits[c >> 4];
-        out += digits[c & 15];
-    }
-    return out;
-}
-
-std::string unhex(std::string_view hex) {
-    std::string out;
-    const auto v = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
-    for (std::size_t i = 0; i + 1 < hex.size(); i += 2) out += static_cast<char>(v(hex[i]) << 4 | v(hex[i + 1]));
-    return out;
+// A source the merge itself archived (so one found open again after a restart was loaded back).
+std::string archKey(SessionId made, SessionId id) {
+    return "nexus:merge-arch:" + std::to_string(made) + ":" + std::to_string(id);
 }
 
 } // namespace
@@ -263,27 +255,33 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
 }
 
 // Why a merge waits for session `id` ("": it does not). Busy tabs never block it, and nexus waits for each tab's live
-// work to end (Glenn, 2026-12-08): a turn open or about to begin, its child agents, its background work while no turn
-// runs (Working), prompts queued in it, or messages held for it, which go into it once it can take them and an
-// archived session could not. A session down, out of credits, or held at a model limit is merged as it stands.
+// work to end (Glenn, 2026-12-08): a turn open or about to begin, or a continuation to resume (down or out of credits
+// too), its child agents, its background work while no turn runs (Working), or prompts queued in it. A session down,
+// out of credits or held at a model limit with nothing to resume is merged as it stands. Messages held for it are never
+// waited on: they move to the new session.
 std::string Hub::mergeWait(SessionId id) {
     const auto* s = store_.find(id);
     if (s == nullptr) return {};
     const auto act = activity_.find(id);
     const Activity activity = act == activity_.end() ? Activity::Idle : act->second.first;
-    if (activity == Activity::Down) return {};
-    if (const auto c = credits_.find(id); c != credits_.end() && c->second.out) return {};
-    if (s->driver.modelLimitPending) return {};
     const auto& d = s->driver;
-    if (d.openTurn != 0 || !d.waiting.empty() || !d.continuationPrompt.empty() || activity == Activity::Busy)
+    const bool out = credits_.contains(id) && credits_.at(id).out;
+    // Work that will go on (a turn open or waiting to begin, a continuation to resume with --resume) is waited for, a
+    // session down or out of credits included: archiving it would end that work. The person may archive it to merge it
+    // as it stands, and the new session says so.
+    if (!d.continuationPrompt.empty() || d.openTurn != 0 || !d.waiting.empty()) {
+        if (activity == Activity::Down)
+            return "its work waits to resume while it is down (archive it to merge it as it stands)";
+        if (out) return "its work waits to resume when its account has credits (archive it to merge it as it stands)";
         return "its turn is running";
+    }
+    if (activity == Activity::Down || out || d.modelLimitPending) return {};
+    if (activity == Activity::Busy) return "its turn is running";
     const auto kids = childCounts_.find(id);
     if ((kids != childCounts_.end() && kids->second > 0) || (children_.contains(id) && !children_.at(id).empty()))
         return "its child agents are running";
+    // Messages held for it are never waited on: they go with it to the new session (mergeArchive).
     if (!s->queue.empty()) return "prompts are queued in it";
-    readHeld();
-    if (std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; }))
-        return "messages are held for it until " + s->info.aiName + " can take them";
     if (activity == Activity::Working || waiting_.contains(id)) return "its background work is running";
     return {};
 }
@@ -319,14 +317,17 @@ std::string Hub::mergePhase(const std::string& ai) const {
 }
 
 // A prompt to the merged session before its opening went out waits (the AI would start a turn with no context): shown
-// as the person's entry, kept in the store, and sent once the opening has gone, in order (mergeRelease).
+// as the person's entry where it was sent, and sent once the opening has gone, in order (mergeRelease). What waits is
+// kept by the entry's place in the transcript ("nexus:merge-held:<made>:<n>:<index>"), never its text: the key is
+// written first, so a crash before the entry leaves a key that names no prompt, which the release passes over.
 bool Hub::mergeHold(const Action& action, const std::string& text, std::string* why, const std::string& client) {
     const SessionId made = action.session;
+    const auto* s = store_.find(made);
     const auto held = store_.appliedFrom(heldPrefix(made));
     char n[16];
     std::snprintf(n, sizeof n, "%06zu", held.size() + 1);
     std::string failed;
-    if (!storeCommit(0, {}, heldPrefix(made) + n + ":" + hexOf(text), 1, &failed) ||
+    if (!storeCommit(0, {}, heldPrefix(made) + n + ":" + std::to_string(s->transcript.size()), 1, &failed) ||
             !storeCommit(made, {{std::make_shared<const SessionEntry>(SessionEntry{EntryKind::Person, text, true}), {}}},
                          client, action.num, &failed)) {
         if (why) *why = "session " + std::to_string(made) + ": the prompt was not kept: " + failed;
@@ -336,27 +337,80 @@ bool Hub::mergeHold(const Action& action, const std::string& text, std::string* 
     return true;
 }
 
+namespace {
+// The prompt a held key names in `session` (its person's entry at that place), or none.
+std::optional<std::string> heldPrompt(const StoredSession& session, const std::string& key, const std::string& prefix) {
+    const std::string rest = key.substr(prefix.size());
+    const auto colon = rest.find(':');
+    if (colon == std::string::npos) return std::nullopt;
+    const std::size_t index = std::strtoull(rest.substr(colon + 1).c_str(), nullptr, 10);
+    if (index >= session.transcript.size() || !session.transcript[index] ||
+            session.transcript[index]->kind != EntryKind::Person)
+        return std::nullopt;
+    return session.transcript[index]->text;
+}
+} // namespace
+
+// Each prompt held for the merged session goes now, in order. The mark that it went rides in the same step as its
+// queueing, so a crash never sends one twice nor loses one: a restart releases what is still unmarked (resumeMerges).
 bool Hub::mergeRelease(SessionId made) {
     if (responder_ == nullptr) return false;
     bool any = false;
-    for (const auto& [key, count] : store_.appliedFrom(heldPrefix(made))) {     // in name order: by number
+    const std::string prefix = heldPrefix(made);
+    for (const auto& [key, count] : store_.appliedFrom(prefix)) {     // in name order: by number
         if (count != 1) continue;
-        const std::string rest = key.substr(heldPrefix(made).size());
-        const std::string prompt = unhex(rest.substr(rest.find(':') + 1));
+        const auto* s = store_.find(made);
+        if (s == nullptr) return any;
+        const auto prompt = heldPrompt(*s, key, prefix);
         std::string failed;
-        if (!storeCommit(0, {}, key, 2, &failed)) return any;
-        auto changes = responder_->queue(made, prompt);
+        if (!prompt) {
+            (void)storeCommit(0, {}, key, 2, &failed);
+            continue;
+        }
+        auto changes = responder_->queue(made, *prompt);
         // Its entry stands already, where the person sent it.
         const auto person = std::find_if(changes.begin(), changes.end(), [&](const SessionChange& c) {
-            return c.entry && c.entry->kind == EntryKind::Person && c.entry->text == prompt;
+            return c.entry && c.entry->kind == EntryKind::Person && c.entry->text == *prompt;
         });
         if (person != changes.end()) changes.erase(person);
-        const bool ok = changes.empty() || storeCommit(made, changes, std::string(), 0, &failed);
+        const bool ok = storeCommit(changes.empty() ? 0 : made, changes, key, 2, &failed);
         responder_->sent(made, ok);
+        if (!ok) return any;
         any = true;
     }
     if (any) refresh(made);
     return any;
+}
+
+// The prompts still held for a merged session that will never open (it was archived): marked, and given back in words.
+std::vector<std::string> Hub::mergeUnsent(SessionId made) {
+    std::vector<std::string> out;
+    const std::string prefix = heldPrefix(made);
+    const std::optional<StoredSession> kept = store_.find(made) ? std::optional<StoredSession>(*store_.find(made))
+                                                                : store_.archivedSession(made);
+    for (const auto& [key, count] : store_.appliedFrom(prefix)) {
+        if (count != 1) continue;
+        if (const auto prompt = kept ? heldPrompt(*kept, key, prefix) : std::nullopt) out.push_back(*prompt);
+        std::string failed;
+        (void)storeCommit(0, {}, key, 2, &failed);
+    }
+    return out;
+}
+
+void Hub::mergeNoteClosed(SessionId id) {
+    for (auto& [ai, m] : merges_) {
+        const auto& sources = m.run.sources();
+        if (m.run.phase() != merge::Phase::Waiting || std::find(sources.begin(), sources.end(), id) == sources.end())
+            continue;
+        std::string failed;
+        if (!store_.applied(archKey(m.made, id))) (void)storeCommit(0, {}, archKey(m.made, id), 1, &failed);
+        m.run.gone(id);
+    }
+}
+
+void Hub::mergeNoteLoaded(SessionId id) {
+    for (auto& [ai, m] : merges_)
+        if (m.run.isArchived(id)) m.run.loadedBack(id);
 }
 
 bool Hub::serveMerges() {
@@ -374,8 +428,39 @@ bool Hub::serveMerges() {
 // Archive source `id`: its background programs spared and put on the AI's ledger now, so a failure or a restart
 // later never orphans them; spared only once the archive itself is committed (else the driver ends them as ever).
 bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
+    // Messages held for it move to the new session, where they go once it can take them (after its opening): first
+    // the copy there (its entry and its held receipt, one step), then the mark that it moved, so a crash between leaves
+    // it held in both places at most, and the move done again finds the copy made.
+    readHeld();
+    std::vector<HeldMail> moving;
+    for (const auto& h : held_)
+        if (h.session == id) moving.push_back(h);
+    for (const auto& h : moving) {
+        const auto* s = store_.find(id);
+        std::string display;
+        for (const auto& [index, prompt] : s->busPrompts)
+            if (prompt == h.prompt && index < s->transcript.size()) display = s->transcript[index]->text;
+        std::string failed;
+        if ((!store_.applied(heldKey(m.made, h.id)) &&
+                !storeCommit(m.made, {SessionChange{std::make_shared<const SessionEntry>(SessionEntry{EntryKind::Bus, display, true}), h.prompt}}, heldKey(m.made, h.id), 1,
+                             &failed)) ||
+                !storeCommit(0, {}, merge::movedKey(id, h.id), 1, &failed)) {
+            if (why) *why = "a message held for it could not move to the new session: " + failed;
+            return false;
+        }
+        std::erase_if(held_, [&](const HeldMail& x) { return x.session == id && x.id == h.id; });
+        held_.push_back(HeldMail{m.made, h.id, h.prompt});
+        refresh(m.made);
+    }
     std::vector<Responder::SparedJob> jobs;
     if (responder_ != nullptr) jobs = responder_->spareJobs(id);
+    // Which sessions the merge itself archived, kept: one found open again after a restart was loaded back.
+    std::string failed;
+    if (!store_.applied(archKey(m.made, id)) && !storeCommit(0, {}, archKey(m.made, id), 1, &failed)) {
+        if (responder_ != nullptr) responder_->unspare(id);
+        if (why) *why = failed;
+        return false;
+    }
     if (!closeSession(internal(ActionKind::Close, id, std::string(kArchiveClose)), why, std::string())) {
         if (responder_ != nullptr) responder_->unspare(id);
         return false;
@@ -400,9 +485,14 @@ bool Hub::mergeStep(const std::string& ai) {
     MergeState& m = it->second;
     // A session someone else archived or closed meanwhile counts as archived: its transcript stands as it is, and a
     // failure brings it back with the rest (found before anything else, so a failure now knows it too).
-    if (m.run.phase() == merge::Phase::Waiting)
-        for (const SessionId id : m.run.sources())
-            if (!m.run.isArchived(id) && store_.find(id) == nullptr) m.run.gone(id);
+    // One the merge archived that is open again was loaded back (Command-L): out of the merge, never archived again.
+    if (m.run.phase() == merge::Phase::Waiting || m.run.phase() == merge::Phase::Compacting)
+        for (const SessionId id : m.run.sources()) {
+            if (m.run.isArchived(id) && store_.find(id) != nullptr)
+                m.run.loadedBack(id);
+            else if (!m.run.isArchived(id) && !m.run.back().contains(id) && store_.find(id) == nullptr)
+                m.run.gone(id);
+        }
     if (store_.find(m.made) == nullptr) {
         m.why = "its new session was closed before it finished.";
         mergeFailed(ai, m, m.run.fail());
@@ -515,8 +605,9 @@ bool Hub::mergeSummarize(const std::string& ai, MergeState& m, std::string* why)
     for (const SessionId id : m.run.sources()) {
         std::optional<StoredSession> kept = store_.archivedSession(id);
         if (!kept) {
-            // Loaded back (Command-L) or closed for good meanwhile: not in the summary, and the opening says so.
-            m.leftOut.push_back(merge::label(ai, id));
+            // Loaded back (Command-L) or closed for good meanwhile: not in the summary, and the opening says which.
+            m.leftOut.push_back(merge::label(ai, id) + (store_.find(id) != nullptr ? " (loaded back while the merge ran)"
+                                                                                   : " (closed for good while the merge ran)"));
             continue;
         }
         streams.push_back({merge::label(ai, id), kept->transcript, kept->entryMs, kept->queue});
@@ -601,7 +692,7 @@ bool Hub::mergeOpen(const std::string& ai, MergeState& m, const std::string& sum
     }
     std::string text = merge::opening(ai, m.made, m.labels, summary, m.carried);
     if (!m.leftOut.empty()) {
-        text += "\n\n[nexus: these sessions were opened again while the merge ran, and are not in this summary:";
+        text += "\n\n[nexus: these sessions are not in this summary:";
         for (std::size_t i = 0; i < m.leftOut.size(); ++i) text += (i ? ", " : " ") + m.leftOut[i];
         text += ".]";
     }
@@ -616,11 +707,14 @@ bool Hub::mergeOpen(const std::string& ai, MergeState& m, const std::string& sum
     });
     if (person != changes.end()) changes.erase(person);
     std::string failed;
-    const bool ok = changes.empty() || storeCommit(m.made, changes, std::string(), 0, &failed);
+    // The opening and the merge's done mark are one step: a crash after it never runs the pass or sends it again.
+    const bool marks = admitted && mergeRecord(m, kCompacting) && store_.applied(m.key) == kCompacting;
+    const bool ok = marks ? storeCommit(changes.empty() ? 0 : m.made, changes, m.key, kDone, &failed)
+                          : changes.empty() || storeCommit(m.made, changes, std::string(), 0, &failed);
     responder_->sent(m.made, ok);
     refresh(m.made);
-    if (!ok || !admitted) {
-        if (why) *why = ok ? "its AI has no driver it can start." : failed;
+    if (!ok || !admitted || !marks) {
+        if (why) *why = !ok ? failed : !admitted ? "its AI has no driver it can start." : "its record was not kept.";
         return false;
     }
     logQuiet(m.made, ai, "merge done: opened with a summary of " + std::to_string(summary.size()) + " bytes");
@@ -642,11 +736,15 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
         std::string refused;
         madeOpen = !closeSession(internal(ActionKind::Close, m.made, std::string(kArchiveClose)), &refused, std::string());
     }
-    std::vector<std::string> back, notBack;
+    std::vector<std::string> back, notBack, gone;
     SessionId firstBack = 0;
     for (const SessionId id : effects.load) {
         if (store_.find(id) != nullptr) {
             back.push_back(merge::label(ai, id));
+            continue;
+        }
+        if (store_.closed(id) && !store_.archived(id)) {
+            gone.push_back(merge::label(ai, id));       // closed for good meanwhile (/close): it cannot come back
             continue;
         }
         std::string refused;
@@ -668,6 +766,20 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
         for (std::size_t i = 0; i < notBack.size(); ++i) text += (i ? ", " : " ") + notBack[i];
         text += ".";
     }
+    if (!gone.empty()) {
+        text += " These were closed for good while it ran:";
+        for (std::size_t i = 0; i < gone.size(); ++i) text += (i ? ", " : " ") + gone[i];
+        text += ".";
+    }
+    // Prompts the person sent the new session before its opening: sent there now when it is open (below); when it is
+    // not, never sent, and said here word for word, so nothing is lost silently.
+    if (!madeOpen) {
+        const auto unsent = mergeUnsent(m.made);
+        if (!unsent.empty()) {
+            text += " Not sent, as the new session is archived; send again any you still want:";
+            for (const auto& prompt : unsent) text += "\n\u2022 " + prompt;
+        }
+    }
     logQuiet(m.made, ai, "merge failed: " + text);
     const SessionId tell = madeOpen ? m.made : firstBack;
     if (tell != 0 && store_.find(tell) != nullptr) {
@@ -686,14 +798,22 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
 void Hub::resumeMerges() {
     mergesResumed_ = true;
     for (const auto& [key, phase] : store_.appliedFrom(kMergePrefix)) {
-        if (phase != kWaiting && phase != kCompacting) continue;
         const auto parsed = parseKey(key);
-        if (!parsed || merges_.contains(parsed->ai)) continue;
+        if (!parsed) continue;
+        // An ended merge whose held prompts did not all go before the server stopped: they go now (each once).
+        if (phase >= kDone) {
+            if (store_.find(parsed->made) != nullptr) mergeRelease(parsed->made);
+            continue;
+        }
+        if (merges_.contains(parsed->ai)) continue;
         MergeState state{merge::Run(parsed->sources, parsed->closeAll), parsed->made, 0, 0, {}, {}, {}, key, 0, {}, {}};
         for (const SessionId id : parsed->sources) state.labels.push_back(merge::label(parsed->ai, id));
         state.run.restarted();
-        for (const SessionId id : parsed->sources)
+        // Archived by the merge and open again: loaded back by the person, left out and never archived again.
+        for (const SessionId id : parsed->sources) {
             if (store_.find(id) == nullptr) state.run.gone(id);
+            else if (store_.applied(archKey(parsed->made, id))) state.run.loadedBack(id);
+        }
         const std::string passes = passPrefix(parsed->ai, parsed->made);
         for (const auto& [passKey, n] : store_.appliedFrom(passes)) {
             const SessionId pass = std::strtoull(passKey.substr(passes.size()).c_str(), nullptr, 10);

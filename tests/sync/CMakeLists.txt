@@ -523,7 +523,7 @@ endforeach()
 # walks (merge_walk) checked against the spec, and a walk whose hub archives busy sessions rejected.
 tlc_test(tlc_merge Merge Merge.cfg pass)
 foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
-                ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening)
+                ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening Rearchive:LoadedBackStays DropMail:MailKept)
     string(REPLACE ":" ";" parts ${witness})
     list(GET parts 0 name)
     list(GET parts 1 property)

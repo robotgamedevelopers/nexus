@@ -5,7 +5,8 @@
 (* Run, a store in memory, the AI the walk's own) is a behaviour of       *)
 (* Merge.tla. The trace is written by tests/sync/merge_walk.cpp (a seeded *)
 (* random walk: the person types the command; sessions' turns end and     *)
-(* begin; the person archives a session or sends to the new one; the hub  *)
+(* begin; the person archives a session, loads one back or sends to the *)
+(* new one; another AI's message is held; the hub                       *)
 (* serves its merges; the summary pass answers or goes down; the server   *)
 (* restarts, a new hub over the same store; merges follow one another) as *)
 (* MergeTraceData.tla beside this module. Each record names the step and  *)
@@ -17,7 +18,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MergeTraceData
 
-VARIABLES fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, i
+VARIABLES fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, begins, restarts, merges, i
 
 Q == INSTANCE Merge WITH N <- TraceN, MaxBegins <- TraceBegins, MaxRestarts <- TraceRestarts,
                          MaxMerges <- TraceMerges, Fault <- "none"
@@ -29,6 +30,8 @@ Step(r) ==
       [] r.op = "end"      -> Q!End(r.s)
       [] r.op = "begin"    -> Q!Begin(r.s)
       [] r.op = "gone"     -> Q!Gone(r.s)
+      [] r.op = "loadback" -> Q!LoadBack(r.s)
+      [] r.op = "mail"     -> Q!MailHeld
       [] r.op = "hold"     -> Q!Hold
       [] r.op = "tick"     -> Q!Tick
       [] r.op = "opened"   -> Q!Opened
@@ -39,16 +42,17 @@ Step(r) ==
 
 \* The model's merge is the code's in record r.
 Is(r) == /\ fresh = r.fresh /\ phase = r.phase /\ busy = r.busy /\ archived = r.archived /\ passes = r.passes
-         /\ opened = r.opened /\ early = r.early
+         /\ opened = r.opened /\ early = r.early /\ back = r.back /\ heldIn = r.heldIn /\ heldMade = r.heldMade
 
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
-traceVars == <<fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, i>>
+traceVars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, begins, restarts, merges, i>>
 
 TraceInit == Q!Init /\ fresh = TraceFresh /\ busy = TraceBusy /\ i = 1
 
 Becomes(r) == /\ fresh' = r.fresh /\ phase' = r.phase /\ busy' = r.busy /\ archived' = r.archived
-              /\ passes' = r.passes /\ opened' = r.opened /\ early' = r.early
+              /\ passes' = r.passes /\ opened' = r.opened /\ early' = r.early /\ back' = r.back /\ heldIn' = r.heldIn
+              /\ heldMade' = r.heldMade
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1
 
@@ -65,4 +69,6 @@ NoPassForCloseAll == Q!NoPassForCloseAll
 OpenedOnlyDone == Q!OpenedOnlyDone
 NoTurnBeforeOpening == Q!NoTurnBeforeOpening
 FailedRestored == Q!FailedRestored
+LoadedBackStays == Q!LoadedBackStays
+MailKept == Q!MailKept
 =============================================================================

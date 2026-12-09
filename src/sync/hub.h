@@ -1147,6 +1147,11 @@ private:
     bool mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why);
     bool mergeHold(const Action& action, const std::string& text, std::string* why, const std::string& client);
     bool mergeRelease(SessionId made);
+    std::vector<std::string> mergeUnsent(SessionId made);
+    // A session was archived or closed, or loaded back: a merge it is a source of hears of it at once, and keeps what a
+    // restart needs (a source archived while the merge ran and open again later was loaded back).
+    void mergeNoteClosed(SessionId id);
+    void mergeNoteLoaded(SessionId id);
     std::map<std::string, MergeState> merges_;    // by AI: the merge of its sessions under way
     bool mergesResumed_ = false;
     bool loadSession(const Action& action, std::string* why, const std::string& client);

@@ -642,6 +642,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     for (auto& [account, sessions] : switchOnSignIn_) sessions.erase(id);
     refresh(id);
     if (responder_ != nullptr) responder_->closed(id);
+    mergeNoteClosed(id);
     return true;
 }
 
@@ -711,6 +712,7 @@ bool Hub::loadSession(const Action& action, std::string* why, const std::string&
     }
     refresh(id);
     if (responder_ != nullptr) responder_->loaded(id);
+    mergeNoteLoaded(id);
     return true;
 }
 
@@ -1895,7 +1897,8 @@ void Hub::readHeld() {
         for (const auto& [index, prompt] : s->busPrompts) {
             (void)index;
             const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
-            if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])))
+            if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])) &&
+                    !store_.applied(merge::movedKey(id, ids[0])))
                 held_.push_back(HeldMail{id, ids[0], prompt});
         }
     }

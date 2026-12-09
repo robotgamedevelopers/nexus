@@ -14,6 +14,8 @@
 //   end      a busy session's turn ends
 //   begin    the person sends a prompt to a session not archived
 //   gone     the person archives a session while the merge waits
+//   loadback the person loads back a session archived while the merge runs (Command-L)
+//   mail     another AI's message to the AI is held (the AI off duty), in its first session
 //   hold     the person sends a prompt to the new session before its opening
 //   tick     the server's pass: Hub::serveMerges
 //   opened   the summary pass answers, and the server's pass opens the merged session
@@ -90,6 +92,10 @@ public:
         return {SessionChange{nullptr, prompt}};
     }
     std::vector<SessionChange> stop(SessionId) override { return {}; }
+    std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) override {
+        why.clear();
+        return {};
+    }
     void sent(SessionId, bool) override {}
     void configured(SessionId, const SessionInfo&) override {}
     std::vector<std::pair<SessionId, std::string>> sends;
@@ -108,6 +114,8 @@ class Walk {
 public:
     Walk(std::uint64_t seed, bool faulty) : rng_{seed * 2654435761u + 1}, ai_(faulty) {
         hub_ = newHub();
+        if (!apply(ActionKind::Create, 0, {}, "bea")) fail("no session made for bea");
+        bea_ = store_.ids().back();
         prepare();
         busy0_ = busy_;
         fresh0_ = fresh_;
@@ -149,7 +157,7 @@ private:
         hub->goalsWith([this] { return now_; });
         accounts::Registry registry;
         registry.accounts = {{"one", "claude"}};
-        registry.ais = {{kAi, {"one"}, "one"}};
+        registry.ais = {{kAi, {"one"}, "one"}, {"bea", {"one"}, "one"}};
         hub->useAccounts(registry, nullptr);
         hub->reportSignedIn("one", true);
         return hub;
@@ -167,6 +175,15 @@ private:
 
     // The next merge's sessions: the AI's open ones archived (the person's Command-W), three made, some at work.
     void prepare() {
+        // Every turn ends and every queued prompt is taken, then what was held goes, so every session can be archived.
+        for (const SessionId id : store_.ids()) {
+            const auto* s = store_.find(id);
+            if (s->info.aiName != kAi) continue;
+            std::vector<SessionChange> settle(s->queue.size(), takeQueued());
+            settle.push_back(SessionChange{nullptr, {}, DriverState{}});
+            (void)hub_->commit(id, settle);
+        }
+        (void)hub_->deliverHeld();
         for (const SessionId id : store_.ids())
             if (store_.find(id)->info.aiName == kAi) (void)apply(ActionKind::Close, id, std::string(kArchiveClose));
         ids_.clear();
@@ -180,6 +197,8 @@ private:
             }
         }
         fresh_ = rng_.below(3) == 0;
+        back_.clear();
+        mails_ = 0;
         started_ = false;
         made_ = 0;
         sendsAtStart_ = ai_.sends.size();
@@ -195,7 +214,8 @@ private:
         for (std::size_t s = 1; s <= kSessions; ++s) {
             if (busy_.contains(s)) ops.push_back({"end", s});
             else if (!archived(s) && begins_ < kBegins) ops.push_back({"begin", s});
-            if (p == "waiting" && !archived(s)) ops.push_back({"gone", s});
+            if (p == "waiting" && !archived(s) && !back_.contains(s) && !holds(ids_[s - 1])) ops.push_back({"gone", s});
+            if ((p == "waiting" || p == "compacting") && archived(s)) ops.push_back({"loadback", s});
         }
         if (p == "waiting") {
             ops.push_back({"tick"});
@@ -203,12 +223,13 @@ private:
             ops.push_back({"tick"});
         }
         if ((p == "waiting" || p == "compacting") && !fresh_) ops.push_back({"hold"});
+        if ((p == "none" || p == "waiting") && !archived(1) && !back_.contains(1) && mails_ < 2) ops.push_back({"mail"});
         if (p == "compacting") {
             ops.push_back({"opened"});
             ops.push_back({"opened"});
             ops.push_back({"fail"});
         }
-        if (p == "waiting" && rng_.below(4) == 0) ops.push_back({"fail"});
+        if (p == "waiting" && rng_.below(4) == 0 && !holds(made_)) ops.push_back({"fail"});
         if ((p == "waiting" || p == "compacting") && restarts_ < kRestarts) ops.push_back({"restart"});
         if ((p == "done" || p == "failed") && merges_ < kMerges) ops.push_back({"again"});
         return ops;
@@ -238,6 +259,21 @@ private:
         } else if (op.name == "gone") {
             (void)apply(ActionKind::Close, ids_[op.s - 1], std::string(kArchiveClose));
             busy_.erase(op.s);
+        } else if (op.name == "loadback") {
+            (void)apply(ActionKind::Load, ids_[op.s - 1]);
+            back_.insert(op.s);
+        } else if (op.name == "mail") {
+            std::string why;
+            Hub::LedgerAsk off;
+            off.action = "duty";
+            off.state = "off";
+            const std::string duty = hub_->ledgerAsk(ids_[0], off, why);
+            const std::string receipt = hub_->sendBus(bea_, nonce(++nonce_), kAi, "a note", "hello", {}, why);
+            (void)duty;
+            Hub::LedgerAsk on = off;
+            on.state = "on";
+            (void)hub_->ledgerAsk(ids_[0], on, why);
+            ++mails_;
         } else if (op.name == "hold") {
             (void)apply(ActionKind::Send, made_, "early");
         } else if (op.name == "tick") {
@@ -264,6 +300,25 @@ private:
         record(op);
     }
 
+    // A send's nonce: 32 lowercase hex digits.
+    static std::string nonce(std::size_t n) {
+        char buf[40];
+        std::snprintf(buf, sizeof buf, "%032zx", n);
+        return buf;
+    }
+
+    // Whether session `id` holds another AI's message not yet given to it (nor moved by a merge).
+    bool holds(SessionId id) const {
+        const std::string prefix = "nexus:held:" + std::to_string(id) + ":";
+        for (const auto& [key, n] : store_.appliedFrom(prefix)) {
+            const std::string mail = key.substr(prefix.size());
+            if (n && !store_.applied("nexus:mail:" + std::to_string(id) + ":" + mail) &&
+                    !store_.applied(merge::movedKey(id, mail)))
+                return true;
+        }
+        return false;
+    }
+
     std::size_t countPasses() const {
         std::size_t n = 0;
         for (std::size_t i = sendsAtStart_; i < ai_.sends.size(); ++i) {
@@ -287,16 +342,19 @@ private:
         const std::string p = phase();
         if (p == "waiting" || p == "compacting" || op.name == "again" || op.name == "start") early_ = early;
         early = early_;
-        std::set<std::size_t> archived, busy;
+        std::set<std::size_t> archived, busy, heldIn;
         for (std::size_t s = 1; s <= kSessions; ++s) {
             if (this->archived(s)) archived.insert(s);
             if (busy_.contains(s)) busy.insert(s);
+            if (holds(ids_[s - 1])) heldIn.insert(s);
         }
+        const bool heldMade = made_ != 0 && holds(made_);
         std::ostringstream r;
         r << "[op |-> \"" << op.name << "\", s |-> " << op.s << ", fresh |-> " << (fresh_ ? "TRUE" : "FALSE")
           << ", phase |-> \"" << phase() << "\", busy |-> " << set(busy) << ", archived |-> " << set(archived)
           << ", passes |-> " << countPasses() - passesBefore_ << ", opened |-> " << (opened ? "TRUE" : "FALSE")
-          << ", early |-> " << (early ? "TRUE" : "FALSE") << "]";
+          << ", early |-> " << (early ? "TRUE" : "FALSE") << ", back |-> " << set(back_) << ", heldIn |-> " << set(heldIn)
+          << ", heldMade |-> " << (heldMade ? "TRUE" : "FALSE") << "]";
         records_.push_back(r.str());
     }
 
@@ -309,7 +367,9 @@ private:
     std::vector<SessionId> ids_;
     std::set<std::size_t> busy_, busy0_;
     bool fresh_ = false, fresh0_ = false, started_ = false, early_ = false;
-    SessionId made_ = 0;
+    SessionId made_ = 0, bea_ = 0;
+    std::set<std::size_t> back_;
+    std::size_t mails_ = 0, nonce_ = 0;
     std::size_t begins_ = 0, restarts_ = 0, merges_ = 0, passesBefore_ = 0, sendsAtStart_ = 0;
     std::vector<std::string> records_;
 };

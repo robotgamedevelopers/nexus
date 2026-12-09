@@ -63,6 +63,8 @@ std::vector<Line> interleave(const std::vector<Stream>& streams);
 // every break a model may read as one: sync::summaryLines).
 // A line with no time reads "[rowan.112 --:--Z]".
 std::string render(const Line& line);
+// The start of a rendered line: "[rowan.112 20:41Z] person: ".
+std::string prefixOf(const Line& line);
 
 // The merged transcript as one text of at most `budget` bytes, exactly (its lines rendered, with a line naming each new
 // UTC day).
@@ -98,8 +100,9 @@ struct Ranking {
 // What the harness's own catalog says (Responder::catalog): its default model, each alias's full id ("opus" ->
 // "claude-opus-5-5"), each model's default effort and the efforts each takes. Empty: it says nothing.
 struct Catalog {
-    std::string defaultModel;
+    std::string defaultModel;                       // its "default", else the first of its "order" (the driver's own)
     std::map<std::string, std::string> resolved;
+    std::map<std::string, std::string> values;      // what an alias runs as ("fable" -> "claude-fable-5-2[1m]")
     std::map<std::string, std::string> defaultEfforts;
     std::map<std::string, std::vector<std::string>> efforts;
 };
@@ -150,6 +153,10 @@ inline constexpr char kBubblePrefix[] = "Merging ";
 // all"): every session of the AI archived, and one fresh session left, its bubble "Closed all: rowan.112, rowan.113."
 // (drawn as transcript_style.compaction.closed_all). The same machine (Run with `fresh`), with no summary pass.
 inline constexpr char kClosedPrefix[] = "Closed all: ";
+// A message held for session `source` (Hub::heldKey) that a merge moved to its new session: the source holds it no more.
+inline std::string movedKey(SessionId source, const std::string& id) {
+    return "nexus:merge-moved:" + std::to_string(source) + ":" + id;
+}
 std::string bubbleText(const std::vector<std::string>& labels, bool closeAll = false);
 // The labels a bubble's text names; empty for text that is no merge or close-all bubble's. `closeAll`, when given,
 // says which it is.
@@ -192,6 +199,10 @@ public:
     Effects tick(const std::function<bool(SessionId)>& busy);
     // A session of the merge was archived or closed by someone else (the person's Command-W): it counts as archived.
     void gone(SessionId id);
+    // A session the merge archived was loaded back (Command-L): it stays open, out of the merge, never archived again,
+    // and a failure has nothing to bring back for it.
+    void loadedBack(SessionId id);
+    const std::set<SessionId>& back() const { return back_; }
     // The summary pass ended: with text, the new session opens with it (Done); without, the merge fails.
     Effects summarized(bool ok);
     // The merge failed (the store refused a step, the new session was closed, the summary's session went down, ...):
@@ -212,6 +223,7 @@ private:
     std::vector<SessionId> sources_;
     bool fresh_ = false;
     std::set<SessionId> archived_;
+    std::set<SessionId> back_;
     Phase phase_ = Phase::Waiting;
     unsigned passes_ = 0;
 };

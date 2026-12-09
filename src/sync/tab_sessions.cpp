@@ -34,8 +34,39 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     return true;
 }
 
+bool olderVersion(std::string_view a, std::string_view b) {
+    const auto parts = [](std::string_view v, std::vector<unsigned long>& out) {
+        if (v.empty()) return false;
+        unsigned long n = 0;
+        bool digit = false;
+        for (char c : v) {
+            if (c >= '0' && c <= '9') {
+                n = n * 10 + static_cast<unsigned long>(c - '0');
+                digit = true;
+            } else if (c == '.' && digit) {
+                out.push_back(n);
+                n = 0;
+                digit = false;
+            } else {
+                return false;
+            }
+        }
+        if (!digit) return false;
+        out.push_back(n);
+        return true;
+    };
+    std::vector<unsigned long> x, y;
+    if (!parts(a, x) || !parts(b, y)) return false;
+    return x < y;
+}
+
 bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, Action* send, SessionId* mark,
-                   std::string* why, std::string_view text) {
+                   std::string* why, std::string_view text, std::string_view serverVersion) {
+    if (olderVersion(serverVersion, kMergeServer)) {
+        if (why) *why = "The nexus server here is " + std::string(serverVersion) + ", which has no " + std::string(text) +
+                        ": update nexus-server to " + kMergeServer + " or later.";
+        return false;
+    }
     if (ai == kPrimaryChat) {
         if (why) *why = "The primary conversation is one session: there is nothing to merge.";
         return false;

@@ -108,10 +108,14 @@ std::string tail(const std::string& text, std::size_t most) {
 
 } // namespace
 
+std::string prefixOf(const Line& line) {
+    return "[" + line.label + " " + clock(line.ms) + "] " + who(line) + ": ";
+}
+
 std::string render(const Line& line) {
     // Every break a model may read as a new line starts an indented one (sync::summaryLines, the audit BUS-1 rule), so
     // nothing an entry holds can stand at a line's start and read as "[rowan.112 ...]" of its own.
-    std::string out = "[" + line.label + " " + clock(line.ms) + "] " + who(line) + ": " + summaryLines(line.text);
+    std::string out = prefixOf(line) + summaryLines(line.text);
     while (!out.empty() && (out.back() == ' ' || out.back() == '\n')) out.pop_back();
     out += '\n';
     return out;
@@ -155,8 +159,22 @@ std::string within(const std::vector<Line>& lines, std::size_t budget, std::size
     for (std::size_t i = 0; i + 1 < lines.size() && size() > budget; ++i)
         if (keep[i]) drop(i);
     if (!lines.empty() && size() > budget) {
+        // The newest line alone is too long: its newest part, under its own "[label time] who:" again, so what is kept
+        // can never read as a line of another session's.
+        const std::string head = prefixOf(lines.back()) + "[...] ";
         const std::size_t other = size() - rendered.back().size();
-        rendered.back() = tail(rendered.back(), budget > other ? budget - other : 0);
+        const std::size_t room = budget > other + head.size() + 1 ? budget - other - head.size() - 1 : 0;
+        std::string kept = tail(rendered.back().substr(prefixOf(lines.back()).size()), room);
+        while (!kept.empty() && (kept.front() == ' ' || kept.front() == '\n')) kept.erase(kept.begin());
+        if (!kept.empty() && kept.back() == '\n') kept.pop_back();
+        total -= rendered.back().size();
+        rendered.back() = head + kept + "\n";
+        total += rendered.back().size();
+        if (size() > budget) {
+            total -= rendered.back().size();
+            rendered.back() = head.substr(0, budget > other + 1 ? budget - other - 1 : 0) + "\n";
+            total += rendered.back().size();
+        }
     }
     if (left != nullptr) *left = dropped;
     std::string out;
@@ -295,8 +313,12 @@ Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, 
             return out;
         }
         if (!isDefault(x.model)) {
+            // Ranked by what it runs as: the catalog's value ("fable" runs as claude-fable-5-2[1m]), else its full id.
+            const std::string value = lookup(catalog.values, x.model);
             x.full = lookup(catalog.resolved, x.model);
-            if (x.full.empty()) x.full = x.model;
+            if (x.full.empty()) x.full = value.empty() ? x.model : value;
+            if (!value.empty() && value.find('[') != std::string::npos && x.full.find('[') == std::string::npos)
+                x.full += value.substr(value.find('['));
             x.fam = family(*ranking, x.full);
             if (x.fam < 0) x.fam = family(*ranking, x.model);
             if (x.fam < 0) {
@@ -479,11 +501,11 @@ Effects Run::tick(const std::function<bool(SessionId)>& busy) {
     Effects out;
     if (phase_ != Phase::Waiting) return out;
     for (SessionId id : sources_) {
-        if (archived_.contains(id) || busy(id)) continue;
+        if (archived_.contains(id) || back_.contains(id) || busy(id)) continue;
         archived_.insert(id);
         out.archive.push_back(id);
     }
-    if (archived_.size() == sources_.size()) {
+    if (archived_.size() + back_.size() == sources_.size()) {
         if (fresh_) {
             // /close all: no summary; the fresh session is done as it is.
             phase_ = Phase::Done;
@@ -498,8 +520,15 @@ Effects Run::tick(const std::function<bool(SessionId)>& busy) {
 }
 
 void Run::gone(SessionId id) {
-    if (phase_ == Phase::Waiting && std::find(sources_.begin(), sources_.end(), id) != sources_.end())
+    if (phase_ == Phase::Waiting && !back_.contains(id) && std::find(sources_.begin(), sources_.end(), id) != sources_.end())
         archived_.insert(id);
+}
+
+void Run::loadedBack(SessionId id) {
+    if (phase_ != Phase::Waiting && phase_ != Phase::Compacting) return;
+    if (std::find(sources_.begin(), sources_.end(), id) == sources_.end()) return;
+    archived_.erase(id);
+    back_.insert(id);
 }
 
 Effects Run::summarized(bool ok) {
