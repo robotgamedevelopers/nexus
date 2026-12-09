@@ -384,6 +384,12 @@ if(NEXUS_LINK)
             set_tests_properties(merge_functional_${case} PROPERTIES LABELS functional TIMEOUT 90
                 NEXUS_NEEDS nexus-server)
         endforeach()
+        # Each tab's model and effort as another AI reads them (show sessions, who <name>), on the same server and window.
+        add_test(NAME session_settings_functional COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/session_settings_functional.py $<TARGET_FILE:nexus-server-seams>
+            $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP})
+        set_tests_properties(session_settings_functional PROPERTIES LABELS functional TIMEOUT 90
+            NEXUS_NEEDS nexus-server)
     endif()
 endif()
 
