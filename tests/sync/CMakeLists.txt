@@ -455,6 +455,15 @@ tlc_test(tlc_grey_cursor_spec GreyCursor GreyCursor.cfg pass)
 tlc_test(tlc_grey_cursor_witness_limit_idle WGreyLimitIdle witnesses/WGreyLimitIdle.cfg invariant PROPERTY BrokenIdle)
 tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSolid.cfg invariant PROPERTY BrokenGrey)
 
+# StopGrey.tla (models/StopGrey.tla): stop means grey (Glenn, 2026-12-09). The person's stop paths (Command-Escape,
+# /stop, /stop all, /clear and Command-W on an AI's last tab, /close all's fresh session) end the turn and leave the
+# cursor grey unless work is genuinely live; every property, and its reversed witnesses: a declaration of a cleared
+# conversation holding it blue (StopMeansGrey), and /stop all stopping the shown session only (StopAllEndsEvery).
+tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
+tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
+tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
+         PROPERTY StopAllEndsEvery)
+
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
 # (OneBubble), a limit told in the transcript while out (NothingSaidWhileOut), the bubble kept once a turn is answered
