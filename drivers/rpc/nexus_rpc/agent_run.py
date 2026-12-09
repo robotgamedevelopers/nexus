@@ -45,6 +45,7 @@ REMOTE_BASE = "$HOME/.nexus-agents"
 HEARTBEAT_SECONDS = 5
 # A supervisor whose heartbeat is older than this is gone (killed, the machine restarted): the run is recovered.
 STALE_SECONDS = 60
+OWN_PID_TRUSTED = 3600
 CLEAN_TRIES = 3
 TRANSCRIPT_LIMIT = 256 * 1024 * 1024
 
@@ -448,9 +449,11 @@ def recover(directory, deps=None, *, alive=None):
     beat = state.get("heartbeat") or 0
     pid = state.get("supervisor")
     alive = alive or _alive
-    if state.get("phase") == "cleaning" and deps.now() - beat < STALE_SECONDS and pid and alive(pid):
-        return state  # its own supervisor is cleaning now
-    if state.get("phase") in ("starting", "running") and (deps.now() - beat < STALE_SECONDS or (pid and alive(pid))):
+    # Its own supervisor is still at work: alive (a pid seen within the hour, so a reused pid is not trusted for
+    # ever), or starting or running with a fresh heartbeat.
+    if pid and alive(pid) and deps.now() - beat < OWN_PID_TRUSTED:
+        return state
+    if state.get("phase") in ("starting", "running") and deps.now() - beat < STALE_SECONDS:
         return state
     if state.get("phase") != "cleaning":
         run.save(phase="cleaning", outcome=state.get("outcome") or "failed",

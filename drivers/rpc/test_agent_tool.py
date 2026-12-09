@@ -349,6 +349,10 @@ class Plan(unittest.TestCase):
                        "prompt": "p", "cwd": str(self.work)}, unwalled, ai="aurora", admin=False, home=str(self.work))
         self.assertIn("has no nexus-sandbox", text(answer))
 
+    def test_a_limit_is_whole_seconds(self):
+        self.assertIn("limitSeconds is a whole number", text(self.spawn(limitSeconds=0)))
+        self.assertIn("time limit: 600 s", text(self.spawn(limitSeconds=600)))
+
     def test_an_unknown_field_or_action(self):
         self.assertIn("not timeoutSeconds", text(call({"action": "list", "timeoutSeconds": 3}, self.fakes)))
         self.assertIn("The action is spawn", text(call({"action": "go"}, self.fakes)))
@@ -533,6 +537,9 @@ class Supervisor(unittest.TestCase):
         self.clock[0] = 1000 + 10
         state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: False)
         self.assertEqual(state["phase"], "running", "a fresh heartbeat is a live supervisor")
+        self.clock[0] = 1000 + agent_run.STALE_SECONDS + 1
+        state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: True)
+        self.assertEqual(state["phase"], "running", "its pid alive: still its supervisor's")
         self.clock[0] = 1000 + agent_run.STALE_SECONDS + 1
         state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: False)
         self.assertEqual((state["phase"], state["outcome"], state["cleaned"]), ("done", "failed", True))

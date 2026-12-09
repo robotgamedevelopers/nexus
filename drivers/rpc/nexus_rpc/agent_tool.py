@@ -300,8 +300,9 @@ def plan(arguments, binding, env):
     key, value, resolved, effort = resolve_model(catalog_of(env.server_root, harness.provider, account),
                                                  harness.provider, model, effort)
     timeout = arguments.get("limitSeconds")
-    if timeout is not None:
-        timeout = served.seconds(timeout, None)
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1):
+        raise ValueError(f"limitSeconds is a whole number of seconds, 1 or more (any length; leave it out for no "
+                         f"limit). It was {timeout!r}.")
     record = {"ai": binding.ai, "harness": kind, "provider": harness.provider, "account": account,
               "account_why": account_why, "model_asked": model, "model": key, "model_value": value,
               "model_resolved": resolved, "effort": effort, "timeout_seconds": timeout,
