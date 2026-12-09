@@ -131,6 +131,19 @@ export function decodePng(png: Buffer, maxPixels = kMaxDecodePixels): Rgba | str
         const rows = Buffer.alloc(ph * stride);
         if (!unfilter(raw, rawAt, ph, stride, bpp, rows, 0)) return 'a row filter the standard does not have';
         rawAt += ph * (stride + 1);
+        if (depth === 8 && (colour === 2 || colour === 6) && trns === undefined) {
+            // The common case (a screenshot): 8-bit RGB or RGBA, copied straight.
+            for (let y = 0; y < ph; ++y) {
+                for (let x = 0, i = y * stride; x < pw; ++x, i += channels) {
+                    const o = (((y0 + y * dy) * width) + x0 + x * dx) * 4;
+                    out[o] = rows[i] ?? 0;
+                    out[o + 1] = rows[i + 1] ?? 0;
+                    out[o + 2] = rows[i + 2] ?? 0;
+                    out[o + 3] = colour === 6 ? rows[i + 3] ?? 0 : 255;
+                }
+            }
+            continue;
+        }
         for (let y = 0; y < ph; ++y) {
             for (let x = 0; x < pw; ++x) {
                 const o = (((y0 + y * dy) * width) + x0 + x * dx) * 4;

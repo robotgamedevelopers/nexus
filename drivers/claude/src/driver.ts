@@ -452,6 +452,8 @@ interface Steering {
     text: string;
     uuid: string;
     message?: SDKUserMessage;   // as pushed, until the query reads it (withdraw() takes it back before then)
+    images?: ImageBlock[];      // the images it names, given with it (images.ts)
+    preparing?: boolean;        // its images are being read and fitted: neither it nor a later steer is pushed yet
     pushed: boolean;
     taken: boolean;             // Claude took it in (command_lifecycle started, or a user_message_uuids naming it)
 }
@@ -1876,8 +1878,24 @@ export class Driver {
             return;
         }
         if (isGoalCommand(text)) this.goalAsked = true;
-        t.steers.push({ id, text, uuid: randomUUID(), pushed: false, taken: false });
+        const st: Steering = { id, text, uuid: randomUUID(), pushed: false, taken: false };
+        t.steers.push(st);
         this.queueReport(t);
+        if (namesIncoming(text)) {
+            // An image pasted while the AI works goes in with its message as an image, as a prompt's does: read and
+            // fitted first, the steers after it waiting so the order holds. One the turn outlives waits on the server.
+            st.preparing = true;
+            void promptImages(text, this.args.cwd, this.host.files, this.host.scaler)
+                .catch((): PromptImages => ({ blocks: [], attached: [], refused: [], scaled: [] }))
+                .then((images) => {
+                    st.preparing = false;
+                    for (const why of images.refused)
+                        this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path and why', 'other');
+                    st.text = promptText(text, images);
+                    st.images = images.blocks;
+                    this.pushSteers(t);
+                });
+        }
         this.pushSteers(t);
     }
 
@@ -1887,8 +1905,9 @@ export class Driver {
             return;
         }
         for (const st of t.steers) {
+            if (st.preparing === true) break;
             if (!st.pushed && !st.taken) {
-                st.message = this.prompts.push(st.text, [], st.uuid);
+                st.message = this.prompts.push(st.text, st.images ?? [], st.uuid);
                 st.pushed = true;
             }
         }

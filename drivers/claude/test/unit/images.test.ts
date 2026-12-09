@@ -74,7 +74,7 @@ const base: Record<string, Entry> = {
     [`/work/incoming/${kHex}/pasted-image.png`]: { bytes: kPng },
 };
 
-void test('the magic bytes and the header say what an image is, never its name', async () => {
+void test('the magic bytes and the header say what an image is, never its name', () => {
     assert.equal(sniff(kPng), 'image/png');
     assert.equal(sniff(Buffer.from('GIF89a\x10\x00\x08\x00', 'latin1')), 'image/gif');
     assert.equal(sniff(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
@@ -298,7 +298,7 @@ void test('a paste within 2000 a side but past 3.75 MiB (2382 x 2382 of noise wi
     const big = encodePng(noise(2382, 2382, true));
     assert.ok(big.length > kMaxImageBytes);
     const fit = await fitImage(big, 'image/png', [2382, 2382], kMaxImageBytes, hostScaler(null));
-    assert.ok(typeof fit !== 'string', String(fit));
+    assert.ok(typeof fit !== 'string', typeof fit === 'string' ? fit : '');
     assert.equal(fit.kind, 'image/png');
     assert.ok(fit.bytes.length <= kMaxImageBytes);
     assert.ok(Math.max(...fit.size) < 2000);
@@ -345,10 +345,11 @@ void test('the machine tool is run on a copy in a folder of its own: sips on mac
     const magick = systemScaler('/usr/bin/magick', run);
     assert.equal(await magick?.scale(kPng, 'image/webp', 1500, 'image/png'), undefined);
     assert.equal(runs.length, 2);
-    assert.equal(runs[0]?.file, '/usr/bin/sips');
-    assert.deepEqual(runs[0]?.args.slice(0, 7), ['-s', 'format', 'jpeg', '-s', 'formatOptions', '85', '-Z']);
-    assert.ok(runs[0]?.input.equals(kPng));
-    assert.match(runs[1]?.args.join(' ') ?? '', /in\.webp\[0\] -auto-orient -resize 1500x1500> .*out\.png$/);
+    const [first, second] = runs as [typeof runs[number], typeof runs[number]];
+    assert.equal(first.file, '/usr/bin/sips');
+    assert.deepEqual(first.args.slice(0, 7), ['-s', 'format', 'jpeg', '-s', 'formatOptions', '85', '-Z']);
+    assert.ok(first.input.equals(kPng));
+    assert.match(second.args.join(' '), /in\.webp\[0\] -auto-orient -resize 1500x1500> .*out\.png$/);
     assert.equal(systemScaler(null), null);
 });
 
@@ -375,8 +376,9 @@ void test('the driver pushes a prompt with its pasted images, a large one scaled
     const content = host.harness.contents[0];
     assert.ok(Array.isArray(content));
     assert.equal(content.length, 3);
-    assert.equal(content[0]?.type, 'text');
-    const text = content[0]?.type === 'text' ? content[0].text : '';
+    const head = content[0];
+    assert.ok(head?.type === 'text');
+    const text = head.text;
     assert.ok(text.startsWith(`${prompt}\n\n(nexus: incoming/${kOther}/shot.png is 3292 x 1176 pixels and 546862 bytes; it was attached scaled to 2000 x 714 (PNG, `));
     assert.match(text, /\n\(nexus: incoming\/fedcba9876543210fedcba98\/broken\.png is a damaged PNG: no size could be read; it was not attached as an image\./);
     assert.deepEqual(content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: kPng.toString('base64') } });
@@ -393,4 +395,24 @@ void test('a prompt with no pasted image is pushed as its text alone', async () 
     driver.feed(line({ kind: 'send', turn: 1, prompt: 'incoming/ is a folder name, and so is this' }));
     await settle();
     assert.deepEqual(host.harness.contents, ['incoming/ is a folder name, and so is this']);
+});
+
+void test('an image pasted while the AI works goes into the running turn with its message, scaled, and in order', async () => {
+    const { host, driver } = await started();
+    host.files = memory({ ...base, [`/work/incoming/${kOther}`]: { dir: true }, [`/work/incoming/${kOther}/shot.png`]: { bytes: kScreenshot } });
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Work on.' }));
+    await settle();
+    driver.feed(line({ kind: 'steer', turn: 1, id: 1, text: `incoming/${kOther}/shot.png this one` }));
+    driver.feed(line({ kind: 'steer', turn: 1, id: 2, text: 'and then this' }));
+    await settle();
+    assert.equal(host.harness.contents.length, 3);
+    const [, withImage, after] = host.harness.contents;
+    assert.ok(Array.isArray(withImage));
+    assert.equal(withImage.length, 2);
+    assert.ok(withImage[0]?.type === 'text' && withImage[0].text.startsWith(`incoming/${kOther}/shot.png this one\n\n(nexus: `));
+    const blocks = withImage.filter((c) => c.type === 'image') as unknown as PromptImages['blocks'];
+    withinLimits({ blocks, attached: [], refused: [], scaled: [] });
+    assert.deepEqual(sizes({ blocks, attached: [], refused: [], scaled: [] }), [[2000, 714]]);
+    assert.equal(after, 'and then this');
+    assert.deepEqual(host.take().filter((m) => m.kind === 'error'), []);
 });
