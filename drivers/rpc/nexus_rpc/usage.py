@@ -9,7 +9,7 @@ import sys
 
 from .account_runtime import enrolled, home_for, process_env, walled
 from .antigravity_account import (
-    QuotaUnauthorized, chat_command, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
+    QuotaUnauthorized, ValidationRequired, chat_command, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
 )
 from .backends import Failure, subscription
 from .codex_account import matches_personal, personal_email
@@ -94,6 +94,8 @@ async def antigravity_windows(binary: Path | None, account: str):
     use_g1 = use_g1_credits_enabled(home)
     try:
         return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0, use_g1_credits=use_g1)
+    except ValidationRequired:
+        raise   # a new token is refused the same way until the account is verified
     except QuotaUnauthorized:
         if binary is None:
             raise
@@ -132,6 +134,8 @@ def _cause(err):
     """`err` in plain words, each short enough that the log's redaction (a word of 16 or more token characters) keeps
     it: the exception's own text, said with what kind of failure it was."""
     said = " ".join(str(err).split())
+    if isinstance(err, ValidationRequired):
+        return "Google requires this account to be verified in the browser before it serves it (VALIDATION_REQUIRED)"
     if isinstance(err, QuotaUnauthorized):
         return "the provider refused the login" + (f" ({said})" if said else "")
     if isinstance(err, TimeoutError):

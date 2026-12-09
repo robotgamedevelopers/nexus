@@ -14,6 +14,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import tls
 from .account_runtime import DIRECTORY, linux_wall, wall_command
 
 
@@ -403,6 +404,78 @@ class QuotaUnauthorized(Exception):
     """Cloud Code rejected the Antigravity OAuth access token (expired or revoked)."""
 
 
+class ValidationRequired(QuotaUnauthorized):
+    """Cloud Code answered 403 PERMISSION_DENIED, reason VALIDATION_REQUIRED: Google wants the account verified in a
+    browser before it serves it ("Verify your account to continue."). `details` is validation_details' answer. The
+    verification link carries a one-time sign-in token, so it is never in this exception's text, which reaches logs."""
+
+    def __init__(self, details):
+        super().__init__("HTTP 403: Google requires this account to be verified (VALIDATION_REQUIRED)")
+        self.details = details
+
+
+# Where Google's verification and help links may point: a link anywhere else is never shown as one.
+_GOOGLE_HOST = re.compile(r"(?:[a-z0-9-]+\.)*google\.com", re.I)
+_URL_SAFE = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%]+")
+
+
+def _google_link(value):
+    """`value` when it is an https link to a google.com host that Markdown can carry whole, else None."""
+    if not isinstance(value, str):
+        return None
+    value = value.replace("(", "%28").replace(")", "%29")
+    if len(value) > 4096 or not _URL_SAFE.fullmatch(value):
+        return None
+    m = re.match(r"https://([^/?#:@]+)(?:[/?#]|$)", value)
+    return value if m and _GOOGLE_HOST.fullmatch(m.group(1)) else None
+
+
+def _plain_words(value, default, limit=80):
+    words = " ".join(value.split()) if isinstance(value, str) else ""
+    words = re.sub(r"[\[\]()<>`*_\\]", "", words)[:limit].strip()
+    return words or default
+
+
+def validation_details(error):
+    """Google's VALIDATION_REQUIRED details from an error body (its JSON text, or the parsed object, with or without
+    the outer "error"), or None: {"url", "link_text", "message", "learn_more_url", "learn_more_text"}, the links
+    google.com https links only (None when it gave none). Its ErrorInfo metadata (validation_url,
+    validation_url_link_text, validation_error_message, validation_learn_more_url) comes first, then its Help links
+    (fixtures/antigravity-validation-required.json, agy 1.5.x's log of the 403, redacted)."""
+    if isinstance(error, (bytes, str)):
+        try:
+            error = json.loads(error)
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+    if isinstance(error, dict) and isinstance(error.get("error"), dict):
+        error = error["error"]
+    if not isinstance(error, dict) or not isinstance(error.get("details"), list):
+        return None
+    info = next((d for d in error["details"] if isinstance(d, dict) and d.get("reason") == "VALIDATION_REQUIRED"), None)
+    if info is None:
+        return None
+    meta = info.get("metadata") if isinstance(info.get("metadata"), dict) else {}
+    url = _google_link(meta.get("validation_url"))
+    learn = _google_link(meta.get("validation_learn_more_url"))
+    help_links = [link for d in error["details"] if isinstance(d, dict) and isinstance(d.get("links"), list)
+                  for link in d["links"] if isinstance(link, dict)]
+    if url is None:
+        url = next((_google_link(link.get("url")) for link in help_links
+                    if _google_link(link.get("url")) and "learn more" not in str(link.get("description", "")).lower()),
+                   None)
+    if learn is None:
+        learn = next((_google_link(link.get("url")) for link in help_links
+                      if "learn more" in str(link.get("description", "")).lower()), None)
+    return {
+        "url": url,
+        "link_text": _plain_words(meta.get("validation_url_link_text"), "Verify your account"),
+        "message": _plain_words(meta.get("validation_error_message") or error.get("message"),
+                                "Verify your account to continue.", 200),
+        "learn_more_url": learn,
+        "learn_more_text": _plain_words(meta.get("validation_learn_more_link_text"), "Learn more"),
+    }
+
+
 _CLOUDCODE_BASE = "https://cloudcode-pa.googleapis.com"
 
 
@@ -420,9 +493,16 @@ def _cloudcode_post(path: str, token: str, payload: dict, *, timeout: float = 4.
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls.context()) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
+        if err.code == 403:
+            try:
+                details = validation_details(err.read(1 << 16))
+            except (OSError, ValueError):
+                details = None
+            if details is not None:
+                raise ValidationRequired(details) from None
         if err.code in (401, 403):
             raise QuotaUnauthorized(f"HTTP {err.code}") from None
         raise ValueError(f"Cloud Code request failed: HTTP {err.code}") from None

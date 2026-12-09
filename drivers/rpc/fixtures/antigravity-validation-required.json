@@ -1,0 +1,44 @@
+{
+  "about": "Antigravity (agy 1.5.x) on 2026-12-09, Emma's account antigravity-2: every Cloud Code call (retrieveUserQuotaSummary, the agent's generation) answered 403 PERMISSION_DENIED, reason VALIDATION_REQUIRED, and each prompt's reply was agy's notice alone. Recorded from agy's acp-server log and conversation; the verification link's one-time sign-in token and continue target are REDACTED.",
+  "cloud_code_403": {
+    "error": {
+      "code": 403,
+      "message": "Verify your account to continue.",
+      "status": "PERMISSION_DENIED",
+      "details": [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          "reason": "VALIDATION_REQUIRED",
+          "domain": "cloudcode-pa.googleapis.com",
+          "metadata": {
+            "validation_error_message": "Verify your account to continue.",
+            "validation_url_link_text": "Verify your account",
+            "validation_url": "https://accounts.google.com/v3/signin/continue?plt=REDACTED_ONE_TIME_TOKEN&continue=https://accounts.google.com/REDACTED&sarp=1&scc=1&flowName=REDACTED",
+            "validation_learn_more_link_text": "Learn more",
+            "validation_learn_more_url": "https://support.google.com/accounts?p=al_alert"
+          }
+        },
+        {
+          "@type": "type.googleapis.com/google.rpc.Help",
+          "links": [
+            {
+              "description": "Verify your account",
+              "url": "https://accounts.google.com/v3/signin/continue?plt=REDACTED_ONE_TIME_TOKEN&continue=https://accounts.google.com/REDACTED&sarp=1&scc=1&flowName=REDACTED"
+            },
+            {
+              "description": "Learn more",
+              "url": "https://support.google.com/accounts?p=al_alert"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "acp_reply_chunks": [
+    "⚠ Verification Required"
+  ],
+  "acp_prompt_result": {
+    "stopReason": "end_turn"
+  },
+  "agy_log_error": "agent executor error: generating and executing: transport error (PermissionDenied, HTTP 403): Verify your account to continue.: PERMISSION_DENIED (code 403): Verify your account to continue."
+}
