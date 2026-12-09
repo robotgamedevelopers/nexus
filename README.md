@@ -8,6 +8,6 @@ To install nexus, say this to your AI:
 
 Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows. 
 
-It asks you one question: whether it should be [admin or sandboxed](docs/setup.md#admin-or-sandboxed-the-one-choice-for-each-ai). Admin runs as you, with your credentials, and can administer the machine and your fleet for you. Sandboxed is walled off from your keys and files. The AI that installs nexus is admin by default, and every AI you add after it is sandboxed. You can change this after install if you prefer.
+It asks you one question: whether it should be [admin or sandboxed](docs/setup.md#admin-or-sandboxed-the-one-choice-for-each-ai). Admin runs as you, with your credentials, and can administer the machine and your fleet for you. Sandboxed is walled off from your keys and files. The AI that installs nexus is admin by default, and every AI you add after it is sandboxed. You can change this after install so all AIs are sandboxed if you prefer.
 
 [Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md)
