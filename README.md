@@ -2,9 +2,9 @@
 
 **Talk to all your AIs in one keyboard-driven window.** On macOS, press ⌘-tilde (the key left of 1) and your AIs are right there; on Linux and Windows, Alt-tilde. Open a new terminal with ⌘-t (Alt-t). Switch tabs with ⌘-1/2/3 (Alt-1/2/3). Hide the overlay with ESC. Type `/help` in any AI’s prompt for more keyboard shortcuts and slash commands.
 
-**Point your AI at this repo and ask them:
+To install nexus, say this to your AI:
 
-`Please set up nexus on this machine so I can talk with you there`
+`Please set up nexus from https://github.com/robotgamedevelopers/nexus on this machine so I can talk with you there`
 
 Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows. 
 
