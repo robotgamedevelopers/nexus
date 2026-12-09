@@ -2375,7 +2375,8 @@ void loadUp(Rig& g, std::uint64_t& num) {
 // Nothing of ada's comes back by itself: past every due time, no turn opens, none of its wakes or its queue reach a
 // driver, and bo's wake for ada is still pending.
 void nothingRearms(Rig& g, const std::vector<sync::SessionId>& sessions) {
-    for (std::uint64_t step = 1; step <= 4; ++step) {
+    // To 150 minutes: past ada's own wake (40 m) and two of its timer's times (1 h, 2 h), short of bo's (3 h).
+    for (std::uint64_t step = 1; step <= 3; ++step) {
         g.wall = kT0 + step * 50 * kMin;
         g.serve();
         g.serve();
@@ -2438,6 +2439,8 @@ void stopAllMakesABlankSlate() {
     blank::loadUp(g, num);
     const std::uint64_t turn = g.turnOf("ada");
     CHECK(turn != 0);
+    // A background program of the open turn, which its harness still reports once the stopped turn is done.
+    g.says("ada", driver::ChildAgents{1});
 
     // /stop all, from the first session's tab.
     std::string why;
@@ -2449,6 +2452,9 @@ void stopAllMakesABlankSlate() {
     g.says("ada", driver::ChildAgents{0});
     g.ids["ada"] = first;
     blank::stoppedDone(g, "ada", turn);
+    // What outlived the stopped turn is stopped too, as a stop with no turn open stops it.
+    CHECK(count(g.toDriver("ada"), blank::stopLine(turn)) == 2);
+    g.says("ada", driver::ChildAgents{0});
     // The queue is gone, not taken as the next turn; the declaration is dropped; the pip is grey.
     CHECK(g.turnOf("ada") == 0);
     CHECK(!has(g.toDriver("ada"), "queued for later"));

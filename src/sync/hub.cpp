@@ -33,6 +33,33 @@ SessionChange takeQueued() {
     return c;
 }
 
+DriverState blankDriverState(const DriverState& state) {
+    DriverState out = state;
+    out.waiting.clear();
+    out.waitingGoals.clear();
+    for (std::size_t i = 0; i < state.waiting.size(); ++i) {
+        if (!busPrompt(state.waiting[i])) continue;
+        if (std::find(state.waitingGoals.begin(), state.waitingGoals.end(), i) != state.waitingGoals.end())
+            out.waitingGoals.push_back(out.waiting.size());
+        out.waiting.push_back(state.waiting[i]);
+    }
+    if (out.openTurn == 0) {
+        out.continuationPrompt.clear();
+        out.goalTurn = false;
+        out.exhaustedAccounts.clear();
+        out.modelLimitPending = false;
+    }
+    out.queuedGoals.clear();
+    return out;
+}
+
+std::vector<SessionChange> Responder::blankSlate(SessionId id, std::size_t queued, const DriverState& state) {
+    auto changes = stop(id);
+    changes.insert(changes.end(), queued, takeQueued());
+    if (DriverState after = blankDriverState(state); !(after == state)) changes.push_back({nullptr, {}, std::move(after)});
+    return changes;
+}
+
 SessionChange infoChange(SessionInfo info) {
     SessionChange c;
     c.info = std::move(info);
@@ -449,8 +476,21 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     if (action.kind == ActionKind::ResolveLimit)
         return resolveLimit(action, why, client);
-    if (action.kind == ActionKind::Close)
-        return closeSession(action, why, client);
+    if (action.kind == ActionKind::Close) {
+        // The person closing the AI's last open session tab (Command-W, a confirmed /close) is the blank slate
+        // (blankSlate); one tab of several is the close alone. /close all and /merge close their sessions themselves
+        // (hub_merge.cpp), never through here.
+        const StoredSession* closing = store_.find(action.session);
+        const std::string ai = closing != nullptr ? closing->info.aiName : std::string();
+        if (!closeSession(action, why, client)) return false;
+        const std::vector<SessionId> left = store_.ids();
+        const bool open = std::any_of(left.begin(), left.end(), [&](SessionId id) {
+            const StoredSession* s = store_.find(id);
+            return s != nullptr && s->info.aiName == ai;
+        });
+        if (!ai.empty() && ai != kPrimaryChat && !open) blankSlate(ai);
+        return true;
+    }
     if (action.kind == ActionKind::Load)
         return loadSession(action, why, client);
     if (action.kind == ActionKind::View)
@@ -475,6 +515,11 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     if (isSet(action.kind)) {
         return set(action, why, client);
+    }
+    // /stop all: the blank slate of the session's AI, every session of it (blankSlate). Counted in a step of its own.
+    if (action.kind == ActionKind::Stop && action.text == kStopAll) {
+        blankSlate(session->info.aiName);
+        return count(action, why, client);
     }
     std::vector<std::string> notes;
     if ((action.kind == ActionKind::Send || action.kind == ActionKind::Queue) && !client.empty()) {
@@ -5697,6 +5742,48 @@ void Hub::markFresh(SessionId id) {
     std::string failed;
     if (!store_.applied(key) && !storeCommit(0, {}, key, 1, &failed))
         logQuiet(id, std::string(), "its fresh start was not kept: " + failed);
+}
+
+void Hub::blankSlate(const std::string& ai) {
+    std::vector<SessionId> sessions;
+    for (const SessionId id : store_.ids())
+        if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai) sessions.push_back(id);
+    std::size_t queued = 0;
+    for (const SessionId id : sessions) {
+        const StoredSession* s = store_.find(id);
+        if (s == nullptr) continue;
+        queued += s->queue.size();
+        std::vector<SessionChange> changes;
+        if (responder_ != nullptr) {
+            changes = responder_->blankSlate(id, s->queue.size(), s->driver);
+        } else {
+            changes.insert(changes.end(), s->queue.size(), takeQueued());
+            if (DriverState after = blankDriverState(s->driver); !(after == s->driver))
+                changes.push_back({nullptr, {}, std::move(after)});
+        }
+        std::string failed;
+        const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+        if (responder_ != nullptr) responder_->sent(id, ok);
+        if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
+        refresh(id);
+    }
+    // Its declarations, every one: released as the AI's own release does (counter 2).
+    std::vector<std::string> held;
+    for (const auto& [key, count] : store_.appliedFrom(ownPrefix(ai)))
+        if (count == 1 && ownFromKey(ai, key)) held.push_back(key);
+    std::size_t dropped = 0;
+    for (const std::string& key : held) {
+        std::string failed;
+        if (storeCommit(0, {}, key, 2, &failed)) ++dropped;
+        else logQuiet(sessions.empty() ? 0 : sessions.front(), ai, "blank slate: a declaration was not dropped: " + failed);
+    }
+    const std::size_t wakes = responder_ != nullptr ? responder_->cancelSelfWakes(ai) : 0;
+    for (const SessionId id : sessions) refresh(id);
+    friendsChanged();
+    logQuiet(sessions.empty() ? 0 : sessions.front(), ai, "blank slate: " + std::to_string(sessions.size()) +
+             " session(s) stopped, " + std::to_string(queued) + " queued prompt(s) dropped, " +
+             std::to_string(wakes) + " self-wake(s) cancelled, " + std::to_string(dropped) +
+             " declaration(s) dropped (a remote nexus_ssh job keeps running: nexus_ssh has no verb that stops one)");
 }
 
 std::vector<Ownership> Hub::ownedBy(const std::string& ai) const {

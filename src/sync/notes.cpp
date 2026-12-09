@@ -376,6 +376,12 @@ bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std:
     return true;
 }
 
+std::size_t cancelSelfWakes(Notes& notes, const std::string& ai) {
+    return static_cast<std::size_t>(std::erase_if(notes.wakes, [&](const Wake& w) {
+        return w.author == ai && w.to == ai;
+    }));
+}
+
 std::uint64_t waitingUntil(const Notes& notes, const std::string& ai) {
     std::uint64_t until = 0;
     for (const Wake& w : notes.wakes)

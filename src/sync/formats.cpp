@@ -11,7 +11,8 @@ namespace nexus::sync {
 #define NEXUS_VERSION ""
 #endif
 
-const Hello kHello{kStateFormat, kMinPeer, kSchemaBuild, NEXUS_VERSION, kCapMerge};
+const Hello kHello{kStateFormat, kMinPeer, kSchemaBuild, NEXUS_VERSION,
+                   std::string(kCapMerge) + " " + kCapBlankSlate};
 
 bool hasCapability(std::string_view capabilities, std::string_view word) {
     while (!capabilities.empty()) {
