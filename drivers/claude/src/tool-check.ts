@@ -35,7 +35,8 @@ export async function listedTools(): Promise<Listed> {
     const bsky: BskyBinding = { offered: () => true, watch: () => undefined, call: answer };
     const mail: MailBinding = { server: () => true, watch: () => undefined, call: answer };
     const native = secretMcpServer(ask, kGrant, answer, () => true, () => undefined, never, never, () => undefined,
-        never, never, answer, never, never, never, answer, house, () => Promise.resolve('the tools check calls nothing'), undefined, bsky, mail);
+        never, never, answer, never, never, never, answer, house, () => Promise.resolve('the tools check calls nothing'), undefined, bsky, mail,
+        undefined, never);
     const legacy = secretMcpServer(ask, kGrant);
     return [...(await listed(native)).map((t) => ({ listing: 'every-binding', ...t })),
         ...(await listed(legacy)).map((t) => ({ listing: 'legacy-bus', ...t }))];

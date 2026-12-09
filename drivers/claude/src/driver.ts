@@ -52,7 +52,7 @@ import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
 import { novaTools, type NovaContext } from './nova.js';
-import { brokerTools, type BrokerContext } from './broker.js';
+import { agentTool, brokerTools, type AgentContext, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
@@ -131,6 +131,7 @@ export interface HarnessStart {
     askSecret: (account: string, what: string, why: string) => Promise<string>;
     askVaultSecret?: (name: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
+    agent?: () => AgentContext | undefined;     // nexus_agent, for every AI, the admin too (broker.ts agentTool)
     health?: () => Promise<string>;     // nexus_health's answer (health.ts, Driver.health)
 }
 
@@ -518,7 +519,7 @@ export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding, mail?: MailBinding, askVaultSecret?: HarnessStart['askVaultSecret']): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding, mail?: MailBinding, askVaultSecret?: HarnessStart['askVaultSecret'], agent?: () => AgentContext | undefined): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -530,6 +531,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
             ...(broker ? brokerTools(broker, undefined, ledger) : []),
+            ...(agent ? [agentTool(agent)] : []),
             ...(nova ? novaTools(nova) : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
@@ -572,7 +574,7 @@ function spillOf(cwd: string): Spill {
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
         start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health,
-        spillOf(start.cwd), start.bsky, start.mail, start.askVaultSecret);
+        spillOf(start.cwd), start.bsky, start.mail, start.askVaultSecret, start.agent);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -1212,6 +1214,10 @@ export class Driver {
             call: (fields) => this.bskySend(generation, fields)};
         start.mail = {server: () => this.mailFeature, watch: (changed) => { this.mailChanged = changed; },
             call: (fields) => this.moxMailSend(generation, fields)};
+        // nexus_agent for every AI, the admin too: the broker's binding and whether the AI is the admin (agent_tool.py).
+        start.agent = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
+            admin: this.args.noSandbox === true,
+            ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
         if (this.args.noSandbox) start.noSandbox = true;
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.

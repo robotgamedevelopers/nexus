@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bsky_tool, bus_tool, secret_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
+from . import agent_tool, broker_tools, bsky_tool, bus_tool, secret_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
@@ -784,7 +784,8 @@ def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, r
     if ask_secret:
         tools.append(secret_tool.TOOL)
     if broker:
-        tools += broker_tools.TOOLS
+        # nexus_agent rides with them: the same binding, run here outside the AI's sandbox (agent_tool).
+        tools += broker_tools.TOOLS + [agent_tool.TOOL]
     if toolkit_path:
         tools.append(toolkit.TOOL)
     if reserve:
@@ -1165,6 +1166,10 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
                                                      tmp=(scratch,), ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
+                elif method == "tools/call" and broker and params.get("name") == agent_tool.NAME:
+                    # A child agent on any harness, model and effort, here or on a fleet machine (agent_tool); the
+                    # admin flag is the driver's (--no-sandbox), never the AI's.
+                    result = await agent_tool.call(params.get("arguments"), **broker, admin=admin, tmp=(scratch,))
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
