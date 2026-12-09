@@ -39,7 +39,21 @@ def fleet_ssh_argv(arguments, home, cwd, tmp=()):
     if arguments.get("action") == "run":
         arguments = {"job": JOB, **arguments}
     return broker_tools.ssh_argv(arguments, home, cwd, machines=FLEET, local=lambda host: host.startswith("studio"),
-                                 tmp=tmp)
+                                 tmp=tmp, key=FLEET_KEY, login_home="/home/srv")
+
+
+# nexus_ssh's own fleet key (broker_tools.fleet_key), named for every call these tests make; the real one is the
+# server's, which no test reads. test_fleet_walk.FailClosed holds a call without it to a refusal.
+FLEET_KEY = "/srv/.nexus/server/fleet-ssh/key"
+_key = mock.patch.object(broker_tools, "fleet_key", lambda registry: FLEET_KEY)
+
+
+def setUpModule():
+    _key.start()
+
+
+def tearDownModule():
+    _key.stop()
 
 
 class FakeGrant:
@@ -680,7 +694,9 @@ class Broker(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         for host in ("hetzner2", "HETZNER2", "hetzner2.tail1234.ts.net", "100.64.0.2", "hetzner2."):
             argv, _ = fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
-            self.assertEqual(argv[-2:], [host, broker_tools.job_command("run", JOB, 150, "uptime")])
+            # Whatever name the AI gave, ssh is given the registry's name, and its address as HostName.
+            self.assertEqual(argv[-2:], ["hetzner2", broker_tools.job_command("run", JOB, 150, "uptime")])
+            self.assertIn("-oHostName=100.64.0.2", argv)
         for host in ("localhost", "127.0.0.1", "github.com", "evil.example", "hetzner2.evil.example", "studio",
                      "studio.tail1234.ts.net", "hetzner2.a.b.ts.net"):
             with self.assertRaises(ValueError, msg=host):
@@ -732,28 +748,26 @@ class Broker(unittest.TestCase):
                 if address[0] not in Probe.local:
                     raise OSError("not here")
 
-        def ssh_says(hostname):
-            return mock.patch.object(broker_tools.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
-                a, 0, stdout=f"user glenn\nhostname {hostname}\nport 22\n"))
-
         def resolves(address):
             return mock.patch.object(broker_tools.socket, "getaddrinfo",
                                      lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 22))])
 
+        # The name or address nexus_ssh connects to is the registry's: no ssh config is read (no ssh -G).
         with mock.patch.object(broker_tools.socket, "gethostname", lambda: "studio.local"), \
-                mock.patch.object(broker_tools.socket, "socket", Probe):
-            for alias, hostname, address, local, expected in (
-                    ("hetzner2", "100.64.0.2", "100.64.0.2", (), False),
-                    ("box", "localhost", "127.0.0.1", (), True),
-                    ("box", "studio", "100.64.0.1", (), True),
-                    ("studio.local", "studio.local", "100.64.0.1", (), True),
-                    ("box", "box.example", "127.0.0.2", (), True),
-                    ("box", "box.example", "0.0.0.0", (), True),
-                    ("box", "box.example", "169.254.1.1", (), True),
-                    ("box", "box.example", "100.64.0.1", ("100.64.0.1",), True)):
-                with ssh_says(hostname), resolves(address):
+                mock.patch.object(broker_tools.socket, "socket", Probe), \
+                mock.patch.object(broker_tools.subprocess, "run", side_effect=AssertionError("ssh -G ran")):
+            for host, address, local, expected in (
+                    ("hetzner2", "100.64.0.2", (), False),
+                    ("localhost", "127.0.0.1", (), True),
+                    ("studio", "100.64.0.1", (), True),
+                    ("studio.local", "100.64.0.1", (), True),
+                    ("box.example", "127.0.0.2", (), True),
+                    ("box.example", "0.0.0.0", (), True),
+                    ("box.example", "169.254.1.1", (), True),
+                    ("box.example", "100.64.0.1", ("100.64.0.1",), True)):
+                with resolves(address):
                     Probe.local = local
-                    self.assertEqual(broker_tools.this_machine(alias), expected, msg=(alias, hostname, address))
+                    self.assertEqual(broker_tools.this_machine(host), expected, msg=(host, address))
 
     def test_each_call_is_one_line_in_the_server_log(self):
         async def runner(argv, cwd, timeout=None):

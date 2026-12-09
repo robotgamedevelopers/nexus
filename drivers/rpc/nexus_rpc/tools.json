@@ -66,7 +66,7 @@
     }
   },
   "nexus_ssh": {
-    "description": "Run a command on a fleet machine by its ssh name (run), or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds is any length you want (there is no upper limit) and a call that ran out says so, with the limit it had. A harness may end one tool call sooner on its own; the job goes on. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing and copy_from the local one; copy_to keeps the file's mode.",
+    "description": "Walk the fleet and run work on its machines by name. hosts lists every machine: name, address, online now, hardware, roles, whether nexus_ssh may run there, its policy; host shows one in full. run runs a command on one by that name, or copy a file to one (copy_to) or from one (copy_from). A run is a job on the machine that outlives the call: the call waits up to timeoutSeconds (default 150) and returns the command's exit code and the end of its output; if the command is still running then, it returns its job id and the command goes on, never stopped. wait, with the host and that job, waits again (timeoutSeconds 0 only looks) and returns the exit code once it has one. timeoutSeconds is any length you want (there is no upper limit) and a call that ran out says so, with the limit it had. A harness may end one tool call sooner on its own; the job goes on. The local file of a copy is in your work directory or your tmp (TMPDIR or /tmp); a relative path is taken from your work directory. copy_to makes the remote folder if it is missing and copy_from the local one; copy_to keeps the file's mode.",
     "timeoutArg": {
       "default": 150,
       "margin": 60
@@ -77,8 +77,7 @@
     "inputSchema": {
       "type": "object",
       "required": [
-        "action",
-        "host"
+        "action"
       ],
       "additionalProperties": false,
       "properties": {
@@ -88,11 +87,15 @@
             "run",
             "wait",
             "copy_to",
-            "copy_from"
+            "copy_from",
+            "hosts",
+            "host"
           ]
         },
         "host": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,253}$",
+          "description": "A machine's name from hosts (not for hosts)"
         },
         "command": {
           "type": "string",
@@ -422,9 +425,10 @@
             "roadmap",
             "sandbox",
             "secrets",
-            "sprint"
+            "sprint",
+            "ssh"
           ],
-          "description": "A family (a nova-* command); left out with help, the whole catalog"
+          "description": "A family (a nova-* command, or ssh: nexus_ssh); left out with help, the whole catalog"
         },
         "name": {
           "type": "string",

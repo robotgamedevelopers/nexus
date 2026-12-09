@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 if sys.platform == "darwin":
     import fcntl
 
-from . import bus_tool, registry_tool, tool_helper
+from . import bus_tool, fleet_walk, registry_tool, tool_helper
 from .git_grant import log
 
 GITHUB = "nexus_github"
@@ -707,15 +707,10 @@ def is_fleet_machine(host, machines):
 
 
 def this_machine(host):
-    """True if ssh to `host` reaches this machine: the name ssh connects to is this machine's, or resolves to a
-    loopback, unspecified or link-local address, or to an address this machine holds (it can bind it)."""
-    try:
-        shown = subprocess.run(["/usr/bin/ssh", "-G", "--", host], capture_output=True, text=True, timeout=15,
-                               stdin=subprocess.DEVNULL).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        raise ValueError(f"ssh could not read its settings for {host}.") from None
-    target = next((line.split(None, 1)[1].strip() for line in shown.splitlines() if line.startswith("hostname ")),
-                  host).lower().rstrip(".")
+    """True if `host` (a machine's registry name or address, which is what nexus_ssh connects to: no ssh config is
+    read) is this machine: its name is this machine's, or it resolves to a loopback, unspecified or link-local
+    address, or to an address this machine holds (it can bind it)."""
+    target = host.lower().rstrip(".")
     own = socket.gethostname().lower().rstrip(".").split(".")[0]
     if {host.lower().rstrip("."), target} & {"localhost", own, own + ".local"}:
         return True
@@ -745,10 +740,11 @@ def remote_folder(remote):
     return None if folder in ("", ".", "/", "~") else folder
 
 
-def mkdir_argv(host, remote):
-    """ssh's argv that makes a copy_to's remote folder, or None."""
+def mkdir_argv(host, remote, options=()):
+    """ssh's argv that makes a copy_to's remote folder, or None; `options` the call's own (ssh_argv's)."""
     folder = remote_folder(remote)
-    return None if folder is None else ["/usr/bin/ssh", *SSH_OPTIONS, "--", host, f"mkdir -p -- {shlex.quote(folder)}"]
+    return None if folder is None else ["/usr/bin/ssh", *(options or SSH_OPTIONS), "--", host,
+                                        f"mkdir -p -- {shlex.quote(folder)}"]
 
 
 def no_folder(output):
@@ -759,24 +755,47 @@ def no_folder(output):
 SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
 
 
-def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
+def as_machines(machines):
+    """fleet_walk.Machine rows from `machines`: Machine rows as they are, (name, address) pairs (fleet_machines) as
+    machines with no user and an empty note."""
+    return [m if isinstance(m, fleet_walk.Machine) else
+            fleet_walk.Machine(name=m[0], address=m[1], user="", os="", arch="", cores=None, roles="", note="")
+            for m in machines]
+
+
+def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=(), online=None, key=None, login_home=None):
     """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
     a fleet machine in `machines` and never this machine (`local`). A copy reads from or lands in the AI's home or one
     of its temporary directories (`tmp`), and goes through `cwd`, the call's own folder, so scp never names a path the
-    AI can change."""
+    AI can change.
+
+    Every machine the registry lists is reached by its name, the same way, fail-closed (fleet_walk.ssh_options): no
+    ssh config at all, the registry's address and user, nexus's fleet key `key` alone, no agent and no forwarding; a
+    call with no key is refused. A machine whose registry note says it never takes work is refused, and so is one
+    tailscale says is offline (`online`, fleet_walk.online_table), each saying why and pointing to the walk."""
     action, host = arguments.get("action"), arguments.get("host")
     if not isinstance(host, str) or not HOST.fullmatch(host):
-        raise ValueError("Name a fleet machine by its ssh name.")
-    if not is_fleet_machine(host, machines):
-        raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
-    if local(host):
-        raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
-    options = SSH_OPTIONS
+        raise ValueError(f"Name a fleet machine by its name ({fleet_walk.WALK_HINT}).")
+    machine = fleet_walk.find(as_machines(machines), host)
+    if machine is None:
+        raise ValueError(f"{host} is not a fleet machine: name one from the registry ({fleet_walk.WALK_HINT}).")
+    if local(host) or local(machine.name) or (machine.address and local(machine.address)):
+        raise ValueError(f"{host} is this machine (the nexus server): nexus_ssh reaches only the fleet's other "
+                         f"machines ({fleet_walk.WALK_HINT}).")
+    refusal = machine.ssh_refusal()
+    if refusal:
+        raise ValueError(f"nexus_ssh refuses {machine.name}: {refusal}. {fleet_walk.WALK_HINT}.")
+    if online is not None:
+        offline = fleet_walk.offline_refusal(machine, online, "nexus_ssh")
+        if offline:
+            raise ValueError(offline)
+    host = machine.name
+    options = [*fleet_walk.ssh_options(machine, key, login_home or str(Path.home())), "-oConnectTimeout=15"]
     if action in ("run", "wait"):
         verb, job, seconds, command = job_call(arguments)
         private = "secret" in arguments
         if private:
-            options = [*options, "-T", "-oStrictHostKeyChecking=yes", "-oLogLevel=ERROR", "-oControlPath=none"]
+            options = [*options, "-T", "-oLogLevel=ERROR", "-oControlPath=none"]
         return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command, private=private)], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
@@ -790,7 +809,7 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
         incoming = Path(cwd) / "incoming"
         return (["/usr/bin/scp", "-q", *options, "--", f"{host}:{remote}", str(incoming)],
                 lambda: write_target(home, path, remote, incoming, tmp))
-    raise ValueError("The action is run, wait, copy_to or copy_from.")
+    raise ValueError("The action is run, wait, copy_to, copy_from, hosts or host.")
 
 
 # A run on a fleet machine is a job there (models/SshJob.tla): the command runs detached from the ssh connection, under
@@ -993,15 +1012,22 @@ def job_reply(host, job, seconds, code, output, truncated=False):
         f"exit {exit_code}"
 
 
+def call_env(environ=None):
+    """The environment of every command a brokered call runs (gh, ssh, scp): the driver's, with no ssh agent
+    (SSH_AUTH_SOCK, SSH_AGENT_PID: no path of nexus_ssh can use or forward one) and no prompt or browser."""
+    env = {k: v for k, v in (os.environ if environ is None else environ).items()
+           if k not in ("SSH_AUTH_SOCK", "SSH_AGENT_PID")}
+    env.update({"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "GH_BROWSER": "false", "BROWSER": "/usr/bin/false",
+                "GH_EDITOR": "false", "EDITOR": "/usr/bin/false"})
+    return env
+
+
 async def run(argv, cwd, timeout=600, *, stdin=asyncio.subprocess.DEVNULL):
     """Run argv: (exit code, the first LIMIT bytes of its output, whether more came). On `timeout` the process group is
     ended and the exit code is None."""
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=stdin,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                                                start_new_session=True,
-                                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1",
-                                                     "GH_BROWSER": "false", "BROWSER": "/usr/bin/false",
-                                                     "GH_EDITOR": "false", "EDITOR": "/usr/bin/false"})
+                                                start_new_session=True, env=call_env())
     output, truncated, timed_out = bytearray(), False, False
     try:
         async with asyncio.timeout(served.deadline(timeout)):
@@ -1050,14 +1076,67 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
                 await proc.wait()
 
 
+def vault_root(registry):
+    """The server's own directory above the vault binding's slot (<root>/vault/<ai>/<slot>), when it holds the
+    server's nexus-config; else None (no binding, or a test's)."""
+    if registry and len(registry) >= 2 and Path(registry[1]).parent.parent.name == "vault":
+        root = Path(registry[1]).parents[2]
+        if (root / "nexus-config").is_dir():
+            return root
+    return None
+
+
+def server_root(registry):
+    """The server's own directory (~/.nexus/server): the vault binding's, else the login's."""
+    return vault_root(registry) or Path.home() / ".nexus" / "server"
+
+
+def fleet_key(registry):
+    """nexus's own fleet key, <server>/fleet-ssh/key: a regular file of this login's, readable by it alone; else
+    ValueError. Never another key: no ssh -G, nothing of ~/.ssh."""
+    path = server_root(registry) / "fleet-ssh" / "key"
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        raise ValueError(f"nexus_ssh has no fleet key: {path} is missing. The operator makes it (ssh-keygen -t ed25519, "
+                         "mode 0600) and authorizes its public key on the fleet's logins.") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(f"nexus_ssh refuses its fleet key {path}: it must be a file of this login's, mode 0600.")
+    return str(path)
+
+
+def walk_cache(registry):
+    """Where the walk keeps its short caches (tailscale's state): the server's own directory, only with the server's
+    vault binding (never a test's)."""
+    root = vault_root(registry)
+    return None if root is None else root / "fleet-walk"
+
+
+def online_view(registry, now=None, run=None):
+    """tailscale's view of the fleet (fleet_walk.online_table), read only with the server's own binding; None
+    without one, and then no machine is refused as offline."""
+    cache = walk_cache(registry)
+    if cache is None:
+        return None
+    return fleet_walk.online_table(fleet_walk.now_seconds() if now is None else now, cache, run=run)
+
+
+def fleet_rows(registry):
+    """The fleet's machines as fleet_walk.Machine rows (name, address, user, note...), or ValueError."""
+    if not registry:
+        raise ValueError("No fleet registry is bound to this conversation, so no machine can be named as the fleet's.")
+    return fleet_walk.machines_of(fleet_walk.read_rows(registry))
+
+
 async def ssh_checked(arguments, home, cwd, registry, tmp=()):
-    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
-    machines = await asyncio.to_thread(fleet_machines, registry)
+    """ssh_argv with the fleet read from the registry, tailscale's view of it, nexus's fleet key and this machine's
+    addresses, off the event loop."""
+    machines = await asyncio.to_thread(fleet_rows, registry)
     host = arguments.get("host")
     # The registered server machine can run an approved fleet process itself.
     # A general shell still uses the active session's normal local wall.
     if ("secret" in arguments or arguments.get("action") == "wait") and isinstance(host, str) and HOST.fullmatch(host):
-        if is_fleet_machine(host, machines) and await asyncio.to_thread(this_machine, host):
+        if fleet_walk.find(machines, host) is not None and await asyncio.to_thread(this_machine, host):
             if not registry or len(registry) < 2:
                 raise ValueError("A local fleet job needs the active vault binding.")
             slot = Path(registry[1])
@@ -1067,7 +1146,10 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
             verb, job, seconds, command = job_call(arguments)
             script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
             return ["/bin/sh", "-c", script], None
-    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
+    online = await asyncio.to_thread(online_view, registry)
+    key = fleet_key(registry)
+    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp,
+                                   online=online, key=key, login_home=str(server_root(registry).parents[1]))
 
 
 def _clean_preview(text):
@@ -1158,6 +1240,39 @@ async def _run_preemptable(runner_coro, preempt):
             await asyncio.gather(waiter, return_exceptions=True)
 
 
+async def walk(arguments, *, ai, registry, machines=None, online=None, local=None):
+    """nexus_ssh hosts (every machine, fleet_walk.render_hosts) and host (one, in full): read only, no ssh."""
+    action = arguments.get("action")
+    try:
+        machines = machines if machines is not None else await asyncio.to_thread(fleet_rows, registry)
+        table = online if online is not None else await asyncio.to_thread(online_view, registry)
+        local = local or this_machine
+
+        def server_name():
+            for machine in machines:
+                try:
+                    if local(machine.name) or (machine.address and local(machine.address)):
+                        return machine.name
+                except (ValueError, OSError):
+                    continue
+            return None
+
+        name = await asyncio.to_thread(server_name)
+        if action == "hosts":
+            text_ = fleet_walk.render_hosts(machines, table, server_name=name)
+        else:
+            host = arguments.get("host")
+            machine = fleet_walk.find(machines, host) if isinstance(host, str) and HOST.fullmatch(host) else None
+            if machine is None:
+                raise ValueError(f"Give host, a machine's name. {fleet_walk.WALK_HINT}.")
+            text_ = fleet_walk.render_host(machine, table, server_name=name)
+    except (ValueError, OSError) as error:
+        log(ai, SSH, "-", action, "refused")
+        return refused(str(error))
+    log(ai, SSH, "-", action, "ok")
+    return {"content": [{"type": "text", "text": text_}], "isError": False}
+
+
 async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
                 ledger=None, ssh_jobs=None, meta_out=None, preempt=None):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
@@ -1179,6 +1294,8 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
             log(ai, name, "-", "-", "refused")
             return refused("For a private run give the secret name and installed vaultJob, with no command.")
         arguments = {**arguments, "command": record}
+    if name == SSH and arguments.get("action") in ("hosts", "host"):
+        return await walk(arguments, ai=ai, registry=registry)
     raw_command = arguments.get("command")
     if name == SSH and arguments.get("action") == "run":
         arguments = {**arguments, "job": job()}
@@ -1231,7 +1348,8 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 log(ai, name, target, command, "interrupted")
                 return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
             code, output, truncated = outcome
-            mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
+            mkdir = (mkdir_argv(target, arguments["remote"], argv[2:argv.index("--")])
+                     if name == SSH and command == "copy_to" else None)
             if code and mkdir and no_folder(output):
                 # The remote folder is not there yet: make it, then copy once more.
                 outcome2, preempted = await _run_preemptable(runner(mkdir, cwd, timeout=seconds), preempt)

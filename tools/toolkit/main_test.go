@@ -152,3 +152,34 @@ func TestRefusalsNameTheOperationsAndHelpLinesAreWhole(t *testing.T) {
 		t.Errorf("schema's help line does not name its tool")
 	}
 }
+
+// help names nexus's own families beside the nova-* ones: an AI finds nexus_ssh's fleet walk cold,
+// from bare help and from help tool agent, with the round trip from the walk to a command on a machine by its name
+// (Glenn, 2026-12-09: "Make sure that all AIs can easily walk the fleet, get the name of each machine etc." and "And
+// then ssh to that machine by name").
+func TestHelpFindsTheSshFamily(t *testing.T) {
+	ask := func(tool, name string) (string, error) {
+		raw, _ := json.Marshal(map[string]string{"action": "help", "tool": tool, "name": name})
+		return call(raw)
+	}
+	bare, err := ask("", "")
+	if err != nil || !strings.Contains(bare, "and nexus's own: ssh") || !strings.Contains(bare, "nexus_ssh hosts (walk the fleet)") {
+		t.Fatalf("bare help does not name the agent family: %v\n%s", err, bare)
+	}
+	for _, name := range []string{"", "hosts", "run"} {
+		manual, err := ask("ssh", name)
+		if err != nil {
+			t.Fatalf("help ssh %q: %v", name, err)
+		}
+		for _, want := range []string{`nexus_ssh {"action":"hosts"}`, `nexus_ssh {"action":"host","host":"amd-1"}`,
+			`nexus_ssh {"action":"run","host":"amd-1","command":"uname -a"}`, "NEVER WORK", "-F /dev/null",
+			"IdentitiesOnly", "SSH_AUTH_SOCK"} {
+			if !strings.Contains(manual, want) {
+				t.Errorf("help ssh %q lacks %q", name, want)
+			}
+		}
+	}
+	if _, err := ask("nope", ""); err == nil || !strings.Contains(err.Error(), "ssh") {
+		t.Errorf("an unknown family's refusal does not name ssh: %v", err)
+	}
+}

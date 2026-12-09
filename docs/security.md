@@ -72,6 +72,16 @@ and returns the exit code and output when the command finishes in time, or a job
 stopping) ends the command. A job is removed a day after its exit code was returned, when the next run starts on that
 machine; one whose exit was never returned stays.
 
+`nexus_ssh` is fail-closed. ssh reads no config at all (`-F /dev/null`: neither the login's `~/.ssh/config` nor the
+system's), offers nexus's own fleet key alone (`~/.nexus/server/fleet-ssh/key`, a file of the server login's, mode 0600;
+`IdentitiesOnly yes`, `IdentityAgent none`), forwards nothing (`ForwardAgent no`, `ForwardX11 no`,
+`ClearAllForwardings yes`), checks the machine's host key strictly, and runs with no `SSH_AUTH_SOCK` or
+`SSH_AGENT_PID` in its environment. With no fleet key, a call is refused, saying so; no other key is ever tried. Every
+machine the registry lists is reached by its name the same way (Linux, macOS, Windows' WSL): the registry's address as
+`HostName` and its user as `User`. A machine whose registry note says "managed host only" or "never work" (any case,
+hyphens or spaces) is refused, and so is one the server's tailscale says is offline, each with its reason and a
+pointer to the fleet walk, `nexus_ssh hosts` (`drivers/rpc/nexus_rpc/fleet_walk.py`; `nexus_tools help tool ssh`).
+
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
 
