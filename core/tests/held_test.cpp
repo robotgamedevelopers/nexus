@@ -4,6 +4,8 @@
 // restart, and Open Question 4 core install origin checks inside/outside held children. Event/pipe driven, zero sleeps.
 #include <algorithm>
 #include <chrono>
+#include <thread>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -806,6 +808,62 @@ int main(int argc, char** argv) {
     restart_reconcile_rejects_stale_pid_and_checks_token();
     open_q4_install_guard_inside_held_process();
     slice1_aurora_hardening_regressions();
+    {
+        // Regression (#1297 item 3): if delivering the exited notice fails during lend_via,
+        // exit_delivered MUST remain false and lend_via must return the error; the next app
+        // epoch can then receive both the handles and the exited notice cleanly.
+        MemoryTable tbl;
+        held::Manager mgr;
+        CHECK_OK(mgr.open(&tbl));
+        held::Epoch ep1 = 0;
+        CHECK_OK(mgr.begin_app(ep1));
+        platform::Listener nlist;
+        const std::string nep = endpoint("exfail");
+        CHECK_OK(platform::Listener::listen(nep, nlist));
+        held::SpawnRequest req;
+        req.kind = "exiter";
+        req.argv = {self, "held-bye", nep, "7"};
+        req.channels.push_back({{1}, "stdout", {}, {}});
+        held::HeldInfo hi{};
+        CHECK_OK(mgr.spawn(req, hi));
+        Handle nconn;
+        CHECK_OK(nlist.accept(nconn));
+        char dummy = 0;
+        std::size_t got = 0;
+        (void)platform::read_some(nconn, &dummy, 1, got);
+        nconn.reset();
+        nlist.close();
+        const held::HeldId hid = hi.record.id;
+        for (int tries = 0; tries < 200; ++tries) {
+            CHECK_OK(mgr.poll(hid, hi));
+            if (hi.record.state == held::State::exited) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(hi.record.state == held::State::exited);
+
+        held::LendResult lr{};
+        auto ok_send = [](std::size_t, platform::native_handle) { return Status{}; };
+        auto fail_exit = [](const held::HeldInfo&) { return Status{Code::os, 0, "simulated broken pipe"}; };
+        Status fs_err = mgr.lend_via(hid, ok_send, lr, fail_exit);
+        CHECK(!fs_err.ok());
+        CHECK(!lr.exit_delivered);
+        CHECK_OK(mgr.get(hid, hi));
+        CHECK(!hi.exit_delivered);
+
+        held::Epoch ep2 = 0;
+        CHECK_OK(mgr.begin_app(ep2));
+        bool notified = false;
+        auto ok_exit = [&](const held::HeldInfo& info) {
+            notified = (info.record.id == hid && info.record.state == held::State::exited);
+            return Status{};
+        };
+        CHECK_OK(mgr.lend_via(hid, ok_send, lr, ok_exit));
+        CHECK(notified);
+        CHECK(lr.exit_delivered);
+        CHECK_OK(mgr.get(hid, hi));
+        CHECK(hi.exit_delivered);
+        CHECK_OK(mgr.shutdown());
+    }
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
