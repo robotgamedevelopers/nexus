@@ -259,6 +259,39 @@ void pq_crypto_and_redactor() {
     CHECK(scrubbed.find("AGE-SECRET-KEY") == std::string::npos);
     CHECK(scrubbed.find("topsecretvalue999") == std::string::npos);
 
+    // Closed PEM private key: must redact entire header + base64 body + END marker to [REDACTED:PEM_KEY]
+    {
+        const std::string pem_closed =
+            "before -----BEGIN RSA PRIVATE KEY-----\n"
+            "MIIFakeBase64SecretLineOne0123456789+/==\n"
+            "MIIFakeBase64SecretLineTwo9876543210+/==\n"
+            "-----END RSA PRIVATE KEY----- after_closed";
+        const std::string out = red.redact(pem_closed);
+        CHECK(out.find("before ") != std::string::npos);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIFakeBase64SecretLineOne") == std::string::npos);
+        CHECK(out.find("MIIFakeBase64SecretLineTwo") == std::string::npos);
+        CHECK(out.find("PRIVATE KEY-----") == std::string::npos);
+        CHECK(out.find(" after_closed") != std::string::npos);
+    }
+
+    // Unclosed PEM private key: must redact header + base64 body lines without eating trailing non-key prose
+    {
+        const std::string pem_unclosed =
+            "lead -----BEGIN EC PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "MIIUnclosedBase64BodyLineOne11111111+/==\n"
+            "MIIUnclosedBase64BodyLineTwo22222222+/==\n"
+            "Normal trailing log line that must remain visible.\n";
+        const std::string out = red.redact(pem_unclosed);
+        CHECK(out.find("lead ") != std::string::npos);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIUnclosedBase64BodyLineOne") == std::string::npos);
+        CHECK(out.find("MIIUnclosedBase64BodyLineTwo") == std::string::npos);
+        CHECK(out.find("PRIVATE KEY-----") == std::string::npos);
+        CHECK(out.find("Normal trailing log line that must remain visible.") != std::string::npos);
+    }
+
     CHECK(is_hex40("0123456789abcdef0123456789abcdef01234567"));
     CHECK(!is_hex40("0123456789ABCDEF0123456789ABCDEF01234567"));
     CHECK(!is_hex40("deadbeef"));
