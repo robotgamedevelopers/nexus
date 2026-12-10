@@ -717,6 +717,63 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+void test_capability_host_bounded_retention_h4() {
+    CapabilityHost host;
+    host.register_secret("k1", "net", "super-secret-value");
+    std::string out;
+
+    // 1. Audits must stay bounded (<= 4096) under continuous live dispatch (e.g. 60fps window renders).
+    for (int i = 0; i < 6000; ++i) {
+        CHECK(host.dispatch("store_get", "{\"key\":\"k\"}", out));
+    }
+    if (host.audit_count() > 4096u) {
+        std::fprintf(stderr, "H4 FAIL: audit_count grew without bound (%zu > 4096)\n", host.audit_count());
+    }
+    CHECK(host.audit_count() <= 4096u);
+    {
+        const auto log = host.audit_log();
+        CHECK(log.size() == 4096u);
+        CHECK(log.back().seq == 6000u);
+        CHECK(log.front().seq == 6000u - 4096u + 1u);
+    }
+
+    // 2. Traces must stay bounded (<= 4096) with strictly monotonic seq.
+    for (int i = 0; i < 5000; ++i) {
+        CHECK(host.dispatch("trace_emit", "{\"action\":\"tick\",\"fields\":{}}", out));
+    }
+    CHECK(host.trace_records().size() <= 4096u);
+    CHECK(host.trace_records().back().seq == 5000u);
+    CHECK(host.trace_records().front().seq == 5000u - 4096u + 1u);
+
+    // 3. Jobs must stay bounded (<= 4096) with strictly monotonic seq.
+    for (int i = 0; i < 5000; ++i) {
+        CHECK(host.dispatch("job_request", "{\"kind\":\"noop\",\"payload\":{}}", out));
+    }
+    CHECK(host.jobs().size() <= 4096u);
+    CHECK(host.jobs().back().seq == 5000u);
+    CHECK(host.jobs().front().seq == 5000u - 4096u + 1u);
+
+    // 4. Secret handles must stay bounded (<= 1024), evicting oldest handles while keeping newest valid.
+    std::string first_handle;
+    std::string last_handle;
+    for (int i = 0; i < 2000; ++i) {
+        CHECK(host.dispatch("vault_secret_ref", "{\"secret_id\":\"k1\"}", out));
+        const auto pos = out.find("\"handle\":\"");
+        CHECK(pos != std::string::npos);
+        const auto hstart = pos + 10;
+        const auto hend = out.find('\"', hstart);
+        CHECK(hend != std::string::npos);
+        std::string h = out.substr(hstart, hend - hstart);
+        if (i == 0) first_handle = h;
+        last_handle = std::move(h);
+    }
+    CHECK(!host.resolve_secret_for_host_only(first_handle).has_value());
+    const auto resolved = host.resolve_secret_for_host_only(last_handle);
+    CHECK(resolved.has_value() && *resolved == "super-secret-value");
+
+    std::printf("[PASS] test_capability_host_bounded_retention_h4\n");
+}
+
 } // namespace
 
 int main() {
@@ -729,6 +786,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_capability_host_bounded_retention_h4();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

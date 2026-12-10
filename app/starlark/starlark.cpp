@@ -356,6 +356,9 @@ bool CapabilityHost::validate_key_locked(const std::string& key, std::string& er
 void CapabilityHost::record_audit_locked(
     const std::string& cap, bool allowed, const std::string& summary) {
     ++seq_;
+    if (audits_.size() >= kMaxAuditEntries) {
+        audits_.pop_front();
+    }
     audits_.push_back(AuditEntry{seq_, cap, allowed, summary});
 }
 
@@ -537,7 +540,12 @@ bool CapabilityHost::dispatch(
             }
             ++secret_seq_;
             std::string handle = format_handle(secret_seq_, *id);
+            while (secret_handles_.size() >= kMaxSecretHandles && !secret_handle_order_.empty()) {
+                secret_handles_.erase(secret_handle_order_.front());
+                secret_handle_order_.pop_front();
+            }
             secret_handles_[handle] = *id;
+            secret_handle_order_.push_back(handle);
             // Never return sec_it->second.raw_value across the Starlark boundary.
             out = "{\"handle\":" + detail::json_escape(handle) +
                   ",\"scope\":" + detail::json_escape(sec_it->second.scope) + "}";
@@ -567,7 +575,10 @@ bool CapabilityHost::dispatch(
             if (!contains_secret_ref_handles(payload, secret_handles_, bad_handle)) {
                 return fail_cap("job_request rejected unknown SecretRef handle '" + bad_handle + "'");
             }
-            uint64_t job_seq = jobs_.size() + 1;
+            const uint64_t job_seq = ++job_seq_;
+            if (jobs_.size() >= kMaxJobSubmissions) {
+                jobs_.pop_front();
+            }
             jobs_.push_back(JobSubmission{job_seq, *kind, detail::json_dump(payload)});
             out = "{\"accepted\":true,\"seq\":" + std::to_string(job_seq) +
                   ",\"kind\":" + detail::json_escape(*kind) + "}";
@@ -592,8 +603,11 @@ bool CapabilityHost::dispatch(
             if (!fields.is_object()) {
                 return fail_cap("trace_emit 'fields' must be a dict/object");
             }
-            uint64_t tseq = traces_.size() + 1;
+            const uint64_t tseq = ++trace_seq_;
             emitted = TraceRecord{tseq, *action, detail::json_dump(fields)};
+            if (traces_.size() >= kMaxTraceRecords) {
+                traces_.pop_front();
+            }
             traces_.push_back(emitted);
             sink_copy = trace_sink_;
             emit_sink = static_cast<bool>(sink_copy);
@@ -633,8 +647,11 @@ void CapabilityHost::reset_dry_run_state() {
     }
     seq_ = 0;
     secret_seq_ = 0;
+    job_seq_ = 0;
+    trace_seq_ = 0;
     kv_.clear();
     secret_handles_.clear();
+    secret_handle_order_.clear();
     jobs_.clear();
     traces_.clear();
     audits_.clear();
@@ -653,12 +670,12 @@ std::unique_ptr<CapabilityHost> CapabilityHost::make_dry_run_sandbox() const {
 
 std::vector<AuditEntry> CapabilityHost::audit_log() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return audits_;
+    return std::vector<AuditEntry>(audits_.begin(), audits_.end());
 }
 
 std::vector<TraceRecord> CapabilityHost::trace_records() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return traces_;
+    return std::vector<TraceRecord>(traces_.begin(), traces_.end());
 }
 
 std::string CapabilityHost::trace_ndjson() const {
@@ -673,7 +690,7 @@ std::string CapabilityHost::trace_ndjson() const {
 
 std::vector<JobSubmission> CapabilityHost::jobs() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return jobs_;
+    return std::vector<JobSubmission>(jobs_.begin(), jobs_.end());
 }
 
 size_t CapabilityHost::audit_count() const {

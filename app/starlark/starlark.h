@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -105,6 +106,11 @@ public:
     [[nodiscard]] std::vector<JobSubmission> jobs() const;
     [[nodiscard]] size_t audit_count() const;
 
+    static constexpr size_t kMaxAuditEntries = 4096;
+    static constexpr size_t kMaxTraceRecords = 4096;
+    static constexpr size_t kMaxJobSubmissions = 4096;
+    static constexpr size_t kMaxSecretHandles = 1024;
+
 private:
     struct SecretSlot {
         std::string scope;
@@ -119,13 +125,16 @@ private:
     bool dry_run_ = false;
     uint64_t seq_ = 0;
     uint64_t secret_seq_ = 0;
+    uint64_t job_seq_ = 0;
+    uint64_t trace_seq_ = 0;
     std::map<std::string, std::string> kv_;
     std::map<std::string, SecretSlot> secrets_;
     std::unordered_map<std::string, std::string> secret_handles_;
+    std::deque<std::string> secret_handle_order_;
     std::map<std::string, std::string> pins_;
-    std::vector<JobSubmission> jobs_;
-    std::vector<TraceRecord> traces_;
-    std::vector<AuditEntry> audits_;
+    std::deque<JobSubmission> jobs_;
+    std::deque<TraceRecord> traces_;
+    std::deque<AuditEntry> audits_;
     std::function<void(const TraceRecord&)> trace_sink_;
     CustomDispatcher custom_dispatcher_;
 };
