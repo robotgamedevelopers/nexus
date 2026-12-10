@@ -643,6 +643,14 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         return Status::refused("mock harness refused for non-admin session " + session_id +
                                ": a Mock driver runs unwalled, so outside a test build only the admin seat may start one");
     }
+    // Fail closed: a non-admin driver runs walled or not at all. With no wall wrapper set (the engine sets it at open
+    // and clears it first thing in close()), refuse before anything is written or spawned. The admin seat runs as
+    // the human by design and needs none.
+    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && !wall_wrapper_) {
+        return Status::refused("driver refused for non-admin session " + session_id +
+                               ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
+                               "never runs unwalled");
+    }
 
     HarnessLaunchOptions lopts;
     lopts.harness = rt.snap.config.harness;
@@ -692,8 +700,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
     } wall_fd_closer{preserve_fds, wall_fd_start};
 
-    // A non-admin Mock session reaches here only in a test build (refused above otherwise).
-    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && wall_wrapper_) {
+    // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
+    // session has a wall wrapper (refused above otherwise).
+    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock) {
         Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
     }

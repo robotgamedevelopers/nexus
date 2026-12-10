@@ -145,6 +145,9 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
+    // start_driver fails closed without a wall; the walk's non-admin drivers get a stand-in that leaves argv as built.
+    mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                             std::vector<int>&) { return Status::ok(); });
 
     SessionConfig cfg;
     cfg.session_id = "s1";

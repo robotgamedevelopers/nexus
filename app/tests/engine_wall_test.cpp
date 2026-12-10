@@ -470,7 +470,17 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(meng.drivers().create_or_update_session(bad_cfg).is_ok());
         CHECK(!meng.drivers().start_driver("drv-wall-bad").is_ok());
 
+        // close() clears the wall wrapper first, before the enforcer it calls is gone; the session manager outlives
+        // close(), so a start that comes after (or during) it is refused, never run unwalled (PR #1334, fail closed).
+        drv::SessionConfig late_cfg = scfg;
+        late_cfg.session_id = "drv-after-close";
+        CHECK(meng.drivers().create_or_update_session(late_cfg).is_ok());
+        const std::size_t spawned_before_close = mock_host.spawned_specs().size();
         meng.close();
+        const auto late = meng.drivers().start_driver("drv-after-close");
+        CHECK(!late.is_ok());
+        CHECK(late.message().find("no wall is set") != std::string::npos);
+        CHECK(mock_host.spawned_specs().size() == spawned_before_close);
     }
 
 #if defined(__linux__)
