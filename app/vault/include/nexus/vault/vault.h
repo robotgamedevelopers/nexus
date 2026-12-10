@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -81,6 +82,13 @@ public:
     Status load_local_identity(std::string_view seat, PqIdentity& identity_out) const;
     const SeatRecord* find_seat(std::string_view seat) const noexcept;
     std::vector<SeatRecord> list_seats() const;
+    Status load_seat_payload(std::string_view caller_ai, std::string_view target_seat,
+                             const PqIdentity& identity, VaultPayload& out,
+                             bool allow_uninitialized_empty = false) const;
+    using SecretObserver = std::function<void(std::string_view, const SecretBytes&)>;
+    void set_secret_observer(SecretObserver cb) { secret_observer_ = std::move(cb); }
+    void mark_seat_unusable(std::string_view seat, std::string reason);
+    bool is_seat_unusable(std::string_view seat) const noexcept { return unusable_seats_.find(seat) != unusable_seats_.end(); }
 
     // One-chance secret persistence (ReceivedNeverDropped): accepts secret bytes and attempts durable write to
     // <root_dir>/seats/<seat>.nv2. On disk failure, holds value in pending_ and returns held_pending_durability
@@ -151,14 +159,14 @@ private:
     Status recover_intents();
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
-    Status load_seat_payload(std::string_view caller_ai, std::string_view target_seat,
-                             const PqIdentity& identity, VaultPayload& out,
-                             bool allow_uninitialized_empty = false) const;
     void record_audit(AuditEvent ev);
 
     std::string root_dir_;
     std::string recovery_recipient_;
     std::map<std::string, SeatRecord, std::less<>> seats_;
+    SecretObserver secret_observer_;
+    Status check_seat_usable(std::string_view seat) const;
+    std::map<std::string, std::string, std::less<>> unusable_seats_;
     std::vector<PendingSecret> pending_;
     std::vector<AuditEvent> audit_;
 };

@@ -278,51 +278,6 @@ fn cmd_eval(root: &Path, mod_name: &str, fn_name: &str, args_json: &str) -> Resu
     Ok(())
 }
 
-fn count_star_loc(root: &Path, sub: &str) -> Result<usize> {
-    let mut sources = BTreeMap::new();
-    collect_star_files(root, sub, &mut sources)?;
-    let mut lines = 0usize;
-    for text in sources.values() {
-        let mut in_doc = false;
-        for raw in text.lines() {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if trimmed.starts_with("\"\"\"") {
-                let count_quotes = trimmed.matches("\"\"\"").count();
-                if count_quotes == 1 {
-                    in_doc = !in_doc;
-                }
-                continue;
-            }
-            if in_doc {
-                if trimmed.contains("\"\"\"") {
-                    in_doc = false;
-                }
-                continue;
-            }
-            lines += 1;
-        }
-    }
-    Ok(lines)
-}
-
-fn cmd_size(root: &Path, policy_budget: usize, tools_budget: usize) -> Result<()> {
-    let p_loc = count_star_loc(root, "policy")?;
-    let t_loc = count_star_loc(root, "tools")?;
-    println!("game/policy LOC={p_loc}/{policy_budget}, game/tools LOC={t_loc}/{tools_budget}");
-    ensure!(
-        p_loc <= policy_budget,
-        "game/policy LOC {p_loc} exceeds budget {policy_budget}"
-    );
-    ensure!(
-        t_loc <= tools_budget,
-        "game/tools LOC {t_loc} exceeds budget {tools_budget}"
-    );
-    Ok(())
-}
-
 struct SplitMix64(u64);
 impl SplitMix64 {
     fn next_u64(&mut self) -> u64 {
@@ -597,9 +552,6 @@ pub fn run_cli() -> Result<()> {
     if args.len() == 5 && args[0] == "eval" {
         return cmd_eval(Path::new(&args[1]), &args[2], &args[3], &args[4]);
     }
-    if args.len() == 4 && args[0] == "size" {
-        return cmd_size(Path::new(&args[1]), args[2].parse()?, args[3].parse()?);
-    }
     if args.len() >= 5 && args[0] == "trace" {
         let faulty = args.get(5).and_then(|s| s.strip_prefix("--faulty-"));
         return cmd_trace(
@@ -611,7 +563,7 @@ pub fn run_cli() -> Result<()> {
         );
     }
     bail!(
-        "usage: nexus-game <test GAME_DIR [MAX_MS] | eval GAME_DIR MOD FN JSON | size GAME_DIR P_MAX T_MAX | trace GAME_DIR SEED STEPS OUT.tla [--faulty-KIND]>"
+        "usage: nexus-game <test GAME_DIR [MAX_MS] | eval GAME_DIR MOD FN JSON | trace GAME_DIR SEED STEPS OUT.tla [--faulty-KIND]>"
     );
 }
 
