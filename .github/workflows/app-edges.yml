@@ -31,7 +31,7 @@ jobs:
           sparse-checkout: |
             core
             app/jobs
-            app/common/pem_scan.h
+            app/common
             app/edges
             .github
       - name: Build app/jobs and app/edges (linux-${{ matrix.compiler }})
@@ -64,7 +64,7 @@ jobs:
           sparse-checkout: |
             core
             app/jobs
-            app/common/pem_scan.h
+            app/common
             app/edges
             .github
       - name: Build app/jobs and app/edges (macos universal)
