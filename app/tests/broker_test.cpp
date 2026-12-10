@@ -1243,14 +1243,52 @@ void test_h7_ssh_copy_local_path_confinement() {
         CHECK(runner.specs[0].argv[runner.specs[0].argv.size() - 2] != inside_file);
         CHECK(runner.specs[0].argv[runner.specs[0].argv.size() - 2].find(ws) == std::string::npos);
 
-        // 2h. Valid copy_from to new file strictly inside ws -> ALLOWED, and scp MUST receive a private staging path!
+        // 2h. copy_from where scp exits 0 WITHOUT writing the staged file MUST FAIL!
+        const std::string missing_dst = ws + "/missing_stage.txt";
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + missing_dst + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+        CHECK(runner.specs.size() == 2);
+        CHECK(runner.specs[1].argv.back() != missing_dst);
+        CHECK(runner.specs[1].argv.back().find(ws) == std::string::npos);
+    }
+
+    // 2i. Valid copy_from where scp writes the staged file -> ALLOWED and commits bytes into ws!
+    {
         const std::string dl_dst = ws + "/downloaded.txt";
+        struct StagingCopyFromRunner final : public ProcessRunner {
+            std::vector<CommandSpec> specs;
+            CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+                specs.push_back(spec);
+                if (!spec.argv.empty()) {
+                    std::ofstream sf(spec.argv.back(), std::ios::binary | std::ios::trunc);
+                    sf << "hello-from-remote\n";
+                }
+                CommandOutput out;
+                out.exit_code = 0;
+                return out;
+            }
+        } ok_runner;
+        BrokerConfig cfg;
+        cfg.directory.owner = "glenn";
+        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
+        cfg.directory.allowed_workspace_roots = {ws};
+        cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
+        cfg.process_runner = &ok_runner;
+        McpServer srv(std::move(cfg));
+
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
             std::string(R"({"action":"copy_from","host":"vision","path":")") + dl_dst + R"(","remote":"/tmp/r"})"), is_err);
         CHECK(!is_err);
-        CHECK(runner.specs.size() == 2);
-        CHECK(runner.specs[1].argv.back() != dl_dst);
-        CHECK(runner.specs[1].argv.back().find(ws) == std::string::npos);
+        CHECK(ok_runner.specs.size() == 1);
+        CHECK(ok_runner.specs[0].argv.back() != dl_dst);
+        CHECK(ok_runner.specs[0].argv.back().find(ws) == std::string::npos);
+        std::ifstream got(dl_dst);
+        std::string line;
+        std::getline(got, line);
+        CHECK(line == "hello-from-remote");
+        ::unlink(dl_dst.c_str());
     }
 
     // 3. TOCTOU symlink-swap during copy_from MUST fail atomically (O_NOFOLLOW / ELOOP) without clobbering outside_file!

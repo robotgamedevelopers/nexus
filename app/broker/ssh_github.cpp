@@ -3,7 +3,16 @@
 #include "core/platform/platform.h"
 
 #include <algorithm>
-#if !defined(_WIN32)
+#include <atomic>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -510,9 +519,7 @@ bool stage_copy_to_source(const std::string& src_path, const std::string& staged
 bool commit_copy_from_stage(const std::string& staged_path, const std::string& final_dest, std::string& err) {
     const int sfd = ::open(staged_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (sfd < 0) {
-        // Mock runners in unit tests may not write a staged file; real scp always creates it.
-        if (errno == ENOENT) return true;
-        err = "SSH REFUSED: failed to read staged copy_from payload";
+        err = "SSH REFUSED: copy_from staged payload missing or unreadable";
         return false;
     }
     const std::size_t slash = final_dest.rfind('/');
@@ -539,6 +546,162 @@ bool commit_copy_from_stage(const std::string& staged_path, const std::string& f
     const bool ok = copy_fd_all(sfd, dfd);
     ::close(sfd);
     ::close(dfd);
+    if (!ok) {
+        err = "SSH REFUSED: failed writing staged copy_from payload into destination";
+        return false;
+    }
+    return true;
+}
+#else
+std::wstring win_u8_to_w(const std::string& u8) {
+    if (u8.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), w.data(), n);
+    return w;
+}
+
+std::string win_w_to_u8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string u8(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), u8.data(), n, nullptr, nullptr);
+    return u8;
+}
+
+struct ScpStageGuard {
+    std::string dir;
+    std::string file;
+    ~ScpStageGuard() {
+        if (!file.empty()) DeleteFileW(win_u8_to_w(file).c_str());
+        if (!dir.empty()) RemoveDirectoryW(win_u8_to_w(dir).c_str());
+    }
+};
+
+bool win_copy_handle_all(HANDLE src, HANDLE dst) {
+    char buf[16384];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(src, buf, static_cast<DWORD>(sizeof(buf)), &n, nullptr)) return false;
+        if (n == 0) return true;
+        DWORD off = 0;
+        while (off < n) {
+            DWORD w = 0;
+            if (!WriteFile(dst, buf + off, n - off, &w, nullptr) || w == 0) return false;
+            off += w;
+        }
+    }
+}
+
+bool create_scp_stage(ScpStageGuard& stage, std::string& err) {
+    static std::atomic<std::uint64_t> seq{1};
+    wchar_t tmp[MAX_PATH + 1];
+    const DWORD tlen = GetTempPathW(MAX_PATH, tmp);
+    if (tlen == 0 || tlen >= MAX_PATH) {
+        err = "SSH REFUSED: failed to locate temp directory for scp staging";
+        return false;
+    }
+    const std::string base = win_w_to_u8(std::wstring(tmp, tlen));
+    const DWORD pid = GetCurrentProcessId();
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        const std::uint64_t id = seq.fetch_add(1, std::memory_order_relaxed);
+        const std::string cand = base + "nexus-scp-stage-" + std::to_string(pid) + "-" + std::to_string(id);
+        if (CreateDirectoryW(win_u8_to_w(cand).c_str(), nullptr)) {
+            stage.dir = cand;
+            stage.file = cand + "\\payload";
+            return true;
+        }
+    }
+    err = "SSH REFUSED: failed to create private scp staging directory";
+    return false;
+}
+
+bool stage_copy_to_source(const std::string& src_path, const std::string& staged_path, std::string& err) {
+    const std::wstring wsrc = win_u8_to_w(src_path);
+    const DWORD attr = GetFileAttributesW(wsrc.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        err = "SSH REFUSED: copy_to source must be a non-reparse regular file";
+        return false;
+    }
+    HANDLE sh = CreateFileW(wsrc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (sh == INVALID_HANDLE_VALUE) {
+        err = "SSH REFUSED: cannot open copy_to source without following symlinks";
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION fi{};
+    if (!GetFileInformationByHandle(sh, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(sh);
+        err = "SSH REFUSED: copy_to source must be a non-reparse regular file";
+        return false;
+    }
+    HANDLE dh = CreateFileW(win_u8_to_w(staged_path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (dh == INVALID_HANDLE_VALUE) {
+        CloseHandle(sh);
+        err = "SSH REFUSED: failed to open private scp staging file";
+        return false;
+    }
+    const bool ok = win_copy_handle_all(sh, dh);
+    CloseHandle(sh);
+    CloseHandle(dh);
+    if (!ok) {
+        err = "SSH REFUSED: failed copying source into private scp staging file";
+        return false;
+    }
+    return true;
+}
+
+bool commit_copy_from_stage(const std::string& staged_path, const std::string& final_dest, std::string& err) {
+    HANDLE sh = CreateFileW(win_u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (sh == INVALID_HANDLE_VALUE) {
+        err = "SSH REFUSED: copy_from staged payload missing or unreadable";
+        return false;
+    }
+    const std::size_t slash = final_dest.find_last_of("/\\");
+    if (slash == std::string::npos || slash + 1 >= final_dest.size()) {
+        CloseHandle(sh);
+        err = "SSH REFUSED: invalid copy_from destination path";
+        return false;
+    }
+    const std::wstring wparent = win_u8_to_w(final_dest.substr(0, slash));
+    const DWORD pattr = GetFileAttributesW(wparent.c_str());
+    if (pattr == INVALID_FILE_ATTRIBUTES || (pattr & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (pattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        CloseHandle(sh);
+        err = "SSH REFUSED: copy_from destination parent is missing or a reparse point";
+        return false;
+    }
+    const std::wstring wdst = win_u8_to_w(final_dest);
+    const DWORD dattr = GetFileAttributesW(wdst.c_str());
+    if (dattr != INVALID_FILE_ATTRIBUTES &&
+        ((dattr & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (dattr & FILE_ATTRIBUTE_DIRECTORY) != 0)) {
+        CloseHandle(sh);
+        err = "SSH REFUSED: copy_from destination cannot overwrite a symlink, reparse point, or directory";
+        return false;
+    }
+    HANDLE dh = CreateFileW(wdst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (dh == INVALID_HANDLE_VALUE) {
+        CloseHandle(sh);
+        err = "SSH REFUSED: copy_from destination cannot be opened without following symlinks";
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION fi{};
+    if (!GetFileInformationByHandle(dh, &fi) || (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        CloseHandle(dh);
+        CloseHandle(sh);
+        err = "SSH REFUSED: copy_from destination resolved to a reparse point";
+        return false;
+    }
+    const bool ok = win_copy_handle_all(sh, dh);
+    CloseHandle(sh);
+    CloseHandle(dh);
     if (!ok) {
         err = "SSH REFUSED: failed writing staged copy_from payload into destination";
         return false;
@@ -627,7 +790,6 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     }
     spec.argv.emplace_back("--");
     const std::string dest = entry.address.empty() ? entry.host : entry.address;
-#if !defined(_WIN32)
     ScpStageGuard scp_stage;
     std::string scp_local_arg = path;
     if (is_scp) {
@@ -640,9 +802,6 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
         }
         scp_local_arg = scp_stage.file;
     }
-#else
-    const std::string& scp_local_arg = path;
-#endif
     if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(command); }
     else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back("nexus-ssh-wait --job " + job); }
     else if (action == "copy_to") { spec.argv.push_back(scp_local_arg); spec.argv.push_back(dest + ":" + remote); }
@@ -655,14 +814,12 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, dec.capability, host, action, dec.domain, dec.key_names};
     }
-#if !defined(_WIN32)
     if (action == "copy_from" && !out.timed_out && out.exit_code == 0) {
         std::string commit_err;
         if (!commit_copy_from_stage(scp_stage.file, path, commit_err)) {
             return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, commit_err);
         }
     }
-#endif
 
     std::string body = out.stdout_text;
     if (!out.stderr_text.empty()) {
