@@ -46,7 +46,6 @@ def _dependants_map(cards):
 
 def run_tick(now_ms, policy_overrides = {}):
     cfg = policy_with(policy_overrides)
-    jobs_set_now_ms(now_ms)
     meta_rec = store_get(KEY_META)
     coord = meta_rec["value"].get("coordinator", "") if meta_rec["exists"] else ""
 
@@ -195,6 +194,7 @@ def test_run_tick_full_stream_and_lease_reclaim():
     assert_true(add_card("s1", "c1", ["game/sprint/x.star"], ["ok"])["ok"], "c1")
 
     # Tick 1 deals c1 to w1 (never coord).
+    jobs_set_now_ms(1000)
     t1 = run_tick(1000)
     assert_eq(len(t1["dealt_work"]), 1, "c1 dealt")
     assert_eq(store_get(KEY_ROW + "emma")["value"]["hand"], [], "held coord stays empty")
@@ -206,6 +206,7 @@ def test_run_tick_full_stream_and_lease_reclaim():
     r_off = dict(store_get(KEY_ROW + w_holder)["value"])
     r_off["online"] = False
     store_cas_tx({KEY_ROW + w_holder: store_get(KEY_ROW + w_holder)["version"]}, {KEY_ROW + w_holder: r_off})
+    jobs_set_now_ms(700000)
     t2 = run_tick(700000)
     assert_true(c1_cons in t2["reclaimed"], "offline holder card reclaimed")
     assert_eq(len(t2["dealt_work"]), 1, "reclaimed card immediately dealt to live seat")
@@ -218,11 +219,13 @@ def test_run_tick_full_stream_and_lease_reclaim():
     d2 = store_get(KEY_CONSUMER + t2["dealt_work"][0])["value"]
     edges_setup_head("s1", "sprint/s1/c1", b0, h1, ["game/sprint/x.star"], "Emma", "emma@example.com", {"ok": True})
     assert_true(finish_work(d2["id"], d2["gen"], d2["seat"], h1, "Verdict: LAND\nHead: " + h1)["ok"], "finish")
+    jobs_set_now_ms(701000)
     t3 = run_tick(701000)
     assert_eq(len(t3["dealt_reads"]), 1, "read dealt")
     rc = store_get(KEY_CONSUMER + t3["dealt_reads"][0])["value"]
     assert_true(rc["seat"] != d2["seat"], "reader != author")
     assert_true(submit_read(rc["id"], rc["gen"], rc["seat"], "yes")["ok"], "submit read")
+    jobs_set_now_ms(702000)
     t4 = run_tick(702000)
     assert_eq(t4["landed"], ["c1"], "c1 landed by merge queue")
     assert_eq(t4["streams_done"], [{"stream": "s1", "outcome": "STREAM DONE"}], "STREAM DONE emitted")

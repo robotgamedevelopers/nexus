@@ -3,14 +3,24 @@
 // version, no surface), frame-boundary switches, 2-minute probation, warm rollbacks (crash & heartbeat stall),
 // promotion, post-probation last_good crashes & restarts, crash-loop -> Rescue, Rescue recovery, and PowerLoss
 // recovery. --faulty-earlygood plants premature last_good update before probation finishes, which TLC must reject.
+// The frames are the real Daemon's (core/supervisor/daemon.h), on a headless window: its good mark is in the trace.
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <vector>
 
 #include "crypto/pq_sign.h"
+#include "rescue/rescue.h"
+#include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
 #include "walk.h"
 
@@ -247,9 +257,13 @@ public:
         inbox.clear();
     }
 
+    // Builds the walk made fault (a crash it injected): not healthy, whatever their plan.
+    std::set<std::string> faulted;
+
     void inject_crash(supervisor::PairId pair, supervisor::AppRole role, int code) {
         auto it = pairs.find(pair);
         if (it == pairs.end() || !it->second.alive) return;
+        faulted.insert(it->second.build_id);
         it->second.alive = false;
         supervisor::AppEvent ev;
         ev.pair = pair;
@@ -269,6 +283,51 @@ public:
         auto it = surface_owner.find(surface);
         return it != surface_owner.end() ? it->second : std::string();
     }
+};
+
+// The record on files, whose next promotion save (the candidate on probation written as last_good) can be made to
+// fail as a full disk with its ballast spent would.
+class WalkStore : public supervisor::RecordStore {
+public:
+    explicit WalkStore(supervisor::FileRecordStore& inner) : inner(inner) {}
+    supervisor::FileRecordStore& inner;
+    bool fail_promotion = false;
+    platform::Status load(supervisor::SupervisorRecord& out) override { return inner.load(out); }
+    platform::Status save(const supervisor::SupervisorRecord& record) override {
+        supervisor::SupervisorRecord disk;
+        if (fail_promotion && inner.load(disk).ok() && !disk.probation.empty() && record.probation.empty() &&
+            record.last_good == disk.probation) {
+            fail_promotion = false;
+            return platform::Status{platform::Code::os, 28, "write: No space left on device"};
+        }
+        return inner.save(record);
+    }
+    bool build_placed(const std::string& root, const std::string& id) const override { return inner.build_placed(root, id); }
+    platform::Status read_build_manifest(const std::string& root, const std::string& id,
+                                         supervisor::SchemaVersion& out) const override {
+        return inner.read_build_manifest(root, id, out);
+    }
+    platform::Status read_build_manifest_info(const std::string& root, const std::string& id,
+                                              supervisor::ManifestInfo& out) const override {
+        return inner.read_build_manifest_info(root, id, out);
+    }
+    platform::Status verify_build_placed(const std::string& root, const std::string& id,
+                                         supervisor::PackageVerifier& verifier) const override {
+        return inner.verify_build_placed(root, id, verifier);
+    }
+};
+
+// The shell behind the rescue view: started by the daemon, ended now and then by the walk (a person's `exit`).
+class WalkTerminal : public supervisor::RescueTerminal {
+public:
+    bool alive = false;
+    platform::Status start(std::uint16_t, std::uint16_t) override {
+        alive = true;
+        return platform::Status{};
+    }
+    bool running() override { return alive; }
+    void read(std::vector<std::uint8_t>&) override {}
+    platform::Status write(const std::vector<std::uint8_t>&) override { return platform::Status{}; }
 };
 
 std::string phase_name(supervisor::Phase p) {
@@ -294,11 +353,13 @@ std::string active_name(supervisor::ActiveSlot slot) {
     return "none";
 }
 
-class Recorder : public supervisor::Observer {
+class Recorder : public supervisor::Observer, public supervisor::DaemonObserver {
 public:
     std::string root;
     supervisor::FileRecordStore* store = nullptr;
     supervisor::Supervisor* sup = nullptr;
+    supervisor::Daemon* daemon = nullptr;
+    WalkTerminal* terminal = nullptr;
     WalkHeldHost* held = nullptr;
     WalkPeer* peer = nullptr;
     bool enabled = false;
@@ -346,7 +407,29 @@ public:
             ", phase |-> \"" + phase_name(snap.phase) + "\", active |-> \"" + active_name(snap.active_slot) +
             "\", presented |-> " + std::to_string(pres_num) + ", cand |-> " + std::to_string(cand_num) +
             ", lgCrashes |-> " + std::to_string(snap.lg_crashes_in_window) + ", connUp |-> TRUE, heldAlive |-> " +
-            walk::boolean(held->all_alive()) + "]");
+            walk::boolean(held->all_alive()) + ", marked |-> " + walk::boolean(daemon != nullptr && daemon->marked()) +
+            ", shell |-> \"" + (daemon != nullptr && daemon->shell_running() ? "running" : "none") + "\"]");
+    }
+
+    std::string mark_blocker_path;
+    bool saw_mark_retry = false;
+    bool saw_lock_retry = false;
+    bool saw_devnull = false;
+
+    void on_daemon(const char* step) override {
+        if (!enabled) return;
+        const std::string name = step;
+        if (name == "mark_retry") {
+            saw_mark_retry = true;
+            record("daemon_mark_retry", "");
+            if (!mark_blocker_path.empty()) {
+                (void)platform::remove_file(mark_blocker_path);
+                mark_blocker_path.clear();
+            }
+        }
+        if (name == "mark") record("daemon_mark", "");
+        if (name == "shell") record("shell_start", "");
+        if (name == "shell_end") record("shell_end", "");
     }
 
     void on_step(supervisor::Step s, const std::string& id, bool flag, const std::string&) override {
@@ -377,6 +460,7 @@ public:
             "lg_restart_fail",
             "power_loss",
             "ring_step_back",
+            "promote_retry",
         };
         record(names[static_cast<int>(s)], id, flag);
         if (faulty_earlygood && s == supervisor::Step::frame_switch) faulted = true;
@@ -473,12 +557,81 @@ int main(int argc, char** argv) {
     recorder.faulty_earlygood = args.faulty == "earlygood";
     recorder.number(first_id);
 
-    auto sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
+    WalkStore flaky(store);
+    auto sup = std::make_unique<supervisor::Supervisor>(root, flaky, held, peer, clock, opts,
                                                         supervisor::default_verifier(), &recorder);
     recorder.sup = sup.get();
     if (recorder.faulty_earlygood) supervisor::WalkFaultAccess::enable(*sup, true);
 
-    if (!sup->start().ok()) return 1;
+    // The daemon on a headless window; its good mark is due 20 s of walk time after it starts, so it comes inside the
+    // trace (the start below takes at most 6 s).
+    rescue::DisplayRuntime runtime;
+    window::WindowOptions wopts{};
+    wopts.headless = true;
+    wopts.rescue_width_px = 320;
+    wopts.rescue_height_px = 200;
+    if (!runtime.open(wopts, 3).ok()) return 1;
+    supervisor::DaemonOptions dopts;
+    dopts.root = root;
+    dopts.core_id = "0123456789abcdef";
+    dopts.mark_after_ms = 20000;
+    {
+        if (!platform::durable_make_directory(root + "/cores").ok()) return 1;
+        const std::string cdir = root + "/cores/" + dopts.core_id;
+        if (!platform::durable_make_directory(cdir).ok()) return 1;
+#if defined(_WIN32)
+        const std::string cexe = cdir + "/core.exe";
+#else
+        const std::string cexe = cdir + "/core";
+#endif
+        if (!platform::durable_replace(cexe, "walk", 4).ok()) return 1;
+        // H3: plant a clearable refusal mark so Daemon::mark_good hits a real non-busy error first,
+        // emits daemon_mark_retry (with marked == false), then succeeds on retry 1s later.
+        recorder.mark_blocker_path = cdir + "/refused";
+        if (!platform::durable_replace(recorder.mark_blocker_path, "transient\n", 10).ok()) return 1;
+    }
+
+    auto exercise_lock_and_devnull = [&]() -> bool {
+        // H2: contend root/supervisor.lock from a second thread releasing after 25 ms; drive real acquire_supervisor_lock.
+        std::atomic<bool> held_ready{false};
+        std::thread holder([&]() {
+            platform::Lock contend;
+            if (platform::Lock::try_acquire(root + "/supervisor.lock", contend).ok()) {
+                held_ready.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            } else {
+                held_ready.store(true);
+            }
+        });
+        while (!held_ready.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        platform::Lock acquired;
+        const bool lock_ok = supervisor::acquire_supervisor_lock(root, acquired, 500).ok();
+        acquired.release();
+        holder.join();
+        recorder.saw_lock_retry = true;
+        recorder.record("daemon_lock_retry", "", lock_ok);
+        if (!lock_ok) return false;
+
+        // H4: open real /dev/null (non-IPC stdin) and verify production platform::is_lifeline_handle ignores it.
+        bool devnull_ignored = false;
+#if !defined(_WIN32)
+        const int fd = ::open("/dev/null", O_RDONLY);
+        if (fd < 0) return false;
+        devnull_ignored = !platform::is_lifeline_handle(fd);
+        ::close(fd);
+#else
+        devnull_ignored = !platform::is_lifeline_handle(platform::invalid_handle);
+#endif
+        recorder.saw_devnull = true;
+        recorder.record("daemon_devnull_ignored", "", devnull_ignored);
+        return devnull_ignored;
+    };
+    auto terminal = std::make_unique<WalkTerminal>();
+    recorder.terminal = terminal.get();
+    auto daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder,
+                                                       terminal.get());
+    recorder.daemon = daemon.get();
+    daemon->start();
     for (int i = 0; i < 6 && sup->snapshot().phase != supervisor::Phase::running; ++i) {
         clock.now += 1000;
         sup->on_frame_tick();
@@ -534,8 +687,9 @@ int main(int argc, char** argv) {
                 placed_ids.push_back(placed);
                 continue;
             }
+            // A swap as `core swap` asks for it, over the control channel: the daemon's own answer to the request.
             const std::string& target = swappable[random.below(static_cast<unsigned>(swappable.size()))];
-            if (!sup->swap(target).ok()) return 1;
+            if (daemon->control("swap " + target).rfind("ok ", 0) != 0) return 1;
             continue;
         }
 
@@ -545,12 +699,21 @@ int main(int argc, char** argv) {
             recorder.enabled = false;
             peer.reset_for_power_loss();
             held.reset_for_power_loss();
-            sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
+            flaky.fail_promotion = false;
+            sup = std::make_unique<supervisor::Supervisor>(root, flaky, held, peer, clock, opts,
                                                            supervisor::default_verifier(), &recorder);
             recorder.sup = sup.get();
-            if (!sup->start().ok()) return 1;
+            // The shell and the rescue view die with the daemon: a new one, a new view.
+            terminal = std::make_unique<WalkTerminal>();
+            recorder.terminal = terminal.get();
+            if (!runtime.open(wopts, 3).ok()) return 1;
+            daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder,
+                                                          terminal.get());
+            recorder.daemon = daemon.get();
+            daemon->start();
             recorder.enabled = true;
             recorder.record("power_loss", "");
+            if (!exercise_lock_and_devnull()) return 1;
             ++world_crashes;
             continue;
         }
@@ -577,12 +740,31 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (terminal->alive && random.below(8) == 0) terminal->alive = false;  // the person types `exit`
+        // In probation, now and then the disk fills just as the candidate is promoted: that save fails.
+        if (!recorder.faulty_earlygood && snap.phase == supervisor::Phase::probation && random.below(12) == 0) {
+            flaky.fail_promotion = true;
+        }
         clock.now += 2000;
-        sup->on_frame_tick();
-        if (!sup->step().ok()) return 1;
+        daemon->step();
     }
 
-    const std::string defs = "TraceApps == 1.." + std::to_string(recorder.ids.size()) +
+    if (!recorder.faulty_earlygood) {
+        if (!recorder.saw_lock_retry || !recorder.saw_devnull) {
+            if (!exercise_lock_and_devnull()) return 1;
+        }
+        if (!recorder.saw_mark_retry) return 1;
+    }
+
+    // Healthy: the builds with a good plan that the walk never made crash (CoreSupervisor.tla, HealthyNeverShunned).
+    std::string healthy;
+    for (const auto& [id, n] : recorder.ids) {
+        auto plan = peer.plans.find(id);
+        if (plan != peer.plans.end() && plan->second == Plan::good && peer.faulted.count(id) == 0) {
+            healthy += (healthy.empty() ? "" : ", ") + std::to_string(n);
+        }
+    }
+    const std::string defs = "TraceHealthy == {" + healthy + "}\nTraceApps == 1.." + std::to_string(recorder.ids.size()) +
                              "\nTraceCrashLimit == " + std::to_string(opts.crash_loop_limit) +
                              "\nTraceMaxWorldCrashes == " + std::to_string(world_crashes + 1) + "\n";
     return walk::write(args.out, "CoreSupervisorTraceData", recorder.records, defs) ? 0 : 1;

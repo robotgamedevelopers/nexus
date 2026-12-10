@@ -52,10 +52,13 @@ struct EngineConfig {
     drivers::ProcessHost* driver_process_host_override = nullptr;
     // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
     jobs::CapabilityChecker* jobs_caps = nullptr;
+    std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
     std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
+    // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
+    bus::Clock* clock_override = nullptr;
     float scale = 1.0f;
 };
 
@@ -66,6 +69,9 @@ public:
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
+    [[nodiscard]] bool supports_keyed() const override { return true; }
+    [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
 
 private:
     store::Store& store_;
@@ -174,7 +180,8 @@ private:
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
-    std::unique_ptr<bus::ManualClock> bus_clock_;
+    std::unique_ptr<bus::Clock> owned_clock_;
+    bus::Clock* bus_clock_ = nullptr;
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
@@ -184,11 +191,11 @@ private:
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
-    std::int64_t game_now_ms_ = 1796000000000LL;
 };
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).

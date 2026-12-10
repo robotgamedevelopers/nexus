@@ -19,6 +19,7 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -458,6 +459,71 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
     return bus::Status::Ok();
 }
 
+bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
+    out = bus::KeyedSnapshot{};
+    store::Record meta;
+    if (store_.get_into("bus.meta", "state", meta)) {
+        out.has_meta = true;
+        out.meta_version = meta.version;
+        out.meta_bytes.assign(reinterpret_cast<const char*>(meta.value.data()), meta.value.size());
+        for (const auto& rec : store_.list("bus.msg")) {
+            out.messages[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        for (const auto& rec : store_.list("bus.wake")) {
+            out.wakes[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        for (const auto& rec : store_.list("bus.board")) {
+            out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        return bus::Status::Ok();
+    }
+    store::Record legacy;
+    if (store_.get_into("bus_state", "primary", legacy)) {
+        out.has_legacy = true;
+        out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+    }
+    return bus::Status::Ok();
+}
+
+bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) {
+    const store::Status st = store_.transact([&](store::Transaction& tx) {
+        if (const auto s = tx.put_if_version(
+                "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
+            !s.is_ok()) {
+            return s;
+        }
+        for (const auto& kv : delta.msg_puts) {
+            if (const auto s = tx.put("bus.msg", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.msg_dels) {
+            if (const auto s = tx.erase("bus.msg", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.wake_puts) {
+            if (const auto s = tx.put("bus.wake", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.wake_dels) {
+            if (const auto s = tx.erase("bus.wake", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.board_puts) {
+            if (const auto s = tx.put("bus.board", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.board_dels) {
+            if (const auto s = tx.erase("bus.board", id); !s.is_ok()) return s;
+        }
+        if (delta.delete_legacy) {
+            if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
+        }
+        return store::Status::ok();
+    });
+    if (!st.is_ok()) {
+        if (st.code() == store::Status::Code::Conflict) {
+            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
+        }
+        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
+    }
+    return bus::Status::Ok();
+}
+
 // ---------------------------------------------------------------------------
 // Arena -> WidgetTree & RGBA Rasterizer
 // ---------------------------------------------------------------------------
@@ -553,11 +619,54 @@ void rasterize_rendered_frame(
 // UnifiedServerEngine
 // ---------------------------------------------------------------------------
 
+
+class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
+public:
+    explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
+
+    void register_secret(std::string value) override {
+        if (value.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            redactor_.add_secret_view("broker", value);
+        }
+        vault::wipe_memory(value.data(), value.size());
+    }
+
+    std::string redact(std::string_view input) const override {
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            out = redactor_.scrub(input);
+        }
+        broker::strip_control_and_bidi(out);
+        return out;
+    }
+
+private:
+    mutable std::mutex mu_;
+    vault::Redactor& redactor_;
+};
+
 UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
 Status UnifiedServerEngine::open(bool is_restart_recovery) {
+#if !defined(_WIN32)
+    // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
+    // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
+    // install SIG_IGN for SIGPIPE before spawning threads.
+    {
+        struct sigaction sa{};
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+            return Status{Code::os, errno, "UnifiedServerEngine: sigaction(SIGPIPE, SIG_IGN) failed"};
+        }
+    }
+#endif
     if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
@@ -696,16 +805,41 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
             return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
         });
+    if (!drivers_->corrupt_sessions().empty()) {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& bad : drivers_->corrupt_sessions()) {
+            const std::string safe_key = scrub_str(bad.key);
+            const std::string safe_err = scrub_str(bad.error);
+            std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
+                         safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "driver_session:" + safe_key, "quarantined", safe_err);
+            }
+        }
+    }
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
-    bus_clock_ = std::make_unique<bus::ManualClock>(1796000000000ULL);
+    if (cfg_.clock_override != nullptr) {
+        owned_clock_.reset();
+        bus_clock_ = cfg_.clock_override;
+    } else {
+        owned_clock_ = std::make_unique<bus::SystemClock>();
+        bus_clock_ = owned_clock_.get();
+    }
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
-    bus::StoredState existing_bus;
-    (void)bus_backend_->load(existing_bus);
-    if (existing_bus.version == 0) {
+    bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
+    if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
+        return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
+    }
+    bus::KeyedSnapshot existing_bus;
+    (void)bus_backend_->load_keyed(existing_bus);
+    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
         if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
@@ -753,9 +887,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     }
 
-    // A7: PQ MCP Broker
+    // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
+    broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
+    bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -771,10 +907,15 @@ void UnifiedServerEngine::close() {
     if (drivers_) {
         drivers_->set_wall_wrapper(nullptr);
     }
+    broker_.reset();
+    broker_redactor_.reset();
     job_mgr_.reset();
     wall_enforcer_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (bus_) {
+        bus_->set_redactor(nullptr);
     }
     if (vault_) {
         vault_->set_secret_observer(nullptr);
@@ -817,6 +958,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         return false;
     }
     const auto& obj = *parsed.as_object();
+
+    if (cap == "host_fault_mode") {
+        handled = true;
+        out_json = jl::json_escape(cfg_.fault_mode);
+        return true;
+    }
 
     if (cap == "sprint_store_get") {
         handled = true;
@@ -948,7 +1095,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                        ",\"planned\":" + std::to_string(ops->size()) + "}";
             return true;
         }
+        const std::string actor = (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
+        const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
+        std::size_t op_idx = 0;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
                 const auto* io = item.as_object();
@@ -957,12 +1109,29 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
                 const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
                 if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                const auto prev_rec = tx.get("fleet_" + *kind, *name);
+                const std::string before_s = prev_rec ? bytes_to_str(prev_rec->value) : "null";
+                std::string after_s = "null";
                 if (*op == "remove") {
                     if (auto es = tx.erase("fleet_" + *kind, *name); !es.is_ok()) return es;
                 } else {
-                    const std::string after_s = io->count("after") ? dump_jv(io->at("after")) : "null";
+                    after_s = io->count("after") ? dump_jv(io->at("after")) : "null";
                     if (auto ps = tx.put("fleet_" + *kind, *name, str_to_bytes(after_s)); !ps.is_ok()) return ps;
                 }
+                char hkey[40];
+                std::snprintf(hkey, sizeof(hkey), "%020llu_%06zu",
+                              static_cast<unsigned long long>(next_rev), op_idx++);
+                const std::string entry_json =
+                    "{\"rev\":" + std::to_string(next_rev) +
+                    ",\"at_ms\":" + std::to_string(at_ms) +
+                    ",\"actor\":" + jl::json_escape(actor) +
+                    ",\"reason\":" + jl::json_escape(reason) +
+                    ",\"kind\":" + jl::json_escape(*kind) +
+                    ",\"name\":" + jl::json_escape(*name) +
+                    ",\"op\":" + jl::json_escape(*op) +
+                    ",\"before\":" + before_s +
+                    ",\"after\":" + after_s + "}";
+                if (auto hs = tx.put("fleet_history", hkey, str_to_bytes(entry_json)); !hs.is_ok()) return hs;
             }
             return store::Status::ok();
         }, &committed_seq);
@@ -970,7 +1139,55 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             out_json = st.message();
             return false;
         }
-        out_json = "{\"ok\":true,\"dry_run\":false,\"rev\":" + std::to_string(committed_seq) + ",\"history_count\":1}";
+        const auto htotal = store_->list("fleet_history").size();
+        out_json = "{\"ok\":true,\"dry_run\":false,\"rev\":" + std::to_string(committed_seq) +
+                   ",\"history_count\":" + std::to_string(htotal) + "}";
+        return true;
+    }
+
+    if (cap == "host_store_history") {
+        handled = true;
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
+        const std::string name = (obj.count("name") && obj.at("name").as_string()) ? *obj.at("name").as_string() : "";
+        const std::int64_t since_ms = (obj.count("since_ms") && jv_int(obj.at("since_ms"))) ? *jv_int(obj.at("since_ms")) : 0;
+        const std::int64_t max_count = (obj.count("max_count") && jv_int(obj.at("max_count"))) ? *jv_int(obj.at("max_count")) : 20;
+        const std::int64_t after_rev = (obj.count("after_rev") && jv_int(obj.at("after_rev"))) ? *jv_int(obj.at("after_rev")) : 0;
+        const auto recs = store_->list("fleet_history");
+        std::vector<std::string> matched;
+        for (auto it = recs.rbegin(); it != recs.rend(); ++it) {
+            const std::string raw = bytes_to_str(it->value);
+            jl::JsonValue hv;
+            std::string herr;
+            if (!jl::parse_json(raw, hv, herr) || !hv.is_object()) continue;
+            const auto& ho = *hv.as_object();
+            if (!kind.empty()) {
+                const auto* hk = ho.count("kind") ? ho.at("kind").as_string() : nullptr;
+                if (!hk || *hk != kind) continue;
+            }
+            if (!name.empty()) {
+                const auto* hn = ho.count("name") ? ho.at("name").as_string() : nullptr;
+                if (!hn || *hn != name) continue;
+            }
+            if (since_ms > 0) {
+                const auto hm = ho.count("at_ms") ? jv_int(ho.at("at_ms")) : std::nullopt;
+                if (!hm || *hm < since_ms) continue;
+            }
+            if (after_rev > 0) {
+                const auto hr = ho.count("rev") ? jv_int(ho.at("rev")) : std::nullopt;
+                if (!hr || *hr <= after_rev) continue;
+            }
+            matched.push_back(raw);
+        }
+        const bool more = max_count > 0 && static_cast<std::int64_t>(matched.size()) > max_count;
+        if (more) matched.resize(static_cast<std::size_t>(max_count));
+        std::string items = "[";
+        for (std::size_t i = 0; i < matched.size(); ++i) {
+            if (i > 0) items += ",";
+            items += matched[i];
+        }
+        items += "]";
+        out_json = "{\"items\":" + items + ",\"more\":" + (more ? "true" : "false") +
+                   ",\"total\":" + std::to_string(recs.size()) + "}";
         return true;
     }
 
@@ -1036,16 +1253,15 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "jobs_now_ms") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
-        out_json = std::to_string(game_now_ms_ % 1000000000LL);
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        out_json = std::to_string(now % 1000000000ULL);
         return true;
     }
 
-    if (cap == "jobs_set_now_ms") {
+    if (cap == "host_clock_now") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
-        if (obj.count("ms") && jv_int(obj.at("ms"))) game_now_ms_ = *jv_int(obj.at("ms"));
-        out_json = "true";
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        out_json = std::to_string(now);
         return true;
     }
 
@@ -1124,11 +1340,18 @@ std::string first_error_line(const std::string& err) {
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     std::string reply = handle_rpc_inner(caller_ai, request_json);
-    return attach_starlark_error(std::move(reply), starlark_last_error());
+    reply = attach_starlark_error(std::move(reply), starlark_last_error());
+    if (shared_redactor_ && !reply.empty()) {
+        return shared_redactor_->scrub(reply);
+    }
+    return reply;
 }
 
 std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
+    auto scrub_escape = [&](std::string_view raw) -> std::string {
+        return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
+    };
     if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
         return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
                "' is unusable (failed vault load at startup)\"}";
@@ -1157,7 +1380,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                 pump_sync();
                 if (!call_res.ok) {
                     return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
-                           jl::json_escape(call_res.error) + "}}";
+                           scrub_escape(call_res.error) + "}}";
                 }
                 return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + call_res.result_json + "}";
             }
@@ -1202,7 +1425,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const auto res = starlark_->call(mod, fn, fargs);
         pump_sync();
         if (!res.ok) {
-            return "{\"ok\":false,\"error\":" + jl::json_escape(res.error) + "}";
+            return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";
         }
         return "{\"ok\":true,\"result\":" + res.result_json + "}";
     }
@@ -1216,9 +1439,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         const auto rcpt = bus_->send(sreq);
         pump_sync();
         if (!rcpt.status.ok) {
-            return "{\"ok\":false,\"error\":" + jl::json_escape(rcpt.status.message) + "}";
+            return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
-        return "{\"ok\":true,\"message_id\":" + jl::json_escape(rcpt.message_id) +
+        return "{\"ok\":true,\"message_id\":" + scrub_escape(rcpt.message_id) +
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
@@ -1232,16 +1455,46 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     };
 
     if (op == "engine.status" || op == "starlark.status") {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        constexpr std::size_t kMaxListedCorruptSessions = 20;
+        std::string corrupt_arr = "[";
+        std::size_t corrupt_n = 0;
+        if (drivers_) {
+            const auto& cs = drivers_->corrupt_sessions();
+            corrupt_n = cs.size();
+            std::vector<std::size_t> order(cs.size());
+            for (std::size_t i = 0; i < cs.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                if (cs[a].quarantined_at_ms != cs[b].quarantined_at_ms) {
+                    return cs[a].quarantined_at_ms > cs[b].quarantined_at_ms;
+                }
+                return cs[a].quarantined_key > cs[b].quarantined_key;
+            });
+            const std::size_t list_n = std::min(order.size(), kMaxListedCorruptSessions);
+            for (std::size_t i = 0; i < list_n; ++i) {
+                const auto& rec = cs[order[i]];
+                if (i > 0) corrupt_arr += ",";
+                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(rec.key)) +
+                               ",\"error\":" + jl::json_escape(scrub_str(rec.error)) +
+                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(rec.quarantined_key)) +
+                               ",\"quarantined_at_ms\":" + std::to_string(rec.quarantined_at_ms) + "}";
+            }
+        }
+        corrupt_arr += "]";
         return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
                ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
-               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+               ",\"starlark_retention\":" + format_starlark_retention() +
+               ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
+               ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }
 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
-        return "{\"ok\":true,\"who\":" + jl::json_escape(bus_->who()) +
-               ",\"delivery\":" + jl::json_escape(st) +
+        return "{\"ok\":true,\"who\":" + scrub_escape(bus_->who()) +
+               ",\"delivery\":" + scrub_escape(st) +
                ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
@@ -1254,7 +1507,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return tx.put(kind, key, str_to_bytes(val));
         }, &seq);
         pump_sync();
-        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + jl::json_escape(st.message()) + "}";
+        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + scrub_escape(st.message()) + "}";
         return "{\"ok\":true,\"seq\":" + std::to_string(seq) + "}";
     }
 
@@ -1266,7 +1519,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":true,\"found\":false}";
         }
         return "{\"ok\":true,\"found\":true,\"version\":" + std::to_string(rec.version) +
-               ",\"value\":" + jl::json_escape(bytes_to_str(rec.value)) + "}";
+               ",\"value\":" + scrub_escape(bytes_to_str(rec.value)) + "}";
     }
 
     if (op == "cursor.set_working") {
@@ -1379,6 +1632,11 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     const std::string& args_json,
     std::string& out_json,
     bool& handled) {
+    if (cap == "host_fault_mode") {
+        handled = true;
+        out_json = nexus::starlark::detail::json_escape(cfg_.fault_mode);
+        return true;
+    }
     if (!win_sync_) {
         handled = false;
         return false;

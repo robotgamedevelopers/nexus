@@ -400,8 +400,9 @@ void JobManager::drain_handles(Entry& e, bool final_drain) {
     const std::size_t max_bytes = e.max_drain_bytes > 0 ? e.max_drain_bytes : (16u * 1024u * 1024u);
     const std::size_t call_limit = final_drain ? max_bytes : (64u * 1024u);
     std::size_t call_read = 0;
-    std::vector<bool> open(e.lent_handles.size(), false);
-    for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
+    const std::size_t drain_end = std::min<std::size_t>(e.lent_handles.size(), 3u);
+    std::vector<bool> open(drain_end, false);
+    for (std::size_t idx = 1; idx < drain_end; ++idx) {
         open[idx] = e.lent_handles[idx].valid();
     }
     char buf[4096];
@@ -409,7 +410,7 @@ void JobManager::drain_handles(Entry& e, bool final_drain) {
     bool progressed = true;
     while (progressed && call_read < call_limit) {
         progressed = false;
-        for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
+        for (std::size_t idx = 1; idx < drain_end; ++idx) {
             if (!open[idx] || call_read >= call_limit) {
                 continue;
             }

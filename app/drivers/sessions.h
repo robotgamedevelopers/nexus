@@ -117,9 +117,17 @@ struct SessionSnapshot {
 enum class SessionActivity { Working, Busy, Idle, Down };
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
+struct CorruptSessionRecord {
+    std::string key;
+    std::string error;
+    std::string quarantined_key;
+    std::uint64_t quarantined_at_ms = 0;
+};
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
+    static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
@@ -143,6 +151,7 @@ public:
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
@@ -252,6 +261,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     WallWrapper wall_wrapper_;
     HarnessUpdaterEngine updater_;
+    std::vector<CorruptSessionRecord> corrupt_sessions_;
 };
 
 } // namespace nexus::app::drivers
