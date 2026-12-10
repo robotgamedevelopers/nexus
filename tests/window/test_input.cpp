@@ -11220,7 +11220,8 @@ struct ImageFixture {
     std::vector<std::string> texts;
     std::vector<Chirp> cues;
 
-    ImageFixture() {
+    explicit ImageFixture(std::vector<std::string> replies = {
+            "Above the picture.\n\n![chart](/ai/alex/chart.png)\n\nBelow the picture."}) {
         host.model = &h.model;
         host.view = &h.view;
         host.ui = h.ui;
@@ -11240,8 +11241,8 @@ struct ImageFixture {
         session->id = 41;
         session->info.aiName = kPrimaryChat;
         session->info.harness = "claude";
-        session->entries = {std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI,
-            "Above the picture.\n\n![chart](/ai/alex/chart.png)\n\nBelow the picture.", true})};
+        for (const auto& reply : replies)
+            session->entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, reply, true}));
         sync::Sessions state({session});
         state.setAIs({});
         host.showState(state, false);
@@ -11335,9 +11336,16 @@ struct ImageFixture {
         }
         return out;
     }
-    // The flash's opacity drawn over the image now: the alpha of the white mark inside its frame, or 0.
-    float flash() const {
-        const PrRect at = h.bounds(image());
+    // The image nodes, top to bottom.
+    std::vector<PrLayoutNode> images() const {
+        std::vector<PrLayoutNode> out;
+        imageNodes(h, h.window(), out);
+        return out;
+    }
+    // The flash's opacity drawn over the image (the fixture's one, or `node`) now: the alpha of the white mark inside
+    // its frame, or 0.
+    float flash(PrLayoutNode node = kPrLayoutNodeNone) const {
+        const PrRect at = h.bounds(node != kPrLayoutNodeNone ? node : image());
         float alpha = 0;
         std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
             const PrRect b = h.bounds(n);
@@ -11487,6 +11495,34 @@ void imageMenuCopiesTheOriginal() {
     f.lift(at, 1);
     f.h.frame();
     CHECK(!f.h.hasText(f.h.window(), "Copy Image") && f.clips.size() == 2);
+}
+
+// Two images of the same path, in two replies: a copy of one flashes that one alone (the flash is the copied image's
+// frame, not its path), and the other stays as it was.
+void imageCopyFlashesOnlyTheCopiedImage() {
+    ImageFixture f({"First ![chart](/ai/alex/chart.png)", "Second\n\n![chart](/ai/alex/chart.png)"});
+    auto images = f.images();
+    CHECK(images.size() == 2);
+    if (images.size() != 2) return;
+    const auto at = f.centre(images[1]);
+    f.press(at, 1);
+    f.lift(at, 1);
+    f.h.frame();
+    const auto row = f.h.findText(f.h.window(), "Copy Image");
+    CHECK(row);
+    if (!row) return;
+    f.press(f.centre(row));
+    f.lift(f.centre(row));
+    CHECK(f.clips.size() == 1 && f.copies() == 1);
+    bool secondFlashed = false, firstFlashed = false;
+    for (int i = 0; i < 12; ++i) {
+        f.h.frame();
+        images = f.images();
+        if (images.size() != 2) break;
+        secondFlashed = secondFlashed || f.flash(images[1]) > 0;
+        firstFlashed = firstFlashed || f.flash(images[0]) > 0;
+    }
+    CHECK(secondFlashed && !firstFlashed);
 }
 
 // A selection from the paragraph above the image through the paragraph below copies once, in reading order: HTML with
@@ -15087,6 +15123,7 @@ const InputCase kInputCases[] = {
     {"replyImagesShowThroughTheServer", [] { replyImagesShowThroughTheServer(); }},
     {"imageDoubleClickQuotesTheImage", [] { imageDoubleClickQuotesTheImage(); }},
     {"imageMenuCopiesTheOriginal", [] { imageMenuCopiesTheOriginal(); }},
+    {"imageCopyFlashesOnlyTheCopiedImage", [] { imageCopyFlashesOnlyTheCopiedImage(); }},
     {"selectionAcrossTheImageCopiesEveryFlavour", [] { selectionAcrossTheImageCopiesEveryFlavour(); }},
     {"imageLongPressCopiesOnTouch", [] { imageLongPressCopiesOnTouch(); }},
     {"longTranscriptDeclaresWhatIsInSight", [] { longTranscriptDeclaresWhatIsInSight(); }},
@@ -15225,6 +15262,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--image-quote-copy") {
         imageDoubleClickQuotesTheImage();
         imageMenuCopiesTheOriginal();
+        imageCopyFlashesOnlyTheCopiedImage();
         selectionAcrossTheImageCopiesEveryFlavour();
         imageLongPressCopiesOnTouch();
         if (failures) std::fprintf(stderr, "%d checks failed\n", failures);

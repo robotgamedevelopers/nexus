@@ -638,6 +638,7 @@ struct View {
     struct ImageMenuView {
         ImageMenuGesture gesture;
         ClipImage image;                         // the image it copies
+        PrLayoutNode box = kPrLayoutNodeNone;    // that image's frame, the one copy's flash draws over
         std::size_t tab = ~std::size_t(0);       // the Tab::id it opened on
         float x = 0, y = 0;                      // the press that opened it
         AccountMenuLayout layout;                // as the last round laid it out
@@ -646,9 +647,11 @@ struct View {
     // A finger held still on a reply's image (touch screens): it copies at ui_style image_long_press_ms.
     ImageLongPress longPress;
     ClipImage longPressImage;
-    // The last copy of an image: its path and the frame time it was copied at, for its flash (ui_style
-    // image_copy_flash_*), drawn over that image's frame alone.
-    std::string flashPath;
+    PrLayoutNode longPressBox = kPrLayoutNodeNone;
+    // The last copy of an image: the frame of the very image copied (its box in the layout, so another image of the
+    // same path does not flash) and the frame time it was copied at, for its flash (ui_style image_copy_flash_*), drawn
+    // over that image's frame alone.
+    PrLayoutNode flashBox = kPrLayoutNodeNone;
     double flashStart = -1e9;
     // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
     std::function<std::uint64_t(const Tab&)> sessionOf;
@@ -1337,7 +1340,7 @@ void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event);
 void tickImageLongPress(View& view, PrUi* ui, double now);
 // Copies a reply's image: its original bytes, as the server read them, through copyClip (or its words through copy
 // where there is no copyClip), and on the copy the selection bloop (sounds.select) once and the image's flash. True when it was written.
-bool copyImage(View& view, const ClipImage& image);
+bool copyImage(View& view, const ClipImage& image, PrLayoutNode box = kPrLayoutNodeNone);
 // A double-click on a reply's image (ui_flags image_quote): its original bytes become an attachment of the AI tab's
 // draft, as a pasted image does, the draft's text and the clipboard untouched; the prompt takes the focus.
 void quoteImageIntoPrompt(View& view, PrUi* ui, const ClipImage& image,

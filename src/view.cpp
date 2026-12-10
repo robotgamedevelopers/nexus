@@ -3225,13 +3225,13 @@ struct Builder {
     // (ui_style image_copy_flash_ms and image_copy_flash_opacity, ui_colors image_copy_flash): nothing outside the
     // image's frame changes and nothing moves.
     void imageMarks(PrLayoutNode box, ClipImage image) {
-        const std::string path = image.path;
         const bool selected = view.selection.image(box, std::move(image));
         const auto& ui = look.ui;
-        const float flash = path == view.flashPath
+        const bool copied = box == view.flashBox;
+        const float flash = copied
             ? imageFlashOpacity(view.time - view.flashStart, ui.image_copy_flash_ms / 1000.0, ui.image_copy_flash_opacity)
             : 0.f;
-        if (path == view.flashPath && view.time - view.flashStart < ui.image_copy_flash_ms / 1000.0)
+        if (copied && view.time - view.flashStart < ui.image_copy_flash_ms / 1000.0)
             view.energyAnimating = true;    // the next frames, until the flash has gone
         if (!selected && flash <= 0) return;
         {
@@ -10858,7 +10858,7 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     return step.consumed;
 }
 
-bool copyImage(View& view, const ClipImage& image) {
+bool copyImage(View& view, const ClipImage& image, PrLayoutNode box) {
     const auto& surface = view.windowApp.surface;
     // The original bytes, as the server read them from the file, never the texture drawn (image_clip.h clipOfImage).
     const bool copied = view.copyClip ? view.copyClip(clipOfImage(image, surface.words.image_clip_text))
@@ -10871,7 +10871,7 @@ bool copyImage(View& view, const ClipImage& image) {
     // "you should make a sound and flash the image white very briefly", then "i like bloop"), never Command-C's
     // sounds.copy; and the image's flash.
     view.chirp(surface.selectChirp);
-    view.flashPath = image.path;
+    view.flashBox = box;
     view.flashStart = view.time;
     return true;
 }
@@ -10899,21 +10899,23 @@ bool routeImageMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     const PrVec2 p = event.pointer.position;
     ImageMenuGesture::Step step;
     const auto pick = [&](std::optional<std::size_t> chosen) {
-        if (chosen && *chosen == 0) copyImage(view, menu.image);
+        if (chosen && *chosen == 0) copyImage(view, menu.image, menu.box);
     };
     switch (event.kind) {
         case PrAppEventKind_PointerDown: {
             // A right press (a two-finger click) on a reply's image in the AI tab shown; never a finger's.
             const bool secondary = event.pointer.button == 1 && event.pointer.type != PrAppPointerType_Touch;
             std::optional<ClipImage> image;
+            PrLayoutNode box = kPrLayoutNodeNone;
             if (secondary && surface.flags.image_copy && view.model && view.model->tab_count() &&
                     view.model->tab(view.model->active()).kind == TabKind::AI)
-                image = view.selection.imageAt(p, view.transcript);
+                image = view.selection.imageAt(p, view.transcript, &box);
             if (image && !image->bytes) image.reset();
             if (!gesture.open() && !image) return false;
             step = gesture.down(p.x, p.y, secondary, image.has_value(), menu.layout);
             if (step.opened) {
                 menu.image = std::move(*image);
+                menu.box = box;
                 menu.tab = view.model->tab(view.model->active()).id;
                 menu.x = p.x;
                 menu.y = p.y;
@@ -10991,13 +10993,17 @@ void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event) {
         case PrAppEventKind_PointerDown: {
             // A finger alone (the mouse's press is the right press's menu), on a reply's image in the AI tab shown.
             std::optional<ClipImage> image;
+            PrLayoutNode box = kPrLayoutNodeNone;
             if (event.pointer.type == PrAppPointerType_Touch && event.pointer.button == 0 &&
                     view.windowApp.surface.flags.image_copy && view.model && view.model->tab_count() &&
                     view.model->tab(view.model->active()).kind == TabKind::AI)
-                image = view.selection.imageAt(p, view.transcript);
+                image = view.selection.imageAt(p, view.transcript, &box);
             if (image && !image->bytes) image.reset();
             view.longPress.press(p.x, p.y, view.time, image.has_value());
-            if (image) view.longPressImage = std::move(*image);
+            if (image) {
+                view.longPressImage = std::move(*image);
+                view.longPressBox = box;
+            }
             break;
         }
         case PrAppEventKind_PointerMove:
@@ -11020,7 +11026,7 @@ void tickImageLongPress(View& view, PrUi* ui, double now) {
         return;
     }
     if (view.longPress.tick(now, view.windowApp.surface.ui.image_long_press_ms / 1000.0)) {
-        copyImage(view, view.longPressImage);
+        copyImage(view, view.longPressImage, view.longPressBox);
         if (ui) prUiRequestFrame(ui);
     }
 }

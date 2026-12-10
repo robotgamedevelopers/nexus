@@ -3,8 +3,10 @@
 // long press in FrameHost::event and its tick each frame); the view draws what they lay out.
 //
 //   ImageMenuGesture  the window's one context menu: a right press on a reply's image opens it at the pointer with one
-//                     row, Copy Image. A lift on the row, a click on it, or Enter with it lit copies; Escape, a press
-//                     anywhere off it, or a scroll closes it with nothing done. While it shows it is modal for keys,
+//                     row, Copy Image. The opening press lifted where it went down (on the row's corner) only leaves
+//                     the menu open (ClickLeavesItOpen); a later click on the row, the opening press slid onto the
+//                     row and lifted there, or Enter with the row lit copies; Escape, a press anywhere off it, or a
+//                     scroll closes it with nothing done. While it shows it is modal for keys,
 //                     as the session menu is. models/ImageMenu.tla is its model; tests/model/image_menu_walk.cpp binds
 //                     this code to it by its traces.
 //   ImageLongPress    on a touch screen a finger held still on an image for ui_style image_long_press_ms (stock 1000)
