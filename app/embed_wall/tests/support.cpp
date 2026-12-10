@@ -273,7 +273,8 @@ Collected collect(nexus::app::embed_wall::WrappedSpawn& s, const std::string& in
     return c;
 }
 
-Collected run_unwalled(const std::vector<std::string>& argv, const std::vector<std::string>& env, int limit_ms) {
+Collected run_unwalled(const std::vector<std::string>& argv, const std::vector<std::string>& env, int limit_ms,
+                       const std::string& cwd) {
     int in[2], out[2], err[2];
     if (::pipe(in) != 0 || ::pipe(out) != 0 || ::pipe(err) != 0) return {};
     std::vector<std::string> a = argv, e = env;
@@ -288,6 +289,7 @@ Collected run_unwalled(const std::vector<std::string>& argv, const std::vector<s
         ::dup2(out[1], 1);
         ::dup2(err[1], 2);
         for (int fd = 3; fd < 1024; ++fd) ::close(fd);
+        if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) ::_exit(126);
         ::execve(ac[0], ac.data(), ec.data());
         ::_exit(127);
     }

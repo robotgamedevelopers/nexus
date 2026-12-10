@@ -19,6 +19,7 @@
 #include "embed_wall.h"
 
 #include <arpa/inet.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -154,7 +155,7 @@ std::string line_of(const std::string& out, const std::string& prefix) {
     return out.substr(at, out.find('\n', at) - at);
 }
 
-int test_probe(const std::string& probe_src) {
+int test_probe(const std::string& probe_src, const std::string& helper) {
     const WallHost host = probe_wall();
     std::printf("host: %s\n", host.note.c_str());
     const Status avail = wall_available(host);
@@ -179,7 +180,7 @@ int test_probe(const std::string& probe_src) {
         }
     }
 
-    auto one = [&](bool walled, WallConfig::Netns netns, const char* label) -> ProbeRun {
+    auto one = [&](bool walled, WallConfig::Netns netns, const char* label, bool via_helper = false) -> ProbeRun {
         ProbeRun r;
         const std::string root = make_root("probe");
         const std::string install = root + "/install";
@@ -234,7 +235,28 @@ int test_probe(const std::string& probe_src) {
         }
 #endif
         const std::vector<std::string> env = {"PATH=/usr/bin:/bin", "HOME=" + session, "TMPDIR=" + session};
-        if (walled) {
+        if (walled && via_helper) {
+            // Spawned by someone else from wrap_argv's line, as part A's launcher does.
+            WallConfig cfg;
+            cfg.harness = Harness::probe;
+            cfg.binary = binary;
+            cfg.install_dir = install;
+            cfg.session_dir = session;
+            cfg.mcp_port = mcp.port();
+            cfg.proxy_port = proxy->port();
+            cfg.netns = netns;
+            WrapRequest wr;
+            wr.argv = argv;
+            wr.env = env;
+            wr.cwd = session;
+            std::vector<std::string> line;
+            const Status st = wrap_argv(cfg, host, helper, wr, line);
+            CHECK_DETAIL(st.ok, std::string(label) + ": " + st.message);
+            if (st.ok) {
+                r.wall_line = "via: " + line[0];
+                r.c = run_unwalled(line, env, 60000, session);
+            }
+        } else if (walled) {
             WallConfig cfg;
             cfg.harness = Harness::probe;
             cfg.binary = binary;
@@ -324,6 +346,7 @@ int test_probe(const std::string& probe_src) {
         CHECK_DETAIL(line_of(r.c.out, "ACT proxy-other example.com").find("403") != std::string::npos,
                      l + ": " + line_of(r.c.out, "ACT proxy-other example.com"));
     };
+    expect_walled(one(true, WallConfig::Netns::prefer, "walled through wrap_argv", true), "walled (wrap_argv)");
 #if defined(__linux__)
     expect_walled(one(true, WallConfig::Netns::off, "walled, no network namespace"), "walled (no netns)");
     if (host.private_netns) {
@@ -342,7 +365,14 @@ int test_probe(const std::string& probe_src) {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     if (mode == "proxy") return test_proxy();
-    if (mode == "probe" && argc > 2) return test_probe(argv[2]);
-    std::fprintf(stderr, "usage: embed_wall_functional proxy | probe <embed_wall_probe>\n");
+    if (mode == "probe" && argc > 3) {
+        char helper[PATH_MAX];
+        if (::realpath(argv[3], helper) == nullptr) {
+            std::fprintf(stderr, "no exec helper at %s\n", argv[3]);
+            return 2;
+        }
+        return test_probe(argv[2], helper);
+    }
+    std::fprintf(stderr, "usage: embed_wall_functional proxy | probe <embed_wall_probe> <nexus-embed-wall-exec>\n");
     return 2;
 }

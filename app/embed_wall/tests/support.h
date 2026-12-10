@@ -76,6 +76,7 @@ Collected collect(nexus::app::embed_wall::WrappedSpawn& s, const std::string& in
                   const std::function<bool(const std::string& out_so_far)>& done = nullptr);
 
 // Runs argv with no wall (the control run), the same descriptors as a walled one.
-Collected run_unwalled(const std::vector<std::string>& argv, const std::vector<std::string>& env, int limit_ms);
+Collected run_unwalled(const std::vector<std::string>& argv, const std::vector<std::string>& env, int limit_ms,
+                       const std::string& cwd = {});
 
 }  // namespace embed_test
