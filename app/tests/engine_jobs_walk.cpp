@@ -195,8 +195,9 @@ int main(int argc, char** argv) {
     if (!env.held.open().ok() || !env.held.begin_app(held_ep).ok()) return 1;
 
     // Fresh per-run disk directory so every EngineStopCrash -> EngineStart genuinely destroys
-    // in-memory stores and reloads all state from disk.
-    const fs::path walk_dir = fs::temp_directory_path() / ("nexus-a2-jobs-walk-" + std::to_string(args.seed));
+    // in-memory stores and reloads all state from disk. It lives in the working directory, which
+    // ctest gives this test of its own, never a fixed temp path another run could share.
+    const fs::path walk_dir = (fs::current_path() / ("engine_jobs_walk_" + std::to_string(args.seed))).lexically_normal();
     std::error_code dir_ec;
     fs::remove_all(walk_dir, dir_ec);
     fs::create_directories(walk_dir / "store", dir_ec);
