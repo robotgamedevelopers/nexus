@@ -613,6 +613,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
+    bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     bus::StoredState existing_bus;
     (void)bus_backend_->load(existing_bus);
     if (existing_bus.version == 0) {
@@ -673,6 +674,9 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (bus_) {
+        bus_->set_redactor(nullptr);
     }
     if (vault_) {
         vault_->set_secret_observer(nullptr);

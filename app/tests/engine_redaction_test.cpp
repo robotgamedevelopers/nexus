@@ -190,9 +190,108 @@ void test_corrupt_seat_key_refuses_open() {
 
 }  // namespace
 
+
+void test_bus_engine_exit_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_bus";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string open_secret = "mk_bus_open_secret_112233";
+    const std::string live_secret = "mk_bus_live_secret_445566";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "BUS_OPEN_SECRET", to_secret(open_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    // Add a live secret after open() — must immediately be refused on BusEngine!
+    CHECK(eng.vault().accept_secret("emma", "BUS_LIVE_SECRET", to_secret(live_secret), emma_id).ok());
+
+    // 1. send with pre-open registered secret -> REFUSED
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check";
+        req.body = "leaked " + open_secret + " here";
+        const auto rcpt = eng.bus().send(req);
+        CHECK(!rcpt.status.ok);
+    }
+
+    // 2. send with live post-open registered secret -> REFUSED
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check-live";
+        req.body = "leaked " + live_secret + " here";
+        const auto rcpt = eng.bus().send(req);
+        CHECK(!rcpt.status.ok);
+    }
+
+    // 3. schedule with live post-open registered secret -> REFUSED
+    {
+        nexus::app::bus::ScheduleRequest req;
+        req.author_ai = "emma";
+        req.to = "rowan";
+        req.subject = "sched-live";
+        req.body = "sched " + live_secret;
+        req.in = "60s";
+        const auto rcpt = eng.bus().schedule(req);
+        CHECK(!rcpt.status.ok);
+    }
+
+    // 4. board_post with live post-open registered secret -> REFUSED
+    {
+        nexus::app::bus::BoardPostRequest req;
+        req.author_ai = "emma";
+        req.to_ai = "rowan";
+        req.text = "board " + live_secret;
+        const auto rcpt = eng.bus().board_post(req);
+        CHECK(!rcpt.status.ok);
+    }
+
+    // 5. Verify nothing was stored in BusState containing either secret
+    const auto st = eng.bus().snapshot();
+    for (const auto& m : st.messages) {
+        CHECK(m.body.find(open_secret) == std::string::npos);
+        CHECK(m.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& sc : st.wakes) {
+        CHECK(sc.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& b : st.board) {
+        CHECK(b.text.find(live_secret) == std::string::npos);
+    }
+
+    // 6. Clean message still succeeds
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "clean";
+        req.body = "all clear";
+        const auto rcpt = eng.bus().send(req);
+        CHECK(rcpt.status.ok);
+    }
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
 int main() {
     test_all_seats_and_live_observer();
     test_corrupt_seat_key_refuses_open();
+    test_bus_engine_exit_redaction();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
