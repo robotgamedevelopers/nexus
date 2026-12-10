@@ -628,6 +628,86 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 
+    // 3e. [PR #1285 review, finding 1] url.<fork>.insteadOf=<remote_url> plus url.<remote_url>.pushInsteadOf in the
+    // workspace's .git/config made ls-remote list the fork (which already holds the guarded commit) while push
+    // still went to the real remote. The guard and the push now run in a clean scratch GIT_DIR that borrows only
+    // the workspace's objects, so no workspace config can rewrite either URL.
+    {
+        const std::string fork_iof = base + "/fork-insteadof.git";
+        CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", fork_iof}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/insteadof-bypass", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/insteadof_bypass.txt");
+            f << "insteadOf bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "insteadof_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded insteadOf bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", fork_iof, "HEAD:refs/heads/feat/insteadof-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "url." + fork_iof + ".insteadOf", mas_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "url." + mas_bare + ".pushInsteadOf", mas_bare}) == 0);
+
+        PushRequest p_iof{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/insteadof-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_iof, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/insteadof-bypass"}) != 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--remove-section", "url." + fork_iof}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--remove-section", "url." + mas_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3f. [same class as finding 1] refs/replace/* in the workspace made `git log <sha>` show a clean commit's
+    // author for the guarded commit, while pack-objects (which ignores replace refs) sent the guarded commit.
+    // The scratch GIT_DIR has no refs/replace, no info/grafts and no shallow file.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/replace-clean", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/replace_clean.txt");
+            f << "clean\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "replace_clean.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean twin"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/replace-bypass", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/replace_bypass.txt");
+            f << "replace bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "replace_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded replace bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "replace", "feat/replace-bypass", "feat/replace-clean"}) == 0);
+
+        PushRequest p_rep{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/replace-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_rep, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/replace-bypass"}) != 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "replace", "-d", "feat/replace-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3g. [PR #1285 review, finding 2] The domain was authorised on req.repo while the push went to remote_url,
+    // and the two were never compared: repo={mas-bandwidth,nexus} with remote_url=<robot repo> used the mas key on
+    // the robot repo. remote_url must now parse (URL or local grant) to exactly req.repo, for push and for clone.
+    {
+        PushRequest p_cross{emma_ws, {"mas-bandwidth", "nexus"}, "origin", robot_bare, "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_cross, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + robot_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/a12"}) != 0);
+
+        const std::string ungranted_bare = base + "/ungranted.git";
+        CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", ungranted_bare}) == 0);
+        PushRequest p_ungr{emma_ws, {"mas-bandwidth", "nexus"}, "origin", ungranted_bare, "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_ungr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + ungranted_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/a12"}) != 0);
+
+        CloneRequest cl_cross{robot_bare, {"mas-bandwidth", "nexus"}, base + "/emma-cross", "main", "", ""};
+        CHECK_REFUSED(git.clone(emma, cl_cross, cl_res), Code::invalid);
+        CHECK(!fs::exists(base + "/emma-cross"));
+    }
+
     // 4. Valid push to feature branch succeeds & returns 40-hex head SHA.
     wall.wrapped_argvs.clear();
     PushRequest p_ok{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, false};
@@ -661,6 +741,54 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK(saw_ls_remote_url);
         CHECK(saw_push_url);
         CHECK(!saw_remote_name);
+    }
+
+    // 4b. [PR #1285 review, finding 3] A bare --force-with-lease pushed to a URL has no remote-tracking ref to
+    // compare against, so git refused every force push as stale info and allow_force_push=true could never work.
+    // The lease is now explicit: refs/heads/<branch>:<sha ls-remote saw>, empty when the branch is new.
+    {
+        GitPolicy force_pol = pol;
+        force_pol.push_guard.allow_force_push = true;
+        GitEngine git_force(jobs, clock, audit, force_pol);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/force-ok", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/force.txt");
+            f << "before amend\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "force.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "force base"}) == 0);
+        PushRequest p_fbase{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/force-ok", false, false};
+        CHECK_OK(git.push(emma, p_fbase, p_res));
+        const std::string before_sha = p_res.head_sha;
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "force amended"}) == 0);
+        wall.wrapped_argvs.clear();
+        PushRequest p_fforce{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/force-ok", true, false};
+        CHECK_OK(git_force.push(emma, p_fforce, p_res));
+        const std::string after_sha = p_res.head_sha;
+        CHECK(is_hex40(after_sha) && after_sha != before_sha);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "merge-base", "--is-ancestor", after_sha,
+                                     "refs/heads/feat/force-ok"}) == 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "merge-base", "--is-ancestor",
+                                     "refs/heads/feat/force-ok", after_sha}) == 0);
+        bool saw_explicit_lease = false;
+        bool saw_bare_lease = false;
+        for (const auto& av : wall.wrapped_argvs) {
+            for (const std::string& a : av) {
+                if (a == "--force-with-lease=refs/heads/feat/force-ok:" + before_sha) saw_explicit_lease = true;
+                if (a == "--force-with-lease") saw_bare_lease = true;
+            }
+        }
+        CHECK(saw_explicit_lease);
+        CHECK(!saw_bare_lease);
+
+        // A force push that creates a branch leases on "absent" (empty expected value).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/force-new", "feat/force-ok", true));
+        PushRequest p_fnew{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/force-new", true, false};
+        CHECK_OK(git_force.push(emma, p_fnew, p_res));
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/force-new"}) == 0);
+
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 
     // 5. Commit authored as guarded human email MUST be refused on push!
