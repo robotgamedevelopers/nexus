@@ -351,10 +351,10 @@ void ProcessPeer::send_input(PairId pair, const interface::Message& message) {
     }
 }
 
-void ProcessPeer::send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice,
-                                      platform::native_handle h) {
+Status ProcessPeer::send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice,
+                                        platform::native_handle h) {
     if (side.ended || !side.session) {
-        return;
+        return Status{Code::closed, 0, "send_process_notice: server side not connected"};
     }
     interface::Message msg{};
     msg.kind = interface::MessageKind::process_notice;
@@ -367,6 +367,7 @@ void ProcessPeer::send_process_notice(PairId pair, Side& side, const interface::
     if (!s.ok()) {
         ended(pair, side, 0, s.what);
     }
+    return s;
 }
 
 Status ProcessPeer::lend_held_to(PairId pair, held::HeldId id) {
@@ -393,22 +394,21 @@ Status ProcessPeer::lend_held_to(PairId pair, held::HeldId id) {
         (void)msg.handle.release();
         return s;
     };
-    if (Status ls = held_->lend_via(id, send_one, lr); !ls.ok()) {
+    auto notify_exit = [&](const held::HeldInfo& exited_info) -> Status {
+        const auto& ex = exited_info.record.exit_status;
+        return send_process_notice(pair, srv, {interface::ProcessNoticeOp::exited, id, exited_info.record.pid, ex.signaled, ex.code, 0, ""});
+    };
+    if (Status ls = held_->lend_via(id, send_one, lr, notify_exit); !ls.ok()) {
         return ls;
     }
     active_held_pair_ = pair;
-    if (lr.exit_delivered) {
-        const auto& ex = lr.info.record.exit_status;
-        send_process_notice(pair, srv, {interface::ProcessNoticeOp::exited, id, lr.info.record.pid, ex.signaled, ex.code, 0, ""});
-        notified_exits_.insert({held_->app_epoch(), id});
-    }
     return Status{};
 }
 
 void ProcessPeer::handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req) {
     active_held_pair_ = pair;
     auto fail_notice = [&](const Status& s) {
-        send_process_notice(pair, side, {interface::ProcessNoticeOp::failed, req.process_id, 0, false, 0, 0, s.what});
+        (void)send_process_notice(pair, side, {interface::ProcessNoticeOp::failed, req.process_id, 0, false, 0, 0, s.what});
     };
     switch (req.op) {
         case interface::ProcessOp::spawn: {
@@ -431,7 +431,7 @@ void ProcessPeer::handle_process_request(PairId pair, Side& side, const interfac
                 return;
             }
             const auto op = req.held ? interface::ProcessNoticeOp::held : interface::ProcessNoticeOp::spawned;
-            send_process_notice(pair, side, {op, info.record.id, info.record.pid, false, 0, 0, ""});
+            (void)send_process_notice(pair, side, {op, info.record.id, info.record.pid, false, 0, 0, ""});
             return;
         }
         case interface::ProcessOp::hold: {
@@ -440,7 +440,7 @@ void ProcessPeer::handle_process_request(PairId pair, Side& side, const interfac
                 fail_notice(gs);
                 return;
             }
-            send_process_notice(pair, side, {interface::ProcessNoticeOp::held, info.record.id, info.record.pid, false, 0, 0, ""});
+            (void)send_process_notice(pair, side, {interface::ProcessNoticeOp::held, info.record.id, info.record.pid, false, 0, 0, ""});
             return;
         }
         case interface::ProcessOp::lend: {
@@ -455,7 +455,7 @@ void ProcessPeer::handle_process_request(PairId pair, Side& side, const interfac
                 fail_notice(ss);
                 return;
             }
-            send_process_notice(pair, side, {interface::ProcessNoticeOp::stopped, req.process_id, 0, ex.signaled, ex.code, 0, ""});
+            (void)send_process_notice(pair, side, {interface::ProcessNoticeOp::stopped, req.process_id, 0, ex.signaled, ex.code, 0, ""});
             return;
         }
     }
@@ -471,18 +471,19 @@ void ProcessPeer::poll_held() {
         return;
     }
     Side& srv = it->second.sides[0];
-    const held::Epoch ep = held_->app_epoch();
     for (const auto& info : held_->list()) {
         if (info.record.core_epoch != held_->core_epoch() || info.record.state != held::State::exited) {
             continue;
         }
-        if (notified_exits_.count({ep, info.record.id}) != 0) {
+        if (info.exit_delivered) {
             continue;
         }
         const auto& ex = info.record.exit_status;
-        send_process_notice(active_held_pair_, srv,
-                            {interface::ProcessNoticeOp::exited, info.record.id, info.record.pid, ex.signaled, ex.code, 0, ""});
-        notified_exits_.insert({ep, info.record.id});
+        if (send_process_notice(active_held_pair_, srv,
+                                {interface::ProcessNoticeOp::exited, info.record.id, info.record.pid, ex.signaled, ex.code, 0, ""})
+                .ok()) {
+            (void)held_->mark_exit_delivered(info.record.id);
+        }
     }
 }
 

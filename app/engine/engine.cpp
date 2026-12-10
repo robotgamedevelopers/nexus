@@ -619,6 +619,16 @@ void rasterize_rendered_frame(
 // ---------------------------------------------------------------------------
 
 
+class VaultTurnStreamRedactor final : public drivers::TurnStreamRedactor {
+public:
+    explicit VaultTurnStreamRedactor(const vault::Redactor& redactor) : stream_(redactor) {}
+    std::string feed(std::string_view chunk) override { return stream_.feed(chunk); }
+    std::string finish() override { return stream_.finish(); }
+
+private:
+    vault::StreamRedactor stream_;
+};
+
 class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
 public:
     explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
@@ -754,6 +764,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     wall_plan_ = wall::build_plan(wall_spec, host_caps);
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
+    // Note: held_mgr_->open() currently starts with an empty held table (live cross-restart adoption
+    // waits on core/held table persistence); on full restart, adopt_swap() terminates any surviving
+    // orphan child PIDs, marks them lost without auto-restarting, and queues ended-work notices.
     held_mgr_ = std::make_unique<core::held::Manager>();
     if (Status hs = held_mgr_->open(); !hs.ok()) {
         for (const auto& bad : bad_seat_reasons) {
@@ -762,17 +775,32 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
         return hs;
     }
+    core::held::Epoch held_ep = 0;
+    if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
-    jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
+    jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     for (const auto& bad : bad_seat_reasons) {
         (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
                                   "vault.seat.unusable", "refused", bad.second);
     }
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, nullptr, nullptr,
-                                                  nullptr, shared_redactor_.get());
-    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
-    (void)owned_ledger_->load();
+    jobs_ended_store_ = std::make_unique<A2EndedWorkStore>(*store_);
+    jobs_record_store_ = std::make_unique<A2JobStore>(*store_);
+    jobs_timer_store_ = std::make_unique<A2TimerStore>(*store_);
+    jobs_owned_store_ = std::make_unique<A2OwnedStore>(*store_);
+    jobs_reserve_store_ = std::make_unique<A2ReserveStore>(*store_);
+    ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
+    if (Status es = ended_work_->load(); !es.ok()) return es;
+    job_mgr_ = std::make_unique<jobs::JobManager>(
+        *held_mgr_, *jobs_clock_, *jobs_audit_, jobs_record_store_.get(), nullptr, cfg_.jobs_wall,
+        ended_work_.get(), shared_redactor_.get());
+    if (Status js = job_mgr_->adopt_swap(); !js.ok()) return js;
+    timer_wheel_ = std::make_unique<jobs::TimerWheel>(*jobs_clock_, *jobs_audit_, jobs_timer_store_.get());
+    if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
+    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
+    if (Status os = owned_ledger_->load(); !os.ok()) return os;
+    reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
+    if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges::GitPolicy git_pol;
     git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
     edges::PlaysConfig plays_cfg;
@@ -786,6 +814,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    drivers_->set_turn_redactor_factory(
+        [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
+            return std::make_unique<VaultTurnStreamRedactor>(*r);
+        });
     if (!drivers_->corrupt_sessions().empty()) {
         auto scrub_str = [&](std::string_view sv) -> std::string {
             return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
@@ -834,6 +866,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
     }
 
+    // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
+    // to the submitting AI via BusEngine so no lost job goes unreported.
+    (void)deliver_pending_ended_work_notices();
+
     // A10: SessionCursorEngine over A2 Store
     cursor_ = std::make_unique<sync::SessionCursorEngine>(*store_);
     if (const auto cs = cursor_->open(is_restart_recovery); !cs.is_ok()) {
@@ -872,11 +908,69 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
+    // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
+    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
+    // engine reloads and runs before every game call, and the human's checkout.
+    bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
+    // whatever a root is named: checked by canonical path in the broker.
+    if (!cfg_.repo_root.empty()) {
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
+    }
+    bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
     return Status{};
+}
+
+std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
+    if (!ended_work_ || !bus_) return 0;
+    std::size_t delivered = 0;
+    const auto all_sessions = ended_work_->all();
+    const auto all_jobs = job_mgr_ ? job_mgr_->list() : std::vector<jobs::JobRecord>{};
+    for (const auto& st : all_sessions) {
+        if (st.pending_lines.empty() && st.updates.empty() && st.later_updates.empty()) continue;
+        std::uint64_t notice_id = 0;
+        std::string block;
+        bool has_notice = false;
+        if (!ended_work_->write_notice(st.session_id, notice_id, block, has_notice).ok() || !has_notice) {
+            continue;
+        }
+        // Resolve recipient AI: prefer st.session_id directly, falling back to the submitting job's principal.
+        std::string target_ai = st.session_id;
+        bus::SendRequest req;
+        req.from_ai = "system";
+        req.to = target_ai;
+        req.subject = "ended-work:" + st.session_id;
+        req.body = block;
+        auto rc = bus_->send(req);
+        if (!rc.status.ok) {
+            for (const auto& jr : all_jobs) {
+                if (jr.session_id == st.session_id && !jr.principal.empty() && jr.principal != target_ai) {
+                    req.to = jr.principal;
+                    rc = bus_->send(req);
+                    if (rc.status.ok) break;
+                }
+            }
+        }
+        if (rc.status.ok) {
+            const Status ma = ended_work_->mark_pipe_arrived(st.session_id);
+            if (!ma.ok()) {
+                std::fprintf(stderr, "nexus engine: mark_pipe_arrived failed for %s: %s\n",
+                             st.session_id.c_str(), ma.what.c_str());
+            }
+            const Status cn = ended_work_->confirm_notice(st.session_id, notice_id);
+            if (!cn.ok()) {
+                std::fprintf(stderr, "nexus engine: confirm_notice failed for %s (%llu): %s\n",
+                             st.session_id.c_str(), static_cast<unsigned long long>(notice_id), cn.what.c_str());
+            }
+            ++delivered;
+        }
+    }
+    return delivered;
 }
 
 void UnifiedServerEngine::close() {
@@ -890,6 +984,9 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (drivers_) {
+        drivers_->set_turn_redactor_factory(nullptr);
     }
     if (bus_) {
         bus_->set_redactor(nullptr);
