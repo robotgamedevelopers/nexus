@@ -48,8 +48,9 @@ struct ProcInfo {
 
 #if defined(__linux__)
 
-// The process's effective uid, from /proc/<pid>/status (world readable). Not the owner of /proc/<pid>: that is root
-// for a process that is not dumpable, such as the reaper, which would hide it from the walk.
+// The process's effective uid, from /proc/<pid>/status (world readable), not from the owner of a /proc entry: the
+// entries of a process that is not dumpable, such as the reaper, are root's (on Linux 7.0 the files in /proc/<pid>, not
+// the directory itself), so an owner check would hang on how a kernel treats that directory.
 bool euid_of(const std::string& dir, uid_t& out) {
     std::ifstream f(dir + "/status");
     std::string line;
@@ -479,7 +480,7 @@ bool install_reaper_guard(pid_t reaper) {
     (void)::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     // Not dumpable, before the CLI exists: the kernel then refuses ptrace access to the reaper's memory
     // (/proc/<reaper>/mem, process_vm_writev, pidfd_getfd, process_madvise) to any process without CAP_SYS_PTRACE,
-    // whatever Yama's ptrace_scope. Its /proc entries become root's; list_procs reads the uid from status instead.
+    // whatever Yama's ptrace_scope. Its /proc/<pid>/* files become root's; list_procs reads the uid from status.
     if (::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) ::_exit(124);
     // No PR_SET_PDEATHSIG here: it fires when the forking *thread* ends, and a host may start a session from a
     // thread that then exits. The loop below watches getppid() instead.

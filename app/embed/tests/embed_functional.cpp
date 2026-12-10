@@ -632,12 +632,12 @@ void test_reaper_cannot_be_killed() {
     CHECK(said("vm_writev0", EPERM));   // the filter's rule (without it: 0, a write the kernel let through to the check)
     CHECK(said("vm_readv0", EPERM));
     CHECK(said("vm_writev", EPERM));
-    CHECK(!said("mem", 0));             // /proc/<reaper>/mem never opens for writing
+    CHECK(report.find(" mem=0 ") == std::string::npos); // /proc/<reaper>/mem never opens for writing
     CHECK(::kill(reaper, 0) == 0); // the reaper lives
-    // The reaper is not dumpable: its /proc entry is root's (under a non-root host), and the walk still finds it.
+    // The reaper is not dumpable: its /proc/<pid>/mem is root's (under a non-root host), and the walk still finds it.
     if (::geteuid() != 0) {
         struct stat rs{};
-        CHECK(::stat(("/proc/" + std::to_string(reaper)).c_str(), &rs) == 0 && rs.st_uid != ::geteuid());
+        CHECK(::stat(("/proc/" + std::to_string(reaper) + "/mem").c_str(), &rs) == 0 && rs.st_uid != ::geteuid());
     }
     {
         const auto live = s->tree->alive();
