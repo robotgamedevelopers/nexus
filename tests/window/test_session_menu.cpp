@@ -608,6 +608,37 @@ void clickOnTheSelectedTabOpensTheMenu() {
     CHECK(w.transcriptHas("first"));
 }
 
+// Each row's light is in the colour the AI's cursor is drawn in (Glenn, 2026-12-10: "the circle should correspond to the
+// cursor color for the AI, blue, red or grey"): at work, busy or in its tools, the scanner's blue; down, the cursor's
+// red; stopped, grey. Plant: colour a row in tools by cursor_working (the orange no cursor draws), and Working's light
+// differs from Busy's.
+void eachLightIsItsCursorsColour() {
+    Window w({{1, "tools"}, {2, "busy"}, {3, "down"}, {4, "stopped"}});
+    w.activity[1] = sync::Activity::Working;
+    w.activity[2] = sync::Activity::Busy;
+    w.activity[3] = sync::Activity::Down;
+    w.publish();
+    w.frames(2);
+    w.click(w.tabNode("rowan"));
+    CHECK((w.rows() == std::vector<std::string>{"stopped", "down", "busy", "tools"}));
+    if (w.view.sessionMenu.rowNodes.size() != 4) return;
+    const auto light = [&](std::size_t row) {
+        const PrLayoutNode dot = prLayoutNodeFirstChild(w.tree, w.view.sessionMenu.rowNodes[row]);
+        const auto record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, dot));
+        return PrColor(prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background);
+    };
+    const auto same = [](PrColor a, PrColor b) {
+        return std::fabs(a.r - b.r) < 0.01f && std::fabs(a.g - b.g) < 0.01f && std::fabs(a.b - b.b) < 0.01f;
+    };
+    const PrColor blue = PrColor(prColor16FromColor(rgb(w.look.transcriptStyle.scannerInk.value_or(w.look.tabs.selectedFill))));
+    const PrColor grey = PrColor(prColor16FromColor(rgb(w.look.tabs.ink)));
+    CHECK(same(light(3), blue));                        // in its tools: the scanner's blue, as the cursor draws it
+    CHECK(same(light(2), blue));                        // busy: the same blue
+    const PrColor red = light(1);
+    CHECK(red.r > red.g + 0.2f && red.r > red.b + 0.2f); // down: the cursor's red
+    CHECK(same(light(0), grey));                        // stopped: grey
+}
+
 // A click on a row shows that session, its transcript and its own draft; the menu closes; nothing is sent but the
 // window's view of it. Plant: show the row under the press, not the lift (or drop swapDraft from Mirror::show).
 void clickOnARowShowsIt() {
@@ -3233,6 +3264,7 @@ int main(int argc, char** argv) {
     oneSessionNoMenuNoName();
     theTabIsTheAINameAlone();
     clickOnTheSelectedTabOpensTheMenu();
+    eachLightIsItsCursorsColour();
     clickOnARowShowsIt();
     keysPickAndEscapeCloses();
     aClickOffTheMenuCloses();
