@@ -621,8 +621,13 @@ bool Hub::mergeStep(const std::string& ai) {
     // The one summary pass runs in its own session: it ends when its turn does, with the AI's text as the summary.
     const auto* t = store_.find(m.summary);
     if (t == nullptr) {
-        m.why = "the summary pass's session was closed before it answered.";
-        mergeFailed(ai, m, m.run.fail());
+        // The person archived or closed the pass's session: no real error (docs/merge.md 7), so nothing archived comes
+        // back (Command-L alone loads one). The merge ends with no summary, as /clear ends it.
+        m.run.makeFresh();
+        mergeRecord(m, kDone);
+        logQuiet(m.made, ai, "merge ended with no summary: the summary pass's session was closed before it answered");
+        if (store_.find(m.made) != nullptr) mergeRelease(m.made);
+        merges_.erase(ai);
         return true;
     }
     const auto act = activity_.find(m.summary);
