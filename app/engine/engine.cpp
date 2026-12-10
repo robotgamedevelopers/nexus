@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 
 #include "app/starlark/json_lite.h"
+#include "core/crypto/pq_sign.h"
 #include "core/vendor/rescue_font/rescue_font.h"
 #include "core/window/window.h"
 
@@ -15,7 +16,10 @@
 #include <thread>
 
 #if !defined(_WIN32)
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <cerrno>
 #endif
 
 namespace nexus::app::engine {
@@ -1424,6 +1428,25 @@ const NexusAppManifest* unified_engine_manifest() noexcept {
     return &kManifest;
 }
 
+Status resolve_state_dir(const std::string& given, const char* env_dir, const char* app_root, std::string& out) {
+    namespace fs = std::filesystem;
+    // Under core the state lives beside core's home: NEXUS_APP_ROOT is <root>/core and the store <root>/store, where
+    // the cutover put it (~/.nexus/core -> ~/.nexus). No throwaway store: with no state dir, refuse.
+    fs::path p(given);
+    std::string from = "--state-dir";
+    if (p.empty() && env_dir && *env_dir) p = env_dir, from = "NEXUS_ENGINE_STATE_DIR";
+    if (p.empty() && app_root && *app_root) p = fs::path(app_root) / "..", from = "the parent of NEXUS_APP_ROOT";
+    if (p.empty())
+        return Status{Code::invalid, 0, "no durable state dir (core's NEXUS_APP_ROOT, --state-dir or "
+                                        "NEXUS_ENGINE_STATE_DIR); refusing a throwaway store"};
+    const fs::path q = p.lexically_normal();
+    if (!q.is_absolute() || q == q.root_path())
+        return Status{Code::invalid, 0, from + " must be an absolute path that is not a filesystem root, not '" +
+                                            p.string() + "'"};
+    out = q.string();
+    return Status{};
+}
+
 int run_unified_l6_side(
     core::interface::Side side,
     NexusAppRunOptions* options,
@@ -1440,10 +1463,6 @@ int run_unified_l6_side(
     }
 
     EngineConfig cfg = in_cfg;
-    if (cfg.state_dir.empty()) {
-        const char* env_dir = std::getenv("NEXUS_ENGINE_STATE_DIR");
-        if (env_dir && env_dir[0] != '\0') cfg.state_dir = env_dir;
-    }
     if (cfg.repo_root.empty()) {
         const char* env_root = std::getenv("NEXUS_REPO_ROOT");
         if (env_root && env_root[0] != '\0') cfg.repo_root = env_root;
@@ -1467,12 +1486,11 @@ int run_unified_l6_side(
     runtime::AppHost host(hcfg);
 
     if (side == core::interface::Side::server) {
-        if (cfg.state_dir.empty()) {
-#if !defined(_WIN32)
-            cfg.state_dir = "/tmp/nexus-engine-l6-" + std::to_string(::getpid());
-#else
-            cfg.state_dir = "nexus-engine-l6-state";
-#endif
+        if (Status rs = resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
+                                          std::getenv("NEXUS_APP_ROOT"), cfg.state_dir);
+            !rs.ok()) {
+            write_opt_error(options, "nexus_app_run_server: " + rs.what);
+            return static_cast<int>(rs.code);
         }
         UnifiedServerEngine server_eng(cfg);
         if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
@@ -1590,13 +1608,129 @@ private:
 
 }  // namespace
 
+Status check_link_bind_address(const std::string& host) {
+    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
+        return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
+                                         "address), never a wildcard: '" + host + "' would take packets from every network"};
+    }
+    if (!core::link::udp_address_usable(host)) {
+        return Status{Code::invalid, 0, "the link's bind address '" + host + "' is not an IPv4 or IPv6 address"};
+    }
+    return Status{};
+}
+
+namespace {
+
+// A file holding a key is the owner's alone: refused if group or others may read or write it.
+Status check_owner_only(const std::string& path) {
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) return Status{Code::not_found, errno, path + ": " + std::strerror(errno)};
+    if ((st.st_mode & 077) != 0) {
+        char mode[8];
+        std::snprintf(mode, sizeof mode, "%03o", static_cast<unsigned>(st.st_mode & 0777));
+        return Status{Code::invalid, 0, path + " holds a link key, so it is the owner's alone (0600); it is " + mode +
+                                            ": chmod 600 it"};
+    }
+#else
+    (void)path;
+#endif
+    return Status{};
+}
+
+}  // namespace
+
+Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out, bool* created) {
+    out.clear();
+    if (created != nullptr) *created = false;
+    std::string bytes;
+    const Status rs = core::platform::read_file(path, 64, bytes);
+    if (rs.code == Code::not_found) {
+        std::vector<std::uint8_t> key(core::link::kAes256KeyBytes);
+        if (Status gs = core::platform::random_bytes(key.data(), key.size()); !gs.ok()) return gs;
+        if (Status ws = core::platform::durable_replace(path, key.data(), key.size()); !ws.ok()) {
+            core::link::secure_zero(key.data(), key.size());
+            return ws;
+        }
+        out = std::move(key);
+        if (created != nullptr) *created = true;
+        return Status{};
+    }
+    if (!rs.ok()) return rs;
+    if (Status ps = check_owner_only(path); !ps.ok()) {
+        core::link::secure_zero(bytes.data(), bytes.size());
+        return ps;
+    }
+    if (bytes.size() != core::link::kAes256KeyBytes) {
+        core::link::secure_zero(bytes.data(), bytes.size());
+        return Status{Code::invalid, 0, path + " is not a 32-byte link key; it is never replaced by nexus (a new key "
+                                            "means every window bootstraps again): move it aside to make a new one"};
+    }
+    out.assign(bytes.begin(), bytes.end());
+    core::link::secure_zero(bytes.data(), bytes.size());
+    return Status{};
+}
+
+Status open_client_epoch_store(const std::string& state_dir, const std::vector<std::uint8_t>& key,
+                               core::link::FileEpochStore& out) {
+    const std::string path = state_dir + "/link-client.adopted";
+    std::string salted = "nexus-link-client-adopted 1 ";
+    salted.append(key.begin(), key.end());
+    const std::string record = "nexus-link-client-adopted 1 " +
+                               core::crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(salted.data()), salted.size()) + "\n";
+    core::link::secure_zero(salted.data(), salted.size());
+    std::string found;
+    const Status rs = core::platform::read_file(path, 256, found);
+    if (!rs.ok() && rs.code != Code::not_found) return rs;
+    const bool first = rs.code == Code::not_found;
+    if (!first && found != record) {
+        return Status{Code::invalid, 0, path + " records another link key (or does not parse); the client's epochs are never "
+                                            "reset (that could send a nonce twice): move the client's state directory aside "
+                                            "only for a new key"};
+    }
+    // First adoption: the epoch file is made first, then the record, so a crash between leaves a store and no record,
+    // which the next start adopts again with nothing reset.
+    const auto es = core::link::FileEpochStore::open(state_dir + "/link-client.epochs", key, first, out);
+    if (!es.ok()) return Status{Code::invalid, 0, es.what};
+    return first ? core::platform::durable_replace(path, record.data(), record.size()) : Status{};
+}
+
+Status read_connect_file(const std::string& path, core::link::ConnectInfo& out) {
+    out = core::link::ConnectInfo{};
+    std::string text;
+    if (Status rs = core::platform::read_file(path, 4096, text); !rs.ok()) return rs;
+    Status result = check_owner_only(path);
+    if (result.ok()) {
+        if (const auto ps = core::link::parse_connect(text, out); !ps.ok()) {
+            result = Status{Code::invalid, 0, path + ": " + ps.what};
+        }
+    }
+    core::link::secure_zero(text.data(), text.size());
+    return result;
+}
+
 int run_ssp_server_loop(
     UnifiedServerEngine& engine,
     const std::string& bind_host,
     std::uint16_t bind_port,
     const std::vector<std::uint8_t>& key,
     const std::string& ready_file,
-    std::int64_t max_ms) {
+    std::int64_t max_ms,
+    const std::string& state_dir,
+    bool key_is_new,
+    bool print_connect) {
+    if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
+        std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
+        return 2;
+    }
+    // The link's epochs and floor for this key, kept in the state directory across restarts (CoreLinkEpoch.tla):
+    // without them a restarted server would send its nonces again under the same key. The file is made with the key
+    // (key_is_new) and is refused missing under an older one.
+    core::link::FileEpochStore epochs;
+    if (const auto es = core::link::FileEpochStore::open(state_dir + "/link.epochs", key, key_is_new, epochs); !es.ok()) {
+        std::fprintf(stderr, "SSP epoch store: %s\n", es.what.c_str());
+        return 1;
+    }
     core::link::Aes256OcbCipher cipher;
     if (const auto cs = core::link::Aes256OcbCipher::create(key, cipher); !cs.ok()) {
         std::fprintf(stderr, "SSP cipher error: %s\n", cs.what.c_str());
@@ -1608,18 +1742,25 @@ int run_ssp_server_loop(
         return 1;
     }
 
-    const std::string connect_line = core::link::format_connect_line(udp.local_port(), key);
-    std::printf("%s\n", connect_line.c_str());
+    std::string connect_line = core::link::format_connect_line(udp.local_port(), key);
+    if (print_connect) std::printf("%s", connect_line.c_str());
+    else std::printf("nexus-engine ssp-server: listening on %s port %u\n", bind_host.c_str(), static_cast<unsigned>(udp.local_port()));
     std::fflush(stdout);
     if (!ready_file.empty()) {
-        std::ofstream ofs(ready_file, std::ios::binary | std::ios::trunc);
-        ofs << connect_line << "\n";
+        const auto ws = core::platform::durable_replace(ready_file, connect_line.data(), connect_line.size());  // 0600
+        core::link::secure_zero(connect_line.data(), connect_line.size());
+        if (!ws.ok()) {
+            std::fprintf(stderr, "SSP ready file: %s\n", ws.what.c_str());
+            return 1;
+        }
     }
+    core::link::secure_zero(connect_line.data(), connect_line.size());
 
     core::link::SessionOptions sopts;
     sopts.role = core::link::Role::server;
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
+    sopts.epochs = &epochs;
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
@@ -1686,6 +1827,16 @@ Status run_ssp_client_e2e(
     bool send_shutdown,
     SspClientReport& out_report) {
     out_report = SspClientReport{};
+    if (client_cfg.state_dir.empty()) {
+        return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
+    }
+    std::error_code dir_ec;
+    std::filesystem::create_directories(client_cfg.state_dir, dir_ec);
+    if (dir_ec) return Status{Code::os, dir_ec.value(), "ssp-client: " + client_cfg.state_dir + ": " + dir_ec.message()};
+    core::link::FileEpochStore epochs;
+    if (const auto es = open_client_epoch_store(client_cfg.state_dir, key, epochs); !es.ok()) {
+        return Status{Code::os, 0, "ssp-client epoch store: " + es.what};
+    }
 
     std::string resolved_ip;
     if (const auto rs = core::link::resolve_host_address(server_host, resolved_ip); !rs.ok()) {
@@ -1707,6 +1858,7 @@ Status run_ssp_client_e2e(
     sopts.peer = core::link::Endpoint{resolved_ip, server_port};
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
+    sopts.epochs = &epochs;
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
 
     core::link::ChannelId mcp_cid = 0;

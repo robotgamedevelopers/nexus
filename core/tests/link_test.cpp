@@ -166,9 +166,11 @@ void test_post_quantum_keys_and_connect_parse() {
     SimNetwork net;
     SimPort port(net, true);
     Weak128Cipher weak;
+    link::MemoryEpochStore weak_epochs;
     link::SessionOptions opt;
     opt.role = link::Role::client;
     opt.peer = net.server_ep;
+    opt.epochs = &weak_epochs;
     link::Session weak_sess(opt, weak, port, clock);
     CHECK(weak_sess.tick().code == link::Code::invalid);
 }
@@ -196,6 +198,36 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     // 128-bit SSH cipher refused
     mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes128-gcm@openssh.com\n"}};
     CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+
+    // #1082 H-02: no ssh connection sharing on either argv.
+    for (const auto* argv : {&r_argv, &b_argv}) {
+        CHECK(has_arg_prefix(*argv, "ControlMaster=no"));
+        CHECK(has_arg_prefix(*argv, "ControlPersist=no"));
+        CHECK(has_arg_prefix(*argv, "ControlPath=none"));
+    }
+    // #1082 C-07: exact token lists. A classical KEX beside a PQ one, a PQ name with a suffix, a weak cipher beside a
+    // strong one, or no lists at all: each refused.
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms curve25519-sha256,mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256-evil\nciphers aes256-gcm@openssh.com\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com,blowfish-cbc\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256,\nciphers aes256-gcm@openssh.com\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms sntrup761x25519-sha512,mlkem768x25519-sha256\n"
+                          "ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com\n"},
+                      {0, "NEXUS CONNECT 61234 " + link::encode_key(std::vector<std::uint8_t>(32, 0x44)) + "\n"}};
+    CHECK_LINK_OK(link::bootstrap(opts, clock, mock, res));
+
+    // #1082 M-03: a copy of ConnectInfo assigned over another leaves the copy's key, not a mix.
+    link::ConnectInfo a, b;
+    a.port = 1; a.key.assign(32, 0x11);
+    b.port = 2; b.key.assign(32, 0x22);
+    b = a;
+    CHECK(b.port == 1 && b.key == a.key);
 
     // Valid PQ KEX + 256-bit ciphers + 256-bit session key succeeds
     std::vector<std::uint8_t> k32(32, 0x55);
@@ -226,6 +258,14 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     hang_opts.extra_remote_args = {"--fake-ssh-hang"};
     hang_opts.timeout_ms = 80;
     CHECK(link::bootstrap(hang_opts, link::system_clock(), link::process_command_runner(), pres).code == link::Code::timeout);
+
+    // #1082 H-02: a child that closes its output and lives on is waited for within the deadline, not for ever.
+    link::BootstrapOptions closed_opts = p_opts;
+    closed_opts.extra_remote_args = {"--fake-ssh-close-hang"};
+    closed_opts.timeout_ms = 150;
+    const std::int64_t t0 = link::system_clock().now_ms();
+    CHECK(link::bootstrap(closed_opts, link::system_clock(), link::process_command_runner(), pres).code == link::Code::timeout);
+    CHECK(link::system_clock().now_ms() - t0 < 1500);  // the child sleeps 3 s
 }
 
 void test_codec_and_fragment_assembly() {
@@ -353,11 +393,14 @@ void test_session_aes256_ocb_roam_outage_and_security() {
     c_opt.heartbeat_ms = 500;
     c_opt.outage_threshold_ms = 2000;
     c_opt.observer = &c_obs;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
 
     link::SessionOptions s_opt = c_opt;
     s_opt.role = link::Role::server;
     s_opt.peer = link::Endpoint{};
     s_opt.observer = &s_obs;
+    s_opt.epochs = &s_epochs;
 
     link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
 
@@ -448,12 +491,17 @@ void test_session_aes256_ocb_roam_outage_and_security() {
         es_opt.observer = nullptr;
         ec_opt.peer = enet.server_ep;
         es_opt.peer = link::Endpoint{};
+        link::MemoryEpochStore ec_epochs, es_epochs;
+        ec_opt.epochs = &ec_epochs;
+        es_opt.epochs = &es_epochs;
         link::Session ecli(ec_opt, ec_c, ec_port, eclk), esrv(es_opt, es_c, es_port, eclk);
         link::ChannelId ech = 0;
         CHECK_LINK_OK(ecli.open_channel("edge", ech));
         CHECK_LINK_OK(ecli.tick());
         CHECK_LINK_OK(esrv.tick());
-        CHECK(!enet.captured_c2s.empty() && esrv.rx_highest_seq() == 1);
+        const std::uint64_t base = ecli.tx_epoch() << link::kCounterBits;  // the layout: epoch high, counter from 1
+        CHECK(ecli.tx_epoch() == 1 && ecli.boot_epoch() == 1);
+        CHECK(!enet.captured_c2s.empty() && esrv.rx_highest_seq() == base + 1);
         const RelayPacket seq1_pkt = enet.captured_c2s[0];
         for (int i = 0; i < 32; ++i) {
             CHECK_LINK_OK(ecli.write_channel(ech, "x", 1));
@@ -463,7 +511,7 @@ void test_session_aes256_ocb_roam_outage_and_security() {
             std::string d; link::ChannelStatus cst;
             if (esrv.channel_status(ech, cst)) (void)esrv.read_channel_string(ech, 256, d);
         }
-        CHECK(esrv.rx_highest_seq() == 65);
+        CHECK(esrv.rx_highest_seq() == base + 65);
         const std::uint64_t pre = esrv.replay_drops();
         enet.to_server.push_back(seq1_pkt);
         CHECK_LINK_OK(esrv.tick());
@@ -503,9 +551,12 @@ void test_real_udp_loopback_roam() {
     c_opt.peer = srv_ep;
     c_opt.initial_rto_ms = 30;
     c_opt.max_rto_ms = 120;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
     link::SessionOptions s_opt = c_opt;
     s_opt.role = link::Role::server;
     s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
 
     link::Session client(c_opt, c_cipher, cli_port, link::system_clock());
     link::Session server(s_opt, s_cipher, srv_sock, link::system_clock());
@@ -645,12 +696,13 @@ void test_slice1_aurora_hardening() {
         c_opt.role = link::Role::client;
         c_opt.peer = net.server_ep;
         c_opt.outage_threshold_ms = 1000;
-        c_opt.boot_epoch = link::Session::mint_boot_epoch();
+        link::MemoryEpochStore c_epochs, s_epochs;  // one per machine: the restarted client shares the first's
+        c_opt.epochs = &c_epochs;
 
         link::SessionOptions s_opt = c_opt;
         s_opt.role = link::Role::server;
         s_opt.peer = link::Endpoint{};
-        s_opt.boot_epoch = link::Session::mint_boot_epoch();
+        s_opt.epochs = &s_epochs;
         s_opt.observer = &s_obs;
 
         link::Session client1(c_opt, c1_cip, c_port, clk), server(s_opt, s_cip, s_port, clk);
@@ -691,13 +743,12 @@ void test_slice1_aurora_hardening() {
         CHECK_LINK_OK(server.read_channel_string(ch1, 1024, got1));
         CHECK(got1 == "-roam");
 
-        // 8b) One-sided client restart with fresh mint_boot_epoch() MUST NOT wedge replay window or SSP state num!
+        // 8b) One-sided client restart, its epoch from the same store, MUST NOT wedge replay window or SSP state num!
         link::Aes256OcbCipher c2_cip;
         CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c2_cip));
-        link::SessionOptions c2_opt = c_opt;
-        c2_opt.boot_epoch = link::Session::mint_boot_epoch();
-        CHECK(c2_opt.boot_epoch > c_opt.boot_epoch);
-        link::Session client2(c2_opt, c2_cip, c_port, clk);
+        link::Session client2(c_opt, c2_cip, c_port, clk);
+        CHECK(client2.boot_epoch() > client1.boot_epoch());
+        CHECK(client2.tx_seq() > client1.tx_seq());
         link::ChannelId ch2 = 0;
         CHECK_LINK_OK(client2.open_channel("restarted", ch2));
         CHECK_LINK_OK(client2.write_channel(ch2, "fresh-epoch", 11));
@@ -712,6 +763,271 @@ void test_slice1_aurora_hardening() {
         CHECK_LINK_OK(server.tick());
         CHECK(s_obs.has(link::Step::replay_drop));
     }
+}
+
+// Ported from Emma's #1082 (emma/core-l4-connection, 917671e5) by meaning onto the compacted link: her test, with
+// the epoch stores the link now needs and the server ticked until each window ack is out (v2 batches them).
+void test_budget_omitted_control_and_reordered_ack() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x42);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+
+    // Tight max_diff_bytes forces opens/closes/acks and chunks across packets with intentional drops
+    link::SessionOptions c_opt;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.max_diff_bytes = 64;
+    c_opt.rx_window_bytes = 256;
+    c_opt.initial_rto_ms = 50;
+    c_opt.max_rto_ms = 200;
+    c_opt.pacing_ms = 5;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    link::ChannelId c1 = 0, c2 = 0, c3 = 0;
+    CHECK_LINK_OK(client.open_channel("bulk", c1));
+    CHECK_LINK_OK(client.open_channel("ctrl2", c2));
+    CHECK_LINK_OK(client.open_channel("win3", c3));
+    std::string bulk(400, 'B');
+    CHECK_LINK_OK(client.write_channel(c1, bulk.data(), bulk.size()));
+    CHECK_LINK_OK(client.write_channel(c2, "bye", 3));
+    CHECK_LINK_OK(client.close_channel(c2));
+    CHECK_LINK_OK(client.write_channel(c3, std::string(256, 'W').data(), 256));
+
+    // Drop the first c2s packet (carrying initial opens), then pump with advances
+    CHECK_LINK_OK(client.tick());
+    CHECK(!net.to_server.empty());
+    net.to_server.pop_front();
+    clock.advance(60);
+    pump(client, server, clock, 40, 20);
+
+    std::string got1, got2, got3;
+    for (int i = 0; i < 10; ++i) {
+        std::string tmp;
+        CHECK_LINK_OK(server.read_channel_string(c1, 512, tmp));
+        got1 += tmp;
+        CHECK_LINK_OK(server.read_channel_string(c3, 512, tmp));
+        got3 += tmp;
+        pump(client, server, clock, 2, 10);
+    }
+    CHECK_LINK_OK(server.read_channel_string(c2, 64, got2));
+    std::string eof2;
+    CHECK(server.read_channel_string(c2, 64, eof2).code == link::Code::closed);
+    CHECK(got1 == bulk && got2 == "bye" && got3.size() == 256);
+
+    // After draining c3 rx_ready (avail=0 -> 256), server ack MUST reopen client peer_window so more data flows!
+    CHECK_LINK_OK(client.write_channel(c3, "after-window", 12));
+    pump(client, server, clock, 20, 20);
+    std::string got3b;
+    CHECK_LINK_OK(server.read_channel_string(c3, 64, got3b));
+    CHECK(got3b == "after-window");
+
+    // Monotonic per-channel peer_window guard against reordered older ChannelAck packet
+    // Fill server rx_ready to 256 (window = 0), capture server Packet A, drain server rx_ready, emit Packet B (window = 256),
+    // deliver Packet B first, then deliver stale Packet A, and confirm client window remains 256.
+    CHECK_LINK_OK(client.write_channel(c3, std::string(256, 'F').data(), 256));
+    pump(client, server, clock, 12, 15);
+    net.to_client.clear();
+    // Server now has rx_ready = 256 (avail = 0) and should send Packet A on heartbeat or duplicate trigger
+    CHECK_LINK_OK(client.write_channel(c3, "probe", 5));
+    // Force client transmit even if peer_window == 0 or wait for Packet A via server read/ack cycle:
+    // Read 200B so avail=200 (Packet A), then read 56B (avail=256, Packet B), reorder Packet B ahead of Packet A!
+    std::string tmp_drop;
+    // v2's link batches window acks (an ack goes when the window opens past half, or after 25 ms with it dirty), so
+    // the server is ticked until each ack is out rather than once.
+    auto next_server_packet = [&]() {
+        for (int i = 0; i < 100 && net.to_client.empty(); ++i) {
+            clock.advance(30);
+            CHECK_LINK_OK(server.tick());
+        }
+        CHECK(!net.to_client.empty());
+        RelayPacket p = net.to_client.empty() ? RelayPacket{} : net.to_client.back();
+        net.to_client.clear();
+        return p;
+    };
+    CHECK_LINK_OK(server.read_channel_string(c3, 128, tmp_drop));
+    CHECK(tmp_drop.size() == 128);
+    RelayPacket pkt_a = next_server_packet();
+
+    CHECK_LINK_OK(server.read_channel_string(c3, 128, tmp_drop));
+    CHECK(tmp_drop.size() == 128);
+    RelayPacket pkt_b = next_server_packet();
+
+    net.to_client.push_back(pkt_b);
+    CHECK_LINK_OK(client.tick());  // Deliver newer Packet B (window = 256)
+    net.to_client.push_back(pkt_a);
+    CHECK_LINK_OK(client.tick());  // Deliver older Packet A (window = 128, smaller!)
+
+    // Write 200 bytes cleanly exceeding stale Packet A's window (128); block s2c ACKs so ONLY pkt_b's 256B window lets them flow!
+    std::string over200(200, 'M');
+    CHECK_LINK_OK(client.write_channel(c3, over200.data(), over200.size()));
+    for (int i = 0; i < 12; ++i) {
+        clock.advance(10);
+        CHECK_LINK_OK(client.tick());
+        CHECK_LINK_OK(server.tick());
+        net.to_client.clear();
+    }
+    std::string got_over;
+    CHECK_LINK_OK(server.read_channel_string(c3, 512, got_over));
+    CHECK(got_over.find(over200) != std::string::npos);
+}
+
+// #1082 C-04, the part v2 lacked: controls left out of a full instruction are sent again at the pacing interval, and the
+// next instruction starts with the first one left out, so no channel's open, ack or close waits an RTO or starves
+// behind the channels before it.
+void test_omitted_controls_paced_and_fair() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x24);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+    link::MemoryEpochStore c_epochs, s_epochs;
+    link::SessionOptions c_opt;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.max_diff_bytes = 64;  // two opens of a 20-byte name, at most, in one instruction
+    c_opt.initial_rto_ms = 400;
+    c_opt.pacing_ms = 5;
+    c_opt.heartbeat_ms = 2000;
+    c_opt.epochs = &c_epochs;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    std::vector<link::ChannelId> ids(8);
+    for (auto& id : ids) CHECK_LINK_OK(client.open_channel("channel-with-a-name", id));
+    std::int64_t elapsed = 0;
+    for (; elapsed < 2000 && server.channels().size() < ids.size(); elapsed += 5) {
+        CHECK_LINK_OK(client.tick());
+        CHECK_LINK_OK(server.tick());
+        clock.advance(5);
+    }
+    CHECK(server.channels().size() == ids.size());
+    CHECK(elapsed < 200);  // well under one RTO (400 ms), let alone one for each instruction the opens need
+}
+
+// #1082's RTO-versus-heartbeat livelock: Emma's test, with epoch stores. v2's link already keeps a retransmit
+// deadline per channel that a heartbeat does not move (5b89d433, from emma/core-chaos), so it passes unchanged.
+void test_rto_not_starved_by_frequent_heartbeat() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x5A);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+
+    // Configure max_rto_ms (240ms) > heartbeat_ms (40ms): heartbeats MUST NOT postpone pending RTO!
+    link::SessionOptions c_opt;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.initial_rto_ms = 60;
+    c_opt.max_rto_ms = 240;
+    c_opt.heartbeat_ms = 40;
+    c_opt.outage_threshold_ms = 2000;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    link::ChannelId id = 0;
+    CHECK_LINK_OK(client.open_channel("hb-rto", id));
+    pump(client, server, clock, 4, 20);
+
+    // Drop the initial transmission of "recover-me" during outage while client ticks every 40ms (backing off RTO > 40ms)
+    net.outage = true;
+    CHECK_LINK_OK(client.write_channel(id, "recover-me", 10));
+    for (int i = 0; i < 12; ++i) { clock.advance(45); CHECK_LINK_OK(client.tick()); }
+    CHECK(client.rto_ms() > c_opt.heartbeat_ms);
+
+    // End outage and tick at 45ms (< 240ms RTO!): heartbeat fires repeatedly, MUST still let RTO fire & deliver!
+    net.outage = false;
+    std::string rx;
+    for (int i = 0; i < 30 && rx.size() < 10; ++i) {
+        clock.advance(45);
+        CHECK_LINK_OK(client.tick());
+        CHECK_LINK_OK(server.tick());
+        std::string tmp;
+        CHECK_LINK_OK(server.read_channel_string(id, 64, tmp));
+        rx += tmp;
+    }
+    CHECK(rx == "recover-me");
+}
+
+// #1082 H-05: Emma's test, with epoch stores. 64 channels opened, used and closed both ways leave no channel
+// behind, and a late open of a retired id is refused.
+void test_channel_retirement_and_tombstone() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x3C);
+    link::Aes256OcbCipher c_cipher, s_cipher, ref_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, ref_cipher));
+
+    link::SessionOptions c_opt;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.initial_rto_ms = 20;
+    c_opt.max_rto_ms = 80;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    link::ChannelId last_id = 0;
+    for (int i = 0; i < 64; ++i) {
+        link::ChannelId id = 0;
+        CHECK_LINK_OK(client.open_channel("ephem", id));
+        last_id = id;
+        CHECK_LINK_OK(client.write_channel(id, "ok", 2));
+        CHECK_LINK_OK(client.close_channel(id));
+        pump(client, server, clock, 6, 10);
+        std::string rx, end;
+        CHECK_LINK_OK(server.read_channel_string(id, 32, rx));
+        CHECK(rx == "ok");
+        CHECK(server.read_channel_string(id, 32, end).code == link::Code::closed);  // v2: a channel retires once its user read its end
+        CHECK_LINK_OK(server.close_channel(id));
+        pump(client, server, clock, 6, 10);
+        CHECK(client.read_channel_string(id, 32, end).code == link::Code::closed);
+        pump(client, server, clock, 2, 10);
+    }
+    pump(client, server, clock, 20, 30);  // the last acks of the last close
+    CHECK(client.channels().empty() && server.channels().empty());
+
+    // A stale/late WireChannelOpen for a retired channel ID MUST be rejected by tombstone ring
+    link::WireDiff zombie;
+    zombie.opens.push_back({last_id, "zombie"});
+    std::vector<std::uint8_t> db, ib, frame, pkt;
+    CHECK_LINK_OK(link::encode_diff(zombie, db));
+    link::WireInstruction inst{link::kProtocolVersion, 0, server.rx_state_num() + 1, 0, 0, db, {}};
+    CHECK_LINK_OK(link::encode_instruction(inst, ib));
+    std::vector<std::vector<std::uint8_t>> frames;
+    CHECK_LINK_OK(link::slice_fragments(99999, 100, 0, ib, 1100, frames));
+    CHECK(frames.size() == 1);
+    CHECK_LINK_OK(ref_cipher.seal(server.rx_highest_seq() + 10, frames[0].data(), frames[0].size(), pkt));
+    net.to_server.push_back(RelayPacket{net.client_ep, net.server_ep, std::move(pkt)});
+    CHECK_LINK_OK(server.tick());
+    CHECK(server.channels().empty());
 }
 
 }  // namespace
@@ -729,6 +1045,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Permission denied\n");
             return 255;
         }
+        if (arg.find("--fake-ssh-close-hang") != std::string::npos) {
+            std::fclose(stdout);
+            std::fclose(stderr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+            return 0;
+        }
         if (arg.find("--fake-ssh-hang") != std::string::npos) {
             std::this_thread::sleep_for(std::chrono::milliseconds(800));
             return 0;
@@ -741,6 +1063,10 @@ int main(int argc, char** argv) {
     test_session_aes256_ocb_roam_outage_and_security();
     test_real_udp_loopback_roam();
     test_slice1_aurora_hardening();
+    test_budget_omitted_control_and_reordered_ack();
+    test_omitted_controls_paced_and_fair();
+    test_rto_not_starved_by_frequent_heartbeat();
+    test_channel_retirement_and_tombstone();
 
     return check::finish("link");
 }

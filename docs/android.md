@@ -11,7 +11,8 @@ On a Linux machine with CMake, Ninja, the Android NDK r30, rustup with the Andro
 qemu's user mode (`qemu-aarch64`, Ubuntu's `qemu-user`) to run the tests:
 
 ```sh
-cmake -S . -B build-android -G Ninja \
+# Legacy v1 Android client (for v2 core cross-compile, configure core/ directly: cmake -S core ...)
+cmake -S . -B build-android -G Ninja -DNEXUS_V1_LEGACY=ON \
   -DCMAKE_TOOLCHAIN_FILE=<ndk>/build/cmake/android.toolchain.cmake \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-android -j "$(nproc)"

@@ -112,6 +112,31 @@ bool wait_until_ms(int timeout_ms, Pred&& pred) {
     return pred();
 }
 
+// `boot` spawns `core run` in its own process group with a lifeline on stdin. Killing `boot_proc`
+// closes the lifeline, after which `core run` tears down asynchronously and releases `/supervisor.lock`.
+// Wait for every core lock to clear so subsequent `install` / `place-app` calls never race teardown.
+// On POSIX, send SIGTERM (what launchd/systemd send) and wait ONLY for `boot` to exit:
+// `boot` itself must gracefully stop and reap `core run` so every lock is already free on return.
+bool stop_boot_graceful(platform::Process& boot_proc, const std::string& core_home) {
+    platform::ExitStatus bex{};
+    if (!boot_proc.running()) return true;
+#if defined(_WIN32)
+    (void)boot_proc.kill_group();
+    if (!boot_proc.wait(bex).ok()) return false;
+    return wait_until_ms(5000, [&]() {
+        for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock"}) {
+            bool held = false; std::int64_t pid = 0;
+            if (!platform::read_lock_holder_pid(core_home + lk, held, pid).ok() || held) return false;
+        }
+        return true;
+    });
+#else
+    (void)core_home;
+    if (!boot_proc.soft_terminate().ok()) return false;
+    return boot_proc.wait(bex).ok() && !bex.signaled && bex.code == 0;
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -256,10 +281,11 @@ int main() {
                    file_has(core_home + "/app_ran.server", r_srv) && trim_line(r_srv) == app_hash &&
                    file_has(core_home + "/app_ran.window", r_win) && trim_line(r_win) == app_hash;
         });
-        platform::ExitStatus bex{};
-        if (boot_proc.running()) {
-            (void)boot_proc.kill_group();
-            (void)boot_proc.wait(bex);
+        CHECK(stop_boot_graceful(boot_proc, core_home));
+        for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock"}) {
+            bool h = false; std::int64_t pid = 0;
+            CHECK_OK(platform::read_lock_holder_pid(core_home + lk, h, pid));
+            CHECK(!h);
         }
         CHECK(ready);
     }
@@ -310,10 +336,11 @@ int main() {
                    file_has(core_home + "/app_ran.server", r_srv) && trim_line(r_srv) == app_hash &&
                    file_has(core_home + "/app_ran.window", r_win) && trim_line(r_win) == app_hash;
         });
-        platform::ExitStatus bex{};
-        if (boot_proc.running()) {
-            (void)boot_proc.kill_group();
-            (void)boot_proc.wait(bex);
+        CHECK(stop_boot_graceful(boot_proc, core_home));
+        for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock"}) {
+            bool h = false; std::int64_t pid = 0;
+            CHECK_OK(platform::read_lock_holder_pid(core_home + lk, h, pid));
+            CHECK(!h);
         }
         CHECK(recovered);
     }
@@ -337,6 +364,10 @@ int main() {
         CHECK(sc_text.find("/apps/") == std::string::npos && sc_text.find("/cores/") == std::string::npos);
 
         CmdResult pa = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds", seeds}, clean_env);
+        if (pa.status.signaled || pa.status.code != 0 || trim_line(pa.out) != app_hash) {
+            std::fprintf(stderr, "place-app failed (sig=%d code=%d out='%s' err='%s')\n",
+                         pa.status.signaled ? 1 : 0, pa.status.code, trim_line(pa.out).c_str(), pa.err.c_str());
+        }
         CHECK(!pa.status.signaled && pa.status.code == 0 && trim_line(pa.out) == app_hash);
 
         CmdResult pa_ref = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds", seeds},

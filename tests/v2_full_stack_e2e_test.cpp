@@ -499,6 +499,7 @@ void run_whole_stack_3tier_e2e(
 
     ae::EngineConfig client_cfg;
     client_cfg.repo_root = repo_root;
+    client_cfg.state_dir = base_dir + "/ssp-client-state";
     client_cfg.viewport_w = 800;
     client_cfg.viewport_h = 500;
     ae::SspClientReport ssp_rep;
