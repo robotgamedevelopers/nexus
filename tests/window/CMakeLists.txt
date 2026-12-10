@@ -23,6 +23,17 @@ foreach(plant test_platform_priority.mm client_reload_mac.py)
     set_tests_properties(window_unit_display_guard_planted_${plantName} PROPERTIES LABELS unit)
 endforeach()
 
+# No toolkit dialogs (dialog_guard_scan.cmake): in src/ nothing names Prax's titled dialog, its command palette or the
+# old dialogCard, and prKitModal is called once, inside modalLayer. The planted copy (a prKitDialog and a second
+# prKitModal at the end of a file) must be found.
+add_test(NAME window_unit_dialog_guard COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dialog_guard_scan.cmake)
+set_tests_properties(window_unit_dialog_guard PROPERTIES LABELS unit)
+add_test(NAME window_unit_dialog_guard_planted COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -DPLANT=src/frame_host.cpp -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dialog_guard_planted
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dialog_guard_scan.cmake)
+set_tests_properties(window_unit_dialog_guard_planted PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)

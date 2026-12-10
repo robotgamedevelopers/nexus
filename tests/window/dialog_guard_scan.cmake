@@ -103,7 +103,8 @@ if(builder STREQUAL "")
     message(FATAL_ERROR "dialog guard scan: src/view.cpp has no modalLayer calling prKitModal: the one modal builder is "
         "gone; toolkit dialogs:\n  ${names}")
 endif()
-if(NOT found STREQUAL "")
+list(LENGTH found uses)
+if(uses GREATER 0)
     string(REPLACE ";" "\n  " names "${found}")
     message(FATAL_ERROR "dialog guard scan: a toolkit dialog outside the one modal builder (Glenn, 2026-12-05: \"I want "
         "these to stop being created. They are gross.\", \"They do not match the style of nexus.\"). Draw it with "
