@@ -461,6 +461,9 @@ tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSo
 # conversation holding it blue (StopMeansGrey), /stop all stopping the shown session only (StopAllEndsEvery), and a
 # finished job's declaration never released (FinishedReleased).
 tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
+# The same safety with the harness's own timers, which the stop ends with the harness's process (Glenn, 2026-12-10), on
+# one session: with two it nears the 60 s cap.
+tlc_test(tlc_stop_grey_harness StopGrey StopGreyHarness.cfg pass)
 # Its liveness apart (FinishedReleased, BlankSlateGoesGrey): with the safety in one cfg it outruns the 60 s cap.
 tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
 tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
@@ -491,13 +494,15 @@ tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesse
 # Stay stopped (Glenn, 2026-12-09: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
 # you."): while the AI is stopped no turn opens but by the person (NoTurnWhileStopped), rejected when its own self-wake
 # or another AI's message opens one; grey iff nothing runs while stopped or out of credits (StoppedGreyIffNotLive),
-# rejected when a held declaration or wake, or what is pending while out of credits, shows the AI at work; and mail held
+# rejected when a held declaration or wake, or what is pending while out of credits, shows the AI at work, or when a
+# timer the AI set in its harness's own process outlives the stop and fires (Glenn, 2026-12-10); and mail held
 # while stopped is given once the person prompts (HeldMailGiven, on one session).
 tlc_test(tlc_stop_grey_mail_live StopGrey StopGreyMailLive.cfg pass)
 foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_opens;PeerOpens;action;NoTurnWhileStopped"
         "decl_holds_blue;DeclHoldsBlue;invariant;StoppedGreyIffNotLive"
         "out_shows_working;OutShowsWorking;invariant;StoppedGreyIffNotLive"
-        "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped")
+        "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped"
+        "harness_timer_fires;HarnessTimerFires;action;NoTurnWhileStopped")
     list(GET row 0 slug)
     list(GET row 1 part)
     list(GET row 2 kind)

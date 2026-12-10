@@ -40,6 +40,7 @@ import type {
 import { accountsDir, type Account } from './account.js';
 import { claudeTmpOf } from './env.js';
 import { decide, type Resolve } from './egress.js';
+import { laterWorkRefusal } from './later-work.js';
 import { rootToolRefusal } from './roots.js';
 import { kSandboxBinVariable } from './tools.js';
 
@@ -926,7 +927,8 @@ export function rootHooks(aiDir: string, home: string, realpath: (p: string) => 
                     ? input.tool_input as Record<string, unknown> : {};
                 let why: string | undefined;
                 try {
-                    why = rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath);
+                    why = laterWorkRefusal(input.tool_name, toolInput)
+                        ?? rootToolRefusal(input.tool_name, toolInput, input.cwd === '' ? aiDir : input.cwd, aiDir, home, realpath);
                 } catch (e) {
                     why = `nexus could not check this call (${e instanceof Error ? e.message : String(e)}), so it is refused`;
                 }
@@ -956,7 +958,8 @@ export function wallHooks(wall: Wall, cwd: string, home: string, fs: WallFs = re
                 let why: string | undefined;
                 try {
                     const at = input.cwd === '' ? cwd : input.cwd;
-                    why = rootToolRefusal(input.tool_name, toolInput, at, cwd, home, (p) => fs.realpath(p))
+                    why = laterWorkRefusal(input.tool_name, toolInput)
+                        ?? rootToolRefusal(input.tool_name, toolInput, at, cwd, home, (p) => fs.realpath(p))
                         ?? toolRefusal(input.tool_name, toolInput, wall, at, home, fs, limit);
                 } catch (e) {
                     // A call the hook cannot judge is refused, never let through.

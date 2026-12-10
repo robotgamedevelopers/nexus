@@ -90,12 +90,23 @@ words written into the stopped turn that the harness never took in are dropped w
 (unsent) bubbles and drafts are untouched. A stop never clears, compacts or resets the conversation's context. Another
 AI's messages and wakes stay held, not dropped (`sync::keptByStop` and `kStopHoldsPeerMail` in `src/sync/stop_rule.h`,
 the one place that decides it). An archive's own stop (Command-W) says `archive` to a server whose Hello names
-`stop-blank` and stops that session's turn alone, so closing one tab of several still stops no AI. `/close all` stops
-each busy session with the blank slate's per-session stop (`Hub::blankSession`), its queue dropped (the coordinator,
-2026-12-10, under Glenn's "...or I go /stop all, I expect the same blank slate after all tabs are closed"; this
-supersedes #1293's "its queue kept"), and archives it at once, its background programs ending with it and nothing
-carried to the ledger, but leaves the AI itself as it was, as docs/merge.md says (models/StopGrey.tla `BlankSlateEmpty`,
-`BlankSlateGoesGrey`; models/TurnStop.tla `StopClearsQueue`).
+`stop-blank` and stops that session's turn alone, so closing one tab of several still stops no AI. The harness's own
+tasks and timers go too (Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for the session
+being stopped, they are cleared on /stop"): what a harness keeps in its own process (Claude Code's session crons,
+`/loop` wakeups, background Bash and Monitor tasks and sub-agents; Codex's, Grok's, Muse's and Antigravity's own) ends
+with that process, so the stop ends the session's driver at its first idle point (`Supervisor::retire`, `endAfterStop_`:
+at once when idle, else at the stopped turn's done), its leftover process groups with it, and the next prompt starts a
+fresh one with `--resume` of the same harness session, so the context survives
+(`supervisor_unit_blank_slate_ends_the_harness`, `ais_functional_stop`; models/StopGrey.tla `htimer`, witness
+`WStopGreyHarnessTimerFires`). What would outlive the process is refused before it is made: Claude Code's durable crons
+(`CronCreate` with `durable: true`, kept in the project's `.claude/scheduled_tasks.json`) and `RemoteTrigger` (run on
+Anthropic's side), by the Claude driver's hook (`drivers/claude/src/later-work.ts`); a session cron or nexus's own
+timers do the same work and the stop clears them. `/close all` stops each busy session with the blank slate's
+per-session stop (`Hub::blankSession`), its queue dropped (the coordinator, 2026-12-10, under Glenn's "...or I go /stop
+all, I expect the same blank slate after all tabs are closed"; this supersedes #1293's "its queue kept"), and archives
+it at once, its background programs ending with it and nothing carried to the ledger, but leaves the AI itself as it
+was, as docs/merge.md says (models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`; models/TurnStop.tla
+`StopClearsQueue`).
 
 ### Stay stopped
 

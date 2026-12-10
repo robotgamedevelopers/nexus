@@ -1188,9 +1188,19 @@ person's runs after a stop until the person types again; the window's held (unse
 stop never clears, compacts or resets the conversation's context. Another AI's messages and wakes stay held, not dropped
 (`sync::keptByStop` and `kStopHoldsPeerMail` in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
 stop (Command-W) says `archive` to a server whose Hello names `stop-blank` and stops that session's turn alone, so
-closing one tab of several still stops no AI. Models: `BlankSlateEmpty` and `BlankSlateGoesGrey` in models/StopGrey.tla
-and `StopClearsQueue` in models/TurnStop.tla, with a reversed witness for each thing the blank slate clears and for the
-plain stop as it was.
+closing one tab of several still stops no AI. The harness's own tasks and timers go too (Glenn, 2026-12-10: "If the AI
+has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop"): what a
+harness keeps in its own process (Claude Code's session crons, `/loop` wakeups, background Bash and Monitor tasks and
+sub-agents; Codex's, Grok's, Muse's and Antigravity's own) ends with that process, so the stop ends the session's driver
+at its first idle point (`Supervisor::retire`, `endAfterStop_`: at once when idle, else at the stopped turn's done), its
+leftover process groups with it, and the next prompt starts a fresh one with `--resume` of the same harness session, so
+the context survives (`supervisor_unit_blank_slate_ends_the_harness`, `ais_functional_stop`; models/StopGrey.tla
+`htimer`, witness `WStopGreyHarnessTimerFires`). What would outlive the process is refused before it is made: Claude
+Code's durable crons (`CronCreate` with `durable: true`, kept in the project's `.claude/scheduled_tasks.json`) and
+`RemoteTrigger` (run on Anthropic's side), by the Claude driver's hook (`drivers/claude/src/later-work.ts`); a session
+cron or nexus's own timers do the same work and the stop clears them. Models: `BlankSlateEmpty` and `BlankSlateGoesGrey`
+in models/StopGrey.tla and `StopClearsQueue` in models/TurnStop.tla, with a reversed witness for each thing the blank
+slate clears and for the plain stop as it was.
 
 Stay stopped. Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
 you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop this AI now." /

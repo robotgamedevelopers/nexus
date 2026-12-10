@@ -195,6 +195,10 @@ void test('the hook answers deny with the reason, and nothing for a call it lets
     const denied = await hook({ ...base, tool_name: 'Read', tool_input: { file_path: token } }, 'u', { signal });
     assert.deepEqual((denied as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, 'deny');
     assert.deepEqual(await hook({ ...base, tool_name: 'Read', tool_input: { file_path: 'notes.md' } }, 'u', { signal }), {});
+    // Later work no stop could clear (later-work.ts): a durable cron is refused here as in the admin's hook.
+    const durable = await hook({ ...base, tool_name: 'CronCreate', tool_input: { cron: '0 9 * * *', prompt: 'p', durable: true } },
+        'u', { signal });
+    assert.deepEqual((durable as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, 'deny');
 });
 
 // WebFetch runs in Claude's own process, outside the sandbox and the proxy: the hook judges its host as the proxy does,
