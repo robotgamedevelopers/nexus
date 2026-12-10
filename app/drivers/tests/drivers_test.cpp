@@ -545,7 +545,7 @@ void test_credits_reset_at_hold_and_auto_wake() {
     cfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
-    CHECK(mgr->submit_prompt("10", "hello").is_ok());
+    CHECK(mgr->submit_prompt("10", "hello", nullptr, false).is_ok());
     // Report UsageLimit with reset_at = 2000s (2,000,000 ms).
     {
         proto::Error ue;
@@ -590,9 +590,9 @@ void test_one_turn_child_separation_and_ended_work_return() {
 
         // Turn 1 opens; prompt 2 queues instead of overlapping (OneTurn).
         std::uint64_t t1 = 0, t2 = 99;
-        CHECK(mgr->submit_prompt("42", "first", &t1).is_ok());
+        CHECK(mgr->submit_prompt("42", "first", &t1, false).is_ok());
         CHECK(t1 == 1 && mgr->session("42")->open_turn == 1);
-        CHECK(mgr->submit_prompt("42", "second", &t2).is_ok());
+        CHECK(mgr->submit_prompt("42", "second", &t2, false).is_ok());
         CHECK(t2 == 0 && mgr->session("42")->open_turn == 1 && mgr->session("42")->queue.size() == 1);
         CHECK(!mgr->all_turns_quiet(Harness::Mock));
 
@@ -625,7 +625,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
     CHECK(mgr2->handle_driver_crash("42", "killed mid turn").is_ok());
     CHECK(mgr2->session("42")->return_owed >= 1);
     CHECK(mgr2->admin_start("42", true, 2000).is_ok());
-    CHECK(mgr2->submit_prompt("42", "third").is_ok());
+    CHECK(mgr2->submit_prompt("42", "third", nullptr, false).is_ok());
     CHECK(seen_writes.back().find("possibly repeated") != std::string::npos);
 
     // Explicit Done(Ok) confirms delivery and clears return_owed; background child stays non-turn.
@@ -825,7 +825,7 @@ void test_real_os_subprocess_cli() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
     CHECK(mgr->start_driver("1").is_ok());
 
-    CHECK(mgr->submit_prompt("1", "real subprocess ping").is_ok());
+    CHECK(mgr->submit_prompt("1", "real subprocess ping", nullptr, false).is_ok());
     for (int i = 0; i < 50 && mgr->session("1")->open_turn != 0; ++i) {
         CHECK(mgr->poll_session("1", 50, static_cast<std::uint64_t>(1000 + i)).is_ok());
     }
@@ -853,7 +853,7 @@ void test_real_os_subprocess_cli() {
     CHECK(mgr_swapped->session("1")->return_owed == 0);
     CHECK(mgr_swapped->driver_pid("1") == orig_pid);
 
-    CHECK(mgr_swapped->submit_prompt("1", "post-swap ping").is_ok());
+    CHECK(mgr_swapped->submit_prompt("1", "post-swap ping", nullptr, false).is_ok());
     for (int i = 0; i < 50 && mgr_swapped->session("1")->open_turn != 0; ++i) {
         CHECK(mgr_swapped->poll_session("1", 50, static_cast<std::uint64_t>(2000 + i)).is_ok());
     }
@@ -1349,7 +1349,7 @@ void test_codex_generated_image_staging_and_adapter() {
     sc.project_dir = cwd.string();
     sc.include_project_tools = false;
     CHECK(mgr->create_or_update_session(sc).is_ok());
-    CHECK(mgr->submit_prompt("codex-1", "make a poster").is_ok());
+    CHECK(mgr->submit_prompt("codex-1", "make a poster", nullptr, false).is_ok());
     CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
     CHECK(mgr->session("codex-1")->open_turn == 0);
     const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
@@ -1469,7 +1469,7 @@ void test_r244_antigravity_quota_usage_update_and_usage_report() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     CHECK(mgr->apply_antigravity_quota_json("agy-u1", cloud_code_json, 1796500000000ULL).is_ok());
-    CHECK(mgr->submit_prompt("agy-u1", "report usage").is_ok());
+    CHECK(mgr->submit_prompt("agy-u1", "report usage", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"usage_update","used":42000,"size":1000000,"cost":{"currency":"USD","amount":0.0},"usage":{"inputTokens":12000,"outputTokens":850,"cachedTokens":9000}}}})");
     host.enqueue_stdout_all(
@@ -1515,7 +1515,7 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     cfg.project_dir = tmp.path.string();
     cfg.include_project_tools = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
-    CHECK(mgr->submit_prompt("agy-seal", "write a long reply").is_ok());
+    CHECK(mgr->submit_prompt("agy-seal", "write a long reply", nullptr, false).is_ok());
 
     // Stream first partial chunk (held in `growing_text`, unsealed).
     host.enqueue_stdout_all(
@@ -1569,7 +1569,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     // 1. Direct human prompt with zero tools and zero text MUST still surface ErrorCode::Harness!
-    CHECK(mgr->submit_prompt("agy-silent", "Hello Emma").is_ok());
+    CHECK(mgr->submit_prompt("agy-silent", "Hello Emma", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Agent executor error: model output must contain either output text or tool calls"}})");
     CHECK(mgr->poll_session("agy-silent", 0, 1000).is_ok());
@@ -1600,7 +1600,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
 
     // 4. Direct human prompt AFTER a tool call executed + standalone whitespace-only reply filtering:
     const std::size_t tr_before = mgr->session("agy-silent")->transcript.size();
-    CHECK(mgr->submit_prompt("agy-silent", "Send bus ack and stop").is_ok());
+    CHECK(mgr->submit_prompt("agy-silent", "Send bus ack and stop", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  \\n\\t  \"}}}}");
     host.enqueue_stdout_all(
@@ -1616,7 +1616,7 @@ void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
     CHECK(mgr->session("agy-silent")->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
 
     // 5. Whitespace on a CONTINUED chunk (after mid-turn command cut) MUST be preserved verbatim!
-    CHECK(mgr->submit_prompt("agy-silent", "Stream with cut").is_ok());
+    CHECK(mgr->submit_prompt("agy-silent", "Stream with cut", nullptr, false).is_ok());
     host.enqueue_stdout_all(
         R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Word1"}}}})");
     CHECK(mgr->poll_session("agy-silent", 0, 5000).is_ok());
@@ -1683,7 +1683,7 @@ void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
 
     // 1. P0 (id: 3) opens, spawns background subagent, replies, and parks waiting on subagent at t=1300ms.
     std::uint64_t turn_id = 0;
-    CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id).is_ok());
+    CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id, false).is_ok());
     CHECK(prompt_writes.size() == 1);
 
     host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-1"}})");
@@ -2052,7 +2052,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
         std::uint64_t t1 = 0;
-        CHECK(mgr->submit_prompt("s1", "hello", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s1", "hello", &t1, false).is_ok());
         // Simulate mid-turn whitespace-only growing text before slash command: must be dropped!
         host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t1, "   \n\t  "}));
         CHECK(mgr->poll_session("s1", 0, 100).is_ok());
@@ -2231,7 +2231,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         }
         // Exhaust sib2 on shared-pro with pending wake:
         std::uint64_t t_sib2 = 0;
-        CHECK(mgr->submit_prompt("sib2", "work", &t_sib2).is_ok());
+        CHECK(mgr->submit_prompt("sib2", "work", &t_sib2, false).is_ok());
         { proto::Error le; le.turn = t_sib2; le.code = proto::ErrorCode::UsageLimit; le.resets_at = 9999; host.enqueue_stdout_all(proto::encode_driver_message(le)); }
         CHECK(mgr->poll_session("sib2", 0, 1000).is_ok());
         CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->driver_down &&
@@ -2239,7 +2239,7 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
 
         // Now sib1 on the SAME account answers cleanly -> clears sib2's OutOfCredits + driver_down + wakes sib2!
         std::uint64_t t_sib1 = 0;
-        CHECK(mgr->submit_prompt("sib1", "probe", &t_sib1).is_ok());
+        CHECK(mgr->submit_prompt("sib1", "probe", &t_sib1, false).is_ok());
         host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t_sib1, "credits back!"}));
         CHECK(mgr->poll_session("sib1", 0, 2000).is_ok());
         CHECK(!mgr->session("sib2")->credits.out());
@@ -2574,7 +2574,7 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
 
         std::uint64_t t1 = 0;
-        CHECK(mgr->submit_prompt("s-cred", "work", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s-cred", "work", &t1, false).is_ok());
         {
             proto::Error lim;
             lim.turn = t1;
@@ -2669,7 +2669,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             cfg.harness = Harness::Mock;
             cfg.binary = "/bin/mock";
             CHECK(mgr->create_or_update_session(cfg).is_ok());
-            CHECK(mgr->submit_prompt("s-restart", "before-restart").is_ok());
+            CHECK(mgr->submit_prompt("s-restart", "before-restart", nullptr, false).is_ok());
             store->abandon_lock_for_test();
         }
         mem.clean_reboot();
@@ -2699,7 +2699,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
     }
 
-    // 2. UsageLimit with NO resets_at (reset_at == 0): person prompt is allowed as the probe check (v1 OutOfCredits).
+    // 2. UsageLimit with NO resets_at (reset_at == 0) and NO fallback MUST still refuse (matches admin_start & AppDrivers.tla).
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
@@ -2713,7 +2713,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
-        CHECK(mgr->submit_prompt("s-ul0", "first").is_ok());
+        CHECK(mgr->submit_prompt("s-ul0", "first", nullptr, false).is_ok());
 
         proto::Error ue;
         ue.cause = "usage limit (no reset time)";
@@ -2726,8 +2726,39 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(mgr->session("s-ul0")->credits.reset_at() == 0);
 
         std::uint64_t t2 = 0;
-        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).is_ok());
-        CHECK(t2 == 2 && !mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 2);
+        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).code() ==
+              st::Status::Code::Refused);
+        CHECK(t2 == 0 && mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 0);
+    }
+
+    // 2b. Zero quota window (100% used, no fallback) while driver_down MUST refuse (matches admin_start & AppDrivers.tla).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-zero-quota", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h2", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-qz";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        cfg.account_has_fallback = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-qz", "first", nullptr, false).is_ok());
+
+        proto::MeterUpdate mu;
+        mu.quota.push_back(proto::Quota{300, 100, "", std::nullopt});
+        host.enqueue_stdout_all(proto::encode_driver_message(mu));
+        CHECK(mgr->poll_session("s-qz", 0, 1000ULL).is_ok());
+        CHECK(mgr->handle_driver_crash("s-qz", "crash-at-zero-quota").is_ok());
+        CHECK(mgr->session("s-qz")->driver_down);
+
+        std::uint64_t t2 = 0;
+        CHECK(mgr->submit_prompt("s-qz", "person-zero-quota", &t2, /*is_peer=*/false).code() ==
+              st::Status::Code::Refused);
+        CHECK(t2 == 0 && mgr->session("s-qz")->driver_down && mgr->session("s-qz")->open_turn == 0);
     }
 
     // 3. Done{outcome = Error}: driver process is still alive; person MUST NOT be locked out.
@@ -2744,7 +2775,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         cfg.harness = Harness::Mock;
         cfg.binary = "/bin/mock";
         CHECK(mgr->create_or_update_session(cfg).is_ok());
-        CHECK(mgr->submit_prompt("s-derr", "first").is_ok());
+        CHECK(mgr->submit_prompt("s-derr", "first", nullptr, false).is_ok());
 
         proto::Done dn;
         dn.turn = 1;
@@ -2754,7 +2785,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
         CHECK(!mgr->session("s-derr")->driver_down);
 
         std::uint64_t t2 = 0;
-        CHECK(mgr->submit_prompt("s-derr", "after-done-error", &t2).is_ok());
+        CHECK(mgr->submit_prompt("s-derr", "after-done-error", &t2, false).is_ok());
         CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
     }
 
@@ -2775,7 +2806,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             cfg.binary = "/bin/mock";
             cfg.account = kind == 0 ? "acct-si" : "acct-ul";
             CHECK(mgr->create_or_update_session(cfg).is_ok());
-            CHECK(mgr->submit_prompt(cfg.session_id, "first").is_ok());
+            CHECK(mgr->submit_prompt(cfg.session_id, "first", nullptr, false).is_ok());
 
             proto::Error er;
             er.turn = 1;
@@ -2785,7 +2816,7 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
             host.enqueue_stdout_all(proto::encode_driver_message(er));
             CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
 
-            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person").code() == st::Status::Code::Refused);
+            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person", nullptr, false).code() == st::Status::Code::Refused);
             CHECK(mgr->session(cfg.session_id)->open_turn == 0);
             CHECK(mgr->session(cfg.session_id)->driver_down);
         }

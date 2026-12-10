@@ -537,19 +537,29 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
     }
-    // A person's own prompt wakes a down driver unless genuinely held (sign-in hold or
-    // out-of-credits with a known reset_at and no fallback). With no reset_at (0), the
-    // person's prompt is the probe check (v1 OutOfCredits parity).
+    // A person's own prompt wakes a down driver using the exact same holds and quota
+    // checks as admin_start (sign_in_held, credits.out() without fallback even when
+    // reset_at == 0, and zero_quota_window without fallback all refuse).
     bool cleared_down = false;
-    if (!is_peer && rt.snap.driver_down && !rt.snap.sign_in_held) {
-        const bool has_fallback =
-            account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
-        const bool held_until_reset =
-            rt.snap.credits.out() && !has_fallback && rt.snap.credits.reset_at() > 0;
-        if (!held_until_reset) {
-            rt.snap.driver_down = false;
-            cleared_down = true;
-        }
+    if (!is_peer && rt.snap.driver_down) {
+        AdminStartCheckInput chk;
+        chk.is_requester_admin = true;
+        chk.driver_down = rt.snap.driver_down;
+        chk.sign_in_held = rt.snap.sign_in_held;
+        chk.credits_out = rt.snap.credits.holds(0, account_has_fallback_credits(
+                                                       rt.snap.config.harness,
+                                                       rt.snap.config.account_has_fallback)) ||
+                          rt.snap.credits.out();
+        chk.reset_at_s = rt.snap.credits.reset_at();
+        chk.harness = rt.snap.config.harness;
+        chk.account_has_fallback = rt.snap.config.account_has_fallback;
+        chk.model = rt.snap.config.model;
+        if (rt.snap.meter.has_value()) chk.quota = rt.snap.meter->quota;
+
+        Status cs = can_admin_start(chk);
+        if (!cs.is_ok()) return cs;
+        rt.snap.driver_down = false;
+        cleared_down = true;
     }
     Status os = open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
     if (!os.is_ok() && cleared_down) {

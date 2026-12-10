@@ -132,7 +132,7 @@ OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
     /\ ~signInHeld[s]
     /\ ~IsHeld(s)
-    /\ ~(quotaZero[s] /\ ~hasFallback[s])
+    /\ ~((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s])
     /\ IF Fault = "overlappingturns" THEN openTurns[s] <= 1 ELSE openTurns[s] = 0
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
