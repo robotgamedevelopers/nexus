@@ -148,12 +148,22 @@ public:
     std::string ci_conclusion = "success";
     std::vector<HttpRequest> seen;
 
-    Status probe_tls(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls) override {
+    struct MockSession final : public Session {
+        TlsHandshakeInfo tls;
+        explicit MockSession(TlsHandshakeInfo t) : tls(std::move(t)) {}
+    };
+    int connects = 0;
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        ++connects;
         out_tls = next_tls;
+        out_session = std::make_unique<MockSession>(next_tls);
         return Status{};
     }
 
-    Status request(const HttpRequest& req, HttpResponse& resp) override {
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
         seen.push_back(req);
         resp = HttpResponse{};
         resp.tls = next_tls;
@@ -630,6 +640,34 @@ void native_forge_pq_tls_ci_and_merge_gate() {
         CHECK_REFUSED(forge_plain.create_pr(emma, cpr, pr), Code::invalid);
         CHECK(http_plain.seen.empty());
         CHECK(plain_creds.token_calls == 0);
+    }
+
+    // 3c. Single-connection guarantee: each request opens ONE TLS session (no probe/request TOCTOU),
+    // and downgrading that session to classical TLS writes 0 bytes / fetches 0 tokens!
+    {
+        struct SingleConnDowngradeHttp final : public PqHttpsClient {
+            struct Sess final : public Session {};
+            int connects = 0;
+            int writes = 0;
+        protected:
+            Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                         std::unique_ptr<Session>& out_session) override {
+                ++connects;
+                out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+                out_session = std::make_unique<Sess>();
+                return Status{};
+            }
+            Status send_on_session(Session&, const HttpRequest&, HttpResponse&) override {
+                ++writes;
+                return Status{};
+            }
+        } dg_http;
+        StaticCreds dg_creds;
+        ForgeClient forge_dg(dg_http, dg_creds, audit);
+        CHECK_REFUSED(forge_dg.create_pr(emma, cpr, pr), Code::invalid);
+        CHECK(dg_http.connects == 1);
+        CHECK(dg_http.writes == 0);
+        CHECK(dg_creds.token_calls == 0);
     }
 
     // 4. Token redaction check on HTTP 500 response echoing auth header.

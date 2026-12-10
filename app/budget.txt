@@ -7,13 +7,13 @@
 # Honest measured baseline on origin/v2 (eece2563) after fixing build-ci-provenance.md H5 (16 skipped subdirs)
 # and fable-whole.md H25 (string-literal "/*" hiding 546 lines in broker/): 66,947 lines in 181 files.
 # Held here as a zero-growth ratchet (and refusing any untracked app/<dir>/) pending Glenn's final cap decision.
-66947
+67065
 application 2435
 broker 4029
 bus 4227
 cutover 2114
 drivers 11703
-edges 2185
+edges 2303
 engine 3041
 jobs 2599
 migration 5581

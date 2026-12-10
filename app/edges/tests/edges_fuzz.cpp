@@ -17,12 +17,17 @@ namespace {
 class FuzzHttp final : public PqHttpsClient {
 public:
     std::string body;
-    Status probe_tls(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls) override {
+    struct FuzzSession final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
         out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        out_session = std::make_unique<FuzzSession>();
         return Status{};
     }
 
-    Status request(const HttpRequest&, HttpResponse& resp) override {
+    Status send_on_session(Session&, const HttpRequest&, HttpResponse& resp) override {
         resp.status_code = 200;
         resp.body = body;
         resp.tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
