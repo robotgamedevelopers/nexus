@@ -402,18 +402,6 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     return persist_session(rt.snap);
 }
 
-Status DriverSessionManager::test_load_dirty_instructions(const std::string& session_id,
-                                                          std::string_view dirty_text) {
-    auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    if (!faults_.allow_dirty_instructions) {
-        return Status::refused("refused reading dirty uncommitted working-tree instructions without HEAD^{commit}");
-    }
-    it->second.startup_context = std::string(dirty_text);
-    it->second.snap.loaded_from_dirty_tree = true;
-    return Status::ok();
-}
-
 Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);

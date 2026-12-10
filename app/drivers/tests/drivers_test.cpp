@@ -887,6 +887,93 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+#if !defined(_WIN32)
+void test_posix_spawn_no_execvp_env_leak() {
+    // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
+    // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
+    // strip ambient loader/agent vars even if passed in spec.env.
+    ::setenv("FICTIONAL_PARENT_SECRET", "do-not-leak-9988", 1);
+    ::setenv("ANTHROPIC_API_KEY", "sk-ant-fictional-0000", 1);
+    ::setenv("SSH_AUTH_SOCK", "/tmp/fictional-agent.sock", 1);
+
+    auto host = make_os_process_host();
+    CHECK(host != nullptr);
+
+    // 1. Relative executable ("env") MUST be refused before fork — never execvp'd with parent environ.
+    {
+        HarnessLaunchSpec rel;
+        rel.argv = {"env"};
+        rel.env = {{"NEXUS_ALLOWED_VAR", "ok-123"}};
+        std::unique_ptr<ProcessHandle> proc;
+        const Status st = host->spawn(rel, {}, proc);
+        CHECK(!st.is_ok());
+        CHECK(proc == nullptr);
+    }
+
+    // 2. Absolute executable ("/usr/bin/env") runs strictly via execve with scrubbed spec.env only.
+    {
+        HarnessLaunchSpec abs;
+        abs.argv = {"/usr/bin/env"};
+        abs.env = {
+            {"NEXUS_ALLOWED_VAR", "ok-123"},
+            {"SSH_AUTH_SOCK", "/tmp/spec-agent.sock"},
+            {"LD_LIBRARY_PATH", "/tmp/fictional-ld"},
+            {"DYLD_INSERT_LIBRARIES", "/tmp/fictional-dyld"},
+        };
+        std::unique_ptr<ProcessHandle> proc;
+        CHECK(host->spawn(abs, {}, proc).is_ok());
+        CHECK(proc != nullptr);
+        std::vector<std::string> lines;
+        for (int i = 0; i < 50; ++i) {
+            std::vector<std::string> batch;
+            bool eof = false;
+            (void)proc->read_lines(50, batch, eof);
+            for (auto& l : batch) lines.push_back(std::move(l));
+            if (eof || proc->poll_exit().exited) break;
+        }
+        bool saw_allowed = false;
+        bool saw_leak = false;
+        for (const auto& l : lines) {
+            if (l == "NEXUS_ALLOWED_VAR=ok-123") saw_allowed = true;
+            if (l.rfind("FICTIONAL_PARENT_SECRET=", 0) == 0 ||
+                l.rfind("ANTHROPIC_API_KEY=", 0) == 0 ||
+                l.rfind("SSH_AUTH_SOCK=", 0) == 0 ||
+                l.rfind("LD_LIBRARY_PATH=", 0) == 0 ||
+                l.rfind("DYLD_INSERT_LIBRARIES=", 0) == 0) {
+                saw_leak = true;
+            }
+        }
+        CHECK(saw_allowed);
+        CHECK(!saw_leak);
+    }
+
+    // 3. Absolute nonexistent binary fails cleanly with exit 127 (no PATH fallback).
+    {
+        HarnessLaunchSpec missing;
+        missing.argv = {"/nonexistent/nexus-fictional-bin"};
+        missing.env = {{"NEXUS_ALLOWED_VAR", "ok-123"}};
+        std::unique_ptr<ProcessHandle> proc;
+        CHECK(host->spawn(missing, {}, proc).is_ok());
+        CHECK(proc != nullptr);
+        ProcessExit ex;
+        for (int i = 0; i < 50; ++i) {
+            std::vector<std::string> ignored;
+            bool eof = false;
+            (void)proc->read_lines(20, ignored, eof);
+            ex = proc->poll_exit();
+            if (ex.exited) break;
+        }
+        CHECK(ex.exited);
+        CHECK(ex.status.value_or(-1) == 127);
+    }
+
+    ::unsetenv("FICTIONAL_PARENT_SECRET");
+    ::unsetenv("ANTHROPIC_API_KEY");
+    ::unsetenv("SSH_AUTH_SOCK");
+    std::printf("  PASS test_posix_spawn_no_execvp_env_leak\n");
+}
+#endif
+
 
 std::string test_b64_encode(const std::vector<std::uint8_t>& bytes) {
     static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -2988,6 +3075,9 @@ int main(int argc, char** argv) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
         test_h3_large_prompt_and_write_failure_rollback();
+#if !defined(_WIN32)
+        test_posix_spawn_no_execvp_env_leak();
+#endif
     }
 
     CHECK(g_checks.load() > 0);
