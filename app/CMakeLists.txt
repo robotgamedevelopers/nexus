@@ -271,6 +271,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        if(NOT WIN32)
+            add_executable(app_engine_no_debug_crash_test tests/engine_no_debug_crash_test.cpp)
+            target_link_libraries(app_engine_no_debug_crash_test PRIVATE nexus_core_interface nexus_core_platform)
+            target_include_directories(app_engine_no_debug_crash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_no_debug_crash_test PRIVATE
+                NEXUS_NDC_ENGINE_BIN="$<TARGET_FILE:nexus-engine>")
+            target_compile_options(app_engine_no_debug_crash_test PRIVATE ${app_warnings})
+            add_dependencies(app_engine_no_debug_crash_test nexus-engine)
+            add_test(NAME app_engine_no_debug_crash_test COMMAND app_engine_no_debug_crash_test)
+            set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        endif()
     endif()
 endif()
 

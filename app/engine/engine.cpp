@@ -1410,9 +1410,6 @@ public:
             core::interface::Channel reply = ch;
             return host_.send_channel(conn_, reply);
         }
-        if (ch.name == "nexus.debug.crash") {
-            std::_Exit(137);
-        }
         if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
             const std::string req_str(reinterpret_cast<const char*>(ch.payload.data()), ch.payload.size());
             const std::string resp_str = eng_.handle_rpc("emma", req_str);
@@ -1491,9 +1488,6 @@ public:
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
             return host_.send_channel(conn_, reply);
-        }
-        if (ch.name == "nexus.debug.crash") {
-            std::_Exit(137);
         }
         if (ch.name == "nexus.window.render") {
             std::vector<std::uint8_t> rgba;
