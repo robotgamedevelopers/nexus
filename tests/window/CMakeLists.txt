@@ -288,6 +288,14 @@ if(NEXUS_SERVER_PARTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Undo close for terminal tabs (src/terminal_undo.h): which closed terminal Command-Shift-T brings back, and when a
+# kept shell ends, with time as an argument. Pure logic, on every platform.
+add_executable(nexus_terminal_undo_tests test_terminal_undo.cpp)
+target_compile_options(nexus_terminal_undo_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_terminal_undo_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME terminal_undo_unit COMMAND nexus_terminal_undo_tests)
+set_tests_properties(terminal_undo_unit PROPERTIES LABELS unit)
+
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
 add_executable(nexus_terminal_launch_tests test_terminal_launch.cpp)
@@ -595,6 +603,14 @@ if(NEXUS_WINDOW)
     add_test(NAME window_functional_prompt_follow COMMAND nexus_input_tests --prompt-follow)
     set_tests_properties(window_functional_prompt_follow PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_input_slow PROPERTIES LABELS functional TIMEOUT 60)
+
+    # Undo close's rekey on the real desktop terminals (test_terminal_rekey.cpp): every map keyed by the tab's id moves,
+    # the start thread's too. No shell starts; a probe fills the maps. No clock, no socket.
+    add_executable(nexus_terminal_rekey_tests test_terminal_rekey.cpp)
+    target_compile_options(nexus_terminal_rekey_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_rekey_tests PRIVATE nexus_terminals)
+    add_test(NAME terminal_rekey_unit COMMAND nexus_terminal_rekey_tests)
+    set_tests_properties(terminal_rekey_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # A terminal tab with a real shell on a pseudoterminal: a functional test (a process, real time). Its working directory
     # is its own, under the build tree.

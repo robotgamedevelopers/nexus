@@ -70,6 +70,7 @@ bool accountAction(std::string_view action) {
 // A window command that takes no argument, by its name.
 bool plainCommand(std::string_view op, WindowCommand& out) {
     if (op == "open_terminal") out = WindowCommand::OpenTerminal;
+    else if (op == "reopen_terminal") out = WindowCommand::ReopenTerminal;
     else if (op == "close_terminal") out = WindowCommand::CloseTerminal;
     else if (op == "close_tab") out = WindowCommand::CloseTab;
     else if (op == "invoke_service") out = WindowCommand::InvokeService;
@@ -202,7 +203,8 @@ bool readMenuRowsIn(const PrJson* d, std::vector<MenuRow>& rows, std::string& wh
         }
         if (!plainCommand(name, out.command.command)) {
             why = "menu_rows[" + std::to_string(i) + "].command \"" + std::string(name).substr(0, 64) +
-                  "\" is not a window command that takes no argument (open_terminal, close_terminal, close_tab, "
+                  "\" is not a window command that takes no argument (open_terminal, reopen_terminal, close_terminal, "
+                  "close_tab, "
                   "invoke_service, clear_composer, stop, copy_message, hide_mode, reload_dashboard, help)";
             return false;
         }
@@ -1186,6 +1188,24 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     if (!readSurface(d, surface, &why)) return false;
     if (!readMenuRowsIn(d, surface.menuRows, why)) return false;
     if (!readModalsIn(d, surface.modals, why)) return false;
+    surface.terminalUndoCloseSeconds = 0;
+    if (const auto undo = prJsonMember(d, 0, {"terminal_undo_close_seconds", 27}); undo != kPrJsonMissing) {
+        const double seconds = prJsonNumber(d, undo, -1);
+        if (prJsonKind(d, undo) != PrJsonKind_Number || !std::isfinite(seconds) || seconds < 0 || seconds > 86400) {
+            why = "terminal_undo_close_seconds must be a number of seconds from 0 to 86400";
+            return false;
+        }
+        surface.terminalUndoCloseSeconds = seconds;
+    }
+    surface.terminalUndoCloseKept = 0;
+    if (const auto kept = prJsonMember(d, 0, {"terminal_undo_close_kept", 24}); kept != kPrJsonMissing) {
+        const double n = prJsonNumber(d, kept, -1);
+        if (prJsonKind(d, kept) != PrJsonKind_Number || !std::isfinite(n) || n < 0 || n > 1024 || n != std::floor(n)) {
+            why = "terminal_undo_close_kept must be a whole number from 0 to 1024";
+            return false;
+        }
+        surface.terminalUndoCloseKept = static_cast<std::size_t>(n);
+    }
     centered = signInOnSelect = false;
     if (!readFlag(d, 0, {"centered_account_menu", 21}, centered) ||
         !readFlag(d, 0, {"sign_in_on_select", 17}, signInOnSelect)) {

@@ -19,7 +19,7 @@
 
 namespace nexus {
 
-enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard, Help, NewSession, StepSession, ArchiveSession, ArchivedSessions };
+enum class WindowCommand { OutputSelection, Find, CopyMessage, ScrollTranscript, ClearComposer, ReplaceDraft, SelectPrompt, SelectTab, MoveTab, Zoom, OpenTerminal, ReopenTerminal, CloseTerminal, Stop, OpenTab, CloseTab, InvokeService, AccountCommand, AccountPicker, AccountAction, ResolveLimit, AccountMenu, HideMode, ReloadDashboard, Help, NewSession, StepSession, ArchiveSession, ArchivedSessions };
 struct Shortcut {
     PrAppKey key;
     PrAppModifierFlags modifiers;
@@ -176,6 +176,13 @@ struct AccountSurface {
     std::optional<std::vector<std::size_t>> menuTabs;
     std::vector<MenuRow> menuRows;
     std::map<std::string, ModalSpec> modals;    // by id, from the answer's modals (ModalSpec)
+    // terminal_undo_close_seconds: how long the shell of a terminal tab Command-W closed is kept, to come back with
+    // Command-Shift-T (terminal_undo.h; Glenn, 2026-12-05: "Let's learn what we can from rex and incorporate its good
+    // ideas"). 0, and an answer that names none: ended at once, as before. 600 in the shipped policy.
+    double terminalUndoCloseSeconds = 0;
+    // terminal_undo_close_kept: how many of those shells are kept at once; a close past it ends the oldest. 0, and an
+    // answer that names none: none kept. 16 in the shipped policy.
+    std::size_t terminalUndoCloseKept = 0;
 };
 
 struct MessageCardStyle {
