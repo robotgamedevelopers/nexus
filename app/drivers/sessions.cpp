@@ -220,10 +220,16 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
 Status DriverSessionManager::recover_from_store(
     const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
     (void)updater_.load_from_store(store_);
+    corrupt_sessions_.clear();
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
         Status ds = deserialize_session(ByteSpan(r.value), s);
-        if (!ds.is_ok()) return ds;
+        if (!ds.is_ok()) {
+            corrupt_sessions_.push_back(CorruptSessionRecord{r.key, ds.message()});
+            std::fprintf(stderr, "nexus drivers: quarantined corrupt session record '%s' (%s)\n",
+                         r.key.c_str(), ds.message().c_str());
+            continue;
+        }
 
         std::unique_ptr<ProcessHandle> adopted_proc;
         if (live_handovers != nullptr) {

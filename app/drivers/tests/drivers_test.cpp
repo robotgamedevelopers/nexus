@@ -2985,6 +2985,42 @@ void test_posix_host_oversized_stdout_line_recovery() {
 #endif
 }
 
+void test_h20_corrupt_session_quarantined_without_bricking_open() {
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/h20", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-good";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.memory_dir = "/ws";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+
+    // Plant one undecodable corrupt session record alongside healthy s-good.
+    const std::string bad_bytes = "{{{not json";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-corrupt",
+                      st::Bytes(bad_bytes.begin(), bad_bytes.end()),
+                      st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    std::unique_ptr<DriverSessionManager> reloaded;
+    const Status ost = DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded);
+    CHECK(ost.is_ok());
+    CHECK(reloaded->session("s-good") != nullptr);
+    CHECK(reloaded->session("s-corrupt") == nullptr);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+    CHECK(!reloaded->corrupt_sessions()[0].error.empty());
+    std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -3016,6 +3052,7 @@ int main(int argc, char** argv) {
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
+        test_h20_corrupt_session_quarantined_without_bricking_open();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

@@ -742,6 +742,16 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    if (!drivers_->corrupt_sessions().empty()) {
+        for (const auto& bad : drivers_->corrupt_sessions()) {
+            std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
+                         bad.key.c_str(), bad.error.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "driver_session:" + bad.key, "quarantined", bad.error);
+            }
+        }
+    }
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
@@ -1358,9 +1368,23 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     };
 
     if (op == "engine.status" || op == "starlark.status") {
+        std::string corrupt_arr = "[";
+        std::size_t corrupt_n = 0;
+        if (drivers_) {
+            const auto& cs = drivers_->corrupt_sessions();
+            corrupt_n = cs.size();
+            for (std::size_t i = 0; i < cs.size(); ++i) {
+                if (i > 0) corrupt_arr += ",";
+                corrupt_arr += "{\"key\":" + jl::json_escape(cs[i].key) +
+                               ",\"error\":" + jl::json_escape(cs[i].error) + "}";
+            }
+        }
+        corrupt_arr += "]";
         return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
                ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
-               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+               ",\"starlark_retention\":" + format_starlark_retention() +
+               ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
+               ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }
 
     if (op == "bus.status") {
