@@ -76,6 +76,7 @@ possible in Starlark.
 | (d) v1.0.49 parity: drivers and fleet jobs get a 262144 open-file budget within the host limits (A5, A7, A8) | ❌ |
 | (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
 | (d) /merge parity: v2's session merge keeps archiving one way; no outcome of the summary pass (archived, failed, resumed after a reboot) revives its source sessions (A9; AppBus ArchivedStaysArchived) | ❌ |
+| (d) /merge and /close all parity (v1 #1293 74e09c8b): stop busy sessions immediately, never wait, and durably persist /merge dropped and stopped lists across server restart (A2, A8, A9) | ❌ |
 | (d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8) | ❌ |
 | (d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging) | ❌ |
 | (e) One thing, not repeated: one TLA+ walk harness: rng, arguments and trace writer shared by every walk (A13) | ❌ |

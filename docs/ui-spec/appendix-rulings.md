@@ -1673,3 +1673,9 @@ Superseded by R267 (v1.0.52): the tool is retired and only the person creates se
 
 - Date: 2026-12-07. Source: `v1.0.52` (PR #1136, `27dbf9ef`, `a5fdaf04`, `AGENTS.md@v1.0.52`, `docs/driver-protocol.md`); AGENTS.md rule text (the owner's recorded decision). Supersedes R242.
 - Rule: Only the person creates new tab sessions, with Command-N for the selected AI; no AI driver offers an MCP tool or driver-protocol command that opens a sibling session, and the server treats the retired `session-open` driver message as an unknown kind and skips it.
+
+### R268 — `/merge` and `/close all` stop busy sessions immediately and never wait
+
+- Date: 2026-12-10. Source: v1 PR #1293 (`74e09c8b`).
+- Words: "when the user says do it, we do it"; "Make `/close all` do the same thing as `/close`."
+- Rule: Neither `/merge` nor `/close all` waits on or refuses a busy session: both stop any busy session immediately and proceed. A `/merge` durably records its `dropped` and `stopped` lists in the store so they survive a server restart.
