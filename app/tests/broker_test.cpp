@@ -1810,6 +1810,105 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
 #endif
 }
 
+#if !defined(_WIN32)
+std::string to_lower_copy(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+#endif
+
+// Follow-up to #1281's cold review, notes 1 and 2: an AI name that Windows would alter or alias is no token, a
+// caller's own root must canonicalise to a dir named exactly the caller, and a fenced tree not made yet is compared
+// through its deepest existing ancestor.
+void test_h7_ssh_copy_name_aliases_and_missing_fence() {
+    // Note 1: names Windows strips or maps to a device, and 8.3-style '~' names, are refused on every platform.
+    for (const char* aliased : {"emma.", "emma..", "con", "CON", "Nul", "aux.txt", "prn.tar.gz", "com1", "COM9.x",
+                                "lpt1", "LPT9.log", "com0", "lpt0", "emma~1"}) {
+        CallerContext c{aliased, "glenn", "robotgamedevelopers", false, "s-alias", false, {}, {}, ""};
+        CHECK(!c.is_valid());
+        BrokerDirectory d;
+        d.ai_work_root_base = "/nonexistent/work";
+        CHECK(ssh_copy_roots_for(d, c).empty());
+    }
+    for (const char* fine : {"emma", "console", "connie", "com", "com10", "lpt", "nulla", "e.mma", "aux-2"}) {
+        CallerContext c{fine, "glenn", "robotgamedevelopers", false, "s-alias", false, {}, {}, ""};
+        CHECK(c.is_valid());
+    }
+    // The own root carries the caller's name.
+    {
+        BrokerDirectory d;
+        d.ai_work_root_base = "/nonexistent/work";
+        CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-alias", false, {}, {}, ""};
+        const std::vector<SshCopyRoot> r = ssh_copy_roots_for(d, emma);
+        CHECK(r.size() == 1 && r[0].own_name == "emma");
+    }
+
+    // Windows path forms compare as one: \\?\C:\x and C:\x, \\?\UNC\srv\x and \\srv\x.
+    CHECK(ssh_copy_win_norm("\\\\?\\C:\\nexus\\work\\") == "C:/nexus/work");
+    CHECK(ssh_copy_win_norm("C:\\nexus\\work") == "C:/nexus/work");
+    CHECK(ssh_copy_win_norm("\\\\?\\UNC\\srv\\share\\x") == "//srv/share/x");
+    CHECK(ssh_copy_win_norm("\\\\srv\\share\\x\\") == "//srv/share/x");
+    CHECK(ssh_copy_win_norm("//?/UNC/srv/share/x") == ssh_copy_win_norm("//srv/share/x"));
+    CHECK(ssh_copy_win_norm("C:\\") == "C:/");
+
+#if !defined(_WIN32)
+    using namespace h7race;
+    namespace fs = std::filesystem;
+    const std::string base_given =
+        (fs::temp_directory_path() / ("nexus-broker-h7alias-" + std::to_string(::getpid()))).string();
+    std::error_code ec;
+    fs::remove_all(base_given, ec);
+    fs::create_directories(base_given + "/real/.nexus/work/emma");
+    fs::create_directories(base_given + "/real/repo/src");
+    char rbuf[PATH_MAX];
+    CHECK(::realpath(base_given.c_str(), rbuf) != nullptr);
+    const std::string base = rbuf;
+    const std::string work = base + "/real/.nexus/work";
+    write_file(work + "/emma/mine.txt", "emma-file\n");
+    write_file(base + "/real/repo/src/main.cpp", "int main() {}\n");
+
+    // Note 1, the leaf: a root whose canonical last component is not exactly the caller's name is skipped. On
+    // POSIX a symlink stands in for what Windows does to "emma." (and a case-insensitive volume to "Emma").
+    CHECK(::symlink((work + "/emma").c_str(), (work + "/alias").c_str()) == 0);
+    SshCopyLocalTarget t;
+    std::string why;
+    const std::vector<SshCopyRoot> unnamed = {SshCopyRoot{work + "/alias", true, true}};
+    CHECK(validate_ssh_copy_local_path(work + "/alias/mine.txt", true, unnamed, t, why));  // witness: it aliases
+    CHECK(t.root == work + "/emma");
+    const std::vector<SshCopyRoot> named = {SshCopyRoot{work + "/alias", true, true, "alias"}};
+    CHECK(!validate_ssh_copy_local_path(work + "/alias/mine.txt", true, named, t, why));
+    CHECK(!validate_ssh_copy_local_path("planted.txt", false, named, t, why));
+    const std::vector<SshCopyRoot> cased = {SshCopyRoot{work + "/emma", true, true, "Emma"}};
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/mine.txt", true, cased, t, why));
+    const std::vector<SshCopyRoot> exact = {SshCopyRoot{work + "/emma", true, true, "emma"}};
+    CHECK(validate_ssh_copy_local_path(work + "/emma/mine.txt", true, exact, t, why));
+
+    // Note 2: a protected tree not made yet, named through a symlinked parent, is fenced where it will be.
+    CHECK(::symlink((base + "/real").c_str(), (base + "/link").c_str()) == 0);
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/game") == to_lower_copy(base + "/real/repo/game"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/game/") == to_lower_copy(base + "/real/repo/game"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/missing/../game") == to_lower_copy(base + "/real/repo/game"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/repo/./game/policy") ==
+          to_lower_copy(base + "/real/repo/game/policy"));
+    CHECK(ssh_copy_fence_canon(base_given + "/link/.nexus") == to_lower_copy(base + "/real/.nexus"));
+    SshCopyFence fence;
+    fence.protected_trees = {base_given + "/link/repo/game", base_given + "/link/.nexus"};
+    fence.exempt = base_given + "/link/.nexus/work/emma";
+    // The repo root contains where game/ will be: fenced even before game/ exists.
+    const std::vector<SshCopyRoot> repo = {SshCopyRoot{base + "/real/repo", true, false}};
+    CHECK(validate_ssh_copy_local_path(base + "/real/repo/src/main.cpp", true, repo, t, why));  // witness: unfenced
+    CHECK(!validate_ssh_copy_local_path(base + "/real/repo/src/main.cpp", true, repo, t, why, fence));
+    // A sibling AI's dir under the fenced state dir stays fenced; the exempt own dir, named through the link, passes.
+    fs::create_directories(work + "/nova");
+    write_file(work + "/nova/theirs.txt", "nova\n");
+    CHECK(!validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, {SshCopyRoot{work + "/nova", true, true}}, t,
+                                        why, fence));
+    CHECK(validate_ssh_copy_local_path(work + "/emma/mine.txt", true, exact, t, why, fence));
+    fs::remove_all(base, ec);
+    fs::remove_all(base_given, ec);
+#endif
+}
+
 void test_github_floor_h10_all_six_bypasses() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
@@ -2081,6 +2180,7 @@ int main() {
     test_h7_ssh_copy_local_path_confinement();
     test_h7_ssh_copy_middle_component_symlink_race();
     test_h7_ssh_copy_per_ai_root_and_deny_floor();
+    test_h7_ssh_copy_name_aliases_and_missing_fence();
     test_github_floor_h10_all_six_bypasses();
     return check::finish("app_broker_test");
 }

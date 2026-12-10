@@ -1,5 +1,7 @@
 #include "v1_json.h"
 
+#include "common/ai_name.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -61,6 +63,18 @@ bool is_v1_name(std::string_view name) noexcept {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                         (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
         if (!ok) return false;
+    }
+    return true;
+}
+
+bool is_v1_ai_name(std::string_view name, std::string* why) {
+    if (!is_v1_name(name)) {
+        if (why) *why = "AI name must be 1..64 of letters, digits, '.', '_' and '-', not starting with '-' or '.'";
+        return false;
+    }
+    if (const char* alias = nexus::app::ai_name::windows_alias_reason(name)) {
+        if (why) *why = alias;
+        return false;
     }
     return true;
 }
@@ -727,8 +741,8 @@ Status validate_v1_registry(const V1Registry& reg, std::string_view home_dir) {
 
     std::set<std::string> ai_names;
     for (const V1Ai& ai : reg.ais) {
-        if (!is_v1_name(ai.name)) {
-            return Status::Refused("ais.json: invalid AI name \"" + ai.name + "\"");
+        if (std::string why; !is_v1_ai_name(ai.name, &why)) {
+            return Status::Refused("ais.json: invalid AI name \"" + ai.name + "\": " + why);
         }
         if (!ai_names.insert(ai.name).second) {
             return Status::Refused("ais.json: duplicate AI \"" + ai.name + "\"");
