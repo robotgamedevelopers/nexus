@@ -265,6 +265,72 @@ void walled_job_runner_and_swap_adoption() {
     CHECK(std::any_of(a.begin(), a.end(), [](const AuditRecord& r) { return r.kind == AuditKind::job_cancel; }));
 }
 
+void submit_writes_starting_row_before_spawn() {
+    phase("submit_writes_starting_row_before_spawn");
+    std::string self;
+    CHECK_OK(nexus::core::platform::self_path(self));
+    ManualClock clock{1700000500};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+
+    struct SpyJobStore final : public JobStore {
+        MemoryJobStore inner;
+        int upsert_calls = 0;
+        bool saw_pre_spawn_row = false;
+        Status load(std::uint64_t& next_id, std::vector<JobRecord>& records) override {
+            return inner.load(next_id, records);
+        }
+        Status save_next_id(std::uint64_t next_id) override { return inner.save_next_id(next_id); }
+        Status upsert(const JobRecord& record) override {
+            ++upsert_calls;
+            // Before spawn, state == starting and pid == 0, held_id == 0 (row written BEFORE held_.spawn!).
+            if (upsert_calls == 1 && record.state == JobState::starting && record.pid == 0 && record.held_id == 0) {
+                saw_pre_spawn_row = true;
+            }
+            return inner.upsert(record);
+        }
+    } spy;
+
+    JobManager mgr(held, clock, audit, &spy);
+    JobSpec spec;
+    spec.principal = "emma";
+    spec.name = "write-first-job";
+    spec.argv = {self, "child", "exit", "0"};
+    spec.wall.profile_id = "sandbox-default";
+    JobRecord out;
+    CHECK_OK(mgr.submit(spec, out));
+    CHECK(spy.upsert_calls >= 2);
+    CHECK(spy.saw_pre_spawn_row);
+    CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0);
+    while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
+    CHECK(out.state == JobState::exited);
+
+    // Simulate crash right after writing a `starting` row (before spawn completed):
+    // adopt_swap() must recover it cleanly into JobState::lost (never leave an orphan or auto-restart).
+    JobRecord orphan_starting;
+    orphan_starting.id = 99;
+    orphan_starting.principal = "emma";
+    orphan_starting.name = "crashed-before-spawn";
+    orphan_starting.session_id = "s-starting";
+    orphan_starting.wall.profile_id = "sandbox-default";
+    orphan_starting.state = JobState::starting;
+    CHECK_OK(spy.save_next_id(100));
+    CHECK_OK(spy.upsert(orphan_starting));
+    EndedWorkTracker ended(clock, audit);
+    JobManager mgr_rec(held, clock, audit, &spy, nullptr, nullptr, &ended);
+    CHECK_OK(mgr_rec.adopt_swap());
+    JobRecord recovered;
+    CHECK_OK(mgr_rec.get(99, recovered));
+    CHECK(recovered.state == JobState::lost);
+    EndedSessionState est;
+    CHECK(ended.inspect("s-starting", est) && est.pending_lines.size() == 1);
+    CHECK_OK(held.shutdown());
+}
+
 void ended_work_three_step_and_updates() {
     phase("ended_work_three_step_and_updates");
     ManualClock clock{1700001000};
@@ -568,6 +634,7 @@ int main(int argc, char** argv) {
 #endif
     audit_append_and_file_persistence();
     walled_job_runner_and_swap_adoption();
+    submit_writes_starting_row_before_spawn();
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();

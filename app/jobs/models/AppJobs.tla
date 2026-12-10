@@ -22,7 +22,7 @@ VARIABLES
     up,               \* engine running
     restarts,         \* restart/swap count
     now,              \* logical clock (0..MaxNow)
-    jobState,         \* "none", "running", "ended"
+    jobState,         \* "none", "starting", "running", "ended"
     jobWalled,        \* whether active job carries a WallSpec (or admin exemption)
     jobCommitted,     \* durable job record committed before any crash/restart
     jobsStarted,      \* number of explicit job starts (0..MaxJobs)
@@ -98,6 +98,26 @@ SpawnJob(walled) ==
     /\ UNCHANGED <<up, restarts, now, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+
+BeginSpawn(walled) ==
+    /\ up /\ jobState = "none" /\ jobsStarted < MaxJobs
+    /\ (walled = TRUE \/ Mode = "unwalledjob")
+    /\ jobState' = "starting"
+    /\ jobWalled' = walled
+    /\ jobCommitted' = TRUE
+    /\ jobsStarted' = jobsStarted + 1
+    /\ faultUnwalled' = (faultUnwalled \/ ~walled)
+    /\ auditKinds' = auditKinds \cup {"job"}
+    /\ UNCHANGED <<up, restarts, now, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
+                   faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+
+FinishSpawn ==
+    /\ up /\ jobState = "starting"
+    /\ jobState' = "running"
+    /\ UNCHANGED <<up, restarts, now, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
+                   faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
 
 JobExit ==
     /\ up /\ jobState = "running"
@@ -284,7 +304,7 @@ HousekeepStep(isSymlink) ==
                        faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
 
 Next ==
-    \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
+    \/ BeginSpawn(TRUE) \/ BeginSpawn(FALSE) \/ FinishSpawn \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
     \/ NoticeWrite \/ NoticePipe \/ NoticeConfirm
     \/ EngineStopCrash \/ EngineStart
     \/ \E t \in Timers, k \in Keys : PostTimer(t, k)
@@ -299,7 +319,7 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ up \in BOOLEAN /\ restarts \in 0..MaxRestarts /\ now \in 0..MaxNow
-    /\ jobState \in {"none", "running", "ended"} /\ jobWalled \in BOOLEAN /\ jobCommitted \in BOOLEAN /\ jobsStarted \in 0..MaxJobs
+    /\ jobState \in {"none", "starting", "running", "ended"} /\ jobWalled \in BOOLEAN /\ jobCommitted \in BOOLEAN /\ jobsStarted \in 0..MaxJobs
     /\ endedOwed \in 0..MaxJobs /\ endedCarried \in BOOLEAN /\ endedArrived \in BOOLEAN
     /\ timerKey \in [Timers -> Keys \cup {0}] /\ timerDue \in [Timers -> 0..(MaxNow + 2)]
     /\ timerLastAt \in [Timers -> -1..MaxNow]

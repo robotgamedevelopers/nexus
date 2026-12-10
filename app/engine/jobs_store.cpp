@@ -221,7 +221,7 @@ Status A2JobStore::load(std::uint64_t& next_id, std::vector<jobs::JobRecord>& re
         jr.wall.ro_paths = decode_str_vec(o, "wall_ro_paths");
         jr.wall.allow_network = get_bool(o, "wall_allow_network");
         const std::int64_t js = get_i64(o, "state", static_cast<std::int64_t>(jobs::JobState::running));
-        if (js >= 1 && js <= 4) jr.state = static_cast<jobs::JobState>(js);
+        if (js >= 1 && js <= 5) jr.state = static_cast<jobs::JobState>(js);
         jr.has_exit_status = get_bool(o, "has_exit_status");
         jr.exit_status.signaled = get_bool(o, "exit_signaled");
         jr.exit_status.code = static_cast<int>(get_i64(o, "exit_code", 0));

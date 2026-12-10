@@ -1,29 +1,42 @@
 // Verifies state.md H5 Option A: all Layer A6 jobs state (jobs_record, jobs_ended, jobs_timer,
 // jobs_owned, jobs_reserve) persists in A2 Store and jobs_audit.tsv persists via FileAuditSink
-// across a full UnifiedServerEngine close + reopen on the same state_dir.
+// across a full UnifiedServerEngine close + reopen on the same state_dir, including a real job
+// submitted through JobManager::submit() and a pre-spawn `starting` row recovered on restart.
 #include "app/engine/engine.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
+#include <chrono>
+#include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace engine = nexus::app::engine;
 namespace jobs = nexus::app::jobs;
 namespace platform = nexus::core::platform;
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "--child-sleep") == 0) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        return 0;
+    }
+
+    std::string self;
+    CHECK(platform::self_path(self).ok());
+
     const std::string dir = "jobs-persist-state";
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
 
     std::uint64_t saved_job_id = 0;
+    std::uint64_t saved_starting_id = 0;
     std::uint64_t saved_timer_id = 0;
     std::string saved_own_id;
     std::string saved_lease_token;
     std::uint64_t audit_count_before = 0;
 
-    // --- Boot 1: write all 6 persisted state categories ---
+    // --- Boot 1: write all 6 persisted state categories through live production APIs ---
     {
         engine::EngineConfig cfg;
         cfg.state_dir = dir;
@@ -73,24 +86,34 @@ int main() {
         line.detail = "exited 0";
         CHECK(eng.ended_work().note_session_ended("sess-persist", {line}).ok());
 
-        // 5. JobManager (A2 kind: jobs_record) — persist a walled job record directly via A2JobStore
-        //    so the test stays fast, deterministic, and portable without spawning external OS binaries.
+        // 5a. JobManager (A2 kind: jobs_record) — REAL JobManager::submit() spawning a live child!
+        jobs::JobSpec jspec;
+        jspec.principal = "emma";
+        jspec.name = "real-submit-job";
+        jspec.session_id = "sess-job";
+        jspec.argv = {self, "--child-sleep"};
+        jspec.wall.profile_id = "sandbox-default";
+        jobs::JobRecord submitted;
+        CHECK(eng.job_manager().submit(jspec, submitted).ok());
+        CHECK(submitted.id >= 1);
+        CHECK(submitted.state == jobs::JobState::running);
+        CHECK(submitted.pid > 0 && submitted.held_id > 0);
+        saved_job_id = submitted.id;
+
+        // 5b. Simulated crash right after write-row-first (`JobState::starting`) before spawn:
         {
             engine::A2JobStore js(eng.store());
-            jobs::JobRecord rec;
-            rec.id = 7;
-            rec.held_id = 99;
-            rec.held_token = "tok-persist";
-            rec.pid = 999999;
-            rec.started_unix = 1796000000;
-            rec.principal = "emma";
-            rec.name = "build-job";
-            rec.session_id = "sess-job";
-            rec.wall.profile_id = "sandbox-default";
-            rec.state = jobs::JobState::running;
-            CHECK(js.save_next_id(8).ok());
-            CHECK(js.upsert(rec).ok());
-            saved_job_id = rec.id;
+            jobs::JobRecord starting_rec;
+            starting_rec.id = saved_job_id + 50;
+            starting_rec.started_unix = 1796000050;
+            starting_rec.principal = "emma";
+            starting_rec.name = "crashed-starting-job";
+            starting_rec.session_id = "sess-starting";
+            starting_rec.wall.profile_id = "sandbox-default";
+            starting_rec.state = jobs::JobState::starting;
+            CHECK(js.save_next_id(starting_rec.id + 1).ok());
+            CHECK(js.upsert(starting_rec).ok());
+            saved_starting_id = starting_rec.id;
         }
 
         // 6. AuditLog / FileAuditSink (jobs_audit.tsv)
@@ -140,13 +163,19 @@ int main() {
         CHECK(est.pending_lines[0].label == "worker-a");
         CHECK(est.pending_lines[0].pid == 4242);
 
-        // 5. JobManager record survived adopt_swap() (marked lost since held child is gone, never auto-restarted)
+        // 5a. Real submitted job survived adopt_swap() (marked lost since held_mgr_ shut down, never auto-restarted)
         jobs::JobRecord got_job;
         CHECK(eng2.job_manager().get(saved_job_id, got_job).ok());
         CHECK(got_job.id == saved_job_id);
-        CHECK(got_job.name == "build-job");
+        CHECK(got_job.name == "real-submit-job");
         CHECK(got_job.principal == "emma");
         CHECK(got_job.state == jobs::JobState::lost);
+
+        // 5b. Pre-spawn `starting` row recovered cleanly into JobState::lost
+        jobs::JobRecord got_starting;
+        CHECK(eng2.job_manager().get(saved_starting_id, got_starting).ok());
+        CHECK(got_starting.name == "crashed-starting-job");
+        CHECK(got_starting.state == jobs::JobState::lost);
 
         // 6. AuditLog / FileAuditSink survived with monotonic seq
         const auto entries = eng2.jobs_audit().entries();

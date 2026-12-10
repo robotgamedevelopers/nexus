@@ -235,7 +235,7 @@ private:
     std::size_t dropped_ = 0;
 };
 
-enum class JobState { running = 1, exited, cancelled, lost };
+enum class JobState { running = 1, exited, cancelled, lost, starting };
 const char* job_state_name(JobState state);
 
 struct JobSpec {

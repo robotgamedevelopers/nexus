@@ -23,6 +23,7 @@ const char* job_state_name(JobState state) {
         case JobState::exited: return "exited";
         case JobState::cancelled: return "cancelled";
         case JobState::lost: return "lost";
+        case JobState::starting: return "starting";
     }
     return "unknown";
 }
@@ -410,37 +411,45 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         }
     }
 
-    core::held::HeldInfo hinfo;
-    Status hs = held_.spawn(req, hinfo);
-    if (!hs.ok()) return hs;
-
+    // Write-row-first: allocate id and persist a durable `starting` row BEFORE spawning
+    // so a crash between spawn and post-spawn update never leaves an unrecorded orphan.
     const std::uint64_t job_id = next_id_++;
     Status ss = store_->save_next_id(next_id_);
-    if (!ss.ok()) {
-        ExitStatus ignored;
-        (void)held_.stop(hinfo.record.id, ignored);
-        (void)held_.retire(hinfo.record.id);
-        return ss;
-    }
+    if (!ss.ok()) return ss;
 
     Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}};
     entry.record.id = job_id;
-    entry.record.held_id = hinfo.record.id;
-    entry.record.held_token = hinfo.record.token;
-    entry.record.pid = hinfo.record.pid;
     entry.record.started_unix = clock_.now_seconds();
     entry.record.principal = spec.principal;
     entry.record.name = req.kind;
     entry.record.session_id = spec.session_id;
     entry.record.wall = spec.wall;
-    entry.record.state = JobState::running;
+    entry.record.state = JobState::starting;
     entry.record.log_file_path = spec.log_file_path;
+    if (!(ss = store_->upsert(entry.record)).ok()) return ss;
+
+    core::held::HeldInfo hinfo;
+    Status hs = held_.spawn(req, hinfo);
+    if (!hs.ok()) {
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
+        return hs;
+    }
+
+    entry.record.held_id = hinfo.record.id;
+    entry.record.held_token = hinfo.record.token;
+    entry.record.pid = hinfo.record.pid;
+    entry.record.state = JobState::running;
 
     Status ls = lend_into(entry);
     if (!ls.ok()) {
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
         (void)held_.retire(hinfo.record.id);
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
         return ls;
     }
     if (!(ss = store_->upsert(entry.record)).ok()) {
@@ -528,9 +537,12 @@ Status JobManager::adopt_swap() {
     std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
         Entry e{rec, LogRing(65536), {}};
-        if (e.record.state == JobState::running) {
+        if (e.record.state == JobState::running || e.record.state == JobState::starting) {
+            const bool was_starting = (e.record.state == JobState::starting);
             core::held::HeldInfo hi;
-            Status as = held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi);
+            Status as = (e.record.held_id != 0)
+                            ? held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi)
+                            : Status{Code::not_found, 0, "starting job has no live held handle"};
             if (!as.ok()) {
                 // Prior core restarted or process gone: mark lost, NEVER restart unasked.
                 e.record.state = JobState::lost;
@@ -551,6 +563,11 @@ Status JobManager::adopt_swap() {
                     (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
                     (void)record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
+                    if (was_starting) {
+                        e.record.state = JobState::running;
+                        Status ps = store_->upsert(e.record);
+                        if (!ps.ok()) return ps;
+                    }
                     if (!e.record.session_id.empty()) {
                         live_sessions.insert(e.record.session_id);
                     }
