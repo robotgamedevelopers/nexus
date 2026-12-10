@@ -132,8 +132,10 @@ runs:
         NAME: ${{ inputs.name }}
       run: |
         set -euo pipefail
-        pin=$(sed -n 's#.*codeload\.github\.com/[A-Za-z0-9_.-]*/prax/tar\.gz/\([0-9a-f]\{40\}\).*#\1#p' CMakeLists.txt | head -n 1)
-        if [ -z "$pin" ]; then echo "::error::no Prax pin found in CMakeLists.txt (the Prax archive URL)"; exit 1; fi
+        # The default Prax pin's commit (cmake/prax.cmake says how its lines read).
+        which=$(sed -n 's/^set(NEXUS_PRAX_PIN \([a-z]*\) CACHE .*/\1/p' cmake/prax.cmake | head -n 1)
+        pin=$(sed -n "s#^set(nexus_prax_url_${which} https://codeload\.github\.com/[A-Za-z0-9_.-]*/prax/tar\.gz/\([0-9a-f]\{40\}\))\$#\1#p" cmake/prax.cmake | head -n 1)
+        if [ -z "$which" ] || [ -z "$pin" ]; then echo "::error::no default Prax pin found in cmake/prax.cmake (NEXUS_PRAX_PIN '$which' and its archive URL)"; exit 1; fi
         echo "prefix=$NAME-v2-$pin-" >> "$GITHUB_OUTPUT"
         echo "older=$NAME-v1-$pin-" >> "$GITHUB_OUTPUT"
         echo "key=$NAME-v2-$pin-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
