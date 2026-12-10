@@ -45,6 +45,13 @@ struct CapabilitySet {
     std::vector<std::string> allowed_job_kinds;
 };
 
+struct RetentionStats {
+    uint64_t dropped_audits = 0;
+    uint64_t dropped_traces = 0;
+    uint64_t dropped_jobs = 0;
+    uint64_t audit_first_retained_seq = 0;
+};
+
 struct AuditEntry {
     uint64_t seq = 0;
     std::string capability;
@@ -100,11 +107,17 @@ public:
     void reset_dry_run_state();
     [[nodiscard]] std::unique_ptr<CapabilityHost> make_dry_run_sandbox() const;
 
-    [[nodiscard]] std::vector<AuditEntry> audit_log() const;
+    [[nodiscard]] std::vector<AuditEntry> audit_log(
+        uint64_t* out_dropped = nullptr,
+        uint64_t* out_first_retained_seq = nullptr) const;
     [[nodiscard]] std::vector<TraceRecord> trace_records() const;
     [[nodiscard]] std::string trace_ndjson() const;
     [[nodiscard]] std::vector<JobSubmission> jobs() const;
     [[nodiscard]] size_t audit_count() const;
+    [[nodiscard]] RetentionStats retention_stats() const;
+    [[nodiscard]] uint64_t dropped_audits() const;
+    [[nodiscard]] uint64_t dropped_traces() const;
+    [[nodiscard]] uint64_t dropped_jobs() const;
 
     static constexpr size_t kMaxAuditEntries = 4096;
     static constexpr size_t kMaxTraceRecords = 4096;
@@ -127,6 +140,9 @@ private:
     uint64_t secret_seq_ = 0;
     uint64_t job_seq_ = 0;
     uint64_t trace_seq_ = 0;
+    uint64_t dropped_audits_ = 0;
+    uint64_t dropped_traces_ = 0;
+    uint64_t dropped_jobs_ = 0;
     std::map<std::string, std::string> kv_;
     std::map<std::string, SecretSlot> secrets_;
     std::unordered_map<std::string, std::string> secret_handles_;

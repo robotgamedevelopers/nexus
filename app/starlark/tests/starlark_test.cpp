@@ -731,10 +731,15 @@ void test_capability_host_bounded_retention_h4() {
     }
     CHECK(host.audit_count() <= 4096u);
     {
-        const auto log = host.audit_log();
+        uint64_t dropped = 0;
+        uint64_t first_seq = 0;
+        const auto log = host.audit_log(&dropped, &first_seq);
         CHECK(log.size() == 4096u);
+        CHECK(dropped == 6000u - 4096u);
+        CHECK(host.dropped_audits() == 6000u - 4096u);
+        CHECK(first_seq == 6000u - 4096u + 1u);
+        CHECK(log.front().seq == first_seq);
         CHECK(log.back().seq == 6000u);
-        CHECK(log.front().seq == 6000u - 4096u + 1u);
     }
 
     // 2. Traces must stay bounded (<= 4096) with strictly monotonic seq.
@@ -744,6 +749,7 @@ void test_capability_host_bounded_retention_h4() {
     CHECK(host.trace_records().size() <= 4096u);
     CHECK(host.trace_records().back().seq == 5000u);
     CHECK(host.trace_records().front().seq == 5000u - 4096u + 1u);
+    CHECK(host.dropped_traces() == 5000u - 4096u);
 
     // 3. Jobs must stay bounded (<= 4096) with strictly monotonic seq.
     for (int i = 0; i < 5000; ++i) {
@@ -752,6 +758,15 @@ void test_capability_host_bounded_retention_h4() {
     CHECK(host.jobs().size() <= 4096u);
     CHECK(host.jobs().back().seq == 5000u);
     CHECK(host.jobs().front().seq == 5000u - 4096u + 1u);
+    CHECK(host.dropped_jobs() == 5000u - 4096u);
+
+    {
+        const auto rs = host.retention_stats();
+        CHECK(rs.dropped_audits == (6000u + 5000u + 5000u) - 4096u);
+        CHECK(rs.dropped_traces == 5000u - 4096u);
+        CHECK(rs.dropped_jobs == 5000u - 4096u);
+        CHECK(rs.audit_first_retained_seq == host.audit_log().front().seq);
+    }
 
     // 4. Secret handles must stay bounded (<= 1024), evicting oldest handles while keeping newest valid.
     std::string first_handle;
