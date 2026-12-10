@@ -887,6 +887,75 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+void test_claude_steer_emits_stream_json() {
+    // drivers.md H4: Claude encode_steer must emit Claude stream-json user message,
+    // never a nexus-protocol proto::Steer ("kind":"steer") frame.
+    {
+        HarnessAdapter claude(Harness::Claude);
+        const std::string wire = claude.encode_steer(7, 1, 1, "sid-claude", "hello steer");
+        JsonValue doc;
+        CHECK(parse_json(wire, doc).is_ok());
+        CHECK(doc.get_str("type").value_or("") == "user");
+        CHECK(!doc.get_str("kind").has_value());
+        CHECK(!doc.get_str("method").has_value());
+        const JsonValue* msg = doc.get("message");
+        CHECK(msg != nullptr && msg->is_object());
+        CHECK(msg->get_str("role").value_or("") == "user");
+        CHECK(msg->get_str("content").value_or("") == "hello steer");
+    }
+
+    // End-to-end DriverSessionManager steer_open_turn on Harness::Claude -> verify stdin wire line!
+    {
+        TempDir tmp("claude-steer");
+        const fs::path store_dir = tmp.path / "store";
+        fs::create_directories(store_dir);
+
+        auto os_fs = st::make_os_fs();
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+        std::vector<std::string> written;
+        MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+            written.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "cs-guid", tmp.path.string(), mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-claude";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-claude", "initial prompt").is_ok());
+        const std::size_t before_steer = written.size();
+        CHECK(before_steer >= 1);
+
+        CHECK(mgr->steer_open_turn("s-claude", "mid-turn steer", true).is_ok());
+        CHECK(written.size() > before_steer);
+        JsonValue steer_doc;
+        CHECK(parse_json(written.back(), steer_doc).is_ok());
+        CHECK(steer_doc.get_str("type").value_or("") == "user");
+        CHECK(!steer_doc.get_str("kind").has_value());
+        const JsonValue* smsg = steer_doc.get("message");
+        CHECK(smsg != nullptr && smsg->is_object());
+        CHECK(smsg->get_str("role").value_or("") == "user");
+        CHECK(smsg->get_str("content").value_or("") == "mid-turn steer");
+    }
+
+    // Same-class check: none of the other vendor adapters emit nexus-protocol "kind":"steer".
+    for (Harness h : {Harness::Codex, Harness::Muse, Harness::Grok, Harness::Antigravity}) {
+        HarnessAdapter a(h);
+        const std::string wire = a.encode_steer(11, 1, 2, "sid-v", "vendor steer");
+        JsonValue doc;
+        CHECK(parse_json(wire, doc).is_ok());
+        CHECK(!doc.get_str("kind").has_value());
+        CHECK(doc.get_str("method").has_value());
+    }
+    std::printf("  PASS test_claude_steer_emits_stream_json\n");
+}
+
 #if !defined(_WIN32)
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
@@ -2688,6 +2757,7 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_claude_steer_emits_stream_json();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
 #endif

@@ -1958,7 +1958,19 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
             return build_jsonrpc_str_req(std::string(kSteerIdPrefix) + std::to_string(steer_id),
                                          "session/prompt", JsonValue(std::move(p)));
         }
-        case Harness::Claude:
+        case Harness::Claude: {
+            (void)req_id;
+            (void)turn;
+            (void)steer_id;
+            JsonValue::Object msg;
+            msg["role"] = "user";
+            msg["content"] = std::string(text);
+            JsonValue::Object root;
+            root["type"] = "user";
+            root["message"] = JsonValue(std::move(msg));
+            if (!vendor_sid.empty()) root["session_id"] = std::string(vendor_sid);
+            return JsonValue(std::move(root)).dump();
+        }
         case Harness::Mock:
             return proto::encode_server_message(proto::Steer{turn, steer_id, std::string(text), false});
     }
