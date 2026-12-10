@@ -426,6 +426,10 @@ Status ForgeClient::list_prs(const CallerIdentity& caller, const RepoRef& repo, 
     return Status{};
 }
 
+bool check_not_verified(const std::string& check_name) {
+    return !check_name.empty() && check_name.back() == ')' && check_name.find(" (not verified: ") != std::string::npos;
+}
+
 Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
                               CiStatusReport& out) {
     out = CiStatusReport{};
@@ -447,6 +451,7 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
     bool any_failed = false;
     bool any_pending = false;
     bool any_passed = false;
+    bool any_unverified = false;
     if (const JsonVal* arr = cr_json.get("check_runs"); arr != nullptr && arr->kind == JKind::arr_v) {
         for (const JsonVal& run : arr->arr) {
             CheckRunStatus chk;
@@ -455,6 +460,10 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
             chk.conclusion = run.get_str("conclusion");
             if (chk.status != "completed") {
                 any_pending = true;
+            } else if (check_not_verified(chk.name)) {
+                // An -everywhere check whose legs did not all finish (.github/everywhere.py): green, but no verdict on
+                // the code. Never read as passed: it is to be run again.
+                any_unverified = true;
             } else if (chk.conclusion == "success" || chk.conclusion == "neutral" || chk.conclusion == "skipped") {
                 any_passed = true;
             } else {
@@ -480,6 +489,9 @@ Status ForgeClient::ci_status(const CallerIdentity& caller, const RepoRef& repo,
 
     if (any_failed) {
         out.overall_state = "failure";
+        out.all_passed = false;
+    } else if (any_unverified) {
+        out.overall_state = "not_verified";
         out.all_passed = false;
     } else if (any_pending || !any_passed) {
         out.overall_state = "pending";
@@ -518,7 +530,11 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
             (void)audit_.record(AuditKind::capability_refused, caller.principal,
                           "forge:pr#" + std::to_string(req.pr_number), "refused",
                           "ci=" + ci.overall_state);
-            return Status{Code::invalid, 0, "forge merge_pr: CI is not green at " + req.expected_head_sha};
+            return Status{Code::invalid, 0,
+                          ci.overall_state == "not_verified"
+                              ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
+                                    " (a check's legs did not all finish): run it again"
+                              : "forge merge_pr: CI is not green at " + req.expected_head_sha};
         }
         for (const std::string& req_name : req.required_checks) {
             bool ok = false;

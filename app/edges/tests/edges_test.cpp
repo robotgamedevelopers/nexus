@@ -188,6 +188,7 @@ public:
     std::string ci_sha = "1111111111111111111111111111111111111111";
     std::string ci_status_name = "completed";
     std::string ci_conclusion = "success";
+    std::string ci_check_name = "ci/linux";
     std::vector<HttpRequest> seen;
 
     struct MockSession final : public Session {
@@ -241,7 +242,7 @@ protected:
         }
         if (req.method == "GET" && req.url.find("/check-runs") != std::string::npos) {
             if (req.url.find(ci_sha) != std::string::npos) {
-                resp.body = "{\"check_runs\":[{\"name\":\"ci/linux\",\"status\":\"" + ci_status_name +
+                resp.body = "{\"check_runs\":[{\"name\":\"" + ci_check_name + "\",\"status\":\"" + ci_status_name +
                             "\",\"conclusion\":\"" + ci_conclusion + "\"}]}";
             } else {
                 resp.body = "{\"check_runs\":[]}";
@@ -746,8 +747,23 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     MergePrRequest m_red{mas_repo, 42, sha2, MergeMethod::squash, "merge a12", true, {"ci/linux"}};
     CHECK_REFUSED(forge.merge_pr(emma, m_red, mres), Code::invalid);
 
-    // 8. CI green at sha2 -> merge SUCCEEDS cleanly!
+    // 8. A check green but not verified (an -everywhere check whose legs did not all finish: .github/everywhere.py's
+    //    title marker) -> never read as passed: CI not verified, merge REFUSED, by green-CI and by required check.
+    CHECK(check_not_verified("ci/linux (not verified: 1 timed out at 2m, 2 did not run)"));
+    CHECK(check_not_verified("app-edges-everywhere (not verified: the verdict did not run)"));
+    CHECK(!check_not_verified("ci/linux"));
+    CHECK(!check_not_verified("app (linux-gcc)"));
     http.ci_conclusion = "success";
+    http.ci_check_name = "ci/linux (not verified: 2 did not run)";
+    CHECK_OK(forge.ci_status(emma, mas_repo, sha2, ci));
+    CHECK(!ci.all_passed && ci.overall_state == "not_verified");
+    CHECK_REFUSED(forge.merge_pr(emma, m_red, mres), Code::invalid);
+    MergePrRequest m_unverified_required{mas_repo, 42, sha2, MergeMethod::squash, "merge a12", false, {"ci/linux"}};
+    CHECK_REFUSED(forge.merge_pr(emma, m_unverified_required, mres), Code::invalid);
+    CHECK(!mres.merged);
+    http.ci_check_name = "ci/linux";
+
+    // 9. CI green at sha2 -> merge SUCCEEDS cleanly!
     CHECK_OK(forge.merge_pr(emma, m_red, mres));
     CHECK(mres.merged && mres.sha == sha2);
 }

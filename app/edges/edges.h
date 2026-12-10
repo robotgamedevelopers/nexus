@@ -345,9 +345,14 @@ struct CheckRunStatus {
     std::string conclusion;
 };
 
+// Whether a check run's name carries the not-verified marker the -everywhere checks put in their title when a leg did
+// not finish (.github/everywhere.py): "<name> (not verified: 1 timed out at 2m, 2 did not run)". Such a check is
+// green but no verdict on the code; it is never read as passed (or as red): it is to be run again.
+[[nodiscard]] bool check_not_verified(const std::string& check_name);
+
 struct CiStatusReport {
     std::string head_sha;
-    std::string overall_state;  // "success", "pending", "failure"
+    std::string overall_state;  // "success", "pending", "failure", "not_verified"
     std::vector<CheckRunStatus> checks;
     bool all_passed = false;
 };

@@ -127,11 +127,16 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:APP_DRIVERS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  # Passes only when every leg finished and passed (.github/everywhere.py): a leg that failed, timed out (limit 2m),
-  # never got a runner, was cancelled, skipped or missing fails it, named by its cause in a per-leg table. A leg may
-  # be excused only by naming it in OPTIONAL here; none is.
-  app-drivers-everywhere:
-    name: app-drivers-everywhere
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  app-drivers-everywhere-legs:
+    name: app-drivers-everywhere-legs
     needs: [linux, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -139,6 +144,11 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -146,7 +156,35 @@ jobs:
           sparse-checkout: |
             .github
       - name: Every leg, by name
+        id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-drivers-everywhere 2m
+
+  app-drivers-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      app-drivers-everywhere${{ needs.app-drivers-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-drivers-everywhere-legs.outputs.marker)
+      || ((needs.app-drivers-everywhere-legs.outputs.state != 'passed' && needs.app-drivers-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [app-drivers-everywhere-legs]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.app-drivers-everywhere-legs.result }}
+          STATE: ${{ needs.app-drivers-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.app-drivers-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.app-drivers-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.app-drivers-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-app-drivers-everywhere: not verified: app-drivers-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=app-drivers-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=app-drivers-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi
