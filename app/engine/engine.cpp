@@ -743,12 +743,17 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
     if (!drivers_->corrupt_sessions().empty()) {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
         for (const auto& bad : drivers_->corrupt_sessions()) {
+            const std::string safe_key = scrub_str(bad.key);
+            const std::string safe_err = scrub_str(bad.error);
             std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
-                         bad.key.c_str(), bad.error.c_str());
+                         safe_key.c_str(), safe_err.c_str());
             if (jobs_audit_) {
                 (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
-                                          "driver_session:" + bad.key, "quarantined", bad.error);
+                                          "driver_session:" + safe_key, "quarantined", safe_err);
             }
         }
     }
@@ -1368,6 +1373,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     };
 
     if (op == "engine.status" || op == "starlark.status") {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
         std::string corrupt_arr = "[";
         std::size_t corrupt_n = 0;
         if (drivers_) {
@@ -1375,8 +1383,10 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             corrupt_n = cs.size();
             for (std::size_t i = 0; i < cs.size(); ++i) {
                 if (i > 0) corrupt_arr += ",";
-                corrupt_arr += "{\"key\":" + jl::json_escape(cs[i].key) +
-                               ",\"error\":" + jl::json_escape(cs[i].error) + "}";
+                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(cs[i].key)) +
+                               ",\"error\":" + jl::json_escape(scrub_str(cs[i].error)) +
+                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(cs[i].quarantined_key)) +
+                               ",\"quarantined_at_ms\":" + std::to_string(cs[i].quarantined_at_ms) + "}";
             }
         }
         corrupt_arr += "]";

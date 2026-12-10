@@ -3018,6 +3018,58 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
     CHECK(reloaded->corrupt_sessions().size() == 1);
     CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
     CHECK(!reloaded->corrupt_sessions()[0].error.empty());
+
+    // Atomic quarantine: s-corrupt must have moved out of driver_session into driver_session_quarantined.
+    CHECK(!store->get(std::string(DriverSessionManager::kSessionKind), "s-corrupt").has_value());
+    const auto q_recs = store->list("driver_session_quarantined");
+    CHECK(q_recs.size() == 1);
+
+    // Creating a new healthy session with the SAME id "s-corrupt" must NOT clobber the quarantined copy,
+    // and both the healthy session and the quarantined record must survive reopen.
+    {
+        SessionConfig fresh;
+        fresh.session_id = "s-corrupt";
+        fresh.ai_name = "emma";
+        fresh.harness = Harness::Mock;
+        fresh.memory_dir = "/ws";
+        CHECK(reloaded->create_or_update_session(fresh).is_ok());
+    }
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-corrupt") != nullptr);
+    CHECK(reloaded->session("s-corrupt")->config.ai_name == "emma");
+    CHECK(store->list("driver_session_quarantined").size() == 1);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+
+    // Strict decode: {} and JSON objects missing required fields (session_id, ai_name, harness, next_turn)
+    // must be rejected and quarantined instead of silently loading default values.
+    const std::string empty_obj = "{}";
+    const std::string missing_ai = R"({"session_id":"s-no-ai","harness":"mock","next_turn":1})";
+    const std::string bad_harness = R"({"session_id":"s-bad-h","ai_name":"emma","harness":"unknown-xyz","next_turn":1})";
+    const std::string bad_turn = R"({"session_id":"s-zero-t","ai_name":"emma","harness":"mock","next_turn":0})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        Status st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-empty-obj",
+                           st::Bytes(empty_obj.begin(), empty_obj.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-no-ai",
+                    st::Bytes(missing_ai.begin(), missing_ai.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-bad-h",
+                    st::Bytes(bad_harness.begin(), bad_harness.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-zero-t",
+                      st::Bytes(bad_turn.begin(), bad_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-empty-obj") == nullptr);
+    CHECK(reloaded->session("s-no-ai") == nullptr);
+    CHECK(reloaded->session("s-bad-h") == nullptr);
+    CHECK(reloaded->session("s-zero-t") == nullptr);
+    CHECK(reloaded->corrupt_sessions().size() == 5);
+    CHECK(store->list("driver_session_quarantined").size() == 5);
     std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
 }
 
