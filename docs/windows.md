@@ -52,7 +52,8 @@ PATH; a plain PowerShell has neither.
 ```powershell
 git clone https://github.com/robotgamedevelopers/nexus.git C:\src\nexus
 cd C:\src\nexus
-cmake -S . -B build -A x64
+# Legacy v1 Windows client (on v2, build standalone layers with `cmake -S core` / `cmake -S app`, or `-DNEXUS_V2_CORE_ONLY=ON` for core-only)
+cmake -S . -B build -A x64 -DNEXUS_V1_LEGACY=ON
 cmake --build build --config Release --parallel
 ```
 
@@ -77,7 +78,8 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && . ~/.
 mkdir -p ~/.local && curl -fsSL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz | tar -xz -C ~/.local
 export PATH="$HOME/.local/go/bin:$PATH"
 git clone https://github.com/robotgamedevelopers/nexus.git ~/nexus && cd ~/nexus
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+# Legacy v1 WSL2 server (omit -DNEXUS_V1_LEGACY=ON on v2 for the unified v2 build)
+cmake -S . -B build -DNEXUS_V1_LEGACY=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 

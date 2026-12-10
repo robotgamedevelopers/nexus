@@ -32,7 +32,7 @@ ASSUME AdminSeat \in Seats
 ASSUME Owners = {"glenn", "patrick"}
 ASSUME PQRecipients \cap ClassicRecipients = {}
 ASSUME "none" \notin (Seats \cup PQRecipients \cup ClassicRecipients \cup Values \cup Owners)
-ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec"}
+ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat"}
 
 AllRecipients == PQRecipients \cup ClassicRecipients
 SigAlgs == {"mldsa65_ed25519", "ed25519_only"}
@@ -51,10 +51,11 @@ VARIABLES
     lastLeak,           \* BOOLEAN
     lastOut,            \* [rawSecret : BOOLEAN, pemKey : BOOLEAN]
     lastExec,           \* [caller : Seats, granted : BOOLEAN]
-    privateKeyExposed   \* BOOLEAN
+    privateKeyExposed, \* BOOLEAN
+    seatKey             \* C13: durable keys/<seat>.nxkey exists on disk
 
 vars == <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
-          diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed>>
+          diskOk, lastOutcome, lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey>>
 
 Init ==
     /\ seatReg = [s \in Seats |-> "none"]
@@ -74,6 +75,7 @@ Init ==
     /\ lastOut = [rawSecret |-> FALSE, pemKey |-> FALSE]
     /\ lastExec = [caller |-> AdminSeat, granted |-> FALSE]
     /\ privateKeyExposed = FALSE
+    /\ seatKey = [s \in Seats |-> FALSE]
 
 TypeOK ==
     /\ seatReg \in [Seats -> AllRecipients \cup {"none"}]
@@ -83,12 +85,13 @@ TypeOK ==
     /\ lastRefusalFix \in BOOLEAN
     /\ lastLeak \in BOOLEAN
     /\ privateKeyExposed \in BOOLEAN
+    /\ seatKey \in [Seats -> BOOLEAN]
 
 FlipDisk ==
     /\ diskOk' = ~diskOk
     /\ lastOutcome' = "disk"
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg,
-                   lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed>>
+                   lastRefusalFix, lastLeak, lastOut, lastExec, privateKeyExposed, seatKey>>
 
 RegisterSeat(s, r, owner) ==
     /\ s \in Seats /\ r \in AllRecipients /\ owner \in Owners
@@ -97,12 +100,13 @@ RegisterSeat(s, r, owner) ==
     /\ IF r \in PQRecipients \/ BadMode = "classicalrecipient"
          THEN /\ seatReg' = [seatReg EXCEPT ![s] = r]
               /\ seatOwner' = [seatOwner EXCEPT ![s] = owner]
+              /\ seatKey' = [seatKey EXCEPT ![s] = IF BadMode = "unbackedseat" /\ ~diskOk THEN FALSE ELSE TRUE]
               /\ vaultFile' = [vaultFile EXCEPT ![s].recipients = {r},
                                                 ![s].sealSeat = s,
                                                 ![s].aeadBits = 256]
               /\ lastOutcome' = "ok"
          ELSE /\ lastOutcome' = "refused_pq"
-              /\ UNCHANGED <<seatReg, seatOwner, vaultFile>>
+              /\ UNCHANGED <<seatReg, seatOwner, seatKey, vaultFile>>
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<pending, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed>>
@@ -135,7 +139,7 @@ AcceptSecret(s, sec, val, bits) ==
                         /\ UNCHANGED <<accepted, vaultFile, pending>>
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
-    /\ UNCHANGED <<seatReg, seatOwner, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed>>
+    /\ UNCHANGED <<seatReg, seatOwner, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, seatKey>>
 
 ImportLegacy(s, sec, val) ==
     AcceptSecret(s, sec, val, 256)
@@ -152,7 +156,7 @@ FlushPending(s, sec) ==
     /\ lastOutcome' = "flushed"
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
-    /\ UNCHANGED <<seatReg, seatOwner, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed>>
+    /\ UNCHANGED <<seatReg, seatOwner, accepted, mintedKeys, mintedSigAlg, diskOk, lastOut, lastExec, privateKeyExposed, seatKey>>
 
 UnwrapSecret(callerKeySeat, targetSeat, sec) ==
     /\ callerKeySeat \in Seats /\ targetSeat \in Seats /\ sec \in Secrets
@@ -172,7 +176,7 @@ UnwrapSecret(callerKeySeat, targetSeat, sec) ==
                 /\ lastRefusalFix' = TRUE
                 /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastOut, lastExec, privateKeyExposed>>
+                   lastOut, lastExec, privateKeyExposed, seatKey>>
 
 MintAIKeys(s, alg) ==
     /\ s \in Seats /\ alg \in SigAlgs /\ seatReg[s] # "none" /\ seatOwner[s] \in Owners
@@ -189,7 +193,7 @@ MintAIKeys(s, alg) ==
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, diskOk,
-                   lastOut, lastExec, privateKeyExposed>>
+                   lastOut, lastExec, privateKeyExposed, seatKey>>
 
 AuthorizeExec(caller) ==
     /\ caller \in Seats
@@ -201,7 +205,7 @@ AuthorizeExec(caller) ==
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastOut, privateKeyExposed>>
+                   lastOut, privateKeyExposed, seatKey>>
 
 EmitToolOrBus(hasSecret, isPem) ==
     /\ hasSecret \in BOOLEAN /\ isPem \in BOOLEAN
@@ -212,7 +216,7 @@ EmitToolOrBus(hasSecret, isPem) ==
     /\ lastRefusalFix' = FALSE
     /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastExec, privateKeyExposed>>
+                   lastExec, privateKeyExposed, seatKey>>
 
 Next ==
     \/ FlipDisk
@@ -225,6 +229,9 @@ Next ==
     \/ \E hs, ip \in BOOLEAN : EmitToolOrBus(hs, ip)
 
 Spec == Init /\ [][Next]_vars
+
+\* C13: a registered seat always has its durable private key file on disk.
+RegisteredSeatHasKey == \A s \in Seats : seatReg[s] # "none" => seatKey[s]
 
 PostQuantumOnly ==
     \A s \in Seats :
