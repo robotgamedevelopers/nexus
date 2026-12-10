@@ -6,7 +6,7 @@ Outbox::Outbox(std::uint32_t capacity)
     : capacity_(capacity), mask_(static_cast<std::uint64_t>(capacity) - 1u), ring_(new nxe_decision[capacity]()) {}
 
 Outbox::Result Outbox::note_frame(std::int64_t frame) {
-    // One launcher thread notes frames; a frame going back is the caller's mistake, refused.
+    // One host thread notes frames; a frame going back is the caller's mistake, refused.
     const std::int64_t cur = frame_.load(std::memory_order_acquire);
     if (frame < cur && fault_ != Fault::FrameBack) return Result::BadArg;
     frame_.store(frame, std::memory_order_release);

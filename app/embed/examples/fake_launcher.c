@@ -7,6 +7,9 @@
  *     observe tools from the notifications it has received (its own published snapshot, never the game's state),
  *     polls the AI's decisions from the outbox, and queues them into the game DLL itself.
  *
+ * It builds two ways (nexus_host.h, "Two ways in"): nexus_fake_launcher loads libnexus with dlopen;
+ * nexus_fake_launcher_static links nexus::static and takes no --lib.
+ *
  *   fake_launcher --lib PATH --self-test
  *       a tools-only session (no CLI): calls the tools as the AI would, through the library's own MCP request path,
  *       and checks the decision reached the world. Exits 0 when it did.
@@ -194,7 +197,15 @@ static void log_line(void *user, nxe_log_level level, const char *utf8, size_t l
     fprintf(stderr, "[nexus %d] %.*s\n", (int)level, (int)len, utf8);
 }
 
+/* The two ways in (nexus_host.h): built with NEXUS_EXAMPLE_STATIC this example links nexus::static and calls
+ * nexus_get_api directly; otherwise it loads the shared library by path and resolves the table through dlsym. */
 static const nexus_api *load(const char *path, void **lib_out) {
+#if defined(NEXUS_EXAMPLE_STATIC)
+    (void)path;
+    *lib_out = NULL;
+    if (nexus_abi_version() != NEXUS_ABI_VERSION) return NULL;
+    return nexus_get_api(NEXUS_ABI_VERSION);
+#else
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         fprintf(stderr, "cannot load %s: %s\n", path, dlerror());
@@ -216,6 +227,7 @@ static const nexus_api *load(const char *path, void **lib_out) {
     }
     *lib_out = lib;
     return api;
+#endif
 }
 
 /* One launcher tick: step the game, publish what it said, take the AI's decisions and queue them into the game. */
@@ -275,6 +287,9 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+#if defined(NEXUS_EXAMPLE_STATIC)
+    if (!lib_path) lib_path = "(linked statically)";
+#endif
     if (!lib_path || (!self_test && (!harness || !token_file))) {
         fprintf(stderr, "--lib and either --self-test or --harness with --token-file are required\n");
         return 2;
@@ -385,7 +400,7 @@ int main(int argc, char **argv) {
     nx->session_stop(s);
     nx->session_destroy(s);
     nx->runtime_destroy(rt);
-    dlclose(lib);
+    if (lib) dlclose(lib);
     printf("fake_launcher: %s\n", ok ? "ok" : "FAILED");
     return ok ? 0 : 1;
 }

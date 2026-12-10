@@ -39,6 +39,16 @@ if(NEXUS_EMBED_TESTS)
                                         -P ${PROJECT_SOURCE_DIR}/cmake/check_exports.cmake)
     set_tests_properties(embed_exports PROPERTIES LABELS unit TIMEOUT 60)
 
+    # No Prax: sources, symbols and loaded libraries (cmake/check_no_prax.cmake).
+    add_test(NAME embed_no_prax COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:nexus_embed_shared> -DAPPLE=${APPLE}
+                                        "-DSOURCES=${PROJECT_SOURCE_DIR}|${PROJECT_SOURCE_DIR}/../drivers|${PROJECT_SOURCE_DIR}/../store"
+                                        -P ${PROJECT_SOURCE_DIR}/cmake/check_no_prax.cmake)
+    set_tests_properties(embed_no_prax PROPERTIES LABELS unit TIMEOUT 60)
+
+    # The example host, built both ways, run in its self-test mode (no CLI).
+    add_test(NAME embed_fake_launcher_static COMMAND nexus_fake_launcher_static --self-test)
+    set_tests_properties(embed_fake_launcher_static PROPERTIES LABELS functional TIMEOUT 120)
+
     # The example launcher, run against the built library in its self-test mode (no CLI).
     add_test(NAME embed_fake_launcher COMMAND nexus_fake_launcher --lib $<TARGET_FILE:nexus_embed_shared> --self-test)
     set_tests_properties(embed_fake_launcher PROPERTIES LABELS functional TIMEOUT 120)

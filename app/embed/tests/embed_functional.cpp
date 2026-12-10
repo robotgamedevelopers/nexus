@@ -98,12 +98,12 @@ const nxe_tool_def kTools[2] = {
      nullptr, move_unit, nullptr},
 };
 
-nxe_runtime* make_runtime(const std::string& harness_dir, nxe_launch_wrap_fn wrap = nullptr, std::uint32_t flags =
-                                                                                                    NXE_RUNTIME_ALLOW_UNWALLED) {
+nxe_runtime* make_runtime(const std::string& harness_dir, nxe_launch_wrap_fn wrap = nullptr,
+                          std::uint32_t flags = NXE_RUNTIME_ALLOW_UNWALLED, const std::string& state_name = "state") {
     nxe_runtime_config cfg{};
     cfg.abi_version = NEXUS_ABI_VERSION;
     cfg.role = NXE_ROLE_SERVER;
-    const std::string state = g_root + "/state";
+    const std::string state = g_root + "/" + state_name;
     cfg.state_dir = state.c_str();
     cfg.harness_dir = harness_dir.c_str();
     cfg.log = log_fn;
@@ -451,6 +451,80 @@ nxe_status c_hook(void* user, const nxe_launch* in, nxe_launch_out* out) {
     return NXE_OK;
 }
 
+std::string call(const nexus_api* api, nxe_session* s, const char* tool, const char* args) {
+    char* r = nullptr;
+    CHECK(api->session_call_tool(s, tool, args, &r) == NXE_OK);
+    std::string out = r ? r : "";
+    api->string_free(r);
+    return out;
+}
+
+// Several runtimes in one process share nothing: each has its own sessions, outbox numbering and directories, and
+// one is destroyed while the other goes on.
+void test_two_runtimes() {
+    nxe_runtime* a = make_runtime("/nonexistent", nullptr, NXE_RUNTIME_ALLOW_UNWALLED, "state-a");
+    nxe_runtime* b = make_runtime("/nonexistent", nullptr, NXE_RUNTIME_ALLOW_UNWALLED, "state-b");
+    CHECK(a && b && a != b);
+    nxe_session* sa = make_session(a, NXE_HARNESS_NONE, "same-name");
+    nxe_session* sb = make_session(b, NXE_HARNESS_NONE, "same-name");
+    CHECK(nx->session_start(sa) == NXE_OK && nx->session_start(sb) == NXE_OK);
+    CHECK(sa->listener.port() != sb->listener.port());
+    CHECK(sa->bearer != sb->bearer);
+    CHECK(call(nx, sa, "move_unit", R"({"unit":1,"zone":1})").find("queued: decision 1,") != std::string::npos);
+    CHECK(call(nx, sa, "move_unit", R"({"unit":1,"zone":2})").find("queued: decision 2,") != std::string::npos);
+    CHECK(call(nx, sb, "move_unit", R"({"unit":2,"zone":3})").find("queued: decision 1,") != std::string::npos);
+    // a's bearer is refused by b's server.
+    const std::string host_b = "127.0.0.1:" + std::to_string(sb->listener.port());
+    CHECK(http_post(sb->listener.port(), "/mcp", R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})",
+                    {{"Host", host_b}, {"Authorization", "Bearer " + sa->bearer}})
+              .status == 401);
+    const std::string dir_a = sa->dir;
+    nx->runtime_destroy(a); // stops and frees sa
+    CHECK(!exists(dir_a));
+    nxe_decision out[4];
+    std::uint32_t n = 0;
+    CHECK(nx->session_poll_decisions(sb, out, 4, &n) == NXE_OK && n == 1 && out[0].actor == 2 && out[0].args[0] == 3);
+    CHECK(call(nx, sb, "get_unit", R"({"id":2})").find("hp") != std::string::npos);
+    nx->runtime_destroy(b);
+}
+
+// Load, use, unload and load again: the shared library, alongside the static copy this test links, keeps no state
+// across a reload and needs nothing of the first load.
+void test_load_unload_reload() {
+    for (int round = 0; round < 3; ++round) {
+        void* lib = ::dlopen(NEXUS_SHARED_PATH, RTLD_NOW | RTLD_LOCAL);
+        CHECK(lib != nullptr);
+        if (!lib) return;
+        auto get = reinterpret_cast<nexus_get_api_fn>(::dlsym(lib, "nexus_get_api"));
+        const nexus_api* api = get ? get(NEXUS_ABI_VERSION) : nullptr;
+        CHECK(api != nullptr && api != nx); // the shared copy, not this test's static one
+        if (!api) {
+            ::dlclose(lib);
+            return;
+        }
+        nxe_runtime_config cfg{};
+        cfg.abi_version = NEXUS_ABI_VERSION;
+        cfg.role = NXE_ROLE_CLIENT;
+        const std::string state = g_root + "/reload-" + std::to_string(round);
+        cfg.state_dir = state.c_str();
+        cfg.harness_dir = "/nonexistent";
+        cfg.flags = NXE_RUNTIME_ALLOW_UNWALLED;
+        nxe_runtime* rt = nullptr;
+        CHECK(api->runtime_create(&cfg, &rt) == NXE_OK);
+        nxe_session_config sc{};
+        sc.abi_version = NEXUS_ABI_VERSION;
+        sc.name = "reload";
+        sc.harness = NXE_HARNESS_NONE;
+        nxe_session* s = nullptr;
+        CHECK(api->session_create(rt, &sc, kTools, 2, &s) == NXE_OK);
+        CHECK(api->session_start(s) == NXE_OK);
+        // A fresh load numbers from 1 again: nothing carried over from the round before.
+        CHECK(call(api, s, "move_unit", R"({"unit":1,"zone":1})").find("queued: decision 1,") != std::string::npos);
+        api->runtime_destroy(rt); // stops the session and joins its threads before the unload
+        CHECK(::dlclose(lib) == 0);
+    }
+}
+
 // A CLI that double-forks a process out of its group and session, which ignores SIGTERM and keeps creating files in
 // the session directory: stop must kill it and leave no directory behind.
 void test_escapee_is_killed_and_dir_wiped() {
@@ -550,6 +624,8 @@ int main() {
 
     test_dlopen_table();
     test_tools_only_session_over_http();
+    test_two_runtimes();
+    test_load_unload_reload();
     run_cli_session(NXE_HARNESS_CLAUDE, "commander");
     run_cli_session(NXE_HARNESS_CODEX, "tactical");
     expect_refused_start(NXE_HARNESS_CLAUDE, "extra_tool", NXE_TOOLS_UNEXPECTED, "unexpected tool Bash");

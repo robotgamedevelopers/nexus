@@ -80,9 +80,14 @@ else()
                                       "LINKER:--no-undefined" "LINKER:--exclude-libs,ALL")
 endif()
 
+# The static-link option for hosts (nexus_host.h, "Two ways in"): the embed objects only, carrying app/drivers and
+# app/store as link dependencies, so a host that links those itself has them once. A C host links it with the C++
+# linker (LINKER_LANGUAGE CXX), as nexus_fake_launcher_static does.
 add_library(nexus_static STATIC $<TARGET_OBJECTS:nexus_embed_objects>)
 target_include_directories(nexus_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(nexus_static PUBLIC nexus_app_drivers Threads::Threads)
+add_library(nexus::static ALIAS nexus_static)
+add_library(nexus::shared ALIAS nexus_embed_shared)
 
 # The example launcher: C only, loads libnexus by path, links nothing of ours.
 add_executable(nexus_fake_launcher examples/fake_launcher.c)
@@ -90,6 +95,51 @@ target_include_directories(nexus_fake_launcher PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(nexus_fake_launcher PRIVATE ${CMAKE_DL_LIBS})
 target_compile_options(nexus_fake_launcher PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_dependencies(nexus_fake_launcher nexus_embed_shared)
+
+# The same example, linked statically: no dlopen, nexus_get_api called directly.
+add_executable(nexus_fake_launcher_static examples/fake_launcher.c)
+target_compile_definitions(nexus_fake_launcher_static PRIVATE NEXUS_EXAMPLE_STATIC)
+target_link_libraries(nexus_fake_launcher_static PRIVATE nexus::static ${CMAKE_DL_LIBS})
+target_compile_options(nexus_fake_launcher_static PRIVATE -Wall -Wextra -Wpedantic -Werror)
+set_target_properties(nexus_fake_launcher_static PROPERTIES LINKER_LANGUAGE CXX)
+
+# No Prax in libnexus (Prax is a static library linked into each host executable; a second copy inside libnexus
+# would be a second, separate Prax). At configure: no target libnexus is built from names Prax or includes a Prax
+# directory. In ctest (embed_no_prax): no source compiled into it includes a Prax header, no symbol of the built
+# library (defined or undefined) is a Prax symbol, and it loads no Prax library.
+function(nexus_embed_check_no_prax target)
+    set(seen)
+    set(queue ${target})
+    while(queue)
+        list(POP_FRONT queue t)
+        if(t IN_LIST seen OR NOT TARGET ${t})
+            continue()
+        endif()
+        list(APPEND seen ${t})
+        get_target_property(aliased ${t} ALIASED_TARGET)
+        if(aliased)
+            list(APPEND queue ${aliased})
+            continue()
+        endif()
+        foreach(prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES)
+            get_target_property(values ${t} ${prop})
+            if(NOT values)
+                continue()
+            endif()
+            foreach(v IN LISTS values)
+                string(TOLOWER "${v}" lower)
+                if(lower MATCHES "prax")
+                    message(FATAL_ERROR "app/embed: ${target} reaches Prax through ${t} ${prop}: ${v}")
+                endif()
+                if(prop MATCHES "LINK_LIBRARIES" AND TARGET ${v})
+                    list(APPEND queue ${v})
+                endif()
+            endforeach()
+        endforeach()
+    endwhile()
+endfunction()
+nexus_embed_check_no_prax(nexus_embed_shared)
+nexus_embed_check_no_prax(nexus_static)
 
 if(NEXUS_EMBED_TESTS OR NEXUS_EMBED_MODELS)
     enable_testing()

@@ -1,16 +1,16 @@
 #pragma once
 
-// The decision outbox: the AI's decisions, in the order its tool calls made them, waiting for the launcher to poll
+// The decision outbox: the AI's decisions, in the order its tool calls made them, waiting for the host to poll
 // them and queue them into the game DLL. Model: app/embed/models/EmbedOutbox.tla (bound by tests/outbox_walk.cpp).
 //
 // A ring of `capacity` (a power of two) fixed records with two free-running 64-bit counters: head (records ever
 // posted) and tail (records ever polled). A record lives at slot counter & (capacity - 1); the ring holds head - tail
-// records, never more than capacity. One consumer (the launcher's poll) reads head with acquire and stores tail with
+// records, never more than capacity. One consumer (the host's poll) reads head with acquire and stores tail with
 // release, lock-free and allocation-free. Producers (the session's MCP thread) take a mutex among themselves only,
 // read tail with acquire and store head with release, so a poll never waits on a post.
 //
 // Each record is stamped as it is posted: seq = the previous seq + 1 (from 1), observed_frame = the last frame the
-// launcher noted. Frames noted never decrease, so polled records come out in seq order with frames non-decreasing.
+// host noted. Frames noted never decrease, so polled records come out in seq order with frames non-decreasing.
 // close() refuses later posts; what is already queued is still polled, then poll says Closed.
 
 #include "nexus_host.h"

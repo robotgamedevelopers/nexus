@@ -264,7 +264,7 @@ private:
 
 #if defined(__linux__)
 
-// ---- the reaper: runs in a fork of a threaded launcher, so only async-signal-safe calls from here on ----
+// ---- the reaper: runs in a fork of a threaded host, so only async-signal-safe calls from here on ----
 
 volatile sig_atomic_t g_reaper_term = 0;
 
@@ -353,13 +353,13 @@ void reaper_end_tree(pid_t self) {
     }
 }
 
-[[noreturn]] void reaper_main(pid_t launcher, int in_r, int in_w, int out_r, int out_w, char* const* argv,
+[[noreturn]] void reaper_main(pid_t host, int in_r, int in_w, int out_r, int out_w, char* const* argv,
                               char* const* envp, const char* cwd, const int* keep, std::size_t nkeep) {
     (void)::setpgid(0, 0);
     (void)::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
-    // No PR_SET_PDEATHSIG here: it fires when the forking *thread* ends, and a launcher may start a session from a
+    // No PR_SET_PDEATHSIG here: it fires when the forking *thread* ends, and a host may start a session from a
     // thread that then exits. The loop below watches getppid() instead.
-    if (::getppid() != launcher) ::_exit(125); // the launcher died already
+    if (::getppid() != host) ::_exit(125); // the host died already
     ::dup2(in_r, STDIN_FILENO);
     ::dup2(out_w, STDOUT_FILENO);
     ::close(in_r);
@@ -403,7 +403,7 @@ void reaper_end_tree(pid_t self) {
     const pid_t self = ::getpid();
     int code = 0;
     for (;;) {
-        if (g_reaper_term || ::getppid() != launcher) { // stopped, or the launcher is gone
+        if (g_reaper_term || ::getppid() != host) { // stopped, or the host is gone
             reaper_end_tree(self);
             ::_exit(128 + SIGTERM);
         }
@@ -463,10 +463,10 @@ Status TreeProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<i
     for (int fd : {in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1]}) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
 
 #if defined(__linux__)
-    const pid_t launcher = ::getpid();
+    const pid_t host = ::getpid();
     const pid_t pid = ::fork();
     if (pid == 0) {
-        reaper_main(launcher, in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1], argv.data(), envp.data(),
+        reaper_main(host, in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1], argv.data(), envp.data(),
                     cwd.c_str(), preserve_fds.data(), preserve_fds.size());
     }
 #else

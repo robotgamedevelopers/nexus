@@ -3,10 +3,10 @@
 // Spawning a session's CLI so that every process it starts can be found and killed at stop, including one that
 // leaves the process group (setsid, double fork).
 //
-// Linux: the CLI runs under a reaper, a fork of the launcher that marks itself PR_SET_CHILD_SUBREAPER. Every orphan in
+// Linux: the CLI runs under a reaper, a fork of the host that marks itself PR_SET_CHILD_SUBREAPER. Every orphan in
 // the tree reparents to the reaper instead of init, so the reaper's children are the whole tree. When the CLI exits
 // or the reaper gets SIGTERM, it kills its children until none is left (reaping each), then exits with the CLI's
-// status. When the launcher dies the reaper sees its parent change and ends the tree the same way.
+// status. When the host dies the reaper sees its parent change and ends the tree the same way.
 //
 // macOS (no subreaper): the CLI is spawned directly in a new process group, and the session is found by a tree walk:
 // the CLI's descendants (proc_listallpids, by parent), every process the walk has seen during the session (track(),

@@ -1,30 +1,46 @@
 /* nexus_host.h: the C ABI of libnexus (libnexus.so, libnexus.dylib, nexus.dll), the embeddable AI library.
  *
- * Who uses it. The game's launcher loads libnexus at run time (dlopen / LoadLibrary), only in the modes that run AIs.
- * It never links into the game's client or server DLLs, and sim code includes nothing of ours. The sim's own
- * interface (frame-stamped commands in, world notifications out) belongs to the game's DLL; the launcher is the
- * bridge: it answers the AI's observe tools from the notifications and state it has received, and it queues the AI's
- * decisions into the game DLL itself.
+ * Hosts. Any program that runs game AIs: a game's launcher, an editor, an admin tool. The library makes no
+ * assumption about which; it never links into game DLLs, and sim code includes nothing of ours. The sim's own
+ * interface belongs to the game. The host is the bridge: it answers the AI's observe tools from state it has received,
+ * and it takes the AI's decisions from the outbox and hands them on to the game however it likes.
  *
- * Loading. Resolve exactly two symbols, then call only through the table:
+ * Two ways in, the same table either way:
+ *
+ *   Loaded at run time (dlopen / LoadLibrary). Resolve exactly two symbols, then call only through the table:
  *
  *     nexus_abi_version_fn ver = (nexus_abi_version_fn)dlsym(lib, "nexus_abi_version");
  *     nexus_get_api_fn get = (nexus_get_api_fn)dlsym(lib, "nexus_get_api");
  *     if (!ver || !get || ver() != NEXUS_ABI_VERSION) refuse;
  *     const nexus_api *nx = get(NEXUS_ABI_VERSION);   (NULL when this library does not speak that version)
  *
- * Every other symbol is hidden. No C++ type crosses the boundary. What the library allocates it frees: objects through
- * their destroy calls, strings through nx->string_free. Records the host passes in (configs, tool definitions,
- * grants) are copied before the call returns; the host may free or wipe them at once.
+ *   Linked statically (CMake target nexus::static, the library nexus_static). Call nexus_get_api directly:
  *
- * Order. runtime_create, signin_load, session_create, session_start; then, from the launcher's own loop:
- * session_note_frame, session_poll_decisions, session_poll_event, session_send. session_stop ends the CLI and its
- * process tree and wipes its private directory; session_destroy frees it.
+ *     const nexus_api *nx = nexus_get_api(NEXUS_ABI_VERSION);
+ *
+ *     The host links a C++17 runtime and threads (CMake carries both, and app/drivers and app/store, which a host
+ *     that links those itself then has once). Linking the shared library (nexus::shared) and calling nexus_get_api
+ *     also works, with no dlopen.
+ *
+ * Shared build: every symbol but those two is hidden. No C++ type crosses the boundary. What the library allocates it
+ * frees: objects through their destroy calls, strings through nx->string_free. Records the host passes in (configs,
+ * tool definitions, grants) are copied before the call returns; the host may free or wipe them at once.
+ *
+ * State. The library has no global state: the table is constant, and everything else lives in a runtime. A process
+ * may create several runtimes (each with its own state_dir), at once or in turn; they share nothing. Load, unload
+ * and reload: destroy every runtime before dlclose / FreeLibrary (runtime_destroy stops its sessions, joins every
+ * library thread and kills every process they started), and nothing of the library runs after that. Loading it again
+ * starts from nothing.
+ *
+ * Order. runtime_create, signin_load, session_create, session_start; then, from the host's own loop:
+ * session_note_frame, session_poll_decisions, session_poll_event, session_send. session_stop ends the CLI and every
+ * process it started and wipes its private directory; session_destroy frees it.
  *
  * Threads. Each started session runs library threads: one serves the session's MCP server (the host's tool callbacks
- * run there, one call at a time per session), one drives the harness CLI's pipes. Callbacks must read state the
- * launcher has published and never block on the launcher's own loop. Every other call may come from any one launcher
- * thread at a time per runtime; session_poll_decisions and session_poll_event never block and allocate nothing.
+ * run there, one call at a time per session), one drives the harness CLI's pipes. Callbacks must read state the host
+ * has published and never block on the host's own loop. Every other call may come from any one host thread at a time
+ * per runtime; separate runtimes may be driven from separate threads. session_poll_decisions and session_poll_event
+ * never block on the library's threads for longer than a copy, and allocate nothing.
  *
  * Guards. A harness runs in game-only mode: built-in tools off by flags, only the game's MCP server configured, and
  * a start-up check that refuses the session (NXE_TOOLS_UNEXPECTED) when the harness reports any tool, plugin, skill
@@ -114,7 +130,7 @@ typedef enum nxe_harness {
  *
  * Returning anything but NXE_OK refuses the start (reported as NXE_WALL_UNAVAILABLE with the hook's status in the
  * error text). The library then checks the wrapped spawn: argv[0] absolute, no loaded token or bearer bytes in any
- * argv or environment string, no API-key variable. The hook runs on the launcher thread that called session_start. */
+ * argv or environment string, no API-key variable. The hook runs on the host thread that called session_start. */
 typedef struct nxe_launch {
     nxe_harness harness;
     const char *const *argv;  size_t argc;
@@ -169,7 +185,7 @@ typedef struct nxe_grant_info {    /* non-secret facts only */
     uint32_t loaded;               /* 1 if a grant is held */
 } nxe_grant_info;
 
-/* ---- tools the launcher registers; the library serves them to the CLI over MCP ----
+/* ---- tools the host registers; the library serves them to the CLI over MCP ----
  *
  * A reply is written through reply->write (any number of times; the library keeps the bytes). For an observe tool
  * the reply is the tool's text result (JSON by convention). For a decide tool, NXE_OK queues *out in the outbox (the
@@ -185,7 +201,7 @@ typedef struct nxe_reply {
 
 typedef struct nxe_decision {
     uint64_t seq;                  /* strictly increasing per session, from 1, set by the library */
-    int64_t observed_frame;        /* the last frame the launcher noted before the call, set by the library */
+    int64_t observed_frame;        /* the last frame the host noted before the call, set by the library */
     uint32_t kind, actor;          /* game-defined */
     int64_t args[NXE_DECISION_ARGS];
     char tag[NXE_DECISION_TAG];
@@ -270,7 +286,7 @@ typedef struct nexus_api {
     nxe_status (*session_poll_event)(nxe_session *s, nxe_event *out);
 
     /* Runs one tool as the CLI would, through the session's own MCP request path (bearer and all), with no socket:
-     * the launcher's self-test and diagnostics. *result_json is the JSON-RPC result or error; free it. */
+     * the host's self-test and diagnostics. *result_json is the JSON-RPC result or error; free it. */
     nxe_status (*session_call_tool)(nxe_session *s, const char *name, const char *args_json, char **result_json);
 } nexus_api;
 
