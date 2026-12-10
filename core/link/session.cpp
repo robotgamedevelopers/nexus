@@ -37,7 +37,6 @@ Status MemoryEpochStore::raise_peer_floor(std::uint64_t epoch) {
 }
 
 Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out) {
-    (void)key_is_new;
     out = FileEpochStore{};
     out.path_ = path;
     crypto::AesBlockCipher aes;
@@ -46,9 +45,12 @@ Status FileEpochStore::open(const std::string& path, const std::vector<std::uint
         return Status{Code::invalid, 0, "epoch store " + path + ": the key is not a 256-bit key"};
     }
     for (int i = 0; i < 8; ++i) out.check_ = (out.check_ << 8) | block[i];
+    // Never reset under a key that may have been used: the file may be missing only if the key is new.
+    auto refuse = [&](const char* why) { return Status{Code::protocol, 0, "epoch store " + path + why + "; the store is never "
+        "reset (that could send a nonce twice): move it aside only together with the link key, for a new one"}; };
     std::string text;
     platform::Status rs = platform::read_file(path, 256, text);
-    if (rs.code == platform::Code::not_found) return Status{};
+    if (rs.code == platform::Code::not_found) return key_is_new ? out.save(0, 0) : refuse(" is missing but its link key is not new");
     if (!rs.ok()) return Status{Code::os, rs.os_error, rs.what};
     // "nexus-link-epochs 1 <check, 16 hex> <next> <floor>\n", parsed by hand (MSVC's CRT deprecates sscanf).
     std::uint64_t check = 0, next = 0, floor = 0;
@@ -66,14 +68,10 @@ Status FileEpochStore::open(const std::string& path, const std::vector<std::uint
         return at > from && at < text.size() && at - from <= 20 && text[at++] == end;
     };
     parsed = parsed && number(check, 16, ' ') && number(next, 10, ' ') && number(floor, 10, '\n') && at == text.size();
-    if (!parsed) {
-        return Status{Code::protocol, 0, "epoch store " + path + " does not parse; it is never reset (that could send a nonce "
-                                         "twice): move it aside only together with a new link key"};
-    }
-    if (check == out.check_) {
-        out.next_ = next;
-        out.floor_ = floor;
-    }
+    if (!parsed) return refuse(" does not parse");
+    if (check != out.check_) return refuse(" belongs to another link key");
+    out.next_ = next;
+    out.floor_ = floor;
     return Status{};
 }
 
