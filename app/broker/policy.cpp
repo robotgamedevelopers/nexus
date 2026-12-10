@@ -563,22 +563,222 @@ bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out
     return true;
 }
 
+namespace {
+
+std::string normalize_repo_target(std::string_view raw) {
+    std::string s(raw);
+    std::string low = to_lower(s);
+    for (std::string_view pfx : {"https://github.com/", "http://github.com/", "github.com/"}) {
+        if (low.rfind(pfx, 0) == 0) {
+            s.erase(0, pfx.size());
+            break;
+        }
+    }
+    while (!s.empty() && s.front() == '/') s.erase(0, 1);
+    const std::size_t q = s.find_first_of("?#");
+    if (q != std::string::npos) s.erase(q);
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    const std::size_t s1 = s.find('/');
+    if (s1 != std::string::npos) {
+        const std::size_t s2 = s.find('/', s1 + 1);
+        if (s2 != std::string::npos) s.erase(s2);
+    }
+    if (s.size() > 4 && to_lower(s.substr(s.size() - 4)) == ".git") s.erase(s.size() - 4);
+    return s;
+}
+
+bool extract_github_url_repo(std::string_view arg, std::string& out_repo) {
+    const std::string low = to_lower(arg);
+    std::size_t off = std::string::npos;
+    for (std::string_view pfx : {"https://github.com/", "http://github.com/", "github.com/"}) {
+        if (low.rfind(pfx, 0) == 0) {
+            off = pfx.size();
+            break;
+        }
+    }
+    if (off == std::string::npos) return false;
+    std::string rest(arg.substr(off));
+    const std::size_t q = rest.find_first_of("?#");
+    if (q != std::string::npos) rest.erase(q);
+    const std::size_t s1 = rest.find('/');
+    if (s1 == std::string::npos || s1 == 0) return false;
+    const std::size_t s2 = rest.find('/', s1 + 1);
+    std::string owner = rest.substr(0, s1);
+    std::string repo = (s2 == std::string::npos) ? rest.substr(s1 + 1) : rest.substr(s1 + 1, s2 - s1 - 1);
+    if (repo.size() > 4 && to_lower(repo.substr(repo.size() - 4)) == ".git") repo.erase(repo.size() - 4);
+    if (owner.empty() || repo.empty()) return false;
+    out_repo = owner + "/" + repo;
+    return true;
+}
+
+bool record_repo_target(std::string_view raw, std::string& out_repo, std::string& err_out) {
+    const std::string norm = normalize_repo_target(raw);
+    if (norm.empty()) return true;
+    if (out_repo.empty()) {
+        out_repo = norm;
+        return true;
+    }
+    if (to_lower(out_repo) != to_lower(norm)) {
+        err_out = "SEC-02 REFUSED: conflicting repository targets ('" + out_repo + "' vs '" + norm + "')";
+        return false;
+    }
+    return true;
+}
+
+bool is_value_long_flag(std::string_view low_flag) {
+    static constexpr std::array<const char*, 27> kValFlags = {
+        "--title", "--body", "--header", "--json", "--limit", "--state", "--base", "--head",
+        "--author", "--assignee", "--label", "--milestone", "--search", "--commit", "--branch",
+        "--workflow", "--event", "--status", "--user", "--job", "--hostname", "--ref", "--dir",
+        "--pattern", "--comment", "--subject", "--match-head-commit",
+    };
+    for (const char* f : kValFlags) {
+        if (low_flag == f) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 std::string github_security_floor(const std::vector<std::string>& args, std::string& out_repo, bool& out_writes) {
     out_repo.clear();
     out_writes = false;
     if (args.empty()) return "SEC-02 REFUSED: provide gh subcommand arguments";
+    if (!args[0].empty() && args[0][0] == '-') {
+        return "SEC-02 REFUSED: leading flag before gh subcommand is not allowed";
+    }
+
+    bool saw_explicit_read_method = false;
+    bool saw_raw_field = false;
+    bool after_double_dash = false;
+    std::vector<std::string> positionals;
+    std::string repo_err;
+
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        const std::string low = to_lower(a);
+
+        if (!after_double_dash && a == "--") {
+            after_double_dash = true;
+            continue;
+        }
+
+        if (!after_double_dash && a.size() >= 2 && a[0] == '-' && a[1] == '-') {
+            const std::size_t eq = a.find('=');
+            const std::string flag = (eq == std::string::npos) ? low : low.substr(0, eq);
+            const bool has_eq = (eq != std::string::npos);
+            auto take_val = [&]() -> std::string {
+                if (has_eq) return a.substr(eq + 1);
+                return (i + 1 < args.size()) ? args[++i] : std::string{};
+            };
+
+            if (flag == "--web" || flag == "--editor") {
+                return "SEC-02 REFUSED: interactive flag " + a + " is not allowed";
+            }
+            if (flag == "--input" || flag == "--body-file" || flag == "--field" || flag == "--notes-file" ||
+                flag == "--recover" || flag == "--attach") {
+                return "SEC-02 REFUSED: file/env reading flag " + a + " is blocked (pass inline values)";
+            }
+            if (flag == "--raw-field") {
+                saw_raw_field = true;
+                (void)take_val();
+                continue;
+            }
+            if (flag == "--repo") {
+                const std::string val = take_val();
+                if (!record_repo_target(val, out_repo, repo_err)) return repo_err;
+                continue;
+            }
+            if (flag == "--method") {
+                const std::string method = to_lower(take_val());
+                if (!method.empty()) {
+                    if (method == "get" || method == "head") saw_explicit_read_method = true;
+                    else out_writes = true;
+                }
+                continue;
+            }
+            if (flag == "--jq" || flag == "--template") {
+                const std::string expr = take_val();
+                if (to_lower(expr).find("env") != std::string::npos) {
+                    return "SEC-02 REFUSED: " + flag + " expression cannot inspect env";
+                }
+                continue;
+            }
+            if (!has_eq && is_value_long_flag(flag) && i + 1 < args.size()) {
+                ++i;
+            }
+            continue;
+        }
+
+        if (!after_double_dash && a.size() >= 2 && a[0] == '-' && a[1] != '-') {
+            for (std::size_t j = 1; j < a.size(); ++j) {
+                const char ch = a[j];
+                auto take_short_val = [&]() -> std::string {
+                    if (j + 1 < a.size()) return a.substr(j + 1);
+                    return (i + 1 < args.size()) ? args[++i] : std::string{};
+                };
+                if (ch == 'w' || ch == 'e') {
+                    return "SEC-02 REFUSED: interactive flag " + a + " is not allowed";
+                }
+                if (ch == 'F' || ch == 'T') {
+                    return "SEC-02 REFUSED: file/env reading flag " + a + " is blocked (pass inline values)";
+                }
+                if (ch == 'q' || ch == 't') {
+                    const std::string expr = take_short_val();
+                    if (to_lower(expr).find("env") != std::string::npos) {
+                        return "SEC-02 REFUSED: --jq expression cannot inspect env";
+                    }
+                    break;
+                }
+                if (ch == 'R') {
+                    const std::string val = take_short_val();
+                    if (!record_repo_target(val, out_repo, repo_err)) return repo_err;
+                    break;
+                }
+                if (ch == 'X') {
+                    const std::string method = to_lower(take_short_val());
+                    if (!method.empty()) {
+                        if (method == "get" || method == "head") saw_explicit_read_method = true;
+                        else out_writes = true;
+                    }
+                    break;
+                }
+                if (ch == 'f') {
+                    saw_raw_field = true;
+                    (void)take_short_val();
+                    break;
+                }
+                if (ch == 'H' || ch == 'L' || ch == 'b' || ch == 'B' || ch == 'l' || ch == 'a' || ch == 'm' ||
+                    ch == 's' || ch == 'S') {
+                    (void)take_short_val();
+                    break;
+                }
+            }
+            continue;
+        }
+
+        positionals.push_back(a);
+        std::string url_repo;
+        if (extract_github_url_repo(a, url_repo)) {
+            if (!record_repo_target(url_repo, out_repo, repo_err)) return repo_err;
+        }
+    }
+
+    if (positionals.empty()) return "SEC-02 REFUSED: provide gh subcommand arguments";
 
     static constexpr std::array<const char*, 12> kBlockedTop = {
         "auth", "config", "secret", "variable", "ssh-key", "gpg-key",
         "codespace", "extension", "extensions", "ext", "alias", "gist",
     };
-    const std::string cmd0 = to_lower(args[0]);
+    const std::string cmd0 = to_lower(positionals[0]);
     for (const char* b : kBlockedTop) {
-        if (cmd0 == b) return "SEC-02 REFUSED: gh " + args[0] + " cannot run via broker because it reaches credentials or config";
+        if (cmd0 == b) {
+            return "SEC-02 REFUSED: gh " + positionals[0] + " cannot run via broker because it reaches credentials or config";
+        }
     }
 
-    if (args.size() >= 2) {
-        const std::string cmd1 = to_lower(args[1]);
+    if (positionals.size() >= 2) {
+        const std::string cmd1 = to_lower(positionals[1]);
         const std::string pair = cmd0 + " " + cmd1;
         static constexpr std::array<const char*, 17> kBlockedPairs = {
             "pr checkout", "issue develop", "run download", "release download", "release verify-asset",
@@ -592,61 +792,33 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             "create", "merge", "close", "reopen", "edit", "comment", "review", "rerun", "cancel", "delete",
             "upload", "run", "enable", "disable", "lock", "unlock", "ready", "revert", "update-branch",
         };
-        for (const char* wv : kWriteVerbs) if (cmd1 == wv) out_writes = true;
-        if (pair == "api graphql") {
-            for (std::size_t i = 2; i < args.size(); ++i) {
-                if (to_lower(args[i]).find("mutation") != std::string::npos) out_writes = true;
+        for (const char* wv : kWriteVerbs) {
+            if (cmd1 == wv) out_writes = true;
+        }
+    }
+
+    if (cmd0 == "api") {
+        if (saw_raw_field && !saw_explicit_read_method) out_writes = true;
+        if (positionals.size() >= 2) {
+            std::string ep = positionals[1];
+            while (!ep.empty() && ep.front() == '/') ep.erase(0, 1);
+            const std::string ep_low = to_lower(ep);
+            if (ep_low == "graphql" || ep_low.rfind("graphql/", 0) == 0 || ep_low.rfind("graphql?", 0) == 0) {
+                return "SEC-02 REFUSED: gh api graphql is disallowed in central broker mode";
             }
-        }
-    }
-
-    bool saw_explicit_read_method = false;
-    bool saw_raw_field = false;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const std::string& a = args[i];
-        const std::string low = to_lower(a);
-        if (low == "--web" || low == "-w" || low == "--editor" || low == "-e") {
-            return "SEC-02 REFUSED: interactive flag " + a + " is not allowed";
-        }
-        if (low == "--input" || low == "--body-file" || low == "--field" || low == "--notes-file" ||
-            low == "--recover" || low == "--attach" || a == "-F" || a == "-T" ||
-            low.rfind("--input=", 0) == 0 || low.rfind("--body-file=", 0) == 0 ||
-            low.rfind("--field=", 0) == 0 || low.rfind("--notes-file=", 0) == 0) {
-            return "SEC-02 REFUSED: file/env reading flag " + a + " is blocked (pass inline values)";
-        }
-        if (a == "-f" || low == "--raw-field" || low.rfind("--raw-field=", 0) == 0 || a.rfind("-f", 0) == 0) {
-            saw_raw_field = true;
-        }
-        if ((low == "--repo" || a == "-R") && i + 1 < args.size()) out_repo = args[i + 1];
-        else if (low.rfind("--repo=", 0) == 0) out_repo = a.substr(7);
-        else if (a.rfind("-R", 0) == 0 && a.size() > 2) out_repo = a.substr(2);
-
-        std::string method;
-        if ((a == "-X" || low == "--method") && i + 1 < args.size()) method = to_lower(args[i + 1]);
-        else if (a.rfind("-X", 0) == 0 && a.size() > 2) method = to_lower(a.substr(2));
-        else if (low.rfind("--method=", 0) == 0) method = low.substr(9);
-        if (!method.empty()) {
-            if (method == "get" || method == "head") saw_explicit_read_method = true;
-            else out_writes = true;
-        }
-
-        std::string jq_expr;
-        if ((low == "--jq" || a == "-q") && i + 1 < args.size()) jq_expr = args[i + 1];
-        else if (low.rfind("--jq=", 0) == 0) jq_expr = a.substr(5);
-        else if (a.rfind("-q", 0) == 0 && a.size() > 2) jq_expr = a.substr(2);
-        if (!jq_expr.empty() && to_lower(jq_expr).find("env") != std::string::npos) {
-            return "SEC-02 REFUSED: --jq expression cannot inspect env";
-        }
-    }
-    if (cmd0 == "api" && saw_raw_field && !saw_explicit_read_method) out_writes = true;
-    if (out_repo.empty() && cmd0 == "api") {
-        for (std::size_t i = 1; i < args.size(); ++i) {
-            if (!args[i].empty() && args[i][0] != '-' && args[i].rfind("repos/", 0) == 0) {
-                const std::string_view rest(args[i].data() + 6, args[i].size() - 6);
+            if (ep_low.rfind("repos/", 0) == 0) {
+                const std::string_view rest(ep.data() + 6, ep.size() - 6);
                 const std::size_t s1 = rest.find('/');
                 if (s1 != std::string_view::npos) {
-                    out_repo = std::string(rest.substr(0, rest.find('/', s1 + 1)));
-                    break;
+                    const std::string ep_repo(rest.substr(0, rest.find('/', s1 + 1)));
+                    if (!record_repo_target(ep_repo, out_repo, repo_err)) return repo_err;
+                }
+            } else if (ep_low.rfind("orgs/", 0) == 0) {
+                const std::string_view rest(ep.data() + 5, ep.size() - 5);
+                const std::size_t s1 = rest.find('/');
+                const std::string org(s1 == std::string_view::npos ? rest : rest.substr(0, s1));
+                if (!org.empty()) {
+                    if (!record_repo_target(org + "/*", out_repo, repo_err)) return repo_err;
                 }
             }
         }

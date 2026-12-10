@@ -1142,6 +1142,90 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 #endif
 }
 
+
+void test_github_floor_h10_all_six_bypasses() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    McpServer srv(std::move(cfg));
+
+    CallerContext non_admin{"emma", "glenn", "robotgamedevelopers", false, "sess-h10-na", false, {}, {}, ""};
+    CallerContext admin{"emma", "glenn", "robotgamedevelopers", true, "sess-h10-adm", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // 1. Flag before verb: `gh pr -R o/r merge 5` must be classed as WRITE and refused for non-admin!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","-R","robotgamedevelopers/nexus","merge","5"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 2. Blocked pair with intervening flag: `gh repo --help=false delete` refused even for admin!
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["repo","--help=false","delete","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 3. Attached -F file read (`-Fbody=@/etc/passwd` and `-iFbody=@/etc/passwd`) refused!
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/issues","-Fbody=@/etc/passwd"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/issues","-iFbody=@/etc/passwd"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 4. Clustered short flag `-iq` jq env dump refused!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus","-iq","env"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus","-iqenv"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 5. Org gate for leading-slash `/repos/...` and `graphql`!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","/repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","graphql","-f","query={ repository(owner:\"mas-bandwidth\", name:\"nexus\") { id } }"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 6. PR URL vs -R mismatch (and cross-org PR URL without -R) refused!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","https://github.com/mas-bandwidth/nexus/pull/5","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","https://github.com/mas-bandwidth/nexus/pull/5"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // ZERO commands should have reached the runner across all 10 bypass attempts!
+    CHECK(runner.specs.empty());
+
+    // Positive controls: safe reads in allowed org still succeed cleanly!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 1);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","/repos/robotgamedevelopers/nexus/pulls"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 2);
+}
+
 }  // namespace
 
 int main() {
@@ -1158,5 +1242,6 @@ int main() {
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
+    test_github_floor_h10_all_six_bypasses();
     return check::finish("app_broker_test");
 }
