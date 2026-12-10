@@ -11,6 +11,9 @@
 #include <memory>
 #include <string>
 #include <thread>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include <vector>
 
 #include "boot/boot.h"
@@ -543,7 +546,12 @@ void run_headless_all_layers_pipeline() {
 
 void run_production_core_executable_boot() {
     phase("4. production nexus_core (`core run <root> <id>`) boot & lifeline integration");
+#if defined(_WIN32)
     const std::string root = (std::filesystem::current_path() / "core_bin_root").string();
+#else
+    // Keep the Unix control socket path well under macOS's 103-byte sun_path limit even under deep cwd/TMPDIR.
+    const std::string root = "/tmp/nx-al-" + std::to_string(static_cast<unsigned long>(::getpid()));
+#endif
     (void)platform::remove_tree(root);
     CHECK_OK(platform::durable_make_directory(root));
 
@@ -578,6 +586,9 @@ void run_production_core_executable_boot() {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(good_text == "good\n");
+    std::string ctrl_reply;
+    CHECK_OK(supervisor::control_request(root, "status", ctrl_reply));
+    CHECK(!ctrl_reply.empty());
     life_parent.reset();
 
     platform::ExitStatus es{};
