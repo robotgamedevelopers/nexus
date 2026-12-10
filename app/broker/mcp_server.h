@@ -30,6 +30,7 @@ struct BrokerConfig {
     const PolicyEvaluator* policy_override = nullptr;
     const PolicyEvaluator* starlark_hook = nullptr;
     SecretRedactor* redactor_override = nullptr;
+    DefaultSecretRedactor::ScrubFn scrub_callback;
     AuditSink* audit_sink = nullptr;
     PqTlsTransport* tls_transport = nullptr;
     ProcessRunner* process_runner = nullptr;
