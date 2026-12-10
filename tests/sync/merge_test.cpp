@@ -339,13 +339,19 @@ public:
         const auto has = [&](bool SessionChange::*field) {
             return std::any_of(changes.begin(), changes.end(), [&](const SessionChange& c) { return c.*field; });
         };
-        if ((id == refuseArchive && has(&SessionChange::archive)) || (id == refuseTake && has(&SessionChange::take))) {
+        const bool queues = std::any_of(changes.begin(), changes.end(), [](const SessionChange& c) {
+            return !c.entry && !c.prompt.empty();
+        });
+        if ((id == refuseArchive && has(&SessionChange::archive)) || (id == refuseTake && has(&SessionChange::take)) ||
+                (id == refuseQueue && queues && queueOk-- == 0)) {
             if (why != nullptr) *why = "the store refused the step";
             return false;
         }
         return MemoryStore::commit(id, changes, client, num, why);
     }
     SessionId refuseArchive = 0, refuseTake = 0;
+    SessionId refuseQueue = 0;      // a step queueing a prompt in it is refused once `queueOk` such steps were taken
+    int queueOk = 0;
 };
 
 struct Fixture {
@@ -1552,6 +1558,92 @@ void hub_dropped_survives_a_restart() {
     CHECK(f.store.find(one) && f.store.find(one)->queue.size() == 1);
 }
 
+// Johnny's review of #1302, 1: a give-back cut short (a step refused, as a crash between two give-backs leaves the store)
+// never ends the record with prompts still owed: the failure stays begun, and the restart finishes it, every prompt
+// given back exactly once.
+void hub_give_back_cut_short_finishes_after_a_restart() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session();
+    f.prompt(two, "long work");
+    CHECK(f.hub.setActivity(two, Activity::Busy, 1));
+    for (const char* text : {"a", "b", "c"}) {
+        Action q;
+        q.kind = ActionKind::Queue;
+        q.session = two;
+        q.text = text;
+        CHECK(f.hub.apply(q));
+    }
+    f.store.refuseArchive = two;
+    f.store.refuseQueue = two;
+    f.store.queueOk = 1;                                       // "a" goes back; "b" is refused
+    f.prompt(one, "/merge");
+    CHECK(f.store.find(two) && (f.store.find(two)->queue == std::vector<std::string>{"a"}));
+    CHECK(liveStops(f.store) == 1);                            // "b" and "c" still owed
+    f.store.refuseQueue = 0;
+    Hub& again = f.restart();
+    CHECK(f.store.find(two) && (f.store.find(two)->queue == std::vector<std::string>{"a", "b", "c"}));
+    CHECK(again.mergePhase("ada") == "failed" && liveStops(f.store) == 0 && !again.mergeOf("ada"));
+    (void)f.restart().serveMerges();
+    CHECK(f.store.find(two) && (f.store.find(two)->queue == std::vector<std::string>{"a", "b", "c"}));
+}
+
+// Johnny's review of #1302, 2: /clear ends the stop records whatever the phase it ends the merge in: the queue the stop
+// dropped went with the clear, and a failure afterwards (here, while it still waits, its archive refused) queues none.
+void hub_clear_while_waiting_ends_the_stop_records() {
+    Fixture f;
+    Action c;
+    c.kind = ActionKind::Create;
+    c.aiName = "bea";
+    CHECK(f.hub.apply(c));
+    const SessionId bea = f.store.ids().back();
+    const SessionId one = f.session(), two = f.session();
+    std::string why;
+    Hub::LedgerAsk duty;
+    duty.action = "duty";
+    duty.state = "off";
+    (void)f.hub.ledgerAsk(one, duty, why);
+    CHECK(!f.hub.sendBus(bea, nonce(1), "ada", "a note", "hello", {}, why).empty());
+    f.hub.testCrashAfterMailCopy();
+    f.prompt(two, "/merge");
+    Hub& again = f.restart();
+    CHECK(again.mergeOf("ada") != nullptr);
+    if (!again.mergeOf("ada")) return;
+    const SessionId made = again.mergeOf("ada")->made;
+    Action close;
+    close.kind = ActionKind::Close;
+    close.session = made;
+    close.text = std::string(kArchiveClose);
+    CHECK(again.apply(close));
+    CHECK(!again.sendBus(bea, nonce(2), "ada", "a note", "again", {}, why).empty());
+    Action work;
+    work.kind = ActionKind::Send;
+    work.session = one;
+    work.text = "work";
+    CHECK(again.apply(work));
+    CHECK(again.setActivity(one, Activity::Busy, 1));
+    Action q;
+    q.kind = ActionKind::Queue;
+    q.session = one;
+    q.text = "after that";
+    CHECK(again.apply(q));
+    (void)again.serveMerges();                                 // stopped, its queue dropped; its archive waits
+    Action load;
+    load.kind = ActionKind::Load;
+    load.session = made;
+    CHECK(again.apply(load));
+    Action clear;
+    clear.kind = ActionKind::Send;
+    clear.session = made;
+    clear.text = "/clear";
+    CHECK(again.apply(clear));                                 // still Waiting: no pass has run since the load
+    CHECK(again.mergeOf("ada") && again.mergeOf("ada")->run.phase() == merge::Phase::Waiting);
+    CHECK(liveStops(f.store) == 0);
+    f.store.refuseArchive = one;
+    (void)again.serveMerges();
+    CHECK(again.mergePhase("ada") == "failed");
+    CHECK(f.store.find(one) && f.store.find(one)->queue.empty());     // the clear took it: not queued again
+}
+
 // The stop record ends when the merge finishes, and when /clear ends it.
 void hub_stop_record_ends_with_the_merge() {
     for (const bool clear : {false, true}) {
@@ -1583,6 +1675,10 @@ void hub_stop_record_ends_with_the_merge() {
 int main() {
     std::fprintf(stderr, "- hub_dropped_survives_a_restart\n");
     hub_dropped_survives_a_restart();
+    std::fprintf(stderr, "- hub_give_back_cut_short_finishes_after_a_restart\n");
+    hub_give_back_cut_short_finishes_after_a_restart();
+    std::fprintf(stderr, "- hub_clear_while_waiting_ends_the_stop_records\n");
+    hub_clear_while_waiting_ends_the_stop_records();
     std::fprintf(stderr, "- hub_stop_record_ends_with_the_merge\n");
     hub_stop_record_ends_with_the_merge();
     std::fprintf(stderr, "- hub_failed_stop_queues_nothing_twice\n");
