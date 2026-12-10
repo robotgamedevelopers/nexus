@@ -1291,7 +1291,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
     const bool into = sup.phase() == Phase::Working && sup.driverSteers();
     // Another AI's message over the bus is peer talk where it opens a turn or goes into one (Supervisor::bus,
     // models/PeerTalk.tla).
-    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand) :
+    auto submitted = busRefusal ? sup.bus(prompt, now) : into ? sup.steer(prompt, now, goalCommand, person) :
         sup.prompt(prompt, now, person, goalCommand);
     if (busRefusal) {
         // The admission (the Prompt effect) comes before any effects of starting or advancing the turn; a steer that

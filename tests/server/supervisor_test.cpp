@@ -3687,6 +3687,59 @@ void testPersonPromptWhileStopped() {
     CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
 }
 
+// What a stopped turn gives back (Johnny's walk of #1272): written into the turn and never taken in, then the person's
+// stop. Only what is positively the person's (typed or queued in their tab) goes, at the front, in its own order, and
+// opens the next turn; another AI's message and a goal's command stay held behind it while the AI is stopped
+// (models/StopGrey.tla NoTurnWhileStopped, witness WStopGreyPeerGivenBack).
+void testStopGivesBackThePersonsOnly() {
+    bool stopped = false;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    const auto sentPrompt = [](const Output& o) {
+        std::string prompt;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) prompt = send->prompt;
+        return prompt;
+    };
+    // Another AI's message, then the person's, both written into the turn; the stop lands before either is taken.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.bus("Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note", kStart + 2);
+        s.steer("the person's words", kStart + 3);
+        s.message(driver::Queue{1, {1, 2}, {}}, kStart + 3);     // both answered: queued, neither taken in
+        stopped = true;
+        s.stop(kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(s.state().openTurn == 2);
+        CHECK(sentPrompt(o) == "the person's words");
+        CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
+        // The next turn's end: bo's message stays held, the AI still stopped.
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6);
+        CHECK(s.state().openTurn == 0 && s.state().waiting.size() == 1);
+        stopped = false;
+    }
+    // A goal's command written into the turn, given back while stopped: held, no turn.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.steer("/goal finish the port", kStart + 2, true);
+        s.message(driver::Queue{1, {1}, {}}, kStart + 2);
+        stopped = true;
+        s.stop(kStart + 3);
+        s.message(Settled{1, false}, kStart + 4);
+        s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(s.state().openTurn == 0);
+        CHECK(s.state().waiting == std::vector<std::string>{"/goal finish the port"});
+        stopped = false;
+    }
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -4947,6 +5000,7 @@ const Group kGroups[] = {
     {"credits_cursor", testCreditsCursor},
     {"stop_keeps_wakes_held", testStopKeepsWakesHeld},
     {"person_prompt_while_stopped", testPersonPromptWhileStopped},
+    {"stop_gives_back_the_persons_only", testStopGivesBackThePersonsOnly},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

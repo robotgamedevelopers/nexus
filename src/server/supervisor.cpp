@@ -1155,7 +1155,7 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     flush(true);    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     peerTurn_ = false;  // the person's queue is in the turn: from here it is the person's (models/PeerTalk.tla Join)
     effect(Effect::What::Prompt, joined, state_.openTurn);
-    written_.push_back(Written{id, false, joined, goal});
+    written_.push_back(Written{id, false, joined, goal, !goal});
     writtenAt_[id] = now;
     command(Command::Kind::Write, {}, line.line);
     return true;
@@ -1647,20 +1647,28 @@ std::vector<std::pair<std::string, std::optional<Millis>>> Supervisor::held(Mill
 // At the turn's done: each written into it that the harness never took in waits again, first, in the order written
 // (models/Steering.tla Close, NeverLost).
 void Supervisor::giveBack() {
+    // While the AI is stopped, the person's own words given back go first, in their own order, and open the next
+    // turn (personNext_); everything else given back (another AI's message, a goal's command) stays held behind them
+    // (models/StopGrey.tla NoTurnWhileStopped, GiveBack). Not stopped: in the order written, as before.
+    const bool stopped = stoppedNow();
+    std::vector<const Written*> order;
+    for (const Written& w : written_)
+        if (!taken(w.id) && (!stopped || w.person)) order.push_back(&w);
+    const std::size_t persons = stopped ? order.size() : 0;
+    if (stopped)
+        for (const Written& w : written_)
+            if (!taken(w.id) && !w.person) order.push_back(&w);
     std::vector<std::string> back;
     std::vector<std::uint64_t> goals;
-    bool personFirst = false;
-    for (const Written& w : written_) {
-        if (!taken(w.id)) {
-            if (w.goalCommand) goals.push_back(back.size());
-            if (back.empty()) personFirst = peerWritten_.count(w.id) == 0;
-            back.push_back(w.text);
-            if (peerWritten_.count(w.id) != 0) {
-                peerWaiting_.push_back(w.text);
-                if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
-            }
+    for (const Written* w : order) {
+        if (w->goalCommand) goals.push_back(back.size());
+        back.push_back(w->text);
+        if (peerWritten_.count(w->id) != 0) {
+            peerWaiting_.push_back(w->text);
+            if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
     }
+    const bool personFirst = stopped ? persons != 0 : !order.empty() && order.front()->person;
     if (!back.empty()) {
         for (auto& pos : state_.waitingGoals) pos += back.size();
         state_.waitingGoals.insert(state_.waitingGoals.begin(), goals.begin(), goals.end());
@@ -1698,9 +1706,9 @@ void Supervisor::clearSteering() {
     settled_ = false;
 }
 
-Output Supervisor::steer(const std::string& text, Millis now, bool goalCommand) {
+Output Supervisor::steer(const std::string& text, Millis now, bool goalCommand, bool person) {
     lastNow_ = now;
-    return into(text, false, now, true, goalCommand);
+    return into(text, false, now, person, goalCommand);
 }
 
 Output Supervisor::followUp(const std::string& text, Millis now) {
@@ -1745,7 +1753,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         if (!peer) peerTurn_ = false;
         effect(Effect::What::Prompt, text, state_.openTurn);
         out_.effects.back().peer = peer && peerTurn_;
-        written_.push_back(Written{id, followUp, text, goalCommand});
+        written_.push_back(Written{id, followUp, text, goalCommand, person && !goalCommand});
         writtenAt_[id] = now;
         if (peer) peerWritten_.insert(id);
         command(Command::Kind::Write, {}, line.line);

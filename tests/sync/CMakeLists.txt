@@ -494,7 +494,8 @@ tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesse
 tlc_test(tlc_stop_grey_mail_live StopGrey StopGreyMailLive.cfg pass)
 foreach(row "self_wake_fires;SelfWakeFires;action;NoTurnWhileStopped" "peer_opens;PeerOpens;action;NoTurnWhileStopped"
         "decl_holds_blue;DeclHoldsBlue;invariant;StoppedGreyIffNotLive"
-        "out_shows_working;OutShowsWorking;invariant;StoppedGreyIffNotLive")
+        "out_shows_working;OutShowsWorking;invariant;StoppedGreyIffNotLive"
+        "peer_given_back;PeerGivenBack;action;NoTurnWhileStopped")
     list(GET row 0 slug)
     list(GET row 1 part)
     list(GET row 2 kind)

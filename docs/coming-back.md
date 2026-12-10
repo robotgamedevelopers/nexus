@@ -119,7 +119,10 @@ under the out-of-credits card (Glenn, 2026-12-10, re-5627d95c: "I always want to
 credits."). The person's own queue, typed before the stop, still goes once the stopped turn is done, as the locked queue
 contract keeps it (models/TurnStop.tla `StopKeepsQueue`), and the AI stays stopped through that turn; so do the
 person's own words written into the stopped turn that the harness never took in (TurnStop.tla: given back as the next
-turn's prompt, started at once; `ais_functional_steer_into_turn`). Another AI's message given back that way is held. Models:
+turn's prompt, started at once; `ais_functional_steer_into_turn`). Only what is positively the person's (typed or
+queued in their tab) counts: given back while stopped, it goes first, in its own order, and opens the next turn;
+another AI's message, a goal's command and anything else given back stays held behind it
+(`supervisor_unit_stop_gives_back_the_persons_only`; models/StopGrey.tla witness `WStopGreyPeerGivenBack`). Models:
 models/StopGrey.tla `NoTurnWhileStopped`, `StoppedGreyIffNotLive`, `BlankIsStopped`, `MailKept`, `HeldMailGiven`,
 with reversed witnesses for a self-wake firing, a peer's message opening a turn, a held declaration keeping the pip
 blue and an AI out of credits shown working; tests `server_unit_notes` `stopStaysStopped`, `stopKeepsLiveWorkBlue`,

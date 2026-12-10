@@ -333,7 +333,8 @@ public:
     // model call) or a follow-up (taken in only when the turn would otherwise settle). Written to the driver when it
     // takes that kind and the turn is open, not stopping and not settled; otherwise it is a prompt (prompt()), waiting
     // for the next turn, with a notice when a steer could not be taken because the driver does not take steers.
-    Output steer(const std::string& text, Millis now, bool goalCommand = false);
+    // `person`: the person's own prompt (a send of theirs), not a goal's reminder or anything else (Written::person).
+    Output steer(const std::string& text, Millis now, bool goalCommand = false, bool person = true);
     // Another AI's message (sync/bus_peer.h busPrompt), which the server is not the person: into the running turn when
     // its driver takes a message there and nothing waits ahead of it, else after what waits, never ahead of an older
     // message (Emma, 2026-12-01: a reply jumped ahead of older broadcasts; models/BusMail.tla InOrder). Held, as
@@ -570,6 +571,9 @@ public:
         bool followUp = false;
         std::string text;
         bool goalCommand = false;
+        // Positively the person's: typed or queued in their tab, no goal's command. Only these go from a stopped turn's
+        // give-back while the AI is stopped (giveBack); anything else is held.
+        bool person = false;
         bool operator==(const Written&) const = default;
     };
     const std::vector<Written>& written() const { return written_; }
