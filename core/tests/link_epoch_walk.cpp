@@ -7,6 +7,15 @@
 //   core_link_epoch_walk_mut_noepoch   (NEXUS_CORE_FAULT_NO_EPOCH)   must break NoNonceReuse
 //   core_link_epoch_walk_mut_nofloor   (NEXUS_CORE_FAULT_NO_FLOOR)   must break NoReplayAcrossRestart
 //   core_link_epoch_walk_mut_nonudge   (NEXUS_CORE_FAULT_NO_NUDGE)   must break ReconnectAfterRestart
+//   core_link_epoch_walk_mut_oldopen   (session.cpp's open before a2a74d3c, rewritten by core/tests/CMakeLists.txt:
+//                                      a missing epoch file is a new store under any key) must break NoNonceTwice
+// Store faults, between runs (CoreLinkEpoch.tla's StoreFault): a side's process ends, its epoch file is deleted or
+// replaced by another key's (made by FileEpochStore itself), and the real FileEpochStore::open is tried on it ("open",
+// taken: opened). Refused, as it must be under a used key, the walk puts back the exact bytes it took ("restore": no run
+// came between, so they are the latest) and the side restarts. Every open is a record; each walk makes one fault on the
+// client after its first restart, whatever the seed, and up to two more where the seed draws them. The client's
+// adoption record (app/engine) is not core's: the walk opens with key_is_new only at each side's first open, which
+// is what load_or_create_link_key and link-client.adopted give.
 // Each walk restarts the server early and replays to it a packet it took before, whatever the seed draws; after every
 // restart it runs the link until both sides are linked to each other's current runs or 60 rounds (3 s) pass, and it
 // ends the same way, with 400 rounds. --faulty-wide runs
@@ -73,7 +82,9 @@ public:
         : role_(role), path_(path), records_(records) {
         name_ = role == link::Role::client ? "c" : "s";
         if (!link::Aes256OcbCipher::create(key, cipher_).ok()) ok = false;
-        if (!link::FileEpochStore::open(name_ + ".epochs", key, first, store_).ok()) ok = false;
+        const bool opened = link::FileEpochStore::open(name_ + ".epochs", key, first, store_).ok();
+        records_.add("open", name_, 0, 0, opened);
+        if (!opened) ok = false;
         link::SessionOptions o;
         o.role = role;
         o.peer = role == link::Role::client ? path.server_ep : link::Endpoint{};
@@ -161,10 +172,12 @@ int main(int argc, char** argv) {
     Records rec;
     std::vector<std::uint8_t> key(32);
     for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(rng.below(256));
+    rec.add("start", "", 0, 0, false);
     auto client = std::make_unique<Side>(link::Role::client, path, clock, rec, key, true);
     auto server = std::make_unique<Side>(link::Role::server, path, clock, rec, key, true);
     if (!client->ok || !server->ok) return 1;
-    rec.add("start", "", 0, 0, false);
+    std::vector<std::uint8_t> other_key(32);
+    for (std::size_t i = 0; i < other_key.size(); ++i) other_key[i] = static_cast<std::uint8_t>(rng.below(256));
 
     auto note = [&]() {  // a "link" record whenever the sides come to be linked, or stop being
         const bool now = linked(*client, *server);
@@ -214,6 +227,38 @@ int main(int argc, char** argv) {
         note();
         return is_server ? server->ok : client->ok;
     };
+    // A store fault between runs: the side's process ends, its epoch file is deleted (foreign false) or replaced by
+    // another key's, and the real open is tried on it; refused, the walk puts the bytes it took back.
+    auto store_fault = [&](bool is_server, bool foreign) -> bool {
+        const std::string side = is_server ? "s" : "c", file = side + ".epochs";
+        (is_server ? server : client).reset();
+        std::string bytes;
+        if (!nexus::core::platform::read_file(file, 256, bytes).ok()) return false;
+        if (foreign) {
+            link::FileEpochStore other;
+            (void)nexus::core::platform::remove_file("other.epochs");
+            if (!link::FileEpochStore::open("other.epochs", other_key, true, other).ok()) return false;
+            std::string other_bytes;
+            if (!nexus::core::platform::read_file("other.epochs", 256, other_bytes).ok()) return false;
+            if (!nexus::core::platform::durable_replace(file, other_bytes.data(), other_bytes.size()).ok()) return false;
+        } else if (!nexus::core::platform::remove_file(file).ok()) {
+            return false;
+        }
+        rec.add("fault", side, 0, foreign ? 2 : 1, false);
+        link::FileEpochStore probe;
+        const bool opened = link::FileEpochStore::open(file, key, false, probe).ok();
+        rec.add("open", side, 0, 0, opened);
+        if (!opened) {
+            if (!nexus::core::platform::durable_replace(file, bytes.data(), bytes.size()).ok()) return false;
+            rec.add("restore", side, 0, 0, false);
+        }
+        (is_server ? server : client) = std::make_unique<Side>(is_server ? link::Role::server : link::Role::client, path,
+                                                                clock, rec, key, false);
+        rec.linked = false;
+        rec.add("restart", side, 0, 0, false);
+        note();
+        return (is_server ? server : client)->ok;
+    };
     auto settle = [&](auto&& run_round) -> bool {  // after a restart: rounds until linked, at most 60 (3 s of clock)
         for (int i = 0; i < 60 && !rec.linked; ++i) if (!run_round()) return false;
         return true;
@@ -238,11 +283,15 @@ int main(int argc, char** argv) {
     if (!server->offer(before_restart)) return 1;
     note();
     if (!settle(round)) return 1;
+    // Whatever the seed: the client's epoch file deleted under its used key, after traffic.
+    write(*client, "again;");
+    for (int i = 0; i < 6; ++i) if (!round()) return 1;
+    if (!store_fault(false, false) || !settle(round)) return 1;
 
-    int restarts_left = 4;
+    int restarts_left = 4, faults_left = 2;
     // Steps until the trace has at least args.steps records (a step may write none), at most 50 steps a record.
     for (int s = 0; s < args.steps * 50 && rec.lines.size() <= static_cast<std::size_t>(args.steps); ++s) {
-        const unsigned act = rng.below(12);
+        const unsigned act = rng.below(13);
         if (act < 2) {
             write(*client, "c" + std::to_string(s) + ";");
         } else if (act == 2) {
@@ -259,6 +308,9 @@ int main(int argc, char** argv) {
         } else if (act == 9 && restarts_left > 0) {
             --restarts_left;
             if (!restart(rng.below(2) == 0) || !settle(round)) return 1;
+        } else if (act == 12 && faults_left > 0) {
+            --faults_left;
+            if (!store_fault(rng.below(2) == 0, rng.below(2) == 0) || !settle(round)) return 1;
         } else if (act == 10) {
             const bool to_server = rng.below(2) == 0;
             auto& taken = to_server ? path.taken_by_server : path.taken_by_client;

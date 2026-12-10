@@ -175,6 +175,7 @@ endforeach()
 #   core_link_epoch_walk_mut_noepoch  NEXUS_CORE_FAULT_NO_EPOCH       core_tlc_link_epoch_trace_mut_noepoch
 #   core_link_epoch_walk_mut_nofloor  NEXUS_CORE_FAULT_NO_FLOOR       core_tlc_link_epoch_trace_mut_nofloor
 #   core_link_epoch_walk_mut_nonudge  NEXUS_CORE_FAULT_NO_NUDGE       core_tlc_link_epoch_trace_mut_nonudge
+#   core_link_epoch_walk_mut_oldopen  (session.cpp rewritten, below)  core_tlc_link_epoch_trace_mut_oldopen
 if(NEXUS_CORE_MODELS)
     function(core_link_mutant walk mut define)
         add_library(core_link_mut_${mut} STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
@@ -193,6 +194,27 @@ if(NEXUS_CORE_MODELS)
     core_link_mutant(link_epoch_walk noepoch NEXUS_CORE_FAULT_NO_EPOCH)
     core_link_mutant(link_epoch_walk nofloor NEXUS_CORE_FAULT_NO_FLOOR)
     core_link_mutant(link_epoch_walk nonudge NEXUS_CORE_FAULT_NO_NUDGE)
+    # The open before a2a74d3c: a missing epoch file is a new store under any key. Planted by rewriting the one
+    # expression in a copy of session.cpp, so core's own lines (its budget) carry no plant; gone, it fails here.
+    set(oldopen_from "return key_is_new ? out.save(0, 0)")
+    file(READ ${PROJECT_SOURCE_DIR}/link/session.cpp oldopen_src)
+    string(FIND "${oldopen_src}" "${oldopen_from}" oldopen_at)
+    if(oldopen_at EQUAL -1)
+        message(FATAL_ERROR "core_link_mut_oldopen: session.cpp no longer has '${oldopen_from}'; plant the old open again")
+    endif()
+    string(REPLACE "${oldopen_from}" "return true ? out.save(0, 0)" oldopen_src "${oldopen_src}")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mut_oldopen/session.cpp "${oldopen_src}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/link/session.cpp)
+    add_library(core_link_mut_oldopen STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+                ${PROJECT_SOURCE_DIR}/link/codec.cpp ${CMAKE_CURRENT_BINARY_DIR}/mut_oldopen/session.cpp)
+    target_include_directories(core_link_mut_oldopen PUBLIC ${PROJECT_SOURCE_DIR})
+    target_link_libraries(core_link_mut_oldopen PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+    target_compile_options(core_link_mut_oldopen PRIVATE ${core_warnings})
+    add_executable(core_link_epoch_walk_mut_oldopen link_epoch_walk.cpp)
+    target_compile_definitions(core_link_epoch_walk_mut_oldopen PRIVATE ${test_definitions})
+    target_link_libraries(core_link_epoch_walk_mut_oldopen PRIVATE core_link_mut_oldopen)
+    target_include_directories(core_link_epoch_walk_mut_oldopen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_link_epoch_walk_mut_oldopen PRIVATE ${core_warnings})
 endif()
 if(NEXUS_CORE_FUZZ)
     add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)

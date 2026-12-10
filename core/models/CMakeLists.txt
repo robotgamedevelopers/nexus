@@ -149,6 +149,8 @@ core_tlc(core_tlc_link_epoch_trace_mut_nofloor CoreLinkEpochTrace witnesses/WLin
 core_tlc(core_tlc_link_epoch_trace_mut_nonudge CoreLinkEpochTrace witnesses/WLinkEpochTraceReconnectAfterRestart.cfg invariant
          PROPERTY ReconnectAfterRestart NODEADLOCK WALK core_link_epoch_walk_mut_nonudge DATA CoreLinkEpochTraceData SEED 1 STEPS 200
          FAULTY wide)
+core_tlc(core_tlc_link_epoch_trace_mut_oldopen CoreLinkEpochTrace witnesses/WLinkEpochTraceNoNonceTwice.cfg invariant
+         PROPERTY NoNonceTwice NODEADLOCK WALK core_link_epoch_walk_mut_oldopen DATA CoreLinkEpochTraceData SEED 1 STEPS 200)
 # Held processes (CoreHeld.tla, layer 5).
 core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
 core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)
