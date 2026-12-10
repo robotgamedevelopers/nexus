@@ -158,8 +158,6 @@ again or clearing across every sibling session on that account once answered or 
 of credits when the break is something besides the credits. Lost stays Lost. When credits come back, or the person
 switches to an account with credits, the bar returns to the server's state: the working row or the grey cell (R156).
 
-The window has a breathing red for a credits check (from the Down colour less the credits-check drops, up to the Down
-colour), but neither the bar nor the session light draws it (6.11).
 
 ### A prompt just sent: working from the press
 
@@ -185,7 +183,6 @@ has its own bar from the press, and the new session takes that bar on when the s
 | (fixed) state looks, pressed look | as above: each state's look, none in a credits check; Idle to Busy only |
 | (fixed) Lost silence | 6000 ms |
 | (fixed) Lost stroke | 1.5 |
-| (fixed) credits-check drops | lightness 0.20, chroma 0.06 |
 
 ## 6.4 The sweep
 
@@ -504,9 +501,10 @@ The light is drawn at the top of the cursor's breath, so only the bright colour 
 
 ### Keys that draw nothing in vanilla
 
-`ui_style.cursor_busy_dim_*` (0.66, 0.1, 235), `cursor_working_*` (0.76, 0.16, 62, an orange), `cursor_idle_*` (0.5,
-0.15, 262, a dark blue) and `cursor_lost_*` (0.42, 0, 0) are read and validated, but the vanilla window draws none of
-them; a fork may. On the bar, Busy and Working are `scanner_ink`.
+`ui_style.cursor_idle_*` (0.5, 0.15, 262, a dark blue) and `ui_style.cursor_busy_dim_*` (0.66, 0.1, 235) are read and
+validated, but draw nothing in vanilla; a fork may use them. On the state cursor bar itself, Busy and Working use
+`scanner_ink`, while the session menu's status light still draws `cursor_working_*` (0.76, 0.16, 62, orange) for
+Working and `cursor_lost_*` (0.42, 0, 0, dark grey) for Lost (`src/view.cpp:7858-7859`; see `appendix-differs.md` 6.11).
 
 ## 6.12 Keys
 

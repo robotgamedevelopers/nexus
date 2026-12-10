@@ -32,7 +32,7 @@ How to check each section of the body: an existing test by name, or a manual ste
 
 ### 0.2.4
 - models/GreyCursor.tla `IdleMeansStopped`, `GreyMeansStopped`; models/PressedLook.tla `PressedIsNeverGrey`.
-- `window_input` `stateCursorUnderTheLastText` (tests/window/test_input.cpp:7924).
+- `window_input` `stateCursorUnderTheLastText` (tests/window/test_input.cpp:8499).
 - By hand: stop a turn with the stop key; the grey cell shows only once the server says it stopped. Open the session
   menu with a session waiting on tools (blue), one stopped (the idle cell's grey) and the server gone (hollow outline).
 
@@ -63,7 +63,7 @@ How to check each section of the body: an existing test by name, or a manual ste
   `sounds.cancel` once. Hold the new-session key; one cue.
 
 ### 0.2.10
-- `window_input` (tests/window/test_input.cpp:1028-1031 holds a key and counts the runs).
+- `window_input` (tests/window/test_input.cpp:1065-1068 holds a key and counts the runs).
 - `session_menu_unit` `heldCommandNMakesOne` (main).
 - By hand: hold the new-terminal key; one terminal opens. Hold the next-tab key; the selection steps on repeat.
 
@@ -86,48 +86,48 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 
 | action | macOS | Linux/Windows | v1.0.19 (if different) | source |
 |---|---|---|---|---|
-| Show/hide the overlay (system-wide) | Command-` | Alt-` (Windows; Linux X11 if registered); Wayland: the GlobalShortcuts portal (`ALT+grave`, fixed) or a desktop shortcut running `nexus --toggle` | | config.json:108-111 `overlay_hotkey` (locked); main.cpp:1018-1033; hotkey_portal.cpp:27 |
-| Hide the overlay (nothing open) | Escape | Escape | | view.cpp:7514-7529; `ui_keys.dismiss` |
-| Back out of a modal (with `sounds.cancel`) | Escape | Escape | | frame_host.cpp:2547-2559; view.cpp:9599 |
-| Command-Q (hides the overlay only) | Command-Q | Alt-F4 / window close | | platform_mac.mm:284-293; main.cpp:1212-1218 |
-| Quit nexus | `/quit` (no key) | `/quit` | | main.cpp:1820-1821 |
-| Go to tab 1 to 10 | Command-1 … Command-9, Command-0 | Alt-1 … Alt-0 | | window.star:655; `window_keys`; repeats `repeating_keys` window.star:1086 |
+| Show/hide the overlay (system-wide) | Command-` | Alt-` (Windows; Linux X11 if registered); Wayland: the GlobalShortcuts portal (`ALT+grave`, fixed) or a desktop shortcut running `nexus --toggle` | | config.json:119-122 `overlay_hotkey` (locked); main.cpp:1102-1117; hotkey_portal.cpp:28 |
+| Hide the overlay (nothing open) | Escape | Escape | | view.cpp:8083-8098; `ui_keys.dismiss` |
+| Back out of a modal (with `sounds.cancel`) | Escape | Escape | | frame_host.cpp:2957-2969; view.cpp:10786 |
+| Command-Q (hides the overlay only) | Command-Q | Alt-F4 / window close | | platform_mac.mm:285-294; main.cpp:1298-1304 |
+| Quit nexus | `/quit` (no key) | `/quit` | | main.cpp:1885-1886 |
+| Go to tab 1 to 10 | Command-1 … Command-9, Command-0 | Alt-1 … Alt-0 | | window.star:812; `window_keys`; repeats `repeating_keys` window.star:1311 |
 | Previous / next tab (wraps round ends, menu open or not, repeats; R244) | Command-Left / Command-Right | Alt-Left / Alt-Right | | window.star; `tab_navigation`, `tab_navigation_wrap` (default true) |
-| Move tab left / right | Command-Shift-PageUp / PageDown | Alt-Shift-PageUp / PageDown | | window.star:808-809; `tab_reorder` |
-| Bigger text | Command-= , Command-Shift-+ | Alt-= (Alt-Shift-+ on Windows only) | | window.star:656-657, 677-680; `window_keys` |
-| Smaller text | Command-- | Alt-- | | window.star:658 |
-| New terminal tab | Command-T | Alt-T | | window.star:659; view.cpp:7990 |
-| Close tab: terminal | Command-W | Alt-W | | window.star:663; view.cpp:8002-8028 |
+| Move tab left / right | Command-Shift-PageUp / PageDown | Alt-Shift-PageUp / PageDown | | window.star:995-996; `tab_reorder` |
+| Bigger text | Command-= , Command-Shift-+ | Alt-= (Alt-Shift-+ on Windows only) | | window.star:813-814, 677-680; `window_keys` |
+| Smaller text | Command-- | Alt-- | | window.star:815 |
+| New terminal tab | Command-T | Alt-T | | window.star:816; view.cpp:8829 |
+| Close tab: terminal | Command-W | Alt-W | | window.star:831; view.cpp:8841-8868 |
 | Close (archive) session on an AI tab with two live sessions or more, asking if dirty (main) | Command-W | Alt-W | does nothing on an AI tab | AGENTS.md@main "Command-W"; R148, R149 |
-| New session of this AI (press only, no repeat) | Command-N | Alt-N | shows the session once the server holds it | window.star:662; view.cpp:8043-8047; R145, R146 |
+| New session of this AI (press only, no repeat) | Command-N | Alt-N | shows the session once the server holds it | window.star:819; view.cpp:8883-8887; R145, R146 |
 | Session menu: open / move up / down (main) | Command-Up / Command-Down | Alt-Up / Alt-Down | transcript top / bottom | window.star@main:737-738; R130 |
-| Session menu open: pick / close | Enter / Escape (silent) | same | Escape plays `sounds.cancel` | view.cpp:9323-9347; R186, R187 |
+| Session menu open: pick / close | Enter / Escape (silent) | same | Escape plays `sounds.cancel` | view.cpp:10439-10535; R186, R187 |
 | Session menu open by pointer | click on the selected AI tab | same | | R139 |
-| Transcript to top / bottom | Command-Option-Up / Down, and Control-Up / Down | Alt-Super-Up / Down, and Control-Up / Down | Command-Up/Down and Control-Up/Down | window.star@main:568-570; window.star:1014-1020; `transcript_scroll_keys`; R167 |
+| Transcript to top / bottom | Command-Option-Up / Down, and Control-Up / Down | Alt-Super-Up / Down, and Control-Up / Down | Command-Up/Down and Control-Up/Down | window.star@main:568-570; window.star:1241-1247; `transcript_scroll_keys`; R167 |
 | Transcript page up / down | PageUp / PageDown | PageUp / PageDown | | same |
-| Stop the AI | Command-Escape | Alt-Escape | | window.star:664; view.cpp:8039-8041 |
-| Hide mode on/off | Command-H | Alt-H | | window.star:205, 798-799; `hide_mode_keys` |
+| Stop the AI | Command-Escape | Alt-Escape | | window.star:836; view.cpp:8879-8881 |
+| Hide mode on/off | Command-H | Alt-H | | window.star:275, 798-799; `hide_mode_keys` |
 | Help sheet open (Escape closes) | `/help` (no key, R228) | `/help` (no key) | | window.star; no `help_keys` |
-| Help sheet scroll | Up, Down, PageUp, PageDown, Space, Shift-Space, Home, End, Command-Up/Down | same (Alt) | | view.cpp:9672-9678 (fixed) |
-| Find: open / next / previous | Command-F / Command-G / Command-Shift-G | Alt-F / Alt-G / Alt-Shift-G | | config.json:26; `find_keys` |
-| Find bar: next / previous / close | Enter / Shift-Enter / Escape | same | | config.json:27; `find_bar_keys` |
-| AI message selection: previous / next / drop / quote | Shift-Up / Shift-Down / Escape / Enter (once a selection exists) | same | | config.json:25; `output_selection_keys` |
-| Copy a whole message as Markdown | Command-Shift-C | Alt-Shift-C | | config.json:28; `copy_message_keys` |
-| Copy the transcript selection | Command-C (Control-C too) | Alt-C (mac mode on) / Control-C (off) | | edit_keys.h:90-94; frame_host.cpp:2590-2598 |
-| Model picker / effort picker (again: next choice) | Command-M / Command-E | Alt-M / Alt-E | | config.json:20; window.star:986-990; `model_effort_keys` |
-| Out-of-credits offer: other account / other model | Command-Shift-A / Command-Shift-O | Alt-Shift-A / Alt-Shift-O | | window.star:888-896; `limit_choice_keys` |
-| Account picker: move / pick / cancel | Up, Down / Enter / Escape | same | | window.star:902-903; `account_picker_keys` |
-| Complete `/model ` `/effort ` `/account ` | Tab | Tab | `/select ` | window.star:995-1012 (fixed) |
-| Queue (hold) / send queue (full send) / force full send | Enter / Command-Enter / Command-Shift-Enter | Enter / Alt-Enter / Alt-Shift-Enter | | config.json:597-600; `ui_keys.submit/queue/force_send` |
-| Clear prompt, held bubble and attachments | Command-Backspace, Command-Delete | Alt-Backspace, Alt-Delete | | window.star:1056-1057; `clear_draft_keys` |
+| Help sheet scroll | Up, Down, PageUp, PageDown, Space, Shift-Space, Home, End, Command-Up/Down | same (Alt) | | view.cpp:10865-10871 (fixed) |
+| Find: open / next / previous | Command-F / Command-G / Command-Shift-G | Alt-F / Alt-G / Alt-Shift-G | | config.json:27; `find_keys` |
+| Find bar: next / previous / close | Enter / Shift-Enter / Escape | same | | config.json:28; `find_bar_keys` |
+| AI message selection: previous / next / drop / quote | Shift-Up / Shift-Down / Escape / Enter (once a selection exists) | same | | config.json:26; `output_selection_keys` |
+| Copy a whole message as Markdown | Command-Shift-C | Alt-Shift-C | | config.json:29; `copy_message_keys` |
+| Copy the transcript selection | Command-C (Control-C too) | Alt-C (mac mode on) / Control-C (off) | | edit_keys.h:90-94; frame_host.cpp:3013-3021 |
+| Model picker / effort picker (again: next choice) | Command-M / Command-E | Alt-M / Alt-E | | config.json:22; window.star:1202-1206; `model_effort_keys` |
+| Out-of-credits offer: other account / other model | Command-Shift-A / Command-Shift-O | Alt-Shift-A / Alt-Shift-O | | window.star:1075-1083; `limit_choice_keys` |
+| Account picker: move / pick / cancel | Up, Down / Enter / Escape | same | | window.star:1089-1090; `account_picker_keys` |
+| Complete `/model ` `/effort ` `/account ` | Tab | Tab | `/select ` | window.star:1213-1230 (fixed) |
+| Queue (hold) / send queue (full send) / force full send | Enter / Command-Enter / Command-Shift-Enter | Enter / Alt-Enter / Alt-Shift-Enter | | config.json:673-676; `ui_keys.submit/queue/force_send` |
+| Clear prompt, held bubble and attachments | Command-Backspace, Command-Delete | Alt-Backspace, Alt-Delete | | window.star:1280-1281; `clear_draft_keys` |
 | Prompt history back / forward (empty prompt) (main) | Up / Down | Up / Down | nothing | `ui_keys.history_previous/next`; R079 |
-| Select to start / end of prompt | Command-Shift-Left / Right | Alt-Shift-Left / Right | | window.star:813-815; `prompt_selection_shortcuts` |
-| Remove newest attachment (caret at start) | Backspace | Backspace | | config.json:604; `ui_keys.remove_attachment` |
-| Paste (nexus: text, images, files) | Command-V | Alt-V (mac mode on) / Control-V (off) | | config.json:601; window.star:291-299; `ui_keys.paste` |
-| Copy / cut in the prompt | Command-C / Command-X | Alt-C / Alt-X (on); Control-C / Control-X (off) | | config.json:602-603 |
+| Select to start / end of prompt | Command-Shift-Left / Right | Alt-Shift-Left / Right | | window.star:1000-1002; `prompt_selection_shortcuts` |
+| Remove newest attachment (caret at start) | Backspace | Backspace | | config.json:680; `ui_keys.remove_attachment` |
+| Paste (nexus: text, images, files) | Command-V | Alt-V (mac mode on) / Control-V (off) | | config.json:677; window.star:435-443; `ui_keys.paste` |
+| Copy / cut in the prompt | Command-C / Command-X | Alt-C / Alt-X (on); Control-C / Control-X (off) | | config.json:678-679 |
 | Select all / undo / redo in a text field | Command-A / Command-Z / Command-Shift-Z | Alt-A / Alt-Z / Alt-Shift-Z (on); Control-A / Control-Z / Control-Y (off) | | prax text_edit_command.cpp:205-224; edit_keys.h:64-86 |
 | Move / delete by word | Option- or Control-Left/Right/Backspace/Delete | Super (on) or Control (off) with the same keys | | edit_keys.h:74-79 |
-| Newline in the prompt | Shift-Enter | Shift-Enter | | Prax text area; window.star:530 |
+| Newline in the prompt | Shift-Enter | Shift-Enter | | Prax text area; window.star:679 |
 | Terminal: copy / paste | Command-C / Command-V | Linux: Control-Shift-C / V, Control-Insert / Shift-Insert; Windows: those, plus Control-V, and Control-C with a selection | | prax terminal.cpp:1054-1088 |
 | Terminal: scrollback | Shift-PageUp / PageDown / Home / End | same | | prax terminal.cpp:1537-1560 |
 | Terminal: previous / next prompt | Command-Up / Down | Control-Shift-Up / Down | | prax terminal.cpp:1094-1100 |
@@ -140,10 +140,10 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
   terminal tab, Escape reaches the shell.
 
 ### 0.2.14
-1. Nothing around the prompt: `window_input` `nothingAroundTheOpenPrompt` (tests/window/test_input.cpp:9585-9605): with
+1. Nothing around the prompt: `window_input` `nothingAroundTheOpenPrompt` (tests/window/test_input.cpp:10361-10381): with
    an AI tab's prompt open, the prompt box is the footer's only child and no status text is drawn.
 2. Keys as printed: on macOS the help sheet shows the modifier symbols; on a PC "Alt+" names. Every character draws:
-   `help_overlay_unit` `everyCharacterDraws` (tests/window/test_help_overlay.cpp:1206).
+   `help_overlay_unit` `everyCharacterDraws` (tests/window/test_help_overlay.cpp:1232).
 3. Short text (report, not a gate): list every `ui_text`, `words` and `driver_messages` value in config.json with more
    than one sentence or more than 12 words, for the owner's review. v1.0.19 has about 40, for example
    `close_session.ask` (39 words), `driver_messages.image_not_seen` (23), `ui_text.server_description` (19).
@@ -189,7 +189,7 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 ## 01 Customizing
 
 ### 1.1
-- `ui_layer_unit` (tests/window/CMakeLists.txt:45): merge of objects key by key, replacement of scalars and lists.
+- `ui_layer_unit` (tests/window/CMakeLists.txt:65): merge of objects key by key, replacement of scalars and lists.
 - Manual: with a bundle applied, check the layer still merges over it; remove the bundle and check the packaged rules return.
 
 ### 1.3
@@ -205,7 +205,7 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 - Manual: `set prompt_style.fill blue` refused with the generic reason; `set prompt_style.fil '#24304a'` accepted and changes nothing.
 
 ### 1.6
-- `live_policy_unit` (tests/window/CMakeLists.txt:35): an edit is adopted at the next update; a bad one is refused with the last good kept.
+- `live_policy_unit` (tests/window/CMakeLists.txt:50): an edit is adopted at the next update; a bad one is refused with the last good kept.
 - Manual: time from `set` to the window showing it: under 250 ms plus one compile. Apply a bundle the validator refuses: the on-screen line and `policy.verdict.json` appear, and `nexus-policy apply client` exits 1 with the window's reason.
 
 ### 1.7

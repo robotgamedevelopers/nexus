@@ -358,7 +358,7 @@ Line numbers are v1.0.62 (tag v1.0.62, commit 0e5d52b9) throughout; prax paths c
 | 5.7 | Tab completion commands | policy/rules/client/window.star:1213-1230 |
 | 6.2 | glow room factor | src/view.cpp:5890 |
 | 6.2 | red cell placed by cursor_gap, not on the state row | src/view.cpp:497-503 |
-| 6.3 | look of each state (credits check draws none) | src/cursor.cpp:5-15 |
+| 6.3 | look of each state (`CursorLook`, no credits case; `withCredits` maps Idle→None) | src/cursor.cpp:5-15, src/sync/client.cpp:40-46 |
 | 6.3 | Lost outline stroke | src/cursor.h:35 |
 | 6.3 | link quiet time (kQuietMs) | src/sync/client.h:30 |
 | 6.3 | pressed look (Busy over the server's idle) | src/frame_host.cpp:1212-1231 |
