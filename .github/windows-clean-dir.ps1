@@ -9,23 +9,22 @@ if ([string]::IsNullOrWhiteSpace($Dir) -or $Dir.Length -lt 4) {
 }
 if (-not (Test-Path -LiteralPath $Dir)) { exit 0 }
 $prefix = ([System.IO.Path]::GetFullPath($Dir)).TrimEnd('\', '/') + '\'
-$procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-  $_.ProcessId -ne $PID -and
-  -not [string]::IsNullOrEmpty($_.ExecutablePath) -and
-  $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
-})
+function Get-ProcessesUnderDir([string]$Prefix) {
+  # Do not swallow Win32_Process query failures: a broken WMI/CIM query must fail visibly, not look like 0 processes.
+  return @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+    $_.ProcessId -ne $PID -and
+    -not [string]::IsNullOrEmpty($_.ExecutablePath) -and
+    $_.ExecutablePath.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)
+  })
+}
+$procs = Get-ProcessesUnderDir -Prefix $prefix
 if ($procs.Count -eq 0) { exit 0 }
 foreach ($p in $procs) {
   Write-Host "windows-clean-dir.ps1: stopping lingering pid $($p.ProcessId) ($($p.ExecutablePath))"
   Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
 }
 Start-Sleep -Seconds 1
-$left = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-  $_.ProcessId -ne $PID -and
-  -not [string]::IsNullOrEmpty($_.ExecutablePath) -and
-  $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
-})
-if ($left.Count -gt 0) {
-  $desc = ($left | ForEach-Object { "$($_.ProcessId):$($_.ExecutablePath)" }) -join ', '
-  Write-Warning "windows-clean-dir.ps1: still running under $prefix after stop: $desc"
+$left = Get-ProcessesUnderDir -Prefix $prefix
+foreach ($p in $left) {
+  Write-Warning "windows-clean-dir.ps1: process survived stop under ${prefix}: pid=$($p.ProcessId) path=$($p.ExecutablePath)"
 }
