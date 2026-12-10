@@ -118,6 +118,60 @@ class Verdict(unittest.TestCase):
         self.assertEqual(v.marker, "not verified: 1 timed out at 2m, 2 did not run, 1 cancelled, 1 did not finish")
         self.assertRegex(v.title, MARKER_RE)
 
+    # Job 149575075440 (nexus#1327's run, core (windows-msvc)): "Core's tests" finished red at 23:13:46, every step had
+    # completed by 23:13:51, and GitHub still concluded the job cancelled at 23:13:53 (2m03s, past the 2m limit).
+    JOB_149575075440 = {
+        "name": "core (windows-msvc)", "status": "completed", "conclusion": "cancelled",
+        "runner_name": "captain-win-robotgamedevelopers-nexus-2",
+        "started_at": "2026-12-10T23:11:50Z", "completed_at": "2026-12-10T23:13:53Z",
+        "steps": [
+            {"name": "Set up job", "number": 1, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:11:50Z", "completed_at": "2026-12-10T23:11:52Z"},
+            {"name": "Set up runner", "number": 2, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:11:52Z", "completed_at": "2026-12-10T23:11:53Z"},
+            {"name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 3,
+             "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:11:53Z", "completed_at": "2026-12-10T23:12:04Z"},
+            {"name": "Build core alone, with its checks", "number": 4, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:12:04Z", "completed_at": "2026-12-10T23:13:12Z"},
+            {"name": "Core's tests", "number": 5, "status": "completed", "conclusion": "failure",
+             "started_at": "2026-12-10T23:13:12Z", "completed_at": "2026-12-10T23:13:46Z"},
+            {"name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 9,
+             "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:13:46Z", "completed_at": "2026-12-10T23:13:49Z"},
+            {"name": "Complete runner", "number": 10, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:13:49Z", "completed_at": "2026-12-10T23:13:50Z"},
+            {"name": "Complete job", "number": 11, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:13:50Z", "completed_at": "2026-12-10T23:13:51Z"},
+        ],
+    }
+    CORE_GREEN = [leg("core (linux-gcc)", "success"), leg("core (macos)", "success")]
+
+    def test_cancelled_after_a_red_step_is_red(self):
+        v = everywhere.judge("core-everywhere", "2m", needs(linux="success", macos="success", windows="cancelled"),
+                             self.CORE_GREEN + [self.JOB_149575075440], [])
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("core (windows-msvc)", 'failed (step "Core\'s tests"; then cancelled at the limit)')])
+        # The needed job's cancelled result is that red leg: no second, not-verified row for it, and no marker.
+        self.assertEqual(v.marker, "")
+        self.assertEqual(v.title, "core-everywhere")
+        self.assertNotIn("needed job", " ".join(r["name"] for r in v.rows))
+
+    def test_timed_out_after_a_red_step_is_red(self):
+        job = dict(self.JOB_149575075440, conclusion="timed_out")
+        v = everywhere.judge("core-everywhere", "2m", GREEN_NEEDS, self.CORE_GREEN + [job], [])
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("core (windows-msvc)", 'failed (step "Core\'s tests"; then timed out)')])
+
+    def test_cancelled_with_every_step_green_is_timed_out(self):
+        steps = [dict(st, conclusion="success") for st in self.JOB_149575075440["steps"]]
+        job = dict(self.JOB_149575075440, steps=steps)
+        v = everywhere.judge("core-everywhere", "2m", needs(linux="success", macos="success", windows="cancelled"),
+                             self.CORE_GREEN + [job], [])
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(bad(v), [("core (windows-msvc)", "timed out (limit 2m)")])
+        self.assertEqual(v.title, "core-everywhere (not verified: 1 timed out at 2m)")
+
     def test_needed_job_missing_from_the_list(self):
         v = judge(ALL_GREEN[:2], needs(linux="success", macos="success", windows="cancelled"))
         self.assertEqual(v.state, "not-verified")
