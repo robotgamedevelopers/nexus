@@ -3,6 +3,7 @@
 //   - the install's key is random, made once, kept 0600, the same on every later start;
 //   - a key file of another size, or one group or others may read, is refused, never replaced;
 //   - a client's NEXUS CONNECT file must be 0600;
+//   - a client records the key it adopted, so its epoch file removed under that key is refused, never reset;
 //   - the link binds loopback or a specific address, never a wildcard.
 #include "app/engine/engine.h"
 #include "core/link/link.h"
@@ -69,6 +70,45 @@ void test_connect_file() {
     (void)platform::remove_tree(dir);
 }
 
+void test_client_epoch_store() {
+    const std::string dir = "client-epochs";
+    (void)platform::remove_tree(dir);
+    CHECK(platform::durable_make_directory(dir).ok());
+    const std::vector<std::uint8_t> key(32, 0x62), other(32, 0x63);
+    const std::string epochs = dir + "/link-client.epochs", adopted = dir + "/link-client.adopted";
+    std::uint64_t e = 0;
+    {
+        link::FileEpochStore st;  // first adoption: the record and the epoch file are made together
+        CHECK(engine::open_client_epoch_store(dir, key, st).ok());
+        CHECK(st.next_epoch(e).ok() && e == 1);
+    }
+    std::string record, text;
+    CHECK(platform::read_file(adopted, 4096, record).ok() && !record.empty());
+    CHECK(record.find(std::string(key.begin(), key.end())) == std::string::npos);  // a fingerprint, never the key
+#if !defined(_WIN32)
+    struct stat sb {};
+    CHECK(::stat(adopted.c_str(), &sb) == 0 && (sb.st_mode & 0777) == 0600);
+#endif
+    {
+        link::FileEpochStore st;  // a later start goes on from the store
+        CHECK(engine::open_client_epoch_store(dir, key, st).ok());
+        CHECK(st.next_epoch(e).ok() && e == 2);
+    }
+    CHECK(platform::remove_file(epochs).ok());
+    {
+        link::FileEpochStore st;  // the epoch file deleted, the record kept: refused, not restarted at 1
+        const auto s = engine::open_client_epoch_store(dir, key, st);
+        CHECK(!s.ok() && s.what.find("never reset") != std::string::npos);
+    }
+    CHECK(!platform::read_file(epochs, 4096, text).ok());  // and nothing was made in its place
+    {
+        link::FileEpochStore st;  // a record of another key: refused, like a key change on the server
+        CHECK(!engine::open_client_epoch_store(dir, other, st).ok());
+    }
+    CHECK(platform::read_file(adopted, 4096, text).ok() && text == record);
+    (void)platform::remove_tree(dir);
+}
+
 void test_bind_address() {
     for (const char* wild : {"0.0.0.0", "::", "[::]", "", "*", "0"}) CHECK(!engine::check_link_bind_address(wild).ok());
     for (const char* ok : {"127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"}) CHECK(engine::check_link_bind_address(ok).ok());
@@ -80,6 +120,7 @@ void test_bind_address() {
 int main() {
     test_key_made_once_kept_0600();
     test_connect_file();
+    test_client_epoch_store();
     test_bind_address();
     return check::finish("engine_link_key");
 }

@@ -227,6 +227,12 @@ private:
 //   check_link_bind_address   a bind address is a specific one (loopback or the tailnet's), never a wildcard
 [[nodiscard]] core::platform::Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out,
                                                                     bool* created = nullptr);
+// The client's epoch store for a key it was given (the connect file), in its state directory: link-client.epochs, and
+// beside it link-client.adopted, a 0600 record of the key it adopted (a SHA-256 fingerprint, never the key). With no
+// record the key is a first adoption and the record and the epoch file are made together; a record of this key means
+// the key was used here, so a missing epoch file is refused; a record of another key is refused like a key change.
+[[nodiscard]] core::platform::Status open_client_epoch_store(const std::string& state_dir, const std::vector<std::uint8_t>& key,
+                                                             core::link::FileEpochStore& out);
 [[nodiscard]] core::platform::Status read_connect_file(const std::string& path, core::link::ConnectInfo& out);
 [[nodiscard]] core::platform::Status check_link_bind_address(const std::string& host);
 

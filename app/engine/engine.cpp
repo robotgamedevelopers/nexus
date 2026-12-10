@@ -1656,6 +1656,12 @@ Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t
     return Status{};
 }
 
+Status open_client_epoch_store(const std::string& state_dir, const std::vector<std::uint8_t>& key,
+                               core::link::FileEpochStore& out) {
+    const auto es = core::link::FileEpochStore::open(state_dir + "/link-client.epochs", key, true, out);
+    return es.ok() ? Status{} : Status{Code::invalid, 0, es.what};
+}
+
 Status read_connect_file(const std::string& path, core::link::ConnectInfo& out) {
     out = core::link::ConnectInfo{};
     std::string text;
@@ -1794,10 +1800,8 @@ Status run_ssp_client_e2e(
     std::error_code dir_ec;
     std::filesystem::create_directories(client_cfg.state_dir, dir_ec);
     if (dir_ec) return Status{Code::os, dir_ec.value(), "ssp-client: " + client_cfg.state_dir + ": " + dir_ec.message()};
-    // The client is given its key (the connect file) and cannot tell a key it used before from a new one, so a missing
-    // file is taken as its first use of the key (the PR's limits); a file for another key is still refused.
     core::link::FileEpochStore epochs;
-    if (const auto es = core::link::FileEpochStore::open(client_cfg.state_dir + "/link-client.epochs", key, true, epochs); !es.ok()) {
+    if (const auto es = open_client_epoch_store(client_cfg.state_dir, key, epochs); !es.ok()) {
         return Status{Code::os, 0, "ssp-client epoch store: " + es.what};
     }
 
