@@ -24,7 +24,9 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // 2026-12-06: tools 7680 to 8040 for nexus_bsky (roadmap t-v1-bsky-min), +nexus_mail (t-v1-mail-min),
 // +nexus_discord (t-v1-discord-min); measured 8184 tokens with all 3 enabled plus ~3 percent slack.
 // The budget includes the secret-setting guidance and excludes the retired session-opening tool.
-const kBudget = { startup: 420, tools: 8500 };
+// 2026-12-09: tools 8500 to 8840 for nexus_ssh's fleet walk (hosts and host, Glenn's ask that day) and its host
+// pattern; measured 8576 plus ~3 percent slack.
+const kBudget = { startup: 420, tools: 8840 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);

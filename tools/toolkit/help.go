@@ -105,12 +105,20 @@ func help(tool, name string) (string, error) {
 	if tool == "" && name == "" {
 		var out strings.Builder
 		out.WriteString(intro)
-		fmt.Fprintf(&out, "Families: %s.\n", strings.Join(names, ", "))
+		fmt.Fprintf(&out, "Families: %s; and nexus's own: %s.\n", strings.Join(names, ", "), strings.Join(nativeNames(), ", "))
 		for _, f := range names {
 			out.WriteString("\n" + family(all, f))
 		}
+		for _, f := range nativeNames() {
+			out.WriteString("\n" + nativeLine[f] + "\n")
+		}
 		return out.String(), nil
 	}
+	// A family of nexus's own (native.go): its manual, whole, with or without a verb.
+	if manual, ok := native[tool]; ok {
+		return manual, nil
+	}
+	names = append(names, nativeNames()...)
 	if tool == "" {
 		var out strings.Builder
 		for _, row := range all {
@@ -151,4 +159,14 @@ func help(tool, name string) (string, error) {
 		topics = append(topics, row.Verb)
 	}
 	return "", fmt.Errorf("unknown help topic %s %q: %s's topics are %s", tool, name, tool, strings.Join(topics, ", "))
+}
+
+// nativeNames is nexus's own families, sorted.
+func nativeNames() []string {
+	var out []string
+	for name := range native {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
 }

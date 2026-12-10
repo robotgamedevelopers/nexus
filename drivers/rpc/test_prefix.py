@@ -13,8 +13,10 @@ import prefix_table
 # Tools rose ~126 tokens on 2026-12-06 for nexus_bsky (roadmap t-v1-bsky-min), ~140 tokens for nexus_mail
 # (t-v1-mail-min), and ~176 tokens for nexus_discord (t-v1-discord-min); measured 7934 (codex) / 8146 (others) + ~3%.
 # Budgets include the secret-setting guidance and exclude the retired session-opening tool.
-BUDGET = {"codex": {"startup": 565, "tools": 8250}, "grok": {"startup": 820, "tools": 8470},
-          "antigravity": {"startup": 740, "tools": 8470}, "muse": {"startup": 925, "tools": 8470}}
+# Tools rose ~75 tokens on 2026-12-09 for nexus_ssh's fleet walk (hosts and host, Glenn's ask that day) and its host
+# pattern; measured 8325 (codex) / 8537 (others) + ~3%.
+BUDGET = {"codex": {"startup": 565, "tools": 8580}, "grok": {"startup": 820, "tools": 8795},
+          "antigravity": {"startup": 740, "tools": 8795}, "muse": {"startup": 925, "tools": 8795}}
 
 
 class Prefix(unittest.TestCase):
