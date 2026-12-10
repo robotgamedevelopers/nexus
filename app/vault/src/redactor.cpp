@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <mutex>
+#include <tuple>
 
 namespace nexus::app::vault {
 namespace {
@@ -24,28 +25,47 @@ bool is_token_char(unsigned char c) noexcept {
     return is_word_token_char(c) || c == '.' || c == '+' || c == '/' || c == '=' || c == '~';
 }
 
-std::string json_escape_needle(std::string_view s, bool hex_ctrl) {
-    static constexpr char kHex[] = "0123456789abcdef";
+void append_u16_hex(std::string& out, std::uint16_t u, const char* hex) {
+    out.append("\\u");
+    for (int sh = 12; sh >= 0; sh -= 4) out.push_back(hex[(u >> sh) & 0xFu]);
+}
+
+std::string json_escape_needle(std::string_view s, bool hex_ctrl, bool esc_non_ascii, bool upper) {
+    const char* hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     static constexpr std::string_view kCtrl = "\b\f\n\r\t";
     static constexpr std::string_view kEsc = "bfnrt";
     std::string out;
     out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
         if (c == '"' || c == '\\') {
-            out.push_back('\\');
-            out.push_back(static_cast<char>(c));
+            out.append({'\\', static_cast<char>(c)});
+            ++i;
         } else if (c < 0x20u) {
             const std::size_t ci = hex_ctrl ? std::string_view::npos : kCtrl.find(static_cast<char>(c));
-            if (ci != std::string_view::npos) {
-                out.push_back('\\');
-                out.push_back(kEsc[ci]);
-            } else {
-                out.append("\\u00");
-                out.push_back(kHex[(c >> 4) & 0xFu]);
-                out.push_back(kHex[c & 0xFu]);
+            if (ci != std::string_view::npos) out.append({'\\', kEsc[ci]});
+            else append_u16_hex(out, c, hex);
+            ++i;
+        } else if (esc_non_ascii && c >= 0xC0u) {
+            const std::size_t len = (c < 0xE0u) ? 2 : (c < 0xF0u ? 3 : (c < 0xF8u ? 4 : 0));
+            if (len == 0 || i + len > s.size()) {
+                out.push_back(static_cast<char>(c));
+                ++i;
+                continue;
             }
+            std::uint32_t cp = c & ((1u << (7 - len)) - 1u);
+            for (std::size_t k = 1; k < len; ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+            if (cp <= 0xFFFFu) {
+                append_u16_hex(out, static_cast<std::uint16_t>(cp), hex);
+            } else {
+                cp -= 0x10000u;
+                append_u16_hex(out, static_cast<std::uint16_t>(0xD800u + (cp >> 10)), hex);
+                append_u16_hex(out, static_cast<std::uint16_t>(0xDC00u + (cp & 0x3FFu)), hex);
+            }
+            i += len;
         } else {
             out.push_back(static_cast<char>(c));
+            ++i;
         }
     }
     return out;
@@ -56,14 +76,8 @@ std::string url_encode(std::string_view s, bool upper) {
     std::string out;
     out.reserve(s.size() * 3);
     for (unsigned char c : s) {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-            c == '-' || c == '_' || c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[(c >> 4) & 0xF]);
-            out.push_back(hex[c & 0xF]);
-        }
+        if (is_word_token_char(c) || c == '.' || c == '~') out.push_back(static_cast<char>(c));
+        else out.append({'%', hex[(c >> 4) & 0xF], hex[c & 0xF]});
     }
     return out;
 }
@@ -71,9 +85,8 @@ std::string url_encode(std::string_view s, bool upper) {
 bool ci_match(std::string_view hay, std::size_t pos, std::string_view lower_needle) {
     if (pos + lower_needle.size() > hay.size()) return false;
     for (std::size_t i = 0; i < lower_needle.size(); ++i) {
-        char c = hay[pos + i];
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        if (c != lower_needle[i]) return false;
+        const char c = hay[pos + i];
+        if ((c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c) != lower_needle[i]) return false;
     }
     return true;
 }
@@ -148,39 +161,29 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
         return 39;
     }
 
+    auto scan_word = [&](std::size_t p) {
+        while (p < s.size() && is_word_token_char(static_cast<unsigned char>(s[p]))) ++p;
+        return p;
+    };
     // 8. JWTs (eyJ...\.eyJ...\....)
     if (at_boundary(s, pos) && pos + 24 <= s.size() && s.substr(pos, 3) == "eyJ") {
-        std::size_t p1 = pos + 3;
-        while (p1 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p1]))) ++p1;
+        const std::size_t p1 = scan_word(pos + 3);
         if (p1 - pos >= 11 && p1 + 5 < s.size() && s.substr(p1, 4) == ".eyJ") {
-            std::size_t p2 = p1 + 4;
-            while (p2 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p2]))) ++p2;
+            const std::size_t p2 = scan_word(p1 + 4);
             if (p2 - p1 >= 12 && p2 + 1 < s.size() && s[p2] == '.') {
-                std::size_t p3 = p2 + 1;
-                while (p3 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p3]))) ++p3;
-                if (p3 - (p2 + 1) >= 6) {
-                    repl.assign("[REDACTED:JWT]");
-                    return p3 - pos;
-                }
+                const std::size_t p3 = scan_word(p2 + 1);
+                if (p3 - (p2 + 1) >= 6) { repl.assign("[REDACTED:JWT]"); return p3 - pos; }
             }
         }
     }
-
     // 9. Discord Bot tokens ([MN][A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,})
     if (at_boundary(s, pos) && pos + 58 <= s.size() && (s[pos] == 'M' || s[pos] == 'N')) {
-        std::size_t p1 = pos + 1;
-        while (p1 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p1]))) ++p1;
-        const std::size_t part1 = p1 - pos;
-        if (part1 >= 24 && part1 <= 29 && p1 < s.size() && s[p1] == '.') {
-            std::size_t p2 = p1 + 1;
-            while (p2 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p2]))) ++p2;
+        const std::size_t p1 = scan_word(pos + 1);
+        if (p1 - pos >= 24 && p1 - pos <= 29 && p1 < s.size() && s[p1] == '.') {
+            const std::size_t p2 = scan_word(p1 + 1);
             if (p2 - (p1 + 1) == 6 && p2 < s.size() && s[p2] == '.') {
-                std::size_t p3 = p2 + 1;
-                while (p3 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p3]))) ++p3;
-                if (p3 - (p2 + 1) >= 25) {
-                    repl.assign("[REDACTED:DISCORD_TOKEN]");
-                    return p3 - pos;
-                }
+                const std::size_t p3 = scan_word(p2 + 1);
+                if (p3 - (p2 + 1) >= 25) { repl.assign("[REDACTED:DISCORD_TOKEN]"); return p3 - pos; }
             }
         }
     }
@@ -252,12 +255,12 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         }
     };
     add_cand(std::string(value));
-    std::string j1 = json_escape_needle(value, false);
-    std::string j2 = json_escape_needle(value, true);
-    const bool j1_diff = (j1 != value);
-    const bool j2_diff = (j2 != value && j2 != j1);
-    add_cand(std::move(j1), j1_diff);
-    add_cand(std::move(j2), j2_diff);
+    for (const auto& [hc, na, up] : std::array<std::tuple<bool, bool, bool>, 4>{
+             {{false, false, false}, {true, false, false}, {false, true, false}, {false, true, true}}}) {
+        std::string j = json_escape_needle(value, hc, na, up);
+        const bool diff = (j != value);
+        add_cand(std::move(j), diff);
+    }
     if (cfg_.expand_base64) {
         std::string b64_pad = crypto::base64_encode(value.data(), value.size(), true);
         std::string b64_raw = crypto::base64_encode(value.data(), value.size(), false);
@@ -324,10 +327,8 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
         if (might_start_structural(cur[i])) {
             const std::size_t hit_len = match_structural(cur, i, scratch.repl);
             if (hit_len > 0) {
-                if (!any_hit) {
-                    out.clear();
-                    any_hit = true;
-                }
+                if (!any_hit) out.clear();
+                any_hit = true;
                 out.append(cur.data() + copied, i - copied);
                 out.append(scratch.repl);
                 i += hit_len;
@@ -355,15 +356,12 @@ std::string Redactor::scrub(std::string_view input) const {
 
 std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const {
     std::size_t hold = 0;
-    for (const auto& rule : tbl.rules) {
-        const std::size_t max_k = std::min(rule.needle.size() - 1, tail.size());
-        for (std::size_t k = max_k; k > hold; --k) {
-            if (tail.substr(tail.size() - k) == std::string_view(rule.needle).substr(0, k)) {
-                hold = k;
-                break;
-            }
+    auto hold_prefix = [&](std::string_view needle) {
+        for (std::size_t k = std::min(needle.size() - 1, tail.size()); k > hold; --k) {
+            if (tail.substr(tail.size() - k) == needle.substr(0, k)) { hold = k; break; }
         }
-    }
+    };
+    for (const auto& rule : tbl.rules) hold_prefix(rule.needle);
     if (!cfg_.scrub_structural_keys) return hold;
     const std::size_t begin_pos = tail.rfind("-----BEGIN ");
     if (begin_pos != std::string_view::npos) {
@@ -372,13 +370,7 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
             hold = std::max(hold, tail.size() - begin_pos);
         }
     }
-    static constexpr std::string_view kPemStart = "-----BEGIN ";
-    for (std::size_t k = std::min(kPemStart.size() - 1, tail.size()); k > hold; --k) {
-        if (tail.substr(tail.size() - k) == kPemStart.substr(0, k)) {
-            hold = std::max(hold, k);
-            break;
-        }
-    }
+    hold_prefix("-----BEGIN ");
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
     if (tok_tail > 0 && tok_tail < tail.size() && tail[tok_tail - 1] == ' ') {
