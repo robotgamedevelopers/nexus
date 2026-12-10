@@ -6,6 +6,8 @@
 #include "json.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -303,6 +305,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     if (!as.is_ok()) return as;
     rt.proc = std::move(adopted);
     rt.snap.driver_alive = true;
+    rt.snap.last_exit_status.reset();
     rt.snap.durable_live = true;
     rt.snap.driver_down = false;
     (void)apply_credits_book_if_idle(rt.snap, now_ms);
@@ -1043,8 +1046,15 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         sync_steer_tracking(rt);
     }
 
-    const ProcessExit ex = rt.proc->poll_exit();
+    ProcessExit ex = rt.proc->poll_exit();
+    if (eof && !ex.exited) {
+        for (int wait_i = 0; wait_i < 50 && !ex.exited; ++wait_i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            ex = rt.proc->poll_exit();
+        }
+    }
     if (ex.exited || eof) {
+        if (ex.exited) rt.snap.last_exit_status = ex.status;
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();

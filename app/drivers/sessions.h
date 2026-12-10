@@ -65,6 +65,7 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)

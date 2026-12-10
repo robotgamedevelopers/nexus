@@ -248,6 +248,7 @@ void test_walled_job_and_driver_enforcement() {
             }
             const auto* snap = eng.drivers().session("drv-real-wall");
             CHECK(snap != nullptr && !snap->driver_alive);
+            CHECK(snap != nullptr && snap->last_exit_status.has_value() && *snap->last_exit_status == 0);
             std::ifstream ifs(probe_out);
             const std::string out((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
             CHECK(out.find("INSIDE_ALLOWED_OK") != std::string::npos);
@@ -421,11 +422,13 @@ void test_walled_job_and_driver_enforcement() {
             ::close(out_pipe[0]);
             ::dup2(out_pipe[1], STDOUT_FILENO);
             ::close(out_pipe[1]);
+            std::vector<std::pair<int, int>> dup_plan;
             for (const auto& ch : req.channels) {
-                for (int tfd : ch.target_fds) {
-                    ::dup2(ch.child_handle.get(), tfd);
-                }
+                const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
             }
+            for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);
+            for (const auto& kv : dup_plan) ::close(kv.first);
             std::vector<char*> av;
             for (auto& s : req.argv) av.push_back(s.data());
             av.push_back(nullptr);
@@ -445,6 +448,83 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(child_out.find("KEPT_FD8_ALIVE") != std::string::npos);
         CHECK(child_out.find("FD9_CLOSED") != std::string::npos);
         CHECK(child_out.find("LEAKED_FD_SECRET_554433") == std::string::npos);
+    }
+
+    // 8. 50-fd close_range gap test: open 50 extra fds (>= 3), keep exactly 2 in keep_fds,
+    //    verify those 2 survive and all 48 others are closed (EBADF) in the walled target!
+    {
+        const fs::path k1_file = allowed_dir / "keep_fd_1.txt";
+        const fs::path k2_file = allowed_dir / "keep_fd_2.txt";
+        const fs::path drop_file = allowed_dir / "drop_fd_secret.txt";
+        write_file(k1_file, "KEEP1_OK\n");
+        write_file(k2_file, "KEEP2_OK\n");
+        write_file(drop_file, "DROP_SECRET\n");
+
+        std::vector<int> opened;
+        opened.reserve(50);
+        for (int i = 0; i < 50; ++i) {
+            const fs::path& src = (i == 7) ? k1_file : ((i == 33) ? k2_file : drop_file);
+            int fd = ::open(src.c_str(), O_RDONLY);
+            CHECK(fd >= 3);
+            if (fd >= 3) opened.push_back(fd);
+        }
+        CHECK(opened.size() == 50);
+        const int keep1 = opened[7];
+        const int keep2 = opened[33];
+
+        std::string check_script = "open_kept=0; open_dropped=0;";
+        for (int fd : opened) {
+            if (fd == keep1 || fd == keep2) {
+                check_script += " if [ -e /proc/self/fd/" + std::to_string(fd) + " ]; then open_kept=$((open_kept+1)); fi;";
+            } else {
+                check_script += " if [ -e /proc/self/fd/" + std::to_string(fd) + " ]; then open_dropped=$((open_dropped+1)); fi;";
+            }
+        }
+        check_script += " echo KEPT=$open_kept DROPPED_OPEN=$open_dropped";
+
+        engine::PlatformWallEnforcer enf(state_dir.string());
+        jobs::WallSpec ws;
+        ws.profile_id = "emma";
+        ws.rw_paths = {allowed_dir.string()};
+        core::held::SpawnRequest req;
+        req.directory = allowed_dir.string();
+        req.channels.push_back({{keep1}, "k1", core::platform::Handle(::dup(keep1)), core::platform::Handle(::dup(keep1))});
+        req.channels.push_back({{keep2}, "k2", core::platform::Handle(::dup(keep2)), core::platform::Handle(::dup(keep2))});
+        req.argv = {"/bin/sh", "-c", check_script};
+        CHECK(enf.wrap(ws, req).ok());
+
+        int out_pipe[2]{-1, -1};
+        CHECK(::pipe(out_pipe) == 0);
+        const pid_t cpid = ::fork();
+        if (cpid == 0) {
+            ::close(out_pipe[0]);
+            ::dup2(out_pipe[1], STDOUT_FILENO);
+            ::close(out_pipe[1]);
+            std::vector<std::pair<int, int>> dup_plan;
+            for (const auto& ch : req.channels) {
+                const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
+            }
+            for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);
+            for (const auto& kv : dup_plan) ::close(kv.first);
+            std::vector<char*> av;
+            for (auto& s : req.argv) av.push_back(s.data());
+            av.push_back(nullptr);
+            ::execv(av[0], av.data());
+            ::_exit(127);
+        }
+        ::close(out_pipe[1]);
+        for (int fd : opened) ::close(fd);
+        std::string child_out;
+        char buf[256];
+        for (ssize_t n; (n = ::read(out_pipe[0], buf, sizeof buf)) > 0;) {
+            child_out.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(out_pipe[0]);
+        int status = 0;
+        ::waitpid(cpid, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECK(child_out.find("KEPT=2 DROPPED_OPEN=0") != std::string::npos);
     }
 #endif
 

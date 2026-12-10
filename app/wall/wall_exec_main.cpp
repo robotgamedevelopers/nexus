@@ -5,6 +5,7 @@
 // Fails closed (exit 126) on any invalid argument, corrupt plan, non-absolute target, or kernel lockdown failure.
 #include "internal.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -39,37 +40,55 @@ bool read_all_fd(int fd, std::string& out) {
     return true;
 }
 
-bool is_kept_fd(int fd, const std::vector<int>& keep_fds) {
-    for (int k : keep_fds) {
-        if (k == fd) return true;
-    }
-    return false;
-}
-
 void close_all_fds_above_stderr(const std::vector<int>& keep_fds) {
+    std::vector<int> kept;
+    kept.reserve(keep_fds.size());
+    for (int fd : keep_fds) {
+        if (fd >= 3) kept.push_back(fd);
+    }
+    std::sort(kept.begin(), kept.end());
+    kept.erase(std::unique(kept.begin(), kept.end()), kept.end());
+
 #if defined(__NR_close_range)
-    if (keep_fds.empty() && ::syscall(__NR_close_range, 3u, ~0u, 0u) == 0) {
+    bool cr_ok = true;
+    unsigned int lo = 3u;
+    for (int k : kept) {
+        const unsigned int ku = static_cast<unsigned int>(k);
+        if (lo < ku) {
+            if (::syscall(__NR_close_range, lo, ku - 1u, 0u) != 0) {
+                cr_ok = false;
+                break;
+            }
+        }
+        lo = ku + 1u;
+    }
+    if (cr_ok && ::syscall(__NR_close_range, lo, ~0u, 0u) == 0) {
         return;
     }
 #endif
+    // Fallback if close_range is unavailable: collect all open fds first, close the directory
+    // stream, and only then close unlisted fds (never mutating /proc/self/fd mid-readdir).
     DIR* d = ::opendir("/proc/self/fd");
     if (d != nullptr) {
         const int dfd = ::dirfd(d);
+        std::vector<int> to_close;
         while (struct dirent* ent = ::readdir(d)) {
             if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
             char* endp = nullptr;
             const long fd = std::strtol(ent->d_name, &endp, 10);
-            if (endp && *endp == '\0' && fd >= 3 && fd != dfd && !is_kept_fd(static_cast<int>(fd), keep_fds)) {
-                ::close(static_cast<int>(fd));
+            if (endp && *endp == '\0' && fd >= 3 && fd != dfd &&
+                !std::binary_search(kept.begin(), kept.end(), static_cast<int>(fd))) {
+                to_close.push_back(static_cast<int>(fd));
             }
         }
         ::closedir(d);
+        for (int fd : to_close) ::close(fd);
         return;
     }
     const long max_fd = ::sysconf(_SC_OPEN_MAX);
     const int lim = (max_fd > 3 && max_fd < 65536) ? static_cast<int>(max_fd) : 4096;
     for (int fd = 3; fd < lim; ++fd) {
-        if (!is_kept_fd(fd, keep_fds)) ::close(fd);
+        if (!std::binary_search(kept.begin(), kept.end(), fd)) ::close(fd);
     }
 }
 
