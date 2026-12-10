@@ -1,6 +1,7 @@
 #include "app/engine/engine.h"
 
 #include "app/starlark/json_lite.h"
+#include "core/crypto/pq_sign.h"
 #include "core/vendor/rescue_font/rescue_font.h"
 #include "core/window/window.h"
 
@@ -1658,8 +1659,26 @@ Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t
 
 Status open_client_epoch_store(const std::string& state_dir, const std::vector<std::uint8_t>& key,
                                core::link::FileEpochStore& out) {
-    const auto es = core::link::FileEpochStore::open(state_dir + "/link-client.epochs", key, true, out);
-    return es.ok() ? Status{} : Status{Code::invalid, 0, es.what};
+    const std::string path = state_dir + "/link-client.adopted";
+    std::string salted = "nexus-link-client-adopted 1 ";
+    salted.append(key.begin(), key.end());
+    const std::string record = "nexus-link-client-adopted 1 " +
+                               core::crypto::sha256_hex(reinterpret_cast<const std::uint8_t*>(salted.data()), salted.size()) + "\n";
+    core::link::secure_zero(salted.data(), salted.size());
+    std::string found;
+    const Status rs = core::platform::read_file(path, 256, found);
+    if (!rs.ok() && rs.code != Code::not_found) return rs;
+    const bool first = rs.code == Code::not_found;
+    if (!first && found != record) {
+        return Status{Code::invalid, 0, path + " records another link key (or does not parse); the client's epochs are never "
+                                            "reset (that could send a nonce twice): move the client's state directory aside "
+                                            "only for a new key"};
+    }
+    // First adoption: the epoch file is made first, then the record, so a crash between leaves a store and no record,
+    // which the next start adopts again with nothing reset.
+    const auto es = core::link::FileEpochStore::open(state_dir + "/link-client.epochs", key, first, out);
+    if (!es.ok()) return Status{Code::invalid, 0, es.what};
+    return first ? core::platform::durable_replace(path, record.data(), record.size()) : Status{};
 }
 
 Status read_connect_file(const std::string& path, core::link::ConnectInfo& out) {
