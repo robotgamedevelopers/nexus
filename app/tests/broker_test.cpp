@@ -1,5 +1,6 @@
 #include <fstream>
 // nexus application, layer A7: comprehensive security, MCP parity, PQ SSH/TLS, and audit verification tests.
+#include "app/broker/confined_io.h"
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
@@ -10,12 +11,16 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
+#include <iterator>
 #include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -1359,6 +1364,377 @@ void test_h7_ssh_copy_local_path_confinement() {
 #endif
 }
 
+#if !defined(_WIN32)
+namespace h7race {
+
+void write_file(const std::string& p, const std::string& body) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << body;
+}
+
+std::string read_file(const std::string& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+bool exists(const std::string& p) {
+    struct stat st {};
+    return ::lstat(p.c_str(), &st) == 0;
+}
+
+// The attacker's move: a directory the path check walked through becomes a symlink to somewhere outside.
+void swap_dir_for_symlink(const std::string& dir, const std::string& target) {
+    std::error_code ec;
+    std::filesystem::rename(dir, dir + ".moved", ec);
+    const int rc = ::symlink(target.c_str(), dir.c_str());
+    (void)rc;
+}
+
+void unswap(const std::string& dir) {
+    ::unlink(dir.c_str());
+    std::error_code ec;
+    std::filesystem::rename(dir + ".moved", dir, ec);
+}
+
+// The commit the reviewer found wanting (O_NOFOLLOW on the parent's last name only), kept here as the reversed
+// witness: it must escape in the scenario below, or the scenario proves nothing.
+bool naive_commit(const std::string& final_dest, const std::string& bytes) {
+    const std::size_t slash = final_dest.rfind('/');
+    const std::string parent = final_dest.substr(0, slash);
+    const std::string fname = final_dest.substr(slash + 1);
+    const int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (pfd < 0) return false;
+    const int dfd = ::openat(pfd, fname.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    ::close(pfd);
+    if (dfd < 0) return false;
+    const bool ok = ::write(dfd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size());
+    ::close(dfd);
+    return ok;
+}
+
+// The copy_to stage the reviewer found wanting: open(path, O_NOFOLLOW) after the path check.
+bool naive_read(const std::string& path, std::string& out) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[256];
+    const ssize_t n = ::read(fd, buf, sizeof(buf));
+    ::close(fd);
+    if (n < 0) return false;
+    out.assign(buf, static_cast<std::size_t>(n));
+    return true;
+}
+
+class HookPolicy final : public PolicyEvaluator {
+public:
+    explicit HookPolicy(BrokerDirectory dir) : inner_(std::move(dir)) {}
+    std::function<void()> hook;
+    PolicyDecision evaluate(const PolicyQuery& q) const override {
+        if (hook) hook();
+        return inner_.evaluate(q);
+    }
+
+private:
+    DefaultPolicyEvaluator inner_;
+};
+
+}  // namespace h7race
+#endif
+
+// Review of #1281, finding 1: a directory in the middle of the path swapped for a symlink after the check. Direct
+// calls (openat2 on Linux, and the component walk forced on), then the whole nexus_ssh path with the swap made
+// during the policy step (copy_to) and during scp (copy_from). Real files under /tmp; no clock, socket or network.
+void test_h7_ssh_copy_middle_component_symlink_race() {
+#if !defined(_WIN32)
+    using namespace h7race;
+    namespace fs = std::filesystem;
+    const std::string base = "/tmp/nexus-broker-h7race-" + std::to_string(::getpid());
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    const std::string ws_given = base + "/ws";
+    const std::string outside_given = base + "/outside";
+    fs::create_directories(ws_given + "/d/LaunchAgents");
+    fs::create_directories(outside_given + "/LaunchAgents");
+    char rbuf[PATH_MAX];
+    CHECK(::realpath(ws_given.c_str(), rbuf) != nullptr);
+    const std::string ws = rbuf;  // canonical (on macOS /tmp is /private/tmp)
+    CHECK(::realpath(outside_given.c_str(), rbuf) != nullptr);
+    const std::string outside = rbuf;
+    write_file(ws + "/d/sec.txt", "inside-ok\n");
+    write_file(outside + "/sec.txt", "outside-secret\n");
+
+    for (const bool force_walk : {false, true}) {
+        confined_io_force_walk_for_tests(force_walk);
+
+        // copy_to: checked, then d swapped for a symlink to outside, then staged.
+        {
+            SshCopyLocalTarget t;
+            std::string why;
+            CHECK(validate_ssh_copy_local_path(ws + "/d/sec.txt", true, {ws}, t, why));
+            CHECK(t.root == ws);
+            CHECK(t.rel == "d/sec.txt");
+            swap_dir_for_symlink(ws + "/d", outside);
+            std::string leaked;
+            CHECK(naive_read(t.resolved, leaked));  // reversed witness: the old open escapes
+            CHECK(leaked == "outside-secret\n");
+            const std::string staged = base + "/staged-to";
+            ::unlink(staged.c_str());
+            CHECK(!confined_stage_copy_to(t.root, t.rel, staged, why));
+            CHECK(why.find("REFUSED") != std::string::npos);
+            CHECK(read_file(staged).find("outside-secret") == std::string::npos);
+            ::unlink(staged.c_str());
+            unswap(ws + "/d");
+            // Unswapped, the same call copies the inside file.
+            CHECK(confined_stage_copy_to(t.root, t.rel, staged, why));
+            CHECK(read_file(staged) == "inside-ok\n");
+            ::unlink(staged.c_str());
+        }
+
+        // copy_from: <ws>/d/LaunchAgents/x.plist checked, d swapped for a symlink to outside during scp, committed.
+        {
+            SshCopyLocalTarget t;
+            std::string why;
+            CHECK(validate_ssh_copy_local_path(ws + "/d/LaunchAgents/x.plist", false, {ws}, t, why));
+            CHECK(t.rel == "d/LaunchAgents/x.plist");
+            const std::string staged = base + "/staged-from";
+            write_file(staged, "remote-bytes\n");
+            swap_dir_for_symlink(ws + "/d", outside);
+            CHECK(!confined_commit_copy_from(staged, t.root, t.rel, why));
+            CHECK(why.find("REFUSED") != std::string::npos);
+            CHECK(!exists(outside + "/LaunchAgents/x.plist"));
+            // Reversed witness: the old commit writes outside the workspace in exactly this scenario.
+            CHECK(naive_commit(t.resolved, "remote-bytes\n"));
+            CHECK(read_file(outside + "/LaunchAgents/x.plist") == "remote-bytes\n");
+            ::unlink((outside + "/LaunchAgents/x.plist").c_str());
+            unswap(ws + "/d");
+            CHECK(confined_commit_copy_from(staged, t.root, t.rel, why));
+            CHECK(read_file(ws + "/d/LaunchAgents/x.plist") == "remote-bytes\n");
+            CHECK(!exists(outside + "/LaunchAgents/x.plist"));
+            ::unlink((ws + "/d/LaunchAgents/x.plist").c_str());
+            ::unlink(staged.c_str());
+        }
+
+        // A symlink as the last name, a hard link to an outside file, a FIFO: all refused, nothing outside changes.
+        {
+            std::string why;
+            const std::string staged = base + "/staged-misc";
+            write_file(staged, "remote-bytes\n");
+            CHECK(::symlink((outside + "/sec.txt").c_str(), (ws + "/last.txt").c_str()) == 0);
+            CHECK(!confined_commit_copy_from(staged, ws, "last.txt", why));
+            ::unlink((base + "/staged-x").c_str());
+            CHECK(!confined_stage_copy_to(ws, "last.txt", base + "/staged-x", why));
+            ::unlink((ws + "/last.txt").c_str());
+            CHECK(::link((outside + "/sec.txt").c_str(), (ws + "/hard.txt").c_str()) == 0);
+            CHECK(!confined_stage_copy_to(ws, "hard.txt", base + "/staged-x", why));
+            CHECK(why.find("hard link") != std::string::npos);
+            CHECK(!confined_commit_copy_from(staged, ws, "hard.txt", why));
+            CHECK(why.find("hard link") != std::string::npos);
+            CHECK(read_file(outside + "/sec.txt") == "outside-secret\n");
+            ::unlink((ws + "/hard.txt").c_str());
+            CHECK(::mkfifo((ws + "/fifo").c_str(), 0600) == 0);
+            ::unlink((base + "/staged-x").c_str());
+            CHECK(!confined_stage_copy_to(ws, "fifo", base + "/staged-x", why));
+            CHECK(!confined_commit_copy_from(staged, ws, "fifo", why));
+            ::unlink((ws + "/fifo").c_str());
+            CHECK(!confined_stage_copy_to(ws, "../outside/sec.txt", base + "/staged-y", why));
+            CHECK(!confined_stage_copy_to(ws, "/etc/passwd", base + "/staged-y", why));
+            CHECK(!exists(base + "/staged-y"));
+            ::unlink((base + "/staged-x").c_str());
+            ::unlink(staged.c_str());
+        }
+    }
+    confined_io_force_walk_for_tests(false);
+
+    // Through nexus_ssh: copy_to with d swapped after the check (in the policy step, before staging).
+    auto make_dir = [&]() {
+        BrokerDirectory d;
+        d.owner = "glenn";
+        d.known_hosts_path = "/tmp/nexus-h7-kh";
+        d.broker_agent_socket = "/var/nexus/agent.sock";
+        d.allowed_workspace_roots = {ws};
+        d.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
+        return d;
+    };
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-h7r", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+    {
+        struct ReadStageRunner final : public ProcessRunner {
+            std::vector<std::string> staged_bytes;
+            CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+                if (spec.argv.size() >= 2) staged_bytes.push_back(read_file(spec.argv[spec.argv.size() - 2]));
+                CommandOutput out;
+                out.exit_code = 0;
+                return out;
+            }
+        } runner;
+        HookPolicy pol(make_dir());
+        pol.hook = [&]() { swap_dir_for_symlink(ws + "/d", outside); };
+        BrokerConfig cfg;
+        cfg.directory = make_dir();
+        cfg.policy_override = &pol;
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+        const std::string txt = extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_to","host":"vision","path":")") + ws + R"(/d/sec.txt","remote":"/tmp/r"})"),
+            is_err);
+        CHECK(is_err);
+        CHECK(txt.find("REFUSED") != std::string::npos);
+        CHECK(runner.staged_bytes.empty());  // scp never ran
+        unswap(ws + "/d");
+    }
+
+    // Through nexus_ssh: copy_from with d swapped while scp runs.
+    {
+        struct SwapDuringScpRunner final : public ProcessRunner {
+            std::string swap_dir, swap_target;
+            int runs = 0;
+            CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+                ++runs;
+                if (!spec.argv.empty()) write_file(spec.argv.back(), "remote-bytes\n");
+                swap_dir_for_symlink(swap_dir, swap_target);
+                CommandOutput out;
+                out.exit_code = 0;
+                return out;
+            }
+        } runner;
+        runner.swap_dir = ws + "/d";
+        runner.swap_target = outside;
+        BrokerConfig cfg;
+        cfg.directory = make_dir();
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+        const std::string txt = extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + ws +
+                R"(/d/LaunchAgents/x.plist","remote":"/tmp/r"})"),
+            is_err);
+        CHECK(runner.runs == 1);
+        CHECK(is_err);
+        CHECK(txt.find("REFUSED") != std::string::npos);
+        CHECK(!exists(outside + "/LaunchAgents/x.plist"));
+        unswap(ws + "/d");
+        CHECK(!exists(ws + "/d/LaunchAgents/x.plist"));
+    }
+    fs::remove_all(base, ec);
+#endif
+}
+
+// Review of #1281, findings 2 and 3: each AI copies under its own work dir (below .nexus, and reachable), never
+// another AI's; the deny floor below the root looks at every component.
+void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
+#if !defined(_WIN32)
+    using namespace h7race;
+    namespace fs = std::filesystem;
+    const std::string base_given = "/tmp/nexus-broker-h7ai-" + std::to_string(::getpid());
+    std::error_code ec;
+    fs::remove_all(base_given, ec);
+    fs::create_directories(base_given + "/.nexus/work/emma/sub");
+    fs::create_directories(base_given + "/.nexus/work/nova");
+    fs::create_directories(base_given + "/repo");
+    char rbuf[PATH_MAX];
+    CHECK(::realpath(base_given.c_str(), rbuf) != nullptr);
+    const std::string base = rbuf;
+    const std::string work = base + "/.nexus/work";
+    write_file(work + "/emma/mine.txt", "emma-file\n");
+    write_file(work + "/nova/theirs.txt", "nova-file\n");
+    write_file(base + "/repo/shared.txt", "repo-file\n");
+
+    BrokerDirectory dir;
+    dir.ai_work_root_base = base_given + "/.nexus/work/";
+    dir.allowed_workspace_roots = {base_given + "/repo"};
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-h7a", false, {}, {}, ""};
+    CallerContext bad{"../nova", "glenn", "robotgamedevelopers", false, "s-h7a", false, {}, {}, ""};
+
+    // ssh_copy_roots_for: own root first, then shared; never the work/ parent; a bad name gets no own root.
+    const std::vector<std::string> roots = ssh_copy_roots_for(dir, emma);
+    CHECK(roots.size() == 2);
+    CHECK(roots[0] == base_given + "/.nexus/work/emma");
+    CHECK(roots[1] == base_given + "/repo");
+    CHECK(ssh_copy_roots_for(dir, bad).size() == 1);
+
+    SshCopyLocalTarget t;
+    std::string why;
+    // Reachable: the .nexus above the root does not refuse it (the old floor refused every path here).
+    CHECK(validate_ssh_copy_local_path(work + "/emma/mine.txt", true, roots, t, why));
+    CHECK(t.root == work + "/emma");
+    CHECK(t.rel == "mine.txt");
+    CHECK(validate_ssh_copy_local_path(work + "/emma/sub/new.txt", false, roots, t, why));
+    CHECK(t.rel == "sub/new.txt");
+    // A relative path lands in the caller's own root.
+    CHECK(validate_ssh_copy_local_path("mine.txt", true, roots, t, why));
+    CHECK(t.resolved == work + "/emma/mine.txt");
+    // The shared root still works.
+    CHECK(validate_ssh_copy_local_path(base + "/repo/shared.txt", true, roots, t, why));
+    CHECK(t.root == base + "/repo");
+    // Another AI's work dir: neither readable nor writable.
+    CHECK(!validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, roots, t, why));
+    CHECK(why.find("escapes") != std::string::npos);
+    CHECK(!validate_ssh_copy_local_path(work + "/nova/planted.txt", false, roots, t, why));
+    // Reversed witness for finding 2: with the shared work/ as a root (the old wiring), nova's file was reachable.
+    CHECK(validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, {work}, t, why));
+    // A relative path with the own root missing is refused, not sent to the next root.
+    BrokerDirectory dir_missing = dir;
+    dir_missing.ai_work_root_base = base + "/nowhere";
+    CHECK(!validate_ssh_copy_local_path("shared.txt", true, ssh_copy_roots_for(dir_missing, emma), t, why));
+    // The root itself is not a file.
+    CHECK(!validate_ssh_copy_local_path(work + "/emma", true, roots, t, why));
+
+    // Finding 3: every component below the root is checked, not only the first "/vault" match; without case.
+    fs::create_directories(work + "/emma/vaultx/vault");
+    fs::create_directories(work + "/emma/x/.NEXUS");
+    fs::create_directories(work + "/emma/.config/nova-secrets");
+    fs::create_directories(work + "/emma/.SSH");
+    write_file(work + "/emma/vaultx/ok.txt", "ok\n");
+    write_file(work + "/emma/vaultx/vault/f", "v\n");
+    CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/ok.txt", true, roots, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/f", true, roots, t, why));
+    CHECK(why.find("floor") != std::string::npos);
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/g", false, roots, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/x/.NEXUS/g", false, roots, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/.config/nova-secrets/g", false, roots, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/.SSH/authorized_keys", false, roots, t, why));
+
+    // Roots that are too broad are skipped, so a path under them alone is refused.
+    CHECK(!validate_ssh_copy_local_path("/etc/hosts", true, {"/"}, t, why));
+    CHECK(!validate_ssh_copy_local_path("/tmp/x", false, {"/tmp"}, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/mine.txt", true, {base + "/.nexus"}, t, why));
+
+    // End to end: emma's copy_from lands in her own dir, and is refused into nova's.
+    {
+        struct WriteStageRunner final : public ProcessRunner {
+            int runs = 0;
+            CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+                ++runs;
+                if (!spec.argv.empty()) write_file(spec.argv.back(), "remote-bytes\n");
+                CommandOutput out;
+                out.exit_code = 0;
+                return out;
+            }
+        } runner;
+        BrokerConfig cfg;
+        cfg.directory = dir;
+        cfg.directory.owner = "glenn";
+        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
+        cfg.directory.ssh_hosts["vision"] =
+            SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+        bool is_err = false;
+        (void)extract_text(call_tool_json(srv, emma, 1, "nexus_ssh",
+            R"({"action":"copy_from","host":"vision","path":"sub/got.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(!is_err);
+        CHECK(read_file(work + "/emma/sub/got.txt") == "remote-bytes\n");
+        (void)extract_text(call_tool_json(srv, emma, 2, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + work +
+                R"(/nova/planted.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+        CHECK(!exists(work + "/nova/planted.txt"));
+        CHECK(runner.runs == 1);
+    }
+    fs::remove_all(base, ec);
+#endif
+}
+
 void test_github_floor_h10_all_six_bypasses() {
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
@@ -1628,6 +2004,8 @@ int main() {
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
     test_h7_ssh_copy_local_path_confinement();
+    test_h7_ssh_copy_middle_component_symlink_race();
+    test_h7_ssh_copy_per_ai_root_and_deny_floor();
     test_github_floor_h10_all_six_bypasses();
     return check::finish("app_broker_test");
 }
