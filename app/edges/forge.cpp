@@ -301,8 +301,9 @@ Status PqHttpsClient::request(const HttpRequest& req, HttpResponse& resp) {
     return finish_on_verified_session(*session, tls, req, resp);
 }
 
-ForgeClient::ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit, ForgeConfig cfg)
-    : http_(http), creds_(creds), audit_(audit), cfg_(std::move(cfg)) {}
+ForgeClient::ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit,
+                         ForgeConfig cfg, const Redactor* redactor)
+    : http_(http), creds_(creds), audit_(audit), cfg_(std::move(cfg)), redactor_(redactor) {}
 
 Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo, const std::string& audit_op,
                               const std::string& method, const std::string& path, const std::string& body,
@@ -320,6 +321,9 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
 
     const std::string full_url = cfg_.api_base_url + path;
     Redactor red;
+    if (redactor_ != nullptr) {
+        red.set_scrubber([r = redactor_](std::string_view sv) { return r->redact(std::string(sv)); });
+    }
     bool cred_failed = false;
     Status hs = http_.request_after_tls(
         full_url, cfg_.tls_policy,
@@ -364,6 +368,7 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
         return Status{Code::os, out.status_code,
                       "forge " + audit_op + " http " + std::to_string(out.status_code) + ": " + cleaned};
     }
+    out.body = red.redact(out.body);
     return Status{};
 }
 

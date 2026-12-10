@@ -120,6 +120,7 @@ public:
         return vault_ && vault_->is_seat_unusable(seat);
     }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
+    const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
@@ -188,6 +189,7 @@ private:
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
+    std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
     std::unique_ptr<edges::PlaysRunner> plays_runner_;
 

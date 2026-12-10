@@ -142,6 +142,8 @@ Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPoli
     return Status{};
 }
 
+void Redactor::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
+
 void Redactor::add_secret(std::string secret) {
     if (secret.size() >= 6 && std::find(secrets_.begin(), secrets_.end(), secret) == secrets_.end()) {
         secrets_.push_back(std::move(secret));
@@ -152,6 +154,9 @@ std::string Redactor::redact(const std::string& input) const {
     std::string out = input;
     for (const std::string& sec : secrets_) {
         replace_all(out, sec, "[REDACTED]");
+    }
+    if (scrubber_) {
+        return scrubber_(out);
     }
     structural_scan::StructuralOptions opts;
     opts.pem_label = "[REDACTED:PEM_KEY]";

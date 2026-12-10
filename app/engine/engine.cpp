@@ -781,6 +781,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
+    jobs_audit_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     for (const auto& bad : bad_seat_reasons) {
         (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
                                   "vault.seat.unusable", "refused", bad.second);
@@ -809,10 +810,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (Status os = owned_ledger_->load(); !os.ok()) return os;
     reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
     if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
+    edges_redactor_ = std::make_unique<edges::Redactor>();
+    edges_redactor_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     edges::GitPolicy git_pol;
-    git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
+    git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol, edges_redactor_.get());
     edges::PlaysConfig plays_cfg;
-    plays_runner_ = std::make_unique<edges::PlaysRunner>(*job_mgr_, *git_engine_, *jobs_clock_, *jobs_audit_, plays_cfg);
+    plays_runner_ = std::make_unique<edges::PlaysRunner>(*job_mgr_, *git_engine_, *jobs_clock_, *jobs_audit_, plays_cfg,
+                                                         nullptr, edges_redactor_.get());
     (void)plays_runner_->load();
 
     // A8: Native Drivers Session Manager (persisted in A2 Store)
@@ -914,6 +918,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
     starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
+    starlark_caps_->set_scrubber([r = shared_redactor_.get()](std::string_view sv) { return r->scrub(sv); });
     starlark_caps_->set_custom_dispatcher(
         [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
             return dispatch_starlark_capability(cap, args, out, handled);
@@ -1030,6 +1035,18 @@ void UnifiedServerEngine::close() {
     if (bus_) {
         bus_->set_redactor(nullptr);
     }
+    if (starlark_caps_) {
+        starlark_caps_->set_scrubber(nullptr);
+    }
+    if (jobs_audit_) {
+        jobs_audit_->set_scrubber(nullptr);
+    }
+    if (edges_redactor_) {
+        edges_redactor_->set_scrubber(nullptr);
+    }
+    plays_runner_.reset();
+    git_engine_.reset();
+    edges_redactor_.reset();
     if (vault_) {
         vault_->set_secret_observer(nullptr);
     }
