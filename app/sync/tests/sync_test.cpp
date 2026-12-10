@@ -342,25 +342,27 @@ void test_blobs_and_version_mismatch_refusals() {
     sync_ns::WindowSync win_bad(channels.window_side());
     CHECK(win_bad.restore_handover(ho).code == sync_ns::Code::Failed);
 
-    // Incompatible major wire version refused cleanly on BOTH handover & live wire
-    sync_ns::WindowOptions old_opt;
-    old_opt.version.wire_major = 1;
-    old_opt.version.min_reader_major = 1;
-    sync_ns::WindowSync win_v1(channels.window_side(), old_opt);
-    CHECK(win_v1.save_handover(ho).is_ok());
-
-    sync_ns::WindowOptions new_opt;
-    new_opt.version.wire_major = 2;
-    new_opt.version.min_reader_major = 2;
+    // Incompatible major wire version refused cleanly on BOTH handover & live wire: a window of a
+    // later wire (3, needing 3) against this build.
+    sync_ns::WindowOptions next_opt;
+    next_opt.version.wire_major = 3;
+    next_opt.version.min_reader_major = 3;
     sync_ns::MemoryChannelPair pair2;
-    sync_ns::WindowSync win_v2(pair2.window_side(), new_opt);
-    CHECK(win_v2.restore_handover(ho).code == sync_ns::Code::VersionMismatch);
+    sync_ns::WindowSync win_v3(pair2.window_side(), next_opt);
+    CHECK(win_v3.save_handover(ho).is_ok());
+    sync_ns::WindowSync win_cur(channels.window_side());
+    CHECK(win_cur.restore_handover(ho).code == sync_ns::Code::VersionMismatch);
 
-    sync_ns::ServerSync srv_v1(*store, pair2.server_side());
-    CHECK(srv_v1.start().is_ok());
-    CHECK(win_v2.tick().is_ok());
-    CHECK(srv_v1.tick().code == sync_ns::Code::VersionMismatch);
-    CHECK(win_v2.tick().code == sync_ns::Code::VersionMismatch);
+    sync_ns::ServerSync srv_cur(*store, pair2.server_side());
+    CHECK(srv_cur.start().is_ok());
+    CHECK(win_v3.tick().is_ok());
+    CHECK(srv_cur.tick().code == sync_ns::Code::VersionMismatch);
+    const sync_ns::Status refused = win_v3.tick();
+    CHECK(refused.code == sync_ns::Code::VersionMismatch);
+    // One plain line, naming the end that is too old and what to do.
+    CHECK(refused.message.find("sync server is too old") != std::string::npos);
+    CHECK(refused.message.find("update the server") != std::string::npos);
+    CHECK(win_v3.tick().code == sync_ns::Code::VersionMismatch);  // stays refused on this link
 }
 
 void test_functional_posix_or_win32_store_sync() {
@@ -2114,8 +2116,9 @@ void test_cmd_read_before_hello_is_held_then_runs() {
     srv.stop();
 }
 
-// Finding 2, cap: undrained records are never evicted; the overflow is flagged instead.
-void test_dedup_cap_never_drops_undrained() {
+// Round 3 review, lesser 4: a window that goes (crash, quit) with an answer undelivered leaves an
+// undrained record; past the cap the oldest such record of a window not connected here goes.
+void test_dedup_cap_evicts_oldest_gone_window() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "dedup-undrained", store_ns::OpenOptions{}, store).is_ok());
@@ -2140,8 +2143,372 @@ void test_dedup_cap_never_drops_undrained() {
         CHECK(srv.tick().is_ok());  // runs; the window never reads its ack, so never drains
         channels.drop_channel_queues(sync_ns::kChannelCmd);
     }
-    CHECK(store->list(sync_ns::kSyncDedupKind).size() == 3);
-    CHECK(srv.dedup_cap_overflows() >= 1);
+    auto recs = store->list(sync_ns::kSyncDedupKind);
+    CHECK(recs.size() == 2);
+    for (const auto& r : recs) CHECK(r.key.rfind("u0#", 0) != 0);  // u0's, the oldest, went
+    CHECK(srv.dedup_undrained_evictions() == 1);
+    CHECK(srv.durable_dedup_records() == 2);
+    srv.stop();
+}
+
+// Round 3 review, finding 1: a window from before epochs (sync wire 1, base layout) meets this
+// server. Its hello's third field is next_cmd_seq, which counts commands sent, not acked, so the
+// server must not take it as a watermark: seq 1, lost in a swap, runs once when resent. Raw
+// base-layout frames, with and without a server handover; every frame back must read as a base
+// window reads it (its version gate, the base ServerHello and CommandAck layouts).
+void review_r3_old_window_lost_cmd_runs_once() {
+    const sync_ns::SyncVersion v1{1, 0, 1};
+    auto hello = [&](std::uint64_t next_cmd_seq) {
+        store_ns::Writer w;
+        w.str("window-1");
+        w.u64(0);
+        w.u64(next_cmd_seq);
+        w.u8(0);
+        return sync_ns::wire::encode_frame(v1, sync_ns::wire::MsgType::WindowHello, w.out());
+    };
+    auto cmd1 = [&]() {
+        store_ns::Writer w;
+        w.str("window-1");
+        w.u64(1);
+        w.str("op");
+        w.bytes(bytes_of("c1"));
+        return sync_ns::wire::encode_frame(v1, sync_ns::wire::MsgType::Command, w.out());
+    };
+    auto base_window_reads = [&](sync_ns::ChannelTransport& side, const char* chan,
+                                 std::vector<sync_ns::CommandResult>* acks) {
+        std::vector<std::uint8_t> buf;
+        std::uint8_t tmp[65536];
+        std::size_t got = 0;
+        do {
+            CHECK(side.receive(chan, tmp, sizeof(tmp), got).is_ok());
+            buf.insert(buf.end(), tmp, tmp + got);
+        } while (got > 0);
+        for (;;) {
+            sync_ns::wire::FrameHeader hdr;
+            store_ns::Bytes body;
+            bool ok_f = false;
+            CHECK(sync_ns::wire::pop_frame(buf, hdr, body, ok_f).is_ok());
+            if (!ok_f) break;
+            CHECK(sync_ns::SyncVersion::compatible(v1, hdr.version));
+            CHECK(static_cast<int>(hdr.type) <= static_cast<int>(sync_ns::wire::MsgType::SyncError));
+            store_ns::Reader r(body);
+            if (hdr.type == sync_ns::wire::MsgType::ServerHello) {
+                (void)r.u8();
+                (void)r.u64();
+                (void)r.u64();
+                CHECK(r.ok() && r.done());
+            } else if (hdr.type == sync_ns::wire::MsgType::CommandAck && acks) {
+                CHECK(r.str() == "window-1");
+                sync_ns::CommandResult a;
+                a.cmd_seq = r.u64();
+                a.accepted = r.u8() != 0;
+                a.code = r.u32();
+                a.payload = r.bytes();
+                CHECK(r.ok() && r.done());
+                acks->push_back(a);
+            }
+        }
+    };
+    for (int path = 0; path < 2; ++path) {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "r3-old-window-" + std::to_string(path), store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair ch;
+        int executions = 0;
+        auto handler = [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+            ++executions;
+            auto pst = tx.put("cmds", std::to_string(cmd.cmd_seq), cmd.payload);
+            if (!pst.is_ok()) return pst;
+            r.accepted = true;
+            return store_ns::Status::ok();
+        };
+        auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+        srv1->set_command_handler(handler);
+        CHECK(srv1->start().is_ok());
+        ch.inject_window_to_server(sync_ns::kChannelState, hello(0));
+        CHECK(srv1->tick().is_ok());
+        base_window_reads(ch.window_side(), sync_ns::kChannelState, nullptr);
+        ch.inject_window_to_server(sync_ns::kChannelCmd, cmd1());  // seq 1 is sent...
+        ch.drop_channel_queues(sync_ns::kChannelCmd);              // ...and lost in the swap
+        store_ns::Bytes ho;
+        CHECK(srv1->save_handover(ho).is_ok());
+        srv1->stop();
+        srv1.reset();
+        auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+        srv2->set_command_handler(handler);
+        if (path == 1) CHECK(srv2->restore_handover(ho).is_ok());
+        CHECK(srv2->start().is_ok());
+        ch.inject_window_to_server(sync_ns::kChannelState, hello(1));  // seq 1 sent, never acked
+        ch.inject_window_to_server(sync_ns::kChannelCmd, cmd1());
+        CHECK(srv2->tick().is_ok());
+        std::vector<sync_ns::CommandResult> acks;
+        base_window_reads(ch.window_side(), sync_ns::kChannelState, nullptr);
+        base_window_reads(ch.window_side(), sync_ns::kChannelCmd, &acks);
+        CHECK(executions == 1);
+        CHECK(acks.size() == 1 && acks[0].cmd_seq == 1 && acks[0].accepted);
+        srv2->stop();
+    }
+}
+
+// Round 3 review, finding 1, the other way: this window meets a server from before epochs. The
+// test plays that server as base ServerSync::pump_channel did: base message types only (an
+// unknown one clears its buffer and fails its tick), its version gate (SyncError on a mismatch),
+// and the strict four-field hello (a longer one fails its tick and sends nothing). The window must
+// refuse in one plain line naming the server as too old, never hang, send it no CommandWatermark,
+// and keep its command pending.
+void review_r3_new_window_meets_old_server() {
+    const sync_ns::SyncVersion v1{1, 0, 1};
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_command("op", bytes_of("x"), nullptr).is_ok());
+    int unknown_types = 0;
+    int malformed_hellos = 0;
+    auto send_v1 = [&](sync_ns::wire::MsgType type, const store_ns::Bytes& body) {
+        store_ns::Bytes f = sync_ns::wire::encode_frame(v1, type, body);
+        CHECK(ch.server_side().send(sync_ns::kChannelState, f.data(), f.size()).is_ok());
+    };
+    auto old_server_tick = [&]() {
+        for (const char* chan : {sync_ns::kChannelState, sync_ns::kChannelCmd}) {
+            std::vector<std::uint8_t> buf;
+            std::uint8_t tmp[65536];
+            std::size_t got = 0;
+            do {
+                CHECK(ch.server_side().receive(chan, tmp, sizeof(tmp), got).is_ok());
+                buf.insert(buf.end(), tmp, tmp + got);
+            } while (got > 0);
+            for (;;) {
+                sync_ns::wire::FrameHeader hdr;
+                store_ns::Bytes body;
+                bool ok_f = false;
+                CHECK(sync_ns::wire::pop_frame(buf, hdr, body, ok_f).is_ok());
+                if (!ok_f) break;
+                if (static_cast<int>(hdr.type) > static_cast<int>(sync_ns::wire::MsgType::SyncError)) {
+                    ++unknown_types;
+                    return;
+                }
+                if (!sync_ns::SyncVersion::compatible(v1, hdr.version)) {
+                    store_ns::Writer w;
+                    w.u32(static_cast<std::uint32_t>(sync_ns::Code::VersionMismatch));
+                    w.str("sync wire version mismatch");
+                    send_v1(sync_ns::wire::MsgType::SyncError, w.out());
+                    return;
+                }
+                if (hdr.type == sync_ns::wire::MsgType::WindowHello) {
+                    store_ns::Reader r(body);
+                    (void)r.str();
+                    (void)r.u64();
+                    (void)r.u64();
+                    (void)r.u8();
+                    if (!r.ok() || !r.done()) {
+                        ++malformed_hellos;
+                        return;
+                    }
+                    store_ns::Writer w;
+                    w.u8(0);
+                    w.u64(0);
+                    w.u64(1);
+                    send_v1(sync_ns::wire::MsgType::ServerHello, w.out());
+                }
+            }
+        }
+    };
+    for (int i = 0; i < 4; ++i) {
+        (void)win.tick();
+        old_server_tick();
+    }
+    const sync_ns::Status st = win.tick();
+    CHECK(st.code == sync_ns::Code::VersionMismatch);
+    CHECK(win.last_error().code == sync_ns::Code::VersionMismatch);
+    const std::string& why = win.last_error().message;
+    CHECK(why.find("server") != std::string::npos && why.find("too old") != std::string::npos);
+    CHECK(why.find('\n') == std::string::npos);
+    CHECK(unknown_types == 0);
+    CHECK(win.pending_command_count() == 1);
+}
+
+namespace r3 {
+// The record-lag setup of test_cmd_read_before_hello_is_held_then_runs: A drained a1 and a2, B
+// (same client_id) erased A's record, so A's next commands reach a server with no record for its
+// epoch. A reconnects and queues a3 to a6; sync.state is held for one server tick, so the server
+// reads a3 to a6 before the hello.
+struct HeldSetup {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    sync_ns::MemoryChannelPair channels;
+    std::vector<std::string> ran;
+    std::unique_ptr<sync_ns::ServerSync> srv;
+    std::unique_ptr<sync_ns::WindowSync> a;
+    sync_ns::ServerOptions sopt;
+
+    sync_ns::ServerSync::CommandHandler handler() {
+        return [this](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+            ran.push_back(str_of(cmd.payload));
+            auto pst = tx.put("cmds", std::to_string(ran.size()), cmd.payload);
+            if (!pst.is_ok()) return pst;
+            r.accepted = true;
+            return store_ns::Status::ok();
+        };
+    }
+
+    void start(const std::string& name) {
+        CHECK(store_ns::Store::open(fs, name, store_ns::OpenOptions{}, store).is_ok());
+        srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
+        srv->set_command_handler(handler());
+        CHECK(srv->start().is_ok());
+        sync_ns::WindowOptions aopt;
+        aopt.client_id = "shared";
+        aopt.client_epoch = 1001;
+        a = std::make_unique<sync_ns::WindowSync>(channels.window_side(), aopt);
+        pump(*srv, *a);
+        CHECK(a->send_command("op", bytes_of("a1"), nullptr).is_ok());
+        CHECK(a->send_command("op", bytes_of("a2"), nullptr).is_ok());
+        pump(*srv, *a);
+        CHECK(a->take_command_results().size() == 2);
+        {
+            sync_ns::WindowOptions bopt;
+            bopt.client_id = "shared";
+            bopt.client_epoch = 2002;
+            sync_ns::WindowSync b(channels.window_side(), bopt);
+            pump(*srv, b);
+            CHECK(b.send_command("op", bytes_of("b1"), nullptr).is_ok());
+            pump(*srv, b);
+        }
+        CHECK(!store->get(sync_ns::kSyncDedupKind, "shared#1001").has_value());
+        a->on_link_reconnected();
+        for (int i = 3; i <= 6; ++i) CHECK(a->send_command("op", bytes_of("a" + std::to_string(i)), nullptr).is_ok());
+        channels.hold_window_to_server(sync_ns::kChannelState, true);
+        CHECK(a->tick().is_ok());    // the hello (held on sync.state), then a3..a6 on sync.cmd
+        CHECK(srv->tick().is_ok());  // reads sync.cmd before the hello
+        CHECK(a->tick().is_ok());
+        CHECK(a->take_command_results().empty());  // nothing answered before the hello
+    }
+
+    // Release the hello, then a7; every one of a3..a7 runs exactly once and is answered.
+    void finish(sync_ns::ServerSync& s) {
+        channels.hold_window_to_server(sync_ns::kChannelState, false);
+        pump(s, *a);
+        CHECK(a->send_command("op", bytes_of("a7"), nullptr).is_ok());
+        pump(s, *a);
+        auto acks = a->take_command_results();
+        CHECK(acks.size() == 5);
+        for (std::size_t i = 0; i < acks.size(); ++i) {
+            CHECK(acks[i].cmd_seq == 3 + i);
+            CHECK(acks[i].accepted && acks[i].code == 0u);
+        }
+        CHECK(a->pending_command_count() == 0);
+        CHECK((ran == std::vector<std::string>{"a1", "a2", "b1", "a3", "a4", "a5", "a6", "a7"}));
+    }
+};
+}  // namespace r3
+
+// Round 3 review, finding 2: past max_parked_cmds_per_client a held command was dropped
+// unanswered, wedging the window. With the bound at 2, a3 and a4 are held and a5 is past it;
+// every one of a3..a7 must still run exactly once.
+void review_r3_held_bound_two_every_cmd_once() {
+    r3::HeldSetup h;
+    h.sopt.max_parked_cmds_per_client = 2;
+    h.start("r3-held-bound");
+    h.finish(*h.srv);
+    h.srv->stop();
+}
+
+// The same, with an Engine swap while commands are held: the handover carries them.
+void review_r3_held_cmds_survive_server_swap() {
+    r3::HeldSetup h;
+    h.sopt.max_parked_cmds_per_client = 2;
+    h.start("r3-held-swap");
+    store_ns::Bytes ho;
+    CHECK(h.srv->save_handover(ho).is_ok());
+    h.srv->stop();
+    h.srv.reset();
+    sync_ns::ServerSync srv2(*h.store, h.channels.server_side(), h.sopt);
+    srv2.set_command_handler(h.handler());
+    CHECK(srv2.restore_handover(ho).is_ok());
+    CHECK(srv2.start().is_ok());
+    h.finish(srv2);
+    srv2.stop();
+}
+
+// Round 3 review, lesser 3: held commands are bounded by bytes too. With a byte bound below one
+// command, one is held and sync.cmd stops at the next; every one of a3..a7 still runs once.
+void review_r3_held_bound_by_bytes() {
+    r3::HeldSetup h;
+    h.sopt.max_parked_bytes_per_client = 1;
+    h.start("r3-held-bytes");
+    CHECK(h.srv->cmd_read_stalls() == 1);
+    h.finish(*h.srv);
+    h.srv->stop();
+}
+
+// A wire-1 window's handover (no epoch) restored into this window: its lineage goes on with
+// epoch 0 and wire-1 frames, so the command it had pending, which already ran (its ack was lost),
+// is answered from the server's session and not run again; the next command runs.
+void test_wire1_window_handover_keeps_its_lineage() {
+    const sync_ns::SyncVersion v1{1, 0, 1};
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "wire1-handover", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    std::vector<std::string> ran;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        ran.push_back(str_of(cmd.payload));
+        auto pst = tx.put("cmds", std::to_string(ran.size()), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    {
+        store_ns::Writer w;
+        w.str("old-win");
+        w.u64(0);
+        w.u64(0);
+        w.u8(0);
+        ch.inject_window_to_server(sync_ns::kChannelState,
+                                   sync_ns::wire::encode_frame(v1, sync_ns::wire::MsgType::WindowHello, w.out()));
+        store_ns::Writer c;
+        c.str("old-win");
+        c.u64(1);
+        c.str("op");
+        c.bytes(bytes_of("c1"));
+        ch.inject_window_to_server(sync_ns::kChannelCmd,
+                                   sync_ns::wire::encode_frame(v1, sync_ns::wire::MsgType::Command, c.out()));
+    }
+    CHECK(srv.tick().is_ok());
+    CHECK((ran == std::vector<std::string>{"c1"}));
+    ch.drop_channel_queues(sync_ns::kChannelCmd);    // c1's ack is lost
+    ch.drop_channel_queues(sync_ns::kChannelState);
+    // The wire-1 window's handover, in the wire-1 layout (no epoch tail), with c1 still pending.
+    store_ns::Writer hw;
+    hw.u32(sync_ns::wire::kHandoverMagic);
+    sync_ns::wire::write_version(hw, v1);
+    hw.str("old-win");
+    hw.u64(0);
+    hw.u64(1);
+    hw.u32(0);
+    hw.u32(0);
+    hw.u32(1);
+    hw.str("old-win");
+    hw.u64(1);
+    hw.str("op");
+    hw.bytes(bytes_of("c1"));
+    hw.u32(0);
+    hw.u32(store_ns::crc32c(hw.out()));
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.restore_handover(hw.out()).is_ok());
+    CHECK(win.client_epoch() == 0 && win.client_id() == "old-win");
+    win.on_link_reconnected();
+    pump(srv, win);
+    auto acks = win.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 1 && acks[0].accepted);
+    CHECK((ran == std::vector<std::string>{"c1"}));
+    CHECK(win.send_command("op", bytes_of("c2"), nullptr).is_ok());
+    pump(srv, win);
+    acks = win.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 2 && acks[0].accepted);
+    CHECK((ran == std::vector<std::string>{"c1", "c2"}));
+    CHECK(store->list(sync_ns::kSyncDedupKind).empty());  // wire-1 dedup stays in memory, as it was
     srv.stop();
 }
 
@@ -2189,8 +2556,14 @@ int main(int argc, char** argv) {
         review_r1_cmd_before_hello_wedges();
         review_r2_superseded_rerun();
         test_cmd_read_before_hello_is_held_then_runs();
-        test_dedup_cap_never_drops_undrained();
+        test_dedup_cap_evicts_oldest_gone_window();
         test_window_client_id_unique_by_default();
+        review_r3_old_window_lost_cmd_runs_once();
+        review_r3_new_window_meets_old_server();
+        review_r3_held_bound_two_every_cmd_once();
+        review_r3_held_cmds_survive_server_swap();
+        review_r3_held_bound_by_bytes();
+        test_wire1_window_handover_keeps_its_lineage();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

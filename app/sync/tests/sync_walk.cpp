@@ -526,8 +526,8 @@ int main(int argc, char** argv) {
             if (!fail_then_next(s)) return 1;
         } else {
             sync_ns::SyncVersion bad_ver;
-            bad_ver.wire_major = 2;
-            bad_ver.min_reader_major = 2;
+            bad_ver.wire_major = 1;  // a wire-1 window cannot read this window's handover
+            bad_ver.min_reader_major = 1;
             sync_ns::WindowOptions bad_opt;
             bad_opt.version = bad_ver;
             sync_ns::MemoryChannelPair tmp_pair;

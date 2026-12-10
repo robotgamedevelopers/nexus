@@ -58,6 +58,7 @@ app_sync_tlc(app_sync_tlc_hello_claims_pending AppSync witnesses/WAppSyncHelloCl
 app_sync_tlc(app_sync_tlc_failed_keeps_seq AppSync witnesses/WAppSyncFailedKeepsSeq.cfg invariant PROPERTY NoCmdWedge)
 app_sync_tlc(app_sync_tlc_cmd_before_hello AppSync witnesses/WAppSyncCmdBeforeHello.cfg invariant PROPERTY AckHasOutcome)
 app_sync_tlc(app_sync_tlc_erase_undrained AppSync witnesses/WAppSyncEraseUndrained.cfg invariant PROPERTY CmdAtMostOnce)
+app_sync_tlc(app_sync_tlc_drop_when_full AppSync witnesses/WAppSyncDropWhenFull.cfg invariant PROPERTY NoCmdLost)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)

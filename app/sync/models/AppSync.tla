@@ -11,7 +11,8 @@
      epoch of the same client_id taking the server session (supersede) or the LRU evicting a record
    - The window's hello as its own message, carrying the acked watermark, which the server may
      receive after commands sent behind it (sync.state and sync.cmd are not ordered); the server
-     holds a command it cannot yet judge, and answers OutOfOrder only after a hello
+     holds a command it cannot yet judge, and answers OutOfOrder only after a hello; it holds at
+     most HoldMax, and past that stops reading sync.cmd until the hello is in (never dropping one)
    - A command's transaction commits, or fails with its outcome recorded durably, or fails with
      the record write failing too (the seq consumed in memory only)
    - Records are erased (supersede, LRU) only when drained: a hello carried a watermark at or
@@ -35,6 +36,7 @@ CONSTANTS
     Bug   \* "none" | "outoforderseq" | "stalecompacted" | "duplicatecmd" | "losthandover" | "uncommittedsync"
           \* | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
           \* | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
+          \* | "drop-when-full"
 
 VARIABLES
     \* store and stream
@@ -55,6 +57,7 @@ VARIABLES
     srvKnown,        \* "none" | "cmd" (entered by a command, no hello yet) | "hello"
     srvLastCmd,
     srvMemFailed,    \* a seq consumed as Failed in memory only (its record write failed), or 0
+    srvHeld,         \* seqs read off sync.cmd and held before the hello (ServerSync's parked)
     cmdExecCount,
     \* durable, per epoch
     srvDurableLastCmd, srvOutcome, srvDrained,
@@ -66,7 +69,7 @@ streamVars == <<winApplied, winReplica, deltaWire, snapWire>>
 badVars == <<badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
 winCmdVars == <<winNextCmd, winPendingCmds, winNeedsHello, winUnsent>>
 wireCmdVars == <<cmdWire, ackWire, helloWire>>
-srvCmdVars == <<srvKnown, srvLastCmd, srvMemFailed, cmdExecCount>>
+srvCmdVars == <<srvKnown, srvLastCmd, srvMemFailed, srvHeld, cmdExecCount>>
 durVars == <<srvDurableLastCmd, srvOutcome, srvDrained>>
 ctlVars == <<fails, restarts, takes, clientEpoch, swaps, handover, connClient>>
 cmdVars == <<winCmdVars, wireCmdVars, srvCmdVars, durVars>>
@@ -77,6 +80,8 @@ InitState == [k \in Keys |-> 0]
 Epochs == 1..2
 Outcomes == {"none", "ok", "failed", "outoforder"}
 Min(S) == CHOOSE m \in S : \A p \in S : m <= p
+\* ServerOptions::max_parked_cmds_per_client (and its byte bound), at its least that still holds.
+HoldMax == 1
 Max2(a, b) == IF a >= b THEN a ELSE b
 
 \* The window's acked watermark: every seq at or below it has had its outcome delivered.
@@ -102,6 +107,7 @@ TypeOK ==
     /\ srvKnown \in {"none", "cmd", "hello"}
     /\ srvLastCmd \in 0..MaxCmd
     /\ srvMemFailed \in 0..MaxCmd
+    /\ srvHeld \subseteq 1..MaxCmd
     /\ srvDurableLastCmd \in [Epochs -> 0..MaxCmd]
     /\ srvOutcome \in [Epochs \X (1..MaxCmd) -> Outcomes]
     /\ srvDrained \in [Epochs -> 0..MaxCmd]
@@ -119,7 +125,7 @@ Init ==
     /\ badHandoverLoss = FALSE /\ badVersionAccepted = FALSE
     /\ winNextCmd = 0 /\ winPendingCmds = {} /\ winNeedsHello = TRUE /\ winUnsent = {}
     /\ cmdWire = {} /\ ackWire = {} /\ helloWire = -1
-    /\ srvKnown = "none" /\ srvLastCmd = 0 /\ srvMemFailed = 0
+    /\ srvKnown = "none" /\ srvLastCmd = 0 /\ srvMemFailed = 0 /\ srvHeld = {}
     /\ cmdExecCount = [ec \in Epochs \X (1..MaxCmd) |-> 0]
     /\ srvDurableLastCmd = [e \in Epochs |-> 0]
     /\ srvOutcome = [ec \in Epochs \X (1..MaxCmd) |-> "none"]
@@ -251,7 +257,8 @@ WindowRecvAck ==
 \* ServerSync::handle_hello -> enter_epoch_unlocked: a session new to this server starts from the
 \* epoch's durable record; on every hello, last = max(last, watermark), and the record is drained
 \* up to the watermark. Bugs: "restart-adopts-claim" takes the watermark over the record;
-\* "cmd-before-hello" ignores the watermark when a command entered the epoch first.
+\* "cmd-before-hello" ignores the watermark when a command entered the epoch first. The held
+\* commands are then judged, lowest first: they go back ahead of the rest of sync.cmd.
 ServerRecvHello ==
     /\ helloWire # -1
     /\ LET wm == helloWire
@@ -264,13 +271,17 @@ ServerRecvHello ==
     /\ helloWire' = -1
     /\ srvKnown' = "hello"
     /\ srvMemFailed' = IF srvKnown = "none" THEN 0 ELSE srvMemFailed
-    /\ UNCHANGED <<winCmdVars, cmdWire, ackWire, cmdExecCount, srvDurableLastCmd, srvOutcome,
+    /\ cmdWire' = cmdWire \cup srvHeld
+    /\ srvHeld' = {}
+    /\ UNCHANGED <<winCmdVars, ackWire, cmdExecCount, srvDurableLastCmd, srvOutcome,
                    storeVars, streamVars, badVars, ctlVars>>
 
 \* ServerSync::handle_command on the lowest seq on sync.cmd. A session new to this server is
 \* entered from the durable record ("cmd"). A command ahead of last + 1 before any hello is held
-\* (it stays on the wire) until the hello's watermark is in; after a hello it is answered
-\* OutOfOrder, which the window takes as final. Bug "cmd-before-hello" answers it OutOfOrder at once.
+\* (srvHeld) until the hello's watermark is in; with HoldMax held, the server stops reading
+\* sync.cmd (the command stays on the wire, and so does all behind it). After a hello it is
+\* answered OutOfOrder, which the window takes as final. Bugs: "cmd-before-hello" answers it
+\* OutOfOrder at once; "drop-when-full" drops it unanswered past the bound.
 ServerExecCmd ==
     /\ cmdWire # {}
     /\ LET c == Min(cmdWire)
@@ -285,7 +296,7 @@ ServerExecCmd ==
              /\ ackWire' = ackWire \cup {[c |-> c, o |-> IF c = memF THEN "failed" ELSE Outcome(c)]}
              /\ cmdExecCount' = IF Bug = "duplicatecmd" THEN Exec ELSE cmdExecCount
              /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
-             /\ UNCHANGED <<durVars, fails>>
+             /\ UNCHANGED <<durVars, fails, srvHeld>>
           \* commits
           \/ /\ c = last + 1
              /\ cmdWire' = cmdWire \ {c}
@@ -302,7 +313,7 @@ ServerExecCmd ==
                                          IF ec = <<e, c>> THEN "ok"
                                          ELSE IF memF > 0 /\ ec = <<e, memF>> THEN "failed"
                                          ELSE srvOutcome[ec]]
-             /\ UNCHANGED <<srvDrained, fails>>
+             /\ UNCHANGED <<srvDrained, fails, srvHeld>>
           \* the transaction fails; the Failed outcome is recorded durably
           \/ /\ c = last + 1 /\ fails < 1
              /\ fails' = fails + 1
@@ -315,7 +326,7 @@ ServerExecCmd ==
                 ELSE /\ srvLastCmd' = c
                      /\ srvDurableLastCmd' = [srvDurableLastCmd EXCEPT ![e] = c]
                      /\ srvOutcome' = [srvOutcome EXCEPT ![<<e, c>>] = "failed"]
-             /\ UNCHANGED <<cmdExecCount, srvDrained>>
+             /\ UNCHANGED <<cmdExecCount, srvDrained, srvHeld>>
           \* the transaction fails and so does the record write: consumed in memory only
           \/ /\ c = last + 1 /\ fails < 1
              /\ fails' = fails + 1
@@ -324,17 +335,24 @@ ServerExecCmd ==
              /\ srvKnown' = known
              /\ srvLastCmd' = IF Bug = "failed-keeps-seq" THEN last ELSE c
              /\ srvMemFailed' = IF Bug = "failed-keeps-seq" THEN memF ELSE c
-             /\ UNCHANGED <<cmdExecCount, durVars>>
+             /\ UNCHANGED <<cmdExecCount, durVars, srvHeld>>
           \* ahead of last + 1
           \/ /\ c > last + 1
+             /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
              /\ IF known = "cmd" /\ Bug # "cmd-before-hello"
-                THEN \* held until the hello: only the entry itself happens
-                     /\ entering
-                     /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
-                     /\ UNCHANGED <<cmdWire, ackWire>>
+                THEN IF Cardinality(srvHeld) < HoldMax
+                     THEN /\ cmdWire' = cmdWire \ {c}
+                          /\ srvHeld' = srvHeld \cup {c}
+                          /\ UNCHANGED ackWire
+                     ELSE IF Bug = "drop-when-full"
+                     THEN /\ cmdWire' = cmdWire \ {c}
+                          /\ UNCHANGED <<ackWire, srvHeld>>
+                     ELSE \* the read stops at c: only the entry itself happens
+                          /\ entering
+                          /\ UNCHANGED <<cmdWire, ackWire, srvHeld>>
                 ELSE /\ cmdWire' = cmdWire \ {c}
                      /\ ackWire' = ackWire \cup {[c |-> c, o |-> "outoforder"]}
-                     /\ srvKnown' = known /\ srvLastCmd' = last /\ srvMemFailed' = memF
+                     /\ UNCHANGED srvHeld
              /\ UNCHANGED <<cmdExecCount, durVars, fails>>
     /\ UNCHANGED <<winCmdVars, helloWire, storeVars, streamVars, badVars,
                    restarts, takes, clientEpoch, swaps, handover, connClient>>
@@ -355,7 +373,7 @@ SessionTaken ==
     /\ takes' = takes + 1
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
     /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
-    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0
+    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
     /\ IF MayErase(clientEpoch) THEN Erased(clientEpoch) ELSE UNCHANGED durVars
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, storeVars, winApplied, winReplica,
@@ -385,7 +403,7 @@ ServerRestart ==
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
     /\ winNeedsHello' = TRUE /\ winUnsent' = winPendingCmds
-    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0
+    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
     /\ UNCHANGED <<winNextCmd, winPendingCmds, cmdExecCount, durVars, storeVars, winApplied, winReplica,
                    badVars, fails, takes, clientEpoch, swaps, handover, connClient>>
 
@@ -395,7 +413,7 @@ WindowRestart ==
     /\ clientEpoch' = clientEpoch + 1
     /\ winNextCmd' = 0 /\ winPendingCmds' = {} /\ winNeedsHello' = TRUE /\ winUnsent' = {}
     /\ cmdWire' = {} /\ ackWire' = {} /\ helloWire' = -1
-    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0
+    /\ srvKnown' = "none" /\ srvLastCmd' = 0 /\ srvMemFailed' = 0 /\ srvHeld' = {}
     /\ UNCHANGED <<cmdExecCount, durVars, storeVars, streamVars, badVars,
                    fails, restarts, takes, swaps, handover, connClient>>
 
@@ -451,6 +469,12 @@ AckHasOutcome == \A a \in ackWire : a.o \in {"ok", "failed"}
 NoCmdWedge ==
     srvKnown = "hello" =>
         \A c \in winPendingCmds : (c <= srvLastCmd + 1) \/ (\E p \in winPendingCmds : p < c)
+\* No command the window sent and still waits on is lost: it is on sync.cmd, held by the server,
+\* or answered on the way back. (One dropped unanswered strands the window: it never resends a
+\* command it has sent on this link, and every later seq is then out of order.)
+NoCmdLost ==
+    \A c \in winPendingCmds \ winUnsent :
+        c \in cmdWire \/ c \in srvHeld \/ \E a \in ackWire : a.c = c
 HandoverIntegrity == ~badHandoverLoss
 OnlyCommittedSynced == ~badUncommitted
 VersionGate == ~badVersionAccepted

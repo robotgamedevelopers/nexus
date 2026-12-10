@@ -158,14 +158,16 @@ std::uint64_t WindowSync::acked_cmd_watermark_unlocked() const {
 }
 
 // The one WindowHello encoder: send_hello() and tick()'s reconnect hello both come here, so the
-// acked watermark and this instance's client_epoch are on every hello.
+// acked watermark and this instance's client_epoch are on every hello. A lineage restored from a
+// wire-1 handover has no epoch (0) and keeps the wire-1 hello: next_cmd_seq, no epoch, which the
+// server does not take as a watermark.
 Status WindowSync::send_hello_unlocked(bool force_resync) {
     store::Writer w;
     w.str(opts_.client_id);
     w.u64(applied_seq_);
-    w.u64(acked_cmd_watermark_unlocked());
+    w.u64(client_epoch_ != 0 ? acked_cmd_watermark_unlocked() : next_cmd_seq_);
     w.u8(force_resync ? 1 : 0);
-    w.u64(client_epoch_);
+    if (client_epoch_ != 0) w.u64(client_epoch_);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
@@ -177,10 +179,12 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
 }
 
 // Tell the server the watermark moved, so it can count this epoch's record drained (and trim it)
-// without waiting for a reconnect. Sent from tick() after acks land; never before the hello.
+// without waiting for a reconnect. Sent from tick() after acks land; never before the hello, and
+// only to a server whose frames on this link said it speaks wire 2 (a wire-1 server does not know
+// message 13 and would drop its whole read buffer at it).
 Status WindowSync::send_watermark_unlocked() {
     const std::uint64_t wm = acked_cmd_watermark_unlocked();
-    if (needs_hello_ || wm <= reported_watermark_) return Status::ok();
+    if (needs_hello_ || client_epoch_ == 0 || server_major_ < 2 || wm <= reported_watermark_) return Status::ok();
     store::Writer w;
     w.str(opts_.client_id);
     w.u64(client_epoch_);
@@ -194,6 +198,8 @@ Status WindowSync::send_watermark_unlocked() {
 void WindowSync::on_link_reconnected() {
     std::lock_guard<std::mutex> g(mu_);
     needs_hello_ = true;
+    server_major_ = 0;   // a new link may reach another server build
+    refused_ = false;
     for (auto& cmd : pending_cmds_) cmd.sent = false;
 }
 
@@ -209,8 +215,9 @@ Status WindowSync::send_command(const std::string& name, store::ByteSpan payload
 
 Status WindowSync::flush_pending_commands() {
     // Nothing goes out ahead of the hello: the hello carries the watermark the server judges
-    // these seqs against. They wait, unsent, for tick() to send the hello first.
-    if (needs_hello_) return Status::ok();
+    // these seqs against. They wait, unsent, for tick() to send the hello first. Nothing goes to a
+    // server that refused this window either; they stay pending for the next link.
+    if (needs_hello_ || refused_) return Status::ok();
     for (auto& cmd : pending_cmds_) {
         if (cmd.sent) continue;
         store::Writer w;
@@ -218,7 +225,7 @@ Status WindowSync::flush_pending_commands() {
         w.u64(cmd.cmd_seq);
         w.str(cmd.name);
         w.bytes(cmd.payload);
-        w.u64(client_epoch_);
+        if (client_epoch_ != 0) w.u64(client_epoch_);
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::Command, w.out());
         Status s = transport_.send(kChannelCmd, frame.data(), frame.size());
         if (!s.is_ok()) return s;
@@ -483,7 +490,10 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
     }
     Code code = static_cast<Code>(raw_code);
     last_error_ = Status::make(code, std::move(msg));
-    if (code == Code::VersionMismatch) observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
+    if (code == Code::VersionMismatch) {
+        refused_ = true;
+        observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
+    }
     return last_error_;
 }
 
@@ -509,10 +519,15 @@ Status WindowSync::pump_channel(const std::string& ch) {
         if (!ps.is_ok()) { last_error_ = ps; return ps; }
         if (!got_frame) break;
         if (!SyncVersion::compatible(opts_.version, hdr.version)) {
+            // One plain line naming the end that is too old. Sticky until a new link: nothing more
+            // is sent, and pending commands stay pending.
             observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
-            last_error_ = Status::make(Code::VersionMismatch, "server sync version incompatible");
+            refused_ = true;
+            buf.clear();
+            last_error_ = Status::make(Code::VersionMismatch, version_refusal(opts_.version, hdr.version, false));
             return last_error_;
         }
+        server_major_ = std::max(server_major_, hdr.version.wire_major);
         const store::ByteSpan body(rx_body_scratch_);
         Status hs;
         switch (hdr.type) {
@@ -546,6 +561,7 @@ Status WindowSync::tick() {
     Status final_status = Status::ok();
     {
         std::lock_guard<std::mutex> g(mu_);
+        if (refused_) return last_error_;
         if (needs_hello_) {
             Status s = send_hello_unlocked(false);
             if (!s.is_ok()) return s;
@@ -603,7 +619,12 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     std::lock_guard<std::mutex> g(mu_);
     opts_.client_id = std::move(cid);
     applied_seq_ = app_seq;
-    if (rest_epoch != 0) client_epoch_ = rest_epoch;
+    // The lineage goes on: a wire-1 window's handover has no epoch, and its pending seqs were sent
+    // without one, so this window keeps epoch 0 and the wire-1 frames, and the server's in-memory
+    // session for that client_id answers a resend of a seq that already ran.
+    client_epoch_ = rest_epoch;
+    server_major_ = 0;
+    refused_ = false;
     next_cmd_seq_ = ncmd;
     kinds_ = std::move(kmap);
     records_ = std::move(rmap);

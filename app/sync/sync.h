@@ -27,9 +27,17 @@ inline constexpr const char* kChannelCmd = "sync.cmd";
 inline constexpr const char* kChannelBlob = "sync.blob";
 inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 
-inline constexpr std::uint16_t kWireMajor = 1;
+// Sync wire 2 adds the window incarnation (client_epoch) to the hello, commands, acks and the
+// window handover, the acked watermark in the hello's third field, and CommandWatermark (13).
+// A wire-2 server still serves wire-1 windows as wire 1 did (their hello's third field is not
+// trusted, their dedup is in memory). A wire-2 window needs a wire-2 server: it states
+// min_reader_major 2, so a wire-1 server refuses it with a SyncError (VersionMismatch) and the
+// window says, in one line, that the server is too old. min_reader_major is the oldest peer
+// major an end works with; SyncVersion::compatible applies it both ways.
+inline constexpr std::uint16_t kWireMajor = 2;
 inline constexpr std::uint16_t kWireMinor = 0;
-inline constexpr std::uint16_t kMinReaderMajor = 1;
+inline constexpr std::uint16_t kMinReaderMajor = 1;        // a server reads windows of wire 1 and up
+inline constexpr std::uint16_t kWindowMinServerMajor = 2;  // a window needs a server of wire 2 and up
 inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
 
@@ -67,7 +75,15 @@ struct SyncVersion {
     static bool compatible(const SyncVersion& local, const SyncVersion& remote) noexcept {
         return local.wire_major >= remote.min_reader_major && remote.wire_major >= local.min_reader_major;
     }
+    // A saved blob (a handover) only has to be readable: its writer may be older than this end.
+    static bool readable(const SyncVersion& local, const SyncVersion& blob) noexcept {
+        return local.wire_major >= blob.min_reader_major;
+    }
 };
+
+// The one-line refusal for an incompatible peer, naming the end that is too old and what to do.
+// local_is_server: this end is the server (the peer is a window), else the reverse.
+std::string version_refusal(const SyncVersion& local, const SyncVersion& remote, bool local_is_server);
 
 // Named byte-stream transport abstraction matching Core Layer 4's named channels.
 class ChannelTransport {
@@ -182,8 +198,11 @@ struct ServerOptions {
     // drained record least recently written goes; undrained records are never dropped, and when
     // only undrained ones are left over the cap, dedup_cap_overflows() counts it. 0 = no cap.
     std::size_t max_durable_dedup_records = 256;
-    // Commands held per client while their epoch waits for its hello (see handle_command).
+    // Commands held per client while their epoch waits for its hello (see handle_command), by
+    // count and by bytes (one command is always held, whatever its size). Past either bound the
+    // server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
     std::size_t max_parked_cmds_per_client = 1024;
+    std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
 };
 
@@ -220,7 +239,12 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
+    // Over the cap with only live records left (kept). See ServerOptions::max_durable_dedup_records.
     std::uint64_t dedup_cap_overflows() const;
+    // Undrained records of windows not connected here, evicted oldest first past the cap.
+    std::uint64_t dedup_undrained_evictions() const;
+    // Times sync.cmd reading stopped because a client's held commands reached their bound.
+    std::uint64_t cmd_read_stalls() const;
     std::uint64_t executed_cmds() const;
     std::uint64_t deduped_cmds() const;
     std::uint64_t snapshots_sent() const;
@@ -241,6 +265,7 @@ private:
         std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
         bool hello_seen = false;    // this server has had a hello for this epoch
         std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
+        std::size_t parked_bytes = 0;
     };
 
     struct FrameBuf {
@@ -250,7 +275,7 @@ private:
     void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
     Status pump_channel(const std::string& ch);
     Status handle_hello(store::ByteSpan body);
-    Status handle_command(store::ByteSpan body);
+    Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
     void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
@@ -287,6 +312,11 @@ private:
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
     std::uint64_t dedup_cap_overflows_ = 0;
+    std::uint64_t dedup_undrained_evictions_ = 0;
+    std::uint64_t cmd_read_stalls_ = 0;
+    // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
+    // not read past it until it is judged (handle_command), after that client's hello.
+    std::optional<store::Bytes> stalled_cmd_;
     std::uint64_t active_conn_id_ = 1;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
@@ -301,7 +331,7 @@ private:
 struct WindowOptions {
     std::string client_id;          // empty = a unique id for this WindowSync ("window-<epoch hex>")
     std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
-    SyncVersion version;
+    SyncVersion version{kWireMajor, kWireMinor, kWindowMinServerMajor};
     SyncObserver* observer = nullptr;
 };
 
@@ -402,6 +432,8 @@ private:
     std::uint64_t client_epoch_ = 0;
     std::uint64_t next_cmd_seq_ = 0;
     std::uint64_t reported_watermark_ = 0;
+    std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
+    bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;
     std::map<std::string, store::SchemaVersion> kinds_;

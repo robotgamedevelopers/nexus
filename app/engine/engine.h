@@ -57,6 +57,11 @@ struct EngineConfig {
     float scale = 1.0f;
     // This window's sync client_id: unique per window, so two windows on one server never share
     // a command-dedup lineage. Empty: WindowSync makes one unique to this window instance.
+    // Two cases still share one: a constant id set here puts every window that uses it back on
+    // one lineage (a new epoch supersedes the last one's drained record, and a second live window
+    // on the id is refused by connection binding); and a window handover restored twice carries
+    // the same client_id and epoch into both windows, so the second one's seqs would be answered
+    // with the first one's outcomes. Restore a handover once.
     std::string sync_client_id;
 };
 

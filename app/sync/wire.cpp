@@ -1,6 +1,7 @@
 #include "wire.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace nexus::app::sync {
@@ -19,6 +20,22 @@ const char* code_name(Code code) noexcept {
         case Code::AckEvicted: return "ack_evicted";
     }
     return "unknown";
+}
+
+std::string version_refusal(const SyncVersion& local, const SyncVersion& remote, bool local_is_server) {
+    // Which end is too old: the one whose major is below what the other needs.
+    const bool remote_too_old = remote.wire_major < local.min_reader_major;
+    const bool remote_is_server = !local_is_server;
+    const bool server_too_old = remote_too_old == remote_is_server;
+    const SyncVersion& old_end = remote_too_old ? remote : local;
+    const unsigned needs = remote_too_old ? local.min_reader_major : remote.min_reader_major;
+    char buf[200];
+    std::snprintf(buf, sizeof(buf),
+                  "The %s is too old for this %s (it speaks sync wire %u, and the %s needs %u or later): update the %s.",
+                  server_too_old ? "sync server" : "window", server_too_old ? "window" : "sync server",
+                  static_cast<unsigned>(old_end.wire_major), server_too_old ? "window" : "server", needs,
+                  server_too_old ? "server" : "window");
+    return buf;
 }
 
 MemoryChannelPair::MemoryChannelPair() {
@@ -259,7 +276,9 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
     store::Reader r(data.subspan(0, body_len));
     if (r.u32() != kHandoverMagic) return Status::make(Code::Refused, "bad handover magic");
     if (!read_version(r, out_ver)) return Status::make(Code::Failed, "bad handover version");
-    if (!SyncVersion::compatible(expected_local, out_ver)) {
+    // A handover is read, not linked to: one written by an older window (wire 1, no epoch) is
+    // taken; one this window cannot read is refused.
+    if (!SyncVersion::readable(expected_local, out_ver)) {
         return Status::make(Code::VersionMismatch, "handover version incompatible");
     }
     out_client_id = r.str();
