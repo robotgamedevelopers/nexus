@@ -4377,6 +4377,109 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(claude.claude_bg_tool_use_count() == 0);
 }
 
+void test_no_credential_sign_in_hold_clears_and_resumes() {
+    std::printf("  [drivers] test_no_credential_sign_in_hold_clears_and_resumes\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/drivers-signin", st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-signin", "/mem/home", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-signin";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.account = "acct-1";
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    // Open turn 1 and deliver a NoCredential error -> session enters sign_in_held and refuses prompts.
+    CHECK(mgr->submit_prompt("s-signin", "initial prompt").is_ok());
+    {
+        proto::Error nc;
+        nc.cause = "Not signed in";
+        nc.fix = "Run login";
+        nc.turn = 1;
+        nc.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 1000ULL).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(!mgr->submit_prompt("s-signin", "blocked while signed out").is_ok());
+    // Admin start by another AI must still be refused while sign_in_held is active.
+    CHECK(!mgr->admin_start("s-signin", true, 1000ULL).is_ok());
+
+    // Path 1: Person runs /signin user command -> sign_in_held clears and subsequent prompt succeeds!
+    std::string notice;
+    CHECK(mgr->submit_user_command("s-signin", "/signin", &notice).is_ok());
+    CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin", "prompt after /signin").is_ok());
+    {
+        proto::Done d;
+        d.turn = mgr->session("s-signin")->open_turn;
+        d.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 2000ULL).is_ok());
+
+    // Path 2: Trigger NoCredential again, then switch account via create_or_update_session -> clears sign_in_held!
+    CHECK(mgr->submit_prompt("s-signin", "trigger again").is_ok());
+    {
+        proto::Error nc;
+        nc.cause = "Token expired";
+        nc.fix = "Re-authenticate";
+        nc.turn = mgr->session("s-signin")->open_turn;
+        nc.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 3000ULL).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+
+    cfg.account = "acct-2";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin", "prompt after account switch").is_ok());
+    {
+        proto::Done d;
+        d.turn = mgr->session("s-signin")->open_turn;
+        d.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 4000ULL).is_ok());
+
+    // Path 3: clear_account_sign_in_hold clears sign_in_held across sibling sessions on the same account.
+    SessionConfig sib = cfg;
+    sib.session_id = "s-signin-sib";
+    CHECK(mgr->create_or_update_session(sib).is_ok());
+    CHECK(mgr->submit_prompt("s-signin", "fail 1").is_ok());
+    CHECK(mgr->submit_prompt("s-signin-sib", "fail 2").is_ok());
+    {
+        proto::Error nc1;
+        nc1.cause = "No creds"; nc1.fix = "Sign in"; nc1.turn = mgr->session("s-signin")->open_turn;
+        nc1.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc1));
+    }
+    CHECK(mgr->poll_session("s-signin", 0, 5000ULL).is_ok());
+    {
+        proto::Error nc2;
+        nc2.cause = "No creds"; nc2.fix = "Sign in"; nc2.turn = mgr->session("s-signin-sib")->open_turn;
+        nc2.code = proto::ErrorCode::NoCredential;
+        host.enqueue_stdout_all(proto::encode_driver_message(nc2));
+    }
+    CHECK(mgr->poll_session("s-signin-sib", 0, 5000ULL).is_ok());
+    CHECK(mgr->session("s-signin")->sign_in_held);
+    CHECK(mgr->session("s-signin-sib")->sign_in_held);
+
+    const auto resumed = mgr->clear_account_sign_in_hold("acct-2", 6000ULL);
+    CHECK(resumed.size() == 2);
+    CHECK(!mgr->session("s-signin")->sign_in_held);
+    CHECK(!mgr->session("s-signin-sib")->sign_in_held);
+    CHECK(mgr->submit_prompt("s-signin-sib", "resumed sibling prompt").is_ok());
+}
+
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -4432,6 +4535,7 @@ int main(int argc, char** argv) {
         test_live_driver_restarts_when_its_wall_changes();
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
+        test_no_credential_sign_in_hold_clears_and_resumes();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
