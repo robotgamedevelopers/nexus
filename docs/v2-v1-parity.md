@@ -10,6 +10,12 @@ Spec columns: `UI` is `docs/ui-spec/` (part.section, ruling); `Layers` is `docs/
 "v1.0.36 to v1.0.52", by layer. The last column names the v2 code that already covers a fix, or the roadmap task in
 `docs/roadmap.sexp` (milestone `v2`) that is still open. Commits are on `main`.
 
+v1.0.53 to v1.0.64 and after (PRs #1138 to #1302, #1051 merged late, and the open #1301) are carried as roadmap rows,
+not in the table below: milestone `v2` rows `v2-v1-*` from `v2-v1-stop-blank-slate` on, each naming its v1 PRs, plus
+`linux-setup-undo-lines`, `linux-needs-sandbox-first`, `android-links-browser` and the `before-login` area ported from
+`main`. Where a later v1 ruling changed a row of this table (row 25's `wonder` at high is now medium, v1 #1217; rows 39
+and 44's delivery notice is removed, v1 #1154), the roadmap row says so.
+
 Totals: 53 rows. 31 are already covered in v2 code. 21 are on the roadmap: 20 under nine new `v2` tasks, and one
 (row 37) is the post-v2 fleet roadmap carried over from `main`. 1 (row 21) is test infrastructure with no behaviour.
 No row is spec only: every behaviour is either in v2 code or has a task.
