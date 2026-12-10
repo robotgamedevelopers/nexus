@@ -307,6 +307,12 @@ for line in sys.stdin:
             continue
         session_open = True
         began = m in {"session/new", "session/start"}
+        # What the harness holds of the conversation, as a resume would give it back (test_driver
+        # test_context_survives_a_stop): the prompts of this session so far, kept across the fake's processes.
+        transcript = home / "transcript.jsonl"
+        history = [json.loads(line)["prompt"] for line in transcript.read_text().splitlines()] if transcript.exists() else []
+        with open(home / "resumes.jsonl", "a") as f:
+            f.write(json.dumps({"method": m, "id": resume, "history": history}) + "\n")
         if mode == "codex":
             assert p["approvalPolicy"] == "never" and p["permissions"] == "nexus-chat"
             assert "sandbox" not in p
@@ -486,6 +492,8 @@ for line in sys.stdin:
             prompt = prompt.split("\n\n", 1)[1]
         assert prompt in ("Example?", "hold", "hold-tool", "steer-wait", "steer-refuse") or (home / "any-prompt").exists()
         prompts += 1
+        with open(home / "transcript.jsonl", "a") as f:
+            f.write(json.dumps({"session": session, "prompt": prompt}) + "\n")
         # The pasted images given with the prompt, as the harness took them, and the text it read.
         (home / "images.json").write_text(json.dumps({"text": texts[-1], "images": [
             x.get("url") or (f"{x['mediaType']};{x['width']}x{x['height']};{x['base64Data']}" if mode == "muse"
