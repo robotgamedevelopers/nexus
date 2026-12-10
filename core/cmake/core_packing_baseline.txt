@@ -1,0 +1,4 @@
+# Honesty ratchet for build_unit_core_packing (build-ci-provenance.md H4, fable-whole.md H26).
+# Recorded packed-line count on origin/v2 (4b784ea4): 1691 across 40 core files.
+# This number may only decrease as packed files are unpacked; never raise it to fit core/budget.txt.
+1691

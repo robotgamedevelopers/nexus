@@ -204,6 +204,13 @@ core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DRO
 core_check_test(core_size_planted_record_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=record=10 -P ${size})
 core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
 core_check_test(core_size_planted_unlisted "missing from" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_unlisted_fixture -P ${size})
+set(packing ${PROJECT_SOURCE_DIR}/cmake/core_packing_check.cmake)
+core_check_test(core_packing_planted_multi "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_multi -DMAX_PACKED=0 -P ${packing})
+core_check_test(core_packing_planted_brace "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_brace -DMAX_PACKED=0 -P ${packing})
+core_check_test(core_packing_planted_long "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_long -DMAX_PACKED=0 -P ${packing})
+add_test(NAME core_packing_clean_ok COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_clean -DMAX_PACKED=0 -P ${packing})
+add_test(NAME core_packing_ratchet COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -P ${packing})
+set_tests_properties(core_packing_clean_ok core_packing_ratchet PROPERTIES LABELS check)
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"
