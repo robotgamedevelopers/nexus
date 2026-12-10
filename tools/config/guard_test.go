@@ -216,3 +216,75 @@ func TestGuardPrePushModes(t *testing.T) {
 		t.Fatalf("the guarded person's plain commit under marker rules: %v", err)
 	}
 }
+
+// The guard reads every trailer git reads (trailerDifferential), against /usr/bin/git interpret-trailers, run with no
+// configuration; skipped where there is no git.
+func TestGuardTrailersMatchGit(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
+	dir := t.TempDir()
+	trailerDifferential(t, func(msg string) (string, error) {
+		cmd := exec.Command("/usr/bin/git", "interpret-trailers", "--parse")
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		cmd.Stdin = strings.NewReader(msg)
+		out, err := cmd.Output()
+		return string(out), err
+	})
+}
+
+// A commit that adds, changes or removes a .mailmap, at any depth and in any case, or merges one in, is refused when
+// it is marked; the same commits unmarked pass.
+func TestGuardRefusesMailmapChanges(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		repo, config, base := testRepo(t)
+		msg := "people\n"
+		if marked {
+			msg = testMarked
+		}
+		write := func(path, text string) string {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, path), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, repo, "", "add", "-A")
+			return testCommit(t, repo, "Bot", "bot@example.com", msg)
+		}
+		added := write(".mailmap", "Glenn <glenn@example.com> <bot@example.com>\n")
+		changed := write(".mailmap", "Glenn <glenn@example.com> <other@example.com>\n")
+		nested := write("docs/.MailMap", "x\n")
+		if err := os.Remove(filepath.Join(repo, ".mailmap")); err != nil {
+			t.Fatal(err)
+		}
+		removed := write("unrelated", "y\n")
+		testGit(t, repo, "", "checkout", "-q", "-b", "side", base)
+		write(".mailmap", "z\n")
+		testGit(t, repo, "", "checkout", "-q", "main")
+		testGit(t, repo, "", "-c", "user.name=Bot", "-c", "user.email=bot@example.com", "merge", "-q", "--no-ff", "-m", msg, "side")
+		merge := testGit(t, repo, "", "rev-parse", "HEAD")
+		v, err := guardRange(t, repo, config, base)
+		if err != nil {
+			t.Fatalf("marked %v: %v", marked, err)
+		}
+		if !marked {
+			if !v.OK || v.Checked != 6 {
+				t.Fatalf("unmarked: %+v", v)
+			}
+			continue
+		}
+		side := testGit(t, repo, "", "rev-parse", "side")
+		want := map[string]bool{added: true, changed: true, nested: true, removed: true, side: true, merge: true}
+		if v.OK || v.Checked != 6 || len(v.Refused) != len(want) {
+			t.Fatalf("marked: %+v, want %d refused", v, len(want))
+		}
+		for _, sha := range v.Refused {
+			if !want[sha] {
+				t.Errorf("refused %s, which is not a .mailmap change", sha)
+			}
+		}
+	}
+}

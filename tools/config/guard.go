@@ -92,7 +92,8 @@ func guardGit(ctx context.Context, project string, args ...string) (string, erro
 // guardTimeout bounds one guard's whole read of a range.
 const guardTimeout = 60 * time.Second
 
-// readGuardLog lists the commits with plain git rev-list, streams each one's raw object out of git cat-file --batch
+// readGuardLog lists the commits with plain git rev-list, and those of them that change a .mailmap with rev-list
+// --full-history over mailmapPathspec, streams each one's raw object out of git cat-file --batch
 // and parses its headers itself (readBatch, parseRawCommit): no git formatting, so no re-encoding, sits between the
 // object and the rule, and no cap but maxGuardObject on one commit bounds a range. A commit that does not parse
 // refuses the range; so do commits read that are not as many as rev-list --count says. Each commit read goes to each;
@@ -107,6 +108,14 @@ func readGuardLog(project string, revisions []string, each func(guardCommit) err
 	counted, err := guardGit(ctx, project, append(append([]string{"rev-list", "--count"}, revisions...), "--")...)
 	if err != nil {
 		return 0, err
+	}
+	mailmaps, err := guardGit(ctx, project, append(append([]string{"rev-list", "--full-history"}, revisions...), "--", mailmapPathspec)...)
+	if err != nil {
+		return 0, err
+	}
+	mailmap := map[string]bool{}
+	for _, sha := range strings.Fields(mailmaps) {
+		mailmap[sha] = true
 	}
 	shas := strings.Fields(list)
 	for _, sha := range shas {
@@ -129,6 +138,7 @@ func readGuardLog(project string, revisions []string, each func(guardCommit) err
 			if perr != nil {
 				return perr
 			}
+			c.mailmap = mailmap[c.sha]
 			return each(c)
 		})
 		if err != nil {
@@ -185,6 +195,8 @@ func checkPush(rulesPath string, updates io.Reader) error {
 		case "":
 		case "seat":
 			return fmt.Errorf("nexus refused commit %s: <%s> is not the seat's own address (seat rule)", c.sha, g.mail)
+		case "mailmap":
+			return fmt.Errorf("nexus refused commit %s: it adds, changes or removes a .mailmap (mailmap rule)", c.sha)
 		default:
 			return fmt.Errorf("nexus refused commit %s under a guarded identity (%s rule)", c.sha, g.rule)
 		}

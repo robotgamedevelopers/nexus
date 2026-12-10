@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,8 @@ var rawCases = []struct {
 	{"folded co-author", rawCaseObject(rawBot, rawMarked+"Co-authored-by: Glenn\n <glenn@example.com>\n"), "trailer", ""},
 	{"co-author empty, its value tab-continued", rawCaseObject(rawBot, rawMarked+"Co-authored-by:\n\tGlenn <glenn@example.com>\n"), "trailer", ""},
 	{"co-author folded inside the address", rawCaseObject(rawBot, rawMarked+"Co-authored-by: Glenn <glenn@exa\n\tmple.com>\n"), "trailer", ""},
+	{"co-author folded with a CR", rawCaseObject(rawBot, rawMarked+"Co-authored-by:\n\rGlenn <glenn@example.com>\n"), "trailer", ""},
+	{"co-author folded with a CR inside the address", rawCaseObject(rawBot, rawMarked+"Co-authored-by: Glenn <glenn@\n\rexample.com>\n"), "trailer", ""},
 	{"co-author with two mails", rawCaseObject(rawBot, rawMarked+"Co-authored-by: Glenn <a@b> <glenn@example.com>\n"), "trailer", ""},
 	{"co-author in double brackets", rawCaseObject(rawBot, rawMarked+"Co-authored-by: Glenn <<glenn@example.com>>\n"), "trailer", ""},
 	{"co-author padded in its brackets", rawCaseObject(rawBot, rawMarked+"Co-authored-by: Glenn < glenn@example.com >\n"), "trailer", ""},
@@ -70,6 +73,7 @@ var rawCases = []struct {
 	{"marker folded onto the next line", rawCaseObject(rawGlenn, "change\n\nCo-Authored-By:\n Claude Opus 5.5 <noreply@anthropic.com>\n"), "refuse", ""},
 	{"marker folded with a tab, CRLF", rawCaseObject(rawGlenn, "change\r\n\r\nCo-Authored-By:\r\n\tClaude\r\n"), "refuse", ""},
 	{"marker folded inside its text", rawCaseObject(rawGlenn, "change\n\nGenerated with [Claude\n Code](https://claude.com/claude-code)\n"), "refuse", ""},
+	{"marker folded with a CR", rawCaseObject(rawGlenn, "change\n\nCo-Authored-By:\n\rClaude\n"), "refuse", ""},
 	{"marker in capitals, vertical tab and form feed", rawCaseObject(rawGlenn, "change\n\nCO-AUTHORED-BY:\v\fCLAUDE\n"), "refuse", ""},
 	// Marker keys: a line that begins with the key and a colon.
 	{"By: key", rawCaseObject(rawGlenn, "change\n\nBy: Codex gpt-6-luna in Codex desktop\n"), "refuse", ""},
@@ -138,6 +142,116 @@ func TestGuardRawCases(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %s, want %s (parse error %v)", c.name, got, c.want, err)
 		}
+	}
+}
+
+// A commit that changes a .mailmap is refused when it is marked, whoever made it, and under ai-only or seat rules
+// when it is not; one that leaves .mailmap alone is judged as before.
+func TestGuardRawMailmap(t *testing.T) {
+	for _, c := range []struct {
+		name, rules, raw, want string
+		mailmap                bool
+	}{
+		{"marked, another address", rawCaseRules, rawCaseObject(rawBot, rawMarked), "mailmap", true},
+		{"marked by a key", rawCaseRules, rawCaseObject(rawBot, "change\n\nModel: Sol\n"), "mailmap", true},
+		{"unmarked, another address", rawCaseRules, rawCaseObject(rawBot, "change\n"), "", true},
+		{"the guarded person's plain commit", rawCaseRules, rawCaseObject(rawGlenn, "people: one more address\n"), "", true},
+		{"marked, no .mailmap", rawCaseRules, rawCaseObject(rawBot, rawMarked), "", false},
+		{"ai-only, unmarked", rawAIOnlyRules, rawCaseObject(rawBot, "change\n"), "mailmap", true},
+		{"ai-only, no .mailmap", rawAIOnlyRules, rawCaseObject(rawBot, "change\n"), "", false},
+		{"seat, the seat's own unmarked commit", rawSeatRules, rawCaseObject(rawBot, "change\n"), "mailmap", true},
+		{"seat, another address", rawSeatRules, rawCaseObject("author Bob <bob@example.com> 1 +0000\ncommitter Bob <bob@example.com> 1 +0000\n", "change\n"), "seat", true},
+	} {
+		rules, err := parseRules(c.rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit, err := parseRawCommit("1111111111111111111111111111111111111111", []byte(c.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit.mailmap = c.mailmap
+		if got := rules.judge(commit).rule; got != c.want {
+			t.Errorf("%s: rule %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// trailerDifferential holds the guard's reading of a message to git's own: interpret is git interpret-trailers
+// --parse on a message (the caller runs the real git, so it is a functional test). Over seeded random messages, each
+// a trailer block of keys, separators, every byte 0x00 to 0x20, 0x7f, NBSP (as UTF-8 and as the bare byte 0xa0),
+// pieces of a guarded address and line breaks that git may fold, each trailer git reports whose key credits a person (creditKeys) and whose value names the
+// guarded address must name it in a credit the guard reads too, and each trailer that holds a marker or begins with
+// a marker key must mark the message (aiMarked). The guard may read more than git; never less.
+func trailerDifferential(t *testing.T, interpret func(msg string) (string, error)) {
+	const person = "glenn@example.com"
+	rules, err := parseRules("person " + person + "\nmarker co-authored-by: claude\ntrailer Model\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{"Co-authored-by", "co-AUTHORED-by", "Signed-off-by", "on-behalf-of", "Co-Authored-By", "Model", "Reviewed-by", "x"}
+	seps := []string{":", ": ", " :", ":\t", " : "}
+	values := []string{"Glenn <" + person + ">", "<" + person + ">", person, "glenn@exa", "mple.com>", "Claude Opus", "Sol"}
+	var bytes []string // every byte 0x00 to 0x20, 0x7f, and NBSP as UTF-8 and as the bare byte
+	for c := 0; c <= 0x20; c++ {
+		bytes = append(bytes, string([]byte{byte(c)}))
+	}
+	bytes = append(bytes, "\x7f", "\u00a0", "\xa0")
+	pick := func(rnd *rand.Rand, from []string) string { return from[rnd.IntN(len(from))] }
+	rnd := rand.New(rand.NewPCG(2026, 1210))
+	credited, marked := 0, 0
+	for range 800 {
+		var b strings.Builder
+		b.WriteString("subject\n\nbody" + pick(rnd, bytes) + "\n\n")
+		for range 1 + rnd.IntN(4) { // a trailer block: key, separator, then values, filler bytes and folds
+			b.WriteString(pick(rnd, keys) + pick(rnd, seps))
+			for range 1 + rnd.IntN(4) {
+				switch rnd.IntN(3) {
+				case 0:
+					b.WriteString(pick(rnd, values))
+				case 1:
+					b.WriteString(pick(rnd, bytes))
+				default:
+					b.WriteString("\n" + pick(rnd, bytes)) // a fold, when git takes the byte as a space
+				}
+			}
+			b.WriteString("\n")
+		}
+		msg := b.String()
+		out, err := interpret(msg)
+		if err != nil {
+			t.Fatalf("message %q: %v", msg, err)
+		}
+		credits := creditTrailers(msg)
+		for line := range strings.SplitSeq(out, "\n") {
+			key, value, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			for _, k := range creditKeys {
+				if key != k || !strings.Contains(normalAddress(value), person) {
+					continue
+				}
+				credited++
+				found := false
+				for _, c := range credits {
+					found = found || strings.Contains(c, person)
+				}
+				if !found {
+					t.Errorf("git credits %q in %q; the guard reads %q", line, msg, credits)
+				}
+			}
+			if low := normalAddress(line); strings.Contains(low, "co-authored-by:claude") || strings.HasPrefix(low, "model:") {
+				marked++
+				if rules.aiMarked(msg) == "" {
+					t.Errorf("git reads the marker %q in %q; the guard does not", line, msg)
+				}
+			}
+		}
+	}
+	if credited < 50 || marked < 30 {
+		t.Errorf("the messages exercise too little: %d credits, %d markers git read", credited, marked)
 	}
 }
 

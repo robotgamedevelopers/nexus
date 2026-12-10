@@ -96,15 +96,24 @@ type guardCommit struct {
 	sha, parents, authorName, authorMail, committerName, committerMail, body string
 	// credits are the values of the trailers that credit a person (creditKeys), unfolded and normalAddress'd.
 	credits []string
+	// mailmap says the commit adds, changes or removes a .mailmap path against any parent (mailmapPathspec). The
+	// object does not say it; the reader asks git and sets it.
+	mailmap bool
 }
+
+// mailmapPathspec is every .mailmap path, at any depth and in any case, as git rev-list --full-history <range> --
+// <pathspec> takes it: the commits it lists differ from a parent there, a merge from any one parent. A .mailmap maps
+// one address to another, so a commit that changes it can show an AI's commits as a guarded person's in git log.
+const mailmapPathspec = ":(glob,icase)**/.mailmap"
 
 // creditKeys are the trailers that put a person's identity on a commit: GitHub credits a co-author
 // (Co-authored-by) and an organization (on-behalf-of); Signed-off-by certifies the commit as that person's.
 var creditKeys = []string{"co-authored-by", "on-behalf-of", "signed-off-by"}
 
 // guardRuling is the rule that refuses a commit, or none: rule is "" (it passes), "marker" (a marker line, marker,
-// under a guarded address), "ai-only" (a guarded address, no marker needed) or "seat" (mail, an author or committer
-// address not the seat's own). trailer says the guarded address is in a credit trailer alone.
+// under a guarded address), "ai-only" (a guarded address, no marker needed), "seat" (mail, an author or committer
+// address not the seat's own) or "mailmap" (a .mailmap changed by a marked commit, marker its line, or by any commit
+// under ai-only). trailer says the guarded address is in a credit trailer alone.
 type guardRuling struct {
 	rule, marker, mail string
 	trailer            bool
@@ -115,15 +124,23 @@ func (g guardRuling) refused() bool { return g.rule != "" }
 
 // judge rules on c under r. The author and committer mails match a guarded address whole; a credit trailer matches
 // when a guarded address appears anywhere in its value, so a malformed or folded value still fails closed. Under
-// seat lines, an author or committer address not among them is refused first; under ai-only (or seat lines), a
-// guarded address is refused with no marker; otherwise a guarded address is refused when a message line is marked
-// (aiMarked).
+// seat lines, an author or committer address not among them is refused first; then a commit that changes a .mailmap,
+// under ai-only (or seat lines) or when a message line is marked (aiMarked), whoever made it; then, under ai-only, a
+// guarded address with no marker; otherwise a guarded address when a message line is marked.
 func (r guardRules) judge(c guardCommit) guardRuling {
 	if len(r.seats) > 0 {
 		for _, mail := range []string{c.authorMail, c.committerMail} {
 			if !r.seats[normalAddress(mail)] {
 				return guardRuling{rule: "seat", mail: mail}
 			}
+		}
+	}
+	if c.mailmap {
+		if r.aiOnly {
+			return guardRuling{rule: "mailmap"}
+		}
+		if line := r.aiMarked(c.body); line != "" {
+			return guardRuling{rule: "mailmap", marker: line}
 		}
 	}
 	byIdent := r.people[normalAddress(c.authorMail)] || r.people[normalAddress(c.committerMail)]
@@ -146,14 +163,14 @@ func (r guardRules) judge(c guardCommit) guardRuling {
 }
 
 // aiMarked is the message line that marks body as an AI's, or "". Each line is read as it is and joined with the
-// lines after it that begin with a space or a tab (a folded trailer, as git unfolds it); each, normalAddress'd, is
+// lines after it that fold onto it (foldsOnto, a folded trailer as git unfolds it); each, normalAddress'd, is
 // marked when it holds a marker, or begins with a marker key and a colon.
 func (r guardRules) aiMarked(body string) string {
 	lines := strings.Split(body, "\n")
 	for i, line := range lines {
 		joined := line
 		for _, next := range lines[i+1:] {
-			if next == "" || (next[0] != ' ' && next[0] != '\t') {
+			if !foldsOnto(next) {
 				break
 			}
 			joined += " " + next
@@ -239,8 +256,7 @@ func parseRawCommit(sha string, raw []byte) (guardCommit, error) {
 
 // creditTrailers are the values of every creditKeys line of a message, wherever it sits (not only in the last
 // paragraph, as git's trailer parser would take it), its key without case and with any space before the colon, each
-// joined with the lines after it that begin with whitespace (a folded trailer, as git's unfold joins it), then
-// normalAddress'd.
+// joined with the lines after it that fold onto it (foldsOnto, as git's unfold joins them), then normalAddress'd.
 func creditTrailers(body string) []string {
 	lines := strings.Split(body, "\n")
 	var credits []string
@@ -258,7 +274,7 @@ func creditTrailers(body string) []string {
 			continue
 		}
 		for _, next := range lines[i+1:] {
-			if next == "" || (next[0] != ' ' && next[0] != '\t') {
+			if !foldsOnto(next) {
 				break
 			}
 			value += " " + next
@@ -266,6 +282,13 @@ func creditTrailers(body string) []string {
 		credits = append(credits, normalAddress(value))
 	}
 	return credits
+}
+
+// foldsOnto says a message line continues the line before it, as git's trailer parser folds one: a line beginning
+// with a byte git's isspace takes as a space other than the line break, SP, HT or CR (git v2.53.0 trailer.c:1010,
+// "if (last && isspace((*ptr)->buf[0]))", with ctype.c's sane_ctype: HT, LF, CR and SP are its only spaces).
+func foldsOnto(line string) bool {
+	return line != "" && (line[0] == ' ' || line[0] == '\t' || line[0] == '\r')
 }
 
 // identRest is what follows the mail in an author or committer line: seconds since the epoch and the zone.

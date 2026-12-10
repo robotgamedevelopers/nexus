@@ -236,6 +236,7 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "pre-push" {
 		if os.Args[2] == "--help" {
 			fmt.Println("nexus-config pre-push RULES < git-updates")
+			fmt.Println("RULES, one a line: person <address>, marker <text>, trailer <key>, ai-only, seat <address>")
 			return
 		}
 		if err := checkPush(os.Args[2], os.Stdin); err != nil {
