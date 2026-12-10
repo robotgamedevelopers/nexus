@@ -46,10 +46,13 @@ runs:
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted') { throw "windows-build runs only on the fleet's own runners, not on $env:RUNNER_ENVIRONMENT ones" }
-        $praxMatch = [regex]::Match((Get-Content -Raw CMakeLists.txt), 'codeload\.github\.com/([A-Za-z0-9_.-]+)/prax/tar\.gz/([0-9a-f]{40})')
+        # The default Prax pin's commit (cmake/prax.cmake says how its lines read).
+        $praxCmake = Get-Content -Raw cmake/prax.cmake
+        $praxWhich = [regex]::Match($praxCmake, '(?m)^set\(NEXUS_PRAX_PIN ([a-z]+) CACHE ').Groups[1].Value
+        $praxMatch = [regex]::Match($praxCmake, "(?m)^set\(nexus_prax_url_$praxWhich https://codeload\.github\.com/([A-Za-z0-9_.-]+)/prax/tar\.gz/([0-9a-f]{40})\)")
         $pin = $praxMatch.Groups[2].Value
         $praxOwner = $praxMatch.Groups[1].Value
-        if (-not $pin) { throw "no Prax pin found in CMakeLists.txt (the Prax archive URL)" }
+        if (-not $praxWhich -or -not $pin) { throw "no default Prax pin found in cmake/prax.cmake (NEXUS_PRAX_PIN '$praxWhich' and its archive URL)" }
         $root = 'D:\nexus-ci'
         $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
         $caches = "$root\$runner"
@@ -113,8 +116,8 @@ runs:
         build="${NEXUS_BUILD//\\//}"
         rm -f "$build/.nexus-ci-sources"
         bash .github/source-times.sh own "$build/.nexus-ci-times"
-    # Prax at the commit CMakeLists.txt pins, at depth 1, into a directory of its own, then renamed into place; and
-    # Prax's Slang compiler into Prax's download cache, checked against Prax's pinned sha256.
+    # Prax at the default pin's commit (cmake/prax.cmake), at depth 1, into a directory of its own, then renamed into
+    # place; and Prax's Slang compiler into Prax's download cache, checked against Prax's pinned sha256.
     - name: Prax at its pin
       shell: pwsh
       run: |
