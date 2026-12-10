@@ -229,9 +229,11 @@ jobs:
           mapfile -t targets < <(python3 -I .github/prax-upstream-report.py targets "$NEXUS_BUILD")
           echo "${#targets[@]} nexus targets"
           start=$(date +%s)
+          # Its failure is the report's to tell (shell: bash runs with -e, so the status is taken, not left to stop the step).
+          rc=0
           nice -n 10 cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target "${targets[@]}" -- -k 0 -l "$JOBS" \
-            > "$RUNNER_TEMP/build.log" 2>&1
-          echo "the build exited $? in $(( $(date +%s) - start )) s"
+            > "$RUNNER_TEMP/build.log" 2>&1 || rc=$?
+          echo "the build exited $rc in $(( $(date +%s) - start )) s"
           grep -E '^(FAILED: |ninja: )' "$RUNNER_TEMP/build.log" | head -n 400 || true
           ccache --show-log-stats || true
       - name: Which targets build
