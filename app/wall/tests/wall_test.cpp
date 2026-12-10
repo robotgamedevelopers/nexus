@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "check.h"
+#include "internal.h"
 #include "wall.h"
 
 #if !defined(_WIN32)
@@ -22,6 +23,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -489,9 +491,9 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
 }
 
 // PR #1270 review (walled drivers had no network): net_egress_tcp, v1's --net-tcp, and deny_write, v1's
-// --deny-write, in the planner, on fake Linux and macOS hosts (no kernel, no sockets).
+// --deny-write (macOS only; the Linux wall refuses it), in the planner, on fake Linux and macOS hosts (no kernel, no sockets).
 void test_egress_ports_and_deny_write_plans(const std::string& base) {
-    std::printf("-- egress ports (--net-tcp) and deny_write (--deny-write) in the planner\n");
+    std::printf("-- egress ports (--net-tcp) and deny_write (--deny-write, macOS) in the planner\n");
     const std::string login_home = base + "/eg_alice";
     const std::string ai_home = login_home + "/emma";
     const std::string tmp_dir = base + "/eg_tmp";
@@ -587,37 +589,32 @@ void test_egress_ports_and_deny_write_plans(const std::string& base) {
         const WallPlan closed = build_plan(spec(), mac);
         CHECK(closed.ok() && closed.darwin.profile_text.find("(remote tcp \"*:") == std::string::npos);
     }
-    // 5) deny_write inside the write grant, Linux: the grant splits; the denied path keeps read only.
+    // 5) deny_write on Linux is refused (PR #1270, third read): the split grant it needed put entry names the AI
+    //    chose into the plan. The reviewer's own repro, names "z\nEND" and "y\nP\t5432" in the grant, now fails to
+    //    plan; without deny_write the planner never reads the directory, and the plan carries no such name.
     {
+        write_file_str(ai_home + "/z\nEND", "x");
+        write_file_str(ai_home + "/y\nP\t5432", "x");
         WallPolicySpec s = spec();
-        s.deny_write = {ai_home + "/keep", ai_home + "/deep/a"};
+        s.net_egress_tcp = {443};
+        s.deny_write = {ai_home + "/keep"};
         const WallPlan p = build_plan(s, lin);
-        CHECK(p.ok());
-        const std::uint64_t full = p.linux_plan.handled_fs;
-        const LandlockRule* root = rule_for(p, ai);
-        CHECK(root != nullptr && root->access != full);  // the root is read only now
-        const LandlockRule* src = rule_for(p, ai + "/src");
-        CHECK(src != nullptr && src->access == full);
-        const LandlockRule* notes = rule_for(p, ai + "/notes.txt");
-        CHECK(notes != nullptr && notes->access == full);
-        CHECK(rule_for(p, ai + "/keep") == nullptr && rule_for(p, ai + "/keep/inner") == nullptr);
-        CHECK(rule_for(p, ai + "/deep") == nullptr);  // on the way to a denied path: read via the root
-        const LandlockRule* c = rule_for(p, ai + "/deep/c");
-        CHECK(c != nullptr && c->access == full);
-        CHECK(rule_for(p, ai + "/deep/a") == nullptr && rule_for(p, ai + "/deep/a/b") == nullptr);
-        const LandlockRule* tmp = rule_for(p, real_if_exists_for_test(tmp_dir));
-        CHECK(tmp != nullptr && tmp->access == full);  // other grants untouched
-        CHECK(p.wall_line.find("nowrite=") != std::string::npos);
-    }
-    // 6) deny_write of the grant itself: read only.
-    {
-        WallPolicySpec s = spec();
+        CHECK(!p.ok() && contains_code(p.refusals, "deny_write_unsupported"));
         s.deny_write = {ai_home};
-        const WallPlan p = build_plan(s, lin);
-        CHECK(p.ok());
-        const LandlockRule* root = rule_for(p, ai);
-        CHECK(root != nullptr && root->access != p.linux_plan.handled_fs);
-        CHECK(rule_for(p, ai + "/src") == nullptr);
+        CHECK(contains_code(build_plan(s, lin).refusals, "deny_write_unsupported"));
+        s.deny_write.clear();
+        const WallPlan q = build_plan(s, lin);
+        CHECK(q.ok());
+        std::string enc;
+        CHECK(serialize_linux_plan(q.linux_plan, enc));
+        CHECK(enc.find("END\n") == enc.size() - 4);  // one END, the trailer
+        LinuxWallPlan back;
+        CHECK(deserialize_linux_plan(enc, back));
+        CHECK(back.connect_ports.size() == 1 && back.connect_ports[0] == 443);
+        CHECK(back.seccomp_program.size() == q.linux_plan.seccomp_program.size() && !back.seccomp_program.empty());
+        CHECK(rule_for(q, ai + "/src") == nullptr);  // the grant is one rule, its entries are never listed
+        fs::remove(ai_home + "/z\nEND");
+        fs::remove(ai_home + "/y\nP\t5432");
     }
     // 7) macOS: deny_write is a deny file-write* after the write allows; relative paths are refused.
     {
@@ -734,8 +731,8 @@ void test_live_kernel_wall_probes(const std::string& base) {
         CHECK(!fs::exists(outside_dir + "/escape.txt"));
     }
 
-    // 3b) deny_write inside the AI's own home (v1's --deny-write), live kernel: the denied directory stays
-    //     readable and refuses writes; a sibling directory and the tmp dir stay writable.
+    // 3b) deny_write inside the AI's own home (v1's --deny-write). macOS, live: the denied directory stays readable
+    //     and refuses writes; a sibling directory and the tmp dir stay writable. Linux: the wall refuses to start.
     {
         fs::create_directories(ai_home + "/nowrite");
         fs::create_directories(ai_home + "/yeswrite");
@@ -744,6 +741,10 @@ void test_live_kernel_wall_probes(const std::string& base) {
         s.deny_write = {ai_home + "/nowrite"};
         s.argv = {self_exe, "--probe", "try-write", ai_home + "/nowrite/x.txt"};
         RunResult r = run_walled(s);
+#if defined(__linux__)
+        CHECK(!r.launched && contains_code(r.plan.refusals, "deny_write_unsupported"));
+        CHECK(!fs::exists(ai_home + "/nowrite/x.txt"));
+#else
         CHECK(r.launched && r.exit_code == 11);
         CHECK(!fs::exists(ai_home + "/nowrite/x.txt"));
         s.argv = {self_exe, "--probe", "try-read", ai_home + "/nowrite/readme.txt"};
@@ -755,7 +756,54 @@ void test_live_kernel_wall_probes(const std::string& base) {
         s.argv = {self_exe, "--probe", "try-write", tmp_dir + "/t.txt"};
         r = run_walled(s);
         CHECK(r.launched && r.exit_code == 0);
+#endif
     }
+
+#if defined(__linux__)
+    // 3c) The helper never grants through a symlink (PR #1270, third read). A plan whose rules name a symlink to
+    //     outside_dir (last component) or a path through one (an earlier component) grants nothing there: an
+    //     optional rule is skipped, a required one fails the wall. A plan that requires seccomp but has no program
+    //     fails to apply before any of it is installed.
+    {
+        const std::string links = ai_home + "/links";
+        fs::create_directories(links);
+        fs::create_directories(outside_dir + "/via");
+        std::error_code lec;
+        fs::create_directory_symlink(outside_dir, links + "/out", lec);
+        fs::create_directory_symlink(outside_dir, links + "/mid", lec);
+        auto child = [&](const std::vector<LandlockRule>& extra, const std::string& target,
+                         bool strip_seccomp = false) -> int {
+            WallPlan p = build_plan(base_spec(), host);
+            if (!p.ok()) return -1;
+            for (const LandlockRule& r : extra) p.linux_plan.rules.push_back(r);
+            if (strip_seccomp) p.linux_plan.seccomp_program.clear();  // a truncated plan: required, no program
+            const pid_t pid = ::fork();
+            if (pid == 0) {
+                const int devnull = ::open("/dev/null", O_WRONLY);
+                if (!detail::apply_kernel_wall_in_child(p, devnull)) ::_exit(20);
+                const int fd = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                if (fd < 0) ::_exit(11);
+                ::close(fd);
+                ::_exit(0);
+            }
+            int st = 0;
+            while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+            }
+            return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+        };
+        const std::uint64_t all_fs = build_plan(base_spec(), host).linux_plan.handled_fs;
+        CHECK(child({{links + "/out", all_fs, false}}, links + "/out/escape1.txt") == 11);
+        CHECK(!fs::exists(outside_dir + "/escape1.txt"));
+        CHECK(child({{links + "/mid/via", all_fs, false}}, outside_dir + "/via/escape2.txt") == 11);
+        CHECK(!fs::exists(outside_dir + "/via/escape2.txt"));
+        CHECK(child({{links + "/out", all_fs, true}}, links + "/out/escape3.txt") == 20);
+        CHECK(!fs::exists(outside_dir + "/escape3.txt"));
+        CHECK(child({}, tmp_dir + "/never.txt", true) == 20);
+        CHECK(!fs::exists(tmp_dir + "/never.txt"));
+        CHECK(child({}, tmp_dir + "/ok.txt") == 0);  // the same plan with nothing added writes its own tmp dir
+        fs::remove_all(links);
+    }
+#endif
 
     // 4) ~/.ssh key and ~/.nexus/server DENIED both pre-flight and by kernel; macOS ID_* denied while id_map.go allowed!
     {
@@ -1115,10 +1163,12 @@ int main(int argc, char** argv) {
         lp.connect_ports.push_back(8080);
         lp.seccomp_program.push_back({0x20, 0, 0, 4});
         lp.seccomp_program.push_back({0x06, 0, 0, 0x7fff0000u});
-        const std::string enc = serialize_linux_plan(lp);
-        LinuxWallPlan dec;
+        std::string enc;
         std::string perr;
+        CHECK(serialize_linux_plan(lp, enc, &perr));
+        LinuxWallPlan dec;
         CHECK(deserialize_linux_plan(enc, dec, &perr));
+        CHECK(dec.seccomp_required);
         CHECK(dec.abi == 5 && dec.handled_fs == 0x1fffull && dec.handled_net == 2ull && dec.scoped == 1ull);
         CHECK(dec.rules.size() == 2 && dec.rules[0].path == "/usr" && dec.rules[0].must);
         CHECK(dec.connect_ports.size() == 1 && dec.connect_ports[0] == 8080);
@@ -1128,6 +1178,83 @@ int main(int argc, char** argv) {
         CHECK(!deserialize_linux_plan("GARBAGE\n", bad, &perr));
         CHECK(!deserialize_linux_plan("NXWALL1\nR\t5\t1\trelative/path\nEND\n", bad, &perr));
         CHECK(!deserialize_linux_plan("NXWALL1\nabi=5\n", bad, &perr));
+
+        // Reversed witnesses for the plan as a choke point (PR #1270, third read).
+        // (a) A rule path with a line or field separator, or any control character, never serialises.
+        for (const std::string& hostile : {std::string("/tmp/z\nEND"), std::string("/tmp/y\nP\t5432"),
+                                           std::string("/tmp/t\tab"), std::string("/tmp/d\x7f"),
+                                           std::string("/tmp/c\r")}) {
+            LinuxWallPlan h = lp;
+            h.rules.push_back({hostile, 7ull, false});
+            std::string out;
+            CHECK(!serialize_linux_plan(h, out, &perr) && out.empty());
+        }
+        {
+            LinuxWallPlan h = lp;
+            h.rules.push_back({"relative", 7ull, false});
+            std::string out;
+            CHECK(!serialize_linux_plan(h, out, &perr));
+        }
+        // (b) A required seccomp program that is empty never serialises; an explicit sec=0 plan round-trips.
+        {
+            LinuxWallPlan h = lp;
+            h.seccomp_program.clear();
+            std::string out;
+            CHECK(!serialize_linux_plan(h, out, &perr));
+            h.seccomp_required = false;
+            CHECK(serialize_linux_plan(h, out, &perr));
+            LinuxWallPlan d2;
+            CHECK(deserialize_linux_plan(out, d2, &perr) && !d2.seccomp_required && d2.seccomp_program.empty());
+        }
+        // (c) A truncated or rewritten plan fails to parse: an END injected before the seccomp section, a dropped rule,
+        //     an added port, a plan with no counts, a required plan stripped of its program with counts forged to match.
+        {
+            const std::size_t first_b = enc.find("\nB\t");
+            CHECK(first_b != std::string::npos);
+            const std::string cut = enc.substr(0, first_b + 1) + "END\n";
+            CHECK(!deserialize_linux_plan(cut, bad, &perr));
+            CHECK(perr.find("counts") != std::string::npos);
+            const std::string with_tail = enc.substr(0, first_b + 1) + "END\n" + enc.substr(first_b + 1);
+            CHECK(!deserialize_linux_plan(with_tail, bad, &perr));
+            std::string dropped = enc;
+            const std::size_t r1 = dropped.find("R\t");
+            dropped.erase(r1, dropped.find('\n', r1) - r1 + 1);
+            CHECK(!deserialize_linux_plan(dropped, bad, &perr));
+            std::string added = enc;
+            added.insert(added.find("END\n"), "P\t5432\n");
+            CHECK(!deserialize_linux_plan(added, bad, &perr));
+            std::string nocounts = enc;
+            const std::size_t n0 = nocounts.find("\nn=");
+            nocounts.erase(n0 + 1, nocounts.find('\n', n0 + 1) - n0);
+            CHECK(!deserialize_linux_plan(nocounts, bad, &perr));
+            std::string nosec = enc;
+            const std::size_t s0 = nosec.find("\nsec=1");
+            nosec.erase(s0 + 1, 6);
+            CHECK(!deserialize_linux_plan(nosec, bad, &perr));
+            std::string forged = "NXWALL1\nabi=5\nhfs=8191\nhnet=2\nscp=1\nsec=1\nn=1,0,0,0\nR\t5\t1\t/usr\nEND\n";
+            CHECK(!deserialize_linux_plan(forged, bad, &perr));
+            CHECK(perr.find("seccomp") != std::string::npos);
+        }
+        // (d) The planner refuses a hostile name before it reaches the plan.
+        {
+            WallPolicySpec s;
+            s.role = SeatRole::ai;
+            s.login_home = "/tmp/nx-hostile/alice";
+            s.ai_home = "/tmp/nx-hostile/alice/emma";
+            s.tmp_dir = "/tmp/nx-hostile/tmp";
+            s.cwd = s.ai_home;
+            s.net_deny = true;
+            s.preflight_command = false;
+            s.argv = {"/bin/sh"};
+            s.extra_read_dirs = {"/tmp/nx-hostile/x\nEND"};
+            HostCapabilities lin;
+            lin.os = TargetOS::linux_os;
+            lin.arch = CpuArch::x86_64;
+            lin.landlock_available = true;
+            lin.landlock_abi = 6;
+            lin.seccomp_available = true;
+            CHECK(!build_plan(s, lin).ok());
+        }
     }
 #if !defined(_WIN32)
     // Walled child must restore SIGPIPE to SIG_DFL (never inherit SIG_IGN from parent engine).

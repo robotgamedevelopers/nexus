@@ -37,3 +37,5 @@ foreach(seed 1 2 3)
 endforeach()
 wall_tlc(app_wall_tlc_trace_faulty AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
          WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY siblingread)
+wall_tlc(app_wall_tlc_trace_driverdark AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
+         WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY driverdark)

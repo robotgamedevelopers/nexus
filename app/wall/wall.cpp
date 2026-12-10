@@ -343,13 +343,32 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
 }
 
 
-std::string serialize_linux_plan(const LinuxWallPlan& plan) {
+bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::string* err) {
+    out.clear();
+    auto fail = [&](const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    for (const auto& r : plan.rules) {
+        if (r.path.empty() || r.path[0] != '/') return fail("plan rule path is not absolute");
+        for (unsigned char c : r.path) {
+            if (c < 0x20 || c == 0x7f) return fail("plan rule path holds a control character");
+        }
+    }
+    if (plan.seccomp_required && plan.seccomp_program.empty()) return fail("plan requires seccomp but has no program");
+    std::size_t kept = 0;
+    for (int kfd : plan.keep_fds) {
+        if (kfd >= 3) ++kept;
+    }
     std::ostringstream oss;
     oss << "NXWALL1\n";
     oss << "abi=" << plan.abi << "\n";
     oss << "hfs=" << plan.handled_fs << "\n";
     oss << "hnet=" << plan.handled_net << "\n";
     oss << "scp=" << plan.scoped << "\n";
+    oss << "sec=" << (plan.seccomp_required ? 1 : 0) << "\n";
+    oss << "n=" << plan.rules.size() << "," << plan.connect_ports.size() << "," << plan.seccomp_program.size() << ","
+        << kept << "\n";
     for (const auto& r : plan.rules) {
         oss << "R\t" << r.access << "\t" << (r.must ? 1 : 0) << "\t" << r.path << "\n";
     }
@@ -364,7 +383,8 @@ std::string serialize_linux_plan(const LinuxWallPlan& plan) {
         if (kfd >= 3) oss << "F\t" << kfd << "\n";
     }
     oss << "END\n";
-    return oss.str();
+    out = oss.str();
+    return true;
 }
 
 bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::string* err) {
@@ -389,10 +409,32 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
         v = acc;
         return true;
     };
+    bool saw_sec = false;
+    bool saw_counts = false;
+    std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0;
     while (std::getline(iss, line)) {
         if (line == "END") {
             saw_end = true;
             break;
+        }
+        if (line.rfind("sec=", 0) == 0) {
+            if (line != "sec=0" && line != "sec=1") return fail("invalid sec");
+            out.seccomp_required = (line == "sec=1");
+            saw_sec = true;
+            continue;
+        }
+        if (line.rfind("n=", 0) == 0) {
+            const std::string v = line.substr(2);
+            const std::size_t c1 = v.find(',');
+            const std::size_t c2 = c1 == std::string::npos ? c1 : v.find(',', c1 + 1);
+            const std::size_t c3 = c2 == std::string::npos ? c2 : v.find(',', c2 + 1);
+            if (c3 == std::string::npos || !parse_u64(v.substr(0, c1), want_r) ||
+                !parse_u64(v.substr(c1 + 1, c2 - c1 - 1), want_p) || !parse_u64(v.substr(c2 + 1, c3 - c2 - 1), want_b) ||
+                !parse_u64(v.substr(c3 + 1), want_f)) {
+                return fail("invalid section counts");
+            }
+            saw_counts = true;
+            continue;
         }
         if (line.rfind("abi=", 0) == 0) {
             std::uint64_t v = 0;
@@ -451,6 +493,14 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
         }
     }
     if (!saw_end) return fail("missing END trailer");
+    if (std::getline(iss, line)) return fail("data after END trailer");
+    if (!saw_sec) return fail("missing sec line");
+    if (!saw_counts) return fail("missing section counts");
+    if (out.rules.size() != want_r || out.connect_ports.size() != want_p || out.seccomp_program.size() != want_b ||
+        out.keep_fds.size() != want_f) {
+        return fail("plan sections do not match their counts (truncated or rewritten plan)");
+    }
+    if (out.seccomp_required && out.seccomp_program.empty()) return fail("plan requires seccomp but carries no program");
     return true;
 }
 

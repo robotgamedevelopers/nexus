@@ -786,6 +786,20 @@ void test_walled_job_and_driver_enforcement() {
         std::vector<std::string> bargv = {"/bin/true"};
         std::vector<int> bfds;
         CHECK(!enf.wrap_driver(ncfg, bad, bargv, bfds).is_ok());
+        // deny_write on Linux: the driver does not start (PR #1270, third read), both at wrap_driver and through
+        // start_driver.
+        drv::HarnessLaunchOptions dw;
+        dw.wall.deny_write = {(allowed_dir / "keep").string()};
+        std::vector<std::string> wargv = {"/bin/true"};
+        std::vector<int> wfds;
+        const auto wst = enf.wrap_driver(ncfg, dw, wargv, wfds);
+        CHECK(!wst.is_ok() && wst.message().find("deny_write") != std::string::npos);
+        CHECK(wfds.empty());
+        drv::SessionConfig dwcfg = ncfg;
+        dwcfg.session_id = "drv-deny-write";
+        dwcfg.deny_write = {(allowed_dir / "keep").string()};
+        CHECK(eng.drivers().create_or_update_session(dwcfg).is_ok());
+        CHECK(!eng.drivers().start_driver("drv-deny-write").is_ok());
     }
 #endif
 

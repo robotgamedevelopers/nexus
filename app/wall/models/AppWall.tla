@@ -243,8 +243,10 @@ FinishChild ==
 
 \* The engine's wrap_driver: a walled driver keeps net_deny and gets outbound TCP on the session's net_tcp
 \* ports (443 by default) to any host, plus UDP for the resolver; the wall plan is otherwise unchanged.
+\* It comes after the plan is made, before the child runs (the walk binds it after build_plan, from the kernel plan's
+\* connect ports and seccomp program).
 RequestProvider ==
-    /\ phase = "planned"
+    /\ phase \in {"planned", "preflight_ok"}
     /\ netDeny
     /\ ~wantsProvider
     /\ wantsProvider' = TRUE

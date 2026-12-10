@@ -1351,55 +1351,6 @@ const std::vector<std::string>& linux_system_roots() {
     return roots;
 }
 
-// Landlock only adds access, so a deny_write inside a write grant is made by splitting the grant: the root (and
-// every directory on the way to a denied path) is granted read only, and each entry off that way is granted write
-// on its own. The denied path inherits read only. Symlinked entries get no rule (O_PATH would follow them out of the
-// root); entries made later directly in a split directory are read only, as in v1.
-static void split_write_grant(const std::string& dir, const std::vector<std::string>& denied, std::uint64_t write_mask,
-                       std::vector<LandlockRule>& rules) {
-    std::error_code ec;
-    std::vector<std::string> entries;
-    for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
-         it.increment(ec)) {
-        entries.push_back(it->path().generic_string());
-    }
-    std::sort(entries.begin(), entries.end());
-    for (const std::string& e : entries) {
-        std::error_code sec;
-        if (fs::is_symlink(fs::symlink_status(e, sec))) continue;
-        bool is_denied = false;
-        std::vector<std::string> below;
-        for (const std::string& d : denied) {
-            if (under_path(e, d)) is_denied = true;
-            else if (under_path(d, e)) below.push_back(d);
-        }
-        if (is_denied) continue;
-        if (!below.empty()) {
-            split_write_grant(e, below, write_mask, rules);
-        } else {
-            rules.push_back({e, write_mask, false});
-        }
-    }
-}
-
-static void add_write_rules_except(const std::string& wd, const std::vector<std::string>& deny_write, std::uint64_t read_mask,
-                            std::uint64_t write_mask, std::vector<LandlockRule>& rules) {
-    std::vector<std::string> inside;
-    for (const std::string& d : deny_write) {
-        if (under_path(wd, d)) {  // the grant is the denied path or lies inside it: read only
-            rules.push_back({wd, read_mask, true});
-            return;
-        }
-        if (under_path(d, wd)) inside.push_back(d);
-    }
-    if (inside.empty()) {
-        rules.push_back({wd, write_mask, true});
-        return;
-    }
-    rules.push_back({wd, read_mask, true});
-    split_write_grant(wd, inside, write_mask, rules);
-}
-
 WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, const SecretDetector& detector,
                     WallObserver* observer) {
     WallPlan plan;
@@ -1895,6 +1846,8 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
             }
         }
+        // deny_write is path-based, as in v1 (profile.go): renaming an ancestor that lies inside the write grant
+        // moves the protected tree out from under the rule (docs/policy.md, "deny_write on macOS").
         for (std::size_t i = 0; i < plan.deny_write.size(); ++i) {
             if (sbpl_path_ok(plan.deny_write[i], "deny write")) {
                 sb << "(deny file-write* (subpath (param \"NOWRITE" << i << "\")))\n";
@@ -1929,6 +1882,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     } else if (!plan.unwalled && host.os == TargetOS::linux_os) {
         if (!host.landlock_available || host.landlock_abi < 1) {
             plan.refusals.push_back({"no_sandbox", "kernel has no Landlock LSM; cannot enforce wall"});
+        }
+        if (!plan.deny_write.empty()) {
+            // Landlock only adds access, so a read-only hole in a write grant would need the grant split by
+            // directory entry, and that puts names the AI chose into the plan (PR #1270, third read). Until a safe
+            // form exists, the Linux wall refuses deny_write rather than start without it.
+            plan.refusals.push_back({"deny_write_unsupported",
+                                     "deny_write is not enforced by the Linux wall yet; refusing to start without it"});
         }
         if (!host.seccomp_available) {
             plan.refusals.push_back({"no_seccomp", "kernel has no seccomp filter mode; cannot close unix/ptrace escapes"});
@@ -1984,7 +1944,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
         }
         for (const std::string& wd : plan.write_dirs) {
-            add_write_rules_except(wd, plan.deny_write, read_mask, plan.linux_plan.handled_fs, plan.linux_plan.rules);
+            plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
         }
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
                       !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);

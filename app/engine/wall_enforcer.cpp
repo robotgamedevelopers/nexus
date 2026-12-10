@@ -327,7 +327,11 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                 if (pfd >= 3) linux_plan.keep_fds.push_back(pfd);
             }
         }
-        const std::string encoded = wall::serialize_linux_plan(linux_plan);
+        std::string encoded;
+        std::string ser_err;
+        if (!wall::serialize_linux_plan(linux_plan, encoded, &ser_err)) {
+            return Status{Code::invalid, 0, "wall refused: " + ser_err};
+        }
         const int mfd = make_plan_memfd(encoded);
         if (mfd < 0) {
             return Status{Code::os, errno, "wall refused: failed to create plan memfd"};
@@ -429,7 +433,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
     // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
     // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
-    // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write.
+    // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).
     pspec.net_deny = true;
     for (const std::string& tok : lopts.wall.net_tcp) {
         std::uint16_t port = 0;
@@ -446,6 +450,14 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         }
         pspec.dial_fds.push_back(dfd);
     }
+#if defined(__linux__)
+    // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
+    // named into the plan (PR #1270, third read), so a driver whose session sets deny_write does not start.
+    if (!lopts.wall.deny_write.empty()) {
+        return drivers::Status::refused(
+            "wall refused: deny_write is not enforced by the Linux wall yet; the driver is not started without it");
+    }
+#endif
     pspec.deny_write = lopts.wall.deny_write;
     pspec.preflight_command = false;
     pspec.argv = argv;

@@ -166,6 +166,10 @@ struct LinuxWallPlan {
     std::vector<std::string> seccomp_descriptions;
     // Caller-requested fds >= 3 (e.g. driver dial/IPC fds) preserved across nexus-wall-exec close-all.
     std::vector<int> keep_fds;
+    // Every Linux wall build_plan makes has a seccomp program (it refuses a host without seccomp). The flag travels in
+    // the plan text, and both the helper's parser and apply_kernel_wall_in_child refuse a required program that is
+    // missing, so no damaged or truncated plan runs on Landlock alone.
+    bool seccomp_required = true;
 };
 
 struct DarwinWallPlan {
@@ -238,7 +242,11 @@ struct [[nodiscard]] RunResult {
 [[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
                      bool capture_output = true, WallObserver* observer = nullptr);
 
-[[nodiscard]] std::string serialize_linux_plan(const LinuxWallPlan& plan);
+// The plan text handed to nexus-wall-exec. It is line based, so serialisation is the choke point: a rule path that is
+// not absolute or holds a control character (the line and field separators among them) is refused, whatever its
+// source, as is a plan whose required seccomp program is empty. The header counts every section; the parser refuses a
+// plan whose sections do not match them.
+[[nodiscard]] bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::string* err = nullptr);
 [[nodiscard]] bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::string* err = nullptr);
 
 }  // namespace nexus::app::wall
