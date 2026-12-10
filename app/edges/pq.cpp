@@ -189,7 +189,7 @@ bool Redactor::contains_secret_shape(const std::string& input) {
     for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
         if (input.find(pfx) != std::string::npos) return true;
     }
-    if (input.find("PRIVATE KEY-----") != std::string::npos) return true;
+    if (pem_scan::contains_private_key_marker(input)) return true;
     return false;
 }
 

@@ -848,6 +848,11 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     bad_sec.extra_vars.push_back({"api_token", "ghp_leakedSecretToken999"});
     CHECK_REFUSED(runner.run(bad_sec, res), Code::invalid);
 
+    // PGP private key block in extra_vars refused (uses shared pem_scan::find_marker_end).
+    PlaySpec bad_pgp = spec;
+    bad_pgp.extra_vars.push_back({"gpg_key", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakebase64\n-----END PGP PRIVATE KEY BLOCK-----"});
+    CHECK_REFUSED(runner.run(bad_pgp, res), Code::invalid);
+
     // Dirty uncommitted repo refused when require_clean_git=true.
     {
         std::ofstream dirty(repo + "/uncommitted.txt");
