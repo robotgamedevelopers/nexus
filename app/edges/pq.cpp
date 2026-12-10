@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "common/pem_scan.h"
 
 #include <algorithm>
 #include <cctype>
@@ -169,56 +170,17 @@ std::string Redactor::redact(const std::string& input) const {
         out.replace(pos, end - pos, "Bearer [REDACTED]");
         pos += 17;
     }
-    auto is_pem_body_line = [](std::string_view line) {
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        if (line.empty()) return false;
-        auto ci_pfx = [&](std::string_view pfx) {
-            if (line.size() < pfx.size()) return false;
-            for (std::size_t i = 0; i < pfx.size(); ++i) {
-                if (std::tolower(static_cast<unsigned char>(line[i])) != pfx[i]) return false;
-            }
-            return true;
-        };
-        if (ci_pfx("proc-type:") || ci_pfx("dek-info:")) return true;
-        for (unsigned char c : line) {
-            if (!std::isalnum(c) && c != '+' && c != '/' && c != '=') return false;
-        }
-        return true;
-    };
     pos = 0;
     constexpr std::string_view kPemRepl = "[REDACTED:PEM_KEY]";
     while ((pos = out.find("-----BEGIN ", pos)) != std::string::npos) {
-        const std::size_t nl = out.find('\n', pos);
-        const std::size_t hdr_end = out.find("PRIVATE KEY-----", pos + 11);
-        if (hdr_end == std::string::npos || (nl != std::string::npos && hdr_end > nl)) {
+        bool closed = false;
+        const std::size_t n = pem_scan::scan_pem_span(out, pos, closed);
+        if (n > 0) {
+            out.replace(pos, n, kPemRepl);
+            pos += kPemRepl.size();
+        } else {
             pos += 11;
-            continue;
         }
-        const std::size_t body_start = hdr_end + 16;
-        std::size_t span_end = std::string::npos;
-        const std::size_t end_hdr = out.find("-----END ", body_start);
-        if (end_hdr != std::string::npos) {
-            const std::size_t end_tail = out.find("PRIVATE KEY-----", end_hdr + 9);
-            if (end_tail != std::string::npos) {
-                span_end = end_tail + 16;
-            }
-        }
-        if (span_end == std::string::npos) {
-            std::size_t p = body_start;
-            if (p < out.size() && out[p] == '\r') ++p;
-            if (p < out.size() && out[p] == '\n') ++p;
-            while (p < out.size()) {
-                const std::size_t lnl = out.find('\n', p);
-                const std::string_view line = (lnl == std::string::npos)
-                                                  ? std::string_view(out).substr(p)
-                                                  : std::string_view(out).substr(p, lnl - p);
-                if (!is_pem_body_line(line)) break;
-                p = (lnl == std::string::npos) ? out.size() : (lnl + 1);
-            }
-            span_end = p;
-        }
-        out.replace(pos, span_end - pos, kPemRepl);
-        pos += kPemRepl.size();
     }
     return out;
 }

@@ -292,6 +292,51 @@ void pq_crypto_and_redactor() {
         CHECK(out.find("Normal trailing log line that must remain visible.") != std::string::npos);
     }
 
+    // PGP private key block, JSON-escaped \n/\r\n, encrypted PEM blank line after DEK-Info:, and lone CR
+    {
+        const std::string pgp =
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+            "Version: FictionalPGP 1.0\n\n"
+            "lQOYBFakePGPSecretBase64LineOne0123456789+/==\n=abcd\n"
+            "-----END PGP PRIVATE KEY BLOCK----- after_pgp";
+        const std::string out = red.redact(pgp);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("lQOYBFakePGPSecretBase64LineOne") == std::string::npos);
+        CHECK(out.find(" after_pgp") != std::string::npos);
+    }
+    {
+        const std::string json_pem =
+            "{\"k\":\"-----BEGIN RSA PRIVATE KEY-----\\n"
+            "MIIJsonEscapedSecretLineOne111111+/==\\r\\n"
+            "normal json prose\"}";
+        const std::string out = red.redact(json_pem);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIJsonEscapedSecretLineOne") == std::string::npos);
+        CHECK(out.find("normal json prose") != std::string::npos);
+    }
+    {
+        const std::string enc_pem =
+            "enc -----BEGIN RSA PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "DEK-Info: AES-128-CBC,0123456789ABCDEF\n\n"
+            "MIIEncryptedPemSecretBodyAfterBlankLine999+/==\n"
+            "Normal prose after encrypted key.\n";
+        const std::string out = red.redact(enc_pem);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIEncryptedPemSecretBodyAfterBlankLine") == std::string::npos);
+        CHECK(out.find("Normal prose after encrypted key.") != std::string::npos);
+    }
+    {
+        const std::string cr_pem =
+            "cr -----BEGIN EC PRIVATE KEY-----\r"
+            "MIILoneCrSecretBodyLineOne12345+/==\r"
+            "Normal prose after CR key.\r";
+        const std::string out = red.redact(cr_pem);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIILoneCrSecretBodyLineOne") == std::string::npos);
+        CHECK(out.find("Normal prose after CR key.") != std::string::npos);
+    }
+
     CHECK(is_hex40("0123456789abcdef0123456789abcdef01234567"));
     CHECK(!is_hex40("0123456789ABCDEF0123456789ABCDEF01234567"));
     CHECK(!is_hex40("deadbeef"));
