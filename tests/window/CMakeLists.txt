@@ -604,6 +604,14 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_prompt_follow PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_input_slow PROPERTIES LABELS functional TIMEOUT 60)
 
+    # Undo close's rekey on the real desktop terminals (test_terminal_rekey.cpp): every map keyed by the tab's id moves,
+    # the start thread's too. No shell starts; a probe fills the maps. No clock, no socket.
+    add_executable(nexus_terminal_rekey_tests test_terminal_rekey.cpp)
+    target_compile_options(nexus_terminal_rekey_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_rekey_tests PRIVATE nexus_terminals)
+    add_test(NAME terminal_rekey_unit COMMAND nexus_terminal_rekey_tests)
+    set_tests_properties(terminal_rekey_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # A terminal tab with a real shell on a pseudoterminal: a functional test (a process, real time). Its working directory
     # is its own, under the build tree.
     # A stand-in ssh, named ssh in a directory of its own, connects nowhere (fake_ssh.cpp): the test puts it first on the
