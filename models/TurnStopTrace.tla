@@ -18,7 +18,7 @@
 EXTENDS Naturals, Sequences, TLC, TurnStopTraceData
 
 VARIABLES turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, agents, lost, written,
-          delivered, requeued, discarded, missed, i
+          delivered, requeued, discarded, missed, pstop, i
 
 T == INSTANCE TurnStop WITH MaxQueue <- TraceMaxQueue, Fault <- "none", Queues <- TraceQueues
 
@@ -51,7 +51,7 @@ TraceMatches ==
              /\ running = r.running
 
 traceVars == <<turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, agents, lost, written,
-               delivered, requeued, discarded, missed, i>>
+               delivered, requeued, discarded, missed, pstop, i>>
 
 TraceInit == T!Init /\ i = 1
 
@@ -71,6 +71,6 @@ NotHeldAtBoundary == T!NotHeldAtBoundary
 DeliveredOnce == T!DeliveredOnce
 KeepsAgents == T!KeepsAgents
 NotHeldBehindAgents == T!NotHeldBehindAgents
-StopKeepsQueue == T!StopKeepsQueue
+StopClearsQueue == T!StopClearsQueue
 NoSteerDuringQueueTool == T!NoSteerDuringQueueTool
 =============================================================================
