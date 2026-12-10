@@ -537,6 +537,20 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     }
 
+    // Shared exit-redactor fed live from A3 VaultStore (never logs secret values; zeroed on close).
+    shared_redactor_ = std::make_unique<vault::Redactor>();
+    {
+        std::vector<std::string> secret_names;
+        if (vault_->list_secret_names("server", "server", server_pq_id_, secret_names).ok()) {
+            for (const std::string& sname : secret_names) {
+                vault::SecretBytes sval;
+                if (vault_->unwrap_secret("server", "server", sname, server_pq_id_, sval).ok()) {
+                    shared_redactor_->add_secret(sname, sval);
+                }
+            }
+        }
+    }
+
     // A4 + A5: Sandbox Wall Plan (macOS Seatbelt SBPL / Linux Landlock + seccomp)
     const wall::HostCapabilities host_caps = wall::probe_host_wall();
     wall::WallPolicySpec wall_spec;
@@ -636,8 +650,13 @@ void UnifiedServerEngine::close() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (shared_redactor_) {
+        shared_redactor_->clear();
+        shared_redactor_.reset();
     }
     if (store_) {
         (void)store_->close();

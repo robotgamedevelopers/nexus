@@ -96,6 +96,8 @@ public:
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
+    vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
+    const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
@@ -132,6 +134,7 @@ private:
     std::unique_ptr<store::Store> store_;
     std::unique_ptr<vault::VaultStore> vault_;
     vault::PqIdentity server_pq_id_;
+    std::unique_ptr<vault::Redactor> shared_redactor_;
 
     wall::WallPlan wall_plan_;
 
