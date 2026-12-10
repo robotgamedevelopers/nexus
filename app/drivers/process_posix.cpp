@@ -19,15 +19,22 @@ namespace nexus::app::drivers {
 #if !defined(_WIN32)
 namespace {
 
-void ignore_sigpipe_once() {
+Status ignore_sigpipe_once() {
     static std::once_flag flag;
+    static int saved_errno = 0;
     std::call_once(flag, []() {
         struct sigaction sa{};
         sa.sa_handler = SIG_IGN;
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = 0;
-        (void)::sigaction(SIGPIPE, &sa, nullptr);
+        if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+            saved_errno = errno != 0 ? errno : EIO;
+        }
     });
+    if (saved_errno != 0) {
+        return Status::failed("sigaction(SIGPIPE, SIG_IGN) failed: errno " + std::to_string(saved_errno));
+    }
+    return Status::ok();
 }
 
 class PosixHandle final : public ProcessHandle {
@@ -47,7 +54,7 @@ public:
     }
 
     Status write_line(std::string_view line) override {
-        ignore_sigpipe_once();
+        if (Status sig_st = ignore_sigpipe_once(); !sig_st.is_ok()) return sig_st;
         if (in_fd_ < 0) return Status::failed("driver stdin closed");
         if (line.size() > proto::kMaxLineBytes) return Status::refused("line exceeds kMaxLineBytes");
         std::string framed(line);
@@ -178,7 +185,7 @@ public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
         out.reset();
-        ignore_sigpipe_once();
+        if (Status sig_st = ignore_sigpipe_once(); !sig_st.is_ok()) return sig_st;
         if (spec.argv.empty()) return Status::refused("empty launch argv");
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};

@@ -227,6 +227,11 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     }
 
     if (pid == 0) {
+        struct sigaction sa_pipe{};
+        sa_pipe.sa_handler = SIG_DFL;
+        sigemptyset(&sa_pipe.sa_mask);
+        sa_pipe.sa_flags = 0;
+        (void)::sigaction(SIGPIPE, &sa_pipe, nullptr);
         ::close(fail_pipe[0]);
         if (capture_output) {
             ::close(out_pipe[0]);

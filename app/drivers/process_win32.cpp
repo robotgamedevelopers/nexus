@@ -147,6 +147,9 @@ public:
                 return Status::failed("WriteFile to driver stdin failed: win32 error " +
                                       std::to_string(::GetLastError()));
             }
+            if (wrote == 0) {
+                return Status::failed("WriteFile to driver stdin made zero progress");
+            }
             off += static_cast<std::size_t>(wrote);
         }
         return Status::ok();
