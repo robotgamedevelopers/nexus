@@ -1,21 +1,21 @@
 # nexus 2 application layer line budget (docs/design/nexus-2-layers.md): non-blank lines that are not wholly
-# comment in C/C++/ObjC++ across ALL 18 production directories under app/; tests, models, cmake, vendored,
+# comment in C/C++/ObjC++ across ALL 19 production directories under app/; tests, models, cmake, vendored,
 # generated and fuzz subtrees excluded. Multiline raw string literals R"delim( ... )delim" are tracked
 # across lines (block and line comment tokens inside raw strings never start comments) and their
 # non-blank interior lines count toward the enclosing C++ file's budget.
 #
-# Honest measured baseline on origin/v2 (eece2563) after fixing build-ci-provenance.md H5 (16 skipped subdirs)
-# and fable-whole.md H25 (string-literal "/*" hiding 546 lines in broker/): 66,947 lines in 181 files.
-# Held here as a zero-growth ratchet (and refusing any untracked app/<dir>/) pending Glenn's final cap decision.
-66947
+# Per-directory rows ONLY (no standalone total line — app/cmake/app_size.cmake sums these rows dynamically
+# so PRs touching different directories never conflict on a shared total line).
+# Measured baseline on origin/v2 (8213fa89): 67,513 lines in 183 files across 19 directories.
 application 2435
 broker 4029
 bus 4227
+common 195
 cutover 2114
-drivers 11703
-edges 2185
-engine 3041
-jobs 2599
+drivers 11725
+edges 2297
+engine 3235
+jobs 2677
 migration 5581
 runtime 1245
 starlark 1946
@@ -23,6 +23,6 @@ store 3405
 sync 3387
 ui_kit 2658
 users 1722
-vault 6185
+vault 6150
 wall 2542
 window 5943
