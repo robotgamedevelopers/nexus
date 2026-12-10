@@ -59,6 +59,7 @@ runs:
         if ($env:LTO -notin @('ON', 'OFF')) { throw "windows-build: lto is '$($env:LTO)', not ON or OFF" }
         $buildName = if ($env:LTO -eq 'OFF') { 'build-x64' } else { 'build-x64-lto' }
         "NEXUS_LTO=$($env:LTO)" >> $env:GITHUB_ENV
+        & ./.github/msvc-stale-build-dir.ps1 "$caches\$buildName"
         New-Item -ItemType Directory -Force -Path "$caches\$buildName", "$caches\prax-downloads", "$caches\cargo-target", "$root\rustup", "$root\cargo", "$root\tools" | Out-Null
         $rustupHome = "$root\rustup"
         $cargoHome = "$root\cargo"

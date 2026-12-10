@@ -115,6 +115,7 @@ jobs:
           if (-not (Test-Path $cargoTarget) -and (Test-Path "$caches\cargo-target-ui-kit-clang-cl")) {
             Rename-Item -Path "$caches\cargo-target-ui-kit-clang-cl" -NewName "cargo-target-ui-kit"
           }
+          & ./.github/msvc-stale-build-dir.ps1 $dir
           New-Item -ItemType Directory -Force -Path $dir, $cargoTarget | Out-Null
           # Rust and the crates are on the machine already (cache-warm.yml windows-rust); nothing is fetched here.
           & ./.github/windows-rust.ps1 -Mode check
