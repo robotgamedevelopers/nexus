@@ -69,7 +69,13 @@ Bytes serialize_session(const SessionSnapshot& s) {
     }
     o["transcript"] = JsonValue(std::move(ta));
     JsonValue::Array qa;
-    for (const auto& q : s.queue) qa.emplace_back(q);
+    for (const auto& q : s.queue) {
+        JsonValue::Object qo;
+        qo["text"] = q.text;
+        qo["is_peer"] = q.is_peer;
+        qo["is_wake"] = q.is_wake;
+        qa.emplace_back(std::move(qo));
+    }
     o["queue"] = JsonValue(std::move(qa));
     const std::string dump = JsonValue(std::move(o)).dump();
     return Bytes(reinterpret_cast<const std::uint8_t*>(dump.data()),
@@ -139,7 +145,15 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     }
     if (const JsonValue* qa = doc.get("queue"); qa && qa->as_array()) {
         for (const auto& item : *qa->as_array()) {
-            if (const auto* qs = item.as_string()) out.queue.push_back(*qs);
+            if (const auto* qs = item.as_string()) {
+                out.queue.push_back(SessionSnapshot::QueuedPrompt{*qs, /*is_peer=*/true, /*is_wake=*/false});
+            } else if (item.is_object()) {
+                SessionSnapshot::QueuedPrompt qp;
+                qp.text = item.get_str("text").value_or("");
+                qp.is_peer = item.get_bool("is_peer").value_or(true);
+                qp.is_wake = item.get_bool("is_wake").value_or(false);
+                out.queue.push_back(std::move(qp));
+            }
         }
     }
     return Status::ok();
@@ -218,6 +232,7 @@ bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::u
 
 Status DriverSessionManager::recover_from_store(
     const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
+    if (now_ms > 0) last_now_ms_ = now_ms;
     (void)updater_.load_from_store(store_);
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
@@ -528,43 +543,58 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
 Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now_ms,
                                                   std::uint64_t* turn_out) {
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
     if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::ok();
     }
+    const SessionSnapshot::QueuedPrompt& front = rt.snap.queue.front();
     const bool has_fallback =
         account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
-    if ((rt.snap.credits.out() && !has_fallback) ||
-        !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
+    if (rt.snap.credits.out() && !has_fallback) {
         return Status::ok();
     }
-    // Peek front and pop ONLY after open_turn_internal succeeds so zero queued prompts are lost.
-    std::string next_p = rt.snap.queue.front();
-    Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, turn_out);
-    if (!os.is_ok()) return os;
+    // Only automated/peer sends are gated by can_auto_send; a person's prompt is never blocked by it.
+    if ((front.is_peer || front.is_wake) &&
+        !rt.snap.credits.can_auto_send(effective_now, rt.snap.config.harness,
+                                       rt.snap.config.account_has_fallback)) {
+        return Status::ok();
+    }
+    // Pop in memory BEFORE open_turn_internal's single persist_session() so open_turn and the
+    // popped queue commit atomically (zero duplicate-send crash window); restore on failure.
+    SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
     rt.snap.queue.pop_front();
-    return persist_session(rt.snap);
+    Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
+    if (!os.is_ok()) {
+        rt.snap.queue.push_front(std::move(next_p));
+        (void)persist_session(rt.snap);
+        return os;
+    }
+    return Status::ok();
 }
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
-                                           std::uint64_t* turn_out, bool is_peer) {
+                                           std::uint64_t* turn_out, bool is_peer, std::uint64_t now_ms) {
+    if (now_ms > 0) last_now_ms_ = now_ms;
+    const std::uint64_t effective_now = (now_ms > 0) ? now_ms : last_now_ms_;
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
-        rt.snap.queue.push_back(std::move(prompt));
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(prompt), is_peer, false});
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
     }
     if (!rt.snap.queue.empty()) {
         // Never overtake an already-queued prompt: append behind existing entries (FIFO) and drain front.
-        rt.snap.queue.push_back(std::move(prompt));
+        rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(prompt), is_peer, false});
         if (turn_out) *turn_out = 0;
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
-        return drain_queue_internal(rt, 0);
+        return drain_queue_internal(rt, effective_now);
     }
-    return open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
+    return open_turn_internal(rt, std::move(prompt), false, effective_now, turn_out, is_peer);
 }
 
 Status DriverSessionManager::begin_mcp_wait(const std::string& session_id, std::string call_id,
@@ -962,8 +992,13 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
                 return open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
             }
         }
+        if (!wk->prompt.empty()) {
+            rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{wk->prompt, /*is_peer=*/true, /*is_wake=*/true});
+        }
         rt.snap.wake_pending = true;
-        return persist_session(rt.snap);
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) return ps;
+        return drain_queue_internal(rt, now_ms);
     }
     if (const auto* dn = std::get_if<proto::Done>(&msg)) {
         if (dn->usage || dn->session_cost_usd) {
@@ -1035,6 +1070,10 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         if (!ps.is_ok()) return ps;
     } else {
         sync_steer_tracking(rt);
+        if (!rt.snap.queue.empty()) {
+            Status ds = drain_queue_internal(rt, now_ms);
+            if (!ds.is_ok()) return ds;
+        }
     }
 
     const ProcessExit ex = rt.proc->poll_exit();
@@ -1132,6 +1171,7 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
 }
 
 std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint64_t now_ms) {
+    if (now_ms > 0) last_now_ms_ = now_ms;
     std::vector<std::string> woke;
     const std::uint64_t now_s = now_ms / 1000ULL;
     std::vector<std::string> expired_accounts;
@@ -1147,6 +1187,11 @@ std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint6
                 if (ws.is_ok()) woke.push_back(sid);
             } else {
                 (void)persist_session(rt.snap);
+                woke.push_back(sid);
+            }
+        } else if (rt.snap.open_turn == 0 && !rt.snap.queue.empty()) {
+            const std::uint64_t before_turn = rt.snap.open_turn;
+            if (drain_queue_internal(rt, now_ms).is_ok() && rt.snap.open_turn != before_turn) {
                 woke.push_back(sid);
             }
         }

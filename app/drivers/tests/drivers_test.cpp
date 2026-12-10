@@ -2720,7 +2720,7 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
 
         std::uint64_t t1 = 0;
         CHECK(mgr->submit_prompt("s-fifo", "prompt-A", &t1).is_ok());
-        CHECK(mgr->submit_prompt("s-fifo", "prompt-B").is_ok());
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-B", nullptr, /*is_peer=*/true).is_ok());
         CHECK(mgr->session("s-fifo")->queue.size() == 1);
 
         // End turn 1 with RateLimit (no resets_at) so open_turn == 0, driver_down == false, queue == ["prompt-B"].
@@ -2728,19 +2728,20 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
         rl.cause = "rate limited";
         rl.turn = 1;
         rl.code = proto::ErrorCode::RateLimit;
+        rl.resets_at = 2ULL; // 2000ms
         host.enqueue_stdout_all(proto::encode_driver_message(rl));
         CHECK(mgr->poll_session("s-fifo", 0, 1000ULL).is_ok());
         CHECK(mgr->session("s-fifo")->open_turn == 0);
         CHECK(!mgr->session("s-fifo")->driver_down);
         CHECK(mgr->session("s-fifo")->queue.size() == 1);
 
-        // Submit prompt-C: MUST NOT overtake prompt-B! prompt-B opens turn 2, prompt-C waits in queue.
+        // Submit prompt-C after throttle clears (3000ms): MUST NOT overtake prompt-B! prompt-B opens turn 2, prompt-C waits in queue.
         std::uint64_t tc = 99;
-        CHECK(mgr->submit_prompt("s-fifo", "prompt-C", &tc).is_ok());
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-C", &tc, false, 3000ULL).is_ok());
         CHECK(tc == 0);
         CHECK(mgr->session("s-fifo")->open_turn == 2);
         CHECK(mgr->session("s-fifo")->queue.size() == 1);
-        CHECK(mgr->session("s-fifo")->queue.front() == "prompt-C");
+        CHECK(mgr->session("s-fifo")->queue.front().text == "prompt-C");
         CHECK(sent.size() == 2);
         CHECK(sent[1].find("prompt-B") != std::string::npos);
 
@@ -2749,7 +2750,7 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
         d2.turn = 2;
         d2.outcome = proto::Outcome::Ok;
         host.enqueue_stdout_all(proto::encode_driver_message(d2));
-        CHECK(mgr->poll_session("s-fifo", 0, 2000ULL).is_ok());
+        CHECK(mgr->poll_session("s-fifo", 0, 4000ULL).is_ok());
         CHECK(mgr->session("s-fifo")->open_turn == 3);
         CHECK(mgr->session("s-fifo")->queue.empty());
         CHECK(sent.size() == 3);
@@ -2792,11 +2793,195 @@ void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
             if (kind == 0) CHECK(snap->sign_in_held);
             if (kind == 1) CHECK(snap->credits.out());
             CHECK(snap->queue.size() == 1);
-            CHECK(snap->queue.front() == "prompt-B");
+            CHECK(snap->queue.front().text == "prompt-B");
         }
     }
 
     std::printf("  PASS test_h10_queue_drains_on_error_and_fifo_no_overtake\n");
+}
+
+
+void test_h10_ratelimit_drain_wake_preserve_and_peer_flag() {
+    // 1. RateLimit with resets_at: queued peer prompt drains once clock advances past resets_at.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-rl-expire", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-rl";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-rl", "prompt-A").is_ok());
+        CHECK(mgr->submit_prompt("s-rl", "peer-B", nullptr, /*is_peer=*/true).is_ok());
+
+        proto::Error rl;
+        rl.cause = "rate limited";
+        rl.turn = 1;
+        rl.code = proto::ErrorCode::RateLimit;
+        rl.resets_at = 5ULL; // 5s = 5000ms
+        host.enqueue_stdout_all(proto::encode_driver_message(rl));
+        CHECK(mgr->poll_session("s-rl", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-rl")->open_turn == 0);
+        CHECK(mgr->session("s-rl")->queue.size() == 1);
+
+        // Before resets_at: peer prompt stays queued.
+        (void)mgr->check_reset_auto_wakes(4000ULL);
+        CHECK(mgr->session("s-rl")->open_turn == 0);
+        CHECK(mgr->session("s-rl")->queue.size() == 1);
+
+        // After resets_at (6000ms > 5000ms): queued peer prompt MUST drain!
+        (void)mgr->check_reset_auto_wakes(6000ULL);
+        CHECK(mgr->session("s-rl")->open_turn == 2);
+        CHECK(mgr->session("s-rl")->open_turn_is_peer);
+        CHECK(mgr->session("s-rl")->queue.empty());
+        CHECK(sent.size() == 2 && sent[1].find("peer-B") != std::string::npos);
+    }
+
+    // 2. proto::Wake with non-empty queue preserves wake text behind queued prompts (never drops it).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-wake-q", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-wk";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-wk", "prompt-A").is_ok());
+        CHECK(mgr->submit_prompt("s-wk", "prompt-B").is_ok());
+
+        proto::Wake wk;
+        wk.prompt = "wake-payload-42";
+        host.enqueue_stdout_all(proto::encode_driver_message(wk));
+        CHECK(mgr->poll_session("s-wk", 0, 1000ULL).is_ok());
+
+        // Finish turn 1 -> prompt-B drains as turn 2; wake-payload-42 stays queued behind it.
+        proto::Done d1; d1.turn = 1; d1.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d1));
+        CHECK(mgr->poll_session("s-wk", 0, 2000ULL).is_ok());
+        CHECK(mgr->session("s-wk")->open_turn == 2);
+        CHECK(sent.size() == 2 && sent[1].find("prompt-B") != std::string::npos);
+
+        // Finish turn 2 -> wake-payload-42 drains as turn 3!
+        proto::Done d2; d2.turn = 2; d2.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        CHECK(mgr->poll_session("s-wk", 0, 3000ULL).is_ok());
+        CHECK(mgr->session("s-wk")->open_turn == 3);
+        CHECK(mgr->session("s-wk")->open_turn_is_wake);
+        CHECK(sent.size() == 3 && sent[2].find("wake-payload-42") != std::string::npos);
+    }
+
+
+    // 3. Person prompt is NOT blocked by can_auto_send during RateLimit; peer prompt IS blocked.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-person-rl", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-prl";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        CHECK(mgr->submit_prompt("s-prl", "prompt-A", nullptr, false, 1000ULL).is_ok());
+        CHECK(mgr->submit_prompt("s-prl", "person-B", nullptr, false, 1000ULL).is_ok());
+
+        // RateLimit with future resets_at=50s holds automated sends at now=1000ms.
+        proto::Error rl;
+        rl.cause = "rate limited"; rl.turn = 1;
+        rl.code = proto::ErrorCode::RateLimit; rl.resets_at = 50ULL;
+        host.enqueue_stdout_all(proto::encode_driver_message(rl));
+        CHECK(mgr->poll_session("s-prl", 0, 1000ULL).is_ok());
+
+        // Person prompt-B is NOT gated by can_auto_send, so poll_session drains it immediately!
+        CHECK(mgr->session("s-prl")->open_turn == 2);
+        CHECK(!mgr->session("s-prl")->open_turn_is_peer);
+        CHECK(mgr->session("s-prl")->queue.empty());
+        CHECK(sent.size() == 2 && sent[1].find("person-B") != std::string::npos);
+    }
+
+    // 4. Atomic pop-before-open (zero duplicate-send crash window) AND is_peer preserved across persist/reload.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h10-atomic", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+            SessionConfig cfg;
+            cfg.session_id = "s-atom";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+            CHECK(mgr->submit_prompt("s-atom", "prompt-A", nullptr, false).is_ok());
+            CHECK(mgr->submit_prompt("s-atom", "peer-B", nullptr, true).is_ok());
+            CHECK(mgr->submit_prompt("s-atom", "person-C", nullptr, false).is_ok());
+            CHECK(mgr->session("s-atom")->queue.size() == 2);
+            CHECK(mgr->session("s-atom")->queue[0].is_peer);
+            CHECK(!mgr->session("s-atom")->queue[1].is_peer);
+
+            // End turn 1 -> peer-B pops atomically into turn 2; person-C remains at queue[0].
+            proto::Done d1; d1.turn = 1; d1.outcome = proto::Outcome::Ok;
+            host.enqueue_stdout_all(proto::encode_driver_message(d1));
+            CHECK(mgr->poll_session("s-atom", 0, 1000ULL).is_ok());
+            CHECK(mgr->session("s-atom")->open_turn == 2);
+            CHECK(mgr->session("s-atom")->open_turn_is_peer);
+            CHECK(mgr->session("s-atom")->queue.size() == 1);
+
+            // Simulate crash right after turn 2 persisted: on reload, peer-B must NOT be in queue!
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h10-atomic", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(DriverSessionManager::open(*store2, host2, "g-h10", "/srv", mgr2).is_ok());
+        const auto* snap = mgr2->session("s-atom");
+        CHECK(snap != nullptr);
+        CHECK(snap->queue.size() == 1);
+        CHECK(snap->queue.front().text == "person-C");
+        CHECK(!snap->queue.front().is_peer);
+    }
+
+    std::printf("  PASS test_h10_ratelimit_drain_wake_preserve_and_peer_flag\n");
 }
 
 } // namespace
@@ -2832,6 +3017,7 @@ int main(int argc, char** argv) {
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h10_queue_drains_on_error_and_fifo_no_overtake();
+        test_h10_ratelimit_drain_wake_preserve_and_peer_flag();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
