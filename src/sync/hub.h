@@ -628,14 +628,30 @@ public:
     // queue; /close all keeps its own design (docs/merge.md). The server log says what it did.
     // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
     // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
-    // fresh one made for it when there is none, and given there as any message is, so friends' mail is never lost
-    // on either path (models/BusMail.tla NoLoss; Johnny's review of #1223, the coordinator's decision, 2026-12-09).
-    // /stop all carries none: there they stay in their open session (blankDriverState).
+    // fresh one made for it when there is none, so friends' mail is never lost on either path (models/BusMail.tla
+    // NoLoss; Johnny's review of #1223, 2026-12-09). /stop all carries none: there they stay in their open session
+    // (blankDriverState). Both paths also stop the AI (setStopped; Glenn, 2026-12-09 evening, "stay stopped."), which
+    // supersedes #1223's "given there as any message is": friends' mail is held, on both paths, until the person
+    // prompts the AI (models/StopGrey.tla MailKept, NoTurnWhileStopped).
     struct CarriedMail {
         std::string prompt;     // as the driver was to be written it
         std::string display;    // its Bus entry's text, as the closed session showed it
     };
     void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {});
+    // Stay stopped (sync/stop_rule.h; models/StopGrey.tla stoppedAI; Glenn, 2026-12-09 evening ET: "When I go /stop I
+    // want everything to end. No timers. Don't wake up unless I talk to you. Also, I don't want other AIs to wake up
+    // that AI on messaging." / "stay stopped."). Whether AI `ai` is stopped: from the person's stop (Command-Escape,
+    // /stop, /stop all, its last session tab closed) until the person's own prompt to it (a send, a queue, an empty
+    // Enter, a limit's choice). Kept in the store as an applied key, "nexus:stopped:<ai>", stopped while its count is
+    // odd, so a server that starts again finds it stopped. While it is stopped nothing but the person opens a turn of
+    // it: holdReason holds other AIs' messages and every wake for it, telling their senders why; its driver writes
+    // nothing that waits (Supervisor::Config::stopped); no goal reminder goes; and only what runs shows at work.
+    bool stopped(const std::string& ai) const;
+    // Stop AI `ai`, or end its stop (`on` false), as `why` (for the log). Changes nothing when it already is so.
+    // The hub holds it from that moment, the store's record or not: a failed write is logged as an error and written
+    // again on each of the server's passes (deliverHeld), so a stop never drops held work and the person's prompt is
+    // never left behind a stop the store kept.
+    void setStopped(const std::string& ai, bool on, const std::string& why);
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
     // The mail held is read from the store first, so the ledger is whole from a server's first moment.
@@ -764,9 +780,10 @@ public:
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
     bool setActivity(SessionId id, Activity activity, std::uint32_t agents = 0);
-    // Whether session `id` has an active one-shot self-wake, unreleased ledger ownership, or file job waiting while no
-    // turn runs: shown as Working while credits are available, and yields to Idle + the "Out of credits" bubble when out.
-    bool setWaiting(SessionId id, bool waiting);
+    // Whether session `id` has work only pending while no turn runs (`waiting`: an active one-shot self-wake, unreleased
+    // ledger ownership), and work that runs (`running`: a file job). What runs shows as Working; what is only pending
+    // shows as Working only as sync::pendingShowsWork allows: not while the AI is stopped, not while out of credits.
+    bool setWaiting(SessionId id, bool waiting, bool running = false);
 
     // Whether the AI of session `id` is out of credits now (sync/sessions.h Credits, server/credits.h), as its
     // supervisor works it out: in memory only, not out until set. A session the store does not hold has none (false).
@@ -1272,7 +1289,21 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
-    std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake, ledger own, or file job
+    std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake or ledger own (pending)
+    std::set<SessionId> running_;            // sessions with a file job running (live)
+    // The person's last stop from each window (client) as the hub took it: its action number, its session, and whether
+    // the AI was stopped before it. An archive sends a stop and then its close (sync::closeActions): a close that
+    // leaves the AI another session puts the stop back as it was, since closing one tab of several stops no AI.
+    struct LastStop {
+        std::uint64_t num = 0;
+        SessionId session = 0;
+        bool wasStopped = false;
+    };
+    std::map<std::string, LastStop> lastStop_;
+    std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
+    std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
+    bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure
+    void writeStops();                           // each one unwritten, again
     std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)
     std::set<SessionId> driverRestarted_;    // sessions whose driver restarted, awaiting returnSummary availability restore
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,

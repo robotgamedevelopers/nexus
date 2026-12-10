@@ -3189,7 +3189,7 @@ void testCreditsAtStart() {
     CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
     CHECK(s.creditsHeld() && s.held() && o.commands.empty());
     CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
-    CHECK(s.shownActivity() == sync::Activity::Idle);  // the bubble is the one status: no red (NoCursorWhileOut)
+    CHECK(s.shownActivity() == sync::Activity::Idle);  // the bubble is the one status: no red (GreyWhileOut)
     // A prompt of the server's (a bus message): not taken.
     o = s.prompt("from the bus", kStart + 1, false);
     CHECK(o.effects.empty() && o.commands.empty());
@@ -3586,6 +3586,158 @@ void testCreditsCursor() {
     const sync::Credits before = s.credits();
     s.resetContext(false, kStart + 3);
     CHECK(s.credits() == before && s.credits().out && s.shownActivity() != sync::Activity::Down);
+}
+
+// Stay stopped (Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up
+// unless I talk to you." / "stay stopped."): the person's plain stop (Command-Escape, /stop) drops no wake. The stop
+// with no turn open that ends the harness's own work keeps a wake held through a credits hold, and the one with a
+// limit's wake pending keeps that: both are held while the AI is stopped, past the reset time, and none opens a turn.
+// The person's prompt ends the stop and opens the next turn, the held wake given in it (the driver gives that turn
+// what it held), and the person's own prompt takes the place of the limit's "go on" (prompt()). The blank slate still cancels both
+// (Supervisor::blankSlate; models/StopGrey.tla NoTurnWhileStopped).
+void testStopKeepsWakesHeld() {
+    std::uint64_t wall = 1796090000ull * 1000;
+    bool stopped = false;
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    c.wallMs = [&wall] { return wall; };
+    c.stopped = [&stopped] { return stopped; };
+    // The stop with no turn open and the harness's work still running: a held wake stays held.
+    {
+        Output o;
+        Supervisor kept(c, {}, kStart, &o);
+        kept.prompt("go", kStart);
+        kept.message(Hello{1, "h"}, kStart);
+        kept.message(Busy{true}, kStart);
+        kept.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        kept.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        kept.rotationExhausted();
+        kept.message(Wake{"1 sub-agent finished:\n- a: done"}, kStart + 1);
+        CHECK(kept.wakeHeld() && kept.creditsHeld());
+        stopped = true;     // the hub's stop comes first (Hub::applyMessage), then the supervisor's
+        const Output stopOut = kept.stop(kStart + 2);
+        CHECK(written(stopOut) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
+        CHECK(kept.wakeHeld());
+        // Past the reset time, still stopped: nothing opens a turn, the wake stays held, the pip is grey.
+        wall = 1796090500ull * 1000;
+        kept.message(Busy{false}, kStart + 3);
+        kept.tick(kStart + 4);
+        CHECK(kept.state().openTurn == 0 && kept.wakeHeld());
+        CHECK(kept.shownActivity() == sync::Activity::Idle);
+        // The person's prompt ends the stop and opens the turn, the person's words its prompt; the held wake is given
+        // in it (writeNext: the driver gives the turn the person's prompt opens what it held).
+        stopped = false;
+        const Output back = kept.prompt("back", kStart + 5);
+        CHECK(kept.state().openTurn == 2 && !kept.wakeHeld());
+        bool sentBack = false;
+        for (const ServerMessage& m : written(back))
+            if (const auto* send = std::get_if<driver::Send>(&m)) sentBack = send->prompt == "back";
+        CHECK(sentBack);
+    }
+    // The stop with no turn open and a limit's wake pending (work the limit interrupted, out at the start): kept.
+    {
+        wall = 1796090000ull * 1000;
+        stopped = false;
+        sync::DriverState was;
+        was.nextTurn = 5;
+        was.working = true;
+        Config at = c;
+        at.outAtStart = sync::Credits{true, 1796090400, "first"};
+        Output o;
+        Supervisor s(at, was, kStart, &o);
+        CHECK(s.limitWake() && s.held());
+        stopped = true;
+        s.stop(kStart + 1);
+        CHECK(s.limitWake());
+        // Past the reset time, still stopped: the wake opens nothing, and nothing starts.
+        wall = 1796090500ull * 1000;
+        o = s.tick(kStart + 2);
+        CHECK(o.commands.empty() && s.state().openTurn == 0 && s.limitWake());
+        CHECK(s.shownActivity() == sync::Activity::Idle);
+        // The person's prompt ends the stop and goes: the driver starts for it, and it takes the place of the held
+        // "go on" (owed since the restart) and of the limit's wake (prompt(); ResumeInterrupted.tla
+        // PersonStopNotResumed).
+        stopped = false;
+        o = s.prompt("hello", kStart + 3);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        CHECK(!s.limitWake());
+        CHECK(s.state().waiting == std::vector<std::string>{"hello"});
+    }
+}
+
+// The person's prompt is never stranded (Johnny's walk of #1272): one that finds the AI still stopped (the hub could not
+// end the stop) still opens its turn; nothing held is dropped for it, the limit's wake and a held "go on" kept until the
+// stop has really ended, then superseded together.
+void testPersonPromptWhileStopped() {
+    bool stopped = true;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    sync::DriverState was;
+    was.nextTurn = 5;
+    was.working = true;          // a "go on" owed since the restart, held while stopped
+    Output o;
+    Supervisor s(c, was, kStart, &o);
+    CHECK(o.commands.empty() && s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    o = s.prompt("hello", kStart + 1);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    s.message(Hello{1, "h"}, kStart + 2);
+    CHECK(s.state().openTurn == 5);
+    // The person's words opened it; the "go on" still waits, kept while the stop holds.
+    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+}
+
+// What a stopped turn gives back (Johnny's walk of #1272): written into the turn and never taken in, then the person's
+// stop. Only what is positively the person's (typed or queued in their tab) goes, at the front, in its own order, and
+// opens the next turn; another AI's message and a goal's command stay held behind it while the AI is stopped
+// (models/StopGrey.tla NoTurnWhileStopped, witness WStopGreyPeerGivenBack).
+void testStopGivesBackThePersonsOnly() {
+    bool stopped = false;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    const auto sentPrompt = [](const Output& o) {
+        std::string prompt;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) prompt = send->prompt;
+        return prompt;
+    };
+    // Another AI's message, then the person's, both written into the turn; the stop lands before either is taken.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.bus("Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note", kStart + 2);
+        s.steer("the person's words", kStart + 3);
+        s.message(driver::Queue{1, {1, 2}, {}}, kStart + 3);     // both answered: queued, neither taken in
+        stopped = true;
+        s.stop(kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(s.state().openTurn == 2);
+        CHECK(sentPrompt(o) == "the person's words");
+        CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
+        // The next turn's end: bo's message stays held, the AI still stopped.
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6);
+        CHECK(s.state().openTurn == 0 && s.state().waiting.size() == 1);
+        stopped = false;
+    }
+    // A goal's command written into the turn, given back while stopped: held, no turn.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.steer("/goal finish the port", kStart + 2, true);
+        s.message(driver::Queue{1, {1}, {}}, kStart + 2);
+        stopped = true;
+        s.stop(kStart + 3);
+        s.message(Settled{1, false}, kStart + 4);
+        s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(s.state().openTurn == 0);
+        CHECK(s.state().waiting == std::vector<std::string>{"/goal finish the port"});
+        stopped = false;
+    }
 }
 
 void testCreditsSwitch() {
@@ -4846,6 +4998,9 @@ const Group kGroups[] = {
     {"credits_switch", testCreditsSwitch},
     {"account_switched", testAccountSwitched},
     {"credits_cursor", testCreditsCursor},
+    {"stop_keeps_wakes_held", testStopKeepsWakesHeld},
+    {"person_prompt_while_stopped", testPersonPromptWhileStopped},
+    {"stop_gives_back_the_persons_only", testStopGivesBackThePersonsOnly},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

@@ -337,7 +337,8 @@ std::string Hub::mergeWait(SessionId id) {
         return "its child agents are running" + archive;
     // Messages held for it are never waited on: they go with it to the new session (mergeArchive).
     if (!s->queue.empty()) return "prompts are queued in it" + archive;
-    if (activity == Activity::Working || waiting_.contains(id)) return "its background work is running" + archive;
+    if (activity == Activity::Working || waiting_.contains(id) || running_.contains(id))
+        return "its background work is running" + archive;
     return {};
 }
 

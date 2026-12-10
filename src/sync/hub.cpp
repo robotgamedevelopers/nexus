@@ -3,6 +3,7 @@
 #include "accounts/way_out.h"
 #include "sync/bus_envelope.h"
 #include "sync/notes.h"
+#include "sync/stop_rule.h"
 #include "sync/bus_peer.h"
 #include "sync/tab_sessions.h"
 #include "policy/session.h"
@@ -474,8 +475,13 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         // a hub alone runs none.
         return counted(action, describe(action) + ": this server runs no terminals", why, client);
     }
-    if (action.kind == ActionKind::ResolveLimit)
+    if (action.kind == ActionKind::ResolveLimit) {
+        // The person's choice after a limit is their act in the window: it ends the AI's stop (stopped()).
+        if (!client.empty())
+            if (const StoredSession* s = store_.find(action.session))
+                setStopped(s->info.aiName, false, "the person's choice after a limit");
         return resolveLimit(action, why, client);
+    }
     if (action.kind == ActionKind::Close) {
         // The person closing the AI's last open session tab (Command-W, a confirmed /close) is the blank slate
         // (blankSlate); one tab of several is the close alone. /close all and /merge close their sessions themselves
@@ -494,6 +500,9 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
                 carried.push_back(CarriedMail{prompt, std::move(display)});
             }
         }
+        const auto stop = lastStop_.find(client);
+        const std::optional<LastStop> before = stop != lastStop_.end() && stop->second.session == action.session &&
+            stop->second.num + 1 == action.num ? std::optional<LastStop>(stop->second) : std::nullopt;
         if (!closeSession(action, why, client)) return false;
         const std::vector<SessionId> left = store_.ids();
         const bool open = std::any_of(left.begin(), left.end(), [&](SessionId id) {
@@ -501,6 +510,9 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
             return s != nullptr && s->info.aiName == ai;
         });
         if (!ai.empty() && ai != kPrimaryChat && !open) blankSlate(ai, carried);
+        // One tab of several closed: the archive's own stop just before it (sync::closeActions) stopped that session's
+        // turn, never the AI, which is put back as it was (stay stopped is set by the last tab, /stop and Esc alone).
+        else if (open && before) setStopped(ai, before->wasStopped, "one of its session tabs closed");
         return true;
     }
     if (action.kind == ActionKind::Load)
@@ -511,6 +523,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         const StoredSession* session = store_.find(action.session);
         if (session == nullptr)
             return counted(action, "no session " + std::to_string(action.session) + ": nothing is taken", why, client);
+        // The person's empty Enter is their prompt to the AI: it ends the AI's stop (stopped()).
+        if (!client.empty()) setStopped(session->info.aiName, false, "the person's empty Enter");
         return takeQueueAction(action, *session, why, client);
     }
     if (action.kind >= ActionKind::AddAccount) {
@@ -542,6 +556,10 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         typed_[session->info.aiName] = goalClock_();
         friendsChanged();
         const auto start = action.text.find_first_not_of(" \t\r\n");
+        // The person's prompt ends the AI's stop (stopped()) before the notes are weighed, so they ride on the turn
+        // it opens; a slash command is weighed in applyMessage, where its kind is known (/stop is a stop).
+        if (start != std::string::npos && action.text[start] != '/')
+            setStopped(session->info.aiName, false, "the person's prompt");
         if (action.kind == ActionKind::Send && (start == std::string::npos || action.text[start] != '/') &&
                 notesGivable(action.session)) {
             if (wasDirty) observeFriends();
@@ -684,6 +702,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     sessionUsage_.erase(id);
     activity_.erase(id);
     waiting_.erase(id);
+    running_.erase(id);
     turnOpen_.erase(id);
     driverRestarted_.erase(id);
     activitySince_.erase(id);
@@ -1704,6 +1723,10 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     // when it is back; a nexus AI's is held below, by holdReason.
     if (!native && presenceOf(recipient).duty == Duty::Off)
         return refuse(recipient + " is off duty; the message stays in its inbox and is delivered when it is back.");
+    // Stopped by the person (stopped()): as off duty, it stays in the bus inbox until the person prompts the AI.
+    if (!native && !opensByItself(stopped(recipient)))
+        return refuse(recipient + " is stopped by the person; the message stays in its inbox and is delivered once the "
+                      "person prompts " + recipient + ".");
     SessionId sessionId = target;
     for (const auto& s : state_.sessions()) {
         if (sessionId) break;
@@ -1990,6 +2013,12 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     const auto* session = store_.find(id);
     if (!session || !accounts_) return {};
     const auto& name = session->info.aiName;
+    // Stopped by the person (stopped(); Glenn, 2026-12-09: "I don't want other AIs to wake up that AI on messaging"):
+    // held, never lost, until the person prompts it, its sender told so (models/StopGrey.tla NoTurnWhileStopped).
+    if (!opensByItself(stopped(name)))
+        return "STOPPED: the person stopped " + name + ", so nexus holds every message and wake for " + name +
+               " and opens no turn for it; nexus gives it to " + name + " once the person prompts " + name +
+               ". There is no need to send it again.";
     // Off duty, as the AI itself said (nexus_duty; docs/coming-back.md): held until it is back, its sender told so.
     if (const auto presence = presenceOf(name); presence.duty == Duty::Off)
         return name + " is " + presenceLine(presence, goalClock_()) + "; nexus gives it to " + name +
@@ -2013,6 +2042,7 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
 }
 
 bool Hub::deliverHeld() {
+    writeStops();       // a stop's record the store refused, written again each pass (writeStop)
     readHeld();
     if (!responder_) return false;
     bool any = false;
@@ -2212,6 +2242,9 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
                    (reason.empty() ? "It goes to " + name + " now." : reason);
         }
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
+        if (s != nullptr && !opensByItself(stopped(name)))
+            line += " STOPPED: the person stopped " + name + ", so that turn opens only once the person prompts " +
+                    name + ". There is no need to send it again.";
         if (store_.applied(againKey(session, id)))
             line += " A restart of nexus cut the turn it was written in, so " + name + " may not have read it; nexus "
                     "gives it again.";
@@ -2668,6 +2701,15 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     // The person's prompt: an AI the health check shows not ready is checked again, as far as its provider
     // (ReadinessBook::prompted), never on a clock.
     if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) prompted_.insert(session.info.aiName);
+    // Stay stopped (stopped(); models/StopGrey.tla Stop, Prompt): the person's stop (Command-Escape, /stop, the stop an
+    // archive sends first) stops the AI; the person's own prompt, and only that, ends its stop, before it goes to the
+    // driver, so that it opens the turn. A goal's reminder is no prompt of the person's.
+    if (kind == ActionKind::Stop) {
+        lastStop_[client] = LastStop{action.num, action.session, stopped(ai)};
+        setStopped(ai, true, client.empty() ? "a stop-turn" : "the person's stop");
+    } else if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) {
+        setStopped(ai, false, "the person's prompt");
+    }
     std::vector<SessionChange> changes;
     // Friend notes ride on a prompt that goes to the driver as it is (not one the message policy rewrote or queued):
     // the driver gets them after the person's text, the transcript shows them as their own entry above it.
@@ -2833,8 +2875,11 @@ bool Hub::serveGoals() {
         const auto contains = [&](const auto& list) { return std::find(list.begin(), list.end(), text) != list.end(); };
         // Off duty (docs/coming-back.md): the reminder is skipped, and the next comes at its time.
         const bool waiting = contains(session->driver.waiting) || contains(session->queue);
-        if (waiting || presenceOf(session->info.aiName).duty == Duty::Off) {
-            logGoal(waiting ? "reminder passed over (the goal is already waiting)" : "reminder passed over (off duty)",
+        // Stopped by the person (stopped()): no reminder opens a turn; the next comes at its time.
+        const bool held = !opensByItself(stopped(session->info.aiName));
+        if (waiting || held || presenceOf(session->info.aiName).duty == Duty::Off) {
+            logGoal(waiting ? "reminder passed over (the goal is already waiting)"
+                    : held ? "reminder passed over (stopped by the person)" : "reminder passed over (off duty)",
                     id, session->info.aiName, text.size());
             auto info = session->info;
             info.goalNextMs = now + kGoalIntervalMs;
@@ -5264,11 +5309,12 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     return true;
 }
 
-bool Hub::setWaiting(SessionId id, bool waiting) {
+bool Hub::setWaiting(SessionId id, bool waiting, bool running) {
     if (store_.find(id) == nullptr) {
         return false;
     }
-    const bool changed = waiting ? waiting_.insert(id).second : waiting_.erase(id) != 0;
+    bool changed = waiting ? waiting_.insert(id).second : waiting_.erase(id) != 0;
+    changed = (running ? running_.insert(id).second : running_.erase(id) != 0) || changed;
     if (!changed) {
         return false;
     }
@@ -5545,8 +5591,11 @@ void Hub::refresh(SessionId id) {
     const Activity supActivity = activity == activity_.end() ? Activity::Idle : activity->second.first;
     // While a turn or child agent actually runs in the supervisor (Busy or Working), hide the "Out of credits" bubble
     // so the window shows the blue working strip as it tries (models/OutOfCredits.tla ShowsOut, TryingIsBlue).
-    // Passive session waits (`waiting_`: one-shot self-wakes, unreleased ledger ownership, file jobs) show Working only
-    // while not out of credits, so hitting a usage limit returns at once to Idle with the "Out of credits" bubble.
+    // A file job that runs (`running_`) shows Working. Passive session waits (`waiting_`: one-shot self-wakes,
+    // unreleased ledger ownership) are only pending: they show Working as the one rule allows (sync::pendingShowsWork;
+    // models/StopGrey.tla PendingShows), never while the AI is stopped (Glenn, 2026-12-09, "stay stopped."; Stella's
+    // "working, pips 1" for hours after a /stop, re-98c75c88) and never while out of credits, so hitting a usage limit
+    // returns at once to Idle with the "Out of credits" bubble.
     const bool trying = supActivity == Activity::Busy || supActivity == Activity::Working;
     view.credits = trying ? Credits{} : rawCredits(id, stored->info.account);
     view.activity = supActivity;
@@ -5556,7 +5605,9 @@ void Hub::refresh(SessionId id) {
     if (view.activity == Activity::Idle) {
         const auto h = health_.find(stored->info.aiName);
         if (h != health_.end() && h->second.readiness == Readiness::NotReady) view.activity = Activity::Down;
-        else if (!view.credits.out && waiting_.contains(id)) view.activity = Activity::Working;
+        else if (running_.contains(id) ||
+                 (waiting_.contains(id) && pendingShowsWork(stopped(stored->info.aiName), view.credits.out)))
+            view.activity = Activity::Working;
     }
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
     view.compacting = compacting_.contains(id);
@@ -5736,7 +5787,56 @@ Presence Hub::presenceOf(const std::string& ai) const {
 
 namespace {
 std::string freshPrefix(SessionId id) { return "nexus:fresh:" + std::to_string(id) + ":"; }
+std::string stoppedKey(const std::string& ai) { return "nexus:stopped:" + ai; }
 } // namespace
+
+bool Hub::stopped(const std::string& ai) const {
+    if (ai.empty()) return false;
+    // What the hub holds in this run, the store's record or not (setStopped); else the store's, as a start finds it.
+    if (const auto it = stopIntent_.find(ai); it != stopIntent_.end()) return it->second;
+    return store_.applied(stoppedKey(ai)) % 2 == 1;
+}
+
+bool Hub::writeStop(const std::string& ai) {
+    const auto it = stopIntent_.find(ai);
+    if (it == stopIntent_.end()) return true;
+    const std::string key = stoppedKey(ai);
+    if ((store_.applied(key) % 2 == 1) == it->second) {
+        stopUnwritten_.erase(ai);
+        return true;
+    }
+    std::string failed;
+    if (!storeCommit(0, {}, key, store_.applied(key) + 1, &failed)) {
+        // Never silent: the stop holds in this run all the same, and its record is written again (writeStops).
+        if (stopUnwritten_.insert(ai).second && quietLog_)
+            quietLog_("ERROR: " + ai + ": " + (it->second ? "its stop" : "the end of its stop") + " was not written to "
+                      "the store (" + failed + "); it holds in this run, and nexus writes it again until the store "
+                      "takes it; a server that starts again before then finds " + ai +
+                      (it->second ? " not stopped" : " stopped"));
+        return false;
+    }
+    stopUnwritten_.erase(ai);
+    return true;
+}
+
+void Hub::writeStops() {
+    for (const std::string& ai : std::vector<std::string>(stopUnwritten_.begin(), stopUnwritten_.end())) writeStop(ai);
+}
+
+void Hub::setStopped(const std::string& ai, bool on, const std::string& why) {
+    if (ai.empty() || stopped(ai) == on) return;
+    // The hub's state first, so that neither a stop nor the person's prompt depends on the record's write: a stop
+    // whose record failed still holds what it holds, and the person's prompt still ends it (Johnny's walk of #1272).
+    stopIntent_[ai] = on;
+    writeStop(ai);
+    if (quietLog_)
+        quietLog_(ai + (on ? ": stopped (" + why + "): nothing but the person's prompt opens a turn of it; its wakes and "
+                             "other AIs' messages are held"
+                           : ": its stop ended (" + why + "): what was held for it goes now"));
+    friendsChanged();
+    for (const SessionId id : store_.ids())
+        if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai) refresh(id);
+}
 
 std::uint64_t Hub::conversationStart(SessionId id) const {
     std::uint64_t start = 0;
@@ -5757,6 +5857,9 @@ void Hub::markFresh(SessionId id) {
 }
 
 void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried) {
+    // A stop of the AI first (stopped()): nothing given below, and nothing after, opens a turn of it until the person
+    // prompts it (Glenn, 2026-12-09 evening: "stay stopped."; models/StopGrey.tla BlankIsStopped).
+    setStopped(ai, true, "the blank slate");
     std::vector<SessionId> sessions;
     // A merge's summary pass is the merge's, not the AI's work: it runs on, and the merge completes (docs/merge.md).
     for (const SessionId id : store_.ids())
@@ -5801,7 +5904,8 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
     if (carried.empty()) return;
     // Friends' mail carried onto the session that remains: the AI's open session, else a fresh one made now (the
     // window's ensure that follows then makes none). Each is given as Hub::sendBus gives one: held while the AI
-    // cannot take it, else to its driver, its Bus entry in the transcript, its receipt in the same step.
+    // cannot take it, which it cannot now, stopped as it is (holdReason), else to its driver, where it waits too
+    // (Supervisor::Config::stopped); its Bus entry in the transcript, its receipt in the same step.
     SessionId to = 0;
     for (const auto& v : state_.sessions())
         if (to == 0 && v->info.aiName == ai && !mergePass(v->id)) to = v->id;

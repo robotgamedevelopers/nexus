@@ -82,6 +82,46 @@
 (* (broker_tools.sweep_ssh_jobs, broker.ts sweepSshJobs) releases one whose *)
 (* job has ended, at each turn's start and end and every 10 minutes while *)
 (* any is held: weakly fair here. One declaration a session, for size.    *)
+(*                                                                         *)
+(* Stay stopped (Glenn, 2026-12-09 evening ET: "When I go /stop I want     *)
+(* everything to end. No timers. Don't wake up unless I talk to you. Also, *)
+(* I don't want other AIs to wake up that AI on messaging. I want to be    *)
+(* able to say -- stop this AI now." / "stay stopped." / "this way AIs     *)
+(* aren't wasting tokens and time when there is nothing to do."; and       *)
+(* 2026-12-10, of an AI out of credits: "I always want to see the grey     *)
+(* pip, even if out of credits."; "if an AI is waiting on a process or     *)
+(* some job actively, they should stay blue for the duration of that       *)
+(* wait."). `stoppedAI` is the AI's stopped state (Hub::stopped, the       *)
+(* store's "nexus:stopped:<ai>"): set by Stop, StopAll and CloseEvery,     *)
+(* cleared only by the person's prompt (Prompt, Queue). While it is set no *)
+(* turn opens by itself: a self-wake and another AI's message are held,    *)
+(* never lost, and given once the person prompts (WakeFires, MailOpens,    *)
+(* MailGiven read OpensByItself, sync::opensByItself). The pip and the     *)
+(* waking read the same flag (re-d8dd5c9e): what is only pending (a wake,  *)
+(* a declaration) shows the AI at work only while it may open a turn by    *)
+(* itself and the account is not out of credits (PendingShows,             *)
+(* sync::pendingShowsWork); what runs (a turn, a sub-agent or background   *)
+(* program) always shows (LiveRun). This supersedes the blank slate's     *)
+(* "friends' mail is given" of #1223: on both paths it is held now.        *)
+(*                                                                         *)
+(* Faults of stay-stopped, one each, each with its reversed witness:      *)
+(*   "selfWakeFires"    a self-wake opens a turn while stopped (Johnny,   *)
+(*                      re-91ee85d2): NoTurnWhileStopped                   *)
+(*   "peerOpens"        another AI's message opens a turn while stopped:  *)
+(*                      NoTurnWhileStopped                                 *)
+(*   "declHoldsBlue"    a held declaration (or wake) keeps the pip blue   *)
+(*                      after the stop (Stella, re-98c75c88):              *)
+(*                      StoppedGreyIffNotLive                              *)
+(*   "outShowsWorking"  out of credits, what is only pending shows the AI *)
+(*                      at work (Aurora, re-5627d95c): StoppedGreyIffNotLive *)
+(*   "peerGivenBackOpens" another AI's message written into the turn and  *)
+(*                      given back by the stop opens the next turn while   *)
+(*                      stopped (Johnny's walk of #1272): NoTurnWhileStopped *)
+(*                                                                         *)
+(* The person's own queue (prompts typed before the stop) still opens the *)
+(* next turn once the stopped one is done, as before (StopDone, Finish):  *)
+(* the locked queue contract (TurnStop.tla StopKeepsQueue) is left as it  *)
+(* is, and the AI stays stopped through that turn.                        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -89,11 +129,13 @@ CONSTANTS S, Fault, MaxMail
 
 ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
                   "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "stopDropsQueue",
-                  "blankLosesMail"} /\ S # {} /\ MaxMail \in Nat
+                  "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
+                  "peerGivenBackOpens"} /\
+       S # {} /\ MaxMail \in Nat
 
-VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending
+VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered
 
-vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending>>
+vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered>>
 
 \* The messages waiting in each session of `f`, summed over T.
 RECURSIVE Sum(_, _)
@@ -101,6 +143,9 @@ Sum(f, T) == IF T = {} THEN 0 ELSE LET x == CHOOSE x \in T: TRUE IN f[x] + Sum(f
 
 \* The session the window's ensure leaves when every tab is closed (any one: the model has no ids).
 Fresh == CHOOSE s \in S: TRUE
+
+\* How many sessions hold another AI's message written into their turn, not yet taken in.
+Steered == Cardinality({s \in S: steered[s]})
 
 
 TypeOK ==
@@ -110,6 +155,7 @@ TypeOK ==
     /\ stopped \in [S -> BOOLEAN] /\ stopAllAsked \in BOOLEAN
     /\ queue \in [S -> BOOLEAN] /\ blank \in BOOLEAN
     /\ mail \in [S -> 0..MaxMail] /\ pending \in 0..MaxMail
+    /\ stoppedAI \in BOOLEAN /\ out \in BOOLEAN /\ steered \in [S -> BOOLEAN]
 
 Init ==
     /\ turn = [s \in S |-> "none"] /\ agents = [s \in S |-> FALSE] /\ wake = [s \in S |-> FALSE]
@@ -118,12 +164,31 @@ Init ==
     /\ stopAllAsked = FALSE
     /\ queue = [s \in S |-> FALSE] /\ blank = FALSE
     /\ mail = [s \in S |-> 0] /\ pending = 0
+    /\ stoppedAI = FALSE /\ out = FALSE /\ steered = [s \in S |-> FALSE]
+
+\* Work that runs in session s: its turn (open, or being stopped), its sub-agents or background programs. Always shown.
+LiveRun(s) == turn[s] # "none" \/ agents[s]
+
+\* Work only pending: a self-wake, a declaration of the current conversation. It is no running work.
+Pending(s) == wake[s] \/ cur[s]
+
+\* The one rule (sync::opensByItself): something other than the person opens a turn only while the AI is not stopped.
+OpensByItself == ~stoppedAI
+
+\* The one rule's other half (sync::pendingShowsWork): what is only pending shows the AI at work only while it may open
+\* a turn by itself and the account is not out of credits.
+PendingShows == OpensByItself /\ ~out
 
 \* Live work in session s, which the cursor must show.
-Live(s) == turn[s] # "none" \/ agents[s] \/ wake[s] \/ cur[s]
+Live(s) == LiveRun(s) \/ (PendingShows /\ Pending(s))
 
-\* The cursor the server shows: blue (Busy or Working) or grey (Idle).
-Blue(s) == Live(s) \/ (Fault = "oldHoldsBlue" /\ old[s])
+\* The cursor the server shows: blue (Busy or Working) or grey (Idle). Each fault shows what is pending past one gate.
+Blue(s) ==
+    \/ LiveRun(s)
+    \/ Pending(s) /\ (IF Fault = "declHoldsBlue" THEN ~out
+                      ELSE IF Fault = "outShowsWorking" THEN OpensByItself
+                      ELSE PendingShows)
+    \/ Fault = "oldHoldsBlue" /\ old[s]
 
 \* The person's prompt opens a turn; the person acting ends the blank slate.
 Prompt(s) ==
@@ -132,7 +197,8 @@ Prompt(s) ==
     /\ stopped' = [stopped EXCEPT ![s] = FALSE]
     /\ stopAllAsked' = FALSE
     /\ blank' = FALSE
-    /\ UNCHANGED <<agents, wake, cur, old, queue>>
+    /\ stoppedAI' = FALSE
+    /\ UNCHANGED <<agents, wake, cur, old, queue, out>>
 
 \* The person queues a prompt while a turn runs (or is being stopped): it opens the next turn once that one is done.
 \* The person acting, as a prompt is.
@@ -141,7 +207,8 @@ Queue(s) ==
     /\ queue' = [queue EXCEPT ![s] = TRUE]
     /\ blank' = FALSE
     /\ stopAllAsked' = FALSE
-    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped>>
+    /\ stoppedAI' = FALSE
+    /\ UNCHANGED <<turn, agents, wake, cur, old, stopped, out>>
 
 Spawn(s) ==
     /\ turn[s] = "open" /\ ~agents[s]
@@ -170,7 +237,7 @@ Sweep(s) ==
     /\ (cur[s] \/ old[s]) /\ Ended(job[s])
     /\ cur' = [cur EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked, queue, blank, mail, pending>>
+    /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered>>
 
 \* Only the AI's release takes a declaration off the ledger (docs/coming-back.md), besides the blank slate.
 Release(s) ==
@@ -184,12 +251,20 @@ SetWake(s) ==
     /\ wake' = [wake EXCEPT ![s] = TRUE]
     /\ UNCHANGED <<turn, agents, cur, old, stopped, stopAllAsked, queue, blank>>
 
+\* What the turn's end gives back (Supervisor::giveBack): another AI's message written into the turn and never taken in
+\* waits again, held while the AI is stopped (it goes behind the person's own words, which alone may open the next
+\* turn: the person's queue here).
+GiveBack(s) ==
+    /\ mail' = [mail EXCEPT ![s] = mail[s] + (IF steered[s] THEN 1 ELSE 0)]
+    /\ steered' = [steered EXCEPT ![s] = FALSE]
+
 \* A turn's end: a prompt queued for the next turn opens it at once (Supervisor::take), else none is open.
 Finish(s) ==
     /\ turn[s] = "open"
     /\ turn' = [turn EXCEPT ![s] = IF queue[s] THEN "open" ELSE "none"]
     /\ queue' = [queue EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank>>
+    /\ GiveBack(s)
+    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank, pending>>
 
 AgentEnds(s) ==
     /\ agents[s]
@@ -199,11 +274,12 @@ AgentEnds(s) ==
 \* A self-wake comes back as a turn, by itself: what the blank slate cancels.
 WakeFires(s) ==
     /\ wake[s] /\ turn[s] = "none"
+    /\ OpensByItself \/ Fault = "selfWakeFires"
     /\ turn' = [turn EXCEPT ![s] = "open"]
     /\ wake' = [wake EXCEPT ![s] = FALSE]
     /\ stopped' = [stopped EXCEPT ![s] = FALSE]
     /\ stopAllAsked' = FALSE
-    /\ UNCHANGED <<agents, cur, old, queue, blank>>
+    /\ UNCHANGED <<agents, cur, old, queue, blank, stoppedAI>>
 
 \* The person's stop of session s (Supervisor::stop): an open turn is stopped (its done, or the stop's deadline, ends
 \* it, StopDone); with no turn open, sub-agents or harness work outliving the last turn are ended; with nothing
@@ -221,17 +297,24 @@ StopOne(s) ==
 Stop(s) ==
     /\ StopOne(s)
     /\ queue' = IF Fault = "stopDropsQueue" THEN [queue EXCEPT ![s] = FALSE] ELSE queue
+    /\ stoppedAI' = TRUE
     /\ UNCHANGED <<wake, cur, old, stopAllAsked, blank>>
 
 \* The driver's done for the stopped turn: the harness, its tool commands and its sub-agents ended (TurnStop.tla). A
 \* prompt queued opens the next turn at once: the stop kept it.
 StopDone(s) ==
     /\ turn[s] = "stopping"
-    /\ turn' = [turn EXCEPT ![s] = IF queue[s] THEN "open" ELSE "none"]
+    /\ LET peerOpens == Fault = "peerGivenBackOpens" /\ steered[s] /\ ~queue[s]
+           opens == queue[s] \/ peerOpens
+       IN /\ turn' = [turn EXCEPT ![s] = IF opens THEN "open" ELSE "none"]
+          /\ stopped' = [stopped EXCEPT ![s] = ~opens]
+          \* The faulty one: another AI's message given back opens the next turn (given in it) while stopped.
+          /\ IF peerOpens
+             THEN /\ steered' = [steered EXCEPT ![s] = FALSE] /\ pending' = pending - 1 /\ UNCHANGED mail
+             ELSE GiveBack(s) /\ UNCHANGED pending
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
-    /\ stopped' = [stopped EXCEPT ![s] = ~queue[s]]
-    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank, mail, pending>>
+    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank, stoppedAI, out>>
 
 \* The blank slate's own part, one server action for both callers (Hub::blankSlate): the AI's queued prompts dropped,
 \* its self-wakes cancelled, its declarations dropped, of every session. Each fault keeps one of them.
@@ -241,6 +324,7 @@ BlankSlate ==
     /\ cur' = IF Fault = "blankKeepsOwn" THEN cur ELSE [s \in S |-> FALSE]
     /\ old' = IF Fault = "blankKeepsOwn" THEN old ELSE [s \in S |-> FALSE]
     /\ blank' = TRUE
+    /\ stoppedAI' = TRUE
 
 \* /stop all: a stop of every live session of the AI, in one press, and the blank slate. The faulty one stops the shown
 \* session only.
@@ -256,10 +340,12 @@ StopAll(shown) ==
 
 \* The person closed every session tab of the AI (Command-W or /close on each, the last one leaving the AI none
 \* open): each archive ended its session's driver, and with it the turn and the sub-agents; then the blank slate,
-\* which carries another AI's waiting messages to the session that remains. The faulty one leaves them archived.
+\* which carries another AI's waiting messages to the session that remains, held there until the person prompts (the AI
+\* is stopped). The faulty one leaves them archived.
 CloseEvery ==
     /\ mail' = IF Fault = "blankLosesMail" THEN [s \in S |-> 0]
-               ELSE [s \in S |-> IF s = Fresh THEN Sum(mail, S) ELSE 0]
+               ELSE [s \in S |-> IF s = Fresh THEN Sum(mail, S) + Steered ELSE 0]
+    /\ steered' = [s \in S |-> FALSE]
     /\ UNCHANGED pending
     /\ turn' = [s \in S |-> "none"]
     /\ agents' = [s \in S |-> FALSE]
@@ -270,6 +356,7 @@ CloseEvery ==
 \* The conversation started fresh (/clear): its driver is ended (Supervisor::resetContext), and with it the turn, the
 \* sub-agents and the queue; its declarations stay on the ledger, of a conversation the person left.
 Clear(s) ==
+    /\ ~steered[s]     \* what /clear discards of a turn is TurnStop.tla's (DeliveredOnce), not modelled here
     /\ turn' = [turn EXCEPT ![s] = "none"]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = old[s] \/ cur[s]]
@@ -278,32 +365,65 @@ Clear(s) ==
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<wake, stopAllAsked, blank>>
 
-\* Another AI's message, sent while a turn runs: it waits for the session's next turn (the AI available).
+\* Another AI's message: it waits for the session's next turn (the AI available), or, while the AI is stopped, is held
+\* (Hub::holdReason; its sender told so).
 MailSent(s) ==
-    /\ turn[s] # "none" /\ pending < MaxMail
+    /\ pending < MaxMail
     /\ mail' = [mail EXCEPT ![s] = mail[s] + 1]
     /\ pending' = pending + 1
-    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank>>
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
 
-\* What waits opens the session's next turn and is given: another AI's act, which ends the blank slate.
+\* What waits opens the session's next turn and is given: never while the AI is stopped.
 MailOpens(s) ==
     /\ turn[s] = "none" /\ mail[s] > 0
+    /\ OpensByItself \/ Fault = "peerOpens"
     /\ turn' = [turn EXCEPT ![s] = "open"]
     /\ mail' = [mail EXCEPT ![s] = 0]
     /\ pending' = pending - mail[s]
     /\ stopped' = [stopped EXCEPT ![s] = FALSE]
     /\ stopAllAsked' = FALSE
     /\ blank' = FALSE
-    /\ UNCHANGED <<agents, wake, cur, old, job, queue>>
+    /\ UNCHANGED <<agents, wake, cur, old, job, queue, stoppedAI, out, steered>>
+
+\* What waits is given into a turn that runs (or the one after it): once the person's prompt has ended the stop.
+MailGiven(s) ==
+    /\ turn[s] = "open" /\ mail[s] > 0 /\ OpensByItself
+    /\ mail' = [mail EXCEPT ![s] = 0]
+    /\ pending' = pending - mail[s]
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
+
+\* Another AI's message written into the turn that runs (Supervisor::bus, steered): not yet taken in.
+MailSteer(s) ==
+    /\ turn[s] = "open" /\ mail[s] > 0 /\ ~steered[s] /\ OpensByItself
+    /\ mail' = [mail EXCEPT ![s] = mail[s] - 1]
+    /\ steered' = [steered EXCEPT ![s] = TRUE]
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, pending, stoppedAI, out>>
+
+\* The harness takes it in at a tool boundary: given.
+TakeIn(s) ==
+    /\ steered[s] /\ turn[s] = "open"
+    /\ steered' = [steered EXCEPT ![s] = FALSE]
+    /\ pending' = pending - 1
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, stoppedAI, out>>
+
+\* The account runs out of credits, or has them again. Out of credits opens and holds no turn here: it only changes
+\* what the pip shows of what is pending (OutOfCredits.tla has the rest).
+Credits ==
+    /\ out' = ~out
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, steered>>
 
 Next ==
     \/ \E s \in S:
-        \/ /\ \/ Prompt(s) \/ Queue(s) \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ Finish(s) \/ AgentEnds(s)
-              \/ WakeFires(s) \/ Stop(s) \/ StopDone(s) \/ StopAll(s) \/ Clear(s)
-           /\ UNCHANGED <<job, mail, pending>>
-        \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending>>
-        \/ MailSent(s) \/ MailOpens(s)
-    \/ CloseEvery /\ UNCHANGED job
+        \/ /\ \/ Prompt(s) \/ Queue(s) \/ WakeFires(s) \/ Stop(s) \/ StopAll(s)
+           /\ UNCHANGED <<job, mail, pending, out, steered>>
+        \/ /\ \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ AgentEnds(s) \/ Clear(s)
+           /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered>>
+        \/ /\ \/ Finish(s) \/ StopDone(s)
+           /\ UNCHANGED <<job, out, stoppedAI>>
+        \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending, out, stoppedAI, steered>>
+        \/ MailSent(s) \/ MailOpens(s) \/ MailGiven(s) \/ MailSteer(s) \/ TakeIn(s)
+    \/ CloseEvery /\ UNCHANGED <<job, out>>
+    \/ Credits
 
 Spec == Init /\ [][Next]_vars
 
@@ -311,11 +431,15 @@ Spec == Init /\ [][Next]_vars
 \* done comes (or the stop's deadline ends the driver).
 FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s)) /\ WF_vars(StopDone(s))
 
+\* And what waits for a session is given at each chance it has (Hub::deliverHeld, run every pass of the server's loop):
+\* strongly fair, since a turn opens and ends around it.
+MailFairSpec == FairSpec /\ \A s \in S: SF_vars(MailGiven(s)) /\ SF_vars(MailOpens(s))
+
 \* After the person's stop completes, no turn is live in the session until something opens one again.
 StopEndsTurn == \A s \in S: stopped[s] => turn[s] = "none"
 
 \* After the person's stop completes the cursor is grey, unless work is genuinely live: a sub-agent or background
-\* program, a self-wake pending, or a declaration of the current conversation.
+\* program; or, once the person has prompted again, a self-wake pending or a declaration of the current conversation.
 StopMeansGrey == \A s \in S: stopped[s] /\ ~Live(s) => ~Blue(s)
 
 \* Grey only when nothing is live (GreyCursor.tla GreyMeansStopped, for this module's work).
@@ -332,8 +456,23 @@ BlankSlateEmpty ==
         /\ turn[s] # "open"
         /\ turn[s] = "none" => (~agents[s] /\ ~Blue(s))
 
-\* Another AI's message is never lost: every one sent and not yet given waits in a session that is open.
-MailKept == pending = Sum(mail, S)
+\* Another AI's message is never lost: every one sent and not yet given waits (or is held) in a session that is open.
+MailKept == pending = Sum(mail, S) + Steered
+
+\* Stay stopped: while the AI is stopped no turn opens but by the person: their prompt, which ends the stop, or their own
+\* queue, typed before it, taken once the stopped turn is done (the locked queue contract).
+NoTurnWhileStopped ==
+    [][\A s \in S: (stoppedAI /\ turn[s] # "open" /\ turn'[s] = "open") => (~stoppedAI' \/ (queue[s] /\ ~queue'[s]))]_vars
+
+\* Grey iff nothing runs, while the AI is stopped or out of credits (re-d52e8105, re-5627d95c): a held wake, message or
+\* declaration shows nothing; a turn, a sub-agent or a background program that runs shows blue.
+StoppedGreyIffNotLive == \A s \in S: (stoppedAI \/ out) => (Blue(s) <=> LiveRun(s))
+
+\* The blank slate is a stop.
+BlankIsStopped == blank => stoppedAI
+
+\* Held mail goes: once the person's prompt has ended the stop, a message waiting in a session is given.
+HeldMailGiven == \A s \in S: (mail[s] > 0 /\ ~stoppedAI) ~> (mail[s] = 0 \/ stoppedAI)
 
 \* And the pip goes grey: every stopped turn's done comes, and nothing is left blue.
 BlankSlateGoesGrey == blank ~> (~blank \/ \A s \in S: turn[s] = "none" /\ ~Blue(s))

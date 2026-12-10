@@ -64,9 +64,10 @@ release it or the job completes. A conversation the person started fresh with `/
 all` leaves, is held blue by no declaration made before it began: nothing of the old conversation follows the person in
 (Glenn, 2026-12-09: a stop ends grey). Those two keep the declaration on your ledger, and `nexus_own list` still shows
 it. Closing the AI's last session tab (Command-W or `/close` on it) and `/stop all` keep none: they are the blank slate
-below, which drops every declaration. A plain stop (Command-Escape, `/stop`) leaves a declaration of the current
-conversation holding it blue, as before, until it is released or its job completes (models/StopGrey.tla
-`StopMeansGrey` counts it live work).
+below, which drops every declaration. A plain stop (Command-Escape, `/stop`) keeps a declaration of the current
+conversation on the ledger, but it no longer holds the pip blue: the AI is stopped (below), and a declaration is no
+work that runs. (This supersedes the earlier "holding it blue, as before"; once the person prompts the AI again, the
+declaration holds its conversation blue as before.)
 
 The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
 slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all
@@ -78,10 +79,54 @@ itself, are cancelled (another AI's wake for it is kept); every declaration on i
 nothing re-arms a turn by itself. A remote job's declaration goes, but nexus_ssh has no verb that stops a remote job:
 the process keeps running on its machine, and nexus no longer tracks it. A message another AI already sent is never
 lost: with `/stop all` it stays in its session, and when the last tab is closed it is carried to the fresh session
-that remains; either way it goes as any new message would (Johnny's review of #1223, the coordinator's decision,
-2026-12-09; models/StopGrey.tla `MailKept`). Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
+that remains (Johnny's review of #1223, 2026-12-09; models/StopGrey.tla `MailKept`). Both also stop the AI (below), so
+on either path it is held until the person prompts the AI: this supersedes #1223's "either way it goes as any new
+message would". Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
 `/close all` waits for busy sessions and carries their background programs to the ledger, as docs/merge.md says
 (models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`, `StopKeepsQueue`).
+
+### Stay stopped
+
+Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
+you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop this AI now." /
+"stay stopped." / "this way AIs aren't wasting tokens and time when there is nothing to do."
+
+An AI is *stopped* from the person's stop (Command-Escape, `/stop`, `/stop all`, its last session tab closed) until
+the person's own prompt to it (a prompt typed in its tab, a queued one, an empty Enter, a limit's choice, a new
+session's opening): nothing else ends it, not another AI, not a wake, not a restart (the server keeps it in its store,
+`nexus:stopped:<ai>`). Closing one session tab of several stops no AI. While an AI is stopped no turn of it opens but by
+the person: its own wakes and timers are held, not fired; other AIs' messages and their wakes for it are held, never
+lost, and given in the turn the person's prompt opens or the ones after it, the person's words first; no goal
+reminder, recovery, limit's wake or harness's own wake opens a turn. A plain stop drops no wake: a wake kept through a
+credits hold and a limit's wake are held with the rest, the held wake given in the turn the person's prompt opens and
+the person's prompt taking the place of the limit's "go on" (`Supervisor::stop`; `supervisor_unit_stop_keeps_wakes_held`);
+only the blank slate cancels the AI's own wakes. A "go on" the server owes for work a restart or failure cut while the
+AI was stopped is held too, and the person's prompt takes its place: the AI is never told to go on with work the person
+stopped (models/ResumeInterrupted.tla `PersonStopNotResumed`; before this, a restart after a person's stop told it to go
+on). The person's prompt supersedes them only once the stop has really ended; one that finds the AI still stopped still
+opens its turn, ahead of what is held, and drops nothing (`supervisor_unit_person_prompt_while_stopped`). The hub holds
+a stop, and its end, from the moment it is made, whether or not the store takes the record: a failed write is logged as
+an ERROR and written again on each pass (`sync_unit` `stop_holds_when_its_record_fails`). A sender is told: its send receipt and `nexus_bus_status
+delivery` say `QUEUED ... nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is
+no need to send it again.` A message on the message bus stays in its inbox as for an AI off duty. The pip is grey
+unless something actually runs: a turn (the stopped one until its done), a sub-agent or background program its harness
+still reports, a file job (Glenn, 2026-12-10, re-d52e8105: "if an AI is waiting on a process or some job actively,
+they should stay blue for the duration of that wait."); a held wake, message or ledger declaration does not keep it
+blue. The pip and the waking read one rule, in one place (`src/sync/stop_rule.h`: `opensByItself`,
+`pendingShowsWork`; `Hub::stopped`, `Hub::holdReason`, `Supervisor::Config::stopped`, `Supervisor::activity`,
+`Hub::refresh`; re-d8dd5c9e), which also keeps an AI out of credits from showing what is only pending as work: grey
+under the out-of-credits card (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if out of
+credits."). The person's own queue, typed before the stop, still goes once the stopped turn is done, as the locked queue
+contract keeps it (models/TurnStop.tla `StopKeepsQueue`), and the AI stays stopped through that turn; so do the
+person's own words written into the stopped turn that the harness never took in (TurnStop.tla: given back as the next
+turn's prompt, started at once; `ais_functional_steer_into_turn`). Only what is positively the person's (typed or
+queued in their tab) counts: given back while stopped, it goes first, in its own order, and opens the next turn;
+another AI's message, a goal's command and anything else given back stays held behind it
+(`supervisor_unit_stop_gives_back_the_persons_only`; models/StopGrey.tla witness `WStopGreyPeerGivenBack`). Models:
+models/StopGrey.tla `NoTurnWhileStopped`, `StoppedGreyIffNotLive`, `BlankIsStopped`, `MailKept`, `HeldMailGiven`,
+with reversed witnesses for a self-wake firing, a peer's message opening a turn, a held declaration keeping the pip
+blue and an AI out of credits shown working; tests `server_unit_notes` `stopStaysStopped`, `stopKeepsLiveWorkBlue`,
+`closingOneTabOfSeveralStopsNoAI`, `closingEveryTabCarriesFriendsMail`.
 
 ## The return summary
 

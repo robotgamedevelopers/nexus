@@ -839,6 +839,8 @@ struct Rig {
     void serve() {
         bool changed = false;
         CHECK(drivers->serve(kNow, &changed));
+        // As the server's pass does after its drivers (server.cpp): what nexus holds goes once it can.
+        if (hub->deliverHeld()) CHECK(drivers->serve(kNow, &changed));
     }
     void runHeld() {
         std::vector<std::function<void()>> work;
@@ -2414,11 +2416,20 @@ void plainStopKeepsTheQueue() {
     CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
     CHECK(has(g.toDriver("ada"), blank::stopLine(turn)));
     blank::stoppedDone(g, "ada", turn);
-    // The queue went on as the next turn (StopKeepsQueue), and the self-wake is still pending.
+    // The queue went on as the next turn (StopKeepsQueue: the person's own prompt, typed before the stop), and the
+    // self-wake is still pending. The AI stays stopped through that turn (stay stopped): past the wake's time, once the
+    // queued turn is done, the wake opens no turn.
     CHECK(g.turnOf("ada") != 0 && g.turnOf("ada") != turn);
     CHECK(has(g.toDriver("ada"), "queued for later"));
     CHECK(has(g.query("ada", driver::BusQuery{0, {}, "scheduled"}), "Pending 1"));
+    CHECK(g.hub->stopped("ada"));
     g.done("ada");
+    g.wall = kT0 + 50 * kMin;
+    g.serve();
+    g.serve();
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(!has(g.toDriver("ada"), "ada's own wake"));
+    CHECK(g.shown("ada") == sync::Activity::Idle);
     fs::remove_all(root);
 }
 
@@ -2461,6 +2472,7 @@ void stopAllMakesABlankSlate() {
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     CHECK(g.hub->state().find(first)->activity == sync::Activity::Idle);
     CHECK(g.hub->state().find(second)->activity == sync::Activity::Idle);
+    CHECK(g.hub->stopped("ada"));
     blank::nothingRearms(g, {first, second});
     fs::remove_all(root);
 }
@@ -2513,10 +2525,11 @@ void closingEveryTabMakesABlankSlate() {
     fs::remove_all(root);
 }
 
-// The last tab closed with another AI's message waiting for the AI's next turn (Johnny's review of #1223; the
-// coordinator's decision, 2026-12-09): the blank slate carries it onto the session that remains, the fresh one, where
-// it is given as any message is; friends' mail is never lost on either path (models/BusMail.tla NoLoss). The person's
-// queued prompt stays dropped.
+// The last tab closed with another AI's message waiting for the AI's next turn (Johnny's review of #1223, 2026-12-09):
+// the blank slate carries it onto the session that remains, the fresh one; friends' mail is never lost on either path
+// (models/BusMail.tla NoLoss). The person's queued prompt stays dropped. Stay stopped (Glenn, 2026-12-09 evening: "I
+// don't want other AIs to wake up that AI on messaging", which supersedes #1223's "given there as any message is"):
+// it is held there, its sender told why, and given only once the person prompts the AI, after their prompt.
 void closingEveryTabCarriesFriendsMail() {
     const fs::path root = fs::current_path() / "close-every-carries-mail";
     fs::remove_all(root);
@@ -2563,13 +2576,162 @@ void closingEveryTabCarriesFriendsMail() {
     for (const auto& v : g.hub->state().sessions())
         if (v->info.aiName == "ada") fresh = v->id;
     CHECK(fresh != 0 && fresh != only);
-    // bo's message arrives in the fresh session; the person's queued prompt does not.
+    // bo's message is carried to the fresh session and held there: ada is stopped, and no turn opens for it.
     g.ids["ada"] = fresh;
     g.serve();
     g.opened("ada");
-    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(g.hub->stopped("ada"));
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(!has(g.toDriver("ada"), "bo's results for ada"));
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     CHECK(g.hub->state().find(fresh)->queue.empty());
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    // The person's prompt ends the stop and opens the turn; bo's message follows it, never ahead of it.
+    g.prompt("ada", "back to work");
+    CHECK(!g.hub->stopped("ada"));
+    const std::string sent = g.toDriver("ada");
+    CHECK(has(sent, "back to work"));
+    if (has(sent, "bo's results for ada")) CHECK(sent.find("back to work") < sent.find("bo's results for ada"));
+    g.done("ada");
+    g.opened("ada");
+    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(!has(g.toDriver("ada"), "queued for later"));
+    fs::remove_all(root);
+}
+
+// Stay stopped (Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up
+// unless I talk to you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop
+// this AI now." / "stay stopped."; re-91ee85d2, re-98c75c88). After a plain stop (Command-Escape, /stop) the AI is
+// stopped until the person's own prompt: its own wake and its own timer, another AI's message and another AI's wake for
+// it open no turn and are held, never lost; the sender is told it is held because the AI is stopped; the pip is grey
+// though a wake and a declaration are pending; the person's prompt opens the next turn, ahead of what was held, which
+// then goes (models/StopGrey.tla NoTurnWhileStopped, StoppedGreyIffNotLive, MailKept, HeldMailGiven).
+void stopStaysStopped() {
+    const fs::path root = fs::current_path() / "stop-stays-stopped";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    CHECK(has(g.sendTimed("ada", "ada", "", "40m", "Self", "ada's own wake"), "Scheduled"));
+    CHECK(has(g.sendTimed("ada", "ada", "", "", "Tick", "ada's own timer", "tick", "1h"), "timer"));
+    CHECK(has(g.askLedger("ada", "declare", "bench on vision", {}, {}, "ssh vision pkill bench"), "Declared own-"));
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    CHECK(g.hub->stopped("ada"));
+    blank::stoppedDone(g, "ada", turn);
+    CHECK(g.turnOf("ada") == 0);
+    // Grey, the pending wake and declaration notwithstanding (re-98c75c88); both are still there.
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    CHECK(!g.hub->ownedBy("ada").empty());
+    // bo writes to ada: held, and bo is told why. bo sets a wake for ada too.
+    g.prompt("bo", "tell ada");
+    const std::string receipt = g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada");
+    CHECK(has(receipt, "nx-") && has(receipt, "STOPPED") && has(receipt, "once the person prompts ada"));
+    CHECK(has(g.sendTimed("bo", "ada", "", "10m", "Ping", "bo's wake for ada"), "Scheduled"));
+    g.done("bo");
+    const std::size_t sentBefore = g.toDriver("ada").size();
+    // Past every due time: past ada's wake (40 m), two of its timer's times, bo's wake (10 m). Nothing opens a turn.
+    for (std::uint64_t step = 1; step <= 3; ++step) {
+        g.wall = kT0 + step * 50 * kMin;
+        g.serve();
+        g.serve();
+        CHECK(g.turnOf("ada") == 0);
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+    }
+    CHECK(g.toDriver("ada").size() == sentBefore);
+    CHECK(g.hub->stopped("ada"));
+    // The person's prompt ends the stop and opens the turn, the person's words first.
+    g.prompt("ada", "I am back");
+    CHECK(!g.hub->stopped("ada"));
+    CHECK(g.turnOf("ada") != 0);
+    const std::string after = g.toDriver("ada").substr(sentBefore);
+    CHECK(has(after, "I am back"));
+    for (const char* held : {"bo's results for ada", "ada's own wake", "bo's wake for ada"})
+        if (has(after, held)) CHECK(after.find("I am back") < after.find(held));
+    // What was held goes from here, none of it lost.
+    for (int turns = 0; turns < 6; ++turns) {
+        if (g.turnOf("ada") != 0) g.done("ada");
+        g.wall += 2 * kMin;
+        g.serve();
+        g.opened("ada");
+    }
+    const std::string all = g.toDriver("ada").substr(sentBefore);
+    CHECK(has(all, "bo's results for ada"));
+    CHECK(has(all, "ada's own wake"));
+    CHECK(has(all, "bo's wake for ada"));
+    fs::remove_all(root);
+}
+
+// The refinement (Glenn, 2026-12-10, re-d52e8105: "if an AI is waiting on a process or some job actively, they should
+// stay blue for the duration of that wait."): after a stop, what still runs (a sub-agent or background program its
+// harness reports) keeps the pip at work, and the pip goes grey when it ends; a held declaration does not keep it blue.
+void stopKeepsLiveWorkBlue() {
+    const fs::path root = fs::current_path() / "stop-live-work-blue";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "start a helper");
+    const std::uint64_t turn = g.turnOf("ada");
+    CHECK(has(g.askLedger("ada", "declare", "bench on vision", {}, {}, "ssh vision pkill bench"), "Declared own-"));
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    blank::stoppedDone(g, "ada", turn);
+    // The harness still reports a background program after the stopped turn: live, at work.
+    g.says("ada", driver::ChildAgents{1});
+    CHECK(g.hub->stopped("ada"));
+    CHECK(g.shown("ada") == sync::Activity::Working);
+    // It ends: grey, the declaration still held on the ledger.
+    g.says("ada", driver::ChildAgents{0});
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    CHECK(!g.hub->ownedBy("ada").empty());
+    fs::remove_all(root);
+}
+
+// Closing one session tab of several stops no AI: the archive's own stop (sync::closeActions: a stop, the close, an
+// ensure) stops that session's turn and is put back as it was once the close leaves the AI another session. Closing
+// the last one stops it (the blank slate), as /stop does.
+void closingOneTabOfSeveralStopsNoAI() {
+    const fs::path root = fs::current_path() / "close-one-tab-no-stop";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    const sync::SessionId first = g.ids["ada"];
+    const sync::SessionId second = blank::secondOf(g, "ada", num);
+    const auto archive = [&](sync::SessionId id) {
+        std::string why;
+        CHECK(blank::stopIn(g, id, "", num, &why));
+        sync::Action close;
+        close.num = num++;
+        close.kind = sync::ActionKind::Close;
+        close.session = id;
+        close.text = std::string(sync::kArchiveClose);
+        CHECK(g.hub->apply(close, &why, "window"));
+        sync::Action ensure;
+        ensure.num = num++;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "ada";
+        CHECK(g.hub->apply(ensure, &why, "window"));
+        g.serve();
+    };
+    archive(second);
+    CHECK(!g.hub->stopped("ada"));
+    // A stop the person made before stays: Command-Escape, then one tab of several closed.
+    std::string why;
+    CHECK(blank::stopIn(g, first, "", num, &why));
+    CHECK(g.hub->stopped("ada"));
+    const sync::SessionId third = blank::secondOf(g, "ada", num);
+    archive(third);
+    CHECK(g.hub->stopped("ada"));
+    g.ids["ada"] = first;
+    g.prompt("ada", "hello");
+    CHECK(!g.hub->stopped("ada"));
+    g.done("ada");
+    archive(first);
+    CHECK(g.hub->stopped("ada"));
     fs::remove_all(root);
 }
 
@@ -2710,7 +2872,9 @@ void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
         const CursorState cursor = sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &v->activity), v->credits);
         CHECK(v->activity == sync::Activity::Idle);
         CHECK((v->credits == sync::Credits{true, resetSec, "user@example.test"}));
-        CHECK(cursor == CursorState::None && cursorLook(cursor) == CursorLook::None);
+        // The grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if
+        // out of credits."), never the working strip.
+        CHECK(cursor == CursorState::Idle && cursorLook(cursor) == CursorLook::Grey);
         CHECK(sync::showsOutOfCredits(cursor, v->credits));
     };
 
@@ -2915,6 +3079,9 @@ int main() {
     stopAllMakesABlankSlate();
     closingEveryTabMakesABlankSlate();
     closingEveryTabCarriesFriendsMail();
+    stopStaysStopped();
+    stopKeepsLiveWorkBlue();
+    closingOneTabOfSeveralStopsNoAI();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());

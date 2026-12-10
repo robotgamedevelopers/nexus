@@ -370,6 +370,13 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
         w.put("written-text", x.text);
         if (version >= 2) w.flag("written-goal", x.goalCommand);
     }
+    // Which of them are positively the person's (Supervisor::Written::person; stay stopped): an optional line, written
+    // only when one is, so a record without it reads in a build before it, and one with it is refused there and the
+    // swap goes back, as ended-work's (docs/formats.md).
+    std::vector<std::uint64_t> persons;
+    for (const Supervisor::Written& x : s.written)
+        if (x.person) persons.push_back(x.id);
+    if (!persons.empty()) putIds(w, "written-person", persons);   // "written-persons" <n>, then each
     w.num("reported-turn", s.reported.turn);
     putIds(w, "reported-steer", s.reported.steer);
     putIds(w, "reported-follow-up", s.reported.followUp);
@@ -471,6 +478,12 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
             return false;
         if (version >= 2 && !r.flag("written-goal", &x.goalCommand)) return false;
         s->written.push_back(std::move(x));
+    }
+    if (r.next("written-persons")) {
+        std::vector<std::uint64_t> persons;
+        if (!getIds(r, "written-person", &persons)) return false;
+        for (Supervisor::Written& x : s->written)
+            x.person = std::find(persons.begin(), persons.end(), x.id) != persons.end();
     }
     std::vector<std::uint64_t> ever;
     if (!(r.num("reported-turn", &s->reported.turn) && getIds(r, "reported-steer", &s->reported.steer) &&

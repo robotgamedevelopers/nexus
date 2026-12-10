@@ -85,7 +85,7 @@ TypeOK == C!TypeOK
 OneBubble == C!OneBubble
 BubbleOnlyWhileOut == C!BubbleOnlyWhileOut
 NothingSaidWhileOut == C!NothingSaidWhileOut
-NoCursorWhileOut == C!NoCursorWhileOut
+GreyWhileOut == C!GreyWhileOut
 TryingIsBlue == C!TryingIsBlue
 RedWhenBroken == C!RedWhenBroken
 HeldOnlyWhileOut == C!HeldOnlyWhileOut
