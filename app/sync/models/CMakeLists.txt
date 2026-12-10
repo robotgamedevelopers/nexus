@@ -35,7 +35,8 @@ function(app_sync_tlc name module cfg expect)
 endfunction()
 
 # Per PR, two configurations within the usual limit: AppSync.cfg checks the command half (three
-# seqs, two epochs, a failure, a restart, a take) over a one-transaction store, and
+# seqs, two epochs, a failure, a restart, a take, one held command) over a one-transaction store
+# with no compaction, and
 # AppSyncStore.cfg the store half at the full store dimensions (two keys, three transactions, a
 # compaction, a swap) with no commands. The two halves share only the wires a reconnect clears.
 # AppSyncFull.cfg, both at once (two keys, three transactions, two seqs), runs in the nightly,
