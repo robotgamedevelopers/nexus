@@ -27,14 +27,15 @@ const char* harness_name(Harness h) {
 //   codex 0.153.4   chatgpt.com (the ChatGPT-login responses endpoint, /backend-api/codex), auth.openai.com (codex
 //                   refreshes its own rotating token), api.openai.com (account and model listing). ab.chatgpt.com
 //                   (feature flags) is left out.
-//   agy 1.5.27      cloudcode-pa.googleapis.com (the model API), oauth2.googleapis.com (token refresh),
-//                   www.googleapis.com (user info). play.googleapis.com (telemetry) is left out and
-//                   --disable-telemetry is passed.
+//   agy 1.5.27      daily-cloudcode-pa.googleapis.com (the model API: `agy acp --help` names it as the default
+//                   --cloud_code_endpoint) and cloudcode-pa.googleapis.com (the same API's production name),
+//                   oauth2.googleapis.com (token refresh), www.googleapis.com (user info). play.googleapis.com
+//                   (telemetry) is left out and --disable-telemetry is passed.
 const std::vector<std::string>& provider_hosts(Harness h) {
     static const std::vector<std::string> claude = {"api.anthropic.com"};
     static const std::vector<std::string> codex = {"chatgpt.com", "auth.openai.com", "api.openai.com"};
-    static const std::vector<std::string> agy = {"cloudcode-pa.googleapis.com", "oauth2.googleapis.com",
-                                                 "www.googleapis.com"};
+    static const std::vector<std::string> agy = {"daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com",
+                                                 "oauth2.googleapis.com", "www.googleapis.com"};
     static const std::vector<std::string> none;
     switch (h) {
         case Harness::claude: return claude;
