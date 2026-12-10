@@ -1147,6 +1147,81 @@ void test_late_state_update_never_reopens_a_closed_session() {
     CHECK(engine->activity_for(2) != sync_ns::Activity::Idle);
 }
 
+// A close whose store transaction fails leaves memory and disk agreeing: the session is still open in
+// both, and the close reports the failure; a reopen finds it open too. (A failed close that memory took as
+// done came back on the next open(), and a close that comes back is v1's bug again.)
+void test_failed_close_keeps_memory_and_disk_agreeing() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-failed-close", store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+    CHECK(engine->register_session("alpha", 2, false).is_ok());
+
+    fs.fail_next_write(16);
+    const bool closed = engine->close_session(1).is_ok();
+    fs.clear_faults();
+    CHECK(!closed);
+    // Memory: the close did not happen, so session 1 is open and still the primary.
+    CHECK(engine->is_open(1));
+    CHECK(engine->record_for(1).has_value());
+    CHECK(engine->primary_of("alpha") == 1);
+
+    // Disk: a fresh engine on a reopened store agrees.
+    engine.reset();
+    store.reset();
+    fs.clean_reboot();
+    CHECK(store_ns::Store::open(fs, "s-failed-close", store_ns::OpenOptions{}, store).is_ok());
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->is_open(1));
+    CHECK(engine->primary_of("alpha") == 1);
+
+    // A close that commits is closed in both.
+    CHECK(engine->close_session(1).is_ok());
+    CHECK(!engine->is_open(1));
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(!engine->is_open(1));
+    CHECK(engine->primary_of("alpha") == 2);
+}
+
+// open() repairs a stored primary that names a session with no record, and writes the repair: a second
+// open without any close reads the repaired primary from the store.
+void test_open_writes_the_repaired_primary() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-repair-primary", store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 3, true).is_ok());
+    CHECK(engine->register_session("alpha", 5, false).is_ok());
+    engine.reset();
+
+    auto stored_primary = [&]() -> std::uint64_t {
+        auto rec = store->get(sync_ns::kKindSessionWaits, "meta/primary/alpha");
+        if (!rec) return 0;
+        store_ns::Reader rd(rec->value);
+        const std::uint64_t v = rd.u64();
+        return rd.ok() ? v : 0;
+    };
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        store_ns::Writer w;
+        w.u64(99);  // a session with no record
+        return tx.put(sync_ns::kKindSessionWaits, "meta/primary/alpha", w.take());
+    }).is_ok());
+    CHECK(stored_primary() == 99);
+
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->primary_of("alpha") == 3);
+    CHECK(stored_primary() == 3);
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->primary_of("alpha") == 3);
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -1162,6 +1237,8 @@ int main(int argc, char** argv) {
         test_session_cursor_pending_waits();
         test_close_primary_never_wakes_a_closed_session();
         test_late_state_update_never_reopens_a_closed_session();
+        test_failed_close_keeps_memory_and_disk_agreeing();
+        test_open_writes_the_repaired_primary();
         test_session_meter_replication();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
