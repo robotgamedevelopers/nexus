@@ -1416,17 +1416,28 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         auto scrub_str = [&](std::string_view sv) -> std::string {
             return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
         };
+        constexpr std::size_t kMaxListedCorruptSessions = 20;
         std::string corrupt_arr = "[";
         std::size_t corrupt_n = 0;
         if (drivers_) {
             const auto& cs = drivers_->corrupt_sessions();
             corrupt_n = cs.size();
-            for (std::size_t i = 0; i < cs.size(); ++i) {
+            std::vector<std::size_t> order(cs.size());
+            for (std::size_t i = 0; i < cs.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                if (cs[a].quarantined_at_ms != cs[b].quarantined_at_ms) {
+                    return cs[a].quarantined_at_ms > cs[b].quarantined_at_ms;
+                }
+                return cs[a].quarantined_key > cs[b].quarantined_key;
+            });
+            const std::size_t list_n = std::min(order.size(), kMaxListedCorruptSessions);
+            for (std::size_t i = 0; i < list_n; ++i) {
+                const auto& rec = cs[order[i]];
                 if (i > 0) corrupt_arr += ",";
-                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(cs[i].key)) +
-                               ",\"error\":" + jl::json_escape(scrub_str(cs[i].error)) +
-                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(cs[i].quarantined_key)) +
-                               ",\"quarantined_at_ms\":" + std::to_string(cs[i].quarantined_at_ms) + "}";
+                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(rec.key)) +
+                               ",\"error\":" + jl::json_escape(scrub_str(rec.error)) +
+                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(rec.quarantined_key)) +
+                               ",\"quarantined_at_ms\":" + std::to_string(rec.quarantined_at_ms) + "}";
             }
         }
         corrupt_arr += "]";

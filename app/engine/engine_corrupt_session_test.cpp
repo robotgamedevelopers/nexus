@@ -169,7 +169,70 @@ int main() {
         std::fprintf(stderr, "H20 FAIL: quarantined record lost or unredacted on reopen: %s\n", status2.c_str());
         return 20;
     }
+    // 5. Status listing cap: 25 quarantined records -> corrupt_sessions_count == 25,
+    //    and corrupt_sessions lists at most the 20 newest entries (newest first).
+    {
+        // Clear existing 1 quarantined record and seed 25 deterministic ones with timestamps 1001..1025.
+        const auto existing = eng2.store().list("driver_session_quarantined");
+        if (!eng2.store().transact([&](nexus::app::store::Transaction& tx) {
+                for (const auto& rec : existing) {
+                    auto es = tx.erase("driver_session_quarantined", rec.key);
+                    if (!es.is_ok()) return es;
+                }
+                for (int i = 1; i <= 25; ++i) {
+                    char kbuf[32];
+                    std::snprintf(kbuf, sizeof(kbuf), "bad-cap-%02d", i);
+                    const std::uint64_t ts = 1000ULL + static_cast<std::uint64_t>(i);
+                    const std::string qkey = std::string(kbuf) + "@" + std::to_string(ts) + "#1";
+                    const std::string qjson = std::string("{\"orig_key\":\"") + kbuf +
+                                              "\",\"error\":\"corrupt json\",\"quarantined_at_ms\":" +
+                                              std::to_string(ts) + ",\"raw_hex\":\"7b\"}";
+                    auto ps = tx.put("driver_session_quarantined", qkey,
+                                     nexus::app::store::Bytes(qjson.begin(), qjson.end()),
+                                     nexus::app::store::SchemaVersion{1, 0, 1});
+                    if (!ps.is_ok()) return ps;
+                }
+                return nexus::app::store::Status::ok();
+            }).is_ok()) {
+            std::fprintf(stderr, "H20 CAP FAIL: seeding 25 quarantined records failed\n");
+            return 22;
+        }
+    }
     eng2.close();
+    {
+        nexus::app::engine::UnifiedServerEngine eng3(cfg);
+        if (const auto st3 = eng3.open(false); !st3.ok()) {
+            std::fprintf(stderr, "H20 CAP FAIL: reopen with 25 quarantined records failed: %s\n", st3.what.c_str());
+            return 23;
+        }
+        for (const char* op : {"engine.status", "starlark.status"}) {
+            const std::string resp = eng3.handle_rpc("emma", std::string("{\"op\":\"") + op + "\"}");
+            if (resp.find("\"corrupt_sessions_count\":25") == std::string::npos) {
+                std::fprintf(stderr, "H20 CAP FAIL (%s): expected corrupt_sessions_count=25: %s\n", op, resp.c_str());
+                return 24;
+            }
+            // Count listed entries by counting "quarantined_key" occurrences inside corrupt_sessions.
+            std::size_t listed = 0;
+            std::size_t pos = 0;
+            while ((pos = resp.find("\"quarantined_key\":", pos)) != std::string::npos) {
+                ++listed;
+                pos += 18;
+            }
+            if (listed != 20) {
+                std::fprintf(stderr, "H20 CAP FAIL (%s): expected 20 listed entries, got %zu\n", op, listed);
+                return 25;
+            }
+            // Newest 20 (bad-cap-25..bad-cap-06) must be present; oldest 5 (bad-cap-01..bad-cap-05) omitted.
+            if (resp.find("\"bad-cap-25\"") == std::string::npos ||
+                resp.find("\"bad-cap-06\"") == std::string::npos ||
+                resp.find("\"bad-cap-05\"") != std::string::npos ||
+                resp.find("\"bad-cap-01\"") != std::string::npos) {
+                std::fprintf(stderr, "H20 CAP FAIL (%s): newest-20 selection mismatch: %s\n", op, resp.c_str());
+                return 26;
+            }
+        }
+        eng3.close();
+    }
     fs::remove_all(tmp, ec);
     std::printf("PASS app_engine_corrupt_session_test\n");
     return 0;

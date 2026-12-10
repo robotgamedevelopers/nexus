@@ -3042,8 +3042,9 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
     CHECK(reloaded->corrupt_sessions().size() == 1);
     CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
 
-    // Strict decode: {} and JSON objects missing required fields (session_id, ai_name, harness, next_turn)
-    // must be rejected and quarantined instead of silently loading default values.
+    // Strict decode: {} and JSON objects missing required fields (session_id, ai_name, harness)
+    // or with next_turn == 0 must be rejected and quarantined instead of silently loading default values.
+    // A valid session object that omits next_turn defaults next_turn to 1.
     const std::string empty_obj = "{}";
     const std::string missing_ai = R"({"session_id":"s-no-ai","harness":"mock","next_turn":1})";
     const std::string bad_harness = R"({"session_id":"s-bad-h","ai_name":"emma","harness":"unknown-xyz","next_turn":1})";
@@ -3068,6 +3069,17 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
     CHECK(reloaded->session("s-no-ai") == nullptr);
     CHECK(reloaded->session("s-bad-h") == nullptr);
     CHECK(reloaded->session("s-zero-t") == nullptr);
+
+    // Valid session JSON without next_turn loads cleanly with next_turn defaulted to 1.
+    const std::string omit_turn = R"({"session_id":"s-default-turn","ai_name":"emma","harness":"mock"})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-default-turn",
+                      st::Bytes(omit_turn.begin(), omit_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-default-turn") != nullptr);
+    CHECK(reloaded->session("s-default-turn")->next_turn == 1ULL);
     CHECK(reloaded->corrupt_sessions().size() == 5);
     CHECK(store->list("driver_session_quarantined").size() == 5);
     std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");

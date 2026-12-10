@@ -288,9 +288,7 @@ Status DriverSessionManager::recover_from_store(
     const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
     (void)updater_.load_from_store(store_);
     corrupt_sessions_.clear();
-    std::set<std::string> used_quarantine_keys;
     for (const auto& qr : store_.list(std::string(kQuarantinedSessionKind))) {
-        used_quarantine_keys.insert(qr.key);
         corrupt_sessions_.push_back(decode_quarantined_record(qr.key, ByteSpan(qr.value)));
     }
     std::uint64_t qseq = 1;
@@ -299,14 +297,15 @@ Status DriverSessionManager::recover_from_store(
         Status ds = deserialize_session(ByteSpan(r.value), s);
         if (!ds.is_ok()) {
             std::string qkey;
-            do {
-                qkey = r.key + "@" + std::to_string(now_ms) + "#" + std::to_string(qseq++);
-            } while (used_quarantine_keys.count(qkey) != 0);
-            used_quarantine_keys.insert(qkey);
             const store::Bytes qpayload = serialize_quarantined_record(r.key, ds.message(), now_ms, ByteSpan(r.value));
             Status qst = store_.transact([&](store::Transaction& tx) {
                 Status es = tx.erase(std::string(kSessionKind), r.key);
                 if (!es.is_ok()) return es;
+                std::uint64_t suffix = qseq;
+                do {
+                    qkey = r.key + "@" + std::to_string(now_ms) + "#" + std::to_string(suffix++);
+                } while (tx.get(std::string(kQuarantinedSessionKind), qkey).has_value());
+                qseq = suffix;
                 return tx.put(std::string(kQuarantinedSessionKind), qkey, qpayload, store::SchemaVersion{1, 0, 1});
             });
             if (!qst.is_ok()) return qst;
