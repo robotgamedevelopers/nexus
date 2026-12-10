@@ -503,9 +503,12 @@ void Hub::mergeStop(const std::string& ai, MergeState& m, SessionId id, bool alw
     m.stopping[id] = s->driver.nextTurn;
     m.stopped.insert(id);
     if (!m.run.fresh()) {
-        auto& dropped = m.dropped[id];
-        dropped.insert(dropped.end(), s->queue.begin(), s->queue.end());
-        (void)blankSession(id, ai);
+        // Kept to give back only once the drop is stored: a stop whose step failed dropped nothing.
+        const std::vector<std::string> queue = s->queue;
+        if (blankSession(id, ai) == queue.size() && !queue.empty()) {
+            auto& dropped = m.dropped[id];
+            dropped.insert(dropped.end(), queue.begin(), queue.end());
+        }
     } else if (responder_ != nullptr) {
         std::string failed;
         const auto changes = responder_->stop(id);

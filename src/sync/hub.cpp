@@ -5873,7 +5873,7 @@ std::size_t Hub::blankSession(SessionId id, const std::string& ai) {
     if (responder_ != nullptr) responder_->sent(id, ok);
     if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
     refresh(id);
-    return queued;
+    return ok ? queued : 0;
 }
 
 void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried) {

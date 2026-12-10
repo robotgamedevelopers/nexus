@@ -330,19 +330,22 @@ void set(Hub& hub, SessionId id, const std::string& model, const std::string& ef
     CHECK(hub.commit(id, {infoChange(info)}));
 }
 
-// A store in memory that can refuse the archive of one session (a store that failed mid-merge).
+// A store in memory that can refuse the archive of one session, or a step that takes from its queue (the blank
+// slate's stop): a store that failed mid-merge.
 class Store : public MemoryStore {
 public:
     bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client, std::uint64_t num,
                 std::string* why) override {
-        if (id == refuseArchive &&
-                std::any_of(changes.begin(), changes.end(), [](const SessionChange& c) { return c.archive; })) {
-            if (why != nullptr) *why = "the store refused the archive";
+        const auto has = [&](bool SessionChange::*field) {
+            return std::any_of(changes.begin(), changes.end(), [&](const SessionChange& c) { return c.*field; });
+        };
+        if ((id == refuseArchive && has(&SessionChange::archive)) || (id == refuseTake && has(&SessionChange::take))) {
+            if (why != nullptr) *why = "the store refused the step";
             return false;
         }
         return MemoryStore::commit(id, changes, client, num, why);
     }
-    SessionId refuseArchive = 0;
+    SessionId refuseArchive = 0, refuseTake = 0;
 };
 
 struct Fixture {
@@ -1407,6 +1410,24 @@ void hub_stopped_open_turn_never_resumes() {
     }
 }
 
+// Johnny's re-read of #1293, (a): a blank slate's stop whose commit failed dropped nothing, so nothing is kept to give
+// back: a failed archive afterwards leaves the queue as it stands, never queued twice.
+void hub_failed_stop_queues_nothing_twice() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session();
+    f.prompt(two, "long work");
+    Action q;
+    q.kind = ActionKind::Queue;
+    q.session = two;
+    q.text = "after that";
+    CHECK(f.hub.apply(q));
+    f.store.refuseTake = two;
+    f.store.refuseArchive = two;
+    f.prompt(one, "/merge");
+    CHECK(f.hub.mergePhase("ada") == "failed" && f.store.find(two) != nullptr);
+    CHECK(f.store.find(two) && f.store.find(two)->queue.size() == 1 && f.store.find(two)->queue.front() == "after that");
+}
+
 // Johnny's review of #1293, 1: a busy source whose archive waits for its held messages (the new session archived, so
 // they cannot move yet) still has its work stopped at once; only the archive waits (the coordinator, under Glenn's
 // "when the user says do it, we do it"). Reached as the code reaches it: the server stops mid-move in the command's own
@@ -1458,6 +1479,8 @@ void hub_stops_a_source_whose_archive_waits() {
 } // namespace
 
 int main() {
+    std::fprintf(stderr, "- hub_failed_stop_queues_nothing_twice\n");
+    hub_failed_stop_queues_nothing_twice();
     std::fprintf(stderr, "- hub_stopped_open_turn_never_resumes\n");
     hub_stopped_open_turn_never_resumes();
     std::fprintf(stderr, "- hub_failed_archive_gives_the_queue_back\n");
