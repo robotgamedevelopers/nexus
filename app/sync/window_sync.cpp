@@ -128,16 +128,25 @@ void WindowSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 Status WindowSync::send_hello(bool force_resync) {
     std::lock_guard<std::mutex> g(mu_);
     if (opts_.client_id.empty()) return Status::make(Code::Refused, "empty client_id");
-    // Report highest acknowledged command seq (excluding in-flight unacked pending_cmds_)
-    // plus this window instance's unique client_epoch.
-    std::uint64_t acked_cmd_seq = next_cmd_seq_;
-    if (!pending_cmds_.empty()) {
-        acked_cmd_seq = pending_cmds_.front().cmd_seq > 0 ? pending_cmds_.front().cmd_seq - 1 : 0;
-    }
+    return send_hello_unlocked(force_resync);
+}
+
+std::uint64_t WindowSync::acked_cmd_watermark_unlocked() const {
+    // Every seq at or below the watermark has had its outcome delivered, so this window never
+    // sends it again. Commands still pending (sent or not) are above it, so a server without a
+    // durable record for this epoch can adopt it and still run every pending command.
+    std::uint64_t lowest_pending = next_cmd_seq_ + 1;
+    for (const auto& p : pending_cmds_) lowest_pending = std::min(lowest_pending, p.cmd_seq);
+    return lowest_pending - 1;
+}
+
+// The one WindowHello encoder: send_hello() and tick()'s reconnect hello both come here, so the
+// acked watermark and this instance's client_epoch are on every hello.
+Status WindowSync::send_hello_unlocked(bool force_resync) {
     store::Writer w;
     w.str(opts_.client_id);
     w.u64(applied_seq_);
-    w.u64(acked_cmd_seq);
+    w.u64(acked_cmd_watermark_unlocked());
     w.u8(force_resync ? 1 : 0);
     w.u64(client_epoch_);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
@@ -501,16 +510,8 @@ Status WindowSync::tick() {
     {
         std::lock_guard<std::mutex> g(mu_);
         if (needs_hello_) {
-            store::Writer w;
-            w.str(opts_.client_id);
-            w.u64(applied_seq_);
-            w.u64(next_cmd_seq_);
-            w.u8(0);
-            store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
-            Status s = transport_.send(kChannelState, frame.data(), frame.size());
+            Status s = send_hello_unlocked(false);
             if (!s.is_ok()) return s;
-            needs_hello_ = false;
-            observe(SyncStep::SendHello, applied_seq_, next_cmd_seq_, 0);
         }
         final_status = flush_pending_commands();
         if (final_status.is_ok()) final_status = pump_channel(ch_state_str());

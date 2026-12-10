@@ -168,13 +168,20 @@ struct ServerOptions {
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
     std::size_t max_cmd_history_per_client = 64;
     std::size_t max_spillover_acks_per_client = 4096;
+    // Durable dedup records kept, one per (client_id, client_epoch). A new epoch of a client_id
+    // supersedes that client_id's older epochs (a window instance without handover is a new
+    // process; the old one is gone). Past the cap, the record least recently written is dropped.
+    // 0 = no cap.
+    std::size_t max_durable_dedup_records = 256;
     SyncObserver* observer = nullptr;
 };
 
 class ServerSync {
 public:
     // Single atomic command handler: runs inside the same A2 Store transaction as the durable dedup write.
-    // Returning a non-OK store::Status aborts the entire transaction without consuming cmd_seq.
+    // Returning a non-OK store::Status rolls back every write the handler made. The cmd_seq is still
+    // consumed, with a definite CommandAck{accepted=false, code=Failed} recorded durably in its own
+    // transaction, so a resend gets the same Failed answer and the window's next seq is in order.
     using CommandHandler = std::function<store::Status(const SyncCommand&, store::Transaction&, CommandResult&)>;
 
     ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
@@ -197,6 +204,7 @@ public:
     bool has_client(const std::string& client_id) const;
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
+    std::size_t durable_dedup_records() const;
     std::uint64_t executed_cmds() const;
     std::uint64_t deduped_cmds() const;
     std::uint64_t snapshots_sent() const;
@@ -213,6 +221,7 @@ private:
         std::uint64_t last_cmd_seq = 0;
         std::deque<CommandResult> recent_acks;
         std::deque<CommandResult> spillover_acks;
+        std::uint64_t touch = 0;  // logical clock of the last durable write, for the LRU cap
     };
 
     struct FrameBuf {
@@ -233,6 +242,12 @@ private:
     void load_durable_dedup_unlocked();
     bool is_dedup_corrupt_unlocked(const std::string& client_id, std::uint64_t epoch) const;
     bool hydrate_from_durable_unlocked(ClientSession& client, const std::string& client_id, std::uint64_t epoch);
+    bool enter_epoch_unlocked(ClientSession& client, const std::string& client_id, std::uint64_t epoch,
+                              std::optional<std::uint64_t> acked_claim);
+    store::Status write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
+                                       std::vector<std::pair<std::string, std::uint64_t>>& dropped);
+    void commit_dedup_unlocked(const ClientSession& cs,
+                               const std::vector<std::pair<std::string, std::uint64_t>>& dropped);
     store::Bytes encode_dedup_record(const ClientSession& client) const;
     bool decode_dedup_record(store::ByteSpan data, ClientSession& out) const;
 
@@ -249,6 +264,7 @@ private:
     std::map<std::pair<std::string, std::uint64_t>, ClientSession> durable_dedup_;
     std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
     bool corrupt_dedup_unparseable_ = false;
+    std::uint64_t touch_clock_ = 0;
     std::uint64_t active_conn_id_ = 1;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
@@ -335,6 +351,8 @@ private:
     };
 
     void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
+    Status send_hello_unlocked(bool force_resync);
+    std::uint64_t acked_cmd_watermark_unlocked() const;
     Status flush_pending_commands();
     Status pump_channel(const std::string& ch);
     Status handle_server_hello(store::ByteSpan body);

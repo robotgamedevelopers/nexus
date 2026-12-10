@@ -1630,86 +1630,312 @@ void test_round3_dedup_never_leaks_to_snapshot_or_empty_delta() {
 }
 
 
-void test_round3_handler_failure_aborts_whole_tx_without_consuming_seq() {
+// Finding 1 (PR #1303 review): the reconnect hello from WindowSync::tick() must carry the acked
+// watermark and the epoch, so a command lost in an outage before the server read it still runs once
+// on a server restarted without handover. The old tick hello counted the pending command as acked,
+// and the server answered it AckEvicted without running it.
+void test_h1_command_lost_in_outage_runs_once_after_restart() {
+    for (int earlier = 0; earlier <= 1; ++earlier) {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "h1-lost-cmd", store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair channels;
+        int executions = 0;
+        auto make_handler = [&]() {
+            return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& res) {
+                ++executions;
+                auto pst = tx.put("cmds", "c" + std::to_string(cmd.cmd_seq), cmd.payload);
+                if (!pst.is_ok()) return pst;
+                res.accepted = true;
+                res.code = 0u;
+                return store_ns::Status::ok();
+            };
+        };
+        auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+        srv1->set_command_handler(make_handler());
+        CHECK(srv1->start().is_ok());
+        sync_ns::WindowOptions wopt;
+        wopt.client_id = "win-lost";
+        sync_ns::WindowSync win(channels.window_side(), wopt);
+        pump(*srv1, win);
+
+        std::uint64_t expect_seq = 1;
+        if (earlier == 1) {
+            // An earlier command leaves a durable record; the lost one is seq 2.
+            CHECK(win.send_command("op", bytes_of("first"), nullptr).is_ok());
+            pump(*srv1, win);
+            CHECK(executions == 1);
+            CHECK(win.take_command_results().size() == 1);
+            expect_seq = 2;
+        }
+
+        channels.set_outage(true);
+        std::uint64_t seq = 0;
+        CHECK(win.send_command("op", bytes_of("lost"), &seq).is_ok());
+        CHECK(seq == expect_seq);
+        channels.set_outage(false);
+
+        srv1->stop();
+        srv1.reset();
+        auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+        srv2->set_command_handler(make_handler());
+        CHECK(srv2->start().is_ok());
+        win.on_link_reconnected();
+        pump(*srv2, win);
+
+        CHECK(executions == static_cast<int>(expect_seq));
+        CHECK(store->get("cmds", "c" + std::to_string(expect_seq)).has_value());
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1);
+        CHECK(acks[0].cmd_seq == expect_seq && acks[0].accepted && acks[0].code == 0u);
+        CHECK(win.pending_command_count() == 0);
+        srv2->stop();
+    }
+}
+
+// The same loss when the restarted server first made the session without an epoch (a
+// ResyncRequest arrived before the hello). Entering the epoch must start from the durable record
+// and the hello's watermark, never from the epoch-less session's figure.
+void test_h1_epochless_session_then_hello_runs_pending_command() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "h1-epochless", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    int executions = 0;
+    auto handler = [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& res) {
+        ++executions;
+        auto pst = tx.put("cmds", "c" + std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        res.accepted = true;
+        return store_ns::Status::ok();
+    };
+    auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv1->set_command_handler(handler);
+    CHECK(srv1->start().is_ok());
+    sync_ns::WindowOptions wopt;
+    wopt.client_id = "win-epochless";
+    sync_ns::WindowSync win(channels.window_side(), wopt);
+    pump(*srv1, win);
+    for (int i = 0; i < 2; ++i) CHECK(win.send_command("op", bytes_of("x"), nullptr).is_ok());
+    pump(*srv1, win);
+    CHECK(executions == 2);
+    CHECK(win.take_command_results().size() == 2);
+
+    channels.set_outage(true);
+    CHECK(win.send_command("op", bytes_of("lost"), nullptr).is_ok());
+    channels.set_outage(false);
+    srv1->stop();
+    srv1.reset();
+    auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv2->set_command_handler(handler);
+    CHECK(srv2->start().is_ok());
+    {
+        store_ns::Writer w;
+        w.str("win-epochless");
+        w.u64(win.applied_seq());
+        channels.inject_window_to_server(
+            sync_ns::kChannelState,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::ResyncRequest, w.out()));
+        CHECK(srv2->tick().is_ok());
+    }
+    win.on_link_reconnected();
+    pump(*srv2, win);
+    CHECK(executions == 3);
+    auto acks = win.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 3 && acks[0].accepted);
+    CHECK(srv2->client_last_cmd_seq("win-epochless") == 3);
+    srv2->stop();
+}
+
+// Finding 2 and 3 (PR #1303 review): a command whose transaction fails is rolled back, and its seq
+// is consumed with a definite, durable Failed ack, so a real WindowSync goes on with seq + 1 and is
+// never wedged OutOfOrder. A resend of the failed seq (ack lost, server restarted) gets the same
+// Failed answer from the durable record and never runs the handler again.
+void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "r3-handler-abort", store_ns::OpenOptions{}, store).is_ok());
     store->set_max_payload_for_test(256);
 
     sync_ns::MemoryChannelPair channels;
-    sync_ns::ServerSync srv(*store, channels.server_side());
-    bool fail_second_put = true;
-    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
-        r.cmd_seq = cmd.cmd_seq;
-        // First write succeeds inside tx...
-        auto s1 = tx.put("cmds", "partial", bytes_of("should-rollback"));
-        if (!s1.is_ok()) return s1;
-        // ...second write fails (exceeds max_payload_for_test) -> MUST abort ENTIRE transaction!
-        store_ns::Bytes second = fail_second_put ? store_ns::Bytes(512, static_cast<std::uint8_t>('x')) : bytes_of("ok");
-        auto s2 = tx.put("cmds", "second", second);
-        if (!s2.is_ok()) return s2;
-        r.accepted = true;
-        r.code = 0;
-        r.payload = bytes_of("committed");
-        return store_ns::Status::ok();
-    });
-    CHECK(srv.start().is_ok());
+    bool fail = true;
+    int calls = 0;
+    auto make_handler = [&]() {
+        return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+            ++calls;
+            // First write succeeds inside the transaction...
+            auto s1 = tx.put("cmds", "partial-" + std::to_string(cmd.cmd_seq), bytes_of("should-rollback"));
+            if (!s1.is_ok()) return s1;
+            // ...the second exceeds max_payload_for_test while `fail` is set: the whole tx aborts.
+            store_ns::Bytes second = fail ? store_ns::Bytes(512, static_cast<std::uint8_t>('x')) : bytes_of("ok");
+            auto s2 = tx.put("cmds", "second-" + std::to_string(cmd.cmd_seq), second);
+            if (!s2.is_ok()) return s2;
+            r.accepted = true;
+            r.code = 0;
+            r.payload = bytes_of("committed");
+            return store_ns::Status::ok();
+        };
+    };
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv->set_command_handler(make_handler());
+    CHECK(srv->start().is_ok());
 
     sync_ns::WindowOptions wopt;
     wopt.client_id = "win-abort";
     wopt.client_epoch = 21ULL;
     sync_ns::WindowSync win(channels.window_side(), wopt);
-    pump(srv, win);
+    pump(*srv, win);
 
-    // Send cmd_seq=1 with failing second put -> whole tx MUST abort, partial write rolled back, seq NOT consumed!
-    {
-        store_ns::Writer w;
-        w.str("win-abort");
-        w.u64(1);
-        w.str("op");
-        w.bytes(bytes_of("try1"));
-        w.u64(21ULL);
-        channels.inject_window_to_server(
-            sync_ns::kChannelCmd,
-            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, w.out()));
-        CHECK(srv.tick().is_ok());
-        CHECK(!store->get("cmds", "partial").has_value());
-        CHECK(!store->get("cmds", "second").has_value());
-        CHECK(srv.client_last_cmd_seq("win-abort") == 0);
-        CHECK(srv.executed_cmds() == 0);
-    }
-
-    // Drain failed CommandAck from try1 directly from kChannelCmd and verify accepted=false, code=Failed!
-    {
-        std::uint8_t raw[4096];
-        std::size_t got = 0;
-        CHECK(channels.window_side().receive(sync_ns::kChannelCmd, raw, sizeof(raw), got).is_ok());
-        CHECK(got > 0);
-        std::vector<std::uint8_t> buf(raw, raw + got);
-        sync_ns::wire::FrameHeader hdr;
-        store_ns::Bytes body;
-        bool ok_frame = false;
-        CHECK(sync_ns::wire::pop_frame(buf, hdr, body, ok_frame).is_ok() && ok_frame);
-        CHECK(hdr.type == sync_ns::wire::MsgType::CommandAck);
-        store_ns::Reader rr(body);
-        CHECK(rr.str() == "win-abort");
-        CHECK(rr.u64() == 1ULL);
-        CHECK(rr.u8() == 0);
-        CHECK(rr.u32() == static_cast<std::uint32_t>(sync_ns::Code::Failed));
-    }
-    fail_second_put = false;
     std::uint64_t seq = 0;
-    CHECK(win.send_command("op", bytes_of("try2"), &seq).is_ok());
+    CHECK(win.send_command("op", bytes_of("try1"), &seq).is_ok());
     CHECK(seq == 1);
-    pump(srv, win);
-    CHECK(store->get("cmds", "partial").has_value());
-    CHECK(store->get("cmds", "second").has_value());
-    CHECK(srv.client_last_cmd_seq("win-abort") == 1);
-    CHECK(srv.executed_cmds() == 1);
-    auto acks = win.take_command_results();
-    CHECK(!acks.empty());
-    CHECK(acks.back().accepted && acks.back().cmd_seq == 1);
-    srv.stop();
+    pump(*srv, win);
+    CHECK(calls == 1);
+    CHECK(!store->get("cmds", "partial-1").has_value());
+    CHECK(!store->get("cmds", "second-1").has_value());
+    CHECK(srv->client_last_cmd_seq("win-abort") == 1);
+    CHECK(srv->executed_cmds() == 0);
+    {
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1);
+        CHECK(acks[0].cmd_seq == 1 && !acks[0].accepted);
+        CHECK(acks[0].code == static_cast<std::uint32_t>(sync_ns::Code::Failed));
+        CHECK(win.pending_command_count() == 0);
+    }
+
+    // The same window goes on: seqs 2..4 all run and are accepted, none OutOfOrder.
+    fail = false;
+    for (std::uint64_t want = 2; want <= 4; ++want) {
+        CHECK(win.send_command("op", bytes_of("next"), &seq).is_ok());
+        CHECK(seq == want);
+        pump(*srv, win);
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1);
+        CHECK(acks[0].cmd_seq == want && acks[0].accepted && acks[0].code == 0u);
+        CHECK(store->get("cmds", "partial-" + std::to_string(want)).has_value());
+    }
+    CHECK(srv->executed_cmds() == 3);
+    CHECK(win.pending_command_count() == 0);
+
+    // seq 5 fails, its Failed ack is lost, the server restarts without handover, and the window
+    // resends seq 5 on reconnect. The handler would now succeed, so a second run would show.
+    fail = true;
+    CHECK(win.send_command("op", bytes_of("try5"), &seq).is_ok());
+    CHECK(seq == 5);
+    CHECK(srv->tick().is_ok());
+    CHECK(calls == 5);
+    {
+        std::uint8_t discard[4096];
+        std::size_t dropped = 0;
+        CHECK(channels.window_side().receive(sync_ns::kChannelCmd, discard, sizeof(discard), dropped).is_ok());
+        CHECK(dropped > 0);
+    }
+    CHECK(win.pending_command_count() == 1);
+    fail = false;
+    srv->stop();
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv->set_command_handler(make_handler());
+    CHECK(srv->start().is_ok());
+    win.on_link_reconnected();
+    pump(*srv, win);
+    CHECK(calls == 5);
+    CHECK(!store->get("cmds", "partial-5").has_value());
+    {
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1);
+        CHECK(acks[0].cmd_seq == 5 && !acks[0].accepted);
+        CHECK(acks[0].code == static_cast<std::uint32_t>(sync_ns::Code::Failed));
+    }
+    CHECK(win.send_command("op", bytes_of("six"), &seq).is_ok());
+    CHECK(seq == 6);
+    pump(*srv, win);
+    {
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1 && acks[0].cmd_seq == 6 && acks[0].accepted);
+    }
+    srv->stop();
+}
+
+// Finding 4 (PR #1303 review): durable dedup records are bounded. A new epoch of a client_id
+// supersedes its older epochs, so window launches with one client_id keep one record.
+void test_dedup_records_superseded_by_new_epoch() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "dedup-supersede", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    auto handler = [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        auto pst = tx.put("cmds", std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    };
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv->set_command_handler(handler);
+    CHECK(srv->start().is_ok());
+    sync_ns::WindowOptions wopt;
+    wopt.client_id = "win-relaunch";
+    std::uint64_t last_epoch = 0;
+    for (int launch = 0; launch < 5; ++launch) {
+        sync_ns::WindowSync win(channels.window_side(), wopt);
+        pump(*srv, win);
+        CHECK(win.send_command("op", bytes_of("x"), nullptr).is_ok());
+        pump(*srv, win);
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1 && acks[0].accepted);
+        last_epoch = win.client_epoch();
+    }
+    auto recs = store->list(sync_ns::kSyncDedupKind);
+    CHECK(recs.size() == 1);
+    CHECK(recs[0].key == "win-relaunch#" + std::to_string(last_epoch));
+    srv->stop();
+}
+
+// Distinct client_ids are capped: past max_durable_dedup_records the least recently written goes,
+// and a restarted server loads only what is kept.
+void test_dedup_records_capped_least_recently_written() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "dedup-cap", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    auto handler = [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        auto pst = tx.put("cmds", cmd.client_id + std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    };
+    sync_ns::ServerOptions sopt;
+    sopt.max_durable_dedup_records = 3;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
+    srv->set_command_handler(handler);
+    CHECK(srv->start().is_ok());
+    auto run_window = [&](const std::string& id, std::uint64_t epoch) {
+        srv->unbind_connection(1);
+        sync_ns::WindowOptions wopt;
+        wopt.client_id = id;
+        wopt.client_epoch = epoch;
+        sync_ns::WindowSync win(channels.window_side(), wopt);
+        pump(*srv, win);
+        CHECK(win.send_command("op", bytes_of("x"), nullptr).is_ok());
+        pump(*srv, win);
+        auto acks = win.take_command_results();
+        CHECK(acks.size() == 1 && acks[0].accepted);
+    };
+    for (int i = 0; i < 6; ++i) run_window("w" + std::to_string(i), 100 + static_cast<std::uint64_t>(i));
+    // Kept now: w3, w4, w5. w3 relaunches (new epoch 203): it supersedes w3#103 and is the most
+    // recent, so w4 is the least recently written and goes when w6 arrives.
+    run_window("w3", 203);
+    run_window("w6", 106);
+    auto recs = store->list(sync_ns::kSyncDedupKind);
+    CHECK(recs.size() == 3);
+    std::vector<std::string> keys;
+    for (const auto& r : recs) keys.push_back(r.key);
+    CHECK((keys == std::vector<std::string>{"w3#203", "w5#105", "w6#106"}));
+    CHECK(srv->durable_dedup_records() == 3);
+    srv->stop();
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
+    CHECK(srv->start().is_ok());
+    CHECK(srv->durable_dedup_records() == 3);
+    srv->stop();
 }
 
 int main(int argc, char** argv) {
@@ -1740,7 +1966,11 @@ int main(int argc, char** argv) {
         test_h2_connection_binding_blocks_hijack_and_foreign_hello();
         test_round3_corrupt_dedup_fails_closed();
         test_round3_dedup_never_leaks_to_snapshot_or_empty_delta();
-        test_round3_handler_failure_aborts_whole_tx_without_consuming_seq();
+        test_h1_command_lost_in_outage_runs_once_after_restart();
+        test_h1_epochless_session_then_hello_runs_pending_command();
+        test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
+        test_dedup_records_superseded_by_new_epoch();
+        test_dedup_records_capped_least_recently_written();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
