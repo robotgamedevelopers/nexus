@@ -347,7 +347,7 @@ public:
     }
     ~ScratchFiles() {
         std::error_code ec;
-        for (const char* s : {".in", ".out", ".list", ".count"}) std::filesystem::remove(base_ + s, ec);
+        for (const char* s : {".in", ".out", ".list", ".count", ".capture"}) std::filesystem::remove(base_ + s, ec);
     }
     std::string path(const char* suffix) const { return base_ + suffix; }
 
@@ -364,6 +364,14 @@ Status check_store(const std::string& store_dir) {
 }
 
 }  // namespace
+
+Status run_git_capture(const CommitIdentityRunner& runner, const std::string& store_dir, const std::string& op,
+                       const std::vector<std::string>& args, std::string& out_bytes) {
+    out_bytes.clear();
+    if (Status cs = check_store(store_dir); !cs.ok()) return cs;
+    ScratchFiles files(store_dir);
+    return run_git_to_file(runner, store_dir, op, args, {}, files.path(".capture"), out_bytes);
+}
 
 Status read_commit_identities(const CommitIdentityRunner& runner, const std::string& store_dir,
                               const std::vector<std::string>& shas, std::vector<CommitIdentity>& out) {
