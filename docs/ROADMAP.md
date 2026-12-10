@@ -143,6 +143,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | complete | 32% |
 
 [Source data](roadmap.sexp)
+
 <!-- nova-work:nexus-2:end -->
 
 ## Layers
