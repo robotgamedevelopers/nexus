@@ -258,13 +258,23 @@ public:
     template <typename Callback>
     Status scan(std::string_view chunk, Callback&& on_line) {
         std::size_t pos = 0;
+        bool saw_oversized = false;
         while (pos < chunk.size()) {
             const std::size_t nl = chunk.find('\n', pos);
+            if (discarding_oversized_) {
+                if (nl == std::string_view::npos) break;
+                discarding_oversized_ = false;
+                pos = nl + 1;
+                continue;
+            }
             if (nl == std::string_view::npos) {
                 const std::size_t rem = chunk.size() - pos;
                 if (buf_.size() + rem > max_line_bytes_) {
                     buf_.clear();
-                    return Status::refused("driver protocol line exceeds maximum length");
+                    discarding_oversized_ = true;
+                    ++dropped_oversized_lines_;
+                    saw_oversized = true;
+                    break;
                 }
                 buf_.append(chunk.data() + pos, rem);
                 break;
@@ -272,7 +282,10 @@ public:
             const std::size_t seg = nl - pos;
             if (buf_.empty()) {
                 if (seg > max_line_bytes_) {
-                    return Status::refused("driver protocol line exceeds maximum length");
+                    ++dropped_oversized_lines_;
+                    saw_oversized = true;
+                    pos = nl + 1;
+                    continue;
                 }
                 std::string_view line(chunk.data() + pos, seg);
                 if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
@@ -281,7 +294,10 @@ public:
             } else {
                 if (buf_.size() + seg > max_line_bytes_) {
                     buf_.clear();
-                    return Status::refused("driver protocol line exceeds maximum length");
+                    ++dropped_oversized_lines_;
+                    saw_oversized = true;
+                    pos = nl + 1;
+                    continue;
                 }
                 buf_.append(chunk.data() + pos, seg);
                 if (!buf_.empty() && buf_.back() == '\r') buf_.pop_back();
@@ -291,16 +307,22 @@ public:
             }
             pos = nl + 1;
         }
-        return Status::ok();
+        return saw_oversized ? Status::refused("driver protocol line exceeds maximum length") : Status::ok();
     }
 
     Status feed(std::string_view chunk, std::vector<std::string>& lines_out);
-    void clear() { buf_.clear(); }
+    void clear() {
+        buf_.clear();
+        discarding_oversized_ = false;
+    }
     std::size_t buffered_bytes() const { return buf_.size(); }
+    std::size_t dropped_oversized_lines() const { return dropped_oversized_lines_; }
 
 private:
     std::size_t max_line_bytes_;
     std::string buf_;
+    bool discarding_oversized_ = false;
+    std::size_t dropped_oversized_lines_ = 0;
 };
 
 std::string sanitize_child_label(std::string_view raw);
