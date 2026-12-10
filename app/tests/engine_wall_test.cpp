@@ -157,6 +157,7 @@ void test_walled_job_and_driver_enforcement() {
             {"/bin/sh", "-c", "cat \"$1\"; cat \"$2\" 2>/dev/null || echo BLOCKED_OUTSIDE", "sh",
              inside_file.string(), outside_canary.string()},
             allowed_dir.string(), ws, {}, 30, nullptr, cr);
+        if (!st.ok()) std::fprintf(stderr, "run_walled_command refused: %s\n", st.what.c_str());
         CHECK(st.ok());
         CHECK(!cr.timed_out);
         CHECK(cr.exit_code == 0);
