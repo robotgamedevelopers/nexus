@@ -314,7 +314,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `cursor_glow_strength` | `0.5` |
 | `account_chevron_scale` | `0.7` |
 | `account_anchor_extra_height` | `4` |
-| `dialog_margin` | `60` |
+| `dialog_margin` | `24` |
 | `scroll_page_fraction` | `0.9` |
 | `dialog_width` | `420` |
 | `dialog_inset` | `120` |
