@@ -237,11 +237,13 @@ private:
 };
 
 // The epochs of a key kept on disk: one 0600 file, written whole by durable_replace. It names the key it belongs to
-// by a check value (the first 8 bytes of AES-256 of a zero block under the key), so another key starts again at 0;
-// a file that does not parse is refused, never reset.
+// by a check value (the first 8 bytes of AES-256 of a zero block under the key). The store is never reset under a
+// key that may have been used: key_is_new says the caller made the key just now, and only then may the file be
+// missing (open creates it at once, so the key and its file exist together); a missing file under an older key, a
+// file for another key, or one that does not parse is refused.
 class FileEpochStore final : public EpochStore {
 public:
-    static Status open(const std::string& path, const std::vector<std::uint8_t>& key, FileEpochStore& out);
+    static Status open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out);
     Status next_epoch(std::uint64_t& out) override;
     std::uint64_t peer_floor() const override { return floor_; }
     Status raise_peer_floor(std::uint64_t epoch) override;

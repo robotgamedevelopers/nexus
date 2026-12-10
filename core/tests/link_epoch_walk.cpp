@@ -69,11 +69,11 @@ public:
 // the walk last offered it ("rx": taken in, or dropped).
 class Side final : public link::Observer, public link::DatagramTransport {
 public:
-    Side(link::Role role, Path& path, WalkClock& clock, Records& records, const std::vector<std::uint8_t>& key)
+    Side(link::Role role, Path& path, WalkClock& clock, Records& records, const std::vector<std::uint8_t>& key, bool first)
         : role_(role), path_(path), records_(records) {
         name_ = role == link::Role::client ? "c" : "s";
         if (!link::Aes256OcbCipher::create(key, cipher_).ok()) ok = false;
-        if (!link::FileEpochStore::open(name_ + ".epochs", key, store_).ok()) ok = false;
+        if (!link::FileEpochStore::open(name_ + ".epochs", key, first, store_).ok()) ok = false;
         link::SessionOptions o;
         o.role = role;
         o.peer = role == link::Role::client ? path.server_ep : link::Endpoint{};
@@ -161,8 +161,8 @@ int main(int argc, char** argv) {
     Records rec;
     std::vector<std::uint8_t> key(32);
     for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::uint8_t>(rng.below(256));
-    auto client = std::make_unique<Side>(link::Role::client, path, clock, rec, key);
-    auto server = std::make_unique<Side>(link::Role::server, path, clock, rec, key);
+    auto client = std::make_unique<Side>(link::Role::client, path, clock, rec, key, true);
+    auto server = std::make_unique<Side>(link::Role::server, path, clock, rec, key, true);
     if (!client->ok || !server->ok) return 1;
     rec.add("start", "", 0, 0, false);
 
@@ -204,10 +204,10 @@ int main(int argc, char** argv) {
     auto restart = [&](bool is_server) {
         if (is_server) {
             server.reset();
-            server = std::make_unique<Side>(link::Role::server, path, clock, rec, key);
+            server = std::make_unique<Side>(link::Role::server, path, clock, rec, key, false);
         } else {
             client.reset();
-            client = std::make_unique<Side>(link::Role::client, path, clock, rec, key);
+            client = std::make_unique<Side>(link::Role::client, path, clock, rec, key, false);
         }
         rec.linked = false;
         rec.add("restart", is_server ? "s" : "c", 0, 0, false);

@@ -3,8 +3,9 @@
 //   - no nonce is ever sent twice under one key, by any incarnation of a sender, at any counter width;
 //   - a restarted peer (client, server or both) reconnects every time, however long it was down (no 70-minute wrap);
 //   - a packet recorded before a restart is never taken in after it (the floor);
-//   - the file store keeps its epochs and floor, is 0600, starts again for another key and refuses a file it cannot
-//     read rather than reset it.
+//   - the file store keeps its epochs and floor, is 0600, and is never reset under a key that may have been used: a
+//     missing file under an older key, a file for another key and one it cannot read are refused; a new key with no
+//     file starts, and its file exists from the open on.
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -319,7 +320,7 @@ void test_file_store() {
     std::uint64_t e1 = 0, e2 = 0, e3 = 0;
     {
         link::FileEpochStore st;
-        CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, st));
+        CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, true, st));
         CHECK(st.peer_floor() == 0);
         CHECK_LINK_OK(st.next_epoch(e1));
         CHECK_LINK_OK(st.next_epoch(e2));
@@ -334,31 +335,73 @@ void test_file_store() {
 #endif
     {
         link::FileEpochStore st;
-        CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, st));
+        CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
         CHECK(st.peer_floor() == 9);
         CHECK_LINK_OK(st.next_epoch(e3));
         CHECK(e3 == 3);
     }
     {
-        std::vector<std::uint8_t> other(32, 0x11);  // another key starts again: its nonces are its own
+        // a well-formed file whose check is another key's: refused, never reset (the file kept as it was)
+        const std::string before = read_text(path);
+        const std::string swapped = "nexus-link-epochs 1 0123456789abcdef 0 0\n";
+        CHECK(nexus::core::platform::durable_replace(path, swapped.data(), swapped.size()).ok());
         link::FileEpochStore st;
-        CHECK_LINK_OK(link::FileEpochStore::open(path, other, st));
-        CHECK(st.peer_floor() == 0);
-        std::uint64_t e = 0;
-        CHECK_LINK_OK(st.next_epoch(e));
-        CHECK(e == 1);
+        const link::Status s = link::FileEpochStore::open(path, kKey, false, st);
+        CHECK(s.code == link::Code::protocol && s.what.find("never reset") != std::string::npos);
+        CHECK(read_text(path) == swapped);
+        CHECK(nexus::core::platform::durable_replace(path, before.data(), before.size()).ok());
+    }
+    {
+        std::vector<std::uint8_t> other(32, 0x11);  // likewise this file under another key, even a new one
+        link::FileEpochStore st;
+        CHECK(link::FileEpochStore::open(path, other, true, st).code == link::Code::protocol);
+        CHECK(link::FileEpochStore::open(path, other, false, st).code == link::Code::protocol);
+    }
+    {
+        // the file removed while the key stays: refused, so the epochs never start again at 1 under this key
+        const std::string before = read_text(path);
+        CHECK(nexus::core::platform::remove_file(path).ok());
+        link::FileEpochStore st;
+        const link::Status s = link::FileEpochStore::open(path, kKey, false, st);
+        CHECK(s.code == link::Code::protocol && s.what.find("never reset") != std::string::npos);
+        CHECK(read_text(path).empty());
+        CHECK(nexus::core::platform::durable_replace(path, before.data(), before.size()).ok());
     }
     CHECK(read_text(path).find(std::string(32, '5')) == std::string::npos);  // the key itself is never written
     const std::string bad = "nexus-link-epochs 1 zz\n";
     CHECK(nexus::core::platform::durable_replace(path, bad.data(), bad.size()).ok());
     {
         link::FileEpochStore st;
-        CHECK(link::FileEpochStore::open(path, kKey, st).code == link::Code::protocol);
+        CHECK(link::FileEpochStore::open(path, kKey, false, st).code == link::Code::protocol);
+        CHECK(link::FileEpochStore::open(path, kKey, true, st).code == link::Code::protocol);
     }
     CHECK(read_text(path) == bad);  // refused, not reset
     {
         link::FileEpochStore st;
-        CHECK(link::FileEpochStore::open(path, std::vector<std::uint8_t>(16, 1), st).code == link::Code::invalid);
+        CHECK(link::FileEpochStore::open(path, std::vector<std::uint8_t>(16, 1), true, st).code == link::Code::invalid);
+    }
+    (void)nexus::core::platform::remove_tree(dir);
+}
+
+// A fresh install: no key and no file. The new key's store starts at epoch 1 and its file exists from the open on,
+// before any epoch is minted, so a restart that finds the key finds the file too.
+void test_file_store_fresh_install() {
+    const std::string dir = "epoch-fresh";
+    (void)nexus::core::platform::remove_tree(dir);
+    CHECK(nexus::core::platform::durable_make_directory(dir).ok());
+    const std::string path = dir + "/link.epochs";
+    {
+        link::FileEpochStore st;
+        CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, true, st));
+        CHECK(st.peer_floor() == 0);
+    }
+    CHECK(!read_text(path).empty());  // made with the key, though no epoch was minted
+    {
+        link::FileEpochStore st;
+        CHECK_LINK_OK(link::FileEpochStore::open(path, kKey, false, st));
+        std::uint64_t e = 0;
+        CHECK_LINK_OK(st.next_epoch(e));
+        CHECK(e == 1);
     }
     (void)nexus::core::platform::remove_tree(dir);
 }
@@ -372,10 +415,10 @@ void test_file_store_restarts() {
     Wire wire;
     std::set<std::uint64_t> nonces;
     link::FileEpochStore cst;
-    CHECK_LINK_OK(link::FileEpochStore::open(dir + "/client.epochs", kKey, cst));
+    CHECK_LINK_OK(link::FileEpochStore::open(dir + "/client.epochs", kKey, true, cst));
     for (int i = 0; i < 6; ++i) {
         link::FileEpochStore sst;
-        CHECK_LINK_OK(link::FileEpochStore::open(dir + "/server.epochs", kKey, sst));
+        CHECK_LINK_OK(link::FileEpochStore::open(dir + "/server.epochs", kKey, i == 0, sst));
         Side s(link::Role::server, wire, sst, clock, nonces, 4);
         Side c(link::Role::client, wire, cst, clock, nonces, 4);
         CHECK(round_trip(c, s, clock, "file run " + std::to_string(i)));
@@ -397,6 +440,7 @@ int main() {
     test_both_restart();
     test_replay_across_restart_refused();
     test_file_store();
+    test_file_store_fresh_install();
     test_file_store_restarts();
     return check::finish("link_epoch");
 }

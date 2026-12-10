@@ -151,11 +151,13 @@ int main(int argc, char** argv) {
         }
         // The install's key, random, made once and kept 0600 in the state directory (opened above, so it exists).
         std::vector<std::uint8_t> key;
-        if (const auto ks = load_or_create_link_key(cfg.state_dir + "/link.key", key); !ks.ok()) {
+        bool key_is_new = false;
+        if (const auto ks = load_or_create_link_key(cfg.state_dir + "/link.key", key, &key_is_new); !ks.ok()) {
             std::fprintf(stderr, "nexus-engine ssp-server: link key: %s\n", ks.what.c_str());
             return 1;
         }
-        const int rc = run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir, print_connect);
+        const int rc = run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir, key_is_new,
+                                           print_connect);
         nexus::core::link::secure_zero(key.data(), key.size());
         return rc;
     }

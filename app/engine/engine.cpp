@@ -1625,8 +1625,9 @@ Status check_owner_only(const std::string& path) {
 
 }  // namespace
 
-Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out) {
+Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out, bool* created) {
     out.clear();
+    if (created != nullptr) *created = false;
     std::string bytes;
     const Status rs = core::platform::read_file(path, 64, bytes);
     if (rs.code == Code::not_found) {
@@ -1637,6 +1638,7 @@ Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t
             return ws;
         }
         out = std::move(key);
+        if (created != nullptr) *created = true;
         return Status{};
     }
     if (!rs.ok()) return rs;
@@ -1676,15 +1678,17 @@ int run_ssp_server_loop(
     const std::string& ready_file,
     std::int64_t max_ms,
     const std::string& state_dir,
+    bool key_is_new,
     bool print_connect) {
     if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
         std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
         return 2;
     }
     // The link's epochs and floor for this key, kept in the state directory across restarts (CoreLinkEpoch.tla):
-    // without them a restarted server would send its nonces again under the same key.
+    // without them a restarted server would send its nonces again under the same key. The file is made with the key
+    // (key_is_new) and is refused missing under an older one.
     core::link::FileEpochStore epochs;
-    if (const auto es = core::link::FileEpochStore::open(state_dir + "/link.epochs", key, epochs); !es.ok()) {
+    if (const auto es = core::link::FileEpochStore::open(state_dir + "/link.epochs", key, key_is_new, epochs); !es.ok()) {
         std::fprintf(stderr, "SSP epoch store: %s\n", es.what.c_str());
         return 1;
     }
@@ -1790,8 +1794,10 @@ Status run_ssp_client_e2e(
     std::error_code dir_ec;
     std::filesystem::create_directories(client_cfg.state_dir, dir_ec);
     if (dir_ec) return Status{Code::os, dir_ec.value(), "ssp-client: " + client_cfg.state_dir + ": " + dir_ec.message()};
+    // The client is given its key (the connect file) and cannot tell a key it used before from a new one, so a missing
+    // file is taken as its first use of the key (the PR's limits); a file for another key is still refused.
     core::link::FileEpochStore epochs;
-    if (const auto es = core::link::FileEpochStore::open(client_cfg.state_dir + "/link-client.epochs", key, epochs); !es.ok()) {
+    if (const auto es = core::link::FileEpochStore::open(client_cfg.state_dir + "/link-client.epochs", key, true, epochs); !es.ok()) {
         return Status{Code::os, 0, "ssp-client epoch store: " + es.what};
     }
 

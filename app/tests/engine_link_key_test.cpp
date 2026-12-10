@@ -26,10 +26,11 @@ void test_key_made_once_kept_0600() {
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
     std::vector<std::uint8_t> k1, k2, other;
-    CHECK(engine::load_or_create_link_key(dir + "/link.key", k1).ok());
-    CHECK(k1.size() == link::kAes256KeyBytes);
-    CHECK(engine::load_or_create_link_key(dir + "/link.key", k2).ok());
-    CHECK(k1 == k2);  // the same key on every later start
+    bool made = false;
+    CHECK(engine::load_or_create_link_key(dir + "/link.key", k1, &made).ok());
+    CHECK(k1.size() == link::kAes256KeyBytes && made);
+    CHECK(engine::load_or_create_link_key(dir + "/link.key", k2, &made).ok());
+    CHECK(k1 == k2 && !made);  // the same key on every later start, not a new one (the epoch store relies on it)
     CHECK(engine::load_or_create_link_key(dir + "/other.key", other).ok());
     CHECK(other.size() == link::kAes256KeyBytes && other != k1);  // random, not derived
 #if !defined(_WIN32)

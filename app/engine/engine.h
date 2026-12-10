@@ -220,11 +220,13 @@ private:
 // The link key: never compiled in, derived or put on a command line (the v2 review, security C1 and M2).
 //   load_or_create_link_key   the install's key at path: 32 random bytes made once (platform::random_bytes) and kept
 //                             in a 0600 file (durable_replace); a file of another size, or one that group or others
-//                             may read, is refused
+//                             may read, is refused; created says it made the key just now (the server's epoch
+//                             store is created with it, and refused if missing under an older key)
 //   read_connect_file         a client's NEXUS CONNECT line from a 0600 file (the server's ready file, or one the
 //                             ssh bootstrap wrote)
 //   check_link_bind_address   a bind address is a specific one (loopback or the tailnet's), never a wildcard
-[[nodiscard]] core::platform::Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out);
+[[nodiscard]] core::platform::Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out,
+                                                                    bool* created = nullptr);
 [[nodiscard]] core::platform::Status read_connect_file(const std::string& path, core::link::ConnectInfo& out);
 [[nodiscard]] core::platform::Status check_link_bind_address(const std::string& host);
 
@@ -241,6 +243,7 @@ private:
     const std::string& ready_file,
     std::int64_t max_ms,
     const std::string& state_dir,
+    bool key_is_new,  // load_or_create_link_key made the key just now: only then may the epoch file be missing
     bool print_connect = false);
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)

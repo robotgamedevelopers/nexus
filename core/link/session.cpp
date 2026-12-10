@@ -36,7 +36,8 @@ Status MemoryEpochStore::raise_peer_floor(std::uint64_t epoch) {
     return Status{};
 }
 
-Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, FileEpochStore& out) {
+Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out) {
+    (void)key_is_new;
     out = FileEpochStore{};
     out.path_ = path;
     crypto::AesBlockCipher aes;
