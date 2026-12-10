@@ -422,8 +422,8 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
     // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " if tail ends mid-token after header scheme
-    if (tok_tail > 0 && tok_tail < tail.size() && tail[tok_tail - 1] == ' ') {
+    // Include preceding "Bearer " / "Basic " even when chunk splits right after the space
+    if (tok_tail > 0 && tail[tok_tail - 1] == ' ') {
         for (std::string_view scheme : {"bearer", "basic"}) {
             if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
                 tok_tail -= (scheme.size() + 1);
@@ -432,7 +432,7 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
         }
     }
     const std::size_t tok_len = tail.size() - tok_tail;
-    if (tok_len > 0 && tok_len <= 512) hold = std::max(hold, tok_len);
+    if (tok_len > 0 && tok_len <= 16384) hold = std::max(hold, tok_len);
     return std::min(hold, tail.size());
 }
 
@@ -444,19 +444,32 @@ StreamRedactor::~StreamRedactor() {
 }
 
 std::string StreamRedactor::feed(std::string_view chunk) {
+    if (swallowing_secret_token_) {
+        while (!chunk.empty() && is_token_char(static_cast<unsigned char>(chunk.front()))) chunk.remove_prefix(1);
+        if (chunk.empty()) return {};
+        swallowing_secret_token_ = false;
+    }
     buffer_.append(chunk.data(), chunk.size());
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), 16384);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
-    const std::size_t hold = redactor_.max_holdback_len(tail_view);
-    const std::size_t emit_len = buffer_.size() - hold;
-    if (emit_len == 0) return {};
-    std::string out = redactor_.scrub(std::string_view(buffer_.data(), emit_len));
+    std::size_t emit_len = buffer_.size() - redactor_.max_holdback_len(tail_view);
+    if (emit_len == 0) {
+        if (buffer_.size() < 16384) return {};
+        emit_len = buffer_.size();
+    }
+    const std::string_view slice(buffer_.data(), emit_len);
+    std::string out = redactor_.scrub(slice);
+    if (emit_len > 0 && is_token_char(static_cast<unsigned char>(buffer_[emit_len - 1])) && out != slice) {
+        while (emit_len < buffer_.size() && is_token_char(static_cast<unsigned char>(buffer_[emit_len]))) ++emit_len;
+        swallowing_secret_token_ = (emit_len == buffer_.size());
+    }
     wipe_memory(buffer_.data(), emit_len);
     buffer_.erase(0, emit_len);
     return out;
 }
 
 std::string StreamRedactor::finish() {
+    swallowing_secret_token_ = false;
     if (buffer_.empty()) return {};
     std::string out = redactor_.scrub(buffer_);
     wipe_memory(buffer_.data(), buffer_.size());

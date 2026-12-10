@@ -598,6 +598,68 @@ void test_compat_import_and_redactor() {
 }
 
 
+void test_stream_redactor_long_tokens_h14() {
+    phase("stream_redactor_long_tokens_h14");
+    Redactor red;
+
+    auto stream_chunks = [&](std::string_view input, std::size_t chunk_sz) -> std::string {
+        StreamRedactor sr(red);
+        std::string out;
+        for (std::size_t off = 0; off < input.size(); off += chunk_sz) {
+            out += sr.feed(input.substr(off, std::min(chunk_sz, input.size() - off)));
+        }
+        out += sr.finish();
+        return out;
+    };
+
+    // 1. 1.2 KB JWT split across 512-byte, 13-byte, and 1-byte chunks
+    const std::string jwt_payload = "eyJ" + std::string(1000, 'A');
+    const std::string jwt_sig(128, 'Z');
+    const std::string jwt_1200 = "prefix eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9." + jwt_payload + "." + jwt_sig + " suffix";
+    for (std::size_t csz : {std::size_t(512), std::size_t(13), std::size_t(1)}) {
+        const std::string out = stream_chunks(jwt_1200, csz);
+        CHECK(!contains(out, "eyJhbGciOiJSUzI1Ni"));
+        CHECK(!contains(out, "AAAAAAAAAAAAAAAAAAAA"));
+        CHECK(!contains(out, "ZZZZZZZZZZZZZZZZZZZZ"));
+        CHECK(contains(out, "prefix "));
+        CHECK(contains(out, " suffix"));
+    }
+
+    // 2. Bearer <600 chars> split across 256-byte chunks AND split right after "Bearer "
+    const std::string bearer_600 = "Authorization: Bearer " + std::string(600, 'B') + "\nnext_line";
+    {
+        const std::string out = stream_chunks(bearer_600, 256);
+        CHECK(!contains(out, "BBBBBBBBBBBBBBBBBBBB"));
+        CHECK(contains(out, "next_line"));
+    }
+    {
+        StreamRedactor sr(red);
+        std::string out = sr.feed("Authorization: Bearer ");
+        out += sr.feed(std::string(600, 'C'));
+        out += sr.feed(" done");
+        out += sr.finish();
+        CHECK(!contains(out, "CCCCCCCCCCCCCCCCCCCC"));
+        CHECK(contains(out, " done"));
+    }
+
+    // 3. 4 KB JWT split across 512-byte chunks
+    const std::string jwt_4k = "tok=eyJhbGciOiJSUzI1NiJ9.eyJ" + std::string(3900, 'D') + "." + std::string(128, 'E') + " ok";
+    {
+        const std::string out = stream_chunks(jwt_4k, 512);
+        CHECK(!contains(out, "DDDDDDDDDDDDDDDDDDDD"));
+        CHECK(!contains(out, "EEEEEEEEEEEEEEEEEEEE"));
+        CHECK(contains(out, " ok"));
+    }
+
+    // 4. Giant 20 KB Bearer token (> 16 KiB holdback window): bounded memory, zero leaked secret bytes, tail intact
+    const std::string bearer_20k = "hdr Bearer " + std::string(20000, 'F') + " tail_visible";
+    {
+        const std::string out = stream_chunks(bearer_20k, 1024);
+        CHECK(!contains(out, "FFFFFFFFFFFFFFFFFFFF"));
+        CHECK(contains(out, "tail_visible"));
+    }
+}
+
 void test_concurrent_redactor_and_lock() {
     phase("concurrent_redactor_and_lock");
     const fs_std::path lock_file = fs_std::current_path() / "concurrent.lock";
@@ -840,6 +902,7 @@ int main() {
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
+    test_stream_redactor_long_tokens_h14();
     test_concurrent_redactor_and_lock();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();

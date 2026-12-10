@@ -81,6 +81,7 @@ public:
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    bool swallowing_secret_token_ = false;
 };
 
 } // namespace nexus::app::vault
