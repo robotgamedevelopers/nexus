@@ -3031,11 +3031,53 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->create_or_update_session(cfg).is_ok());
         CHECK(mgr->start_driver("h3-q").is_ok());
 
-        const Status qst = mgr->submit_prompt("h3-q", "trigger rollback persist fail");
-        CHECK(!qst.is_ok());
-        CHECK(qst.message().find("quarantined") != std::string::npos);
-        CHECK(mgr->session("h3-q")->driver_down);
-        CHECK(!mgr->session("h3-q")->driver_alive);
+        // (a) Failed write_line while store is also failing: store must NEVER hold a phantom open turn on reload!
+        const Status wst = mgr->submit_prompt("h3-q", "trigger failed write while store failing");
+        CHECK(!wst.is_ok());
+        CHECK(mgr->session("h3-q")->open_turn == 0);
+        CHECK(mgr->session("h3-q")->next_turn == 1);
+        CHECK(mgr->session("h3-q")->transcript.empty());
+
+        mem.fail_next_write(0);
+        (void)store->close();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "/h3-rb-quarantine", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost reload_host;
+        std::unique_ptr<DriverSessionManager> mgr_reloaded;
+        CHECK(DriverSessionManager::open(*store2, reload_host, "srv-h3", "/state", mgr_reloaded).is_ok());
+        CHECK(mgr_reloaded->session("h3-q")->open_turn == 0);
+        CHECK(mgr_reloaded->session("h3-q")->next_turn == 1);
+        CHECK(mgr_reloaded->session("h3-q")->transcript.empty());
+        CHECK(mgr_reloaded->session("h3-q")->driver_down);
+
+        // (b) Succeeded write_line followed by persist_session failure: driver is terminated & quarantined,
+        //     and reload from store has no phantom open turn and driver_down=true (EndedWork preserved).
+        st::MemFs mem_p;
+        std::unique_ptr<st::Store> store_p;
+        CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p).is_ok());
+        MockProcessHost host_p;
+        std::unique_ptr<DriverSessionManager> mgr_p;
+        CHECK(DriverSessionManager::open(*store_p, host_p, "srv-h3", "/state", mgr_p).is_ok());
+        CHECK(mgr_p->create_or_update_session(cfg).is_ok());
+        CHECK(mgr_p->start_driver("h3-q").is_ok());
+        mem_p.fail_next_write(4);
+        const Status pst = mgr_p->submit_prompt("h3-q", "write ok then persist fail");
+        CHECK(!pst.is_ok());
+        CHECK(pst.message().find("quarantined") != std::string::npos);
+        CHECK(mgr_p->session("h3-q")->driver_down);
+        CHECK(!mgr_p->session("h3-q")->driver_alive);
+        CHECK(mgr_p->session("h3-q")->open_turn == 0);
+
+        mem_p.fail_next_write(0);
+        (void)store_p->close();
+        std::unique_ptr<st::Store> store_p2;
+        CHECK(st::Store::open(mem_p, "/h3-persist-quarantine", st::OpenOptions{}, store_p2).is_ok());
+        std::unique_ptr<DriverSessionManager> mgr_p2;
+        CHECK(DriverSessionManager::open(*store_p2, host_p, "srv-h3", "/state", mgr_p2).is_ok());
+        CHECK(mgr_p2->session("h3-q")->open_turn == 0);
+        CHECK(mgr_p2->session("h3-q")->next_turn == 1);
+        CHECK(mgr_p2->session("h3-q")->transcript.empty());
+        CHECK(mgr_p2->session("h3-q")->driver_down);
     }
     std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
 }

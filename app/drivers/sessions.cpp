@@ -568,30 +568,30 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     if (is_wake) rt.snap.wake_pending = false;
 
-    Status ps = persist_session(rt.snap);
-    if (!ps.is_ok()) {
-        restore_in_memory();
-        return ps;
-    }
-
+    // Write the turn to the driver BEFORE persisting open_turn to A2 Store:
+    // - If write_line fails, restore_in_memory() leaves the store untouched (zero phantom open turn on restart).
+    // - If write_line succeeds and persist_session fails, retry once then terminate & quarantine the driver
+    //   (start_driver() already durably committed durable_live=true for EndedWork recovery on restart).
     Status ws = rt.proc->write_line(line);
     if (!ws.is_ok()) {
         restore_in_memory();
-        Status rb_ps = persist_session(rt.snap);
-        if (!rb_ps.is_ok()) {
-            rb_ps = persist_session(rt.snap);  // retry once before quarantining
-        }
-        if (!rb_ps.is_ok()) {
-            // Quarantine driver so a phantom open turn in the store can never be silently reused.
-            rt.snap.driver_down = true;
-            rt.snap.driver_alive = false;
-            if (rt.proc) {
-                (void)rt.proc->terminate(true);
-                rt.proc.reset();
-            }
-            return Status::failed(ws.message() + "; rollback persist failed twice, driver quarantined: " + rb_ps.message());
-        }
         return ws;
+    }
+
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) {
+        ps = persist_session(rt.snap);  // retry once before quarantining
+    }
+    if (!ps.is_ok()) {
+        restore_in_memory();
+        rt.snap.driver_down = true;
+        rt.snap.driver_alive = false;
+        if (rt.proc) {
+            (void)rt.proc->terminate(true);
+            rt.proc.reset();
+        }
+        (void)persist_session(rt.snap);
+        return Status::failed("turn sent to driver but persist failed twice, driver quarantined: " + ps.message());
     }
 
     if (turn_out) *turn_out = turn;
