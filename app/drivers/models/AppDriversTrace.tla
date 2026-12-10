@@ -11,7 +11,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive, cursor
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
 
@@ -19,13 +19,13 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
                   cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
-                  steerKept, steerKeptHist, ackAwait, steerLive>>
+                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
       [] r.op = "fallback"     -> M!SetFallback(r.s, r.val)
       [] r.op = "open"         -> M!OpenHumanTurn(r.s)
-      [] r.op = "queue"        -> M!QueuePrompt(r.s)
+      [] r.op = "queue"        -> M!QueuePrompt(r.s, FALSE)
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
       [] r.op = "finish_child" -> M!FinishChild(r.s)
       [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)

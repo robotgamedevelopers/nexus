@@ -5,14 +5,19 @@
    durable cut-turn RETURNED notices, and FIFO steer serialization.
    Every variable and invariant is strictly over real production fields on
    SessionSnapshot / HarnessUpdater (zero shadow fields, zero fault flags),
-   but for three history variables (queuedTotal, fromQueue, steerKeptHist),
+   but for the history variables (queuedTotal, fromQueue, steerKeptHist,
+   nextId, openedId, noticed and each queued prompt's id and grown),
    which say what happened so the invariants on a failed open can be stated.
 
-   A turn that fails to open (refused for its line's size, or its write
-   fails: OpenFails) changes nothing: the queued prompt it was for stays
-   queued, and the previous turn's steer records stay. A steer whose line
-   never reached the driver leaves no record the adapter awaits an ack for
-   (PR #1280 review). *)
+   A turn that fails to open (its write fails, or its driver is down:
+   OpenFails) changes nothing: the queued prompt it was for stays queued,
+   and the previous turn's steer records stay. A prompt whose line could
+   never be sent is refused when it is submitted; one that grows over the
+   cap after (a RETURNED notice owed since: HeadGrows) leaves the queue at
+   its open with a notice the person sees, never retried (OpenTooLarge). A
+   prompt submitted while prompts wait goes behind them (OldestFirst). A
+   steer whose line never reached the driver leaves no record the adapter
+   awaits an ack for (PR #1280 review). *)
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
@@ -20,12 +25,13 @@ CONSTANTS
     MaxTurns,     \* max turns opened per trace
     MaxTime,      \* discrete clock horizon
     MaxCrashes,   \* max sudden restarts
-    Fault,        \* "none" or one of 8 reversed witness bugs
+    Fault,        \* "none" or one of 11 reversed witness bugs
     OpenFailures  \* BOOLEAN: take TakeQueued, OpenFails, SteerWrite and SteerSettled (their own configuration,
                   \* AppDriversOpenFailures.cfg, at smaller clock and crash bounds, keeps each check under its cap)
 
 ASSUME Fault \in {"none", "overlappingturns", "wakewhilethrottled", "adminstartzero",
-                  "unverifiedcli", "concurrentsteer", "losequeued", "openwipessteers", "phantomsteer"}
+                  "unverifiedcli", "concurrentsteer", "losequeued", "openwipessteers", "phantomsteer",
+                  "noencodedcheck", "retrytoolarge", "submitskips"}
 ASSUME MaxTurns >= 1 /\ MaxTime >= 1
 ASSUME OpenFailures \in BOOLEAN
 
@@ -60,15 +66,23 @@ VARIABLES
     steerKept,          \* [s -> BOOLEAN]: the last turn's steer records (SessionSnapshot::delivered_steers / refused_steers non-empty)
     steerKeptHist,      \* [s -> BOOLEAN]: history: a steer was recorded since a turn last opened
     ackAwait,           \* [s -> BOOLEAN]: the adapter awaits an ack for an untaken steer (HarnessAdapter::claude_steers_)
-    steerLive           \* [s -> BOOLEAN]: a steer line reached the driver this turn, not yet taken (Claude's in_flight_steers)
+    steerLive,          \* [s -> BOOLEAN]: a steer line reached the driver this turn, not yet taken (Claude's in_flight_steers)
+    q,                  \* [s -> Seq]: the queue (SessionSnapshot::queue), each prompt [id, big, grown]: big, its line as its
+                        \* open would write it is over the cap; grown (history), it became big after it was queued
+    nextId,             \* [s -> Nat]: history: the id the next prompt submitted gets
+    openedId,           \* [s -> Nat]: history: the id of the prompt the last turn opened with (0: none yet)
+    tooLargeKept,       \* [s -> BOOLEAN]: the queue holds a prompt its open refused for size
+    noticed             \* [s -> Nat]: history: queued prompts taken out with a notice, never sent
 
 vars == <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
           cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
-          ackAwait, steerLive>>
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
 
-steerVars == <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive>>
+qVars == <<q, nextId, openedId, tooLargeKept, noticed>>
+steerVars == <<queuedTotal, fromQueue, steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId,
+               tooLargeKept, noticed>>
 
 ZeroMap == [s \in Sessions |-> 0]
 FalseMap == [s \in Sessions |-> FALSE]
@@ -105,6 +119,12 @@ TypeOK ==
     /\ steerKeptHist \in [Sessions -> BOOLEAN]
     /\ ackAwait \in [Sessions -> BOOLEAN]
     /\ steerLive \in [Sessions -> BOOLEAN]
+    /\ \A s \in Sessions: \A i \in 1..Len(q[s]):
+           q[s][i].id \in Nat /\ q[s][i].big \in BOOLEAN /\ q[s][i].grown \in BOOLEAN
+    /\ nextId \in [Sessions -> Nat]
+    /\ openedId \in [Sessions -> Nat]
+    /\ tooLargeKept \in [Sessions -> BOOLEAN]
+    /\ noticed \in [Sessions -> Nat]
 
 Init ==
     /\ clock = 0
@@ -138,6 +158,11 @@ Init ==
     /\ steerKeptHist = FalseMap
     /\ ackAwait = FalseMap
     /\ steerLive = FalseMap
+    /\ q = [s \in Sessions |-> <<>>]
+    /\ nextId = [s \in Sessions |-> 1]
+    /\ openedId = ZeroMap
+    /\ tooLargeKept = FalseMap
+    /\ noticed = ZeroMap
 
 IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock /\ ~hasFallback[s]
 QuietAll == \A s \in Sessions: openTurns[s] = 0
@@ -154,6 +179,7 @@ TurnEndsSteers(s) ==
     /\ ackAwait' = [ackAwait EXCEPT ![s] = FALSE]
     /\ steerLive' = [steerLive EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<queuedTotal, fromQueue, steerKept, steerKeptHist>>
+    /\ UNCHANGED qVars
 
 Tick ==
     /\ clock < MaxTime
@@ -177,6 +203,7 @@ SetFallback(s, val) ==
 
 OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
+    /\ OpenFailures => (queueLen[s] = 0 \/ Fault = "submitskips")
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~IsHeld(s)
@@ -193,17 +220,30 @@ OpenHumanTurn(s) ==
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ OpenClearsSteers(s)
     /\ UNCHANGED <<queuedTotal, fromQueue>>
+    /\ openedId' = IF OpenFailures THEN [openedId EXCEPT ![s] = nextId[s]] ELSE openedId
+    /\ nextId' = IF OpenFailures THEN [nextId EXCEPT ![s] = @ + 1] ELSE nextId
+    /\ UNCHANGED <<q, tooLargeKept, noticed>>
 
-QueuePrompt(s) ==
-    /\ openTurns[s] = 1
+\* A prompt submitted while a turn is open, or (OpenFailures) while prompts wait with none open: it goes behind
+\* them. One whose line could never be sent (big) is refused at once, never queued (queued_prompt_fits).
+QueuePrompt(s, big) ==
+    /\ openTurns[s] = 1 \/ (OpenFailures /\ queueLen[s] > 0)
     /\ queueLen[s] < 2
-    /\ queueLen' = [queueLen EXCEPT ![s] = @ + 1]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
-                 children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
-                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
-    /\ queuedTotal' = [queuedTotal EXCEPT ![s] = @ + 1]
-    /\ UNCHANGED <<fromQueue, steerKept, steerKeptHist, ackAwait, steerLive>>
+    /\ queuedTotal[s] < MaxTurns
+    /\ big => OpenFailures
+    /\ IF big /\ Fault # "noencodedcheck"
+       THEN UNCHANGED vars
+       ELSE /\ queueLen' = [queueLen EXCEPT ![s] = @ + 1]
+            /\ queuedTotal' = [queuedTotal EXCEPT ![s] = @ + 1]
+            /\ q' = IF OpenFailures
+                    THEN [q EXCEPT ![s] = Append(@, [id |-> nextId[s], big |-> big, grown |-> FALSE])]
+                    ELSE q
+            /\ nextId' = IF OpenFailures THEN [nextId EXCEPT ![s] = @ + 1] ELSE nextId
+            /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+                         children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                         signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                         cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, fromQueue, steerKept,
+                         steerKeptHist, ackAwait, steerLive, openedId, tooLargeKept, noticed>>
 
 SpawnChild(s) ==
     /\ driverAlive[s]
@@ -293,6 +333,7 @@ LiftCreditHoldWake(s) ==
                  cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait>>
     /\ OpenClearsSteers(s)
     /\ UNCHANGED <<queuedTotal, fromQueue>>
+    /\ UNCHANGED qVars
 
 MeterUpdate(s, isZero) ==
     /\ driverAlive[s]
@@ -338,6 +379,7 @@ CrashOrCutDriver(s) ==
                  cliCanaryOk, cliUpdating>>
     /\ OpenClearsSteers(s)  \* a new adapter: its lists, which the session copies, start empty
     /\ UNCHANGED <<queuedTotal, fromQueue>>
+    /\ UNCHANGED qVars
 
 TryUpdateCli(ver, canary) ==
     /\ QuietAll
@@ -408,6 +450,10 @@ TakeQueued(s) ==
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~IsHeld(s)
+    /\ ~Head(q[s]).big
+    /\ q' = [q EXCEPT ![s] = Tail(@)]
+    /\ openedId' = [openedId EXCEPT ![s] = Head(q[s]).id]
+    /\ UNCHANGED <<nextId, tooLargeKept, noticed>>
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
     /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
@@ -427,8 +473,10 @@ TakeQueued(s) ==
 OpenFails(s) ==
     /\ openTurns[s] = 0
     /\ IF Fault = "losequeued" /\ queueLen[s] > 0
-       THEN queueLen' = [queueLen EXCEPT ![s] = @ - 1]
-       ELSE UNCHANGED queueLen
+       THEN /\ queueLen' = [queueLen EXCEPT ![s] = @ - 1]
+            /\ q' = [q EXCEPT ![s] = Tail(@)]
+       ELSE UNCHANGED <<queueLen, q>>
+    /\ UNCHANGED <<nextId, openedId, tooLargeKept, noticed>>
     /\ IF Fault = "openwipessteers"
        THEN steerKept' = [steerKept EXCEPT ![s] = FALSE]
        ELSE UNCHANGED steerKept
@@ -453,6 +501,7 @@ SteerWrite(s, ok) ==
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
                  steerKept, steerKeptHist>>
+    /\ UNCHANGED qVars
 
 \* The harness acks the steer (taken in, or given back as refused at the turn's end): it is recorded.
 SteerSettled(s) ==
@@ -465,6 +514,37 @@ SteerSettled(s) ==
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue>>
+    /\ UNCHANGED qVars
+
+\* The queue's oldest grows over the cap after it was queued: a RETURNED notice owed since goes with it.
+HeadGrows(s) ==
+    /\ queueLen[s] > 0
+    /\ ~Head(q[s]).big
+    /\ q' = [q EXCEPT ![s][1].big = TRUE, ![s][1].grown = TRUE]
+    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+                 children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
+                 steerKeptHist, ackAwait, steerLive, nextId, openedId, tooLargeKept, noticed>>
+
+\* The open of a queued prompt whose line is over the cap is refused: it can never be sent, so it leaves the
+\* queue with a notice the person sees (open_queued_turn), and is never tried again.
+OpenTooLarge(s) ==
+    /\ openTurns[s] = 0
+    /\ queueLen[s] > 0
+    /\ Head(q[s]).big
+    /\ IF Fault = "retrytoolarge"
+       THEN /\ tooLargeKept' = [tooLargeKept EXCEPT ![s] = TRUE]
+            /\ UNCHANGED <<queueLen, q, noticed>>
+       ELSE /\ queueLen' = [queueLen EXCEPT ![s] = @ - 1]
+            /\ q' = [q EXCEPT ![s] = Tail(@)]
+            /\ noticed' = [noticed EXCEPT ![s] = @ + 1]
+            /\ UNCHANGED tooLargeKept
+    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+                 children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept,
+                 steerKeptHist, ackAwait, steerLive, nextId, openedId>>
 
 Next ==
     \/ Tick
@@ -472,7 +552,8 @@ Next ==
         \/ SetFallback(s, TRUE)
         \/ SetFallback(s, FALSE)
         \/ OpenHumanTurn(s)
-        \/ QueuePrompt(s)
+        \/ QueuePrompt(s, FALSE)
+        \/ QueuePrompt(s, TRUE)
         \/ SpawnChild(s)
         \/ FinishChild(s)
         \/ CompleteTurnOk(s)
@@ -491,6 +572,8 @@ Next ==
         \/ OpenFailures /\ SteerWrite(s, TRUE)
         \/ OpenFailures /\ SteerWrite(s, FALSE)
         \/ OpenFailures /\ SteerSettled(s)
+        \/ OpenFailures /\ HeadGrows(s)
+        \/ OpenFailures /\ OpenTooLarge(s)
     \/ \E ver \in BOOLEAN, can \in BOOLEAN: TryUpdateCli(ver, can)
 
 Spec == Init /\ [][Next]_vars
@@ -504,7 +587,13 @@ SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0
 NoChildrenWhenDown == \A s \in Sessions: (~driverAlive[s]) => children[s] = 0
 \* PR #1280 review: a failed open loses no queued prompt and no steer record; no phantom steer.
-NoQueuedPromptLost == \A s \in Sessions: queuedTotal[s] = fromQueue[s] + queueLen[s]
+NoQueuedPromptLost == \A s \in Sessions: queuedTotal[s] = fromQueue[s] + queueLen[s] + noticed[s]
+QueueMatches == OpenFailures => \A s \in Sessions: Len(q[s]) = queueLen[s]
+\* Gap (a): a prompt is queued only if its line fits; one that grows over it after is not kept.
+QueuedOnlyIfItFits == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].big => q[s][i].grown
+TooLargeNeverKept == \A s \in Sessions: ~tooLargeKept[s]
+\* Gap (b): a prompt never opens ahead of one queued before it.
+OldestFirst == \A s \in Sessions: \A i \in 1..Len(q[s]): q[s][i].id > openedId[s]
 SteerRecordsKept == \A s \in Sessions: steerKept[s] = steerKeptHist[s]
 NoPhantomSteer == \A s \in Sessions: ackAwait[s] => steerLive[s]
 =============================================================================
