@@ -16,40 +16,72 @@ import (
 	"unicode"
 )
 
-// guardRules are the guarded addresses (normalAddress) and the AI markers (lower case) of a rules file.
+// guardRules are a rules file's rules, each value normalAddress'd: the guarded addresses (people), the AI markers
+// (markers: text a message line holds) and marker keys (keys: a trailer key a message line begins with), and the
+// two stronger modes for logins only AIs use. aiOnly refuses a guarded address with no marker needed; seats, when
+// any, are the only addresses an author or committer may have, and imply aiOnly.
 type guardRules struct {
 	people  map[string]bool
 	markers []string
+	keys    []string
+	aiOnly  bool
+	seats   map[string]bool
 }
 
-// parseRules reads a rules file's text: person and marker lines, comments and blank lines.
+// parseRules reads a rules file's text, one rule a line, # a comment:
+//
+//	person <address>   a guarded person's commit address
+//	marker <text>      a message line holding <text> marks the commit as an AI's
+//	trailer <key>      a message line beginning "<key>:" marks the commit as an AI's (By, Model, Harness)
+//	ai-only            every commit is an AI's: a guarded address is refused with no marker needed
+//	seat <address>     the seat's own address: an author or committer under any other is refused (implies ai-only)
+//
+// It wants a person line, and a marker or trailer line unless ai-only or a seat line is given; a seat line naming a
+// guarded person is refused.
 func parseRules(text string) (guardRules, error) {
-	r := guardRules{people: map[string]bool{}}
+	r := guardRules{people: map[string]bool{}, seats: map[string]bool{}}
 	for i, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		kind, value, _ := strings.Cut(line, " ")
-		value = strings.ToLower(strings.TrimSpace(value))
+		value = normalAddress(value)
 		switch {
+		case kind == "ai-only" && value == "":
+			r.aiOnly = true
+		case kind == "ai-only":
+			return r, fmt.Errorf("line %d: ai-only takes no value", i+1)
 		case value == "":
 			return r, fmt.Errorf("line %d: %s has no value", i+1, kind)
 		case kind == "person":
-			r.people[normalAddress(value)] = true
+			r.people[value] = true
 		case kind == "marker":
 			r.markers = append(r.markers, value)
+		case kind == "trailer":
+			r.keys = append(r.keys, strings.TrimSuffix(value, ":"))
+		case kind == "seat":
+			r.seats[value] = true
 		default:
-			return r, fmt.Errorf("line %d: %q is neither person nor marker", i+1, kind)
+			return r, fmt.Errorf("line %d: %q is not person, marker, trailer, ai-only or seat", i+1, kind)
 		}
 	}
-	if len(r.people) == 0 || len(r.markers) == 0 {
-		return r, fmt.Errorf("want at least one person and one marker line, have %d and %d", len(r.people), len(r.markers))
+	for s := range r.seats {
+		if r.people[s] {
+			return r, fmt.Errorf("seat %s is a guarded person's address", s)
+		}
+	}
+	if len(r.seats) > 0 {
+		r.aiOnly = true
+	}
+	if len(r.people) == 0 || (!r.aiOnly && len(r.markers)+len(r.keys) == 0) {
+		return r, fmt.Errorf("want at least one person line, and a marker or trailer line unless ai-only or seat; have %d people, %d markers, %d trailers", len(r.people), len(r.markers), len(r.keys))
 	}
 	return r, nil
 }
 
-// normalAddress is an address as the guard compares it: lower case, with no whitespace anywhere.
+// normalAddress is an address, a marker or a message line as the guard compares it: lower case, with no whitespace
+// anywhere (SP, HT, LF, VT, FF, CR and every other Unicode space).
 func normalAddress(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
@@ -70,10 +102,30 @@ type guardCommit struct {
 // (Co-authored-by) and an organization (on-behalf-of); Signed-off-by certifies the commit as that person's.
 var creditKeys = []string{"co-authored-by", "on-behalf-of", "signed-off-by"}
 
-// judge is the marker line that refuses c under r, or "" when c passes; trailer says the guarded address is in a
-// credit trailer alone. The author and committer mails match a guarded address whole; a credit trailer matches when a
-// guarded address appears anywhere in its value, so a malformed or folded value still fails closed.
-func (r guardRules) judge(c guardCommit) (marker string, trailer bool) {
+// guardRuling is the rule that refuses a commit, or none: rule is "" (it passes), "marker" (a marker line, marker,
+// under a guarded address), "ai-only" (a guarded address, no marker needed) or "seat" (mail, an author or committer
+// address not the seat's own). trailer says the guarded address is in a credit trailer alone.
+type guardRuling struct {
+	rule, marker, mail string
+	trailer            bool
+}
+
+// refused says the ruling refuses the commit.
+func (g guardRuling) refused() bool { return g.rule != "" }
+
+// judge rules on c under r. The author and committer mails match a guarded address whole; a credit trailer matches
+// when a guarded address appears anywhere in its value, so a malformed or folded value still fails closed. Under
+// seat lines, an author or committer address not among them is refused first; under ai-only (or seat lines), a
+// guarded address is refused with no marker; otherwise a guarded address is refused when a message line is marked
+// (aiMarked).
+func (r guardRules) judge(c guardCommit) guardRuling {
+	if len(r.seats) > 0 {
+		for _, mail := range []string{c.authorMail, c.committerMail} {
+			if !r.seats[normalAddress(mail)] {
+				return guardRuling{rule: "seat", mail: mail}
+			}
+		}
+	}
 	byIdent := r.people[normalAddress(c.authorMail)] || r.people[normalAddress(c.committerMail)]
 	byTrailer := false
 	for _, v := range c.credits {
@@ -81,18 +133,46 @@ func (r guardRules) judge(c guardCommit) (marker string, trailer bool) {
 			byTrailer = byTrailer || strings.Contains(v, p)
 		}
 	}
-	if !byIdent && !byTrailer {
-		return "", false
+	switch {
+	case !byIdent && !byTrailer:
+		return guardRuling{}
+	case r.aiOnly:
+		return guardRuling{rule: "ai-only", trailer: !byIdent}
 	}
-	for line := range strings.SplitSeq(c.body, "\n") {
-		low := strings.ToLower(line)
-		for _, m := range r.markers {
-			if strings.Contains(low, m) {
-				return strings.TrimSpace(line), !byIdent
+	if line := r.aiMarked(c.body); line != "" {
+		return guardRuling{rule: "marker", marker: line, trailer: !byIdent}
+	}
+	return guardRuling{}
+}
+
+// aiMarked is the message line that marks body as an AI's, or "". Each line is read as it is and joined with the
+// lines after it that begin with a space or a tab (a folded trailer, as git unfolds it); each, normalAddress'd, is
+// marked when it holds a marker, or begins with a marker key and a colon.
+func (r guardRules) aiMarked(body string) string {
+	lines := strings.Split(body, "\n")
+	for i, line := range lines {
+		joined := line
+		for _, next := range lines[i+1:] {
+			if next == "" || (next[0] != ' ' && next[0] != '\t') {
+				break
+			}
+			joined += " " + next
+		}
+		for _, l := range []string{line, joined} {
+			low := normalAddress(l)
+			for _, m := range r.markers {
+				if strings.Contains(low, m) {
+					return strings.Join(strings.Fields(l), " ")
+				}
+			}
+			for _, k := range r.keys {
+				if strings.HasPrefix(low, k+":") {
+					return strings.Join(strings.Fields(l), " ")
+				}
 			}
 		}
 	}
-	return "", false
+	return ""
 }
 
 // parseRawCommit reads a commit object's bytes as git cat-file prints them. git log's %ae and %B re-encode a commit

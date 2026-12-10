@@ -139,7 +139,7 @@ func TestGuardRawCasesOnARepository(t *testing.T) {
 	for _, c := range rawCases {
 		t.Run(c.name, func(t *testing.T) {
 			repo, config, base := testRepo(t)
-			if err := os.WriteFile(filepath.Join(config, "commit-guard"), []byte(rawCaseRules), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(config, "commit-guard"), []byte(rawCaseRulesOf(c.rules)), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			sha := testObject(t, repo, strings.Replace(c.raw, "parent "+strings.Repeat("9", 40), "parent "+base, 1))
@@ -179,5 +179,40 @@ func TestGuardReadsLongRanges(t *testing.T) {
 	v, err := guardRange(t, repo, config, base)
 	if err != nil || v.OK || v.Checked != 1102 || len(v.Refused) != 1 || v.Refused[0] != marked {
 		t.Fatalf("long range: %+v %v", v, err)
+	}
+}
+
+// The pre-push hook under the stronger modes: under seat rules the seat's own commit passes, and a commit under any
+// other address, even the guarded person's plain one, is refused naming the rule; under ai-only the guarded person's
+// plain commit is refused, another address passes.
+func TestGuardPrePushModes(t *testing.T) {
+	repo, config, _ := testRepo(t)
+	rules := filepath.Join(config, "commit-guard")
+	t.Chdir(repo)
+	push := func(text, sha string) error {
+		t.Helper()
+		if err := os.WriteFile(rules, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return checkPush(rules, strings.NewReader("refs/heads/main "+sha+" refs/heads/main "+strings.Repeat("0", len(sha))+"\n"))
+	}
+	seat, aiOnly := "person glenn@example.com\nseat bot@example.com\n", "person glenn@example.com\nai-only\n"
+	own := testCommit(t, repo, "Bot", "bot@example.com", "change\n")
+	if err := push(seat, own); err != nil {
+		t.Fatalf("the seat's own commit: %v", err)
+	}
+	if err := push(aiOnly, own); err != nil {
+		t.Fatalf("another address under ai-only: %v", err)
+	}
+	other := testCommit(t, repo, "Bob", "bob@example.com", "change\n")
+	if err := push(seat, other); err == nil || !strings.Contains(err.Error(), "seat rule") || !strings.Contains(err.Error(), other) {
+		t.Fatalf("another address under seat rules: %v", err)
+	}
+	plain := testCommit(t, repo, "Glenn", "glenn@example.com", "docs: a typo\n")
+	if err := push(aiOnly, plain); err == nil || !strings.Contains(err.Error(), "ai-only rule") || !strings.Contains(err.Error(), plain) {
+		t.Fatalf("the guarded person's plain commit under ai-only: %v", err)
+	}
+	if err := push("person glenn@example.com\nmarker co-authored-by: claude\n", plain); err != nil {
+		t.Fatalf("the guarded person's plain commit under marker rules: %v", err)
 	}
 }

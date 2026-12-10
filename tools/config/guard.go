@@ -42,7 +42,7 @@ func checkCommits(dir, project, rev string, out io.Writer) error {
 	}
 	flagged := []string{}
 	checked, err := readGuardLog(project, revisions, func(c guardCommit) error {
-		if m, _ := rules.judge(c); m != "" {
+		if rules.judge(c).refused() {
 			flagged = append(flagged, c.sha)
 		}
 		return nil
@@ -181,8 +181,12 @@ func checkPush(rulesPath string, updates io.Reader) error {
 	revs := append([]string{"--ignore-missing"}, tips...)
 	revs = append(revs, exclusions...)
 	_, err = readGuardLog(".", append(revs, "--not", "--remotes"), func(c guardCommit) error {
-		if m, _ := rules.judge(c); m != "" {
-			return fmt.Errorf("nexus refused commit %s under a guarded identity", c.sha)
+		switch g := rules.judge(c); g.rule {
+		case "":
+		case "seat":
+			return fmt.Errorf("nexus refused commit %s: <%s> is not the seat's own address (seat rule)", c.sha, g.mail)
+		default:
+			return fmt.Errorf("nexus refused commit %s under a guarded identity (%s rule)", c.sha, g.rule)
 		}
 		return nil
 	})
