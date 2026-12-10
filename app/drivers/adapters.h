@@ -110,18 +110,8 @@ public:
                             std::uint64_t now_ms = 0);
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
-    struct TurnContextSnapshot {
-        bool turn_active = false;
-        std::uint64_t p0_req_id = 0;
-        bool ahead = false;
-        bool turn_is_wake_or_peer = false;
-        bool tools_used = false;
-        bool had_person_steer = false;
-        bool has_pending_steers = false;
-        bool prompt_generating = false;
-        bool saw_prompt_reply = false;
-        std::uint64_t last_reply_ms = 0;
-    };
+    // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
+    struct TurnContextSnapshot;
 
     TurnContextSnapshot snapshot_turn_context() const;
     void restore_turn_context(const TurnContextSnapshot& snap);
@@ -149,6 +139,9 @@ public:
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
     void note_mcp_preempted();
     void on_steer_dispatched(std::uint64_t steer_id, bool person);
+    // A steer encode_steer recorded but whose line never reached the driver (refused or failed write):
+    // forget it, so no ack is awaited for it.
+    void forget_unsent_steer(std::uint64_t steer_id);
 
     const std::set<std::uint64_t>& in_flight_steers() const { return in_flight_steers_; }
     const std::vector<std::uint64_t>& delivered_steers() const { return delivered_steers_; }
@@ -265,6 +258,28 @@ private:
     CodexGoalTracker goal_;
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
+};
+
+struct HarnessAdapter::TurnContextSnapshot {
+    bool turn_active = false;
+    std::uint64_t p0_req_id = 0;
+    bool ahead = false;
+    bool turn_is_wake_or_peer = false;
+    bool tools_used = false;
+    bool had_person_steer = false;
+    bool has_pending_steers = false;
+    bool prompt_generating = false;
+    bool saw_prompt_reply = false;
+    std::uint64_t last_reply_ms = 0;
+    std::vector<ClaudeSteer> claude_steers;
+    bool claude_awaiting_steer_ack = false;
+    std::uint64_t claude_boundary_result_ms = 0;
+    std::vector<std::string> claude_untaken_steers;
+    std::set<std::uint64_t> in_flight_steers;
+    std::vector<std::uint64_t> delivered_steers;
+    std::set<std::uint64_t> refused_steers;
+    std::set<std::uint64_t> person_steers;
+    bool concurrent_steer_sent = false;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

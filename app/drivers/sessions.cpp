@@ -613,6 +613,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::size_t prev_transcript_size = rt.snap.transcript.size();
     const std::uint64_t prev_req_id = rt.next_req_id;
     const HarnessAdapter::TurnContextSnapshot prev_adapter_ctx = rt.adapter->snapshot_turn_context();
+    // The previous turn's steer lists (Done keeps delivered and refused between turns) are moved aside, not
+    // copied, and moved back on rollback.
+    std::deque<SessionSnapshot::PendingSteer> prev_pending_steers = std::move(rt.snap.pending_steers);
+    std::vector<std::uint64_t> prev_in_flight_steers = std::move(rt.snap.in_flight_steers);
+    std::vector<std::uint64_t> prev_delivered_steers = std::move(rt.snap.delivered_steers);
+    std::vector<std::uint64_t> prev_refused_steers = std::move(rt.snap.refused_steers);
 
     auto restore_in_memory = [&]() {
         rt.snap.return_carried = prev_return_carried;
@@ -632,6 +638,10 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         rt.snap.transcript.resize(prev_transcript_size);
         rt.next_req_id = prev_req_id;
         rt.adapter->restore_turn_context(prev_adapter_ctx);
+        rt.snap.pending_steers = std::move(prev_pending_steers);
+        rt.snap.in_flight_steers = std::move(prev_in_flight_steers);
+        rt.snap.delivered_steers = std::move(prev_delivered_steers);
+        rt.snap.refused_steers = std::move(prev_refused_steers);
     };
 
     if (rt.snap.return_owed > 0) {
@@ -693,6 +703,20 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     return Status::ok();
 }
 
+Status DriverSessionManager::open_queued_turn(Runtime& rt, std::uint64_t now_ms) {
+    // The prompt leaves the queue before the open, so the open persists the queue without it; a refused or
+    // failed open puts it back at the front, as it was, so a queued prompt is never lost.
+    std::string next_p = std::move(rt.snap.queue.front());
+    rt.snap.queue.pop_front();
+    std::string kept = next_p;
+    Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
+    if (!os.is_ok()) {
+        rt.snap.queue.push_front(std::move(kept));
+        (void)persist_session(rt.snap);  // the quarantine path persisted the queue without it
+    }
+    return os;
+}
+
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer) {
     auto it = sessions_.find(session_id);
@@ -700,6 +724,9 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     Runtime& rt = it->second;
 
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
+        if (prompt.size() > max_write_line_bytes(rt.snap.config.harness)) {
+            return Status::refused("prompt exceeds harness max write line bytes");
+        }
         rt.snap.queue.push_back(std::move(prompt));
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
@@ -758,6 +785,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
                                             rt.snap.vendor_session_id, ps.text);
         }
         if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+            rt.adapter->forget_unsent_steer(ps.steer_id);
             rt.snap.pending_steers.pop_front();
             rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
             sync_steer_tracking(rt);
@@ -765,6 +793,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         }
         Status ws = rt.proc->write_line(line);
         if (!ws.is_ok()) {
+            rt.adapter->forget_unsent_steer(ps.steer_id);
             rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
             sync_steer_tracking(rt);
             return ws;
@@ -835,7 +864,15 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, std::move(text), person});
     rt.adapter->set_has_pending_steers(true);
     Status ds = push_pending_steers(rt, now_ms);
-    if (!ds.is_ok()) return ds;
+    if (!ds.is_ok()) {
+        // The caller is told this steer failed, so it must not stay pending for a later push to deliver.
+        auto& q = rt.snap.pending_steers;
+        q.erase(std::remove_if(q.begin(), q.end(),
+                               [sid](const SessionSnapshot::PendingSteer& p) { return p.steer_id == sid; }),
+                q.end());
+        rt.adapter->set_has_pending_steers(!q.empty());
+        return ds;
+    }
     return persist_session(rt.snap);
 }
 
@@ -1158,9 +1195,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // Pop next queued prompt (including any steer requeued on timeout or second unacked result) at once.
         if (!rt.snap.queue.empty() && !rt.snap.driver_down &&
             rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-            std::string next_p = std::move(rt.snap.queue.front());
-            rt.snap.queue.pop_front();
-            return open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
+            return open_queued_turn(rt, now_ms);
         }
         return Status::ok();
     }
@@ -1316,11 +1351,7 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.queue.empty()) {
-        std::string next_p = std::move(rt.snap.queue.front());
-        rt.snap.queue.pop_front();
-        return open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
-    }
+    if (!rt.snap.queue.empty()) return open_queued_turn(rt, now_ms);
     return Status::ok();
 }
 

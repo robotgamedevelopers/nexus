@@ -1620,6 +1620,8 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
     return TurnContextSnapshot{
         turn_active_, p0_req_id_, ahead_, turn_is_wake_or_peer_, tools_used_,
         had_person_steer_, has_pending_steers_, prompt_generating_, saw_prompt_reply_, last_reply_ms_,
+        claude_steers_, claude_awaiting_steer_ack_, claude_boundary_result_ms_, claude_untaken_steers_,
+        in_flight_steers_, delivered_steers_, refused_steers_, person_steers_, concurrent_steer_sent_,
     };
 }
 
@@ -1634,12 +1636,16 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     prompt_generating_ = snap.prompt_generating;
     saw_prompt_reply_ = snap.saw_prompt_reply;
     last_reply_ms_ = snap.last_reply_ms;
+    claude_steers_ = snap.claude_steers;
+    claude_awaiting_steer_ack_ = snap.claude_awaiting_steer_ack;
+    claude_boundary_result_ms_ = snap.claude_boundary_result_ms;
+    claude_untaken_steers_ = snap.claude_untaken_steers;
+    in_flight_steers_ = snap.in_flight_steers;
+    delivered_steers_ = snap.delivered_steers;
+    refused_steers_ = snap.refused_steers;
+    person_steers_ = snap.person_steers;
+    concurrent_steer_sent_ = snap.concurrent_steer_sent;
     parent_tools_.clear();
-    in_flight_steers_.clear();
-    delivered_steers_.clear();
-    refused_steers_.clear();
-    person_steers_.clear();
-    concurrent_steer_sent_ = false;
     agy_invoked_.clear();
     agy_managing_.clear();
     agy_messaged_.clear();
@@ -1741,6 +1747,12 @@ void HarnessAdapter::note_mcp_preempted() {
     if (harness_ == Harness::Antigravity && !handoff_pending()) {
         prompt_generating_ = false;
     }
+}
+
+void HarnessAdapter::forget_unsent_steer(std::uint64_t steer_id) {
+    claude_steers_.erase(std::remove_if(claude_steers_.begin(), claude_steers_.end(),
+                                        [steer_id](const ClaudeSteer& cs) { return cs.steer_id == steer_id && !cs.taken; }),
+                         claude_steers_.end());
 }
 
 void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {

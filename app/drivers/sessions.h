@@ -243,6 +243,7 @@ private:
                               std::uint64_t* turn_out, bool is_peer = false);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    Status open_queued_turn(Runtime& rt, std::uint64_t now_ms);
     void sync_steer_tracking(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
