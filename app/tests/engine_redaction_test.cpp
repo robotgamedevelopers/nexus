@@ -343,7 +343,7 @@ void test_rpc_and_mcp_exit_redaction() {
     CHECK(get_qs_rep.find("end") != std::string::npos);
 
     // 1c. Quote/backslash secret returned inside Starlark result_json is caught by auto-registered JSON-escaped needles!
-    CHECK(eng.starlark().load_module("echo_mod", "def echo(x):\n    return {\"leaked\": x}\n").ok);
+    CHECK(eng.starlark().load_modules({{"echo_mod", "def echo(x):\n    return {\"leaked\": x}\n"}}).ok);
     const std::string star_req =
         "{\"op\":\"starlark.call\",\"module\":\"echo_mod\",\"fn\":\"echo\","
         "\"args\":[\"prefix mk_quote\\\"slash\\\\secret_887766 suffix\"]}";
