@@ -489,7 +489,8 @@ Status file_size(const std::string& path, std::uint64_t& size_out) {
     ULARGE_INTEGER sz{}; sz.LowPart = data.nFileSizeLow; sz.HighPart = data.nFileSizeHigh; size_out = sz.QuadPart; return Status{};
 }
 
-Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+namespace internal {
+Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std::uint64_t fail_after_chunks) {
     const std::string call = "preallocate_file " + path;
     auto open_reg = [&](const std::string& p, DWORD acc, DWORD disp, LPSECURITY_ATTRIBUTES sa, Handle& out_h, std::wstring& wp) -> Status {
         if (Status s = file_path(call, p, wp); !s.ok()) return s;
@@ -511,10 +512,13 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
         pos.QuadPart = static_cast<LONGLONG>(off);
         if (!SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN)) return from_last(call + ": seek");
         static constexpr char kZeros[16384]{};
+        std::uint64_t chunks = 0;
         while (off < bytes) {
             const DWORD chunk = static_cast<DWORD>(std::min<std::uint64_t>(bytes - off, sizeof kZeros));
             DWORD wrote = 0;
-            if (!WriteFile(as_handle(file.get()), kZeros, chunk, &wrote, nullptr) || wrote == 0) {
+            const bool injected = fail_after_chunks > 0 && chunks >= fail_after_chunks;
+            if (injected) SetLastError(ERROR_DISK_FULL);
+            if (injected || !WriteFile(as_handle(file.get()), kZeros, chunk, &wrote, nullptr) || wrote == 0) {
                 Status r = from_last(call + ": WriteFile");
                 if (existed && SetFilePointerEx(as_handle(file.get()), cur, nullptr, FILE_BEGIN)) {
                     (void)SetEndOfFile(as_handle(file.get()));
@@ -524,10 +528,16 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
                 return r;
             }
             off += wrote;
+            ++chunks;
         }
     }
     if (!FlushFileBuffers(as_handle(file.get()))) return from_last(call + ": FlushFileBuffers");
     return internal::flush_parent(call, wpath);
+}
+}  // namespace internal
+
+Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+    return internal::preallocate_file_until(path, bytes, 0);
 }
 
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {

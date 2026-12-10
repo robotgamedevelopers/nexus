@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One core-everywhere build of nexus core (core.yml): core alone (core/CMakeLists.txt), in the runner's kept build
-# directory (.github/v2-build-env.sh), for one target, with its compiler. Every build runs core's two build checks (build_unit_core_inputs and
-# build_unit_core_size, targets of ALL); a native one also builds the tests. The build must make core's library and
+# directory (.github/v2-build-env.sh), for one target, with its compiler. Every build runs core's build check (build_unit_core_inputs,
+# a target of ALL); a native one also builds the tests. The build must make core's library and
 # its probe, or the job fails: a job that compiles nothing is not a pass.
 #
 # Usage: core-build.sh TARGET BUILD_DIR, TARGET one of

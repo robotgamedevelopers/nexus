@@ -101,7 +101,6 @@ public: explicit FileRecordStore(std::string root, record::SurvivalOptions survi
     Status release_ballast(bool* released = nullptr);
     Status load(SupervisorRecord& out) override;
     Status save(const SupervisorRecord& record) override;
-    void set_fd_reserve(platform::EmergencyFdReserve* reserve) { fd_reserve_ = reserve; }
     bool build_placed(const std::string& root, const std::string& build_id) const override;
     Status read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const override;
     Status read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const override;
@@ -118,14 +117,12 @@ public: explicit FileRecordStore(std::string root, record::SurvivalOptions survi
 private: std::string root_;
     record::SurvivalOptions survival_;
     bool init_slots_ = false;
-    platform::EmergencyFdReserve* fd_reserve_ = nullptr;
     std::set<std::string> known_shuns_;
 };
 
 const char* application_library_name();
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 Status place_application(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
-Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra = {});
 
 enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue };
 enum class Step {
@@ -182,7 +179,6 @@ public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer
     StatusSnapshot snapshot() const;
     const SupervisorRecord& record() const { return record_; }
     bool is_shunned(const std::string& build_id, std::string* reason = nullptr) const;
-    std::size_t emergency_fds_available() const { return fd_reserve_.available(); }
 
 private: friend struct WalkFaultAccess;
     void inject_early_promote_for_test(bool enable) { fault_early_promote_ = enable; }

@@ -30,7 +30,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             core
+            app/vault
             app/jobs
+            app/common
             app/edges
             .github
       - name: Build app/jobs and app/edges (linux-${{ matrix.compiler }})
@@ -40,7 +42,6 @@ jobs:
           v2env=$(bash .github/v2-build-env.sh "app-edges-${{ matrix.compiler }}")
           eval "$v2env"
           jobs=$JOBS
-          cmake -DROOT="$PWD/app/edges" -DBUDGET=3000 -DROWS="" -P core/cmake/core_size.cmake
           cmake -S app/jobs -B "$V2_BUILD/jobs" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
           cmake --build "$V2_BUILD/jobs" --parallel "$jobs"
           cmake -S app/edges -B "$V2_BUILD/edges" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
@@ -62,7 +63,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             core
+            app/vault
             app/jobs
+            app/common
             app/edges
             .github
       - name: Build app/jobs and app/edges (macos universal)

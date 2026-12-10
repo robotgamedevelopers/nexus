@@ -111,6 +111,7 @@ struct RecoveryReport {
 struct OpenOptions {
     SchemaManifest manifest;
     std::size_t max_history_entries = 10000;
+    std::size_t max_history_bytes = 16u * 1024u * 1024u;
     std::uint64_t auto_compact_bytes = 4u * 1024u * 1024u;
     bool create_if_missing = true;
     bool read_only = false;
@@ -197,7 +198,8 @@ public:
                                       std::uint64_t after_tx_seq = 0, std::size_t limit = 1000) const;
     Status get_at(const std::string& kind, const std::string& key, std::uint64_t at_tx_seq,
                   std::optional<Record>& out) const;
-    std::vector<WatchEvent> poll_watches(std::uint64_t after_tx_seq, const WatchFilter& filter = {}) const;
+    [[nodiscard]] Status poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
+                                      const WatchFilter& filter = {}) const;
 
     WatcherId watch(WatchFilter filter, WatchCallback cb);
     void unwatch(WatcherId id);

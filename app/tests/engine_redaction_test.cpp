@@ -1,0 +1,317 @@
+// Regression test for UnifiedServerEngine shared vault::Redactor:
+//  (a) loads EVERY seat's secrets and minted key seeds on open() (not only "server")
+//  (b) live VaultStore observer feeds secrets accepted/minted/rekeyed AFTER open()
+//  (c) corrupt seat key fails open() loudly rather than running with an empty redactor
+//  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
+#include "app/engine/engine.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+namespace engine = nexus::app::engine;
+namespace jobs = nexus::app::jobs;
+namespace vault = nexus::app::vault;
+
+namespace {
+
+int g_checks = 0;
+int g_fails = 0;
+
+void check(bool cond, const char* expr, int line) {
+    ++g_checks;
+    if (!cond) {
+        ++g_fails;
+        std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+    }
+}
+
+#define CHECK(x) check(static_cast<bool>(x), #x, __LINE__)
+
+vault::SecretBytes to_secret(std::string_view s) {
+    vault::SecretBytes b(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) b.data()[i] = static_cast<std::uint8_t>(s[i]);
+    return b;
+}
+
+std::string read_file(const fs::path& p) {
+    std::ifstream ifs(p, std::ios::binary);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    return oss.str();
+}
+
+class AllowUnwalledCaps final : public jobs::CapabilityChecker {
+public:
+    bool granted(const std::string&, const std::string& cap) const override {
+        return cap == "jobs.unwalled";
+    }
+};
+
+class StepClock final : public jobs::Clock {
+public:
+    std::int64_t now_seconds() override { return 1796000000LL; }
+};
+
+std::string run_echo_job(const vault::Redactor* redactor, const fs::path& work_dir,
+                         const std::string& log_name, const std::string& payload) {
+    nexus::core::held::Manager held;
+    CHECK(held.open().ok());
+    std::uint64_t ep = 0;
+    CHECK(held.begin_app(ep).ok());
+    StepClock clk;
+    jobs::MemoryAuditSink sink;
+    jobs::AuditLog audit(clk, &sink);
+    AllowUnwalledCaps caps;
+    jobs::JobManager mgr(held, clk, audit, nullptr, &caps, nullptr, nullptr, redactor);
+    jobs::JobSpec spec;
+    spec.principal = "glenn";
+    spec.name = log_name;
+    spec.session_id = "s-redact";
+    spec.argv = {"/bin/sh", "-c", "printf '%s\\n' \"$1\"", "sh", payload};
+    spec.directory = work_dir.string();
+    spec.wall.admin_unwalled = true;
+    spec.log_file_path = (work_dir / log_name).string();
+    jobs::JobRecord rec;
+    auto st = mgr.submit(spec, rec);
+    CHECK(st.ok());
+    if (!st.ok()) {
+        std::fprintf(stderr, "submit failed: %s\n", st.what.c_str());
+        (void)held.shutdown();
+        return {};
+    }
+    for (int i = 0; i < 400; ++i) {
+        (void)mgr.poll(rec.id, rec);
+        if (rec.state != jobs::JobState::running) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(rec.state == jobs::JobState::exited);
+    std::string out = mgr.tail_log(rec.id);
+    (void)held.shutdown();
+    return out;
+}
+
+void test_all_seats_and_live_observer() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_1";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "work", ec);
+
+    const std::string non_server_secret = "mk_non_server_seat_secret_776655";
+    const std::string live_secret = "mk_live_post_open_secret_443322";
+    const std::string short_secret = "tiny";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "EMMA_TOKEN", to_secret(non_server_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    auto open_st = eng.open();
+    CHECK(open_st.ok());
+    if (!open_st.ok()) {
+        std::fprintf(stderr, "open failed: %s\n", open_st.what.c_str());
+        return;
+    }
+
+    // (a) Non-server seat secret loaded at open() must be redacted from job LogRing and disk log.
+    const std::string tail_a = run_echo_job(eng.shared_redactor(), base / "work", "non_server.log",
+                                            "before " + non_server_secret + " after");
+    const std::string disk_a = read_file(base / "work/non_server.log");
+    CHECK(tail_a.find(non_server_secret) == std::string::npos);
+    CHECK(disk_a.find(non_server_secret) == std::string::npos);
+    CHECK(tail_a.find("before ") != std::string::npos);
+    CHECK(disk_a.find("after") != std::string::npos);
+
+    // (b) Secret accepted AFTER open() must immediately be fed via VaultStore observer.
+    CHECK(eng.vault().accept_secret("emma", "LIVE_TOKEN", to_secret(live_secret), emma_id).ok());
+    const std::string tail_b = run_echo_job(eng.shared_redactor(), base / "work", "live_secret.log",
+                                            "live " + live_secret + " done");
+    const std::string disk_b = read_file(base / "work/live_secret.log");
+    CHECK(tail_b.find(live_secret) == std::string::npos);
+    CHECK(disk_b.find(live_secret) == std::string::npos);
+    CHECK(tail_b.find("done") != std::string::npos);
+
+    // (c) Minted keys and rekeyed identity seeds after open() must feed shared_redactor_.
+    CHECK(eng.vault().mint_identity_keys("emma", emma_id).ok());
+    vault::PqIdentity new_emma_id;
+    CHECK(vault::generate_pq_identity(new_emma_id).ok());
+    CHECK(eng.vault().rekey_seat("emma", emma_id, new_emma_id.pub.bech32, true, &new_emma_id).ok());
+    std::string seed_bytes(reinterpret_cast<const char*>(new_emma_id.seed.data()), new_emma_id.seed.size());
+    const std::string scrubbed_seed = eng.shared_redactor()->scrub("prefix-" + seed_bytes + "-suffix");
+    CHECK(scrubbed_seed.find(seed_bytes) == std::string::npos);
+
+    // (d) Short (< 6 byte) secret keeps 6-byte floor without crashing.
+    CHECK(eng.vault().accept_secret("emma", "SHORT_PIN", to_secret(short_secret), new_emma_id).ok());
+    CHECK(eng.shared_redactor()->scrub("pin=" + short_secret).find(short_secret) != std::string::npos);
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+void test_corrupt_seat_marks_unusable_without_bricking_open() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    vault::PqIdentity emma_id;
+    vault::PqIdentity rowan_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("rowan", "rowan", vault::Owner::glenn, rowan_id, true, true).ok());
+    }
+    // Corrupt emma's local key file so open() cannot load emma's secrets.
+    {
+        std::ofstream ofs(base / "vault/keys/emma.nxkey", std::ios::binary | std::ios::trunc);
+        ofs << "CORRUPT-KEY-DATA\n";
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    // open() MUST succeed (never brick the server on one bad seat), marking emma unusable.
+    const auto st = eng.open();
+    CHECK(st.ok());
+    CHECK(eng.is_seat_unusable("emma"));
+    CHECK(!eng.is_seat_unusable("rowan"));
+    const std::string bad_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    CHECK(bad_rep.find("unusable") != std::string::npos);
+    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    CHECK(ok_rep.find("\"ok\":true") != std::string::npos);
+
+    // Direct VaultStore calls on unusable seat must be refused directly by VaultStore.
+    vault::VaultPayload dummy_payload;
+    const auto direct_load = eng.vault().load_seat_payload({}, "emma", emma_id, dummy_payload, true);
+    CHECK(!direct_load.ok());
+    CHECK(direct_load.message.find("unusable") != std::string::npos);
+    vault::SecretBytes dummy_val;
+    const auto direct_unwrap = eng.vault().unwrap_secret("emma", "emma", "ANY", emma_id, dummy_val);
+    CHECK(!direct_unwrap.ok());
+    CHECK(direct_unwrap.message.find("unusable") != std::string::npos);
+    vault::PqIdentity dummy_id;
+    const auto direct_lli = eng.vault().load_local_identity("emma", dummy_id);
+    CHECK(!direct_lli.ok());
+    CHECK(direct_lli.message.find("unusable") != std::string::npos);
+    vault::PqIdentity rekey_target;
+    CHECK(vault::generate_pq_identity(rekey_target).ok());
+    const auto direct_rk = eng.vault().rekey_seat("emma", emma_id, rekey_target.pub.bech32, false, nullptr);
+    CHECK(!direct_rk.ok());
+    CHECK(direct_rk.message.find("unusable") != std::string::npos);
+
+    // Queued unusable-seat audit entry must have flushed into jobs_audit_.
+    bool saw_queued_audit = false;
+    if (eng.jobs_audit_sink() != nullptr) {
+        for (const auto& entry : eng.jobs_audit_sink()->all()) {
+            if (entry.actor == "emma" && entry.subject == "vault.seat.unusable") saw_queued_audit = true;
+        }
+    }
+    CHECK(saw_queued_audit);
+    eng.close();
+
+    fs::remove_all(base, ec);
+}
+
+void test_concurrent_redactor_add_and_scrub() {
+    vault::Redactor red;
+    red.add_secret("INIT", to_secret("mk_concurrent_init_secret_123456"));
+    std::atomic<bool> stop{false};
+    std::thread writer([&]() {
+        for (int i = 0; i < 200; ++i) {
+            const std::string val = "mk_concurrent_secret_" + std::to_string(i) + "_padding";
+            red.add_secret("K" + std::to_string(i), to_secret(val));
+        }
+        stop.store(true, std::memory_order_release);
+    });
+    std::thread reader([&]() {
+        int iters = 0;
+        while (!stop.load(std::memory_order_acquire) || iters < 200) {
+            const std::string out = red.scrub("hello mk_concurrent_init_secret_123456 world");
+            CHECK(out.find("mk_concurrent_init_secret_123456") == std::string::npos);
+            ++iters;
+        }
+    });
+    writer.join();
+    reader.join();
+}
+
+}  // namespace
+
+
+void test_stream_redactor_concurrent_snapshot_and_json_escaped_needles() {
+    // 1. JSON-escaped + \u00XX needle expansion directly in vault::Redactor.
+    {
+        vault::Redactor red;
+        std::string raw = "mk_q\"sl\\nl\nctrl";
+        raw.push_back('\x07');
+        raw += "end_9988";
+        red.add_secret("ESC_SECRET", to_secret(raw));
+        const std::string esc_short = "json=\"mk_q\\\"sl\\\\nl\\nctrl\\u0007end_9988\"";
+        const std::string esc_hex = "json=\"mk_q\\\"sl\\\\nl\\u000actrl\\u0007end_9988\"";
+        const std::string out1 = red.scrub(esc_short);
+        const std::string out2 = red.scrub(esc_hex);
+        CHECK(out1.find("mk_q") == std::string::npos && out1.find("end_9988") == std::string::npos);
+        CHECK(out2.find("mk_q") == std::string::npos && out2.find("end_9988") == std::string::npos);
+        // UTF-8 non-ASCII (U+00E9 'é' and U+1F511 '🔑' surrogate pair) in lowercase and uppercase \uXXXX hex.
+        const std::string utf8_sec = "mk_caf\xC3\xA9_\xF0\x9F\x94\x91_key";
+        red.add_secret("UTF8_SECRET", to_secret(utf8_sec));
+        const std::string u_lo = red.scrub("json=\"mk_caf\\u00e9_\\ud83d\\udd11_key\"");
+        const std::string u_hi = red.scrub("json=\"mk_caf\\u00E9_\\uD83D\\uDD11_key\"");
+        CHECK(u_lo.find("mk_caf") == std::string::npos && u_lo.find("udd11") == std::string::npos);
+        CHECK(u_hi.find("mk_caf") == std::string::npos && u_hi.find("uDD11") == std::string::npos);
+    }
+
+    // 2. 2-thread StreamRedactor::feed() with immutable NeedleTable snapshot while writer adds needles.
+    {
+        vault::Redactor red;
+        const std::string base_sec = "mk_stream_split_secret_123456";
+        red.add_secret("BASE", to_secret(base_sec));
+        std::atomic<bool> done{false};
+        std::thread writer([&]() {
+            for (int i = 0; i < 120; ++i) {
+                red.add_secret("W" + std::to_string(i),
+                               to_secret("mk_dynamic_stream_needle_" + std::to_string(i)));
+            }
+            done.store(true, std::memory_order_release);
+        });
+        std::thread reader([&]() {
+            int runs = 0;
+            while (!done.load(std::memory_order_acquire) || runs < 50) {
+                vault::StreamRedactor sr(red);
+                std::string acc;
+                acc += sr.feed("alpha mk_stream_spl");
+                acc += sr.feed("it_secret_123456 omega");
+                acc += sr.finish();
+                CHECK(acc.find(base_sec) == std::string::npos);
+                CHECK(acc.find("alpha ") != std::string::npos && acc.find(" omega") != std::string::npos);
+                ++runs;
+            }
+        });
+        writer.join();
+        reader.join();
+    }
+}
+
+int main() {
+    test_all_seats_and_live_observer();
+    test_corrupt_seat_marks_unusable_without_bricking_open();
+    test_concurrent_redactor_add_and_scrub();
+    test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
+    std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
+    return g_fails == 0 ? 0 : 1;
+}

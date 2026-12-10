@@ -18,6 +18,8 @@ Step(r) ==
       [] r.op = "cancel_sched"  -> CancelScheduled(r.ai, r.key)
       [] r.op = "board_post"    -> BoardPost(r.note)
       [] r.op = "board_take"    -> BoardTake(r.ai, r.note)
+      [] r.op = "close_tab"     -> CloseTab(r.tab)
+      [] r.op = "migrate_legacy" -> MigrateLegacy
       [] r.op = "crash"         -> Crash
       [] OTHER                  -> FALSE
 
@@ -39,4 +41,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.sched_a = schedCount["a", "k1"]
         /\ r.sched_b = schedCount["b", "k1"]
         /\ (r.note # "none") => r.takers = Cardinality(boardTakers[r.note])
+        /\ r.arch_3 = archived[3]
+        /\ r.arch_4 = archived[4]
+        /\ r.legacy_blob = legacyBlob
 =============================================================================

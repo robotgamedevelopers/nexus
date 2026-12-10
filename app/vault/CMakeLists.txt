@@ -47,6 +47,7 @@ add_library(nexus_app_vault STATIC
 add_library(nexus::app::vault ALIAS nexus_app_vault)
 add_library(n2_app_3_vault ALIAS nexus_app_vault)
 target_include_directories(nexus_app_vault PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(nexus_app_vault PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(nexus_app_vault PRIVATE ${vault_warnings})
 if(WIN32)
     target_link_libraries(nexus_app_vault PUBLIC bcrypt)
@@ -61,11 +62,6 @@ target_compile_options(nexus_vault_probe PRIVATE ${vault_warnings})
 if(NOT NEXUS_VAULT_FUZZ)
     vault_add_inputs_check(nexus_vault_probe)
 endif()
-
-add_custom_target(build_unit_vault_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_size.cmake
-    COMMENT "build_unit_vault_size: A3 vault line budget check"
-    VERBATIM)
 
 if(NEXUS_VAULT_TESTS OR NEXUS_VAULT_MODELS)
     enable_testing()

@@ -1,5 +1,5 @@
 #include <algorithm>
-#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -8,7 +8,7 @@
 namespace nexus::core::link {
 namespace {
 
-constexpr std::size_t kMaxRxPacketsPerTick = 256, kMaxOooChunks = 256, kMaxChannelNameBytes = 256;
+constexpr std::size_t kMaxRxPacketsPerTick = 256, kMaxOooChunks = 256, kMaxChannelNameBytes = 256, kMaxRetiredChannels = 512;
 constexpr std::uint64_t kDirBit = std::uint64_t{1} << 63, kSeqMask = kDirBit - 1, kMaxSafeSeq = std::uint64_t{1} << 62;
 std::uint64_t role_dir_bit(Role r) noexcept { return r == Role::client ? 0ULL : kDirBit; }
 std::uint64_t peer_dir_bit(Role r) noexcept { return r == Role::client ? kDirBit : 0ULL; }
@@ -26,23 +26,119 @@ std::int64_t Session::monotonic_now_ms() {
     return last_clock_ms_;
 }
 
-std::uint64_t Session::mint_boot_epoch() {
-    static std::atomic<std::uint64_t> last{0};
-    std::uint8_t rnd = 0; (void)platform::random_bytes(&rnd, sizeof rnd);
-    const auto now_u = static_cast<std::uint64_t>(std::max<std::int64_t>(1, system_clock().now_ms()));
-    const std::uint64_t cand = (((now_u & 0x3FFFFFULL) << 8) | rnd) | 1ULL;
-    for (std::uint64_t prev = last.load(std::memory_order_relaxed);;) {
-        const std::uint64_t next = cand > prev ? cand : (prev + 1ULL);
-        if (last.compare_exchange_weak(prev, next, std::memory_order_relaxed)) return next;
+Status MemoryEpochStore::next_epoch(std::uint64_t& out) {
+    out = ++next_;
+    return Status{};
+}
+
+Status MemoryEpochStore::raise_peer_floor(std::uint64_t epoch) {
+    floor_ = std::max(floor_, epoch);
+    return Status{};
+}
+
+Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out) {
+    out = FileEpochStore{};
+    out.path_ = path;
+    crypto::AesBlockCipher aes;
+    std::uint8_t zero[crypto::kAesBlockSize] = {}, block[crypto::kAesBlockSize] = {};
+    if (key.size() != kAes256KeyBytes || !aes.init(key.data(), key.size()).ok() || !aes.encrypt_block(zero, block).ok()) {
+        return Status{Code::invalid, 0, "epoch store " + path + ": the key is not a 256-bit key"};
     }
+    for (int i = 0; i < 8; ++i) out.check_ = (out.check_ << 8) | block[i];
+    // Never reset under a key that may have been used: the file may be missing only if the key is new.
+    auto refuse = [&](const char* why) { return Status{Code::protocol, 0, "epoch store " + path + why + "; the store is never "
+        "reset (that could send a nonce twice): move it aside only together with the link key, for a new one"}; };
+    std::string text;
+    platform::Status rs = platform::read_file(path, 256, text);
+    if (rs.code == platform::Code::not_found) return key_is_new ? out.save(0, 0) : refuse(" is missing but its link key is not new");
+    if (!rs.ok()) return Status{Code::os, rs.os_error, rs.what};
+    // "nexus-link-epochs 1 <check, 16 hex> <next> <floor>\n", parsed by hand (MSVC's CRT deprecates sscanf).
+    std::uint64_t check = 0, next = 0, floor = 0;
+    const std::string head = "nexus-link-epochs 1 ";
+    bool parsed = text.size() > head.size() && text.compare(0, head.size(), head) == 0 && text.back() == '\n';
+    std::size_t at = head.size();
+    auto number = [&](std::uint64_t& v, unsigned base, char end) {
+        const std::size_t from = at;
+        for (; at < text.size() && text[at] != end; ++at) {
+            const char c = text[at];
+            const int d = (c >= '0' && c <= '9') ? c - '0' : (base == 16 && c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (d < 0 || v > (~std::uint64_t{0} - static_cast<unsigned>(d)) / base) return false;
+            v = v * base + static_cast<unsigned>(d);
+        }
+        return at > from && at < text.size() && at - from <= 20 && text[at++] == end;
+    };
+    parsed = parsed && number(check, 16, ' ') && number(next, 10, ' ') && number(floor, 10, '\n') && at == text.size();
+    if (!parsed) return refuse(" does not parse");
+    if (check != out.check_) return refuse(" belongs to another link key");
+    out.next_ = next;
+    out.floor_ = floor;
+    return Status{};
+}
+
+Status FileEpochStore::save(std::uint64_t next, std::uint64_t floor) {
+    char line[96];
+    const int n = std::snprintf(line, sizeof line, "nexus-link-epochs 1 %016llx %llu %llu\n", static_cast<unsigned long long>(check_),
+                                static_cast<unsigned long long>(next), static_cast<unsigned long long>(floor));
+    platform::Status ws = platform::durable_replace(path_, line, static_cast<std::size_t>(n));
+    return ws.ok() ? Status{} : Status{Code::os, ws.os_error, ws.what};
+}
+
+Status FileEpochStore::next_epoch(std::uint64_t& out) {
+    if (Status s = save(next_ + 1, floor_); !s.ok()) return s;
+    out = ++next_;
+    return Status{};
+}
+
+Status FileEpochStore::raise_peer_floor(std::uint64_t epoch) {
+    if (epoch <= floor_) return Status{};
+    if (Status s = save(next_, epoch); !s.ok()) return s;
+    floor_ = epoch;
+    return Status{};
+}
+
+// A new epoch for this sender: from the store, durable before use, and always above every one it had before.
+Status Session::mint_epoch() {
+#ifdef NEXUS_CORE_FAULT_NO_EPOCH  // planted only in core_link_epoch_walk_mut_noepoch: the old code, which kept no epoch,
+    return Status{};             // so every run started its sequence at 0 and counted on, through the epoch bits
+#endif
+    std::uint64_t epoch = 0;
+    if (Status s = opts_.epochs->next_epoch(epoch); !s.ok()) return s;
+    if (epoch == 0 || epoch > (kMaxSafeSeq >> counter_bits_) - 1) {
+        return Status{Code::nonce_exhausted, 0, "link epochs used up under this key: the link needs a new key"};
+    }
+    tx_seq_ = epoch << counter_bits_;
+    return Status{};
+}
+
+// The peer is a new incarnation: it knows none of this session's channels or states, and its floor may cover this
+// side's epoch, so every channel ends (its users open again), the states start over and this side takes a new epoch.
+void Session::peer_restarted() {
+    ++peer_restarts_;
+    notify(Step::peer_restart, rx_highest_seq_, 0, peer_restarts_, peer_, 0);
+    for (const auto& kv : channels_) notify(Step::close, rx_highest_seq_, kv.first, 0, peer_, 0);
+    channels_.clear();
+    retired_.clear();  // the new peer numbers its channels from the start again
+    tx_rr_cursor_ = 0;
+    ctl_rr_cursor_ = 0;
+    rx_state_num_ = 0;
+    peer_acked_state_ = 0;
+    rx_needs_ack_ = true;
+    assembly_.clear();
 }
 
 Session::Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock)
     : opts_(std::move(options)), cipher_(cipher), transport_(transport), clock_(clock), peer_(opts_.peer),
       rto_ms_(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200) {
     rto_deadline_ms_ = next_tx_ms_ = ack_progress_ms_ = monotonic_now_ms();
-    if (opts_.boot_epoch > 0) { local_boot_epoch_ = opts_.boot_epoch; tx_seq_ = (opts_.boot_epoch & 0x3FFFFFFFULL) << 32; }
-    else { (void)platform::random_bytes(&local_boot_epoch_, sizeof local_boot_epoch_); local_boot_epoch_ |= 1ULL; }
+    counter_bits_ = opts_.counter_bits;
+    if (counter_bits_ == 0 || counter_bits_ > kCounterBits) {
+        fatal_ = Status{Code::invalid, 0, "link session: counter_bits must be 1 to " + std::to_string(kCounterBits)};
+    } else if (opts_.epochs == nullptr) {
+        fatal_ = Status{Code::invalid, 0, "link session: no epoch store, so a restart could send a nonce twice"};
+    } else {
+        fatal_ = mint_epoch();
+    }
+    boot_epoch_ = tx_seq_ >> counter_bits_;
 }
 
 void Session::notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes) {
@@ -57,11 +153,30 @@ bool Session::accept_replay(std::uint64_t seq) noexcept {
     return rx_highest_seq_ - seq < 64 && (rx_replay_mask_ & (std::uint64_t{1} << (rx_highest_seq_ - seq))) == 0;
 }
 
+bool Session::is_retired(ChannelId id) const noexcept { return std::find(retired_.begin(), retired_.end(), id) != retired_.end(); }
+
+// A channel ended both ways (closed here, its end read here by the user, drained, every ack through) leaves the map,
+// and its id is kept a while so a late copy of its open cannot bring it back (#1082 H-05: the map grew for ever). A
+// user that never reads the end keeps its channel, so no user is told not_found where it would have read closed.
+void Session::prune_retired() {
+    for (auto it = channels_.begin(); it != channels_.end();) {
+        const Channel& ch = it->second;
+        const bool done = ch.local_closed && ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && ch.eof_read &&
+                          ch.rx_contiguous >= ch.rx_eof_offset && buf_rem(ch.rx_ready, ch.rx_ready_head) == 0 && !ch.ack_dirty;
+        if (!done) { ++it; continue; }
+        if (retired_.size() >= kMaxRetiredChannels) retired_.pop_front();
+        retired_.push_back(ch.id);
+        it = channels_.erase(it);
+    }
+}
+
 Status Session::open_channel(const std::string& name, ChannelId& out_id) {
     out_id = 0;
     if (name.empty() || name.size() > kMaxChannelNameBytes) return Status{Code::invalid, 0, "invalid channel name"};
+    if (next_channel_num_ >= 0x7FFFFFFFu) return Status{Code::nonce_exhausted, 0, "channel id space used up"};  // #1082 H-05
     bool idle = !has_pending_tx();
     ChannelId id = (opts_.role == Role::client) ? (++next_channel_num_ * 2u - 1u) : (++next_channel_num_ * 2u);
+    if (channels_.count(id) != 0 || is_retired(id)) return Status{Code::nonce_exhausted, 0, "channel id in use"};
     Channel ch;
     ch.id = id; ch.name = name; ch.open_local = true; ch.open_state = ++tx_state_num_;
     channels_.emplace(id, std::move(ch));
@@ -96,7 +211,11 @@ Status Session::read_channel(ChannelId id, void* data, std::size_t capacity, std
     if (!data && capacity > 0) return Status{Code::invalid, 0, "null buffer"};
     Channel& ch = it->second;
     std::size_t avail = buf_rem(ch.rx_ready, ch.rx_ready_head);
-    if (avail == 0) return (ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset) ? Status{Code::closed, 0, "eof"} : Status{};
+    if (avail == 0 && ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset) {
+        ch.eof_read = true;  // the user has seen the end: the channel may now retire
+        return Status{Code::closed, 0, "eof"};
+    }
+    if (avail == 0) return Status{};
     std::size_t take = std::min(capacity, avail);
     if (take > 0) {
         std::memcpy(data, ch.rx_ready.data() + ch.rx_ready_head, take); ch.rx_ready_head += take;
@@ -161,16 +280,35 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     if ((direction_seq & kDirBit) != peer_dir_bit(opts_.role)) {
         ++auth_drops_; notify(Step::auth_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
-    if (!accept_replay(seq)) {
+    // The epoch first, then the window: a packet of an epoch this side has not taken in this run is taken only above
+    // the floor kept on disk (a restart's replay never is), and a fresh run nudges the sender of a stale one, so a live
+    // peer learns of the restart and moves to a new epoch instead of being dropped for ever.
+    const std::uint64_t epoch = seq >> counter_bits_;
+    const bool new_epoch = !has_rx_ || epoch != (rx_highest_seq_ >> counter_bits_);
+#ifdef NEXUS_CORE_FAULT_NO_FLOOR  // planted only in core_link_epoch_walk_mut_nofloor: the old code, a fresh run takes all
+    const bool stale = has_rx_ && new_epoch && epoch < (rx_highest_seq_ >> counter_bits_);
+#else
+    const bool stale = new_epoch && epoch <= opts_.epochs->peer_floor();
+#endif
+    if (stale) {
+        ++replay_drops_;
+        notify(Step::replay_drop, seq, 0, 0, from, raw.size());
+#ifndef NEXUS_CORE_FAULT_NO_NUDGE  // planted only in core_link_epoch_walk_mut_nonudge: a fresh run says nothing
+        if (!has_rx_ && from.valid() && transport_.can_send_to(from)) nudge_to_ = from;
+#endif
+        return Status{};
+    }
+    if (!new_epoch && !accept_replay(seq)) {
         ++replay_drops_; notify(Step::replay_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
     DecodedFragment frag;
     if (!parse_fragment_frame(rx_plain_.data(), rx_plain_.size(), frag).ok()) {
         ++auth_drops_; notify(Step::auth_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
-    const bool strictly_newer = !has_rx_ || seq > rx_highest_seq_;
-    if (!has_rx_) { has_rx_ = true; rx_highest_seq_ = seq; rx_replay_mask_ = 1ULL; }
-    else if (seq > rx_highest_seq_) {
+    if (new_epoch) {
+        if (Status fs = opts_.epochs->raise_peer_floor(epoch); !fs.ok()) return fs;
+        has_rx_ = true; rx_highest_seq_ = seq; rx_replay_mask_ = 1ULL; assembly_.clear();
+    } else if (seq > rx_highest_seq_) {
         std::uint64_t shift = seq - rx_highest_seq_;
         rx_replay_mask_ = (shift >= 64) ? 1ULL : ((rx_replay_mask_ << shift) | 1ULL);
         rx_highest_seq_ = seq;
@@ -199,20 +337,21 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     notify(Step::rx, seq, 0, 0, from, raw.size());
     bool complete = false;
     if (!assembly_.feed(frag, complete, rx_msg_).ok() || !complete) return Status{};
-    return decode_instruction(rx_msg_.data(), rx_msg_.size(), rx_inst_).ok() ? apply_instruction(rx_inst_, strictly_newer) : Status{};
+    return decode_instruction(rx_msg_.data(), rx_msg_.size(), rx_inst_).ok() ? apply_instruction(rx_inst_) : Status{};
 }
 
-Status Session::apply_instruction(const WireInstruction& inst, bool strictly_newer_seq) {
+Status Session::apply_instruction(const WireInstruction& inst) {
+    // The sender's boot epoch: a new one is a new incarnation of the peer (only its packets get past the epoch check
+    // once one of them has, since its epochs are all above the old incarnation's).
     if (inst.chaff.size() == 12 && std::memcmp(inst.chaff.data(), "NXEP", 4) == 0) {
-        std::uint64_t ep = 0; for (int i = 0; i < 8; ++i) ep = (ep << 8) | inst.chaff[4 + i];
-        if (ep != 0) {
-            if (peer_boot_epoch_ == 0) peer_boot_epoch_ = ep;
-            else if (ep != peer_boot_epoch_ && strictly_newer_seq) {
-                peer_boot_epoch_ = ep; rx_state_num_ = 0; peer_acked_state_ = 0; rx_needs_ack_ = true; assembly_.clear();
-                const std::uint32_t local_parity = (opts_.role == Role::client) ? 1u : 0u;
-                for (auto it = channels_.begin(); it != channels_.end();)
-                    if ((it->first & 1u) != local_parity) it = channels_.erase(it);
-                    else { it->second.open_sent = it->second.open_acked = false; it->second.rx_contiguous = 0; it->second.rx_ooo.clear(); ++it; }
+        std::uint64_t ep = 0;
+        for (int i = 0; i < 8; ++i) ep = (ep << 8) | inst.chaff[4 + i];
+        if (ep != 0 && ep != peer_boot_epoch_) {
+            const bool restarted = peer_boot_epoch_ != 0;
+            peer_boot_epoch_ = ep;
+            if (restarted) {
+                peer_restarted();
+                if (Status ms = mint_epoch(); !ms.ok()) return ms;
             }
         }
     }
@@ -228,18 +367,19 @@ Status Session::apply_instruction(const WireInstruction& inst, bool strictly_new
             ch.ack_sent_offset == ch.rx_contiguous && ch.ack_sent_eof == ch.rx_eof_seen && ch.ack_sent_window == cur_avail) ch.ack_dirty = false;
     }
     if (inst.new_num > rx_state_num_) rx_state_num_ = inst.new_num;
-    if (!inst.diff.empty() && detail::decode_diff_cached(inst.diff.data(), inst.diff.size(), rx_diff_, chunk_stash_).ok()) { Status s = apply_diff(rx_diff_); if (!s.ok()) return s; }
+    if (!inst.diff.empty() && detail::decode_diff_cached(inst.diff.data(), inst.diff.size(), rx_diff_, chunk_stash_).ok()) { Status s = apply_diff(rx_diff_, inst.new_num); if (!s.ok()) return s; }
     if (ack_adv) {
         std::int64_t base = std::max<std::int64_t>(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200, srtt_ms_ * 2 + 50);
         rto_ms_ = std::min(rto_ms_, std::min(base, opts_.max_rto_ms));
     }
+    prune_retired();
     return Status{};
 }
 
-Status Session::apply_diff(const WireDiff& diff) {
+Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
     if (!diff.opens.empty() || !diff.chunks.empty() || !diff.closes.empty()) rx_needs_ack_ = true;
     for (const auto& op : diff.opens) {
-        if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id)) continue;
+        if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id) || is_retired(op.id)) continue;
         Channel ch;
         ch.id = op.id; ch.name = op.name;
         ch.open_local = ch.open_sent = ch.open_acked = ch.close_sent = ch.close_acked = true;
@@ -296,7 +436,14 @@ Status Session::apply_diff(const WireDiff& diff) {
         auto it = channels_.find(ack.id);
         if (it == channels_.end()) continue;
         Channel& ch = it->second;
-        ch.open_acked = true; ch.peer_window = ack.window;
+        ch.open_acked = true;
+        // The window from the newest instruction only (#1082, Stella's finding): a reordered older ack must not shut
+        // a window a newer one opened. The same instruction may still move it when it acks data or opens it wider.
+        if (pkt_state > ch.peer_window_state ||
+            (pkt_state == ch.peer_window_state && (ack.received > ch.tx_base_offset || ack.window >= ch.peer_window))) {
+            ch.peer_window = ack.window;
+            ch.peer_window_state = pkt_state;
+        }
         if (ack.received > ch.tx_base_offset) {
             std::size_t pend = buf_rem(ch.tx_buf, ch.tx_buf_head);
             std::uint64_t trim = std::min<std::uint64_t>(ack.received - ch.tx_base_offset, pend);
@@ -332,13 +479,13 @@ bool Session::has_pending_tx() const noexcept {
     return false;
 }
 
-Status Session::transmit(std::int64_t now, bool heartbeat_only) {
+Status Session::transmit(std::int64_t now, bool heartbeat_only, const Endpoint& to) {
     if (cipher_.key_size() != kAes256KeyBytes) return Status{Code::invalid, 0, "post-quantum 256-bit cipher required"};
-    if (!peer_.valid()) return Status{};
+    if (!to.valid()) return Status{};
     if (tx_seq_ >= kMaxSafeSeq) return Status{Code::nonce_exhausted, 0, "tx sequence limit reached"};
     for (auto& c : tx_diff_.chunks) if (c.data.capacity() > 0) chunk_stash_.push_back(std::move(c.data));
     tx_diff_.opens.clear(); tx_diff_.chunks.clear(); tx_diff_.closes.clear(); tx_diff_.acks.clear();
-    bool sent_payload = false;
+    bool sent_payload = false, omitted = false;
     auto add_ms = [](std::int64_t base, std::int64_t delta) noexcept {
         return (base > 0 && delta > std::numeric_limits<std::int64_t>::max() - base) ? std::numeric_limits<std::int64_t>::max() : (base + delta);
     };
@@ -346,34 +493,49 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
         bool bumped = false;
         auto ensure_fresh = [&]() -> std::uint64_t { if (!bumped) { ++tx_state_num_; bumped = true; } return tx_state_num_; };
         std::size_t budget = opts_.max_diff_bytes > 0 ? opts_.max_diff_bytes : 4096;
-        for (auto& kv : channels_) {
-            Channel& ch = kv.second;
+        tx_ids_.clear(); for (const auto& kv : channels_) tx_ids_.push_back(kv.first);
+        // Controls before data (#1082 C-04), round-robin from the first one the last instruction had no room for, so
+        // none waits behind the channels before it; one left out now keeps the pacing timer, not the RTO, running.
+        const std::size_t n_ctl = tx_ids_.size();
+        std::size_t next_ctl = ctl_rr_cursor_ % n_ctl;
+        auto leave_out = [&](std::size_t idx) { if (!omitted) { omitted = true; next_ctl = idx; } };
+        for (std::size_t step = 0; step < n_ctl; ++step) {
+            const std::size_t idx = (ctl_rr_cursor_ + step) % n_ctl;
+            Channel& ch = channels_.at(tx_ids_[idx]);
             bool opened_this_tick = false;
             if (!ch.open_acked) {
                 if (budget >= ch.name.size() + 16) {
                     ch.open_state = ensure_fresh(); ch.open_sent = true; sent_payload = true;
                     if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
                     tx_diff_.opens.push_back({ch.id, ch.name}); opened_this_tick = true; budget -= ch.name.size() + 16;
-                } else { ch.open_sent = false; ch.open_state = 0; }
+                } else { ch.open_sent = false; ch.open_state = 0; leave_out(idx); }
             }
             const bool can_close = ch.open_acked || opened_this_tick;
-            if (ch.local_closed && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && can_close && budget >= 24) {
+            const bool close_ready = ch.local_closed && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && can_close;
+            if (close_ready && budget >= 24) {
                 ch.close_state = ensure_fresh(); ch.close_sent = true; sent_payload = true;
                 if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
                 tx_diff_.closes.push_back({ch.id, ch.tx_base_offset}); budget -= 24;
-            } else if (ch.local_closed && !ch.close_acked) { ch.close_sent = false; ch.close_state = 0; }
+            } else if (ch.local_closed && !ch.close_acked) {
+                ch.close_sent = false; ch.close_state = 0;
+                if (close_ready) leave_out(idx);
+            }
             std::size_t readable = buf_rem(ch.rx_ready, ch.rx_ready_head);
             std::uint32_t avail = opts_.rx_window_bytes > readable ? static_cast<std::uint32_t>(opts_.rx_window_bytes - readable) : 0u;
             const bool ack_changed = !ch.ack_sent || ch.ack_sent_offset != ch.rx_contiguous || ch.ack_sent_eof != ch.rx_eof_seen || (ch.ack_sent_window == 0 && avail > 0);
             const bool ack_due = ch.ack_tx_ms < 0 || (now >= ch.ack_tx_ms && static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(ch.ack_tx_ms) >= 25);
-            if (ch.ack_dirty && (ack_changed || ch.ack_ooo || ack_due) && budget >= 24) {
+            const bool ack_ready = ch.ack_dirty && (ack_changed || ch.ack_ooo || ack_due);
+            if (ack_ready && budget >= 24) {
                 ch.ack_state = ensure_fresh(); ch.ack_sent = true; ch.ack_ooo = false; ch.ack_tx_ms = now;
                 if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
                 ch.ack_sent_offset = ch.rx_contiguous; ch.ack_sent_eof = ch.rx_eof_seen; ch.ack_sent_window = avail;
                 tx_diff_.acks.push_back({ch.id, ch.rx_contiguous, avail}); budget -= 24;
-            } else if (ch.ack_dirty) { ch.ack_state = 0; }
+            } else if (ch.ack_dirty) {
+                ch.ack_state = 0;
+                if (ack_ready) leave_out(idx);
+            }
         }
-        tx_ids_.clear(); for (const auto& kv : channels_) tx_ids_.push_back(kv.first);
+        ctl_rr_cursor_ = omitted ? next_ctl : 0;
         auto ch_limit = [](const Channel& c) noexcept { return std::min(c.tx_base_offset + buf_rem(c.tx_buf, c.tx_buf_head), c.tx_base_offset + c.peer_window); };
         auto emit_chunk = [&](Channel& ch, std::uint64_t offset, std::size_t cap) {
             ensure_fresh(); sent_payload = true;
@@ -423,7 +585,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
     }
     tx_inst_.protocol_version = kProtocolVersion; tx_inst_.old_num = peer_acked_state_; tx_inst_.new_num = tx_state_num_; tx_inst_.ack_num = rx_state_num_; tx_inst_.throwaway_num = peer_acked_state_; tx_inst_.diff.clear();
     tx_inst_.chaff = {'N', 'X', 'E', 'P', 0, 0, 0, 0, 0, 0, 0, 0};
-    for (int i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((local_boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
+    for (int i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
     if (!tx_diff_.empty()) { Status s = encode_diff(tx_diff_, tx_inst_.diff); if (!s.ok()) return s; }
     if (Status eis = encode_instruction(tx_inst_, tx_payload_); !eis.ok()) return eis;
     std::uint16_t ts16 = static_cast<std::uint16_t>(now & 0xFFFF);
@@ -432,17 +594,21 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
                                                 tx_payload_, opts_.max_fragment_payload, tx_frames_, tx_frame_pool_);
     if (!sfs.ok()) return sfs;
     std::uint64_t dir = role_dir_bit(opts_.role);
+    const std::uint64_t counter_mask = (std::uint64_t{1} << counter_bits_) - 1;
     for (const auto& frame : tx_frames_) {
+        if ((tx_seq_ & counter_mask) == counter_mask) {  // this epoch's counter is used up: a new epoch, never a wrap
+            if (Status ms = mint_epoch(); !ms.ok()) return ms;
+        }
         if (tx_seq_ >= kMaxSafeSeq) return Status{Code::nonce_exhausted, 0, "tx sequence limit reached"};
         std::uint64_t seq = ++tx_seq_;
         Status ss = cipher_.seal(dir | seq, frame.data(), frame.size(), tx_pkt_); if (!ss.ok()) return ss;
-        Status ds = transport_.send(peer_, tx_pkt_.data(), tx_pkt_.size());
+        Status ds = transport_.send(to, tx_pkt_.data(), tx_pkt_.size());
         if (ds.code == Code::busy) break;
         if (!ds.ok()) return ds;
-        notify(Step::tx, seq, 0, tx_state_num_, peer_, tx_pkt_.size());
+        notify(Step::tx, seq, 0, tx_state_num_, to, tx_pkt_.size());
     }
     last_tx_ms_ = now;
-    bool more = false;
+    bool more = omitted;
     for (const auto& kv : channels_) {
         const Channel& ch = kv.second;
         if (ch.fast_retransmit || ch.tx_send_cursor < std::min(ch.tx_base_offset + buf_rem(ch.tx_buf, ch.tx_buf_head), ch.tx_base_offset + ch.peer_window)) { more = true; break; }
@@ -455,6 +621,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
 }
 
 Status Session::tick() {
+    if (!fatal_.ok()) return fatal_;
     if (cipher_.key_size() != kAes256KeyBytes) return Status{Code::invalid, 0, "post-quantum 256-bit cipher required"};
     std::uint64_t pre_rx = rx_state_num_;
     rx_needs_ack_ = false;
@@ -463,6 +630,7 @@ Status Session::tick() {
         Status rs = transport_.receive(from, rx_pkt_, got); if (rs.code == Code::busy) break; if (!rs.ok()) return rs; if (!got) break;
         Status ps = process_packet(from, rx_pkt_); if (!ps.ok()) return ps;
     }
+    prune_retired();  // a channel whose user read its end since the last instruction
     std::int64_t now = monotonic_now_ms();
     auto elapsed_ok = [](std::int64_t cur, std::int64_t prev, std::int64_t thr) -> bool {
         return thr > 0 && cur >= prev && static_cast<std::uint64_t>(cur) - static_cast<std::uint64_t>(prev) >= static_cast<std::uint64_t>(thr);
@@ -470,6 +638,14 @@ Status Session::tick() {
     if (has_rx_ && last_rx_ms_ >= 0 && !in_outage_ && elapsed_ok(now, last_rx_ms_, opts_.outage_threshold_ms)) {
         in_outage_ = true;
         notify(Step::outage_enter, tx_seq_, 0, 0, peer_, 0);
+    }
+    if (nudge_to_.valid()) {  // a heartbeat to the sender of a stale packet, at most one an RTO
+        const Endpoint to = nudge_to_;
+        nudge_to_ = Endpoint{};
+        if (!has_rx_ && (last_nudge_ms_ < 0 || now - last_nudge_ms_ >= (opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200))) {
+            last_nudge_ms_ = now;
+            if (Status ns = transmit(now, true, to); !ns.ok()) return ns;
+        }
     }
     if (!peer_.valid()) return Status{};
     auto add_ms = [](std::int64_t base, std::int64_t delta) noexcept {
@@ -492,8 +668,8 @@ Status Session::tick() {
         rto_deadline_ms_ = add_ms(now, rto_ms_);
     }
     bool hb_due = opts_.heartbeat_ms > 0 && (last_tx_ms_ < 0 ? has_rx_ : elapsed_ok(now, last_tx_ms_, opts_.heartbeat_ms));
-    if (rx_needs_ack || rto_fired || (has_pending_tx() && now >= next_tx_ms_)) return transmit(now, false);
-    if (hb_due) return transmit(now, !has_pending_tx());
+    if (rx_needs_ack || rto_fired || (has_pending_tx() && now >= next_tx_ms_)) return transmit(now, false, peer_);
+    if (hb_due) return transmit(now, !has_pending_tx(), peer_);
     return Status{};
 }
 

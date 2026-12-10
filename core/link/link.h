@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -96,8 +97,11 @@ struct ConnectInfo {
     std::uint16_t port = 0;
     std::vector<std::uint8_t> key;
     ConnectInfo() = default;
-    ConnectInfo(const ConnectInfo&) = default;
-    ConnectInfo& operator=(const ConnectInfo&) = default;
+    ConnectInfo(const ConnectInfo& o) : port(o.port), key(o.key) {}
+    ConnectInfo& operator=(const ConnectInfo& o) {  // the old key is zeroed before it is replaced (#1082 M-03)
+        if (this != &o) { secure_zero(key.data(), key.size()); port = o.port; key = o.key; }
+        return *this;
+    }
     ConnectInfo(ConnectInfo&& o) noexcept : port(o.port), key(std::move(o.key)) { o.port = 0; }
     ConnectInfo& operator=(ConnectInfo&& o) noexcept {
         if (this != &o) { secure_zero(key.data(), key.size()); port = o.port; key = std::move(o.key); o.port = 0; }
@@ -189,7 +193,7 @@ private: struct Slot {
 
 enum class Role { client, server };
 using ChannelId = std::uint32_t;
-enum class Step { tx, rx, roam, replay_drop, auth_drop, open, deliver, close, outage_enter, outage_resume };
+enum class Step { tx, rx, roam, replay_drop, auth_drop, open, deliver, close, outage_enter, outage_resume, peer_restart };
 const char* step_name(Step step) noexcept;
 
 struct Event { Step step = Step::tx; std::uint64_t seq = 0; ChannelId channel = 0; std::uint64_t num = 0; Endpoint endpoint; std::size_t bytes = 0; };
@@ -199,13 +203,69 @@ public: virtual ~Observer() = default;
     virtual void seen(const Event& event) = 0;
 };
 
+// The sequence layout (CoreLinkEpoch.tla models it at a small width with the same arithmetic): below the direction bit,
+// a packet's sequence is its sender's epoch in the high kEpochBits and a counter from 1 in the low kCounterBits.
+// Epochs come from a counter kept on disk that only rises, so no sequence is sent twice under one key, by any
+// incarnation of a sender, and a restarted sender's packets are always above everything it sent before (no wrap),
+// except when an older copy of a side's own epoch file is restored: it carries this key's check, so it opens, and that
+// side mints epochs it used again, and its peer floor goes back too, so the peer's old packets can be replayed
+// (CoreLinkEpoch.tla WLinkEpochStale, WLinkEpochStaleFloor; a per-start nonce salt, on the roadmap, answers the first).
+inline constexpr unsigned kEpochBits = 22;
+inline constexpr unsigned kCounterBits = 40;
+inline constexpr std::uint64_t kMaxEpoch = (std::uint64_t{1} << kEpochBits) - 1;
+inline constexpr std::uint64_t kMaxCounter = (std::uint64_t{1} << kCounterBits) - 1;
+
+// A sender's epochs and a receiver's floor, kept across restarts for one key.
+//   next_epoch: an epoch never returned before under this key, durable before it is returned.
+//   peer_floor: the highest peer epoch this side ever took a packet in; raise_peer_floor makes a higher one durable
+//               before it returns. A fresh incarnation takes a peer's packets only above the floor, so a packet
+//               recorded before a restart is never taken in again after it.
+class EpochStore {
+public:
+    virtual ~EpochStore() = default;
+    virtual Status next_epoch(std::uint64_t& out) = 0;
+    virtual std::uint64_t peer_floor() const = 0;
+    virtual Status raise_peer_floor(std::uint64_t epoch) = 0;
+};
+
+// One process's epochs, for tests and for a key that dies with the process; a key kept on disk needs FileEpochStore.
+class MemoryEpochStore final : public EpochStore {
+public:
+    Status next_epoch(std::uint64_t& out) override;
+    std::uint64_t peer_floor() const override { return floor_; }
+    Status raise_peer_floor(std::uint64_t epoch) override;
+private:
+    std::uint64_t next_ = 0;
+    std::uint64_t floor_ = 0;
+};
+
+// The epochs of a key kept on disk: one 0600 file, written whole by durable_replace. It names the key it belongs to
+// by a check value (the first 8 bytes of AES-256 of a zero block under the key). The store is never reset under a
+// key that may have been used: key_is_new says the caller made the key just now, and only then may the file be
+// missing (open creates it at once, so the key and its file exist together); a missing file under an older key, a
+// file for another key, or one that does not parse is refused.
+class FileEpochStore final : public EpochStore {
+public:
+    static Status open(const std::string& path, const std::vector<std::uint8_t>& key, bool key_is_new, FileEpochStore& out);
+    Status next_epoch(std::uint64_t& out) override;
+    std::uint64_t peer_floor() const override { return floor_; }
+    Status raise_peer_floor(std::uint64_t epoch) override;
+private:
+    Status save(std::uint64_t next, std::uint64_t floor);
+    std::string path_;
+    std::uint64_t check_ = 0;
+    std::uint64_t next_ = 0;
+    std::uint64_t floor_ = 0;
+};
+
 struct SessionOptions {
     Role role = Role::client;
     Endpoint peer;
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
     std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
-    std::uint64_t boot_epoch = 0;
+    EpochStore* epochs = nullptr;  // required: a session without one refuses to run
+    unsigned counter_bits = kCounterBits;  // 1..kCounterBits; the walks run small widths, as the model does
     Observer* observer = nullptr;
 };
 
@@ -218,7 +278,6 @@ struct ChannelStatus {
 
 class Session {
 public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock);
-    static std::uint64_t mint_boot_epoch();
 
     Status open_channel(const std::string& name, ChannelId& out_id);
     Status write_channel(ChannelId id, const void* data, std::size_t size);
@@ -240,6 +299,11 @@ public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport&
     std::uint64_t roams() const noexcept { return roams_; }
     std::uint64_t replay_drops() const noexcept { return replay_drops_; }
     std::uint64_t auth_drops() const noexcept { return auth_drops_; }
+    std::uint64_t tx_epoch() const noexcept { return tx_seq_ >> counter_bits_; }
+    std::uint64_t boot_epoch() const noexcept { return boot_epoch_; }
+    std::uint64_t rx_epoch() const noexcept { return has_rx_ ? (rx_highest_seq_ >> counter_bits_) : 0; }
+    std::uint64_t peer_restarts() const noexcept { return peer_restarts_; }
+    std::uint64_t peer_boot_epoch() const noexcept { return peer_boot_epoch_; }
     std::int64_t rto_ms() const noexcept { return rto_ms_; }
     std::int64_t srtt_ms() const noexcept { return srtt_ms_; }
 
@@ -251,7 +315,8 @@ private: struct Channel {
         std::vector<std::uint8_t> tx_buf, rx_ready;
         std::size_t tx_buf_head = 0, rx_ready_head = 0;
         std::uint32_t peer_window = 65536;
-        bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false;
+        std::uint64_t peer_window_state = 0;  // the instruction whose ack set peer_window (#1082: never a stale one)
+        bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false, eof_read = false;
         std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
         std::uint64_t dup_ack_base = 0;
@@ -261,11 +326,15 @@ private: struct Channel {
     };
 
     bool accept_replay(std::uint64_t seq) noexcept;
+    bool is_retired(ChannelId id) const noexcept;
+    void prune_retired();
+    Status mint_epoch();
+    void peer_restarted();
     Status process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw);
-    Status apply_instruction(const WireInstruction& inst, bool strictly_newer_seq);
-    Status apply_diff(const WireDiff& diff);
+    Status apply_instruction(const WireInstruction& inst);
+    Status apply_diff(const WireDiff& diff, std::uint64_t pkt_state);
     bool has_pending_tx() const noexcept;
-    Status transmit(std::int64_t now, bool heartbeat_only);
+    Status transmit(std::int64_t now, bool heartbeat_only, const Endpoint& to);
     std::int64_t monotonic_now_ms();
     void notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes);
 
@@ -279,12 +348,17 @@ private: struct Channel {
     std::uint64_t rx_highest_seq_ = 0, rx_replay_mask_ = 0, last_roam_seq_ = 0, tx_seq_ = 0;
     std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0;
     std::uint32_t next_channel_num_ = 0;
-    std::size_t tx_rr_cursor_ = 0;
+    std::size_t tx_rr_cursor_ = 0, ctl_rr_cursor_ = 0;
     bool has_clock_ms_ = false;
     std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0, rto_deadline_ms_ = 0;
-    std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0, local_boot_epoch_ = 0, peer_boot_epoch_ = 0;
+    std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0, boot_epoch_ = 0, peer_boot_epoch_ = 0, peer_restarts_ = 0;
+    unsigned counter_bits_ = kCounterBits;
+    Status fatal_;
+    Endpoint nudge_to_;
+    std::int64_t last_nudge_ms_ = -1;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
+    std::deque<ChannelId> retired_;  // the last 512 channels ended both ways: a late open of one is refused (#1082 H-05)
     std::vector<ChannelId> tx_ids_;
     WireDiff rx_diff_, tx_diff_;
     WireInstruction rx_inst_, tx_inst_;

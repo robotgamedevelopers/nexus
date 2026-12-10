@@ -104,10 +104,7 @@ Status ProcessPeer::start_side(PairId pair, Pair& p, int r, const std::string& b
     const Status rs = platform::read_some_timeout(said, buf, sizeof buf - 1, kStartupHandshakeMs, got);
     const std::string line(buf, got);
     if (!rs.ok() || line.find("IFACE") == std::string::npos) {
-        std::string why = rs.ok() ? "it ended before it spoke" : rs.what;
-        if (line.find("READY") != std::string::npos) {
-            why = "it speaks no interface (it said READY, not IFACE)";
-        }
+        const std::string why = rs.ok() ? "it ended before it spoke" : rs.what;
         return refuse(std::string("application ") + name_of(r) + " failed its startup handshake: " + why);
     }
     interface::Limits il;
@@ -148,7 +145,7 @@ void ProcessPeer::push(PairId pair, int r, AppEvent::Kind kind) {
     events_.push_back(std::move(ev));
 }
 
-void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why) {
+void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known) {
     if (side.ended) {
         return;
     }
@@ -160,10 +157,10 @@ void ProcessPeer::ended(PairId pair, Side& side, int r, const std::string& why) 
     ev.role = role_of(r);
     ev.kind = AppEvent::Kind::exited;
     ev.detail = why;
-    ev.exit_status = {false, 1};
+    ev.exit_status = known != nullptr ? *known : platform::ExitStatus{false, 1};
     bool done = false;
     platform::ExitStatus status{};
-    if (side.proc.running() && side.proc.poll(done, status).ok() && done) {
+    if (known == nullptr && side.proc.running() && side.proc.poll(done, status).ok() && done) {
         ev.exit_status = status;
     }
     events_.push_back(std::move(ev));
@@ -178,15 +175,7 @@ void ProcessPeer::pump(PairId pair, Pair& p, std::int64_t now) {
         bool done = false;
         platform::ExitStatus status{};
         if (side.proc.running() && side.proc.poll(done, status).ok() && done) {
-            side.ended = true;
-            side.session.reset();
-            side.conn.reset();
-            AppEvent ev{};
-            ev.pair = pair;
-            ev.role = role_of(r);
-            ev.kind = AppEvent::Kind::exited;
-            ev.exit_status = status;
-            events_.push_back(std::move(ev));
+            ended(pair, side, r, "", &status);
             continue;
         }
         for (int n = 0; n < 32 && side.session; ++n) {
