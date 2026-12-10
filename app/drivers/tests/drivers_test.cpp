@@ -2762,6 +2762,134 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 } // namespace
 
+
+void test_stdout_framing_oversized_and_unparseable_preserves_done() {
+    std::printf("  [drivers] test_stdout_framing_oversized_and_unparseable_preserves_done\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/drivers-h6", st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-h6", "/mem/home", mgr).is_ok());
+
+    // 1. Oversized stdout line followed by Done in the same chunk (and split-chunk oversized line).
+    SessionConfig mcfg;
+    mcfg.session_id = "s-h6-mock";
+    mcfg.ai_name = "emma";
+    mcfg.harness = Harness::Mock;
+    mcfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(mcfg).is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 1").is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 1);
+
+    proto::LineReader reader(128);
+    proto::Done d1;
+    d1.turn = 1;
+    d1.outcome = proto::Outcome::Ok;
+    const std::string chunk1 = std::string(256, 'A') + "\n" + proto::encode_driver_message(d1) + "\n";
+    CHECK(mgr->feed_raw_chunk("s-h6-mock", reader, chunk1, 1000ULL).is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 0);
+    CHECK(reader.buffered_bytes() == 0);
+
+    // Split-chunk oversized line: chunk A overflows without newline, chunk B finishes it + has Done.
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 2").is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 2);
+    proto::Done d2;
+    d2.turn = 2;
+    d2.outcome = proto::Outcome::Ok;
+    CHECK(mgr->feed_raw_chunk("s-h6-mock", reader, std::string(200, 'B'), 1100ULL).is_ok());
+    CHECK(mgr->feed_raw_chunk("s-h6-mock", reader,
+                              std::string(100, 'C') + "\n" + proto::encode_driver_message(d2) + "\n",
+                              1200ULL).is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 0);
+
+    // 2a. Unparseable line followed by Done in poll_session (Mock / nexus protocol).
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 3").is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 3);
+    proto::Done d3;
+    d3.turn = 3;
+    d3.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all("{not valid json!!!");
+    host.enqueue_stdout_all(proto::encode_driver_message(d3));
+    CHECK(mgr->poll_session("s-h6-mock", 0, 1300ULL).is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 0);
+
+    // 2b. Unparseable garbage JSON followed by Claude result (Done) in the same chunk.
+    SessionConfig ccfg;
+    ccfg.session_id = "s-h6-claude";
+    ccfg.ai_name = "rowan";
+    ccfg.harness = Harness::Claude;
+    ccfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(ccfg).is_ok());
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1").is_ok());
+    CHECK(mgr->session("s-h6-claude")->open_turn == 1);
+
+    proto::LineReader claude_reader(4096);
+    const std::string claude_chunk =
+        "{unparseable vendor garbage\n"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}\n";
+    CHECK(mgr->feed_raw_chunk("s-h6-claude", claude_reader, claude_chunk, 2000ULL).is_ok());
+    CHECK(mgr->session("s-h6-claude")->open_turn == 0);
+
+    // 3. [RED-FIRST Item 1] Oversized Claude `result` line (>1 MiB) during an open turn with NO trailing Done
+    //    MUST close open_turn with an explicit error Notice (never wedge open_turn forever!).
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)").is_ok());
+    CHECK(mgr->session("s-h6-claude")->open_turn == 2);
+    {
+        proto::LineReader big_reader(proto::kMaxLineBytes);
+        const std::string huge_result =
+            std::string("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"") +
+            std::string(1100u * 1024u, 'R') + "\"}\n";
+        CHECK(mgr->feed_raw_chunk("s-h6-claude", big_reader, huge_result, 2100ULL).is_ok());
+        const auto* snap = mgr->session("s-h6-claude");
+        CHECK(snap != nullptr && snap->open_turn == 0);
+        bool saw_oversized_notice = false;
+        for (const auto& item : snap->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                item.text.find("exceeded 1 MiB") != std::string::npos) {
+                saw_oversized_notice = true;
+            }
+        }
+        CHECK(saw_oversized_notice);
+    }
+}
+
+
+void test_posix_host_oversized_stdout_line_recovery() {
+#if !defined(_WIN32)
+    std::printf("  [drivers] test_posix_host_oversized_stdout_line_recovery\n");
+    auto host = make_posix_process_host();
+    CHECK(host != nullptr);
+    HarnessLaunchSpec spec;
+    spec.argv = {
+        "/bin/sh",
+        "-c",
+        "dd if=/dev/zero bs=1024 count=1100 2>/dev/null | tr '\\0' 'A'; printf '\\n{\"type\":\"ok\",\"seq\":2}\\n'",
+    };
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+
+    std::vector<std::string> all_lines;
+    std::size_t total_dropped = 0;
+    bool eof = false;
+    for (int i = 0; i < 200 && !eof; ++i) {
+        std::vector<std::string> chunk;
+        const Status rs = proc->read_lines(100, chunk, eof);
+        CHECK(rs.is_ok());
+        total_dropped += proc->take_dropped_oversized_lines();
+        for (auto& ln : chunk) all_lines.push_back(std::move(ln));
+    }
+    CHECK(eof);
+    CHECK(total_dropped >= 1);
+    bool saw_valid_after = false;
+    for (const auto& ln : all_lines) {
+        if (ln == "{\"type\":\"ok\",\"seq\":2}") saw_valid_after = true;
+    }
+    CHECK(saw_valid_after);
+#endif
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -2792,11 +2920,13 @@ int main(int argc, char** argv) {
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_stdout_framing_oversized_and_unparseable_preserves_done();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
         test_no_factory_fallback_scrubs_structural_secrets();
+        test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
 #endif
