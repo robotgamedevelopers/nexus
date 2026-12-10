@@ -1179,7 +1179,8 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     // "Glenn <glenn@"), so the guard's match on it missed the address and each of these pushed. The value is now
     // unfolded as git does and matched with every blank removed ("glenn@ masbandwidth.com" too).
     {
-        const std::vector<std::string> shapes = {"Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
+        const std::vector<std::string> shapes = {"Co-authored-by:\n\rGlenn <glenn@masbandwidth.com>",
+                                                 "Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
                                                  "Co-authored-by:\n\tglenn@masbandwidth.com",
                                                  "Co-authored-by: Glenn <glenn@\n masbandwidth.com>",
                                                  "co-authored-by: Glenn <Glenn @ MasBandwidth.com>"};
@@ -1194,6 +1195,61 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
             CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
                                          "refs/heads/" + branch}) != 0);
         }
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3u. [PR #1285 review 7] A .mailmap mapping the AI's address to a guarded one makes git log, shortlog and blame
+    // name the guarded person as author of this commit and every earlier one (log.mailmap defaults on), with no
+    // header saying so. On aeab09ac this pushed. Any commit adding, changing or removing a .mailmap (any directory, any
+    // case) is now refused, its reason said plainly.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mailmap", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/.mailmap");
+            f << "Glenn <glenn@masbandwidth.com> <emma@example.com>\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", ".mailmap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "-m",
+                                     "tidy"}) == 0);
+        PushRequest p_mm{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mailmap", false, false};
+        const Status mm = git.push(emma, p_mm, p_res);
+        CHECK(mm.code == Code::invalid && mm.what.find(".mailmap") != std::string::npos &&
+              mm.what.find("author") != std::string::npos);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/mailmap"}) != 0);
+        // Under a directory, in another case, and removing one already pushed by a human: all refused.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", ".mailmap"}) == 0);
+        std::filesystem::create_directories(emma_ws + "/docs");
+        {
+            std::ofstream f(emma_ws + "/docs/.MailMap");
+            f << "x\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "docs/.MailMap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "tidy docs"}) == 0);
+        CHECK_REFUSED(git.push(emma, p_mm, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", "docs/.MailMap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "--allow-empty", "-m", "nothing"}) == 0);
+        CHECK_OK(git.push(emma, p_mm, p_res));  // the same branch with no .mailmap goes through
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3v. [PR #1285 review 7] A guarded GitHub noreply entry stands for its login: "<id>+login@users.noreply..." and
+    // "login@users.noreply..." are one account. Example login only; no real address is in any list.
+    {
+        GitPolicy nr_pol = pol;
+        nr_pol.push_guard.guarded_author_emails = {"4242+nexus-guarded-login@users.noreply.github.com"};
+        GitEngine git_nr(jobs, clock, audit, nr_pol);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/noreply", "feat/a12", true));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=nexus-guarded-login@users.noreply.github.com",
+                                     "commit", "-q", "--allow-empty", "-m", "as the bare login"}) == 0);
+        PushRequest p_nr{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/noreply", false, false};
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "--amend",
+                                     "--reset-author", "--allow-empty", "-m",
+                                     "clean\n\nCo-authored-by: L <77+Nexus-Guarded-Login@users.noreply.github.com>"}) == 0);
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/noreply"}) != 0);
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 

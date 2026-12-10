@@ -779,10 +779,10 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
     // object that does not hash to its name) is a commit the guard did not check.
     if (!ls.ok()) return refuse("cannot read every commit the push would send: " + redactor_->redact(ls.what));
 
-    // One rule, the module's (names_guarded_address), the same in tools/config/guard.go and nova-fleet's guard: both
-    // sides lower-cased with every whitespace byte removed; author and committer must not equal a guarded address, and
-    // no Co-authored-by value (continuation lines joined as git joins them) may contain one anywhere, well-formed or
-    // not. So neither case, a fold, nor a blank inside the address ("glenn@\n x") can split it from the policy.
+    // The rule is the module's (names_guarded_address, edges/commit_identity.h): both sides in identity_match_form
+    // (ASCII lower case, every byte 0x00-0x20 and 0x7f removed); author and committer must not equal a guarded address,
+    // and no Co-authored-by value (continuations joined as git's trailer parser joins them) may contain one anywhere,
+    // well-formed or not; a GitHub noreply entry stands for its login in both of its forms.
     for (const CommitIdentity& id : ids) {
         std::string g;
         std::string role;
@@ -791,6 +791,44 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
                                 "guarded email " + g + " as " + role);
             return Status{Code::invalid, 0, "push_guard: refusing commit " + id.sha + ": " + role +
                                                 " is a guarded address"};
+        }
+    }
+
+    // .mailmap rewrites who git log, shortlog and blame say wrote a commit (log.mailmap is on by default since git
+    // 2.29), for this commit and every earlier one: a mapping of the AI's address to a guarded one credits the guarded
+    // person without any header saying so. No pushed commit may add, change or remove a file named .mailmap, at the
+    // root or anywhere (any case; only the root one is read by git, but refusing all is simpler and safe). git reads
+    // mailmap.file and mailmap.blob only from config, and no config is tracked in a repository, so the file is the
+    // only way a push can carry a mailmap.
+    if (!ids.empty()) {
+        std::string list;
+        for (const CommitIdentity& id : ids) list += id.sha + "\n";
+        std::string changed;
+        Status ds = run_git_capture(runner, scratch_git_dir, "push-guard-mailmap",
+                                    {"diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames", "--name-only", "-z"},
+                                    changed, list);
+        if (!ds.ok()) return refuse("cannot list the paths the push changes: " + redactor_->redact(ds.what));
+        std::string commit;
+        std::size_t at = 0;
+        while (at < changed.size()) {
+            std::size_t end = changed.find('\0', at);
+            if (end == std::string::npos) end = changed.size();
+            const std::string token = changed.substr(at, end - at);
+            at = end + 1;
+            if (token.size() >= 40 && is_hex40(token.substr(0, 40))) {
+                commit = token.substr(0, 40);
+                continue;
+            }
+            const std::string path = lower_ascii(token);
+            static const std::string kMailmap = ".mailmap";
+            if (path == kMailmap ||
+                (path.size() > kMailmap.size() && path.compare(path.size() - kMailmap.size() - 1, std::string::npos,
+                                                               "/" + kMailmap) == 0)) {
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + commit,
+                                    "refused", "changes " + token);
+                return Status{Code::invalid, 0, "push_guard: refusing commit " + commit + ": it changes " + token +
+                                                    ", which rewrites who git log, shortlog and blame name as author"};
+            }
         }
     }
     out_checked = ids.size();
