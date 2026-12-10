@@ -777,14 +777,52 @@ void test_custom_dispatcher_enforces_capability_policy_h2() {
         CHECK(custom_calls == 1);
     }
 
-    // 5. Permitted custom capability (e.g. sprint_store_get on allowed key, bus_who) runs custom_dispatcher_ cleanly
+    // 5. Default-deny allowlist: unlisted names and test-only mutation hooks MUST be refused before custom_dispatcher_
     {
         CapabilitySet pol;
         host.set_policy(pol);
         std::string out;
+        const int before = custom_calls;
+        CHECK(!host.dispatch("fictional_unlisted_cap", "{}", out));
+        CHECK(!host.dispatch("jobs_set_now_ms", "{\"ms\":12345}", out));
+        CHECK(!host.dispatch("host_clock_set", "{\"ms\":12345}", out));
+        CHECK(!host.dispatch("host_grants_set", "{\"actor\":\"emma\",\"grants\":[\"admin\"]}", out));
+        CHECK(!host.dispatch("host_store_reset", "{}", out));
+        CHECK(custom_calls == before);
+    }
+
+    // 6. Real-field key validation on actual engine payload shapes (kind/name, expected/writes maps)
+    {
+        CapabilitySet pol;
+        pol.denied_key_prefixes = {"__internal/", "system/"};
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":\"__internal\",\"name\":\"secret\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":\"cards\",\"name\":\"../escape\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"kind\":\"system\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"kind\":\"cards/..\"}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"kind\":\"system\",\"name\":\"cfg\"}]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"kind\":\"cards\",\"name\":\"../x\"}]}", out));
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"expected\":{\"__internal/k\":null},\"writes\":{}}", out));
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"expected\":{},\"writes\":{\"system/k\":1}}", out));
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"expected\":{},\"writes\":{\"cards/../x\":1}}", out));
+        CHECK(custom_calls == before);
+    }
+
+    // 7. Permitted custom capabilities (including valid kind/name & writes maps) pass through cleanly
+    {
+        CapabilitySet pol;
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
         CHECK(host.dispatch("sprint_store_get", "{\"key\":\"sprint/cards/42\"}", out));
+        CHECK(host.dispatch("host_store_get", "{\"kind\":\"cards\",\"name\":\"42\"}", out));
+        CHECK(host.dispatch("host_store_list", "{\"kind\":\"cards\"}", out));
+        CHECK(host.dispatch("sprint_store_cas_tx", "{\"expected\":{\"sprint/c1\":null},\"writes\":{\"sprint/c1\":1}}", out));
         CHECK(host.dispatch("bus_who", "{}", out));
-        CHECK(custom_calls == 3);
+        CHECK(host.dispatch("host_has_grant", "{\"actor\":\"emma\",\"grant\":\"admin\"}", out));
+        CHECK(custom_calls == before + 6);
     }
 
     // Audit log recorded the policy refusals with allowed == false

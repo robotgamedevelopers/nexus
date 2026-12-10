@@ -384,48 +384,81 @@ bool CapabilityHost::dispatch(
     CustomDispatcher custom_copy;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        // Enforce CapabilitySet policy BEFORE custom_dispatcher_ runs so custom/engine
-        // capabilities can never bypass host policy (game.md H2).
+        // Strict default-deny CapabilitySet allowlist enforced BEFORE custom_dispatcher_ runs:
+        // every permitted capability maps to a policy flag, real engine payload fields are validated,
+        // and test-only mutation hooks or unlisted names are refused and audited (game.md H2).
         auto deny = [&](std::string msg) -> bool {
             out = std::move(msg);
             record_audit_locked(capability, false, out);
             return false;
         };
-        auto check_key_field = [&](const detail::JsonObject& obj, const char* field, bool allow_empty) -> bool {
-            auto it = obj.find(field);
-            if (it == obj.end()) return true;
-            const std::string* val = it->second.as_string();
-            if (!val) return true;
-            if (allow_empty && val->empty()) return true;
+        auto check_key_str = [&](const std::string& val, bool allow_empty) -> bool {
+            if (allow_empty && val.empty()) return true;
             std::string kerr;
-            if (!validate_key_locked(*val, kerr)) {
+            if (!validate_key_locked(val, kerr)) {
                 out = std::move(kerr);
                 record_audit_locked(capability, false, out);
                 return false;
             }
             return true;
         };
-        const bool is_store_read =
-            (capability == "store_get" || capability == "sprint_store_get" ||
-             capability == "host_store_get" || capability == "sprint_store_prefix" ||
-             capability == "host_store_list");
-        const bool is_store_write =
-            (capability == "store_txn" || capability == "sprint_store_cas_tx" ||
-             capability == "host_store_commit");
-        if (is_store_read) {
+        auto check_key_field = [&](const detail::JsonObject& obj, const char* field, bool allow_empty) -> bool {
+            auto it = obj.find(field);
+            if (it == obj.end()) return true;
+            const std::string* val = it->second.as_string();
+            return val ? check_key_str(*val, allow_empty) : true;
+        };
+        auto check_kind_name = [&](const detail::JsonObject& obj, bool require_name) -> bool {
+            auto kit = obj.find("kind");
+            auto nit = obj.find("name");
+            const std::string* kind = (kit != obj.end()) ? kit->second.as_string() : nullptr;
+            const std::string* name = (nit != obj.end()) ? nit->second.as_string() : nullptr;
+            if (kind) {
+                if (!check_key_str(*kind, false)) return false;
+                if (!check_key_str(*kind + "/", false)) return false;
+            }
+            if (name) {
+                if (!check_key_str(*name, !require_name)) return false;
+                if (kind && !check_key_str(*kind + "/" + *name, false)) return false;
+            }
+            return true;
+        };
+
+        if (capability == "store_get" || capability == "sprint_store_get") {
             if (!policy_.store_get) return deny("capability '" + capability + "' is disabled");
             if (!check_key_field(*args_obj, "key", false)) return false;
+        } else if (capability == "sprint_store_prefix") {
+            if (!policy_.store_get) return deny("capability 'sprint_store_prefix' is disabled");
             if (!check_key_field(*args_obj, "prefix", true)) return false;
-        } else if (is_store_write) {
+        } else if (capability == "host_store_get") {
+            if (!policy_.store_get) return deny("capability 'host_store_get' is disabled");
+            if (!check_key_field(*args_obj, "key", false)) return false;
+            if (!check_kind_name(*args_obj, true)) return false;
+        } else if (capability == "host_store_list") {
+            if (!policy_.store_get) return deny("capability 'host_store_list' is disabled");
+            if (!check_key_field(*args_obj, "prefix", true)) return false;
+            if (!check_kind_name(*args_obj, false)) return false;
+        } else if (capability == "store_txn" || capability == "host_store_commit") {
             if (!policy_.store_txn) return deny("capability '" + capability + "' is disabled");
             if (!check_key_field(*args_obj, "key", false)) return false;
-            for (const char* arr_name : {"ops", "writes"}) {
-                auto ait = args_obj->find(arr_name);
-                const detail::JsonArray* arr = (ait != args_obj->end()) ? ait->second.as_array() : nullptr;
-                if (arr) {
-                    for (const auto& item : *arr) {
-                        const auto* item_obj = item.as_object();
-                        if (item_obj && !check_key_field(*item_obj, "key", false)) return false;
+            auto oit = args_obj->find("ops");
+            const detail::JsonArray* ops = (oit != args_obj->end()) ? oit->second.as_array() : nullptr;
+            if (ops) {
+                for (const auto& item : *ops) {
+                    const auto* io = item.as_object();
+                    if (!io) continue;
+                    if (!check_key_field(*io, "key", false)) return false;
+                    if (!check_kind_name(*io, true)) return false;
+                }
+            }
+        } else if (capability == "sprint_store_cas_tx") {
+            if (!policy_.store_txn) return deny("capability 'sprint_store_cas_tx' is disabled");
+            for (const char* map_name : {"expected", "writes"}) {
+                auto mit = args_obj->find(map_name);
+                const detail::JsonObject* mp = (mit != args_obj->end()) ? mit->second.as_object() : nullptr;
+                if (mp) {
+                    for (const auto& kv : *mp) {
+                        if (!check_key_str(kv.first, false)) return false;
                     }
                 }
             }
@@ -436,18 +469,25 @@ bool CapabilityHost::dispatch(
             if (!policy_.allowed_job_kinds.empty()) {
                 auto kit = args_obj->find("kind");
                 const std::string* kind = (kit != args_obj->end()) ? kit->second.as_string() : nullptr;
-                if (!kind || kind->empty()) {
-                    return deny("job_request requires non-empty string 'kind'");
-                }
+                if (!kind || kind->empty()) return deny("job_request requires non-empty string 'kind'");
                 if (std::find(policy_.allowed_job_kinds.begin(), policy_.allowed_job_kinds.end(), *kind) ==
                     policy_.allowed_job_kinds.end()) {
                     return deny("job kind '" + *kind + "' is not in allowed_job_kinds");
                 }
             }
+        } else if (capability == "jobs_reserve_claim" || capability == "jobs_reserve_release" ||
+                   capability == "jobs_active_reserves" || capability == "jobs_now_ms") {
+            if (!policy_.job_request) return deny("capability '" + capability + "' is disabled");
+        } else if (capability == "bus_send" || capability == "bus_who") {
+            if (!policy_.bus_access) return deny("capability '" + capability + "' is disabled");
+        } else if (capability == "host_has_grant") {
+            if (!policy_.host_grants) return deny("capability 'host_has_grant' is disabled");
         } else if (capability == "trace_emit") {
             if (!policy_.trace_emit) return deny("capability 'trace_emit' is disabled");
         } else if (capability == "config_pin") {
             if (!policy_.config_pin) return deny("capability 'config_pin' is disabled");
+        } else {
+            return deny("capability '" + capability + "' is not permitted by host policy");
         }
 
         if (!dry_run_) {
