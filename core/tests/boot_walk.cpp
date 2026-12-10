@@ -6,6 +6,7 @@
 // ("marked") just before the launcher's step that first shows it. --faulty-earlypromote also points `fallback` at
 // each build as its first start begins (a launcher that promotes before the mark), which the check must reject.
 #include <chrono>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <thread>
@@ -62,11 +63,31 @@ public:
         }
         return "{" + out + "}";
     }
+    int tried_starts(const std::string& id) const {
+        std::string text;
+        if (!platform::read_file(root + "/cores/" + id + "/tried", 64, text).ok()) return 0;
+        if (text.rfind("tried ", 0) == 0) {
+            const int n = std::atoi(text.c_str() + 6);
+            return n < 1 ? 1 : n;
+        }
+        return 1;
+    }
+    std::string starts_seq() const {
+        std::vector<int> by_num(ids.size(), 0);
+        for (const auto& [id, n] : ids) {
+            if (n >= 1 && static_cast<std::size_t>(n) <= by_num.size()) by_num[static_cast<std::size_t>(n - 1)] = tried_starts(id);
+        }
+        std::string out;
+        for (std::size_t i = 0; i < by_num.size(); ++i) {
+            out += (i == 0 ? "" : ", ") + std::to_string(by_num[i]);
+        }
+        return "<<" + out + ">>";
+    }
     void emit(const std::string& op, const std::string& id, const std::string& next = "") {
         records.push_back("[op |-> \"" + op + "\", c |-> " + std::to_string(number(id)) + ", next |-> \"" + next +
                           "\", current |-> " + std::to_string(link("current")) + ", fallback |-> " +
                           std::to_string(link("fallback")) + ", good |-> " + marks("good") + ", tried |-> " +
-                          marks("tried") + ", refused |-> " + marks("refused") + "]");
+                          marks("tried") + ", refused |-> " + marks("refused") + ", starts |-> " + starts_seq() + "]");
     }
     // A mark the running build wrote since the last record (only a build in its first start can write one): recorded
     // before the step that shows it, while the model's build still runs.

@@ -81,6 +81,7 @@ core_tlc(core_tlc_boot_notried CoreBoot witnesses/WBootNotried.cfg temporal PROP
 core_tlc(core_tlc_boot_nodeadline CoreBoot witnesses/WBootNodeadline.cfg temporal PROPERTY Settles)
 core_tlc(core_tlc_boot_cutrefuse CoreBoot witnesses/WBootCutrefuse.cfg invariant PROPERTY SoundNeverRefused)
 core_tlc(core_tlc_boot_exitonapp CoreBoot witnesses/WBootExitonapp.cfg invariant PROPERTY SoundNeverRefused)
+core_tlc(core_tlc_boot_termnoreap CoreBoot witnesses/WBootTermnoreap.cfg invariant PROPERTY CleanStop)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_boot_trace_${seed} CoreBootTrace CoreBootTrace.cfg pass
              WALK core_boot_walk DATA CoreBootTraceData SEED ${seed} STEPS 300)
@@ -100,6 +101,7 @@ core_tlc(core_tlc_record_badring CoreRecord witnesses/WRecordBadring.cfg invaria
 core_tlc(core_tlc_record_noballast CoreRecord witnesses/WRecordNoballast.cfg invariant PROPERTY EnospcRollbackSafe NODEADLOCK)
 core_tlc(core_tlc_record_tornfirstbrick CoreRecord witnesses/WRecordTornfirstbrick.cfg invariant PROPERTY FirstTearReadable NODEADLOCK)
 core_tlc(core_tlc_record_regrowfull CoreRecord witnesses/WRecordRegrowfull.cfg invariant PROPERTY StartSurvivesFullDisk NODEADLOCK)
+core_tlc(core_tlc_record_resetfull CoreRecord witnesses/WRecordResetfull.cfg invariant PROPERTY ResetRecoversFullDisk NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
              WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
@@ -179,6 +181,9 @@ core_tlc(core_tlc_supervisor_noshell CoreSupervisor witnesses/WSupervisorNoshell
 core_tlc(core_tlc_supervisor_activatedirect CoreSupervisor witnesses/WSupervisorActivatedirect.cfg invariant PROPERTY LastGoodPromoted)
 core_tlc(core_tlc_supervisor_shuninterrupted CoreSupervisor witnesses/WSupervisorShuninterrupted.cfg invariant PROPERTY HealthyNeverShunned)
 core_tlc(core_tlc_supervisor_exitonsavefail CoreSupervisor witnesses/WSupervisorExitonsavefail.cfg invariant PROPERTY CoreUp)
+core_tlc(core_tlc_supervisor_locknoretry CoreSupervisor witnesses/WSupervisorLocknoretry.cfg invariant PROPERTY CoreUp)
+core_tlc(core_tlc_supervisor_markdrop CoreSupervisor witnesses/WSupervisorMarkdrop.cfg invariant PROPERTY MarkedMeansWritten)
+core_tlc(core_tlc_supervisor_devnullstop CoreSupervisor witnesses/WSupervisorDevnullstop.cfg invariant PROPERTY CoreUp)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)

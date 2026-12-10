@@ -329,6 +329,17 @@ int main(int argc, char** argv) {
             std::vector<std::string> kept;
             if (!record::reset_storage(root, kept).ok() || kept.size() != 2) return 1;
             records.push_back(snap(root, "reset", 0));
+            // H1: oversized (>16 MiB) corrupt slot is removed and reset_storage still leaves root readable.
+            {
+                const std::string big(17 * 1024 * 1024, 'Q');
+                if (!platform::durable_replace(root + "/record.slot.a", big.data(), big.size()).ok()) return 1;
+                if (!platform::durable_replace(root + "/record.slot.b", "bad", 3).ok()) return 1;
+                ++crashes;
+                records.push_back(snap(root, "corrupt", 0, "corrupt"));
+                std::vector<std::string> kept2;
+                if (!record::reset_storage(root, kept2).ok()) return 1;
+                records.push_back(snap(root, "reset", 0));
+            }
         }
     }
 
