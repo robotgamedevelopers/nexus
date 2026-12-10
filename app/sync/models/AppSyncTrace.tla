@@ -1,12 +1,18 @@
 --------------------------- MODULE AppSyncTrace ---------------------------
 (* Trace validation: TLC checks that one run of real nexus::app::sync::{ServerSync, WindowSync}
    over A2 Store and named channels (app/sync/tests/sync_walk.cpp) preserves ordering,
-   exactly-once command execution, compacted snapshot catch-up, handover retention, and version gate. *)
+   exactly-once command execution, compacted snapshot catch-up, handover retention, and version gate.
+   Bound to AppSync.tla's AckHasOutcome and NoCmdWedge: no step may carry an OutOfOrder ack
+   (ooAcks, the wedge) or an AckEvicted ack (phantomAcks, an answer for a command never run);
+   "failcmd" is a command whose transaction failed (definite Failed, nothing ran, next one runs)
+   and "lostcmd" one lost in an outage across a restart without handover (it runs exactly once). *)
 EXTENDS Sequences, Integers, TLC, AppSyncTraceData
 
-VARIABLES cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused, stepValid
+VARIABLES cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
+          failedCmds, ooAcks, phantomAcks, stepValid
 
-vars == <<cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused, stepValid>>
+vars == <<cursor, srvSeq, winApplied, execCmds, dedupCmds, snapshots, deltas, ooRefused, verRefused,
+          failedCmds, ooAcks, phantomAcks, stepValid>>
 
 Init ==
     /\ cursor = 1
@@ -18,7 +24,11 @@ Init ==
     /\ deltas = Trace[1].deltas
     /\ ooRefused = Trace[1].ooRefused
     /\ verRefused = Trace[1].verRefused
-    /\ stepValid = (Trace[1].op = "start" /\ Trace[1].winApplied <= Trace[1].srvSeq)
+    /\ failedCmds = Trace[1].failedCmds
+    /\ ooAcks = Trace[1].ooAcks
+    /\ phantomAcks = Trace[1].phantomAcks
+    /\ stepValid = (Trace[1].op = "start" /\ Trace[1].winApplied <= Trace[1].srvSeq /\
+                    Trace[1].ooAcks = 0 /\ Trace[1].phantomAcks = 0)
 
 Step(r) ==
     /\ srvSeq' = r.srvSeq
@@ -29,6 +39,9 @@ Step(r) ==
     /\ deltas' = r.deltas
     /\ ooRefused' = r.ooRefused
     /\ verRefused' = r.verRefused
+    /\ failedCmds' = r.failedCmds
+    /\ ooAcks' = r.ooAcks
+    /\ phantomAcks' = r.phantomAcks
     /\ stepValid' =
         ( /\ r.srvSeq >= srvSeq
           /\ r.winApplied >= winApplied
@@ -39,6 +52,9 @@ Step(r) ==
           /\ r.deltas >= deltas
           /\ r.ooRefused >= ooRefused
           /\ r.verRefused >= verRefused
+          /\ r.failedCmds >= failedCmds
+          /\ r.ooAcks = 0
+          /\ r.phantomAcks = 0
           /\ CASE r.op = "commit"   -> r.srvSeq > srvSeq
                [] r.op = "sync"     -> r.winApplied >= winApplied
                [] r.op = "compact"  -> TRUE
@@ -48,6 +64,8 @@ Step(r) ==
                [] r.op = "handover" -> r.winApplied = winApplied
                [] r.op = "restart"  -> r.winApplied >= winApplied /\ r.execCmds = execCmds /\ r.clientEpoch # ""
                [] r.op = "verfail"  -> r.verRefused = verRefused + 1 /\ r.winApplied = winApplied
+               [] r.op = "failcmd"  -> r.failedCmds = failedCmds + 1 /\ r.execCmds = execCmds
+               [] r.op = "lostcmd"  -> r.execCmds = execCmds + 1
                [] OTHER             -> FALSE )
 
 TraceNext ==
@@ -69,4 +87,7 @@ Matches ==
     /\ deltas = r.deltas
     /\ ooRefused = r.ooRefused
     /\ verRefused = r.verRefused
+    /\ failedCmds = r.failedCmds
+    /\ ooAcks = r.ooAcks
+    /\ phantomAcks = r.phantomAcks
 =============================================================================

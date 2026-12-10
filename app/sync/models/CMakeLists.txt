@@ -44,6 +44,8 @@ app_sync_tlc(app_sync_tlc_versionmismatch AppSync witnesses/WAppSyncVersionMisma
 app_sync_tlc(app_sync_tlc_restart_adopts_claim AppSync witnesses/WAppSyncRestartAdoptsClaim.cfg invariant PROPERTY CmdAtMostOnce)
 app_sync_tlc(app_sync_tlc_accept_foreign_hello AppSync witnesses/WAppSyncAcceptForeignHello.cfg invariant PROPERTY NoForeignHello)
 app_sync_tlc(app_sync_tlc_split_commit AppSync witnesses/WAppSyncSplitCommit.cfg invariant PROPERTY CmdAtMostOnce)
+app_sync_tlc(app_sync_tlc_hello_claims_pending AppSync witnesses/WAppSyncHelloClaimsPending.cfg invariant PROPERTY AckHasOutcome)
+app_sync_tlc(app_sync_tlc_failed_keeps_seq AppSync witnesses/WAppSyncFailedKeepsSeq.cfg invariant PROPERTY NoCmdWedge)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
@@ -66,5 +68,7 @@ endforeach()
 
 app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
+app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)

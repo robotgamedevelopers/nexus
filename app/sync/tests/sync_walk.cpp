@@ -274,7 +274,8 @@ int main(int argc, char** argv) {
     if (cursor_mode) return run_cursor_walk(seed, steps, out_path, faulty);
 
     bool faulty_dup = faulty == "dupcmd";
-    if (!faulty.empty() && !faulty_dup) return 2;
+    bool faulty_wedge = faulty == "wedge";
+    if (!faulty.empty() && !faulty_dup && !faulty_wedge) return 2;
 
     Rng rng(seed);
     store_ns::MemFs fs;
@@ -291,12 +292,17 @@ int main(int argc, char** argv) {
     std::uint64_t dedup_prior = 0;
     std::uint64_t snaps_prior = 0;
     std::uint64_t deltas_prior = 0;
+    bool fail_next = false;  // the next command's transaction fails after a partial write
     auto make_tx_handler = [&]() {
         return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& res) {
-            ++real_handler_execs;
             res.cmd_seq = cmd.cmd_seq;
             auto status = tx.put("cmds", "k-" + std::to_string(cmd.cmd_seq), cmd.payload);
             if (!status.is_ok()) return status;
+            if (fail_next) {
+                fail_next = false;
+                return store_ns::Status::failed("walk: injected handler failure");
+            }
+            ++real_handler_execs;
             res.accepted = true;
             res.code = 0u;
             return store_ns::Status::ok();
@@ -312,6 +318,17 @@ int main(int argc, char** argv) {
 
     std::uint64_t ver_refused = 0;
     std::uint64_t oo_prior = 0;
+    // Acks the window received, by outcome. OutOfOrder is the wedge; AckEvicted here is an answer
+    // for a command that never ran (history is never evicted at this walk's sizes).
+    std::uint64_t failed_acks = 0, oo_acks = 0, phantom_acks = 0;
+    std::uint64_t fake_oo = 0;  // --faulty-wedge: a fabricated OutOfOrder the trace check must refuse
+    auto collect_acks = [&]() {
+        for (const auto& r : win->take_command_results()) {
+            if (r.code == static_cast<std::uint32_t>(sync_ns::Code::Failed)) ++failed_acks;
+            else if (r.code == static_cast<std::uint32_t>(sync_ns::Code::OutOfOrder)) ++oo_acks;
+            else if (r.code == static_cast<std::uint32_t>(sync_ns::Code::AckEvicted)) ++phantom_acks;
+        }
+    };
     std::vector<std::string> records;
     auto emit = [&](const std::string& op) {
         records.push_back("[op |-> \"" + op +
@@ -323,6 +340,9 @@ int main(int argc, char** argv) {
                           ", deltas |-> " + std::to_string(deltas_prior + server->deltas_sent()) +
                           ", ooRefused |-> " + std::to_string(oo_prior + win->out_of_order_refusals()) +
                           ", verRefused |-> " + std::to_string(ver_refused) +
+                          ", failedCmds |-> " + std::to_string(failed_acks) +
+                          ", ooAcks |-> " + std::to_string(oo_acks + fake_oo) +
+                          ", phantomAcks |-> " + std::to_string(phantom_acks) +
                           ", clientEpoch |-> \"" + std::to_string(win->client_epoch()) + "\"]");
     };
 
@@ -332,6 +352,32 @@ int main(int argc, char** argv) {
             if (!server->tick().is_ok()) return false;
             if (!win->tick().is_ok()) return false;
         }
+        collect_acks();
+        return true;
+    };
+
+    auto restart_server = [&]() -> bool {
+        dedup_prior += server->deduped_cmds();
+        snaps_prior += server->snapshots_sent();
+        deltas_prior += server->deltas_sent();
+        server->stop();
+        server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
+        server->set_command_handler(make_tx_handler());
+        if (!server->start().is_ok()) return false;
+        win->on_link_reconnected();
+        return pump_sync();
+    };
+
+    // A command whose transaction fails gets a definite Failed, nothing runs, and the next runs.
+    auto fail_then_next = [&](int s) -> bool {
+        fail_next = true;
+        if (!win->send_command("cmd", bytes_of("fail-" + std::to_string(s)), nullptr).is_ok()) return false;
+        if (!pump_sync()) return false;
+        if (faulty_wedge) fake_oo = 1;
+        emit("failcmd");
+        if (!win->send_command("cmd", bytes_of("after-" + std::to_string(s)), nullptr).is_ok()) return false;
+        if (!pump_sync()) return false;
+        emit("cmd");
         return true;
     };
 
@@ -349,22 +395,30 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (faulty_wedge && s == 0) {
+            if (!fail_then_next(s)) return 1;
+            continue;
+        }
+
         if (!faulty_dup && s > 0 && s % 35 == 0) {
             // Restart ServerSync WITHOUT handover over the same durable Store!
             if (!pump_sync()) return 1;
-            dedup_prior += server->deduped_cmds();
-            snaps_prior += server->snapshots_sent();
-            deltas_prior += server->deltas_sent();
-            server->stop();
-            server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
-            server->set_command_handler(make_tx_handler());
-            if (!server->start().is_ok()) return 1;
-            win->on_link_reconnected();
-            if (!pump_sync()) return 1;
+            if (!restart_server()) return 1;
             emit("restart");
             continue;
         }
-        unsigned act = rng.below(10);
+        if (!faulty_dup && s % 35 == 17) {
+            // A command lost in an outage before the server read it, then a restart without
+            // handover: the reconnect hello's watermark and epoch let it run exactly once.
+            if (!pump_sync()) return 1;
+            channels.set_outage(true);
+            if (!win->send_command("cmd", bytes_of("lost-" + std::to_string(s)), nullptr).is_ok()) return 1;
+            channels.set_outage(false);
+            if (!restart_server()) return 1;
+            emit("lostcmd");
+            continue;
+        }
+        unsigned act = rng.below(11);
         if (act < 3) {
             std::string key = "k" + std::to_string(rng.below(4));
             if (!store->transact([&](store_ns::Transaction& tx) {
@@ -417,6 +471,8 @@ int main(int argc, char** argv) {
             emit("handover");
             if (!pump_sync()) return 1;
             emit("sync");
+        } else if (act == 10) {
+            if (!fail_then_next(s)) return 1;
         } else {
             sync_ns::SyncVersion bad_ver;
             bad_ver.wire_major = 2;
