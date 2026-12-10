@@ -3797,6 +3797,56 @@ void testBlankSlateKeepsPeerMessagesWhole() {
     CHECK(s.state().waiting == std::vector<std::string>{note});
 }
 
+// The person's prompt leads after a stop (#1272: "Their prompt goes first and the held messages and wakes come after
+// it"), also when it arrives while the stopped turn still ends, and also when a step comes between the hub's end of the
+// stop and the prompt (writeNext waits for it): bo's message, held, follows it.
+void testPersonLeadsAfterStop() {
+    bool stopped = false;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    const auto sentPrompt = [](const Output& o) {
+        std::string prompt;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) prompt = send->prompt;
+        return prompt;
+    };
+    const std::string note = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    // Typed while the stopped turn still ends.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.bus(note, kStart + 2);
+        stopped = true;
+        s.blankSlate(kStart + 3);
+        stopped = false;
+        s.prompt("me first", kStart + 4);
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(sentPrompt(o) == "me first");
+        CHECK(s.state().waiting == std::vector<std::string>{note});
+    }
+    // Idle, with a step between the end of the stop and the prompt.
+    {
+        stopped = false;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        stopped = true;
+        s.blankSlate(kStart + 2);
+        s.bus(note, kStart + 3);                // held: the AI is stopped
+        CHECK(s.state().waiting == std::vector<std::string>{note});
+        stopped = false;
+        // The hub ended the stop; the person's prompt is still on its way, and the drivers' sync of the slot comes first.
+        o = s.configure(c.command, c.cwd, c.configured, kStart + 4);
+        CHECK(sentPrompt(o).empty());
+        o = s.prompt("me first", kStart + 5);
+        CHECK(sentPrompt(o) == "me first");
+    }
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -5060,6 +5110,7 @@ const Group kGroups[] = {
     {"stop_gives_back_the_persons_only", testStopGivesBackThePersonsOnly},
     {"blank_slate_drops_given_back_steers", testBlankSlateDropsGivenBackSteers},
     {"blank_slate_keeps_peer_messages_whole", testBlankSlateKeepsPeerMessagesWhole},
+    {"person_leads_after_stop", testPersonLeadsAfterStop},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

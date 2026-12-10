@@ -1167,12 +1167,13 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(readFile(sends) == "send 1:\n/clear\n");
     CHECK(s.hub->apply(s.action(sync::ActionKind::Send, "human prompt")));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "/model literal\n") && idle(s); }, 10));
+    CHECK(readFile(sends) == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\n");
     CHECK(receive("101-0", "later"));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "later\n") && idle(s); }, 10));
-    // Each once, "later" last; bea's held command and the person's prompt each open a turn of their own.
+    // The person's prompt leads: it opens the turn, bea's held command follows in the next (#1272: "Their prompt goes
+    // first and the held messages and wakes come after it").
     const std::string observed = readFile(sends);
-    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\nsend 4:\nlater\n" ||
-          observed == "send 1:\n/clear\nsend 2:\n/model literal\nsend 3:\nhuman prompt\nsend 4:\nlater\n");
+    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\nsend 4:\nlater\n");
     CHECK(s.store.find(2)->driver.nextTurn == 1);
     for (const auto& e : primary->transcript)
         CHECK(e->kind != EntryKind::Person || e->text == "human prompt");

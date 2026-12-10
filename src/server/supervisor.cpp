@@ -876,8 +876,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         // more: the person's prompt takes its place, as it takes a limit's wake's, and the AI is never told to go on
         // with work the person stopped (models/ResumeInterrupted.tla PersonStopNotResumed, Begin).
         std::size_t at = state_.waiting.size();
-        if (person && lastStopped_ && !stoppedNow() && state_.openTurn == 0) {
-            for (std::size_t i = state_.waiting.size(); i-- > 0;) {
+        if (person && lastStopped_ && !stoppedNow()) {
+            // The stopped turn may still be ending: the person's prompt goes first all the same.
+            for (std::size_t i = state_.openTurn == 0 ? state_.waiting.size() : 0; i-- > 0;) {
                 if (state_.waiting[i] != kInterruptedPrompt) continue;
                 state_.waiting.erase(state_.waiting.begin() + static_cast<std::ptrdiff_t>(i));
                 std::erase(state_.waitingGoals, std::uint64_t(i));
@@ -2260,6 +2261,14 @@ void Supervisor::startDriver(Millis now) {
 // The oldest waiting prompt, to an idle driver, as the next turn: durable before the line is written.
 void Supervisor::writeNext() {
     if (phase_ != Phase::Idle || !deliverable()) {
+        return;
+    }
+    // The stop has ended, and the person's prompt that ended it has not reached this session yet (the hub ends the stop
+    // before it hands the prompt over, and a step between, Drivers::pending's sync, comes here): nothing goes ahead of
+    // it. Their prompt opens the turn and what was held follows it (#1272: "Their prompt goes first and the held
+    // messages and wakes come after it"). prompt() takes the mark; a stop ended in another session of the AI,
+    // stoppedSeen.
+    if (lastStopped_ && !stoppedNow()) {
         return;
     }
     // Off duty: other AIs' messages wait here; the oldest prompt that is not one (the person's, a system prompt) goes
