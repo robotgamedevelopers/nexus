@@ -458,7 +458,43 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     return fx;
 }
 
+// The whole tree under root, path -> bytes: the before/after of a refused cutover.
+std::map<std::string, std::string> tree_bytes(const std::string& root) {
+    std::map<std::string, std::string> out;
+    for (const auto& e : fs::recursive_directory_iterator(root)) {
+        const std::string rel = fs::relative(e.path(), root).generic_string();
+        if (e.is_directory()) {
+            out[rel + "/"] = "";
+            continue;
+        }
+        std::ifstream in(e.path(), std::ios::binary);
+        out[rel] = std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    return out;
+}
+
+bool refused_for_build(const Status& st) {
+    return st.code == StatusCode::Refused &&
+           st.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos;
+}
+
+// A host that never cut over has nothing to roll back: rollback_to_v1 refuses and writes nothing, built either way.
+void check_rollback_refused_without_cutover(const std::string& root, HostKind host) {
+    auto fx = build_realistic_v1039_tree(root, host);
+    DryRunServiceController ctrl;
+    fx.opts.service_controller = &ctrl;
+    const auto before = tree_bytes(root);
+    HandoverEngine eng;
+    const Status st = eng.rollback_to_v1(fx.opts, "rollback on a host that never cut over");
+    CHECK(st.code == StatusCode::Refused);
+    CHECK(st.message.find("nothing to roll back") != std::string::npos);
+    CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
+    CHECK(eng.phase() == HandoverPhase::V1Running);
+    CHECK(tree_bytes(root) == before);
+}
+
 void run_unit_tests() {
+    check_rollback_refused_without_cutover((fs::current_path() / "unit_rollback_fixture").string(), HostKind::MacOs);
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
     const std::string base = (fs::current_path() / "unit_fixture").string();
     auto fx = build_realistic_v1039_tree(base, HostKind::MacOs);
@@ -1085,26 +1121,6 @@ void run_dst_torture(std::size_t seeds) {
                 seeds, committed_count, rolled_back_count, rescue_count);
 }
 
-// The whole tree under root, path -> bytes: the before/after of a refused cutover.
-std::map<std::string, std::string> tree_bytes(const std::string& root) {
-    std::map<std::string, std::string> out;
-    for (const auto& e : fs::recursive_directory_iterator(root)) {
-        const std::string rel = fs::relative(e.path(), root).generic_string();
-        if (e.is_directory()) {
-            out[rel + "/"] = "";
-            continue;
-        }
-        std::ifstream in(e.path(), std::ios::binary);
-        out[rel] = std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    }
-    return out;
-}
-
-bool refused_for_build(const Status& st) {
-    return st.code == StatusCode::Refused &&
-           st.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos;
-}
-
 // Built without NEXUS_ENABLE_CUTOVER (the default), every way into the cutover refuses before any side effect:
 // no lock, no unit swap, no marker, no backup, nothing on disk changed, the health probe never called.
 void run_refused_tests() {
@@ -1138,6 +1154,7 @@ void run_refused_tests() {
         CHECK(ctrl.activate_calls() == 0 && ctrl.restore_calls() == 0);
         CHECK(tree_bytes(root) == before);
         CHECK(!fs::exists(fx.opts.v2_root_dir + "/cutover.marker"));
+        check_rollback_refused_without_cutover(root + "_rollback", host);
     }
     std::printf("[PASS] cutover refused: built without NEXUS_ENABLE_CUTOVER, nothing touched\n");
 }
