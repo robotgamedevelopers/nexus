@@ -36,6 +36,8 @@ add_library(nexus_app_edges STATIC
     edges.h
     pq.cpp
     git.cpp
+    commit_identity.h
+    commit_identity.cpp
     forge.cpp
     bench_worker.cpp
     plays_runner.cpp
@@ -53,6 +55,17 @@ if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
     add_test(NAME app_edges_test COMMAND app_edges_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
     set_tests_properties(app_edges_test PROPERTIES TIMEOUT 60)
+
+    # Commit identities from raw object bytes: SHA-1 vectors, a seeded property test of the header parser, and
+    # real-git reversed witnesses (IBM037, 64 KiB+ ident, 1100 commits, duplicate author, non-commit, bad hash).
+    add_executable(app_edges_identity_test tests/commit_identity_test.cpp)
+    target_link_libraries(app_edges_identity_test PRIVATE nexus_app_edges)
+    target_include_directories(app_edges_identity_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_edges_identity_test PRIVATE ${edges_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_test")
+    add_test(NAME app_edges_identity_test COMMAND app_edges_identity_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_test")
+    set_tests_properties(app_edges_identity_test PROPERTIES TIMEOUT 60)
 
     add_executable(app_edges_walk tests/edges_walk.cpp)
     target_link_libraries(app_edges_walk PRIVATE nexus_app_edges)

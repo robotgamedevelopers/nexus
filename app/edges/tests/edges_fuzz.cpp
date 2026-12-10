@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "edges/commit_identity.h"
 #include "edges/edges.h"
 
 using namespace nexus::app::edges;
@@ -76,6 +77,22 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     CiStatusReport ci;
     (void)forge.ci_status(caller, repo, "0123456789abcdef0123456789abcdef01234567", ci);
 
+    // Commit identity parsing over arbitrary bytes, framed so the hash check passes and the parse itself is fuzzed.
+    {
+        std::string framed = "commit " + std::to_string(raw.size());
+        framed.push_back('\0');
+        const std::string sha = sha1_hex(framed + raw);
+        CommitIdentity ci;
+        if (parse_commit_object(sha, raw, ci).ok()) {
+            if (ci.sha != sha || raw.find('\0') != std::string::npos) __builtin_trap();
+            if (ci.author.tz.size() != 5 || ci.committer.tz.size() != 5) __builtin_trap();
+        }
+        std::vector<CommitIdentity> batch;
+        if (parse_cat_file_batch({sha}, raw, batch).ok() && batch.size() != 1) __builtin_trap();
+        GitIdent gi;
+        (void)parse_git_ident(raw, gi);
+    }
+
     (void)is_hex40(raw);
     (void)is_safe_git_ref(raw);
     (void)is_safe_rel_path(raw);
@@ -105,6 +122,9 @@ int main() {
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*a*a*a*a*a*a*a*a*a*a*a*a*b",
         "../../../../etc/passwd",
         "-bad-git-ref",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\nm\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\nauthor G <g@x> 1 +0000\n\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a|x> 1 +0000\ncommitter C <c@x> 1 +0000\nencoding IBM037\n\n",
     };
     for (const char* s : kSeeds) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s));
