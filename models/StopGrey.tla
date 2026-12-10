@@ -390,7 +390,11 @@ Spec == Init /\ [][Next]_vars
 
 \* The sweep runs at each turn's start and end and every 10 minutes while any declaration is held; a stopped turn's
 \* done comes (or the stop's deadline ends the driver).
-FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s)) /\ WF_vars(StopDone(s)) /\ SF_vars(MailGiven(s)) /\ SF_vars(MailOpens(s))
+FairSpec == Spec /\ \A s \in S: WF_vars(Sweep(s)) /\ WF_vars(StopDone(s))
+
+\* And what waits for a session is given at each chance it has (Hub::deliverHeld, run every pass of the server's loop):
+\* strongly fair, since a turn opens and ends around it.
+MailFairSpec == FairSpec /\ \A s \in S: SF_vars(MailGiven(s)) /\ SF_vars(MailOpens(s))
 
 \* After the person's stop completes, no turn is live in the session until something opens one again.
 StopEndsTurn == \A s \in S: stopped[s] => turn[s] = "none"

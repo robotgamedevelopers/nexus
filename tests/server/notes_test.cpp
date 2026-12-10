@@ -839,6 +839,8 @@ struct Rig {
     void serve() {
         bool changed = false;
         CHECK(drivers->serve(kNow, &changed));
+        // As the server's pass does after its drivers (server.cpp): what nexus holds goes once it can.
+        if (hub->deliverHeld()) CHECK(drivers->serve(kNow, &changed));
     }
     void runHeld() {
         std::vector<std::function<void()>> work;
@@ -2651,6 +2653,7 @@ void stopStaysStopped() {
     // What was held goes from here, none of it lost.
     for (int turns = 0; turns < 6; ++turns) {
         if (g.turnOf("ada") != 0) g.done("ada");
+        g.wall += 2 * kMin;
         g.serve();
         g.opened("ada");
     }
@@ -2869,7 +2872,9 @@ void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
         const CursorState cursor = sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &v->activity), v->credits);
         CHECK(v->activity == sync::Activity::Idle);
         CHECK((v->credits == sync::Credits{true, resetSec, "user@example.test"}));
-        CHECK(cursor == CursorState::None && cursorLook(cursor) == CursorLook::None);
+        // The grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if
+        // out of credits."), never the working strip.
+        CHECK(cursor == CursorState::Idle && cursorLook(cursor) == CursorLook::Grey);
         CHECK(sync::showsOutOfCredits(cursor, v->credits));
     };
 

@@ -461,6 +461,8 @@ tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSo
 # conversation holding it blue (StopMeansGrey), /stop all stopping the shown session only (StopAllEndsEvery), and a
 # finished job's declaration never released (FinishedReleased).
 tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
+# Its liveness apart (FinishedReleased, BlankSlateGoesGrey): with the safety in one cfg it outruns the 60 s cap.
+tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
 tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
 tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
          PROPERTY StopAllEndsEvery)

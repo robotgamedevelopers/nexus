@@ -2733,9 +2733,11 @@ void out_of_credits_reaches_the_window() {
         CHECK(!showsOutOfCredits(want, mirror.credits(id)));
         CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);    // lost stays lost
     }
-    v.activity = Activity::Idle;      // idle while out: no cursor, the bubble alone
+    // Idle while out: the grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey
+    // pip, even if out of credits."), never the working strip.
+    v.activity = Activity::Idle;
     CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
-    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::None);
+    CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::Grey);
     CHECK(showsOutOfCredits(cursorOf(LinkPhase::Connected, 0, mirror, id), mirror.credits(id)));
     // The credits back: the bubble goes, and the cursor is as before.
     v.credits = Credits{};

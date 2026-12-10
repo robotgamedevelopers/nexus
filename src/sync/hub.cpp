@@ -556,6 +556,10 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         typed_[session->info.aiName] = goalClock_();
         friendsChanged();
         const auto start = action.text.find_first_not_of(" \t\r\n");
+        // The person's prompt ends the AI's stop (stopped()) before the notes are weighed, so they ride on the turn
+        // it opens; a slash command is weighed in applyMessage, where its kind is known (/stop is a stop).
+        if (start != std::string::npos && action.text[start] != '/')
+            setStopped(session->info.aiName, false, "the person's prompt");
         if (action.kind == ActionKind::Send && (start == std::string::npos || action.text[start] != '/') &&
                 notesGivable(action.session)) {
             if (wasDirty) observeFriends();

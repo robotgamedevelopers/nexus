@@ -91,7 +91,8 @@ all is unchanged (it still waits for busy sessions)"). Closing every session tab
 confirmed `/close` on its last open session) and `/stop all` are the blank slate (his words: "I want to get it back to a
 blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after
 all tabs are closed."): every turn ended, the queue, self-wakes and declarations dropped, sub-agents and background
-programs stopped, the pip grey (docs/policy.md; `Hub::blankSlate`). A merge's summary pass is an open session of the
+programs stopped, the pip grey, and the AI stopped until the person prompts it, other AIs' messages held meanwhile
+(docs/policy.md, "Stay stopped"; `Hub::blankSlate`). A merge's summary pass is an open session of the
 AI and the merge's own: the blank slate never stops it, and while it runs the AI's last tab closed is not the last
 session, so the merge completes as above.
 
