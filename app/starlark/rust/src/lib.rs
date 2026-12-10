@@ -1642,7 +1642,192 @@ fn configure_evaluator<'v, 'a, 'e>(
 // Bundle Compilation & Verification
 // ---------------------------------------------------------------------------
 
+/// Minimum heap bytes consumed per nesting level in starlark-rust 0.14.3, measured empirically on
+/// amd-1 (x86_64, --release):
+///   - 1-element tuple `(x,)`: 260,608 B / 10,000 = 26.06 B/level (densest)
+///   - 1-element list  `[x]` : 522,688 B / 10,000 = 52.27 B/level
+/// Using 24 B/level as a conservative floor so `max_possible_depth = max_heap_bytes / 24` upper-bounds
+/// the deepest nested value that can ever fit in `max_heap_bytes`.
+const MIN_HEAP_BYTES_PER_LEVEL: usize = 24;
+
+/// Worst-case stack bytes per recursion frame during implicit recursive walks (`to_repr`,
+/// `"%s" % (x,)`, `"{}".format(x)`, `f"{x}"`, `print(x)`), measured empirically on amd-1
+/// (x86_64, --release):
+///   - 10,000-deep `(x,)` overflows at 2,500 KiB and survives at 2,700 KiB (~270 B/frame)
+///   - 10,000-deep `[x]`  overflows at 1,536 KiB and survives at 2,048 KiB (~200 B/frame)
+/// Using 512 B/frame (~1.9x safety margin covering arm64/Windows/debug frame layouts).
+const STACK_BYTES_PER_FRAME: usize = 512;
+
+/// Fixed non-recursive call overhead + floor/ceiling for the dedicated Starlark eval thread stack.
+/// Note: OS thread stacks are demand-paged virtual memory (unaccessed pages consume 0 physical RSS).
+const EVAL_STACK_BASE_OVERHEAD: usize = 2 * 1024 * 1024;
+const EVAL_STACK_MIN_BYTES: usize = 8 * 1024 * 1024;
+const EVAL_STACK_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+fn eval_stack_size_for_heap(max_heap_bytes: usize) -> usize {
+    let max_possible_depth = max_heap_bytes / MIN_HEAP_BYTES_PER_LEVEL;
+    let needed = EVAL_STACK_BASE_OVERHEAD
+        .saturating_add(max_possible_depth.saturating_mul(STACK_BYTES_PER_FRAME));
+    needed.clamp(EVAL_STACK_MIN_BYTES, EVAL_STACK_MAX_BYTES)
+}
+
+struct EvalTask {
+    run: unsafe fn(*mut c_void),
+    data: *mut c_void,
+}
+
+unsafe impl Send for EvalTask {}
+
+struct EvalWorkerState {
+    task: Option<EvalTask>,
+    done: bool,
+    shutdown: bool,
+}
+
+struct EvalWorker {
+    stack_size: usize,
+    shared: Arc<(std::sync::Mutex<EvalWorkerState>, std::sync::Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EvalWorker {
+    fn spawn(stack_size: usize) -> std::io::Result<Self> {
+        let shared = Arc::new((
+            std::sync::Mutex::new(EvalWorkerState {
+                task: None,
+                done: false,
+                shutdown: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("nexus-starlark-eval".to_owned())
+            .stack_size(stack_size)
+            .spawn(move || {
+                IN_EVAL_WORKER_STACK.with(|c| c.set(stack_size));
+                let (mu, cv) = &*worker_shared;
+                loop {
+                    let task = {
+                        let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.task.is_none() && !guard.shutdown {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if guard.shutdown && guard.task.is_none() {
+                            break;
+                        }
+                        guard.task.take()
+                    };
+                    if let Some(t) = task {
+                        unsafe { (t.run)(t.data) };
+                        let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.done = true;
+                        cv.notify_one();
+                    }
+                }
+            })?;
+        Ok(Self {
+            stack_size,
+            shared,
+            handle: Some(handle),
+        })
+    }
+
+    fn execute<R, F: FnOnce() -> R>(&self, f: F) -> R {
+        struct Frame<R, F> {
+            func: Option<F>,
+            result: Option<std::thread::Result<R>>,
+        }
+        unsafe fn trampoline<R, F: FnOnce() -> R>(ptr: *mut c_void) {
+            let frame = &mut *(ptr as *mut Frame<R, F>);
+            let func = frame.func.take().expect("EvalTask invoked twice");
+            frame.result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(func)));
+        }
+
+        let mut frame = Frame {
+            func: Some(f),
+            result: None,
+        };
+        let task = EvalTask {
+            run: trampoline::<R, F>,
+            data: (&mut frame as *mut Frame<R, F>) as *mut c_void,
+        };
+        let (mu, cv) = &*self.shared;
+        {
+            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+            guard.done = false;
+            guard.task = Some(task);
+            cv.notify_one();
+            while !guard.done {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        match frame.result.expect("EvalTask completed without result") {
+            Ok(val) => val,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+}
+
+impl Drop for EvalWorker {
+    fn drop(&mut self) {
+        let (mu, cv) = &*self.shared;
+        {
+            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            cv.notify_one();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+thread_local! {
+    static IN_EVAL_WORKER_STACK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EVAL_WORKER: RefCell<Option<EvalWorker>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` synchronously on a dedicated per-thread eval worker whose OS stack is sized to survive
+/// the deepest nested Starlark value that can fit in `max_heap_bytes` (even when the caller is on
+/// a 1 MiB stack thread). Zero heap allocations per call.
+fn run_on_eval_stack<R, F: FnOnce() -> R>(stack_size: usize, f: F) -> R {
+    let already_enough = IN_EVAL_WORKER_STACK.with(|c| c.get() >= stack_size);
+    if already_enough {
+        return f();
+    }
+    EVAL_WORKER.with(|slot| {
+        let Ok(mut borrow) = slot.try_borrow_mut() else {
+            return f();
+        };
+        let needs_spawn = match borrow.as_ref() {
+            Some(w) => w.stack_size < stack_size,
+            None => true,
+        };
+        if needs_spawn {
+            match EvalWorker::spawn(stack_size) {
+                Ok(w) => *borrow = Some(w),
+                Err(_) => return f(),
+            }
+        }
+        borrow.as_ref().unwrap().execute(f)
+    })
+}
+
 fn compile_bundle_impl(
+    modules_in: &[(&str, &str)],
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    prev_schemas_raw: Option<&str>,
+    prev_pins_raw: Option<&str>,
+) -> Result<(NexusA13Bundle, usize, String, String), String> {
+    let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
+    run_on_eval_stack(stack_size, || {
+        compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
+    })
+}
+
+fn compile_bundle_impl_inner(
     modules_in: &[(&str, &str)],
     limits_raw: NexusA13EvalLimits,
     callbacks: NexusA13HostCallbacks,
@@ -1852,6 +2037,20 @@ fn bundle_call_impl(
     limits_raw: NexusA13EvalLimits,
     callbacks: NexusA13HostCallbacks,
 ) -> (Result<String, String>, NexusA13EvalStats) {
+    let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
+    run_on_eval_stack(stack_size, || {
+        bundle_call_impl_inner(bundle, module_name, fn_name, args_json_str, limits_raw, callbacks)
+    })
+}
+
+fn bundle_call_impl_inner(
+    bundle: &NexusA13Bundle,
+    module_name: &str,
+    fn_name: &str,
+    args_json_str: Option<&str>,
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+) -> (Result<String, String>, NexusA13EvalStats) {
     let resolved_limits = ResolvedLimits::from_ffi(&limits_raw);
     let limiter = Arc::new(EvalLimiter::new(resolved_limits));
 
@@ -1919,6 +2118,31 @@ thread_local! {
 }
 
 fn bundle_eval_ui_impl(
+    bundle: &NexusA13Bundle,
+    module_name: &str,
+    fn_name: &str,
+    ctx_json_str: Option<&str>,
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    bytes_sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    sink_ctx: *mut c_void,
+) -> (Result<(), (String, String, u32, u32)>, NexusA13EvalStats) {
+    let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
+    run_on_eval_stack(stack_size, || {
+        bundle_eval_ui_impl_inner(
+            bundle,
+            module_name,
+            fn_name,
+            ctx_json_str,
+            limits_raw,
+            callbacks,
+            bytes_sink,
+            sink_ctx,
+        )
+    })
+}
+
+fn bundle_eval_ui_impl_inner(
     bundle: &NexusA13Bundle,
     module_name: &str,
     fn_name: &str,

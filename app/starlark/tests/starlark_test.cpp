@@ -8,6 +8,9 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -861,6 +864,69 @@ void test_c1_stack_overflow_guards() {
         CHECK(rn.ok && rn.result_json.find("blue") != std::string::npos);
         const auto rb = host.call("json_types.star", "h_big", "[]");
         CHECK(!rb.ok && rb.error.find("64-bit") != std::string::npos);
+    }
+
+    // 8. Sound-bound test (Johnny PR #1250 review):
+    //    Build the deepest 1-element tuple `(x,)` (~35,000 levels, ~912 KiB) & list `[x]` (~15,000 levels)
+    //    that fit inside `max_heap_bytes = 1 MiB` on a caller thread with only a 1 MiB OS stack,
+    //    and pass them through ALL FOUR implicit recursive walks: `"%s" % (x,)`, `"{}".format(x)`,
+    //    `f"{x}"`, and `print(x)` — NONE may crash!
+    const std::string implicit_src =
+        "def make_deep_tuple(n):\n"
+        "    x = ()\n"
+        "    for _ in range(n):\n"
+        "        x = (x,)\n"
+        "    return x\n"
+        "def make_deep_list(n):\n"
+        "    x = []\n"
+        "    for _ in range(n):\n"
+        "        x = [x]\n"
+        "    return x\n"
+        "def fmt_pct(n):\n"
+        "    return len(\"%s\" % (make_deep_tuple(n),))\n"
+        "def fmt_format(n):\n"
+        "    return len(\"{}\".format(make_deep_tuple(n)))\n"
+        "def fmt_fstr(n):\n"
+        "    x = make_deep_tuple(n)\n"
+        "    return len(f\"{x}\")\n"
+        "def fmt_print(n):\n"
+        "    print(make_deep_list(n))\n"
+        "    return True\n";
+    {
+        EvalLimits tight{};
+        tight.max_steps = 500000;
+        tight.max_heap_bytes = 1024u * 1024u; // 1 MiB heap -> ~35k tuple / ~15k list
+        const auto rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight);
+        CHECK(rep.ok);
+
+        auto run_all_four = [&]() {
+            const auto r_pct = host.call("implicit_c1.star", "fmt_pct", "[35000]", tight);
+            CHECK(r_pct.ok);
+            const auto r_fmt = host.call("implicit_c1.star", "fmt_format", "[35000]", tight);
+            CHECK(r_fmt.ok);
+            const auto r_fstr = host.call("implicit_c1.star", "fmt_fstr", "[35000]", tight);
+            CHECK(r_fstr.ok);
+            const auto r_prt = host.call("implicit_c1.star", "fmt_print", "[15000]", tight);
+            CHECK(r_prt.ok);
+        };
+
+#if !defined(_WIN32)
+        struct Ctx { decltype(run_all_four)* fn; };
+        Ctx ctx{&run_all_four};
+        pthread_attr_t attr;
+        CHECK(pthread_attr_init(&attr) == 0);
+        CHECK(pthread_attr_setstacksize(&attr, 1024u * 1024u) == 0); // 1 MiB caller stack!
+        pthread_t tid{};
+        auto entry = [](void* arg) -> void* {
+            (*static_cast<Ctx*>(arg)->fn)();
+            return nullptr;
+        };
+        CHECK(pthread_create(&tid, &attr, entry, &ctx) == 0);
+        CHECK(pthread_join(tid, nullptr) == 0);
+        pthread_attr_destroy(&attr);
+#else
+        run_all_four();
+#endif
     }
 
     std::printf("[PASS] test_c1_stack_overflow_guards\n");
