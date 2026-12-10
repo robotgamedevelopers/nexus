@@ -104,8 +104,104 @@ std::string format_findings_rule_list(const ScanResult& res) {
 BusEngine::BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, WakeSink& sink, BusOptions opts)
     : store_(store), clock_(clock), scanner_(scanner), sink_(sink), opts_(opts) {}
 
+namespace {
+
+Status decode_keyed_snapshot(const KeyedSnapshot& snap, BusState& out) {
+    out = BusState{};
+    if (!snap.has_meta) {
+        if (snap.has_legacy && !snap.legacy_bytes.empty()) {
+            return decode_state(snap.legacy_bytes, out);
+        }
+        return Status::Ok();
+    }
+    if (!snap.meta_bytes.empty()) {
+        if (const Status ms = decode_meta(snap.meta_bytes, out); !ms.ok) return ms;
+    }
+    out.messages.reserve(snap.messages.size());
+    for (const auto& kv : snap.messages) {
+        BusMessage m;
+        if (const Status ms = decode_message(kv.second, m); !ms.ok) return ms;
+        out.messages.push_back(std::move(m));
+    }
+    std::sort(out.messages.begin(), out.messages.end(), [](const BusMessage& a, const BusMessage& b) {
+        return a.seq != b.seq ? a.seq < b.seq : a.id < b.id;
+    });
+    out.wakes.reserve(snap.wakes.size());
+    for (const auto& kv : snap.wakes) {
+        ScheduledWake wk;
+        if (const Status ws = decode_wake(kv.second, wk); !ws.ok) return ws;
+        out.wakes.push_back(std::move(wk));
+    }
+    std::sort(out.wakes.begin(), out.wakes.end(), [](const ScheduledWake& a, const ScheduledWake& b) {
+        return a.posted_at_ms != b.posted_at_ms ? a.posted_at_ms < b.posted_at_ms : a.id < b.id;
+    });
+    out.board.reserve(snap.board.size());
+    for (const auto& kv : snap.board) {
+        BoardNote bn;
+        if (const Status bs = decode_board_note(kv.second, bn); !bs.ok) return bs;
+        out.board.push_back(std::move(bn));
+    }
+    std::sort(out.board.begin(), out.board.end(), [](const BoardNote& a, const BoardNote& b) {
+        return a.posted_at_ms != b.posted_at_ms ? a.posted_at_ms < b.posted_at_ms : a.id < b.id;
+    });
+    return Status::Ok();
+}
+
+KeyedDelta build_keyed_delta(const KeyedSnapshot& before, const BusState& after, bool delete_legacy) {
+    KeyedDelta d;
+    d.meta_bytes = encode_meta(after);
+    d.delete_legacy = delete_legacy;
+
+    std::set<std::string> seen_msgs;
+    for (const auto& m : after.messages) {
+        seen_msgs.insert(m.id);
+        std::string enc = encode_message(m);
+        const auto it = before.messages.find(m.id);
+        if (it == before.messages.end() || it->second != enc) {
+            d.msg_puts[m.id] = std::move(enc);
+        }
+    }
+    for (const auto& kv : before.messages) {
+        if (!seen_msgs.count(kv.first)) d.msg_dels.push_back(kv.first);
+    }
+
+    std::set<std::string> seen_wakes;
+    for (const auto& wk : after.wakes) {
+        seen_wakes.insert(wk.id);
+        std::string enc = encode_wake(wk);
+        const auto it = before.wakes.find(wk.id);
+        if (it == before.wakes.end() || it->second != enc) {
+            d.wake_puts[wk.id] = std::move(enc);
+        }
+    }
+    for (const auto& kv : before.wakes) {
+        if (!seen_wakes.count(kv.first)) d.wake_dels.push_back(kv.first);
+    }
+
+    std::set<std::string> seen_board;
+    for (const auto& bn : after.board) {
+        seen_board.insert(bn.id);
+        std::string enc = encode_board_note(bn);
+        const auto it = before.board.find(bn.id);
+        if (it == before.board.end() || it->second != enc) {
+            d.board_puts[bn.id] = std::move(enc);
+        }
+    }
+    for (const auto& kv : before.board) {
+        if (!seen_board.count(kv.first)) d.board_dels.push_back(kv.first);
+    }
+    return d;
+}
+
+} // namespace
+
 Status BusEngine::load_checked_unlocked(BusState& out) const {
     out = BusState{};
+    if (store_.supports_keyed()) {
+        KeyedSnapshot snap;
+        if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
+        return decode_keyed_snapshot(snap, out);
+    }
     StoredState raw;
     if (const Status ls = store_.load(raw); !ls.ok) return ls;
     if (raw.encoded_bytes.empty()) return Status::Ok();
@@ -118,7 +214,47 @@ BusState BusEngine::load_unlocked() const {
     return st;
 }
 
+Status BusEngine::migrate_legacy() {
+    if (!store_.supports_keyed()) return Status::Ok();
+    for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
+        KeyedSnapshot snap;
+        if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
+        if (snap.has_meta || !snap.has_legacy) return Status::Ok();
+        BusState legacy_st;
+        if (!snap.legacy_bytes.empty()) {
+            if (const Status ds = decode_state(snap.legacy_bytes, legacy_st); !ds.ok) return ds;
+        }
+        if (legacy_st.read_only) return Status::Ok();
+        KeyedDelta delta = build_keyed_delta(KeyedSnapshot{}, legacy_st, true);
+        if (fault_ == BusFault::MigrateDrop && !legacy_st.messages.empty()) {
+            delta.msg_puts.erase(legacy_st.messages.back().id);
+        }
+        const Status cs = store_.commit_keyed(0, delta);
+        if (cs.ok) return Status::Ok();
+        if (cs.code != "cas_conflict") return cs;
+    }
+    return Status::Refused("cas_exhausted", "legacy migration conflicted across retries", "retry operation");
+}
+
 Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
+    if (store_.supports_keyed()) {
+        for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
+            KeyedSnapshot snap;
+            if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;
+            const bool migrating = !snap.has_meta && snap.has_legacy;
+            BusState st;
+            if (const Status ds = decode_keyed_snapshot(snap, st); !ds.ok) return ds;
+            if (const Status fs = fn(st); !fs.ok) return fs;
+            KeyedDelta delta = build_keyed_delta(migrating ? KeyedSnapshot{} : snap, st, migrating);
+            if (migrating && fault_ == BusFault::MigrateDrop && !st.messages.empty()) {
+                delta.msg_puts.erase(st.messages.back().id);
+            }
+            const Status cs = store_.commit_keyed(snap.meta_version, delta);
+            if (cs.ok) return Status::Ok();
+            if (cs.code != "cas_conflict") return cs;
+        }
+        return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
+    }
     for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
         StoredState raw;
         if (const Status ls = store_.load(raw); !ls.ok) return ls;
@@ -967,25 +1103,46 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         std::lock_guard<std::mutex> lock(mu_);
         // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
         if (fault_ == BusFault::None) {
-            const Status ls = store_.load(scratch.raw);
-            if (!ls.ok) {
-                rep.status = ls;
-                return rep;
-            }
-            if (!scratch.cached_valid || scratch.cached_version != scratch.raw.version ||
-                scratch.cached_bytes != scratch.raw.encoded_bytes) {
-                if (scratch.raw.encoded_bytes.empty()) {
-                    scratch.st = BusState{};
-                } else {
-                    const Status ds = decode_state(scratch.raw.encoded_bytes, scratch.st);
+            if (store_.supports_keyed()) {
+                KeyedSnapshot snap;
+                const Status ls = store_.load_keyed(snap);
+                if (!ls.ok) {
+                    rep.status = ls;
+                    return rep;
+                }
+                const std::string& cache_key = snap.has_meta ? snap.meta_bytes : snap.legacy_bytes;
+                if (!scratch.cached_valid || scratch.cached_version != snap.meta_version ||
+                    scratch.cached_bytes != cache_key) {
+                    const Status ds = decode_keyed_snapshot(snap, scratch.st);
                     if (!ds.ok) {
                         rep.status = ds;
                         return rep;
                     }
+                    scratch.cached_valid = true;
+                    scratch.cached_version = snap.meta_version;
+                    scratch.cached_bytes.assign(cache_key.data(), cache_key.size());
                 }
-                scratch.cached_valid = true;
-                scratch.cached_version = scratch.raw.version;
-                scratch.cached_bytes.assign(scratch.raw.encoded_bytes.data(), scratch.raw.encoded_bytes.size());
+            } else {
+                const Status ls = store_.load(scratch.raw);
+                if (!ls.ok) {
+                    rep.status = ls;
+                    return rep;
+                }
+                if (!scratch.cached_valid || scratch.cached_version != scratch.raw.version ||
+                    scratch.cached_bytes != scratch.raw.encoded_bytes) {
+                    if (scratch.raw.encoded_bytes.empty()) {
+                        scratch.st = BusState{};
+                    } else {
+                        const Status ds = decode_state(scratch.raw.encoded_bytes, scratch.st);
+                        if (!ds.ok) {
+                            rep.status = ds;
+                            return rep;
+                        }
+                    }
+                    scratch.cached_valid = true;
+                    scratch.cached_version = scratch.raw.version;
+                    scratch.cached_bytes.assign(scratch.raw.encoded_bytes.data(), scratch.raw.encoded_bytes.size());
+                }
             }
             bool any_held = false;
             bool any_for_sess = false;
@@ -1536,14 +1693,10 @@ BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_vie
     std::lock_guard<std::mutex> lock(mu_);
     if (fault_ == BusFault::DoubleTake) {
         // Test-only non-atomic read-then-blind-write fault for reversed witness checks.
-        StoredState raw;
-        if (!store_.load(raw).ok) return rc;
         BusState st;
-        if (!raw.encoded_bytes.empty()) {
-            if (const Status ds = decode_state(raw.encoded_bytes, st); !ds.ok) {
-                rc.status = ds;
-                return rc;
-            }
+        if (const Status ls = load_checked_unlocked(st); !ls.ok) {
+            rc.status = ls;
+            return rc;
         }
         for (auto& n : st.board) {
             if (n.id == note_id) {

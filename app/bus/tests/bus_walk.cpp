@@ -72,6 +72,7 @@ int main(int argc, char** argv) {
     if (!walk::parse(argc, argv, args)) return 1;
 
     MemoryStoreBackend store;
+    store.set_legacy_mode(true);
     ManualClock clock(1'796'000'000'000ull);
     BuiltinSecretScanner scanner;
     WalkWakeSink sink;
@@ -82,6 +83,7 @@ int main(int argc, char** argv) {
         if (!reset_fault && args.faulty == "midturnavailable") eng->set_fault_for_test(BusFault::MidTurnAvailable);
         if (!reset_fault && args.faulty == "deliverwhileoff") eng->set_fault_for_test(BusFault::DeliverWhileOff);
         if (!reset_fault && args.faulty == "stackscheduled") eng->set_fault_for_test(BusFault::StackScheduled);
+        if (!reset_fault && args.faulty == "migratedrop") eng->set_fault_for_test(BusFault::MigrateDrop);
         return eng;
     };
 
@@ -144,13 +146,14 @@ int main(int argc, char** argv) {
                       "duty |-> \"%s\", key |-> \"%s\", note |-> \"%s\", "
                       "msg_count |-> %zu, msg_stage |-> \"%s\", duty_a |-> \"%s\", duty_b |-> \"%s\", "
                       "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu, "
-                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s]",
+                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s]",
                       op.c_str(), walk::boolean(obs).c_str(), sess, set_literal(msgs).c_str(), ai.c_str(),
                       duty_val.c_str(), key_val.c_str(), note_val.c_str(),
                       st.messages.size(), rep_stage.c_str(),
                       duty_str(da), duty_str(db),
                       walk::boolean(turn_open[1]).c_str(), walk::boolean(turn_open[2]).c_str(),
-                      sa, sb, takers, tab, walk::boolean(arch3).c_str(), walk::boolean(arch4).c_str());
+                      sa, sb, takers, tab, walk::boolean(arch3).c_str(), walk::boolean(arch4).c_str(),
+                      walk::boolean(store.has_legacy_blob()).c_str());
         records.emplace_back(buf);
     };
 
@@ -160,6 +163,13 @@ int main(int argc, char** argv) {
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
         const BusState st = engine->snapshot();
+
+        if (store.has_legacy_blob() && !msg_ids.empty() && step >= 2) {
+            store.set_legacy_mode(false);
+            if (!engine->migrate_legacy().ok) return 1;
+            snapshot_rec("migrate_legacy", true);
+            continue;
+        }
 
         if (args.faulty == "silentlylost" && !fault_fired && step >= 4) {
             std::vector<int> q2;
