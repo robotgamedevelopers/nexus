@@ -51,8 +51,8 @@ set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar
 set(nexus_prax_sha256_fork 01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f)
 # The upstream pin: the head of the fork's nexus-v2-upstream. Each Prax change the port needs is bumped here, as a pull
 # request of its own, to a newer commit of that branch.
-set(nexus_prax_url_upstream https://codeload.github.com/robotgamedevelopers/prax/tar.gz/f302e457900d814f8fe72d108b1a6381c0439c20)
-set(nexus_prax_sha256_upstream 0dbf9b0b2045a8baaba983097087d9434a07c7d243097e34c1921818f2edca97)
+set(nexus_prax_url_upstream https://codeload.github.com/robotgamedevelopers/prax/tar.gz/404547a3f337bc1a174a0c78c53d4549692da67a)
+set(nexus_prax_sha256_upstream 2214fdf371f2075885c358a41fbc14f6e0e0bf31ca4ae1fa020f4ab3c293d716)
 
 if(NOT NEXUS_PRAX_PIN MATCHES "^(fork|upstream)$")
     message(FATAL_ERROR "NEXUS_PRAX_PIN is '${NEXUS_PRAX_PIN}', not fork or upstream")
