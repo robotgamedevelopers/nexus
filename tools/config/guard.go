@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -49,34 +50,104 @@ func parseRules(text string) (guardRules, error) {
 	return r, nil
 }
 
-// guardCommit is one commit as git log prints it with guardFormat.
+// guardCommit is one commit as its raw object names it: the identities' bytes as stored, never re-encoded.
 type guardCommit struct {
 	sha, parents, authorName, authorMail, committerName, committerMail, body string
+	coauthors                                                                []string
 }
 
-// guardFormat separates a commit's fields by 0x1f; git log -z ends each commit with a NUL. The body is last, so a
-// 0x1f inside it stays in the body.
-const guardFormat = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B"
-
-func parseLog(out string) ([]guardCommit, error) {
-	var cs []guardCommit
-	for rec := range strings.SplitSeq(out, "\x00") {
-		rec = strings.TrimPrefix(rec, "\n")
-		if rec == "" {
+// parseRawCommit reads a commit object's bytes as git cat-file prints them. git log's %ae and %B re-encode a commit
+// from its encoding header to UTF-8 first, so a commit made under i18n.commitEncoding=IBM037 shows an empty %ae
+// while its raw author line names the guarded address; read raw, the guard sees what GitHub and every ASCII reader
+// see. A commit is refused, never passed, when its headers do not parse: no or more than one author, committer or
+// encoding line, an ident not of the form "name <mail> seconds +zone", a NUL in the headers, or an encoding the guard
+// cannot read as bytes (anything but UTF-8).
+func parseRawCommit(sha string, raw []byte) (guardCommit, error) {
+	c := guardCommit{sha: sha}
+	head, body, _ := bytes.Cut(raw, []byte("\n\n"))
+	c.body = string(body)
+	if bytes.IndexByte(head, 0) >= 0 {
+		return c, fmt.Errorf("commit %s has a NUL in its headers", sha)
+	}
+	var parents []string
+	seen := map[string]int{}
+	last := ""
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(head), "\n"), "\n") {
+		if strings.HasPrefix(line, " ") {
+			// A continuation (gpgsig, mergetag): only of a header the guard does not read.
+			switch last {
+			case "", "tree", "parent", "author", "committer", "encoding":
+				return c, fmt.Errorf("commit %s has a continuation line after %q", sha, last)
+			}
 			continue
 		}
-		f := strings.SplitN(rec, "\x1f", 7)
-		if len(f) != 7 {
-			return nil, fmt.Errorf("git log printed a record of %d fields, want 7", len(f))
+		key, value, ok := strings.Cut(line, " ")
+		if !ok || key == "" {
+			return c, fmt.Errorf("commit %s has a header line without a value", sha)
 		}
-		cs = append(cs, guardCommit{f[0], f[1], f[2], f[3], f[4], f[5], f[6]})
+		last = key
+		seen[key]++
+		var err error
+		switch key {
+		case "parent":
+			parents = append(parents, value)
+		case "author":
+			c.authorName, c.authorMail, err = parseIdent(value)
+		case "committer":
+			c.committerName, c.committerMail, err = parseIdent(value)
+		case "encoding":
+			if v := strings.ToLower(value); v != "utf-8" && v != "utf8" {
+				err = fmt.Errorf("encoding %q, which the guard does not read", value)
+			}
+		}
+		if err != nil {
+			return c, fmt.Errorf("commit %s: %w", sha, err)
+		}
 	}
-	return cs, nil
+	for _, key := range []string{"tree", "author", "committer"} {
+		if seen[key] != 1 {
+			return c, fmt.Errorf("commit %s has %d %s lines, want 1", sha, seen[key], key)
+		}
+	}
+	if seen["encoding"] > 1 {
+		return c, fmt.Errorf("commit %s has %d encoding lines", sha, seen["encoding"])
+	}
+	c.parents = strings.Join(parents, " ")
+	for line := range strings.SplitSeq(c.body, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "co-authored-by") {
+			continue
+		}
+		if _, mail, err := parseIdent(strings.TrimSpace(value) + " 0 +0000"); err == nil {
+			c.coauthors = append(c.coauthors, mail)
+		} else if i, j := strings.IndexByte(value, '<'), strings.LastIndexByte(value, '>'); i >= 0 && j > i {
+			// A trailer git would not accept as an ident still names whoever sits between its outer brackets.
+			c.coauthors = append(c.coauthors, strings.TrimSpace(value[i+1:j]))
+		}
+	}
+	return c, nil
+}
+
+// identRest is what follows the mail in an author or committer line: seconds since the epoch and the zone.
+var identRest = regexp.MustCompile(`^> [0-9]+ [+-][0-9]{4}$`)
+
+// parseIdent splits "name <mail> seconds +zone", with exactly one < and one >, as git fsck --strict wants it.
+func parseIdent(v string) (name, mail string, err error) {
+	lt, gt := strings.IndexByte(v, '<'), strings.IndexByte(v, '>')
+	if lt < 0 || gt < lt || strings.Count(v, "<") != 1 || strings.Count(v, ">") != 1 || !identRest.MatchString(v[gt:]) {
+		return "", "", errors.New("an ident that is not \"name <mail> seconds +zone\"")
+	}
+	return strings.TrimSpace(v[:lt]), v[lt+1 : gt], nil
 }
 
 // judge is the marker line that refuses c under r, or "" when c passes.
+// The identities read are the author, the committer and every Co-authored-by trailer.
 func (r guardRules) judge(c guardCommit) string {
-	if !r.people[strings.ToLower(c.authorMail)] && !r.people[strings.ToLower(c.committerMail)] {
+	guarded := r.people[strings.ToLower(c.authorMail)] || r.people[strings.ToLower(c.committerMail)]
+	for _, m := range c.coauthors {
+		guarded = guarded || r.people[strings.ToLower(m)]
+	}
+	if !guarded {
 		return ""
 	}
 	for line := range strings.SplitSeq(c.body, "\n") {
@@ -144,20 +215,84 @@ func readGuardRules(name string) (guardRules, error) {
 	return parseRules(string(raw))
 }
 
-func readGuardLog(project string, revisions []string) ([]guardCommit, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	args := []string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false", "log", "--no-decorate", "--no-notes", "--no-show-signature", "-z", guardFormat}
-	args = append(args, revisions...)
-	args = append(args, "--")
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
+// guardGit runs git in project with nothing from this machine's config, bounded in time and output, stdin given.
+func guardGit(ctx context.Context, project, stdin string, args ...string) ([]byte, error) {
+	argv := append([]string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false"}, args...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", argv...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	cmd.Stdin = strings.NewReader(stdin)
 	buf := new(guardLog)
 	cmd.Stdout = buf
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("read commits in the bound project: %w", err)
 	}
-	return parseLog(buf.data.String())
+	return buf.data.Bytes(), nil
+}
+
+// readGuardLog lists the commits with plain git rev-list, reads each one's raw object through git cat-file --batch and
+// parses its headers itself (parseRawCommit): no git formatting, so no re-encoding, sits between the object and the
+// rule. The commits read must be as many as rev-list --count says, or the range is refused.
+func readGuardLog(project string, revisions []string) ([]guardCommit, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	list, err := guardGit(ctx, project, "", append(append([]string{"rev-list"}, revisions...), "--")...)
+	if err != nil {
+		return nil, err
+	}
+	counted, err := guardGit(ctx, project, "", append(append([]string{"rev-list", "--count"}, revisions...), "--")...)
+	if err != nil {
+		return nil, err
+	}
+	shas := strings.Fields(string(list))
+	for _, sha := range shas {
+		if !gitObjectID.MatchString(sha) {
+			return nil, errors.New("git rev-list printed a line that is not an object name")
+		}
+	}
+	if len(shas) == 0 {
+		if strings.TrimSpace(string(counted)) != "0" {
+			return nil, fmt.Errorf("git rev-list listed no commits but counts %q", strings.TrimSpace(string(counted)))
+		}
+		return nil, nil
+	}
+	objects, err := guardGit(ctx, project, strings.Join(shas, "\n")+"\n", "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	commits, err := parseBatch(shas, objects)
+	if err != nil {
+		return nil, err
+	}
+	if want := strings.TrimSpace(string(counted)); want != fmt.Sprint(len(commits)) {
+		return nil, fmt.Errorf("read %d commits but git rev-list --count says %s", len(commits), want)
+	}
+	return commits, nil
+}
+
+// parseBatch reads git cat-file --batch output for shas, in order: "<sha> commit <size>\n<bytes>\n" each.
+func parseBatch(shas []string, out []byte) ([]guardCommit, error) {
+	commits := make([]guardCommit, 0, len(shas))
+	for _, sha := range shas {
+		line, rest, ok := bytes.Cut(out, []byte("\n"))
+		f := strings.Fields(string(line))
+		if !ok || len(f) != 3 || f[0] != sha || f[1] != "commit" {
+			return nil, fmt.Errorf("git cat-file did not print commit %s", sha)
+		}
+		size, err := strconv.Atoi(f[2])
+		if err != nil || size < 0 || size >= len(rest) || rest[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file printed a bad size for commit %s", sha)
+		}
+		c, err := parseRawCommit(sha, rest[:size])
+		if err != nil {
+			return nil, err
+		}
+		commits = append(commits, c)
+		out = rest[size+1:]
+	}
+	if len(out) != 0 {
+		return nil, errors.New("git cat-file printed more than the commits asked for")
+	}
+	return commits, nil
 }
 
 // A git pre-push hook receives one proposed update per line on stdin.
