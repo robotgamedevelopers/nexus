@@ -3944,6 +3944,54 @@ void testPersonLeadsAfterStop() {
     }
 }
 
+// The stop clears a native goal in the harness (the coordinator's ruling; Glenn: "It means stop everything."): the
+// blank slate given the harness's clear command sends it as a goal command of its own once the stopped turn is done,
+// while the AI is stopped, and ends the driver only after it; with no driver running, the clear goes first when the
+// next one starts, ahead of the person's prompt.
+void testBlankSlateClearsTheGoal() {
+    bool stopped = false;
+    Config c = config();
+    c.maxEntryBytes = 100;
+    c.stopped = [&stopped] { return stopped; };
+    const auto sent = [](const Output& o) {
+        std::vector<std::pair<std::string, bool>> out;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) out.emplace_back(send->prompt, send->goalCommand);
+        return out;
+    };
+    // A driver running.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        stopped = true;
+        s.blankSlate(kStart + 2, "/goal clear", true);      // Codex's: marked
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", true}}));
+        CHECK(!ended(s, o));
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK(ended(s, o));
+        CHECK(s.state().waiting.empty());
+    }
+    // No driver running: the clear waits, and goes first once the person's prompt starts one.
+    {
+        stopped = false;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        stopped = true;
+        o = s.blankSlate(kStart + 1, "/goal clear", true);
+        CHECK(o.commands.empty());
+        stopped = false;
+        o = s.prompt("hello", kStart + 2);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        o = s.message(Hello{1, "h"}, kStart + 3);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", true}}));
+        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"hello", false}}));
+    }
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -5209,6 +5257,7 @@ const Group kGroups[] = {
     {"blank_slate_keeps_peer_messages_whole", testBlankSlateKeepsPeerMessagesWhole},
     {"person_leads_after_stop", testPersonLeadsAfterStop},
     {"blank_slate_ends_the_harness", testBlankSlateEndsTheHarness},
+    {"blank_slate_clears_the_goal", testBlankSlateClearsTheGoal},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

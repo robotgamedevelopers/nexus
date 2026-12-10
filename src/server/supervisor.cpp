@@ -841,7 +841,10 @@ bool Supervisor::stoppedNow() const {
 bool Supervisor::deliverable() const {
     // Stopped by the person (models/StopGrey.tla NoTurnWhileStopped): only the person's own queued prompt, taken after
     // the stopped turn (take), goes; a continuation, a wake, another AI's message and the server's own prompt wait.
-    if (stoppedNow()) return personNext_ && !state_.waiting.empty() && state_.continuationPrompt.empty();
+    // The blank slate's goal clear goes too, to a driver that runs (none is started for it while the AI is stopped).
+    if (stoppedNow())
+        return (personNext_ || (goalClearFirst_ && phase_ != Phase::None)) && !state_.waiting.empty() &&
+            state_.continuationPrompt.empty();
     if (!state_.continuationPrompt.empty()) return true;
     if (!mailHeld()) return !state_.waiting.empty();
     return std::any_of(state_.waiting.begin(), state_.waiting.end(),
@@ -1049,7 +1052,7 @@ Output Supervisor::stop(Millis now) {
     return finish();
 }
 
-Output Supervisor::blankSlate(Millis now) {
+Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool markGoal) {
     lastNow_ = now;
     // The person's queue, every prompt of it: a take each, so the store's queue empties in the same step.
     if (const std::size_t queued = queue_.size(); queued != 0) {
@@ -1110,7 +1113,18 @@ Output Supervisor::blankSlate(Millis now) {
     // (Drivers::endTree), and the next prompt starts a fresh one with --resume: the conversation's context is kept.
     // No driver running, nothing to end. A harness that cannot resume never gets here: every driver takes --resume.
     endAfterStop_ = phase_ != Phase::None && phase_ != Phase::Ending;
+    // The harness's native goal, cleared in the harness: its clear command waits first, a goal command of its own.
+    if (!clearGoal.empty()) {
+        for (auto& pos : state_.waitingGoals) ++pos;
+        if (markGoal) state_.waitingGoals.insert(state_.waitingGoals.begin(), 0);
+        state_.waiting.insert(state_.waiting.begin(), clearGoal);
+        goalClearFirst_ = true;
+        goalClear_ = clearGoal;
+        goalClearMark_ = markGoal;
+        out_.durable = true;
+    }
     retire(now);
+    if (goalClearFirst_) writeNext();
     return finish();
 }
 
@@ -2278,7 +2292,7 @@ void Supervisor::writeNext() {
     // it. Their prompt opens the turn and what was held follows it (#1272: "Their prompt goes first and the held
     // messages and wakes come after it"). prompt() takes the mark; a stop ended in another session of the AI,
     // stoppedSeen.
-    if (lastStopped_ && !stoppedNow()) {
+    if (lastStopped_ && !stoppedNow() && !goalClearFirst_) {
         return;
     }
     // Off duty: other AIs' messages wait here; the oldest prompt that is not one (the person's, a system prompt) goes
@@ -2293,6 +2307,7 @@ void Supervisor::writeNext() {
     }
     const std::uint64_t turn = state_.nextTurn;
     bool wake = false;
+    bool clearTurn = false;
     // The session's model and effort, where the driver's differ: it applies them from this send on. retire() has
     // ended a driver whose field the session has put back to the harness's default, which this line cannot say, so
     // each field written is one the session has. The hub keeps a setting short and printable, so the line encodes.
@@ -2319,11 +2334,15 @@ void Supervisor::writeNext() {
         peerTurn_ = false;
     } else {
         state_.goalTurn = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
+        // The blank slate's goal clear goes as the person's typed /goal does: nothing put before it.
+        clearTurn = goalClearFirst_ && state_.waiting.front() == goalClear_;
+        if (clearTurn) state_.goalTurn = true;
         if (!state_.goalTurn && state_.summary && config_.summarize) {
             prefix = config_.summarize(state_.waiting.front());
         }
         openPrompt_ = std::move(state_.waiting.front());
         popWaiting();
+        if (clearTurn) goalClearFirst_ = false;
         // A turn another AI's message opens is peer talk; any other (the person's, a goal's, a wake, a recovery's) is
         // not (models/PeerTalk.tla Open).
         const auto peer = std::find(peerWaiting_.begin(), peerWaiting_.end(), openPrompt_);
@@ -2375,7 +2394,7 @@ void Supervisor::writeNext() {
     driver::Send send =
         notesOnly ? sendOf(turn, notes.substr(notesStart)) : sendOf(turn, prefix + openPrompt_ + notes);
     send.wake = wake && prefix.empty() && notes.empty() && !state_.goalTurn;
-    send.goalCommand = state_.goalTurn;
+    send.goalCommand = state_.goalTurn && (!clearTurn || goalClearMark_);
     // Peer talk, as the server decided it (PeerTalk.tla Open): the driver need not read it from the prompt's words, which
     // a return summary or a notice before them hides (rough edge 27, 2026-12-08: Antigravity's silent peer turns).
     send.peer = peerTurn_ && !send.wake && !send.goalCommand;
@@ -2517,7 +2536,8 @@ void Supervisor::take() {
 // AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
 // reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
-    if (phase_ == Phase::Idle && std::exchange(endAfterStop_, false)) {
+    // The goal clear goes first (writeNext), then the driver is ended.
+    if (phase_ == Phase::Idle && !goalClearFirst_ && std::exchange(endAfterStop_, false)) {
         retiring_ = true;
         ending_ = "ended after the person's stop, to clear its harness's own tasks and timers";
         endQuietly(now);

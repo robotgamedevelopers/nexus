@@ -357,7 +357,12 @@ public:
     // stopped turn's done comes with sub-agents or background work still reported, they are stopped too
     // (blankTurn_). Nothing is left to open a turn by itself (models/StopGrey.tla BlankSlateEmpty; models/TurnStop.tla
     // StopClearsQueue).
-    Output blankSlate(Millis now);
+    // `clearGoal`, when not empty: the harness's own command that clears its native goal (Hub::blankSlate; the
+    // coordinator's ruling of 2026-12-10, against Glenn's "It means stop everything."): sent as a goal command of its own
+    // once the stopped turn is done, while the AI is stopped, before the driver is ended; with no driver running, first
+    // when the next one starts.
+    // `markGoal`: send it marked as a native goal command (Codex's; Claude's and Grok's go as the typed prompt does).
+    Output blankSlate(Millis now, const std::string& clearGoal = {}, bool markGoal = false);
     // The person pressed Enter on an empty prompt while the AI works with prompts queued, and the server policy took
     // the queue (sync::ActionKind::TakeQueue, decide("take_queue")). It wakes the AI's primary session with the queue
     // and never ends the AI's sub-agents or background work (models/TakeQueue.tla KeepsAgents; Glenn, 2026-11-30:
@@ -884,6 +889,9 @@ private:
     std::optional<std::string> joinNext_;
     std::uint64_t blankTurn_ = 0;       // the turn a blank slate stopped: its done stops what outlives it (blankSlate)
     bool endAfterStop_ = false;         // a blank slate's harness, ended at its first idle point (blankSlate, retire)
+    bool goalClearFirst_ = false;       // the blank slate's goal clear waits first, and goes while the AI is stopped
+    std::string goalClear_;             // its text
+    bool goalClearMark_ = false;        // sent marked as a native goal command
     bool finished_ = false;
     int failed_ = 0;
     bool held_ = false;

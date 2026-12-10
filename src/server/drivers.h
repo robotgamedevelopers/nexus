@@ -294,8 +294,8 @@ public:
     std::vector<sync::SessionChange> stop(sync::SessionId id) override;
     // The blank slate of session `id` (sync::Hub::blankSlate): its supervisor's (Supervisor::blankSlate), logged like
     // a stop with what it did; with no driver, the queue and what waits dropped as the hub's default does.
-    std::vector<sync::SessionChange> blankSlate(sync::SessionId id, std::size_t queued,
-                                                const sync::DriverState& state) override;
+    std::vector<sync::SessionChange> blankSlate(sync::SessionId id, std::size_t queued, const sync::DriverState& state,
+                                                const std::string& clearGoal) override;
     // Every wake `ai` set for itself cancelled, the notes saved (sync::cancelSelfWakes); how many.
     std::size_t cancelSelfWakes(const std::string& ai) override;
     std::vector<sync::SessionChange> flushGrowing(sync::SessionId id) override;

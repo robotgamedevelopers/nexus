@@ -2600,6 +2600,45 @@ void selfWakeFromTheStoppedTurnIsCancelled() {
     fs::remove_all(root);
 }
 
+// A native goal is cleared by the stop (the coordinator's ruling, against Glenn's "It means stop everything. The only
+// thing not done is clearing the context."): it is standing work that keeps the AI going. The harness is told to clear
+// it (its own /goal clear, as a goal command, before the stop ends the driver), and nexus shows no goal; the transcript
+// keeps the record that one was set. Nothing resumes it: the person's next prompt goes, and the harness holds none.
+void stopClearsTheGoal() {
+    const fs::path root = fs::current_path() / "stop-clears-goal";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "work on the port");
+    const std::uint64_t turn = g.turnOf("ada");
+    CHECK(g.hub->goalReported(g.ids["ada"], "set", "ship the port", ""));
+    CHECK(g.hub->state().find(g.ids["ada"])->info.goal == "ship the port");
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    CHECK(g.hub->state().find(g.ids["ada"])->info.goal.empty());
+    blank::stoppedDone(g, "ada", turn);
+    // The clear, a turn of its own, before the driver is ended: Claude's /goal clear, as the person types it (nothing
+    // before it, and unmarked: only Codex's goal commands are marked).
+    const std::string sent = g.toDriver("ada");
+    CHECK(has(sent, "\"prompt\":\"/goal clear\""));
+    CHECK(!has(sent, "\"goalCommand\":true"));
+    CHECK(g.turnOf("ada") != 0);
+    g.done("ada");
+    g.serve();
+    g.serve();
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(g.hub->stopped("ada"));
+    CHECK(g.hub->state().find(g.ids["ada"])->info.goal.empty());
+    // The person's next prompt: no second clear, no goal.
+    const std::size_t before = g.toDriver("ada").size();
+    g.prompt("ada", "something else");
+    const std::string after = g.toDriver("ada").substr(before);
+    CHECK(has(after, "something else") && !has(after, "/goal"));
+    g.done("ada");
+    fs::remove_all(root);
+}
+
 void closingEveryTabMakesABlankSlate() {
     const fs::path root = fs::current_path() / "close-every-blank-slate";
     fs::remove_all(root);
@@ -3212,6 +3251,7 @@ int main() {
     stopDropsGivenBackSteers();
     nudgeAfterStopTakesNothing();
     selfWakeFromTheStoppedTurnIsCancelled();
+    stopClearsTheGoal();
     stopAllMakesABlankSlate();
     closingEveryTabMakesABlankSlate();
     closingEveryTabCarriesFriendsMail();

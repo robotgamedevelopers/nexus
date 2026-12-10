@@ -1198,9 +1198,15 @@ the context survives (`supervisor_unit_blank_slate_ends_the_harness`, `ais_funct
 `htimer`, witness `WStopGreyHarnessTimerFires`). What would outlive the process is refused before it is made: Claude
 Code's durable crons (`CronCreate` with `durable: true`, kept in the project's `.claude/scheduled_tasks.json`) and
 `RemoteTrigger` (run on Anthropic's side), by the Claude driver's hook (`drivers/claude/src/later-work.ts`); a session
-cron or nexus's own timers do the same work and the stop clears them. Models: `BlankSlateEmpty` and `BlankSlateGoesGrey`
-in models/StopGrey.tla and `StopClearsQueue` in models/TurnStop.tla, with a reversed witness for each thing the blank
-slate clears and for the plain stop as it was.
+cron or nexus's own timers do the same work and the stop clears them. A goal is stopped too (Glenn, 2026-12-10: "It
+means stop everything. The only thing not done is clearing the context."): it is standing work that keeps the AI going.
+Nexus shows no goal and sends no reminder, and a native one is cleared in the harness by its own `/goal clear` (Codex's
+marked as a goal command, Claude's and Grok's as the typed prompt), sent once the stopped turn is done and before the
+driver is ended, or first when a driver next starts if none ran. The transcript keeps the record that a goal was set;
+the person can set it again (`Hub::blankSlate`, `Supervisor::blankSlate`; `supervisor_unit_blank_slate_clears_the_goal`,
+`server_unit_notes` `stopClearsTheGoal`). Models: `BlankSlateEmpty` and `BlankSlateGoesGrey` in models/StopGrey.tla and
+`StopClearsQueue` in models/TurnStop.tla, with a reversed witness for each thing the blank slate clears and for the
+plain stop as it was.
 
 Stay stopped. Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
 you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop this AI now." /

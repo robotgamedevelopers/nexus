@@ -1402,15 +1402,22 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
 }
 
 std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::size_t queued,
-                                                    const sync::DriverState& state) {
+                                                    const sync::DriverState& state, const std::string& clearGoal) {
     auto it = slots_.find(id);
     if (it == slots_.end()) {
-        log(id, "blank slate: no driver runs; " + std::to_string(queued) + " queued prompt(s) dropped");
+        log(id, "blank slate: no driver runs; " + std::to_string(queued) + " queued prompt(s) dropped" +
+            (clearGoal.empty() ? std::string() : "; its harness's goal is cleared first when a driver next starts"));
         pendingSup_.reset();
         pendingOut_ = Output{};
         std::vector<sync::SessionChange> changes(queued, sync::takeQueued());
-        if (sync::DriverState after = sync::blankDriverState(state); !(after == state))
-            changes.push_back({nullptr, {}, std::move(after)});
+        sync::DriverState after = sync::blankDriverState(state);
+        // The harness's native goal: its clear waits first, a goal command of its own (Supervisor::blankSlate).
+        if (!clearGoal.empty()) {
+            for (auto& pos : after.waitingGoals) ++pos;
+            if (sessionHarness(id) == "codex") after.waitingGoals.insert(after.waitingGoals.begin(), 0);
+            after.waiting.insert(after.waiting.begin(), clearGoal);
+        }
+        if (!(after == state)) changes.push_back({nullptr, {}, std::move(after)});
         return changes;
     }
     pendingSup_.reset();
@@ -1418,12 +1425,13 @@ std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::si
     const Phase before = it->second.sup.phase();
     const std::uint64_t turn = it->second.sup.state().openTurn;
     pendingSup_ = it->second.sup;
-    append(pendingOut_, pendingSup_->blankSlate(options_.clock()));
+    append(pendingOut_, pendingSup_->blankSlate(options_.clock(), clearGoal, sessionHarness(id) == "codex"));
     log(id, std::string("blank slate: ") +
         (before == Phase::Working ? "turn " + std::to_string(turn) + " is being stopped"
          : before == Phase::Stopping ? "turn " + std::to_string(turn) + " is already being stopped"
          : pendingOut_.commands.empty() ? "no turn running" : "the work outliving the last turn is being stopped") +
-        "; " + std::to_string(pendingOut_.taken) + " queued prompt(s) dropped");
+        "; " + std::to_string(pendingOut_.taken) + " queued prompt(s) dropped" +
+        (clearGoal.empty() ? std::string() : "; its harness's goal is cleared (" + clearGoal + ")"));
     return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
