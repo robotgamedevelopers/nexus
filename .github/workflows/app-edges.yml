@@ -30,6 +30,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             core
+            app/vault
             app/jobs
             app/common
             app/edges
@@ -63,6 +64,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             core
+            app/vault
             app/jobs
             app/common
             app/edges

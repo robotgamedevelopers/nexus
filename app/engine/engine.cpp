@@ -594,6 +594,44 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     }
 
+    // Shared exit-redactor fed live from A3 VaultStore (never logs secret values; zeroed on close).
+    shared_redactor_ = std::make_unique<vault::Redactor>();
+    auto feed_redactor = [this](std::string_view sname, const vault::SecretBytes& sval) {
+        if (!shared_redactor_ || sval.empty()) return;
+        if (sval.size() < 6) {
+            std::fprintf(stderr,
+                         "nexus: redactor: secret '%.*s' is shorter than 6 bytes and cannot be redacted\n",
+                         static_cast<int>(sname.size()), sname.data());
+            return;
+        }
+        shared_redactor_->add_secret(sname, sval);
+    };
+    vault_->set_secret_observer(feed_redactor);
+    std::vector<std::pair<std::string, std::string>> bad_seat_reasons;
+    for (const auto& seat_rec : vault_->list_seats()) {
+        vault::PqIdentity seat_id;
+        if (const auto ls = vault_->load_local_identity(seat_rec.seat, seat_id); !ls.ok()) {
+            vault_->mark_seat_unusable(seat_rec.seat, "load_local_identity failed: " + ls.message);
+            bad_seat_reasons.emplace_back(seat_rec.seat, "load_local_identity failed: " + ls.message);
+            std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_local_identity failed: %s)\n",
+                         seat_rec.seat.c_str(), ls.message.c_str());
+            continue;
+        }
+        feed_redactor(seat_rec.seat + ":seed", seat_id.seed);
+        feed_redactor(seat_rec.seat + ":x25519_sk", seat_id.x25519_sk);
+        feed_redactor(seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
+        vault::VaultPayload payload;
+        if (const auto ps = vault_->load_seat_payload({}, seat_rec.seat, seat_id, payload, true); !ps.ok()) {
+            vault_->mark_seat_unusable(seat_rec.seat, "load_seat_payload failed: " + ps.message);
+            bad_seat_reasons.emplace_back(seat_rec.seat, "load_seat_payload failed: " + ps.message);
+            std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_seat_payload failed: %s)\n",
+                         seat_rec.seat.c_str(), ps.message.c_str());
+            continue;
+        }
+        for (const auto& kv : payload.secrets) feed_redactor(kv.first, kv.second);
+        for (const auto& kv : payload.key_seeds) feed_redactor(kv.first, kv.second);
+    }
+
     // A4 + A5: Sandbox Wall Plan (macOS Seatbelt SBPL / Linux Landlock + seccomp)
     const wall::HostCapabilities host_caps = wall::probe_host_wall();
     wall::WallPolicySpec wall_spec;
@@ -609,19 +647,29 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
     held_mgr_ = std::make_unique<core::held::Manager>();
-    if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
+    if (Status hs = held_mgr_->open(); !hs.ok()) {
+        for (const auto& bad : bad_seat_reasons) {
+            std::fprintf(stderr, "nexus: audit(unflushed): seat '%s' unusable: %s\n",
+                         bad.first.c_str(), bad.second.c_str());
+        }
+        return hs;
+    }
     std::uint64_t app_epoch = 0;
     if (Status bs = held_mgr_->begin_app(app_epoch); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
+    for (const auto& bad : bad_seat_reasons) {
+        (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
+                                  "vault.seat.unusable", "refused", bad.second);
+    }
     auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
     PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
     wall_enforcer_ = std::move(platform_wall);
     // Note: jobs.network cannot be granted on the shipped engine yet (cfg_.jobs_caps defaults to nullptr),
     // so allow_network=true fails closed by default until a production capability policy is wired.
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_,
-                                                  nullptr, cfg_.jobs_caps, wall_enforcer_.get());
+    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, cfg_.jobs_caps,
+                                                  wall_enforcer_.get(), nullptr, shared_redactor_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
     (void)owned_ledger_->load();
     edges::GitPolicy git_pol;
@@ -727,6 +775,13 @@ void UnifiedServerEngine::close() {
     wall_enforcer_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (vault_) {
+        vault_->set_secret_observer(nullptr);
+    }
+    if (shared_redactor_) {
+        shared_redactor_->clear();
+        shared_redactor_.reset();
     }
     if (store_) {
         (void)store_->close();
@@ -1074,6 +1129,10 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
 
 std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
+    if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
+        return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
+               "' is unusable (failed vault load at startup)\"}";
+    }
     jl::JsonValue req;
     std::string perr;
     if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {
