@@ -1174,7 +1174,7 @@ the pip goes grey, and nothing re-arms a turn by itself. A message another AI al
 as any new message would" (stay stopped, below). A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a remote
 job, so the process keeps running on its machine. The window sends `/stop all` as one stop that says `all` to a server
 whose Hello names `blank-slate`, and as a plain stop of every session to one that does not. `/close all` stops each busy
-session with the per-session part of it and archives it at once (Glenn, 2026-12-10: "Make /close all do the same thing as /close. Close is a disruptive option."), but does not stop the AI (docs/merge.md). Models: `BlankSlateEmpty`, `BlankSlateGoesGrey` and
+session as a single `/close` does (a plain stop, its queue kept) and archives it at once (Glenn, 2026-12-10: "Make /close all do the same thing as /close. Close is a disruptive option."), but does not stop the AI (docs/merge.md). Models: `BlankSlateEmpty`, `BlankSlateGoesGrey` and
 `StopKeepsQueue` in models/StopGrey.tla, with a reversed witness for each thing the blank slate clears.
 
 Stay stopped. Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to

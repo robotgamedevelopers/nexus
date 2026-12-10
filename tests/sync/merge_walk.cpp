@@ -33,7 +33,7 @@
 //   again    the AI's open sessions are archived, three new ones made, some at work: the next merge's sessions
 //
 // The fault, for the test that shows the check can fail:
-//   --faulty-nostop    the blank slate's stop does nothing (the AI as a responder whose stop is lost), so the hub
+//   --faulty-nostop    the stop does nothing (the AI as a responder whose stop is lost), so the hub
 //                      archives a session whose turn still runs
 
 #include <cstdint>
@@ -99,7 +99,11 @@ public:
         sends.push_back({id, prompt});
         return {SessionChange{nullptr, prompt}};
     }
-    std::vector<SessionChange> stop(SessionId) override { return {}; }
+    // A plain stop (/close all's, as a single /close's): the turn ends; lost in the faulty walk.
+    std::vector<SessionChange> stop(SessionId) override {
+        if (faulty_) return {};
+        return {SessionChange{nullptr, {}, DriverState{}}};
+    }
     std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state) override {
         if (faulty_) return {};
         return Responder::blankSlate(id, queued, state);

@@ -486,12 +486,24 @@ bool Hub::serveMerges() {
     return changed;
 }
 
-// Archive source `id`, stopped first when it is at work (mergeBusy): the blank slate's stop (blankSession) ends its
-// turn, its child agents and its background work, and drops its queue; the archive then ends its driver, and with it
-// every program it started, as any archive does.
+// Archive source `id`, stopped first when it is at work (mergeBusy); the archive then ends its driver, and with it
+// every program it started, as any archive does. /merge stops it with the blank slate's stop (blankSession): its turn,
+// child agents and background work ended, its queue dropped, since its sources are merged. /close all stops it as a
+// single /close archive does (sync::closeActions: the plain stop, Command-Escape's, then the archive), so its queue is
+// kept in the archived session (Glenn, 2026-12-10: "Make /close all do the same thing as /close."). Neither stops the
+// AI itself: the new session remains.
 bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
     if (mergeBusy(id)) {
-        (void)blankSession(id, ai);
+        if (!m.run.fresh()) {
+            (void)blankSession(id, ai);
+        } else if (responder_ != nullptr) {
+            std::string failed;
+            const auto changes = responder_->stop(id);
+            const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+            responder_->sent(id, ok);
+            if (!ok) logQuiet(id, ai, "close all: the stop was not stored: " + failed);
+            refresh(id);
+        }
         logQuiet(id, ai, "merge: stopped, to be archived into session " + std::to_string(m.made));
     }
     // Messages held for it move to the new session, where they go once it can take them (after its opening): first
