@@ -100,7 +100,10 @@ lost, and given in the turn the person's prompt opens or the ones after it, the 
 reminder, recovery, limit's wake or harness's own wake opens a turn. A plain stop drops no wake: a wake kept through a
 credits hold and a limit's wake are held with the rest, the held wake given in the turn the person's prompt opens and
 the person's prompt taking the place of the limit's "go on" (`Supervisor::stop`; `supervisor_unit_stop_keeps_wakes_held`);
-only the blank slate cancels the AI's own wakes. A sender is told: its send receipt and `nexus_bus_status
+only the blank slate cancels the AI's own wakes. A "go on" the server owes for work a restart or failure cut while the
+AI was stopped is held too, and the person's prompt takes its place: the AI is never told to go on with work the person
+stopped (models/ResumeInterrupted.tla `PersonStopNotResumed`; before this, a restart after a person's stop told it to go
+on). A sender is told: its send receipt and `nexus_bus_status
 delivery` say `QUEUED ... nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is
 no need to send it again.` A message on the message bus stays in its inbox as for an AI off duty. The pip is grey
 unless something actually runs: a turn (the stopped one until its done), a sub-agent or background program its harness

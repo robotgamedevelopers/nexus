@@ -870,13 +870,26 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     } else {
         effect(Effect::What::Prompt, text);
         // The person's prompt that ended the AI's stop (lastStopped_, as the last step saw it) opens the turn: it goes
-        // ahead of other AIs' messages, wakes and the server's own "go on" held here while it was stopped, which
-        // follow it (models/StopGrey.tla Prompt, MailGiven).
+        // ahead of other AIs' messages and wakes held here while it was stopped, which follow it (models/StopGrey.tla
+        // Prompt, MailGiven). The server's own "go on" stays first, as models/ResumeInterrupted.tla has it.
+        // A "go on" held while it was stopped (kInterruptedPrompt, owed for work a restart or a failure cut) goes no
+        // more: the person's prompt takes its place, as it takes a limit's wake's, and the AI is never told to go on
+        // with work the person stopped (models/ResumeInterrupted.tla PersonStopNotResumed, Begin).
         std::size_t at = state_.waiting.size();
         if (person && lastStopped_ && !stoppedNow() && state_.openTurn == 0) {
-            const auto held = std::find_if(state_.waiting.begin(), state_.waiting.end(),
-                                           [](const std::string& p) { return sync::busPrompt(p) || isServerPrompt(p); });
-            at = static_cast<std::size_t>(held - state_.waiting.begin());
+            for (std::size_t i = state_.waiting.size(); i-- > 0;) {
+                if (state_.waiting[i] != kInterruptedPrompt) continue;
+                state_.waiting.erase(state_.waiting.begin() + static_cast<std::ptrdiff_t>(i));
+                std::erase(state_.waitingGoals, std::uint64_t(i));
+                for (auto& pos : state_.waitingGoals)
+                    if (pos > i) --pos;
+                if (i == 0) personNext_ = false;
+                out_.durable = true;
+            }
+            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(),
+                                          [](const std::string& p) { return sync::busPrompt(p); });
+            at = static_cast<std::size_t>(bus - state_.waiting.begin());
+            lastStopped_ = false;
         }
         for (auto& pos : state_.waitingGoals)
             if (pos >= at) ++pos;
@@ -1857,7 +1870,10 @@ Output Supervisor::stoppedSeen(Millis now) {
     lastNow_ = now;
     // finish() keeps lastStopped_; a stop ended since (the person's prompt in another session of the AI): what was
     // held here goes on.
-    if (lastStopped_ && !stoppedNow()) advance(now);
+    if (lastStopped_ && !stoppedNow()) {
+        lastStopped_ = false;
+        advance(now);
+    }
     return finish();
 }
 
@@ -2707,7 +2723,9 @@ std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines, st
 
 Output Supervisor::finish() {
     markWorking();
-    lastStopped_ = stoppedNow();
+    // A stop seen is kept until the person's prompt (prompt) or stoppedSeen takes it: a step between the hub's end of
+    // the stop and that prompt (Drivers::send retires or configures first) must not lose it.
+    if (stoppedNow()) lastStopped_ = true;
     Output o = std::move(out_);
     out_ = Output{};
     return o;

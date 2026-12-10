@@ -3655,11 +3655,14 @@ void testStopKeepsWakesHeld() {
         o = s.tick(kStart + 2);
         CHECK(o.commands.empty() && s.state().openTurn == 0 && s.limitWake());
         CHECK(s.shownActivity() == sync::Activity::Idle);
-        // The person's prompt ends the stop and goes, ahead of the server's "go on" held with it.
+        // The person's prompt ends the stop and goes: the driver starts for it, and it takes the place of the held
+        // "go on" (owed since the restart) and of the limit's wake (prompt(); ResumeInterrupted.tla
+        // PersonStopNotResumed).
         stopped = false;
         o = s.prompt("hello", kStart + 3);
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
-        CHECK(!s.state().waiting.empty() && s.state().waiting.front() == "hello");
+        CHECK(!s.limitWake());
+        CHECK(s.state().waiting == std::vector<std::string>{"hello"});
     }
 }
 

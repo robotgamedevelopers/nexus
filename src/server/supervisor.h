@@ -867,7 +867,7 @@ private:
     std::uint64_t lastWokeResetAt_ = 0; // last resetAt (Unix sec) we already auto-woke for, to prevent retry loops
     Millis lastNow_ = 0;                // most recent monotonic timestamp seen, for computing creditDeadline()
     sync::Duty lastDuty_ = sync::Duty::On;   // the presence presenceSeen last saw
-    bool lastStopped_ = false;               // the stop stoppedSeen (or any step) last saw (Config::stopped)
+    bool lastStopped_ = false;               // a stop seen (Config::stopped), until the person's prompt or stoppedSeen
     // The front of what waits is the person's own queued prompt, taken while the AI is stopped (take): it goes, as the
     // queue contract keeps it; nothing else waiting does.
     bool personNext_ = false;
