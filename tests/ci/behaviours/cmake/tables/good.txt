@@ -1,0 +1,9 @@
+# planted: a unit test, a happy path moved to pr, a nightly test with a per-PR twin, a sharded test by its base, and a
+# row whose platform is off in this build, and a negated platform on and off
+a-unit        fast_unit        ALWAYS
+b-happy       happy_path       PLANTED_ON
+c-twinned     slow_functional  ALWAYS      fast_unit
+d-sharded     sharded          ALWAYS
+e-elsewhere   not_built        PLANTED_ON+PLANTED_OFF
+f-negated     fast_unit        !PLANTED_OFF
+g-negated-off not_built        !PLANTED_ON

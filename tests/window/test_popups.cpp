@@ -306,7 +306,7 @@ void disconnected() {
         w.frame();
         w.time += 1.2;
         w.frames(2);
-        CHECK(w.centred("disconnected"));
+        CHECK(w.centred("disconnected"));  // behaviour: disconnected-card-centred-whole-window
         for (std::size_t i = 0; i < w.model.tab_count(); ++i)
             if (w.model.tab(i).kind == TabKind::Dashboard) w.model.select_tab(i);
         CHECK(w.model.tab(w.model.active()).kind == TabKind::Dashboard);
@@ -340,7 +340,7 @@ void signIn() {
         w.frames(4);
         const bool selector = w.popup("account_selector") != kPrLayoutNodeNone;
         CHECK(selector || w.popup("sign_in") != kPrLayoutNodeNone);
-        CHECK(w.centred(selector ? "account_selector" : "sign_in"));
+        CHECK(w.centred(selector ? "account_selector" : "sign_in"));  // behaviour: sign-in-card-centred-whole-window
     }
 }
 
@@ -351,7 +351,7 @@ void dialogs() {
         Window w(size);
         CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
         w.frames(3);
-        CHECK(w.centred("account_dialog"));
+        CHECK(w.centred("account_dialog"));  // behaviour: account-modal-centred-whole-window
         w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
         w.frames(2);
 
@@ -657,7 +657,7 @@ void help() {
         Window w(size);
         CHECK(openHelp(w.view));
         w.frames(4);
-        CHECK(w.centred("help"));
+        CHECK(w.centred("help"));  // behaviour: help-popup-centred-whole-window
         const PrRect b = w.bounds(w.popup("help"));
         CHECK(b.right - b.left < size.x && b.bottom - b.top < size.y);
         const PrRect dim = w.bounds(w.view.help.layer);

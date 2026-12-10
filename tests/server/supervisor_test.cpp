@@ -3023,7 +3023,7 @@ void testOutOfCredits() {
     CHECK(!told(o));
     o = s.rotationExhausted();
     CHECK(!told(o));
-    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
+    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));  // behaviour: out-of-credits-names-the-account-and-reset-time
     CHECK(s.shownActivity() == sync::Activity::Idle);
     // The check: a prompt opens a turn while out (the window pulses the cursor red); still out, nothing more is said
     // and there is still one state, out, its reset time kept though the harness gave none this time (ResetKept).
@@ -3035,7 +3035,7 @@ void testOutOfCredits() {
     CHECK(!o.answeredOn);                                       // ended in the limit's error: not answered
     o = s.rotationExhausted();
     CHECK(!told(o) && o.effects.empty());
-    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));
+    CHECK(s.credits() == (sync::Credits{true, 1796090400, "first"}));  // behaviour: out-of-credits-keeps-its-reset-time
     CHECK(s.shownActivity() == sync::Activity::Idle);
     // An error that is no limit, and a stop, leave the credits out.
     s.prompt("third", kStart);
@@ -3051,7 +3051,7 @@ void testOutOfCredits() {
     s.message(Text{5, "Back."}, kStart);
     o = s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart);
     CHECK(o.answeredOn && *o.answeredOn == "first");            // the account has credits (Hub::reportAnswered)
-    CHECK(!s.credits().out && s.credits() == sync::Credits{});
+    CHECK(!s.credits().out && s.credits() == sync::Credits{});  // behaviour: credits-back-removes-the-out-of-credits-state
     CHECK(s.shownActivity() == sync::Activity::Idle);
     // Another session on the same account answered (creditsAvailable): clears this session's bubble and credit hold,
     // while leaving another account's untouched.
@@ -3416,10 +3416,10 @@ void testCreditsHeld() {
     CHECK(s.shownActivity() == sync::Activity::Down);
     // A wake: kept during outHeld(), so finished sub-agents deliver when `resetAt` expires!
     o = s.message(Wake{"Sub-agents finished."}, kStart + 3);
-    CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty() && s.wakeHeld());
+    CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty() && s.wakeHeld());  // behaviour: out-of-credits-drops-a-wake
     // A prompt of the server's: not taken, nothing changes.
     o = s.prompt("from the bus", kStart + 4, false);
-    CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());
+    CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());  // behaviour: out-of-credits-refuses-a-bus-message
     // The recovery owed waits, long past its backoff.
     CHECK(!s.recoveryDue());
     o = s.tick(kStart + 100'000);
@@ -3495,7 +3495,7 @@ void testFableOnlyLimit() {
         }
         if (limit.usageLimit) s.rotationExhausted();     // as Drivers does, on the account's limit alone
         if (k.modelLimit != !s.credits().out) std::fprintf(stderr, "fable_only_limit: case %s\n", k.name);
-        CHECK(k.modelLimit == !s.credits().out);
+        CHECK(k.modelLimit == !s.credits().out);  // behaviour: fable-limit-never-marks-account-out
     }
     // A reading from an earlier driver is not this one's: a new driver starts with none.
     Output o;
@@ -4246,7 +4246,7 @@ void testSteerPlace() {
         s.message(Text{1, "Rea"}, kStart + 2);      // make() keeps entries to 10 bytes
         s.message(Text{1, "ding"}, kStart + 3);
         Output o = s.steer("Ignore it", kStart + 4);
-        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}));
+        CHECK((whats(o) == std::vector<What>{What::Reply, What::Prompt}));  // behaviour: taken-message-below-reply-so-far
         CHECK(o.effects[0].text == "Reading" && o.effects[1].text == "Ignore it" && o.effects[1].turn == 1);
         CHECK(!s.gathering());
         s.message(Text{1, " After."}, kStart + 5);
@@ -4425,8 +4425,8 @@ void testTakeQueueKeepsAgents() {
             s.queued(q, kStart + 2);
         }
         Output o = s.takeQueue("\n\n", kStart + 3);
-        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "q1\n\nq2\n\nq3", false, true}}));
-        CHECK(s.phase() == Phase::Working && s.activeAgents() == 3 && !s.joining());
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "q1\n\nq2\n\nq3", false, true}}));  // behaviour: take-queue-steers-joined-prompts
+        CHECK(s.phase() == Phase::Working && s.activeAgents() == 3 && !s.joining());  // behaviour: take-queue-keeps-agents-running
         CHECK(o.taken == 3 && whats(o) == std::vector<What>{What::Prompt} && o.effects[0].turn == 1);
         CHECK(o.effects[0].text == "q1\n\nq2\n\nq3" && s.queue().empty());
         // The AI reads it at its next tool boundary; the turn ends on its own, with nothing to give back.
