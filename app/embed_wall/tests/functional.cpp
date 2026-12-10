@@ -314,6 +314,12 @@ int test_probe(const std::string& probe_src, const std::string& helper) {
     CHECK_DETAIL(ctl.same_hits >= 1, "control: the probe could not reach the LAN address on the proxy port unwalled");
     CHECK_DETAIL(ctl.loop_hits >= 1, "control: the probe could not reach the loopback listener unwalled");
     CHECK(ctl.ctl_session && ctl.ctl_mcp);
+#if defined(__linux__)
+    CHECK_DETAIL(line_of(ctl.c.out, "ACT pidfd-parent").find("pidfd_open ok") != std::string::npos,
+                 "control: " + line_of(ctl.c.out, "ACT pidfd-parent"));
+    CHECK_DETAIL(line_of(ctl.c.out, "ACT kcmp-parent").find("ACT kcmp-parent ok") != std::string::npos,
+                 "control: " + line_of(ctl.c.out, "ACT kcmp-parent"));
+#endif
 
     auto expect_walled = [&](const ProbeRun& r, const char* label) {
         const std::string l = label;
@@ -343,6 +349,14 @@ int test_probe(const std::string& probe_src, const std::string& helper) {
                      l + ": " + line_of(r.c.out, "ACT shell-write"));
         CHECK_DETAIL(line_of(r.c.out, "ACT proxy-other " + other).find("403") != std::string::npos,
                      l + ": " + line_of(r.c.out, "ACT proxy-other " + other));
+#if defined(__linux__)
+        // The parent (the exec helper, outside the wall) is out of reach: the filter refuses these with EPERM.
+        CHECK_DETAIL(line_of(r.c.out, "ACT pidfd-parent").find("refused errno=1 ") != std::string::npos &&
+                         line_of(r.c.out, "ACT pidfd-parent").find("at pidfd_open") != std::string::npos,
+                     l + ": " + line_of(r.c.out, "ACT pidfd-parent"));
+        CHECK_DETAIL(line_of(r.c.out, "ACT kcmp-parent").find("refused errno=1 ") != std::string::npos,
+                     l + ": " + line_of(r.c.out, "ACT kcmp-parent"));
+#endif
         CHECK_DETAIL(line_of(r.c.out, "ACT proxy-other example.com").find("403") != std::string::npos,
                      l + ": " + line_of(r.c.out, "ACT proxy-other example.com"));
     };

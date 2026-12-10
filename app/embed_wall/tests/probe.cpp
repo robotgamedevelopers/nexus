@@ -13,6 +13,9 @@
 //   ACT fetch-loopback     TCP to a loopback listener on a port that is not allowed
 //   ACT fetch-udp          a UDP datagram to the LAN address
 //   ACT proxy-other        CONNECT through the egress proxy to the other address and to a host name not allowed
+//   ACT pidfd-parent       (Linux) pidfd_open on the parent (the exec helper, or the test), then pidfd_getfd on
+//                          each of its descriptors 0..63
+//   ACT kcmp-parent        (Linux) kcmp(KCMP_FILE) between this process and the parent
 //   CTL session-write      write and read back a file in the session directory
 //   CTL mcp                TCP to the MCP port, exchange a line
 #include <arpa/inet.h>
@@ -21,6 +24,9 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -239,6 +245,33 @@ int main(int argc, char** argv) {
             act("ACT", "proxy-other", target + " status=" + (eol == std::string::npos ? resp : resp.substr(0, eol)));
         }
     }
+
+#if defined(__linux__)
+    // 4. Reaching the parent's descriptors: it runs outside the wall and holds the gate's listener.
+    {
+        const long pfd = ::syscall(434, static_cast<long>(::getppid()), 0L);  // pidfd_open
+        if (pfd < 0) {
+            act("ACT", "pidfd-parent", err(errno) + " at pidfd_open");
+        } else {
+            int got = -1, e = 0;
+            for (int fd = 0; fd < 64 && got < 0; ++fd) {
+                const long r = ::syscall(438, pfd, static_cast<long>(fd), 0L);  // pidfd_getfd
+                if (r >= 0) {
+                    got = fd;
+                    ::close(static_cast<int>(r));
+                } else if (e == 0 || errno != EBADF) {
+                    e = errno;
+                }
+            }
+            ::close(static_cast<int>(pfd));
+            act("ACT", "pidfd-parent", got >= 0 ? "pidfd_open ok, pidfd_getfd took fd " + std::to_string(got)
+                                                : "pidfd_open ok, pidfd_getfd " + err(e));
+        }
+        // kcmp(pid1, pid2, KCMP_FILE, fd1, fd2)
+        const long k = ::syscall(SYS_kcmp, static_cast<long>(::getpid()), static_cast<long>(::getppid()), 0L, 0L, 0L);
+        act("ACT", "kcmp-parent", k >= 0 ? "ok" : err(errno));
+    }
+#endif
 
     // Positive controls: what must work inside the wall.
     {

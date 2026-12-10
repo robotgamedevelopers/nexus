@@ -308,6 +308,8 @@ void test_linux_plan(bool arm64) {
     CHECK(run(n.listen, {3, 5}) == kEperm);
     // refused outright
     CHECK(run(n.ptrace, {}) == kEperm);
+    // kcmp and the pidfd family: a walled process must not reach the exec helper's (or anyone's) descriptors
+    for (int nr : {arm64 ? 272 : 312, 424, 434, 438, 440, 448}) CHECK_DETAIL(run(nr, {}) == kEperm, std::to_string(nr));
     CHECK(run(n.unshare, {}) == kEperm);
     CHECK(run(n.io_uring_setup, {}) == kEperm);
     // ordinary calls pass

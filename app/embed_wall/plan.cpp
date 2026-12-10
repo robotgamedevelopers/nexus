@@ -117,13 +117,14 @@ Nr nr_for(bool arm64) {
                 // ptrace, io_uring x3, unshare, setns, mount, umount2, pivot_root, chroot, bpf, perf_event_open,
                 // keyctl, add_key, request_key, userfaultfd, process_vm_readv, process_vm_writev, kexec_load,
                 // init_module, finit_module, open_tree, move_mount, fsopen, fsmount, mount_setattr,
-                // open_by_handle_at
+                // open_by_handle_at; then kcmp and the pidfd family (pidfd_send_signal, pidfd_open, pidfd_getfd,
+                // process_madvise, process_mrelease), so no walled process can reach another's descriptors or memory
                 {117, 425, 426, 427, 97, 268, 40, 39, 41, 51, 280, 241, 219, 217, 218, 282, 270, 271, 104, 105, 273,
-                 428, 429, 430, 432, 442, 265}};
+                 428, 429, 430, 432, 442, 265, 272, 424, 434, 438, 440, 448}};
     }
     return {0xc000003eu, true, 59, 322, 42, 41, 53, 44, 46, 307, 50, 43, 288,
             {101, 425, 426, 427, 272, 308, 165, 166, 155, 161, 321, 298, 250, 248, 249, 323, 310, 311, 246, 175, 313,
-             428, 429, 430, 432, 442, 304}};
+             428, 429, 430, 432, 442, 304, 312, 424, 434, 438, 440, 448}};
 }
 
 constexpr std::uint16_t kLdWAbs = 0x20;
@@ -261,7 +262,8 @@ Status linux_plan(const Paths& p, std::uint16_t proxy_port, std::uint16_t mcp_po
     s.push_back({"", kJeqK, n.socketpair, "pair", ""});
     for (std::uint32_t r : n.refused) s.push_back({"", kJeqK, r, "eperm", ""});
     out.seccomp_lines.push_back(
-        "eperm: ptrace, io_uring, namespaces and mounts, bpf, perf, keys, userfaultfd, process_vm_*, modules");
+        "eperm: ptrace, io_uring, namespaces and mounts, bpf, perf, keys, userfaultfd, process_vm_*, modules, kcmp, "
+        "pidfd_open, pidfd_getfd, pidfd_send_signal, process_madvise, process_mrelease");
     s.push_back({"", kJeqK, n.sendto, "flags3", ""});
     s.push_back({"", kJeqK, n.sendmmsg, "flags3", ""});
     s.push_back({"", kJeqK, n.sendmsg, "flags2", ""});
