@@ -50,8 +50,13 @@ public:
 
 class PassWallEnforcer final : public WallEnforcer {
 public:
-    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest&) override {
+    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
         if (spec.profile_id.empty()) return Status{Code::invalid, 0, "empty wall"};
+#if !defined(_WIN32)
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALK_WALL=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+#endif
         return Status{};
     }
 };

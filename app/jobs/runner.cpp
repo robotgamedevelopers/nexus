@@ -355,8 +355,9 @@ Status JobManager::lend_into(Entry& e) {
 void JobManager::drain_handles(Entry& e) {
     // Only drain stdout (1) and stderr (2); index 0 is child's stdin write end.
     // Use non-blocking round-robin reads so neither an open pipe (e.g. inherited by a
-    // grandchild) nor a full stderr buffer can hang the engine.
-    constexpr std::size_t kMaxDrainBytes = 16u * 1024u * 1024u;
+    // grandchild) nor a full stderr buffer can hang the engine. Record truncation explicitly
+    // if the cap is reached or a pipe remains unread/open past drain.
+    const std::size_t max_bytes = e.max_drain_bytes > 0 ? e.max_drain_bytes : (16u * 1024u * 1024u);
     std::size_t total_drained = 0;
     std::vector<bool> open(e.lent_handles.size(), false);
     for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
@@ -364,14 +365,15 @@ void JobManager::drain_handles(Entry& e) {
     }
     char buf[4096];
     bool progressed = true;
-    while (progressed && total_drained < kMaxDrainBytes) {
+    while (progressed && total_drained < max_bytes) {
         progressed = false;
         for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-            if (!open[idx]) {
+            if (!open[idx] || total_drained >= max_bytes) {
                 continue;
             }
+            const std::size_t to_read = std::min<std::size_t>(sizeof buf, max_bytes - total_drained);
             std::size_t got = 0;
-            const Status s = core::platform::read_some_timeout(e.lent_handles[idx], buf, sizeof buf, 0, got);
+            const Status s = core::platform::read_some_timeout(e.lent_handles[idx], buf, to_read, 0, got);
             if (s.ok() && got > 0) {
                 total_drained += got;
                 progressed = true;
@@ -387,6 +389,30 @@ void JobManager::drain_handles(Entry& e) {
                 open[idx] = false;
             }
         }
+    }
+    bool truncated = false;
+    for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
+        if (!open[idx]) {
+            continue;
+        }
+        char probe = 0;
+        std::size_t pgot = 0;
+        const Status ps = core::platform::read_some_timeout(e.lent_handles[idx], &probe, 1, 0, pgot);
+        if ((ps.ok() && pgot > 0) || ps.code == Code::busy) {
+            truncated = true;
+            break;
+        }
+    }
+    if (truncated && !e.record.log_truncated) {
+        e.record.log_truncated = true;
+        const std::string marker = "\n[nexus: log truncated]\n";
+        e.ring.append(marker);
+        if (!e.record.log_file_path.empty()) {
+            std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
+            out.write(marker.data(), static_cast<std::streamsize>(marker.size()));
+        }
+        (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id),
+                            "log_truncated", "cap=" + std::to_string(max_bytes));
     }
 }
 
@@ -431,6 +457,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     req.channels.push_back({{1}, "stdout", {}, {}});
     req.channels.push_back({{2}, "stderr", {}, {}});
     if (!spec.wall.admin_unwalled) {
+        const std::vector<std::string> orig_argv = req.argv;
         Status ws = wall_->wrap(spec.wall, req);
         if (!ws.ok()) {
             (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", ws.what);
@@ -439,6 +466,10 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         if (req.argv.empty() || req.argv[0].empty()) {
             (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", "empty wrapped argv");
             return Status{Code::invalid, 0, "job submit: wall wrapper produced empty argv"};
+        }
+        if (req.argv == orig_argv) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", "unchanged argv");
+            return Status{Code::invalid, 0, "job submit: wall wrapper left argv unchanged (no-op wall refused)"};
         }
     }
 
@@ -455,7 +486,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return ss;
     }
 
-    Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}};
+    Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u)};
     entry.record.id = job_id;
     entry.record.held_id = hinfo.record.id;
     entry.record.held_token = hinfo.record.token;
@@ -559,7 +590,7 @@ Status JobManager::adopt_swap() {
     if (!s.ok()) return s;
     std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
-        Entry e{rec, LogRing(65536), {}};
+        Entry e{rec, LogRing(65536), {}, 16u * 1024u * 1024u};
         if (e.record.state == JobState::running) {
             core::held::HeldInfo hi;
             Status as = held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi);

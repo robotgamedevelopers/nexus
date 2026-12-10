@@ -414,6 +414,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         }
     }
 
+    out.truncated = rec.log_truncated;
     const std::string raw = jobs.tail_log(rec.id);
     out.output = redactor != nullptr ? redactor->redact(raw) : raw;
     if (rec.has_exit_status) {

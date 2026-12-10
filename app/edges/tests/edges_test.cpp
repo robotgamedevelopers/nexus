@@ -48,6 +48,11 @@ public:
     Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
         if (spec.profile_id == "deny") return Status{Code::invalid, 0, "wall denied"};
         req.environment.push_back("NEXUS_EDGE_WALL=" + spec.profile_id);
+#if !defined(_WIN32)
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALL=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+#endif
         return Status{};
     }
 };

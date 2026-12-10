@@ -236,6 +236,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+
+        add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
+        target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
+        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
     endif()
 endif()
 

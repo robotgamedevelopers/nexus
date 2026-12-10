@@ -159,6 +159,11 @@ int main(int argc, char** argv) {
                 return Status{Code::invalid, 0, "empty wall profile"};
             }
             req.environment.push_back("NEXUS_WALK_WALL=" + spec.profile_id);
+#if !defined(_WIN32)
+            std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALK_WALL=" + spec.profile_id};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
+#endif
             return Status{};
         }
     };
