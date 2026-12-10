@@ -1213,6 +1213,19 @@ void test_open_writes_the_repaired_primary() {
     }).is_ok());
     CHECK(stored_primary() == 99);
 
+    // The repair's write fails: open() reports it and memory keeps the stored primary, so the two agree.
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    fs.fail_next_write(16);
+    const bool opened = engine->open(false).is_ok();
+    fs.clear_faults();
+    CHECK(!opened);
+    CHECK(engine->primary_of("alpha") == 99);
+    engine.reset();
+    store.reset();
+    fs.clean_reboot();
+    CHECK(store_ns::Store::open(fs, "s-repair-primary", store_ns::OpenOptions{}, store).is_ok());
+    CHECK(stored_primary() == 99);
+
     engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
     CHECK(engine->open(false).is_ok());
     CHECK(engine->primary_of("alpha") == 3);
