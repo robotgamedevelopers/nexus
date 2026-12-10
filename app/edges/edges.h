@@ -352,7 +352,7 @@ struct CheckRunStatus {
 
 struct CiStatusReport {
     std::string head_sha;
-    std::string overall_state;  // "success", "pending", "failure", "not_verified"
+    std::string overall_state;  // "success", "pending", "failure", "not_verified", "unreadable"
     std::vector<CheckRunStatus> checks;
     bool all_passed = false;
 };
