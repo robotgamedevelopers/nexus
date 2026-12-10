@@ -951,6 +951,19 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
     }
     bcfg.directory.protected_trees.push_back(cfg_.state_dir);
+    if (!cfg_.state_dir.empty()) {
+        const std::string broker_dir = cfg_.state_dir + "/broker";
+        const std::string gh_empty = broker_dir + "/gh-empty";
+        std::error_code ec;
+        std::filesystem::create_directories(gh_empty, ec);
+#if !defined(_WIN32)
+        (void)::chmod(broker_dir.c_str(), 0700);
+        (void)::chmod(gh_empty.c_str(), 0700);
+#endif
+        bcfg.directory.github_config_dir = gh_empty;
+        bcfg.directory.known_hosts_path = broker_dir + "/known_hosts";
+        bcfg.directory.broker_agent_socket = broker_dir + "/agent.sock";
+    }
     bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 

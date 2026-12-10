@@ -214,9 +214,61 @@ std::vector<std::string> minimal_safe_env(const std::vector<std::string>& inheri
     std::string home = find_env_val(inherited, "HOME");
     std::string lang = find_env_val(inherited, "LANG");
     if (path.empty()) path = "/usr/local/bin:/usr/bin:/bin";
-    if (home.empty()) home = "/tmp";
+    if (home.empty()) home = "/nonexistent";
     if (lang.empty()) lang = "C.UTF-8";
     return {"PATH=" + path, "HOME=" + home, "LANG=" + lang};
+}
+
+bool is_shared_tmp_root_or_direct_child(std::string_view p) {
+    while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);
+    for (std::string_view root : {"/tmp", "/var/tmp", "/private/tmp"}) {
+        if (p == root) return true;
+        if (p.size() > root.size() + 1 && p.substr(0, root.size()) == root && p[root.size()] == '/') {
+            const std::string_view rest = p.substr(root.size() + 1);
+            if (rest.find('/') == std::string_view::npos) return true;
+        }
+    }
+    return false;
+}
+
+// H9: Never default broker security paths (GH_CONFIG_DIR, known_hosts, agent socket) to shared /tmp.
+// Require an explicit, absolute, non-traversing path; reject shared /tmp direct children and any
+// existing symlink, foreign-owned, or group/world-writable path.
+bool validate_broker_private_path(const std::string& path, const char* label, std::string& err) {
+    if (path.empty()) {
+        err = std::string("broker ") + label + " must be configured (never defaults to shared tmp)";
+        return false;
+    }
+    if (has_ctrl_or_nul(path) || has_path_part(path, "..")) {
+        err = std::string("broker ") + label + " contains invalid path characters or traversal";
+        return false;
+    }
+#if !defined(_WIN32)
+    if (path.front() != '/') {
+        err = std::string("broker ") + label + " must be an absolute path";
+        return false;
+    }
+    if (is_shared_tmp_root_or_direct_child(path)) {
+        err = std::string("broker ") + label + " must not point to shared tmp";
+        return false;
+    }
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) == 0) {
+        if (S_ISLNK(st.st_mode)) {
+            err = std::string("broker ") + label + " must not be a symlink";
+            return false;
+        }
+        if (st.st_uid != ::geteuid()) {
+            err = std::string("broker ") + label + " must be owned by the broker user";
+            return false;
+        }
+        if ((st.st_mode & 0022) != 0) {
+            err = std::string("broker ") + label + " must not be group- or world-writable";
+            return false;
+        }
+    }
+#endif
+    return true;
 }
 
 std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited, const std::string& agent_sock,
@@ -227,13 +279,14 @@ std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited
     return env;
 }
 
-std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir) {
+std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir,
+                                      const std::string& cfg) {
     std::vector<std::string> env = minimal_safe_env(inherited);
-    if (!dir.github_config_dir.empty()) {
-        env.push_back("GH_CONFIG_DIR=" + dir.github_config_dir);
-        env.push_back("XDG_DATA_HOME=" + dir.github_config_dir);
-        env.push_back("XDG_STATE_HOME=" + dir.github_config_dir);
-    }
+    env.push_back("GH_CONFIG_DIR=" + cfg);
+    env.push_back("XDG_DATA_HOME=" + cfg);
+    env.push_back("XDG_STATE_HOME=" + cfg);
+    env.emplace_back("GIT_DISCOVERY_ACROSS_FILESYSTEM=0");
+    env.push_back("GIT_CEILING_DIRECTORIES=" + cfg);
     env.emplace_back("GH_PROMPT_DISABLED=1");
     env.emplace_back("GH_BROWSER=false");
     env.emplace_back("BROWSER=/usr/bin/false");
@@ -652,8 +705,15 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     if (it == dir.ssh_hosts.end()) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: host '" + host + "' not registered");
     const SshHostEntry& entry = it->second;
     const std::string login = entry.user_override.empty() ? caller.ai_name : entry.user_override;
-    const std::string known_hosts = dir.known_hosts_path.empty() ? "/tmp/nexus-known-hosts" : dir.known_hosts_path;
-    const std::string agent_sock = dir.broker_agent_socket.empty() ? "/tmp/nexus-broker-agent.sock" : dir.broker_agent_socket;
+    std::string path_err;
+    if (!validate_broker_private_path(dir.known_hosts_path, "known_hosts_path", path_err)) {
+        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: " + path_err);
+    }
+    if (!validate_broker_private_path(dir.broker_agent_socket, "broker_agent_socket", path_err)) {
+        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: " + path_err);
+    }
+    const std::string& known_hosts = dir.known_hosts_path;
+    const std::string& agent_sock = dir.broker_agent_socket;
 
     CommandSpec spec;
     const bool is_scp = (action == "copy_to" || action == "copy_from");
@@ -781,6 +841,11 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason);
 
+    std::string cfg_err;
+    if (!validate_broker_private_path(dir.github_config_dir, "github_config_dir", cfg_err)) {
+        return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, "GITHUB REFUSED: " + cfg_err);
+    }
+
     std::string cfg_why;
     if (!validate_gh_config_dir(dir.github_config_dir, cfg_why)) {
         return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, cfg_why);
@@ -791,7 +856,7 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     spec.cwd = dir.github_config_dir;
     spec.argv.emplace_back("gh");
     spec.argv.insert(spec.argv.end(), gh_args.begin(), gh_args.end());
-    spec.env = clean_gh_env(inherited_env, dir);
+    spec.env = clean_gh_env(inherited_env, dir, dir.github_config_dir);
 
     const CommandOutput out = runner.run(spec, timeout_s, {});
     if (!out.spawn_error.empty()) {
