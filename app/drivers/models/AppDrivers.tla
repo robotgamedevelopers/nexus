@@ -20,11 +20,14 @@ CONSTANTS
     MaxTurns,     \* max turns opened per trace
     MaxTime,      \* discrete clock horizon
     MaxCrashes,   \* max sudden restarts
-    Fault         \* "none" or one of 8 reversed witness bugs
+    Fault,        \* "none" or one of 8 reversed witness bugs
+    OpenFailures  \* BOOLEAN: take TakeQueued, OpenFails, SteerWrite and SteerSettled (their own configuration,
+                  \* AppDriversOpenFailures.cfg, at smaller clock and crash bounds, keeps each check under its cap)
 
 ASSUME Fault \in {"none", "overlappingturns", "wakewhilethrottled", "adminstartzero",
                   "unverifiedcli", "concurrentsteer", "losequeued", "openwipessteers", "phantomsteer"}
-ASSUME MaxTurns >= 1 /\ MaxTime >= 2
+ASSUME MaxTurns >= 1 /\ MaxTime >= 1
+ASSUME OpenFailures \in BOOLEAN
 
 VARIABLES
     clock,              \* monotonic server clock (0..MaxTime)
@@ -483,11 +486,11 @@ Next ==
         \/ PersonSteerPreemptMcp(s)
         \/ KillChild(s)
         \/ BackToBackSteer(s)
-        \/ TakeQueued(s)
-        \/ OpenFails(s)
-        \/ SteerWrite(s, TRUE)
-        \/ SteerWrite(s, FALSE)
-        \/ SteerSettled(s)
+        \/ OpenFailures /\ TakeQueued(s)
+        \/ OpenFailures /\ OpenFails(s)
+        \/ OpenFailures /\ SteerWrite(s, TRUE)
+        \/ OpenFailures /\ SteerWrite(s, FALSE)
+        \/ OpenFailures /\ SteerSettled(s)
     \/ \E ver \in BOOLEAN, can \in BOOLEAN: TryUpdateCli(ver, can)
 
 Spec == Init /\ [][Next]_vars
