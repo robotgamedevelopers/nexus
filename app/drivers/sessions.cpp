@@ -1,5 +1,8 @@
 #include <cstdio>
 #include "sessions.h"
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include "common/structural_scan.h"
 
 #include "json.h"
@@ -518,7 +521,10 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     Status as = host_.adopt(state, adopted);
     if (!as.is_ok()) return as;
     rt.proc = std::move(adopted);
+    rt.eof_since_ms.reset();
+    rt.eof_polls = 0;
     rt.snap.driver_alive = true;
+    rt.snap.last_exit_status.reset();
     rt.snap.durable_live = true;
     rt.snap.driver_down = false;
     (void)apply_credits_book_if_idle(rt.snap, now_ms);
@@ -616,7 +622,8 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     return persist_session(rt.snap);
 }
 
-Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds) {
+Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds,
+                                          std::optional<int> dial_fd) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -638,6 +645,14 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.wall.read_dirs = rt.snap.config.read_dirs;
     lopts.wall.keep_out = rt.snap.config.keep_out;
     lopts.wall.deny_write = rt.snap.config.deny_write;
+    if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
+    if (dial_fd.has_value()) {
+        // The caller owns the dial fd: it joins the kept fds before the wall's own (which WallFdCloser closes).
+        lopts.wall.dial_fd = dial_fd;
+        if (std::find(preserve_fds.begin(), preserve_fds.end(), *dial_fd) == preserve_fds.end()) {
+            preserve_fds.push_back(*dial_fd);
+        }
+    }
 
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
@@ -649,6 +664,23 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
     if (!ls.is_ok()) return ls;
+    const std::size_t wall_fd_start = preserve_fds.size();
+    struct WallFdCloser {
+        const std::vector<int>& fds;
+        std::size_t start;
+        ~WallFdCloser() {
+#if !defined(_WIN32)
+            for (std::size_t i = start; i < fds.size(); ++i) {
+                if (fds[i] >= 3) ::close(fds[i]);
+            }
+#endif
+        }
+    } wall_fd_closer{preserve_fds, wall_fd_start};
+
+    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && wall_wrapper_) {
+        Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
+        if (!ws.is_ok()) return ws;
+    }
 
     // EndedWork.tla StartDriver: commit durable_live BEFORE spawning the child process!
     rt.snap.durable_live = true;
@@ -664,6 +696,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    rt.eof_since_ms.reset();
+    rt.eof_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
 
@@ -1358,7 +1392,23 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     }
 
     const ProcessExit ex = rt.proc->poll_exit();
+    if (eof && !ex.exited) {
+        // Stdout closed but waitpid has not seen the exit yet (the usual order for a driver that is exiting).
+        // Never sleep on the engine thread: come back on a later poll, which sees the exit and its status, and
+        // reset the driver anyway once the grace is spent (a driver that closed stdout but stays alive).
+        if (!rt.eof_since_ms) {
+            rt.eof_since_ms = now_ms;
+            rt.eof_polls = 0;
+        }
+        ++rt.eof_polls;
+        const bool grace_spent =
+            now_ms >= *rt.eof_since_ms + kEofReapGraceMs || rt.eof_polls >= kEofReapMaxPolls;
+        if (!grace_spent) return Status::ok();
+    }
     if (ex.exited || eof) {
+        rt.eof_since_ms.reset();
+        rt.eof_polls = 0;
+        if (ex.exited) rt.snap.last_exit_status = ex.status;
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();

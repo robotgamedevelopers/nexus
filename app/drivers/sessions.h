@@ -54,6 +54,8 @@ struct SessionConfig {
     std::vector<std::string> read_dirs;
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
+    // Outbound TCP ports the walled driver may reach on any host; unset keeps WallOptions' default ({"443"}).
+    std::optional<std::vector<std::string>> net_tcp;
 };
 
 struct SessionSnapshot {
@@ -65,6 +67,7 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
@@ -141,6 +144,14 @@ class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
     static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
+    // How long, in the caller's now_ms, a driver whose stdout closed may take to exit before it is reset anyway,
+    // and the most polls it may take (a bound that holds even if a caller's clock stands still).
+    static inline constexpr std::uint64_t kEofReapGraceMs = 250;
+    static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
+
+    using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
+                                             std::vector<std::string>&, std::vector<int>&)>;
+    void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
 
     ~DriverSessionManager();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
@@ -171,7 +182,9 @@ public:
 
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
-    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
+    // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
+    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
+                        std::optional<int> dial_fd = std::nullopt);
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
@@ -246,6 +259,10 @@ private:
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
+        // Driver stdout reached EOF before its exit was seen: the first poll's now_ms, and polls since. The
+        // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
+        std::optional<std::uint64_t> eof_since_ms;
+        std::uint32_t eof_polls = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -277,6 +294,7 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    WallWrapper wall_wrapper_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;

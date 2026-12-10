@@ -299,10 +299,12 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
     // Drain stdout and stderr pipes simultaneously inside the deadline loop using non-blocking
     // reads + bounded poll so neither a hanging child nor a large stderr burst can deadlock or
     // overshoot deadline_seconds.
-    auto handles = jobs.lent_handles(rec.id);
-    std::vector<bool> open(handles.size(), false);
-    for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-        open[idx] = (handles[idx] != nullptr && handles[idx]->valid());
+    // Only the job's stdout and stderr, chosen by channel name: never stdin, never the wall plan memfd the walled
+    // child reads with --plan-fd (the engine's copy is closed at lend, and is not among the outputs anyway).
+    const auto outputs = jobs.output_handles(rec.id);
+    std::vector<bool> open(outputs.size(), false);
+    for (std::size_t k = 0; k < outputs.size(); ++k) {
+        open[k] = (outputs[k].handle != nullptr && outputs[k].handle->valid());
     }
 
     const std::int64_t start = clock.now_seconds();
@@ -337,20 +339,20 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         bool any_progress = false;
         for (int round = 0; round < 16; ++round) {
             bool round_progress = false;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (!open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (!open[k]) {
                     continue;
                 }
                 std::size_t got = 0;
-                const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, 0, got);
+                const Status rs = core::platform::read_some_timeout(*outputs[k].handle, buf, sizeof buf, 0, got);
                 if (rs.ok() && got > 0) {
-                    (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
+                    (void)jobs.append_log(rec.id, std::string(buf, got), outputs[k].stream);
                     round_progress = true;
                     any_progress = true;
                 } else if (rs.ok() && got == 0) {
-                    open[idx] = false;
+                    open[k] = false;
                 } else if (rs.code != Code::busy) {
-                    open[idx] = false;
+                    open[k] = false;
                 }
             }
             if (!round_progress || deadline_expired()) {
@@ -384,10 +386,10 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             }
 #if !defined(_WIN32)
             std::vector<struct pollfd> pfds;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (open[k]) {
                     struct pollfd pfd{};
-                    pfd.fd = static_cast<int>(handles[idx]->get());
+                    pfd.fd = static_cast<int>(outputs[k].handle->get());
                     pfd.events = POLLIN;
                     pfds.push_back(pfd);
                 }
@@ -399,16 +401,17 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             }
 #else
             bool waited = false;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (open[k]) {
                     std::size_t got = 0;
-                    const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, wait_ms, got);
+                    const Status rs =
+                        core::platform::read_some_timeout(*outputs[k].handle, buf, sizeof buf, wait_ms, got);
                     if (rs.ok() && got > 0) {
-                        (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
+                        (void)jobs.append_log(rec.id, std::string(buf, got), outputs[k].stream);
                     } else if (rs.ok() && got == 0) {
-                        open[idx] = false;
+                        open[k] = false;
                     } else if (rs.code != Code::busy) {
-                        open[idx] = false;
+                        open[k] = false;
                     }
                     waited = true;
                     break;
