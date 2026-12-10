@@ -161,6 +161,53 @@ std::vector<std::string> split_lines(const std::string& s) {
     return lines;
 }
 
+bool valid_host_name(const std::string& h) {
+    if (h.empty() || h.size() > 253 || h.front() == '.' || h.back() == '.' || h.front() == '-') return false;
+    for (char ch : h) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (!(std::islower(c) || std::isdigit(c) || c == '.' || c == '-')) return false;
+    }
+    return h.find("..") == std::string::npos;
+}
+
+// Splits https://[user@]host[:port]/path, ssh://[user@]host[:port]/path and scp-style [user@]host:path into a
+// lower-cased host and the path after it. The host is what follows the last '@' of the authority, so
+// https://github.com@evil.example/... names evil.example, as git and ssh read it.
+bool split_remote_url(const std::string& url, std::string& host, std::string& path) {
+    host.clear();
+    path.clear();
+    std::string authority;
+    if (url.compare(0, 8, "https://") == 0 || url.compare(0, 6, "ssh://") == 0) {
+        const std::size_t scheme_end = url.find("://") + 3;
+        const std::size_t slash = url.find('/', scheme_end);
+        if (slash == std::string::npos) return false;
+        authority = url.substr(scheme_end, slash - scheme_end);
+        path = url.substr(slash + 1);
+        const std::size_t at = authority.rfind('@');
+        if (at != std::string::npos) authority.erase(0, at + 1);
+        const std::size_t colon = authority.find(':');
+        if (colon != std::string::npos) {
+            const std::string port = authority.substr(colon + 1);
+            if (port.empty() || port.size() > 5 ||
+                !std::all_of(port.begin(), port.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; })) {
+                return false;
+            }
+            authority.erase(colon);
+        }
+    } else {
+        if (url.empty() || url[0] == '/' || url.find("://") != std::string::npos) return false;
+        const std::size_t colon = url.find(':');
+        if (colon == std::string::npos) return false;
+        authority = url.substr(0, colon);
+        if (authority.find('/') != std::string::npos) return false;
+        path = url.substr(colon + 1);
+        const std::size_t at = authority.rfind('@');
+        if (at != std::string::npos) authority.erase(0, at + 1);
+    }
+    host = lower_ascii(authority);
+    return valid_host_name(host);
+}
+
 bool same_repo(const RepoRef& a, const RepoRef& b) {
     return lower_ascii(a.org) == lower_ascii(b.org) && lower_ascii(a.name) == lower_ascii(b.name);
 }
@@ -273,19 +320,17 @@ Status GitEngine::parse_repo(const std::string& remote_url, RepoRef& out) const 
             return Status{};
         }
     }
+    std::string host;
     std::string path_part;
-    if (remote_url.compare(0, 8, "https://") == 0 || remote_url.compare(0, 6, "ssh://") == 0) {
-        const std::size_t scheme_end = remote_url.find("://") + 3;
-        const std::size_t slash = remote_url.find('/', scheme_end);
-        if (slash == std::string::npos) return Status{Code::invalid, 0, "git parse_repo: missing repo path"};
-        path_part = remote_url.substr(slash + 1);
-    } else {
-        const std::size_t colon = remote_url.find(':');
-        if (colon != std::string::npos && remote_url[0] != '/') {
-            path_part = remote_url.substr(colon + 1);
-        } else {
-            return Status{Code::invalid, 0, "git parse_repo: ungranted or unrecognized repository URL"};
-        }
+    if (!split_remote_url(remote_url, host, path_part)) {
+        return Status{Code::invalid, 0, "git parse_repo: ungranted or unrecognized repository URL"};
+    }
+    bool host_allowed = false;
+    for (const std::string& allowed : policy_.allowed_hosts) {
+        if (lower_ascii(allowed) == host) host_allowed = true;
+    }
+    if (!host_allowed) {
+        return Status{Code::invalid, 0, "git parse_repo: host '" + host + "' is not in allowed_hosts"};
     }
     path_part = trim_dot_git(path_part);
     const std::size_t sep = path_part.find('/');
@@ -515,19 +560,77 @@ Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, C
     return head_sha(caller, req.dest_dir, out.head_sha);
 }
 
-Status GitEngine::fetch(const CallerIdentity& caller, const std::string& repo_dir, const RepoRef& repo,
-                        const std::string& remote, const std::string& refspec) {
-    if (!is_safe_git_ref(remote) || (!refspec.empty() && !is_safe_git_ref(refspec))) {
-        return Status{Code::invalid, 0, "git fetch: unsafe remote or refspec"};
+Status GitEngine::workspace_objects_dir(const CallerIdentity& caller, const std::string& repo_dir,
+                                        std::string& out_dir) {
+    out_dir.clear();
+    CommandResult cr;
+    Status cs = run_git(caller, "objects-dir", repo_dir,
+                        {"-C", repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"}, {}, {repo_dir},
+                        nullptr, {}, false, cr);
+    if (!cs.ok()) return cs;
+    const auto lines = split_lines(cr.output);
+    if (lines.empty()) return Status{Code::invalid, 0, "git: cannot locate the workspace's git dir"};
+    out_dir = lines.back() + "/objects";
+    return Status{};
+}
+
+Status GitEngine::fetch(const CallerIdentity& caller, const FetchRequest& req) {
+    if (req.remote.empty() || !is_safe_git_ref(req.remote) || req.remote.find_first_of("/*?[\\") != std::string::npos) {
+        return Status{Code::invalid, 0, "git fetch: unsafe remote name"};
     }
+    std::string branch;
+    if (!req.branch.empty()) {
+        std::string why;
+        if (!canonicalize_push_branch(req.branch, branch, why) ||
+            branch.find_first_of("*?[\\") != std::string::npos) {
+            return Status{Code::invalid, 0, "git fetch: unsafe branch: " + (why.empty() ? req.branch : why)};
+        }
+    }
+    if (!is_safe_remote_url(req.remote_url)) return Status{Code::invalid, 0, "git fetch: invalid or missing remote_url"};
+    RepoRef repo;
+    Status rr = resolve_target_repo(*this, audit_, caller.principal, "fetch", req.remote_url, req.repo, repo);
+    if (!rr.ok()) return rr;
     DomainDecision dec;
     Status ds = authorize_domain(caller, repo, {}, dec);
     if (!ds.ok()) return ds;
 
-    std::vector<std::string> args = {"-C", repo_dir, "fetch", "--quiet", remote};
-    if (!refspec.empty()) args.push_back(refspec);
-    CommandResult cr;
-    return run_git(caller, "fetch", repo_dir, args, {repo_dir}, {}, &dec, {}, false, cr);
+    // 1. The network fetch runs in a scratch GIT_DIR (see ScratchGitDir) against the explicit URL, so no workspace
+    //    config (remote.<name>.url, url.*.insteadOf, uploadpack) can redirect it. New objects land in the scratch.
+    std::string objects_dir;
+    Status os = workspace_objects_dir(caller, req.repo_dir, objects_dir);
+    if (!os.ok()) return os;
+    ScratchGitDir scratch;
+    Status ss = scratch.create(objects_dir, {});
+    if (!ss.ok()) return ss;
+    const std::string track = "refs/remotes/" + req.remote + "/";
+    const std::string net_spec =
+        branch.empty() ? ("+refs/heads/*:" + track + "*") : ("+refs/heads/" + branch + ":" + track + branch);
+    std::vector<std::string> net_args = scratch.git_args();
+    for (const char* a : {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--"}) net_args.push_back(a);
+    net_args.push_back(req.remote_url);
+    net_args.push_back(net_spec);
+    CommandResult net_cr;
+    Status ns = run_git(caller, "fetch", scratch.path(), net_args, {scratch.path()}, {req.repo_dir}, &dec,
+                        req.remote_url, false, net_cr);
+    (void)audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:fetch:" + repo.org + "/" + repo.name,
+                        ns.ok() ? "ok" : "failed", "remote=" + req.remote + (branch.empty() ? "" : ",branch=" + branch));
+    if (!ns.ok()) return ns;
+
+    // 2. The workspace takes the result from the scratch by path: local transport only, no domain key, no SSH.
+    const std::string local_spec = branch.empty() ? ("+" + track + "*:" + track + "*") : ("+" + track + branch + ":" + track + branch);
+    std::vector<std::string> ws_args = {"-C", req.repo_dir};
+    for (const char* proto : {"protocol.allow=never", "protocol.file.allow=always", "protocol.ext.allow=never",
+                              "protocol.ssh.allow=never", "protocol.git.allow=never", "protocol.http.allow=never",
+                              "protocol.https.allow=never"}) {
+        ws_args.push_back("-c");
+        ws_args.push_back(proto);
+    }
+    for (const char* a : {"fetch", "--quiet", "--no-tags", "--no-prune", "--"}) ws_args.push_back(a);
+    ws_args.push_back(scratch.path());
+    ws_args.push_back(local_spec);
+    CommandResult ws_cr;
+    return run_git(caller, "fetch-local", req.repo_dir, ws_args, {req.repo_dir}, {scratch.path()}, nullptr, {}, false,
+                   ws_cr);
 }
 
 Status GitEngine::checkout_branch(const CallerIdentity& caller, const std::string& repo_dir,
@@ -704,16 +807,8 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
 
     // Everything from here runs in a scratch GIT_DIR that borrows only the workspace's objects (see ScratchGitDir).
     std::string objects_dir;
-    {
-        CommandResult cr;
-        Status cs = run_git(caller, "push-objects-dir", req.repo_dir,
-                            {"-C", req.repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"}, {},
-                            {req.repo_dir}, nullptr, {}, false, cr);
-        if (!cs.ok()) return cs;
-        const auto lines = split_lines(cr.output);
-        if (lines.empty()) return Status{Code::invalid, 0, "git push: cannot locate the workspace's git dir"};
-        objects_dir = lines.back() + "/objects";
-    }
+    Status od = workspace_objects_dir(caller, req.repo_dir, objects_dir);
+    if (!od.ok()) return od;
     ScratchGitDir scratch;
     Status ss = scratch.create(objects_dir, pinned_sha);
     if (!ss.ok()) return ss;

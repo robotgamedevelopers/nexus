@@ -444,6 +444,26 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
     // Unknown org -> REFUSED until granted
     CHECK_REFUSED(git.authorize_domain(emma, unknown_repo, {}, dec), Code::invalid);
 
+    // [PR #1285 follow-up] Allowed hosts: a policy that names none allows exactly github.com, in https, ssh:// and
+    // scp-style ssh forms. Any other host is refused, including userinfo and suffix tricks.
+    {
+        RepoRef r;
+        CHECK_OK(git.parse_repo("https://github.com/mas-bandwidth/nexus.git", r));
+        CHECK(r.org == "mas-bandwidth" && r.name == "nexus");
+        CHECK_OK(git.parse_repo("git@github.com:mas-bandwidth/nexus.git", r));
+        CHECK_OK(git.parse_repo("ssh://git@github.com/mas-bandwidth/nexus.git", r));
+        CHECK_OK(git.parse_repo("ssh://git@github.com:22/mas-bandwidth/nexus.git", r));
+        CHECK_OK(git.parse_repo("https://GitHub.com/robotgamedevelopers/arena", r));
+        CHECK(r.org == "robotgamedevelopers" && r.name == "arena");
+        CHECK_REFUSED(git.parse_repo("https://evil.example/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("git@evil.example:mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("ssh://git@evil.example/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("https://github.com@evil.example/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("git@github.com.evil.example:mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("github-rowan:mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("https://github.com./mas-bandwidth/nexus.git", r), Code::invalid);
+    }
+
     CHECK_OK(held.shutdown());
 }
 
@@ -706,6 +726,79 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CloneRequest cl_cross{robot_bare, {"mas-bandwidth", "nexus"}, base + "/emma-cross", "main", "", ""};
         CHECK_REFUSED(git.clone(emma, cl_cross, cl_res), Code::invalid);
         CHECK(!fs::exists(base + "/emma-cross"));
+    }
+
+    // 3h. [PR #1285 follow-up] A host outside the allowed list is refused by push and clone before any git command
+    // runs (nothing is spawned, so nothing reaches the network with the domain key).
+    {
+        const std::string off_host = "https://nexus-no-such-host.invalid/mas-bandwidth/nexus.git";
+        wall.wrapped_argvs.clear();
+        PushRequest p_host{emma_ws, {"mas-bandwidth", "nexus"}, "origin", off_host, "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_host, p_res), Code::invalid);
+        CloneRequest cl_host{off_host, {"mas-bandwidth", "nexus"}, base + "/emma-off-host", "main", "", ""};
+        CHECK_REFUSED(git.clone(emma, cl_host, cl_res), Code::invalid);
+        CHECK(wall.wrapped_argvs.empty());
+        CHECK(!fs::exists(base + "/emma-off-host"));
+    }
+
+    // 3i. [PR #1285 follow-up] fetch() takes an explicit remote_url, checks it against the repo and the allowed
+    // hosts like push, and runs the network fetch in a scratch GIT_DIR: a poisoned remote.origin.url or
+    // url.*.insteadOf in the workspace cannot make it fetch from a fork. Results land in refs/remotes/<remote>/.
+    {
+        const std::string fork_f = base + "/fork-fetch.git";
+        CHECK(run_sync_git(git_bin, {"clone", "--bare", "-q", mas_bare, fork_f}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "checkout", "-q", "-b", "feat/fetch-real"}) == 0);
+        {
+            std::ofstream f(seed + "/fetch_real.txt");
+            f << "real\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", seed, "add", "fetch_real.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "commit", "-q", "-m", "real remote branch"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "push", "-q", mas_bare, "HEAD:refs/heads/feat/fetch-real"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "push", "-q", fork_f, "HEAD:refs/heads/feat/fetch-fork"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "checkout", "-q", "-"}) == 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", fork_f}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "url." + fork_f + ".insteadOf", mas_bare}) == 0);
+
+        FetchRequest f_ok{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "origin", ""};
+        CHECK_OK(git.fetch(emma, f_ok));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rev-parse", "-q", "--verify",
+                                     "refs/remotes/origin/feat/fetch-real^{commit}"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rev-parse", "-q", "--verify",
+                                     "refs/remotes/origin/feat/fetch-fork"}) != 0);
+
+        // One branch by name.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "update-ref", "-d", "refs/remotes/origin/feat/fetch-real"}) == 0);
+        FetchRequest f_one{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "origin", "feat/fetch-real"};
+        CHECK_OK(git.fetch(emma, f_one));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rev-parse", "-q", "--verify",
+                                     "refs/remotes/origin/feat/fetch-real^{commit}"}) == 0);
+
+        // Same repo and host checks as push.
+        FetchRequest f_cross{emma_ws, {"mas-bandwidth", "nexus"}, robot_bare, "origin", ""};
+        CHECK_REFUSED(git.fetch(emma, f_cross), Code::invalid);
+        FetchRequest f_host{emma_ws, {"mas-bandwidth", "nexus"},
+                            "https://nexus-no-such-host.invalid/mas-bandwidth/nexus.git", "origin", ""};
+        CHECK_REFUSED(git.fetch(emma, f_host), Code::invalid);
+        FetchRequest f_badname{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "-x", ""};
+        CHECK_REFUSED(git.fetch(emma, f_badname), Code::invalid);
+        FetchRequest f_badspec{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "origin", "+refs/heads/*:refs/heads/*"};
+        CHECK_REFUSED(git.fetch(emma, f_badspec), Code::invalid);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--remove-section", "url." + fork_f}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", mas_bare}) == 0);
+    }
+
+    // 3j. A policy naming its own hosts allows exactly those.
+    {
+        GitPolicy hosts_pol = pol;
+        hosts_pol.allowed_hosts = {"git.example.org"};
+        GitEngine git_hosts(jobs, clock, audit, hosts_pol);
+        RepoRef r;
+        CHECK_OK(git_hosts.parse_repo("git@git.example.org:mas-bandwidth/nexus.git", r));
+        CHECK_REFUSED(git_hosts.parse_repo("https://github.com/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_OK(git_hosts.parse_repo(mas_bare, r));  // local granted paths are unaffected
     }
 
     // 4. Valid push to feature branch succeeds & returns 40-hex head SHA.
