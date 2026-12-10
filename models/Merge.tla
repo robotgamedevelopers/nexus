@@ -75,6 +75,15 @@
 (*   forget     a restart loses which work the merge stopped and the      *)
 (*              queue /merge's stop dropped, as the hub's memory did      *)
 (*              before the stop's record (FailedGivesBack)                *)
+(*   clearkeeps /clear leaves the queue the stop dropped owed, so a later  *)
+(*              failure queues again what the clear took (FailedGivesBack)*)
+(*                                                                         *)
+(* A failure's give-back is one step here (Fail). In the code it is a     *)
+(* step per prompt after the mark that the failure began, and a crash or  *)
+(* a refused step between them leaves the rest owed until the next start  *)
+(* finishes it (Hub::mergeRequeue, resumeMerges): that loop is not this   *)
+(* model's, and tests/sync/merge_test.cpp checks it                       *)
+(* (hub_give_back_cut_short_finishes_after_a_restart).                    *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -104,9 +113,9 @@ VARIABLES fresh,     \* /close all (TRUE) or /merge (FALSE)
           pending,   \* the merge is done while its new session is archived: its opening waits for it to be loaded
           cleared,   \* /clear in the new session turned the merge into /close all
           passArchived, \* the person archived the summary pass's session before it answered
-          stopped,   \* the sessions whose work the merge stopped (/merge's stop dropped their queue): a ghost
+          stopped,   \* the sessions whose work the merge stopped, owed back on failure (a ghost; /clear takes it)
           kept,      \* what of it the hub can give back: the stop's record, in the stop's own step
-          told,      \* the sessions a failure named as stopped, their dropped queue queued again
+          told,      \* the sessions a failure gave back to (named, their dropped queue queued again)
           begins, restarts, merges
 
 vars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
@@ -241,7 +250,8 @@ ClearMerge == /\ phase \in {"waiting", "compacting"} /\ ~fresh /\ ~madeArchived
               /\ UNCHANGED <<busy, archived, passes, opened, early, begins, restarts, merges, madeArchived, pending,
                              passArchived>>
               /\ UNCHANGED mailVars
-              /\ UNCHANGED dropVars
+              \* the queue the stops dropped goes with the clear, in every phase: nothing is owed back
+              /\ stopped' = {} /\ kept' = (IF Fault = "clearkeeps" THEN kept ELSE {}) /\ UNCHANGED told
 
 \* The person archives the summary pass's session (Command-W from the session menu) before it answered: no real error
 \* (docs/merge.md 7), so the merge ends with no summary and nothing archived comes back; Command-L alone loads one
@@ -379,9 +389,10 @@ FailedRestored == phase = "failed" => archived = {}
 \* The person archiving the summary pass's session brings no archived session back.
 PassArchivedRevivesNothing == passArchived => (phase = "done" /\ archived \cup back = Sources)
 
-\* A failed merge names every session whose work it stopped and queues again what /merge's stop dropped from it, a
-\* restart between the stop and the failure included (the stop's record, in the stop's own step; Johnny's review of #1293).
-FailedGivesBack == phase = "failed" => stopped \subseteq told
+\* A failed merge gives back exactly what it owes: it names every session whose work it stopped and queues again what
+\* /merge's stop dropped from it, a restart between the stop and the failure included (the stop's record, in the stop's
+\* own step; Johnny's review of #1293), and nothing /clear took (Johnny's review of #1302).
+FailedGivesBack == phase = "failed" => told = stopped
 
 Safety == TypeOK /\ StoppedBeforeArchived /\ CompactAfterAll /\ OnePass /\ NoPassForCloseAll /\ OpenedOnlyDone
           /\ NoTurnBeforeOpening /\ FailedRestored /\ LoadedBackStays /\ MailKept /\ NoDoubleMail
