@@ -12,6 +12,7 @@
 
 #include <dlfcn.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -584,7 +586,9 @@ void test_reaper_cannot_be_killed() {
     load_grants(rt);
     nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "killreaper");
     s->test_wrap = passthrough("kill_reaper");
+    const int leak = ::open("/dev/null", O_RDONLY); // no O_CLOEXEC: a host descriptor the CLI must not inherit
     const nxe_status st = nx->session_start(s);
+    if (leak >= 0) ::close(leak);
     CHECK(st == NXE_OK);
     if (st != NXE_OK) {
         std::fprintf(stderr, "kill_reaper start: %s\n", last_error(s).c_str());
@@ -629,6 +633,48 @@ void test_reaper_cannot_be_killed() {
     CHECK(said("ptrace_reaper", EPERM));
     CHECK(said("ptrace_child", EPERM)); // the filter's rule: Yama alone would let it attach its own child
     CHECK(said("join", EPERM));         // no process of the tree can enter the reaper's group, so kill(0) misses it
+    // Nothing of the host's but stdio and the token reaches the CLI.
+    CHECK(said("extra_fds", 0));
+    // Another process's memory, the host's included: refused for every target.
+    CHECK(said("vm_writev_host0", EPERM));
+    CHECK(said("vm_readv_self0", EPERM));
+    // Slowing or starving the reaper: refused unless aimed at the caller itself.
+    CHECK(said("setprio", EPERM));
+    CHECK(said("setprio_pgrp", EPERM));
+    CHECK(said("setprio_user", EPERM));
+    CHECK(said("setprio_self", 0));
+    CHECK(said("sched_idle", EPERM));
+    CHECK(said("sched_param", EPERM));
+    CHECK(said("sched_attr", EPERM));
+    CHECK(said("affinity", EPERM));
+    CHECK(said("affinity_self", 0));
+    CHECK(said("ioprio", EPERM));
+    CHECK(said("ioprio_user", EPERM));
+    // Signals by file ownership and terminal: refused whatever the target.
+    CHECK(said("setown", EPERM));
+    CHECK(said("setown_ex", EPERM));
+    CHECK(said("setsig", EPERM));
+    CHECK(said("async", EPERM));
+    CHECK(said("fiosetown", EPERM));
+    CHECK(said("siocspgrp", EPERM));
+    CHECK(said("fioasync", EPERM));
+    CHECK(said("tiocspgrp", EPERM));
+    CHECK(said("tiocsti", EPERM));
+    CHECK(said("io_uring", ENOSYS));
+    CHECK(said("perf", ENOSYS));
+    {
+        // The reaper's nice is untouched (the 19th field of stat after comm).
+        std::ifstream f("/proc/" + std::to_string(reaper) + "/stat");
+        std::string line;
+        std::getline(f, line);
+        const auto rp = line.rfind(')');
+        std::istringstream rest(rp == std::string::npos ? std::string() : line.substr(rp + 2));
+        std::string field;
+        for (int i = 0; i < 16; ++i) rest >> field;
+        long nice = -100;
+        rest >> nice;
+        CHECK(nice == 0);
+    }
     CHECK(said("vm_writev0", EPERM));   // the filter's rule (without it: 0, a write the kernel let through to the check)
     CHECK(said("vm_readv0", EPERM));
     CHECK(said("vm_writev", EPERM));
@@ -714,6 +760,141 @@ void test_reaper_cannot_be_starved() {
 }
 #endif
 
+#if defined(__linux__)
+// Starts a session whose fake claude runs `mode`; null if it did not start (the CHECK has failed).
+nxe_session* start_mode(nxe_runtime* rt, const char* name, const char* mode) {
+    nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, name);
+    s->test_wrap = passthrough(mode);
+    const nxe_status st = nx->session_start(s);
+    CHECK(st == NXE_OK);
+    if (st != NXE_OK) {
+        std::fprintf(stderr, "%s start: %s\n", mode, last_error(s).c_str());
+        nx->session_destroy(s);
+        return nullptr;
+    }
+    return s;
+}
+
+bool read_pid_file(const std::string& path, pid_t& out) {
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return false;
+    long v = 0;
+    const bool ok = std::fscanf(f, "%ld", &v) == 1 && v > 1;
+    std::fclose(f);
+    out = static_cast<pid_t>(v);
+    return ok;
+}
+
+char state_of(pid_t pid) {
+    std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(f, line)) return '-';
+    const auto rp = line.rfind(')');
+    return rp == std::string::npos || rp + 2 >= line.size() ? '?' : line[rp + 2];
+}
+
+std::string proc_line(pid_t pid, const char* file, const char* key) {
+    std::ifstream f("/proc/" + std::to_string(pid) + "/" + file);
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!key || line.rfind(key, 0) == 0) return line;
+    }
+    return "";
+}
+
+// The tree cannot have the reaper signalled through a file's owner (SIGIO): an escapee with no group, no session and no
+// mark aims F_SETOWN at the reaper with F_SETSIG SIGKILL and O_ASYNC, then writes. The reaper lives, and the stop ends
+// the escapee.
+void test_reaper_survives_sigio() {
+    nxe_runtime* rt = make_runtime(install_fakes());
+    load_grants(rt);
+    nxe_session* s = start_mode(rt, "fownreaper", "fown_reaper");
+    if (!s) {
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const std::string dir = s->dir;
+    const pid_t reaper = static_cast<pid_t>(s->proc->pid());
+    pid_t escapee = 0;
+    CHECK(wait_for([&] { return read_pid_file(dir + "/work/escape.pid", escapee); }));
+    std::string report;
+    {
+        std::ifstream f(dir + "/work/fown.txt");
+        std::getline(f, report);
+    }
+    std::printf("embed_functional: fown_reaper: %s\n", report.c_str());
+    CHECK(report.rfind("setown=" + std::to_string(EPERM) + " setsig=" + std::to_string(EPERM) + " async=" +
+                           std::to_string(EPERM) + " ", 0) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(::kill(reaper, 0) == 0 && state_of(reaper) != 'Z');
+    CHECK(nx->session_stop(s) == NXE_OK);
+    CHECK(wait_for([&] { return ::kill(escapee, 0) != 0 && errno == ESRCH; }, 10));
+    if (escapee > 1 && ::kill(escapee, 0) == 0) (void)::kill(escapee, SIGKILL);
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+// The reaper does not give up: a chain 1100 deep (more than the old 1000 passes), every link with no mark and the
+// first in a session of its own. The CLI dies (not a stop): the reaper alone must end every link.
+void test_reaper_ends_a_deep_chain() {
+    nxe_runtime* rt = make_runtime(install_fakes());
+    load_grants(rt);
+    nxe_session* s = start_mode(rt, "chain", "chain");
+    if (!s) {
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const std::string dir = s->dir;
+    pid_t leaf = 0, cli = 0;
+    CHECK(wait_for([&] { return read_pid_file(dir + "/work/cli.pid", cli); }));
+    CHECK(wait_for([&] { return read_pid_file(dir + "/work/leaf.pid", leaf); }, 60));
+    std::printf("embed_functional: chain: cli %d leaf %d\n", static_cast<int>(cli), static_cast<int>(leaf));
+    const auto t0 = std::chrono::steady_clock::now();
+    if (cli > 1) (void)::kill(cli, SIGKILL);
+    CHECK(wait_for([&] { return ::kill(leaf, 0) != 0 && errno == ESRCH; }, 30));
+    std::printf("embed_functional: chain: leaf gone after %.1f s\n",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    (void)nx->session_stop(s);
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+// The reaper is the OOM killer's last pick: it is not a copy of the host's memory (the host here holds 256 MB), and
+// the CLI runs at oom_score_adj 1000, which the tree cannot lower.
+void test_reaper_is_small_and_oom_last() {
+    std::vector<char> ballast(256u << 20, 1); // touched: resident in the host
+    nxe_runtime* rt = make_runtime(install_fakes());
+    load_grants(rt);
+    nxe_session* s = start_mode(rt, "oom", "ok");
+    if (!s) {
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const pid_t reaper = static_cast<pid_t>(s->proc->pid());
+    pid_t cli = 0;
+    for (pid_t p : s->tree->alive()) {
+        if (p != reaper) cli = p;
+    }
+    const auto kb = [](const std::string& line) { return std::atol(line.c_str() + line.find_first_of("0123456789")); };
+    const long reaper_rss = kb(proc_line(reaper, "status", "VmRSS:"));
+    const long host_rss = kb(proc_line(::getpid(), "status", "VmRSS:"));
+    const long reaper_score = std::atol(proc_line(reaper, "oom_score", nullptr).c_str());
+    const long cli_score = cli > 1 ? std::atol(proc_line(cli, "oom_score", nullptr).c_str()) : -1;
+    const std::string cli_adj = cli > 1 ? proc_line(cli, "oom_score_adj", nullptr) : "";
+    std::printf("embed_functional: oom: host rss %ld kB, reaper rss %ld kB score %ld; cli adj %s score %ld\n", host_rss,
+                reaper_rss, reaper_score, cli_adj.c_str(), cli_score);
+    CHECK(host_rss > 256 * 1024);
+    CHECK(reaper_rss > 0 && reaper_rss < 16 * 1024);
+    CHECK(cli_adj == "1000");
+    // oom_score shows (1000 + badness * 1000 / pages) * 2 / 3: about 667 at adj 0, about 1333 at adj 1000.
+    CHECK(cli_score - reaper_score >= 600);
+    ballast[0] = 0;
+    (void)nx->session_stop(s);
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+#endif
+
 void test_c_launch_hook() {
     const std::string hdir = install_fakes();
     nxe_runtime* rt = make_runtime(hdir, c_hook, 0); // walled: no ALLOW_UNWALLED flag
@@ -789,6 +970,9 @@ int main() {
 #if defined(__linux__)
     test_reaper_cannot_be_killed();
     test_reaper_cannot_be_starved();
+    test_reaper_survives_sigio();
+    test_reaper_ends_a_deep_chain();
+    test_reaper_is_small_and_oom_last();
 #endif
     test_real_clis();
 

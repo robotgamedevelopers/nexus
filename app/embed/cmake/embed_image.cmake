@@ -1,0 +1,10 @@
+# Writes the bytes of IN as a C initializer list (0x7f,0x45,...) to OUT, for a file #included inside an array.
+file(READ "${IN}" hex HEX)
+string(LENGTH "${hex}" n)
+if(n EQUAL 0)
+    message(FATAL_ERROR "embed_image: ${IN} is empty")
+endif()
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+string(REGEX REPLACE "((0x..,){32})" "\\1\n" bytes "${bytes}")
+file(WRITE "${OUT}.tmp" "${bytes}\n")
+file(RENAME "${OUT}.tmp" "${OUT}")

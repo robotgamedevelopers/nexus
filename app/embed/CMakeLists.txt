@@ -58,8 +58,27 @@ set(nexus_embed_sources
     src/session.cpp
     src/api.cpp)
 
+# Linux: the reaper a session's CLI runs under (src/reaper/reaper.c, proc_tree.h) is a small program of its own, so
+# its memory is not a copy of the host's. libnexus carries its bytes (reaper_image.inc) and runs it from a memfd, so a
+# host ships libnexus alone.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(nexus_reaper src/reaper/reaper.c)
+    target_compile_options(nexus_reaper PRIVATE -Wall -Wextra -Wpedantic -Werror -Os)
+    set(nexus_reaper_image "${CMAKE_CURRENT_BINARY_DIR}/generated/reaper_image.inc")
+    add_custom_command(OUTPUT "${nexus_reaper_image}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated"
+        COMMAND ${CMAKE_COMMAND} -DIN=$<TARGET_FILE:nexus_reaper> -DOUT=${nexus_reaper_image}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_image.cmake"
+        DEPENDS nexus_reaper "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_image.cmake"
+        COMMENT "Embedding nexus_reaper in libnexus")
+    list(APPEND nexus_embed_sources "${nexus_reaper_image}")
+endif()
+
 add_library(nexus_embed_objects OBJECT ${nexus_embed_sources})
 target_include_directories(nexus_embed_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_include_directories(nexus_embed_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+endif()
 target_link_libraries(nexus_embed_objects PUBLIC nexus_app_drivers Threads::Threads)
 target_compile_definitions(nexus_embed_objects PRIVATE NEXUS_HOST_BUILD)
 target_compile_options(nexus_embed_objects PRIVATE ${nexus_embed_warnings})

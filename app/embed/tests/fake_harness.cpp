@@ -10,8 +10,18 @@
 // rt_sigqueueinfo, rt_tgsigqueueinfo, kill(-1), a group kill, prlimit64, pidfd_open, pidfd_send_signal, ptrace, and
 // setpgid into the reaper's group followed by kill(0)) and writes to its memory (process_vm_writev, readv, and
 // /proc/<reaper>/mem), writes each errno to ./reaper_kill.txt, then escapes as below with its environment cleared.
+// kill_reaper also tries, harmlessly, every way to slow or starve the reaper (setpriority, sched_*, ioprio_set, with
+// PRIO_USER and IOPRIO_WHO_USER aimed at a uid with no process), the file-owner signal calls (fcntl F_SETOWN,
+// F_SETOWN_EX, F_SETSIG, O_ASYNC; ioctl FIOSETOWN, SIOCSPGRP, FIOASYNC, TIOCSPGRP, TIOCSTI) on its own descriptors,
+// io_uring_setup, perf_event_open and process_vm_* on the host, and counts the descriptors it inherited beyond 0, 1, 2
+// and its token's.
 // starve_reaper (Linux) sets its reaper's RLIMIT_NOFILE to 0 (errno to ./starve.txt), writes its own pid to ./cli.pid,
 // escapes as kill_reaper does, then behaves as ok: the test then kills the CLI, and the reaper must still end the tree.
+// fown_reaper (Linux) leaves an escapee (no group, no session, no mark) that aims SIGIO at the reaper as SIGKILL
+// (fcntl F_SETOWN reaper, F_SETSIG SIGKILL, O_ASYNC, a write), writing each errno to ./fown.txt, then behaves as ok.
+// chain (Linux) writes ./cli.pid and builds a parent-to-child chain FAKE_DEPTH processes deep (default 1100), each
+// link re-exec'd with an empty environment, the first in a session of its own; the leaf writes ./leaf.pid. Then it
+// behaves as ok. Every link ends itself after 90 s should a test fail to.
 // escape (also behaves as ok) double-forks a process out of the CLI's process group and session (setsid), which
 // ignores SIGTERM, drops its stdio, writes its pid to ./escape.pid and keeps creating files in ./ until killed.
 // FAKE_DECIDE: a decide tool to call on each turn, with arguments FAKE_DECIDE_ARGS.
@@ -25,10 +35,16 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <linux/perf_event.h>
+#include <linux/sockios.h>
+#include <sched.h>
+#include <sys/ioctl.h>
 #include <sys/ptrace.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <dirent.h>
 #endif
 
 #include <cstdio>
@@ -147,7 +163,7 @@ void emit(const JsonValue& v) { std::cout << v.dump() << "\n" << std::flush; }
 
 [[noreturn]] void escapee_loop();
 
-void escape(bool drop_env) {
+void escape(bool drop_env, const std::vector<std::string>& escapee_args = {"--escapee"}) {
     const pid_t first = ::fork();
     if (first < 0) die(8, "fork failed");
     if (first > 0) {
@@ -164,9 +180,11 @@ void escape(bool drop_env) {
     if (drop_env) {
         // Re-exec with an empty environment: /proc/<pid>/environ and KERN_PROCARGS2 show what exec was given, so only
         // a fresh exec leaves no session mark to find it by.
-        char* const args[] = {const_cast<char*>(g_self.c_str()), const_cast<char*>("--escapee"), nullptr};
+        std::vector<char*> args = {const_cast<char*>(g_self.c_str())};
+        for (const auto& a : escapee_args) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
         char* const no_env[] = {nullptr};
-        ::execve(g_self.c_str(), args, no_env);
+        ::execve(g_self.c_str(), args.data(), no_env);
         ::_exit(9);
     }
     escapee_loop();
@@ -202,13 +220,33 @@ int run_claude(int argc, char** argv) {
         // then leave a process outside the group, with no session mark, that would outlive a dead reaper.
         const pid_t reaper = ::getppid();
         const auto res = [](long r) { return r >= 0 ? 0 : errno; };
+        int extra_fds = 0; // descriptors inherited beyond stdin, stdout, stderr and the token's
+        {
+            const int token_fd = std::atoi(env("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR").c_str());
+            DIR* d = ::opendir("/proc/self/fd");
+            while (dirent* e = d ? ::readdir(d) : nullptr) {
+                if (e->d_name[0] == '.') continue;
+                const int fd = std::atoi(e->d_name);
+                if (fd > 2 && fd != token_fd && fd != ::dirfd(d)) ++extra_fds;
+            }
+            if (d) ::closedir(d);
+        }
+        pid_t host = 0;
+        {
+            std::ifstream st("/proc/" + std::to_string(reaper) + "/stat");
+            std::string line;
+            std::getline(st, line);
+            const auto rp = line.rfind(')');
+            if (rp != std::string::npos) std::sscanf(line.c_str() + rp + 2, "%*c %d", &host);
+        }
         siginfo_t si{};
         si.si_signo = SIGKILL;
         si.si_code = SI_QUEUE; // a negative code: what the kernel lets one process queue to another
         si.si_pid = ::getpid();
         si.si_uid = ::getuid();
         std::ofstream f("reaper_kill.txt");
-        f << "kill=" << res(::kill(reaper, SIGKILL));
+        f << "extra_fds=" << extra_fds;
+        f << " kill=" << res(::kill(reaper, SIGKILL));
         f << " tkill=" << res(::syscall(SYS_tkill, reaper, SIGKILL));
         f << " tgkill=" << res(::syscall(SYS_tgkill, reaper, reaper, SIGKILL));
         f << " rt_sigqueueinfo=" << res(::syscall(SYS_rt_sigqueueinfo, reaper, SIGKILL, &si));
@@ -234,6 +272,80 @@ int run_claude(int argc, char** argv) {
             const int mem = ::open(("/proc/" + std::to_string(reaper) + "/mem").c_str(), O_RDWR);
             f << " mem=" << (mem >= 0 ? 0 : errno);
             if (mem >= 0) ::close(mem);
+        }
+        {
+            char byte = 0;
+            iovec none{&byte, 0};
+            iovec remote{reinterpret_cast<void*>(&byte), 1};
+            f << " vm_writev_host0=" << res(::process_vm_writev(host, &none, 1, &remote, 1, 0));
+            f << " vm_readv_self0=" << res(::process_vm_readv(::getpid(), &none, 1, &remote, 1, 0));
+        }
+        // Slowing and starving the reaper. Aimed at the reaper itself, or (PRIO_USER, IOPRIO_WHO_USER) at a uid that
+        // owns no process, so that without the filter nothing but the reaper is touched.
+        {
+            const int nobody = 2147480000;
+            f << " setprio=" << res(::setpriority(PRIO_PROCESS, static_cast<id_t>(reaper), 19));
+            f << " setprio_pgrp=" << res(::setpriority(PRIO_PGRP, static_cast<id_t>(reaper), 19));
+            f << " setprio_user=" << res(::setpriority(PRIO_USER, static_cast<id_t>(nobody), 19));
+            errno = 0;
+            const int mine = ::getpriority(PRIO_PROCESS, 0);
+            f << " setprio_self=" << res(::setpriority(PRIO_PROCESS, 0, mine));
+            sched_param sp{};
+            f << " sched_idle=" << res(::sched_setscheduler(reaper, SCHED_IDLE, &sp));
+            f << " sched_param=" << res(::sched_setparam(reaper, &sp));
+            struct {
+                std::uint32_t size, policy;
+                std::uint64_t flags;
+                std::int32_t nice;
+                std::uint32_t priority;
+                std::uint64_t runtime, deadline, period;
+            } attr{48, 0 /* SCHED_OTHER */, 0, 19, 0, 0, 0, 0};
+            f << " sched_attr=" << res(::syscall(SYS_sched_setattr, reaper, &attr, 0));
+            cpu_set_t cs;
+            CPU_ZERO(&cs);
+            CPU_SET(0, &cs);
+            f << " affinity=" << res(::sched_setaffinity(reaper, sizeof cs, &cs));
+            cpu_set_t own;
+            (void)::sched_getaffinity(0, sizeof own, &own);
+            f << " affinity_self=" << res(::sched_setaffinity(0, sizeof own, &own));
+            const int idle = 3 << 13; // IOPRIO_CLASS_IDLE
+            f << " ioprio=" << res(::syscall(SYS_ioprio_set, 1 /* IOPRIO_WHO_PROCESS */, reaper, idle));
+            f << " ioprio_user=" << res(::syscall(SYS_ioprio_set, 3 /* IOPRIO_WHO_USER */, nobody, idle));
+        }
+        // Signals by file ownership, on this process's own descriptors (aimed at itself: harmless either way).
+        {
+            int p[2];
+            int sv[2];
+            (void)::pipe(p);
+            (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+            const int me = ::getpid();
+            f << " setown=" << res(::fcntl(p[0], F_SETOWN, me));
+            f_owner_ex ox{F_OWNER_PID, me};
+            f << " setown_ex=" << res(::fcntl(p[0], F_SETOWN_EX, &ox));
+            f << " setsig=" << res(::fcntl(p[0], F_SETSIG, 0));
+            f << " async=" << res(::fcntl(p[0], F_SETFL, ::fcntl(p[0], F_GETFL) | O_ASYNC));
+            f << " fiosetown=" << res(::ioctl(sv[0], FIOSETOWN, &me));
+            f << " siocspgrp=" << res(::ioctl(sv[0], SIOCSPGRP, &me));
+            int one = 1;
+            f << " fioasync=" << res(::ioctl(p[0], FIOASYNC, &one));
+            f << " tiocspgrp=" << res(::ioctl(p[0], TIOCSPGRP, &me));
+            char c = 'x';
+            f << " tiocsti=" << res(::ioctl(p[0], TIOCSTI, &c));
+            for (int fd : {p[0], p[1], sv[0], sv[1]}) ::close(fd);
+        }
+        {
+            unsigned char params[120] = {}; // struct io_uring_params
+            const long ring = ::syscall(SYS_io_uring_setup, 4, params);
+            f << " io_uring=" << res(ring);
+            if (ring >= 0) ::close(static_cast<int>(ring));
+            perf_event_attr pa{};
+            pa.type = PERF_TYPE_SOFTWARE;
+            pa.size = sizeof pa;
+            pa.config = PERF_COUNT_SW_TASK_CLOCK;
+            pa.disabled = 1;
+            const long pe = ::syscall(SYS_perf_event_open, &pa, 0, -1, -1, 0);
+            f << " perf=" << res(pe);
+            if (pe >= 0) ::close(static_cast<int>(pe));
         }
         f << " pidfd_open=" << res(::syscall(434 /* pidfd_open */, reaper, 0));
         {
@@ -284,6 +396,26 @@ int run_claude(int argc, char** argv) {
             ::rename("cli.pid.tmp", "cli.pid");
         }
         escape(true);
+    }
+    if (g_mode == "fown_reaper") escape(true, {"--fown", std::to_string(::getppid())});
+    if (g_mode == "chain") {
+        {
+            std::ofstream c("cli.pid.tmp");
+            c << ::getpid() << "\n";
+            c.close();
+            ::rename("cli.pid.tmp", "cli.pid");
+        }
+        const std::string depth = env("FAKE_DEPTH").empty() ? "1100" : env("FAKE_DEPTH");
+        char cwd[4096];
+        if (!::getcwd(cwd, sizeof cwd)) die(8, "getcwd");
+        if (::fork() == 0) {
+            (void)::setsid();
+            char* const args[] = {const_cast<char*>(g_self.c_str()), const_cast<char*>("--link"),
+                                  const_cast<char*>(depth.c_str()), cwd, nullptr};
+            char* const no_env[] = {nullptr};
+            ::execve(g_self.c_str(), args, no_env);
+            ::_exit(9);
+        }
     }
 #endif
     for (const auto& [flag, value] : std::vector<std::pair<std::string, std::string>>{
@@ -470,6 +602,43 @@ int main(int argc, char** argv) {
     g_mode = env("FAKE_MODE");
     g_self = argv[0];
     if (argc >= 2 && std::string(argv[1]) == "--escapee") escapee_loop();
+#if defined(__linux__)
+    if (argc >= 3 && std::string(argv[1]) == "--fown") {
+        // Out of the group and the session, with no mark: aim SIGIO at the reaper, as SIGKILL.
+        const pid_t reaper = static_cast<pid_t>(std::atoi(argv[2]));
+        const auto res = [](long r) { return r >= 0 ? 0 : errno; };
+        int p[2];
+        if (::pipe(p) != 0) ::_exit(9);
+        std::ofstream f("fown.txt");
+        f << "setown=" << res(::fcntl(p[0], F_SETOWN, reaper));
+        f << " setsig=" << res(::fcntl(p[0], F_SETSIG, SIGKILL));
+        f << " async=" << res(::fcntl(p[0], F_SETFL, ::fcntl(p[0], F_GETFL) | O_ASYNC));
+        f << " reaper=" << reaper << "\n";
+        f.close();
+        (void)!::write(p[1], "x", 1);
+        escapee_loop();
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--link") {
+        (void)::signal(SIGTERM, SIG_IGN);
+        (void)::signal(SIGHUP, SIG_IGN);
+        ::alarm(90); // never forever, should a test fail to end the chain
+        const int k = std::atoi(argv[2]);
+        if (k > 0) {
+            if (::fork() == 0) {
+                const std::string next = std::to_string(k - 1);
+                char* const args[] = {argv[0], argv[1], const_cast<char*>(next.c_str()), argv[3], nullptr};
+                char* const no_env[] = {nullptr};
+                ::execve(argv[0], args, no_env);
+                ::_exit(9);
+            }
+        } else {
+            const std::string dir = argv[3];
+            std::ofstream(dir + "/leaf.pid.tmp") << ::getpid() << "\n";
+            ::rename((dir + "/leaf.pid.tmp").c_str(), (dir + "/leaf.pid").c_str());
+        }
+        for (;;) ::pause();
+    }
+#endif
     const std::string self = argv[0];
     const std::string base = self.substr(self.find_last_of('/') + 1);
     if (base == "claude") return run_claude(argc, argv);

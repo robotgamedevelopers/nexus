@@ -19,12 +19,14 @@
 #include <unistd.h>
 
 #if defined(__linux__)
-#include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
-#include <stddef.h>
-#include <sys/prctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
 #elif defined(__APPLE__)
 #include <libproc.h>
 #include <sys/proc_info.h>
@@ -307,255 +309,48 @@ private:
 
 #if defined(__linux__)
 
-// ---- the reaper: runs in a fork of a threaded host, so only async-signal-safe calls from here on ----
-
-volatile sig_atomic_t g_reaper_term = 0;
-
-void reaper_on_term(int) { g_reaper_term = 1; }
-
-struct linux_dirent64_raw {
-    std::uint64_t d_ino;
-    std::int64_t d_off;
-    unsigned short d_reclen;
-    unsigned char d_type;
-    char d_name[1];
+// The reaper program (src/reaper/reaper.c), built with this library and carried in it as bytes.
+const unsigned char kReaperImage[] = {
+#include "reaper_image.inc"
 };
 
-// Kills every process whose parent is this reaper (as subreaper, that is every orphan of the tree too). Returns how
-// many it signalled. No allocation, no stdio: open, getdents64, read, kill.
-int reaper_kill_children(pid_t self) {
-    int signalled = 0;
-    const int dfd = ::open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0) return 0;
-    alignas(8) char dents[8192];
-    for (;;) {
-        const long n = ::syscall(SYS_getdents64, dfd, dents, sizeof dents);
-        if (n <= 0) break;
-        for (long off = 0; off < n;) {
-            const auto* de = reinterpret_cast<const linux_dirent64_raw*>(dents + off);
-            off += de->d_reclen;
-            const char* name = de->d_name;
-            long pid = 0;
-            bool numeric = name[0] != '\0';
-            for (const char* c = name; *c; ++c) {
-                if (*c < '0' || *c > '9') {
-                    numeric = false;
-                    break;
-                }
-                pid = pid * 10 + (*c - '0');
-            }
-            if (!numeric || pid <= 1) continue;
-            char path[64] = "/proc/";
-            std::size_t p = 6;
-            for (const char* c = name; *c && p < 50; ++c) path[p++] = *c;
-            const char tail[] = "/stat";
-            for (std::size_t i = 0; tail[i]; ++i) path[p++] = tail[i];
-            path[p] = '\0';
-            const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
-            if (fd < 0) continue;
-            char buf[512];
-            const ssize_t r = ::read(fd, buf, sizeof buf - 1);
+// A sealed, close-on-exec memfd holding the reaper program, ready for execveat. -1 if the kernel refuses one
+// (vm.memfd_noexec=2, or a kernel before memfd): the session then does not start.
+int reaper_fd() {
+#ifndef MFD_EXEC
+#define MFD_EXEC 0x0010U
+#endif
+    int fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-reaper", MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC));
+    if (fd < 0 && errno == EINVAL) { // a kernel before MFD_EXEC (6.3)
+        fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-reaper", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    }
+    if (fd < 0) return -1;
+    std::size_t off = 0;
+    while (off < sizeof kReaperImage) {
+        const ssize_t n = ::write(fd, kReaperImage + off, sizeof kReaperImage - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
             ::close(fd);
-            if (r <= 0) continue;
-            buf[r] = '\0';
-            const char* rp = nullptr;
-            for (ssize_t i = r - 1; i >= 0; --i) {
-                if (buf[i] == ')') {
-                    rp = buf + i;
-                    break;
-                }
-            }
-            if (!rp || rp[1] != ' ' || rp[2] == '\0' || rp[3] != ' ') continue;
-            if (rp[2] == 'Z' || rp[2] == 'X') continue; // dead, reaped below
-            long ppid = 0;
-            for (const char* c = rp + 4; *c >= '0' && *c <= '9'; ++c) ppid = ppid * 10 + (*c - '0');
-            if (ppid == self) {
-                (void)::kill(static_cast<pid_t>(pid), SIGKILL);
-                ++signalled;
-            }
+            return -1;
         }
+        off += static_cast<std::size_t>(n);
     }
-    ::close(dfd);
-    return signalled;
+    if (::fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
 }
 
-// Kills and reaps until the reaper has no child left, at most `passes` passes.
-void reaper_end_tree(pid_t self) {
-    for (int pass = 0; pass < 1000; ++pass) {
-        const int n = reaper_kill_children(self);
-        int st = 0;
-        pid_t r;
-        bool any_left = false;
-        while ((r = ::waitpid(-1, &st, WNOHANG)) > 0) {
-        }
-        if (r == 0) any_left = true;
-        if (r < 0 && errno == ECHILD && n == 0) return;
-        if (!any_left && n == 0) return;
-        const timespec ts{0, 5 * 1000 * 1000};
-        ::nanosleep(&ts, nullptr);
-    }
-}
-
-#if defined(__x86_64__)
-#define NXE_AUDIT_ARCH AUDIT_ARCH_X86_64
-#elif defined(__aarch64__)
-#define NXE_AUDIT_ARCH AUDIT_ARCH_AARCH64
-#endif
-
-// In the CLI's fork, before execve: a seccomp filter (inherited by every descendant, never removable) so that nothing
-// in the walled tree can signal, trace or starve the reaper, which is what stops the tree escaping to init. Refused
-// (EPERM): kill to the reaper, its process group (-reaper: the reaper is alone in it) or every process (-1); tkill,
-// tgkill, rt_sigqueueinfo and rt_tgsigqueueinfo to the reaper; process_vm_readv and process_vm_writev of the reaper
-// (its memory: the reaper is also not dumpable, which covers /proc/<reaper>/mem, a path seccomp cannot see);
-// prlimit64 on the reaper (an RLIMIT_NOFILE of 0 would
-// leave it unable to open /proc, so it would find no child to kill and exit, freeing the tree to init); setpgid into
-// the reaper's group (from there kill(0, ...) would reach it); ptrace of anything. pidfd_open and pidfd_send_signal
-// answer ENOSYS (a /proc/<pid> directory is a pidfd too, so they cannot be filtered by target); callers fall back to
-// kill. Returns false if the filter could not be installed: the CLI then never runs.
-bool install_reaper_guard(pid_t reaper) {
-#if defined(NXE_AUDIT_ARCH)
-    const __u32 r = static_cast<__u32>(reaper);
-    const __u32 neg_r = static_cast<__u32>(-reaper);
-    constexpr __u32 kEperm = SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA);
-    constexpr __u32 kEnosys = SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA);
-    constexpr __u32 kPidfdSendSignal = 424; // the same number on every architecture since 5.1
-    constexpr __u32 kPidfdOpen = 434;
-    // Low words (little endian): pid_t is an int, and the kernel reads only these 32 bits of a pid argument.
-    const __u32 arg0 = static_cast<__u32>(offsetof(struct seccomp_data, args[0]));
-    const __u32 arg1 = static_cast<__u32>(offsetof(struct seccomp_data, args[1]));
-    sock_filter prog[] = {
-        /*  0 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, arch))),
-        /*  1 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NXE_AUDIT_ARCH, 1, 0),
-        /*  2 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-        /*  3 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
-#if defined(__x86_64__)
-        /*  4 */ BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1), // x32 calls: refused outright
-        /*  5 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-#else
-        /*  4 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
-        /*  5 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
-#endif
-        /*  6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill, 13, 0),              // -> 20
-        /*  7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill, 16, 0),             // -> 24
-        /*  8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 15, 0),            // -> 24
-        /*  9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigqueueinfo, 14, 0),   // -> 24
-        /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_tgsigqueueinfo, 13, 0), // -> 24
-        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prlimit64, 12, 0),         // -> 24
-        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_vm_readv, 11, 0),  // -> 24
-        /* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_vm_writev, 10, 0), // -> 24
-        /* 14 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_setpgid, 11, 0),           // -> 26
-        /* 15 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdSendSignal, 2, 0),        // -> 18
-        /* 16 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdOpen, 1, 0),              // -> 18
-        /* 17 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 10, 1),            // -> 28 / -> 19
-        /* 18 */ BPF_STMT(BPF_RET | BPF_K, kEnosys),
-        /* 19 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        // kill(pid, sig)
-        /* 20 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
-        /* 21 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 6, 0),                       // -> 28
-        /* 22 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, neg_r, 5, 0),                   // -> 28
-        /* 23 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffffu, 4, 5),             // -> 28 / -> 29
-        // tkill / tgkill / rt_sigqueueinfo / rt_tgsigqueueinfo / prlimit64 / process_vm_*: the first argument is the
-        // target
-        /* 24 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
-        /* 25 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 2, 3),                       // -> 28 / -> 29
-        // setpgid(pid, pgid): the second argument is the group joined
-        /* 26 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg1),
-        /* 27 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 0, 1),                       // -> 28 / -> 29
-        /* 28 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
-        /* 29 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    };
-    static_assert(sizeof prog / sizeof prog[0] == 30, "the jump offsets above count on 30 instructions");
-    sock_fprog fprog{static_cast<unsigned short>(sizeof prog / sizeof prog[0]), prog};
-    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return false;
-    return ::syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fprog) == 0;
-#else
-    (void)reaper;
-    return false; // an architecture this filter does not know: refuse rather than run unguarded
-#endif
-}
-
-[[noreturn]] void reaper_main(pid_t host, int in_r, int in_w, int out_r, int out_w, char* const* argv,
-                              char* const* envp, const char* cwd, const int* keep, std::size_t nkeep) {
-    (void)::setpgid(0, 0);
-    (void)::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
-    // Not dumpable, before the CLI exists: the kernel then refuses ptrace access to the reaper's memory
-    // (/proc/<reaper>/mem, process_vm_writev, pidfd_getfd, process_madvise) to any process without CAP_SYS_PTRACE,
-    // whatever Yama's ptrace_scope. Its /proc/<pid>/* files become root's; list_procs reads the uid from status.
-    if (::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) ::_exit(124);
-    // No PR_SET_PDEATHSIG here: it fires when the forking *thread* ends, and a host may start a session from a
-    // thread that then exits. The loop below watches getppid() instead.
-    if (::getppid() != host) ::_exit(125); // the host died already
-    ::dup2(in_r, STDIN_FILENO);
-    ::dup2(out_w, STDOUT_FILENO);
-    ::close(in_r);
-    ::close(in_w);
-    ::close(out_r);
-    ::close(out_w);
-
-    struct sigaction sa{};
-    sa.sa_handler = reaper_on_term;
-    ::sigemptyset(&sa.sa_mask);
-    (void)::sigaction(SIGTERM, &sa, nullptr);
-    sigset_t none;
-    ::sigemptyset(&none);
-    (void)::sigprocmask(SIG_SETMASK, &none, nullptr);
-
-    const pid_t cli = ::fork();
-    if (cli < 0) ::_exit(126);
-    if (cli == 0) {
-        struct sigaction dfl{};
-        dfl.sa_handler = SIG_DFL;
-        ::sigemptyset(&dfl.sa_mask);
-        (void)::sigaction(SIGTERM, &dfl, nullptr);
-        (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0); // dies with the reaper
-        // Its own process group, so that kill(0, ...) anywhere in the tree never reaches the reaper's. Checked: a CLI
-        // left in the reaper's group could end it with kill(0, ...), which the filter does not refuse (it cannot know
-        // the caller's group); the filter instead refuses setpgid into the reaper's group, so no process of the tree is
-        // ever in it.
-        if (::setpgid(0, 0) != 0 || ::getpgrp() != ::getpid()) ::_exit(124);
-        if (!install_reaper_guard(::getppid())) ::_exit(124);
-        if (cwd && *cwd && ::chdir(cwd) != 0) ::_exit(126);
-        for (std::size_t i = 0; i < nkeep; ++i) {
-            const int flags = ::fcntl(keep[i], F_GETFD);
-            if (flags >= 0) (void)::fcntl(keep[i], F_SETFD, flags & ~FD_CLOEXEC);
-        }
-        ::execve(argv[0], argv, envp);
-        ::_exit(127);
-    }
-    // The reaper holds no pipe end: the CLI's stdout reaches EOF when the tree is gone.
-    const int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-    if (devnull >= 0) {
-        ::dup2(devnull, STDIN_FILENO);
-        ::dup2(devnull, STDOUT_FILENO);
-        ::close(devnull);
-    }
-    for (std::size_t i = 0; i < nkeep; ++i) ::close(keep[i]);
-
-    const pid_t self = ::getpid();
-    int code = 0;
-    for (;;) {
-        if (g_reaper_term || ::getppid() != host) { // stopped, or the host is gone
-            reaper_end_tree(self);
-            ::_exit(128 + SIGTERM);
-        }
-        int st = 0;
-        const pid_t r = ::waitpid(-1, &st, WNOHANG);
-        if (r == 0) {
-            const timespec ts{0, 20 * 1000 * 1000};
-            ::nanosleep(&ts, nullptr);
-            continue;
-        }
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            break; // ECHILD: nothing left
-        }
-        if (r == cli) {
-            code = WIFEXITED(st) ? WEXITSTATUS(st) : (WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 1);
-            reaper_end_tree(self); // the session is over: whatever the CLI left behind goes with it
-            break;
-        }
-    }
-    ::_exit(code);
+// The process's start time, read again through a pidfd opened first: the signal goes to the process the walk saw or
+// to nobody. Returns true if it was sent.
+bool kill_checked(pid_t pid, std::uint64_t start, int sig) {
+    const int pfd = static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+    if (pfd < 0) return false;
+    bool sent = false;
+    if (start_of(pid) == start) sent = ::syscall(SYS_pidfd_send_signal, pfd, sig, nullptr, 0) == 0;
+    ::close(pfd);
+    return sent;
 }
 
 #endif
@@ -594,12 +389,34 @@ Status TreeProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<i
     for (int fd : {in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1]}) (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
 
 #if defined(__linux__)
-    const pid_t host = ::getpid();
-    const pid_t pid = ::fork();
-    if (pid == 0) {
-        reaper_main(host, in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1], argv.data(), envp.data(),
-                    cwd.c_str(), preserve_fds.data(), preserve_fds.size());
+    // nexus-reaper <host pid> <cwd> <n> <keep fds...> -- <cli argv...>, run from a sealed memfd (reaper.c).
+    const int image = reaper_fd();
+    if (image < 0) {
+        for (int fd : {in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1]}) ::close(fd);
+        return Status::failed("cannot run the reaper from a memfd: errno " + std::to_string(errno) +
+                              " (vm.memfd_noexec=2 refuses it)");
     }
+    std::vector<std::string> reaper_strs = {"nexus-reaper", std::to_string(::getpid()), cwd,
+                                            std::to_string(preserve_fds.size())};
+    for (int fd : preserve_fds) reaper_strs.push_back(std::to_string(fd));
+    reaper_strs.push_back("--");
+    for (const auto& a : argv_strs) reaper_strs.push_back(a);
+    std::vector<char*> reaper_argv;
+    for (auto& s : reaper_strs) reaper_argv.push_back(s.data());
+    reaper_argv.push_back(nullptr);
+    const pid_t pid = ::fork();
+    if (pid == 0) { // a fork of a threaded host: async-signal-safe calls only, until the exec
+        (void)::setpgid(0, 0);
+        ::dup2(in_pipe[0], STDIN_FILENO);
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        for (int fd : preserve_fds) {
+            const int flags = ::fcntl(fd, F_GETFD);
+            if (flags >= 0) (void)::fcntl(fd, F_SETFD, flags & ~FD_CLOEXEC);
+        }
+        ::syscall(SYS_execveat, image, "", reaper_argv.data(), envp.data(), AT_EMPTY_PATH);
+        ::_exit(127);
+    }
+    ::close(image);
 #else
     const pid_t pid = ::fork();
     if (pid == 0) {
@@ -714,6 +531,20 @@ std::size_t TreeProcessHost::kill_all(int max_passes) {
     for (int pass = 0; pass < max_passes; ++pass) {
         const auto now = members();
         if (now.empty()) return 0;
+#if defined(__linux__)
+        // Each process through a pidfd checked against the start time the walk saw: a pid that changed hands is
+        // never signalled, with no window. The reaper last, once nothing else is found: killed earlier, its
+        // children would go to init instead of to it.
+        bool others = false;
+        for (const auto& m : now) {
+            if (m.pid == root_) continue;
+            others = true;
+            (void)kill_checked(m.pid, m.start, SIGKILL);
+        }
+        if (!others) {
+            for (const auto& m : now) (void)kill_checked(m.pid, m.start, SIGKILL);
+        }
+#else
         // Freeze first, so nothing forks during the pass; a stopped process cannot exit, so its pid cannot be reused
         // between the re-check and the kill. Each pid is signalled only while its start time is the one the walk saw:
         // a pid that changed hands since the walk is let go (SIGCONT if it was stopped) and never killed.
@@ -729,6 +560,7 @@ std::size_t TreeProcessHost::kill_all(int max_passes) {
                 (void)::kill(m.pid, SIGCONT);
             }
         }
+#endif
         if (root_ > 0) {
             int st = 0;
             (void)::waitpid(root_, &st, WNOHANG);
