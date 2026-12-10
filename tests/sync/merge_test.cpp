@@ -1476,9 +1476,115 @@ void hub_stops_a_source_whose_archive_waits() {
     CHECK(f.ai.stops.size() == before + 1);                    // once: no stop sent again for the same turn
 }
 
+// The merge's stop records still live ("nexus:merge-stop:<made>:<n>:<id>:<hex>.<hex>...", its counter one plus the
+// prompts given back; one past its prompts once the merge ended).
+std::size_t liveStops(const MemoryStore& store) {
+    std::size_t live = 0;
+    for (const auto& [key, count] : store.appliedFrom("nexus:merge-stop:")) {
+        const std::string list = key.substr(key.rfind(':') + 1);
+        const std::size_t prompts = list.empty() ? 0 : 1 + std::count(list.begin(), list.end(), '.');
+        live += count < prompts + 2 ? 1 : 0;
+    }
+    return live;
+}
+
+// Johnny's review of #1293, follow-up: what /merge's stop dropped and which work it stopped are kept in the store, in
+// the stop's own step, so a restart during the held-mail wait (it lasts until the person loads the new session back)
+// loses neither: a failed archive after it queues the dropped prompt again, once, and names the stopped session. The
+// record ends with the merge, failed here; finished and cleared below.
+void hub_dropped_survives_a_restart() {
+    Fixture f;
+    Action c;
+    c.kind = ActionKind::Create;
+    c.aiName = "bea";
+    CHECK(f.hub.apply(c));
+    const SessionId bea = f.store.ids().back();
+    const SessionId one = f.session(), two = f.session();
+    std::string why;
+    Hub::LedgerAsk duty;
+    duty.action = "duty";
+    duty.state = "off";
+    (void)f.hub.ledgerAsk(one, duty, why);
+    CHECK(!f.hub.sendBus(bea, nonce(1), "ada", "a note", "hello", {}, why).empty());
+    f.hub.testCrashAfterMailCopy();
+    f.prompt(two, "/merge");                                   // the crash, between the copy and its mark
+    Hub& again = f.restart();
+    CHECK(again.mergeOf("ada") != nullptr);
+    if (!again.mergeOf("ada")) return;
+    const SessionId made = again.mergeOf("ada")->made;
+    Action close;
+    close.kind = ActionKind::Close;
+    close.session = made;
+    close.text = std::string(kArchiveClose);
+    CHECK(again.apply(close));                                 // the person archives the new session
+    CHECK(!again.sendBus(bea, nonce(2), "ada", "a note", "again", {}, why).empty());
+    Action work;
+    work.kind = ActionKind::Send;
+    work.session = one;
+    work.text = "work";
+    CHECK(again.apply(work));
+    CHECK(again.setActivity(one, Activity::Busy, 1));
+    Action q;
+    q.kind = ActionKind::Queue;
+    q.session = one;
+    q.text = "after that";
+    CHECK(again.apply(q));
+    (void)again.serveMerges();                                 // stopped, its queue dropped; its archive waits
+    CHECK(f.store.find(one) && f.store.find(one)->queue.empty() && again.mergePhase("ada") == "waiting");
+    CHECK(liveStops(f.store) == 1);
+    Hub& third = f.restart();                                  // the server restarts during the wait
+    f.store.refuseArchive = one;
+    Action load;
+    load.kind = ActionKind::Load;
+    load.session = made;
+    CHECK(third.apply(load));                                  // the mail can move now; the archive fails
+    (void)third.serveMerges();
+    CHECK(third.mergePhase("ada") == "failed" && f.store.find(one) != nullptr);
+    CHECK(f.store.find(one) && f.store.find(one)->queue.size() == 1 && f.store.find(one)->queue.front() == "after that");
+    std::string said;
+    for (const SessionId id : f.store.ids())
+        for (const auto& e : f.store.find(id)->transcript)
+            if (e->text.starts_with("The merge did not finish")) said = e->text;
+    CHECK(said.find("stopped the work in ada." + std::to_string(one)) != std::string::npos);
+    CHECK(said.find("queued in ada." + std::to_string(one) + " are queued there again") != std::string::npos);
+    CHECK(liveStops(f.store) == 0);
+    (void)f.restart().serveMerges();                           // ended: nothing given back again
+    CHECK(f.store.find(one) && f.store.find(one)->queue.size() == 1);
+}
+
+// The stop record ends when the merge finishes, and when /clear ends it.
+void hub_stop_record_ends_with_the_merge() {
+    for (const bool clear : {false, true}) {
+        Fixture f;
+        const SessionId one = f.session(), two = f.session();
+        f.prompt(two, "long work");
+        CHECK(f.hub.setActivity(two, Activity::Busy, 1));
+        Action q;
+        q.kind = ActionKind::Queue;
+        q.session = two;
+        q.text = "after that";
+        CHECK(f.hub.apply(q));
+        f.prompt(one, "/merge");
+        const auto* m = f.hub.mergeOf("ada");
+        CHECK(m && m->run.phase() == merge::Phase::Compacting && liveStops(f.store) == 1);
+        if (!m) continue;
+        if (clear) {
+            CHECK(f.tryPrompt(m->made, "/clear"));
+        } else {
+            answer(f.hub, m->summary, "## The work\nAll of it.");
+            CHECK(f.hub.serveMerges());
+        }
+        CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done" && liveStops(f.store) == 0);
+    }
+}
+
 } // namespace
 
 int main() {
+    std::fprintf(stderr, "- hub_dropped_survives_a_restart\n");
+    hub_dropped_survives_a_restart();
+    std::fprintf(stderr, "- hub_stop_record_ends_with_the_merge\n");
+    hub_stop_record_ends_with_the_merge();
     std::fprintf(stderr, "- hub_failed_stop_queues_nothing_twice\n");
     hub_failed_stop_queues_nothing_twice();
     std::fprintf(stderr, "- hub_stopped_open_turn_never_resumes\n");
