@@ -209,10 +209,11 @@ std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited
 
 std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir) {
     std::vector<std::string> env = minimal_safe_env(inherited);
-    const std::string cfg = dir.github_config_dir.empty() ? "/tmp/nexus-gh-empty" : dir.github_config_dir;
-    env.push_back("GH_CONFIG_DIR=" + cfg);
-    env.push_back("XDG_DATA_HOME=" + cfg);
-    env.push_back("XDG_STATE_HOME=" + cfg);
+    if (!dir.github_config_dir.empty()) {
+        env.push_back("GH_CONFIG_DIR=" + dir.github_config_dir);
+        env.push_back("XDG_DATA_HOME=" + dir.github_config_dir);
+        env.push_back("XDG_STATE_HOME=" + dir.github_config_dir);
+    }
     env.emplace_back("GH_PROMPT_DISABLED=1");
     env.emplace_back("GH_BROWSER=false");
     env.emplace_back("BROWSER=/usr/bin/false");
@@ -582,6 +583,11 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason);
+
+    if (dir.github_config_dir.empty()) {
+        return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names,
+                            "SEC-02 REFUSED: github_config_dir must be configured (never falls back to /tmp)");
+    }
 
     CommandSpec spec;
     spec.program = "/usr/bin/gh";

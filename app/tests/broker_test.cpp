@@ -1212,18 +1212,100 @@ void test_github_floor_h10_all_six_bypasses() {
                        is_err);
     CHECK(is_err);
 
-    // ZERO commands should have reached the runner across all 10 bypass attempts!
+    // 7. Value-taking flags (-p / --preview / --cache) MUST NOT shift gh api endpoint!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","-p","scarlet-witch","repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","--preview","scarlet-witch","repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","--cache","1h","repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 8. Absolute URLs in gh api and host-prefixed -R api.github.com/... MUST be refused!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","https://api.github.com/repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","https://api.github.com/repos/robotgamedevelopers/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","1","-R","api.github.com/mas-bandwidth/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","1","-R","api.github.com/robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 9. Disallowed commands / missing write verbs / local file upload MUST be refused by allowlist!
+    const std::vector<std::string> disallowed_cmds = {
+        R"({"args":["release","upload","v1.0","/etc/passwd","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["issue","transfer","1","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["issue","pin","1","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["label","clone","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["repo","unarchive","robotgamedevelopers/nexus"]})",
+        R"({"args":["project","list","--owner","robotgamedevelopers"]})",
+        R"({"args":["alias","set","pv","pr view"]})",
+        R"({"args":["extension","install","owner/gh-evil"]})",
+    };
+    for (const auto& dc : disallowed_cmds) {
+        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github", dc), is_err);
+        CHECK(is_err);
+        (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github", dc), is_err);
+        CHECK(is_err);
+    }
+
+    // ZERO commands should have reached the runner across all bypass attempts!
     CHECK(runner.specs.empty());
 
-    // Positive controls: safe reads in allowed org still succeed cleanly!
+    // 10. Empty github_config_dir MUST fail closed (never fall back to /tmp)!
+    {
+        RecordingProcessRunner empty_cfg_runner;
+        BrokerConfig ecfg;
+        ecfg.directory = sample_directory();
+        ecfg.directory.github_config_dir.clear();
+        ecfg.process_runner = &empty_cfg_runner;
+        McpServer esrv(std::move(ecfg));
+        const std::string etxt = extract_text(
+            call_tool_json(esrv, non_admin, 1, "nexus_github",
+                           R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
+            is_err);
+        CHECK(is_err && etxt.find("github_config_dir") != std::string::npos);
+        CHECK(empty_cfg_runner.specs.empty());
+    }
+
+    // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
-                                      R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
+                                      R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
                        is_err);
     CHECK(!is_err && runner.specs.size() == 1);
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
-                                      R"({"args":["api","/repos/robotgamedevelopers/nexus/pulls"]})"),
+                                      R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
                        is_err);
     CHECK(!is_err && runner.specs.size() == 2);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["pr","comment","42","--body","hi","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 3);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["issue","list","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 4);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["run","view","123","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 5);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","/repos/robotgamedevelopers/nexus/pulls"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 6);
 }
 
 }  // namespace
