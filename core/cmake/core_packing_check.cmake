@@ -1,9 +1,12 @@
 # build_unit_core_packing: honest line-packing ratchet for core/ (build-ci-provenance.md H4, fable-whole.md H26).
 # Detects statement-packed lines that compress code to game core/budget.txt:
-#   1. >= 2 semicolons on one line outside a `for (...)` header (after stripping comments and string/char literals),
+#   1. >= 2 semicolons on one line outside a `for (...)` header (after stripping string/char literals first,
+#      then comments; nested parens inside `for (...)` headers like `for (int i = f(); i < g(); ++i)` are allowed),
 #   2. `}` followed on the same line by code that opens/runs another statement or function (excluding `else`, `catch`,
 #      `while`, `;`, `,`, `)`, `]`, `}`),
-#   3. lines over 160 characters (raw length).
+#   3. lines over 160 characters of non-literal code (after stripping comments and replacing string/char literals
+#      with `""`/`''`, so long string literals such as URLs, SQL, or diagnostic templates are intentionally excluded
+#      while overlong code lines are still caught).
 #
 # Usage:
 #   cmake -DROOT=<core> -P core_packing_check.cmake
@@ -53,8 +56,6 @@ set(example_count 0)
 
 foreach(rel IN LISTS sources)
     file(READ "${ROOT}/${rel}" content)
-    # Strip block comments /* ... */ preserving newlines so line numbers stay exact.
-    # Replace non-newline chars inside /* ... */? Fast approach: split by lines with simple block-comment tracking.
     string(REPLACE "\r\n" "\n" content "${content}")
     string(REPLACE ";" "__SEMI__" content "${content}")
     string(REPLACE "\n" ";" raw_lines "${content}")
@@ -64,9 +65,8 @@ foreach(rel IN LISTS sources)
     foreach(line IN LISTS raw_lines)
         math(EXPR lineno "${lineno} + 1")
         string(REPLACE "__SEMI__" ";" raw "${line}")
-        string(LENGTH "${raw}" raw_len)
 
-        # Strip block comments, line comments, and string/char literals on this line.
+        # Strip active multi-line block comment continuation first.
         set(clean "${raw}")
         if(in_block_comment)
             if(clean MATCHES "^.*\\*/(.*)$")
@@ -76,6 +76,10 @@ foreach(rel IN LISTS sources)
                 set(clean "")
             endif()
         endif()
+        # Strip string and char literals BEFORE comments so `"/* ... */"` or `"//"`
+        # inside a string literal can never eat real code as a comment.
+        string(REGEX REPLACE "\"([^\"\\\\]|\\\\.)*\"" "\"\"" clean "${clean}")
+        string(REGEX REPLACE "'([^'\\\\]|\\\\.)*'" "''" clean "${clean}")
         # Strip inline /* ... */ pairs
         while(clean MATCHES "/\\*.*\\*/")
             string(REGEX REPLACE "/\\*[^*]*\\*+([^/*][^*]*\\*+)*/" " " next_clean "${clean}")
@@ -84,9 +88,7 @@ foreach(rel IN LISTS sources)
             endif()
             set(clean "${next_clean}")
         endwhile()
-        # Check for unclosed /* on this line (outside strings - approximate after removing quoted strings first)
-        string(REGEX REPLACE "\"([^\"\\\\]|\\\\.)*\"" "\"\"" clean "${clean}")
-        string(REGEX REPLACE "'([^'\\\\]|\\\\.)*'" "''" clean "${clean}")
+        # Strip // line comments, then any unclosed /* opening a multi-line block comment.
         if(clean MATCHES "^(.*)//.*$")
             set(clean "${CMAKE_MATCH_1}")
         endif()
@@ -98,16 +100,24 @@ foreach(rel IN LISTS sources)
         set(is_packed FALSE)
         set(reason "")
 
-        # Rule 1: line length > 160 (ignore pure comment lines)
+        # Rule 1: non-literal code length > 160 (pure comment lines and long string literals excluded)
         string(STRIP "${clean}" trimmed)
-        if(raw_len GREATER 160 AND NOT trimmed STREQUAL "")
+        string(LENGTH "${clean}" clean_len)
+        if(clean_len GREATER 160 AND NOT trimmed STREQUAL "")
             set(is_packed TRUE)
             math(EXPR long_line_count "${long_line_count} + 1")
-            set(reason "len=${raw_len}>160")
+            set(reason "len=${clean_len}>160")
         endif()
 
-        # Rule 2: >= 2 semicolons outside a `for (...)` header
+        # Rule 2: >= 2 semicolons outside a `for (...)` header (with balanced nested parens)
         set(no_for "${clean}")
+        while(no_for MATCHES "\\([^();]*\\)")
+            string(REGEX REPLACE "\\([^();]*\\)" " " next_no_for "${no_for}")
+            if(next_no_for STREQUAL no_for)
+                break()
+            endif()
+            set(no_for "${next_no_for}")
+        endwhile()
         string(REGEX REPLACE "(^|[^A-Za-z0-9_])for[ \t]*\\([^()]*\\)" "\\1for()" no_for "${no_for}")
         string(LENGTH "${no_for}" len_before)
         string(REPLACE ";" "" no_semi "${no_for}")
