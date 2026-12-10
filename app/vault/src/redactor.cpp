@@ -1,5 +1,6 @@
 #include "nexus/vault/redactor.h"
 #include "nexus/vault/crypto.h"
+#include "common/json_needle.h"
 #include "common/pem_scan.h"
 
 #include <algorithm>
@@ -41,51 +42,6 @@ bool all_chars(std::string_view s, std::size_t pos, std::size_t len, Pred pred) 
         if (!pred(static_cast<unsigned char>(s[pos + k]))) return false;
     }
     return true;
-}
-
-void append_u16_hex(std::string& out, std::uint16_t u, const char* hex) {
-    out.append({'\\', 'u', hex[(u >> 12) & 0xF], hex[(u >> 8) & 0xF], hex[(u >> 4) & 0xF], hex[u & 0xF]});
-}
-
-std::string json_escape_needle(std::string_view s, bool hex_ctrl, bool esc_non_ascii, bool upper) {
-    const char* hex = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    static constexpr std::string_view kCtrl = "\b\f\n\r\t";
-    static constexpr std::string_view kEsc = "bfnrt";
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (std::size_t i = 0; i < s.size();) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c == '"' || c == '\\') {
-            out.append({'\\', static_cast<char>(c)});
-            ++i;
-        } else if (c < 0x20u) {
-            const std::size_t ci = hex_ctrl ? std::string_view::npos : kCtrl.find(static_cast<char>(c));
-            if (ci != std::string_view::npos) out.append({'\\', kEsc[ci]});
-            else append_u16_hex(out, c, hex);
-            ++i;
-        } else if (esc_non_ascii && c >= 0xC0u) {
-            const std::size_t len = (c < 0xE0u) ? 2 : (c < 0xF0u ? 3 : (c < 0xF8u ? 4 : 0));
-            if (len == 0 || i + len > s.size()) {
-                out.push_back(static_cast<char>(c));
-                ++i;
-                continue;
-            }
-            std::uint32_t cp = c & ((1u << (7 - len)) - 1u);
-            for (std::size_t k = 1; k < len; ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
-            if (cp <= 0xFFFFu) {
-                append_u16_hex(out, static_cast<std::uint16_t>(cp), hex);
-            } else {
-                cp -= 0x10000u;
-                append_u16_hex(out, static_cast<std::uint16_t>(0xD800u + (cp >> 10)), hex);
-                append_u16_hex(out, static_cast<std::uint16_t>(0xDC00u + (cp & 0x3FFu)), hex);
-            }
-            i += len;
-        } else {
-            out.push_back(static_cast<char>(c));
-            ++i;
-        }
-    }
-    return out;
 }
 
 std::string url_encode(std::string_view s, bool upper) {
@@ -259,18 +215,13 @@ void replace_exact_all_into(std::string_view text, std::string_view needle, std:
 
 } // namespace
 
-Redactor::NeedleTable::~NeedleTable() {
-    for (auto& r : rules) wipe_str(r.needle);
-}
+Redactor::NeedleTable::~NeedleTable() { for (auto& r : rules) wipe_str(r.needle); }
 
 Redactor::Redactor(RedactorConfig cfg) : cfg_(cfg), table_(std::make_shared<NeedleTable>()) {}
 
 Redactor::~Redactor() { clear(); }
 
-std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const {
-    std::lock_guard<std::mutex> lk(mu_);
-    return table_;
-}
+std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const { std::lock_guard<std::mutex> lk(mu_); return table_; }
 
 void Redactor::add_secret(std::string_view name, const SecretBytes& value) { add_secret_view(name, value.view_utf8()); }
 
@@ -278,36 +229,27 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
     std::vector<Candidate> added;
-    auto add_cand = [&](std::string n, bool keep = true) {
-        if (keep && (n.size() >= cfg_.min_secret_len || n == value)) added.push_back({std::move(n), tag});
+    auto add_cand = [&](std::string n) {
+        if (n.size() >= cfg_.min_secret_len || n == value) added.push_back({std::move(n), tag});
         else wipe_str(n);
     };
     add_cand(std::string(value));
     for (const auto& [hc, na, up] : std::array<std::tuple<bool, bool, bool>, 4>{
              {{false, false, false}, {true, false, false}, {false, true, false}, {false, true, true}}}) {
-        std::string j = json_escape_needle(value, hc, na, up);
-        const bool diff = (j != value);
-        add_cand(std::move(j), diff);
+        add_cand(common::json_escape_needle(value, hc, na, up));
     }
     if (cfg_.expand_base64) {
-        std::string b64_pad = crypto::base64_encode(value.data(), value.size(), true);
+        add_cand(crypto::base64_encode(value.data(), value.size(), true));
         std::string b64_raw = crypto::base64_encode(value.data(), value.size(), false);
         std::string b64u = b64_raw;
         for (char& ch : b64u) ch = (ch == '+') ? '-' : (ch == '/' ? '_' : ch);
-        const bool raw_diff = (b64_raw != b64_pad);
-        const bool u_diff = (b64u != b64_raw);
-        add_cand(std::move(b64_pad));
-        add_cand(std::move(b64_raw), raw_diff);
-        add_cand(std::move(b64u), u_diff);
+        add_cand(std::move(b64_raw));
+        add_cand(std::move(b64u));
     }
     if (cfg_.expand_hex) add_cand(crypto::hex_encode(value.data(), value.size()));
     if (cfg_.expand_url_encoded) {
-        std::string u_up = url_encode(value, true);
-        std::string u_lo = url_encode(value, false);
-        const bool up_diff = (u_up != value);
-        const bool lo_diff = (u_lo != u_up && u_lo != value);
-        add_cand(std::move(u_up), up_diff);
-        add_cand(std::move(u_lo), lo_diff);
+        add_cand(url_encode(value, true));
+        add_cand(url_encode(value, false));
     }
     std::lock_guard<std::mutex> lk(mu_);
     auto next = std::make_shared<NeedleTable>();
@@ -323,16 +265,9 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     table_ = std::move(next);
 }
 
-RedactScratch::~RedactScratch() {
-    wipe_str(work);
-    wipe_str(tmp);
-    wipe_str(repl);
-}
+RedactScratch::~RedactScratch() { wipe_str(work); wipe_str(tmp); wipe_str(repl); }
 
-void Redactor::clear() {
-    std::lock_guard<std::mutex> lk(mu_);
-    table_ = std::make_shared<NeedleTable>();
-}
+void Redactor::clear() { std::lock_guard<std::mutex> lk(mu_); table_ = std::make_shared<NeedleTable>(); }
 
 void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
                                std::string& out) const {
@@ -372,10 +307,7 @@ void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, R
     else out.append(cur.data() + copied, cur.size() - copied);
 }
 
-void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const {
-    const auto tbl = snapshot();
-    scrub_into_with(*tbl, input, scratch, out);
-}
+void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const { scrub_into_with(*snapshot(), input, scratch, out); }
 
 std::string Redactor::scrub(std::string_view input) const {
     RedactScratch scratch;
