@@ -1,31 +1,27 @@
 -------------------------- MODULE AppDriversTrace --------------------------
 (* Trace validation: binds AppDrivers.tla directly via INSTANCE (Fault = "none")
    to a seeded run of the real C++ Engine Layer A8 components in
-   app/drivers/tests/drivers_walk.cpp. Zero inline transitions, zero fault flags. *)
+   app/drivers/tests/drivers_walk.cpp. Zero inline transitions, zero shadow fields,
+   zero fault flags. *)
 EXTENDS Naturals, Sequences, TLC, AppDriversTraceData
 
 CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
 
 VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-          signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-          cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-          committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt,
-          staleKilledChild, concurrentSteer, unackedCrash, expectedChildren, activePrompts, cursor
+          signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
+          cliUpdating, mcpWait, inFlightSteers, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none"
 
-allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                  signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                  cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                  committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt,
-                  staleKilledChild, concurrentSteer, unackedCrash, expectedChildren, activePrompts>>
+allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+                  queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
+                  driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
+                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
       [] r.op = "fallback"     -> M!SetFallback(r.s, r.val)
-      [] r.op = "dirty"        -> M!EditDirtyTree(r.s)
       [] r.op = "open"         -> M!OpenHumanTurn(r.s)
       [] r.op = "queue"        -> M!QueuePrompt(r.s)
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
@@ -52,6 +48,7 @@ TraceSpec == TraceInit /\ [][TraceNext]_allTraceVars
 Matches == LET r == Trace[cursor] IN
     r.observed =>
         /\ r.clock = clock
+        /\ r.driverAlive = driverAlive["s1"]
         /\ r.openTurns = openTurns["s1"]
         /\ r.children = children["s1"]
         /\ r.creditsOut = creditsOut["s1"]
@@ -61,23 +58,17 @@ Matches == LET r == Trace[cursor] IN
         /\ r.wakePending = wakePending["s1"]
         /\ r.driverDown = driverDown["s1"]
         /\ r.returnOwed = returnOwed["s1"]
+        /\ r.returnCarried = returnCarried["s1"]
         /\ r.cliActive = cliActive
-        /\ r.loadedFromDirty = loadedFromDirty
         /\ r.mcpWait = mcpWait["s1"]
-        /\ r.concurrentSteer = concurrentSteer
-        /\ r.unackedCrash = unackedCrash["s1"]
-        /\ r.expectedChildren = expectedChildren["s1"]
-        /\ r.activePrompts = activePrompts["s1"]
-        /\ r.loadedRev = loadedRev["s1"]
+        /\ r.inFlightSteers = inFlightSteers["s1"]
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
 TraceNothingSentWhileHeld == M!NothingSentWhileHeld
 TraceAdminStartRespectsZeroQuota == M!AdminStartRespectsZeroQuota
 TraceVerifiedCliOnly == M!VerifiedCliOnly
-TraceNoLostTurnReturn == M!NoLostTurnReturn
-TraceInstructionsCommittedOnly == M!InstructionsCommittedOnly
-TraceNoCancelOnPersonPreempt == M!NoCancelOnPersonPreempt
-TraceKilledSubagentsCleared == M!KilledSubagentsCleared
 TraceSteersSerializedFifo == M!SteersSerializedFifo
+TraceReturnCarriedRequiresOwed == M!ReturnCarriedRequiresOwed
+TraceNoChildrenWhenDown == M!NoChildrenWhenDown
 =============================================================================

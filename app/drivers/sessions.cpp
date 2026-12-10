@@ -36,7 +36,6 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["sign_in_held"] = s.sign_in_held;
     o["wake_pending"] = s.wake_pending;
     o["return_owed"] = JsonValue(static_cast<std::uint64_t>(s.return_owed));
-    o["unacked_crash"] = JsonValue(s.unacked_crash);
     o["return_carried"] = s.return_carried;
     o["return_sent_count"] = JsonValue(static_cast<std::uint64_t>(s.return_sent_count));
     o["last_return_notice"] = s.last_return_notice;
@@ -109,7 +108,6 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.sign_in_held = doc.get_bool("sign_in_held").value_or(false);
     out.wake_pending = doc.get_bool("wake_pending").value_or(false);
     out.return_owed = static_cast<std::uint32_t>(doc.get_u64("return_owed").value_or(0));
-    out.unacked_crash = doc.get_bool("unacked_crash").value_or(false);
     out.return_carried = doc.get_bool("return_carried").value_or(false);
     out.return_sent_count = static_cast<std::uint32_t>(doc.get_u64("return_sent_count").value_or(0));
     out.last_return_notice = doc.get_str("last_return_notice").value_or("");
@@ -247,11 +245,8 @@ Status DriverSessionManager::recover_from_store(
             s.durable_live = false;
             const bool was_open = (s.open_turn != 0);
             s.open_turn = 0;
-            s.active_prompts = 0;
-            s.expected_child_count = 0;
             s.driver_alive = false;
             s.driver_down = true;
-            s.unacked_crash = true;
             if (!faults_.drop_turn_return_on_crash) {
                 if (was_open || s.return_carried || s.return_owed == 0) {
                     ++s.return_owed;
@@ -386,7 +381,6 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     rt.snap.instructions_commit_sha = res.commit_sha;
     rt.snap.instructions_sha256 = res.sha256_hex;
     rt.snap.loaded_from_dirty_tree = false;
-    rt.snap.loaded_instructions_rev = 1;
 
     if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
         AntigravityRoomConfig room;
@@ -401,19 +395,6 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
         if (!ws.is_ok()) return ws;
     }
     return persist_session(rt.snap);
-}
-
-Status DriverSessionManager::test_load_dirty_instructions(const std::string& session_id,
-                                                          std::string_view dirty_text) {
-    auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    if (!faults_.allow_dirty_instructions) {
-        return Status::refused("refused reading dirty uncommitted working-tree instructions without HEAD^{commit}");
-    }
-    it->second.startup_context = std::string(dirty_text);
-    it->second.snap.loaded_from_dirty_tree = true;
-    it->second.snap.loaded_instructions_rev = 2;
-    return Status::ok();
 }
 
 Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds) {
@@ -505,7 +486,6 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     const std::uint64_t turn = rt.snap.next_turn++;
     rt.snap.open_turn = turn;
-    rt.snap.active_prompts = 1;
     rt.snap.open_turn_is_peer = is_peer;
     rt.snap.open_turn_is_wake = is_wake;
     rt.snap.turn_errored = false;
@@ -589,7 +569,6 @@ void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
     rt.snap.delivered_steers = rt.adapter->delivered_steers();
     rt.snap.refused_steers.assign(rt.adapter->refused_steers().begin(), rt.adapter->refused_steers().end());
     rt.snap.concurrent_steer_sent = rt.adapter->concurrent_steer_sent();
-    rt.snap.active_prompts = rt.snap.concurrent_steer_sent ? 2u : (rt.snap.open_turn != 0 ? 1u : 0u);
 }
 
 Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
@@ -842,7 +821,6 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         // Strictly separate from open_turn: child_count can be > 0 while open_turn == 0!
         const std::uint32_t prev_count = rt.snap.child_count;
         rt.snap.child_count = ca->count;
-        rt.snap.expected_child_count = ca->count;
         rt.snap.child_labels = ca->labels;
         rt.snap.child_models = ca->models;
         rt.snap.child_efforts = ca->efforts;
@@ -933,7 +911,6 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         seal_growing_internal(rt, false);
         rt.adapter->set_turn_active(false);
         rt.snap.open_turn = 0;
-        rt.snap.active_prompts = 0;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
         rt.snap.turn_errored = false;
@@ -980,7 +957,6 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
                 // Confirm step of EndedWork.tla: ONLY clear RETURNED on confirmed completion!
                 rt.snap.return_owed = 0;
                 rt.snap.return_carried = false;
-                rt.snap.unacked_crash = false;
                 rt.snap.return_sent_count = 0;
                 rt.snap.last_return_notice.clear();
             }
@@ -1022,10 +998,6 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
-        const std::uint32_t ignored_k = rt.adapter->take_ignored_kills();
-        if (ignored_k > 0) {
-            rt.snap.expected_child_count = (rt.snap.expected_child_count > ignored_k) ? (rt.snap.expected_child_count - ignored_k) : 0u;
-        }
         if (rt.snap.open_turn != 0) {
             Status ps = push_pending_steers(rt, now_ms);
             if (!ps.is_ok()) return ps;
@@ -1045,9 +1017,6 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();
         reset_dead_driver(rt);
-        if (had_open || had_children) {
-            rt.snap.unacked_crash = true;
-        }
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
             rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";
@@ -1066,7 +1035,6 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.open_turn = 0;
-    rt.snap.active_prompts = 0;
     rt.snap.open_turn_is_peer = false;
     rt.snap.open_turn_is_wake = false;
     rt.snap.growing_continuing = false;
@@ -1076,7 +1044,6 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.mcp_wait_nonce.clear();
     rt.snap.mcp_wait_tool.clear();
     rt.snap.child_count = 0;
-    rt.snap.expected_child_count = 0;
     rt.snap.child_labels.clear();
     rt.snap.child_models.clear();
     rt.snap.child_efforts.clear();
@@ -1097,9 +1064,6 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
-    if (had_work) {
-        rt.snap.unacked_crash = true;
-    }
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
         rt.snap.last_return_notice = "RETURNED: " + reason + ".";

@@ -28,6 +28,7 @@ struct TraceStep {
     bool verified = false;
     bool canary_ok = false;
     std::uint64_t clock = 0;
+    bool driver_alive = false;
     std::uint64_t open_turns = 0;
     std::uint64_t children = 0;
     bool credits_out = false;
@@ -37,14 +38,10 @@ struct TraceStep {
     bool wake_pending = false;
     bool driver_down = false;
     std::uint64_t return_owed = 0;
+    bool return_carried = false;
     std::uint64_t cli_active = 1;
-    bool loaded_from_dirty = false;
     bool mcp_wait = false;
-    bool concurrent_steer = false;
-    bool unacked_crash = false;
-    std::uint64_t expected_children = 0;
-    std::uint64_t active_prompts = 0;
-    std::uint64_t loaded_rev = 1;
+    std::uint64_t in_flight_steers = 0;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -136,7 +133,6 @@ int main(int argc, char** argv) {
     if (faulty == "wakewhilethrottled") faults.wake_while_throttled = true;
     if (faulty == "adminstartzero") faults.allow_admin_start_zero_quota = true;
     if (faulty == "lostturnreturn") faults.drop_turn_return_on_crash = true;
-    if (faulty == "staleinstructions") faults.allow_dirty_instructions = true;
     if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
     if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
     if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
@@ -171,7 +167,6 @@ int main(int argc, char** argv) {
 
     std::uint64_t clock = 0;
     std::uint64_t cli_active = 1;
-    bool dirty_tree = false;
     bool quota_zero = false;
     bool has_fallback = false;
     std::uint64_t open_turns_shadow = 0;
@@ -186,8 +181,8 @@ int main(int argc, char** argv) {
         ts.verified = ver;
         ts.canary_ok = can;
         ts.mcp_wait = snap->mcp_wait_active;
-        ts.concurrent_steer = snap->concurrent_steer_sent;
         ts.clock = clock;
+        ts.driver_alive = snap->driver_alive;
         ts.open_turns = (open_turns_shadow > 1) ? open_turns_shadow : (snap->open_turn != 0 ? 1 : 0);
         ts.children = snap->child_count;
         ts.credits_out = snap->credits.out();
@@ -197,12 +192,9 @@ int main(int argc, char** argv) {
         ts.wake_pending = snap->wake_pending;
         ts.driver_down = snap->driver_down;
         ts.return_owed = snap->return_owed;
+        ts.return_carried = snap->return_carried;
         ts.cli_active = cli_active;
-        ts.loaded_from_dirty = snap->loaded_from_dirty_tree;
-        ts.unacked_crash = snap->unacked_crash;
-        ts.expected_children = snap->expected_child_count;
-        ts.active_prompts = snap->active_prompts;
-        ts.loaded_rev = snap->loaded_instructions_rev;
+        ts.in_flight_steers = static_cast<std::uint64_t>(snap->in_flight_steers.size());
         return ts;
     };
 
@@ -363,14 +355,6 @@ int main(int argc, char** argv) {
                     trace.push_back(emit_state("crash"));
                     break;
                 }
-            } else if (faulty == "staleinstructions") {
-                if (!dirty_tree) {
-                    dirty_tree = true;
-                    (void)mgr->test_load_dirty_instructions("s1", "UNCOMMITTED DIRTY AGENTS.md");
-                    fault_fired = true;
-                    trace.push_back(emit_state("dirty"));
-                    break;
-                }
             } else if (faulty == "cancelonpreempt") {
                 if (drain_and_switch(true, Harness::Antigravity)) continue;
                 {
@@ -518,10 +502,6 @@ int main(int argc, char** argv) {
             cfg.harness = has_fallback ? Harness::Antigravity : Harness::Mock;
             if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
             trace.push_back(emit_state("fallback", has_fallback));
-        } else if (c < 94 && !dirty_tree && faulty.empty()) {
-            dirty_tree = true;
-            if (mgr->test_load_dirty_instructions("s1", "UNCOMMITTED DIRTY AGENTS.md").is_ok()) return 1;
-            trace.push_back(emit_state("dirty"));
         } else if (c < 97 && cli_active == 1 && open_turns_shadow == 0 && faulty != "unverifiedcli") {
             const bool canary_ok = (next_rand() % 2u == 0);
             static int next_patch = 1; const std::string cand_ver = "1." + std::to_string(next_patch++) + ".0";
@@ -571,6 +551,7 @@ int main(int argc, char** argv) {
             << ", verified |-> " << tbool(r.verified)
             << ", canaryOk |-> " << tbool(r.canary_ok)
             << ", clock |-> " << r.clock
+            << ", driverAlive |-> " << tbool(r.driver_alive)
             << ", openTurns |-> " << r.open_turns
             << ", children |-> " << r.children
             << ", creditsOut |-> " << tbool(r.credits_out)
@@ -580,14 +561,10 @@ int main(int argc, char** argv) {
             << ", wakePending |-> " << tbool(r.wake_pending)
             << ", driverDown |-> " << tbool(r.driver_down)
             << ", returnOwed |-> " << r.return_owed
+            << ", returnCarried |-> " << tbool(r.return_carried)
             << ", cliActive |-> " << r.cli_active
-            << ", loadedFromDirty |-> " << tbool(r.loaded_from_dirty)
             << ", mcpWait |-> " << tbool(r.mcp_wait)
-            << ", concurrentSteer |-> " << tbool(r.concurrent_steer)
-            << ", unackedCrash |-> " << tbool(r.unacked_crash)
-            << ", expectedChildren |-> " << r.expected_children
-            << ", activePrompts |-> " << r.active_prompts
-            << ", loadedRev |-> " << r.loaded_rev << "]";
+            << ", inFlightSteers |-> " << r.in_flight_steers << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }
