@@ -224,7 +224,6 @@ Status BusEngine::migrate_legacy() {
         if (!snap.legacy_bytes.empty()) {
             if (const Status ds = decode_state(snap.legacy_bytes, legacy_st); !ds.ok) return ds;
         }
-        if (legacy_st.read_only) return Status::Ok();
         KeyedDelta delta = build_keyed_delta(KeyedSnapshot{}, legacy_st, true);
         if (fault_ == BusFault::MigrateDrop && !legacy_st.messages.empty()) {
             delta.msg_puts.erase(legacy_st.messages.back().id);
@@ -293,6 +292,9 @@ Status BusEngine::init_home(std::string server_guid, std::string epoch) {
     }
     std::lock_guard<std::mutex> lock(mu_);
     return mutate([&](BusState& st) {
+        if (!st.server_guid.empty() && st.read_only) {
+            return Status::Refused("read_only", "read-only home cannot be re-initialized", "open writable store");
+        }
         st.server_guid = ascii_lower(server_guid);
         st.epoch = epoch;
         st.read_only = false;

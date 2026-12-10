@@ -183,11 +183,157 @@ void test_legacy_single_blob_atomic_migration() {
     }
 }
 
+
+void test_unified_engine_open_migrates_writable_and_readonly_legacy_stores() {
+    using namespace nexus::app;
+    const std::string orig_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+    const std::string other_guid = "0193a6f2-4c1e-7d3b-9a52-999999999999";
+
+    auto make_legacy_blob = [&](bool make_readonly_retired) -> std::string {
+        bus::MemoryStoreBackend mem;
+        bus::ManualClock clk(1796000000000ULL);
+        bus::BuiltinSecretScanner sc;
+        bus::NullWakeSink sk;
+        bus::BusEngine seed(mem, clk, sc, sk);
+        CHECK(seed.init_home(orig_guid).ok);
+        CHECK(seed.add_ai("emma").ok);
+        CHECK(seed.add_ai("rowan").ok);
+        std::uint64_t e1 = 0, r1 = 0;
+        CHECK(seed.open_session("emma", e1).ok);
+        CHECK(seed.open_session("rowan", r1).ok);
+        for (int i = 0; i < 2; ++i) {
+            bus::SendRequest req;
+            req.from_session = e1;
+            req.to = "rowan";
+            req.subject = "eng-leg-" + std::to_string(i);
+            req.body = "body-" + std::to_string(i);
+            CHECK(seed.send(req).status.ok);
+        }
+        bus::ScheduleRequest sreq;
+        sreq.from_session = e1;
+        sreq.author_ai = "emma";
+        sreq.to = "rowan";
+        sreq.subject = "eng-wake";
+        sreq.body = "wake-body";
+        sreq.in = "5m";
+        CHECK(seed.schedule(sreq).status.ok);
+        bus::BoardPostRequest breq;
+        breq.author_ai = "emma";
+        breq.to_ai = "rowan";
+        breq.text = "eng-board";
+        CHECK(seed.board_post(breq).status.ok);
+        if (make_readonly_retired) {
+            CHECK(seed.retire_home().ok);
+        }
+        return bus::encode_state(seed.snapshot());
+    };
+
+    // Case A: Writable legacy bus_state/primary -> UnifiedServerEngine::open() migrates & deletes legacy blob.
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "nexus_bus_per_rec_unified_rw";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir / "store", ec);
+
+        const std::string blob = make_legacy_blob(false);
+        {
+            auto fs = store::make_os_fs();
+            std::unique_ptr<store::Store> st;
+            store::OpenOptions opts;
+            opts.create_if_missing = true;
+            CHECK(store::Store::open(*fs, (dir / "store").string(), opts, st).is_ok());
+            CHECK(st->transact([&](store::Transaction& tx) {
+                return tx.put("bus_state", "primary", to_bytes(blob));
+            }).is_ok());
+            (void)st->close();
+        }
+
+        engine::EngineConfig cfg;
+        cfg.state_dir = dir.string();
+        cfg.server_guid = other_guid;
+        {
+            engine::UnifiedServerEngine eng(cfg);
+            CHECK(eng.open().ok());
+            const bus::BusState snap = eng.bus().snapshot();
+            CHECK(snap.server_guid == orig_guid);
+            CHECK(!snap.read_only);
+            CHECK(snap.messages.size() == 2);
+            CHECK(snap.wakes.size() == 1);
+            CHECK(snap.board.size() == 1);
+            store::Record rec;
+            CHECK(!eng.store().get_into("bus_state", "primary", rec));
+            CHECK(eng.store().get_into("bus.meta", "state", rec));
+            CHECK(eng.store().list("bus.msg").size() == 2);
+            eng.close();
+        }
+        // Reopen cleanly after migration.
+        {
+            engine::UnifiedServerEngine eng2(cfg);
+            CHECK(eng2.open().ok());
+            const bus::BusState snap2 = eng2.bus().snapshot();
+            CHECK(snap2.server_guid == orig_guid);
+            CHECK(snap2.messages.size() == 2);
+            CHECK(snap2.wakes.size() == 1);
+            CHECK(snap2.board.size() == 1);
+            eng2.close();
+        }
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    // Case B: read_only / retired legacy bus_state/primary -> UnifiedServerEngine::open() MUST preserve
+    // original server_guid, read_only=true, retired=true, delete legacy blob, and still refuse writes!
+    {
+        const auto dir = std::filesystem::temp_directory_path() / "nexus_bus_per_rec_unified_ro";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir / "store", ec);
+
+        const std::string blob = make_legacy_blob(true);
+        {
+            auto fs = store::make_os_fs();
+            std::unique_ptr<store::Store> st;
+            store::OpenOptions opts;
+            opts.create_if_missing = true;
+            CHECK(store::Store::open(*fs, (dir / "store").string(), opts, st).is_ok());
+            CHECK(st->transact([&](store::Transaction& tx) {
+                return tx.put("bus_state", "primary", to_bytes(blob));
+            }).is_ok());
+            (void)st->close();
+        }
+
+        engine::EngineConfig cfg;
+        cfg.state_dir = dir.string();
+        cfg.server_guid = other_guid;
+        {
+            engine::UnifiedServerEngine eng(cfg);
+            CHECK(eng.open().ok());
+            const bus::BusState snap = eng.bus().snapshot();
+            CHECK(snap.server_guid == orig_guid);
+            CHECK(snap.read_only);
+            CHECK(snap.retired);
+            CHECK(snap.messages.size() == 2);
+            store::Record rec;
+            CHECK(!eng.store().get_into("bus_state", "primary", rec));
+            CHECK(eng.store().get_into("bus.meta", "state", rec));
+            bus::SendRequest req;
+            req.from_ai = "emma";
+            req.to = "rowan";
+            req.subject = "blocked";
+            req.body = "must refuse";
+            const auto rc = eng.bus().send(req);
+            CHECK(!rc.status.ok && rc.status.code == "read_only");
+            eng.close();
+        }
+        std::filesystem::remove_all(dir, ec);
+    }
+}
+
 }  // namespace
 
 int main() {
     test_o1_per_record_writes_in_a2_store();
     test_legacy_single_blob_atomic_migration();
+    test_unified_engine_open_migrates_writable_and_readonly_legacy_stores();
     std::printf("app_engine_bus_per_record_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

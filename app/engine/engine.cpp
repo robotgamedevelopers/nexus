@@ -649,7 +649,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
     bus::KeyedSnapshot existing_bus;
     (void)bus_backend_->load_keyed(existing_bus);
-    if (!existing_bus.has_meta) {
+    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
         if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
