@@ -28,18 +28,18 @@ if(NEXUS_EMBED_TESTS)
     target_link_libraries(embed_functional_test PRIVATE nexus_static ${CMAKE_DL_LIBS})
     target_compile_options(embed_functional_test PRIVATE ${embed_test_warnings})
     target_compile_definitions(embed_functional_test PRIVATE
-        NEXUS_SHARED_PATH="$<TARGET_FILE:nexus>"
+        NEXUS_SHARED_PATH="$<TARGET_FILE:nexus_embed_shared>"
         FAKE_HARNESS_PATH="$<TARGET_FILE:embed_fake_harness>")
-    add_dependencies(embed_functional_test nexus embed_fake_harness)
+    add_dependencies(embed_functional_test nexus_embed_shared embed_fake_harness)
     add_test(NAME embed_functional COMMAND embed_functional_test)
     set_tests_properties(embed_functional PROPERTIES LABELS functional TIMEOUT 300)
 
     # libnexus exports exactly its two entry points.
-    add_test(NAME embed_exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:nexus> -DAPPLE=${APPLE}
+    add_test(NAME embed_exports COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:nexus_embed_shared> -DAPPLE=${APPLE}
                                         -P ${PROJECT_SOURCE_DIR}/cmake/check_exports.cmake)
     set_tests_properties(embed_exports PROPERTIES LABELS unit TIMEOUT 60)
 
     # The example launcher, run against the built library in its self-test mode (no CLI).
-    add_test(NAME embed_fake_launcher COMMAND nexus_fake_launcher --lib $<TARGET_FILE:nexus> --self-test)
+    add_test(NAME embed_fake_launcher COMMAND nexus_fake_launcher --lib $<TARGET_FILE:nexus_embed_shared> --self-test)
     set_tests_properties(embed_fake_launcher PROPERTIES LABELS functional TIMEOUT 120)
 endif()

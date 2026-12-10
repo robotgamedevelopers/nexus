@@ -141,7 +141,8 @@ jobs:
           models=(NEXUS_CORE_MODELS NEXUS_APP_MODELS NEXUS_WALL_MODELS APP_DRIVERS_MODELS APP_UI_KIT_MODELS
                   NEXUS_APP_BUS_MODELS APP_WINDOW_MODELS NEXUS_USERS_MODELS APP_SYNC_MODELS NEXUS_APP_JOBS_MODELS
                   NEXUS_STARLARK_MODELS NEXUS_APP_EDGES_MODELS APP_MIGRATION_MODELS NEXUS_VAULT_MODELS APP_STORE_MODELS
-                  NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
+                  NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS
+                  NEXUS_EMBED_MODELS)
           # Every *_MODELS option in the tree is in the list above: one added without it fails here, by name.
           for option in $(grep -rhoE 'option\([A-Z_]+_MODELS' --include=CMakeLists.txt core app game | sed 's/option(//' | sort -u); do
             case " ${models[*]} " in *" $option "*) ;; *) echo "::error::$option is not turned on by v2-models"; exit 1 ;; esac

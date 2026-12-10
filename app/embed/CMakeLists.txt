@@ -1,9 +1,9 @@
 # app/embed: libnexus, the embeddable AI library a game's launcher loads at run time (dlopen / LoadLibrary) to run
 # AIs whose only tools are the game's (include/nexus_host.h). Linux and macOS; Windows has no game-only mode yet.
 #
-#   nexus          SHARED  libnexus.so / libnexus.dylib: the product. Exports nexus_abi_version and nexus_get_api
+#   nexus_embed_shared  SHARED  libnexus.so / libnexus.dylib: the product. Exports nexus_abi_version and nexus_get_api
 #                          only; every other symbol is hidden, and the C++ runtime is not part of its ABI.
-#   nexus_static   STATIC  the same objects, for this directory's tests only
+#   nexus_static        STATIC  the same objects, for this directory's tests only
 #   nexus_fake_launcher    the example: a tiny launcher that dlopens libnexus and fakes the game DLL's interface
 #
 # Standalone, like app/drivers: cmake -S app/embed -B build/embed && cmake --build build/embed && ctest -L unit
@@ -28,7 +28,7 @@ else()
 endif()
 option(NEXUS_EMBED_TESTS "Build and register app/embed unit and functional tests" ${tests_default})
 option(NEXUS_EMBED_MODELS "Register app/embed TLA+ model and trace checks (requires java and TLA2TOOLS_JAR)" OFF)
-option(NEXUS_EMBED_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
+option(NEXUS_EMBED_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" ${NEXUS_TLC_UNCAPPED})
 
 set(nexus_embed_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 
@@ -64,17 +64,17 @@ target_compile_options(nexus_embed_objects PRIVATE ${nexus_embed_warnings})
 set_target_properties(nexus_embed_objects PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
                                                      VISIBILITY_INLINES_HIDDEN ON)
 
-add_library(nexus SHARED $<TARGET_OBJECTS:nexus_embed_objects>)
-target_link_libraries(nexus PRIVATE nexus_app_drivers Threads::Threads)
-set_target_properties(nexus PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
+add_library(nexus_embed_shared SHARED $<TARGET_OBJECTS:nexus_embed_objects>)
+target_link_libraries(nexus_embed_shared PRIVATE nexus_app_drivers Threads::Threads)
+set_target_properties(nexus_embed_shared PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
                                        VISIBILITY_INLINES_HIDDEN ON OUTPUT_NAME nexus)
 if(APPLE)
-    target_link_options(nexus PRIVATE "LINKER:-exported_symbol,_nexus_abi_version"
+    target_link_options(nexus_embed_shared PRIVATE "LINKER:-exported_symbol,_nexus_abi_version"
                                       "LINKER:-exported_symbol,_nexus_get_api")
 else()
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nexus.map"
          "{ global: nexus_abi_version; nexus_get_api; local: *; };\n")
-    target_link_options(nexus PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_BINARY_DIR}/nexus.map"
+    target_link_options(nexus_embed_shared PRIVATE "LINKER:--version-script=${CMAKE_CURRENT_BINARY_DIR}/nexus.map"
                                       "LINKER:--no-undefined" "LINKER:--exclude-libs,ALL")
 endif()
 
@@ -87,7 +87,7 @@ add_executable(nexus_fake_launcher examples/fake_launcher.c)
 target_include_directories(nexus_fake_launcher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nexus_fake_launcher PRIVATE ${CMAKE_DL_LIBS})
 target_compile_options(nexus_fake_launcher PRIVATE -Wall -Wextra -Wpedantic -Werror)
-add_dependencies(nexus_fake_launcher nexus)
+add_dependencies(nexus_fake_launcher nexus_embed_shared)
 
 if(NEXUS_EMBED_TESTS OR NEXUS_EMBED_MODELS)
     enable_testing()
