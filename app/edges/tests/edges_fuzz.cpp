@@ -105,6 +105,12 @@ int main() {
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*a*a*a*a*a*a*a*a*a*a*a*a*b",
         "../../../../etc/passwd",
         "-bad-git-ref",
+        // libFuzzer find, base64 0nUuLw==: path "\xd2u", pattern "./" normalized to "" and hit pat.back().
+        "\xd2u./",
+        "././",
+        "/",
+        "app/edges//",
+        "a/./b/",
     };
     for (const char* s : kSeeds) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s));
