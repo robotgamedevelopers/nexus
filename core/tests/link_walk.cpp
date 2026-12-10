@@ -137,14 +137,19 @@ int main(int argc, char** argv) {
     WalkEndpoint c_sock(wire, true), s_sock(wire, false);
 
     link::SessionOptions c_opts;
+    link::MemoryEpochStore c_opts_epochs;
+    c_opts.epochs = &c_opts_epochs;
     c_opts.role = link::Role::client;
     c_opts.peer = wire.server_ep;
     c_opts.initial_rto_ms = 200;
     c_opts.max_rto_ms = 1000;
     c_opts.heartbeat_ms = 500;
     c_opts.outage_threshold_ms = 1500;
+    c_opts.counter_bits = 16;  // sequences stay inside TLC's 32-bit integers: epoch << 16 | counter
 
     link::SessionOptions s_opts = c_opts;
+    link::MemoryEpochStore s_epochs;
+    s_opts.epochs = &s_epochs;
     s_opts.role = link::Role::server;
     s_opts.peer = link::Endpoint{};
     RxCounter server_rx;

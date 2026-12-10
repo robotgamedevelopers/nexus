@@ -25,7 +25,8 @@ const char* const executable_name = "core";
 const char* const boot_name = "boot";
 #endif
 const std::size_t max_build = std::size_t(256) << 20;  // a build or launcher past this is refused
-volatile std::sig_atomic_t g_stop = 0; void on_stop_signal(int) { g_stop = 1; }
+volatile std::sig_atomic_t g_stop = 0;
+void on_stop_signal(int) { g_stop = 1; }
 
 class SystemClock : public Clock {
 public: std::int64_t now_ms() override {
@@ -212,7 +213,8 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         Status ks = process.kill_group(), ws = process.wait(st_out); return !ks.ok() ? ks : ws;
     };
     auto finish = [&](const std::string& id) {
-        bool done = false; Status r;
+        bool done = false;
+        Status r;
         while (!done && !g_stop) { if (!(r = process.poll(done, ended)).ok()) { return r; } if (!done) { clock.sleep_ms(options.poll_ms); } }
         if (!done) { r = reap_child(ended, true); } return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
     };

@@ -60,8 +60,8 @@ struct CachedLinkCiphers {
     nexus::core::link::Aes256OcbCipher rx_s;
     nexus::core::link::Aes256OcbCipher tx_c_dir0;
     nexus::core::link::Aes256OcbCipher tx_c_dir1;
-    std::uint64_t seq0 = 1;
-    std::uint64_t seq1 = 1;
+    std::uint64_t seq0 = std::uint64_t{1} << link::kCounterBits;  // epoch 1 (link.h's layout): epoch 0 is at the floor
+    std::uint64_t seq1 = std::uint64_t{1} << link::kCounterBits;
     bool ready = false;
 
     void ensure_init() {
@@ -139,7 +139,9 @@ inline void fuzz_link_packet_one(const std::uint8_t* data, std::size_t size) {
     const Role role = (flags & 1u) ? Role::server : Role::client;
     const std::uint64_t peer_dir_bit = (role == Role::client) ? (std::uint64_t{1} << 63) : 0ULL;
 
+    MemoryEpochStore epochs;
     SessionOptions opts;
+    opts.epochs = &epochs;
     opts.role = role;
     opts.peer = {"127.0.0.1", 40001};
     opts.max_fragment_payload = 128u + (r.u8() % 972u);
@@ -150,7 +152,7 @@ inline void fuzz_link_packet_one(const std::uint8_t* data, std::size_t size) {
     Aes256OcbCipher& rx_cipher = (role == Role::client) ? ciphers.rx_c : ciphers.rx_s;
     Aes256OcbCipher& tx_cipher = (peer_dir_bit != 0) ? ciphers.tx_c_dir1 : ciphers.tx_c_dir0;
     std::uint64_t& tx_seq = (peer_dir_bit != 0) ? ciphers.seq1 : ciphers.seq0;
-    if (tx_seq > (std::uint64_t{1} << 60)) tx_seq = 1;  // unreachable in practice, keeps monotonic
+    if (tx_seq > (std::uint64_t{1} << 60)) tx_seq = std::uint64_t{1} << kCounterBits;  // unreachable in practice
 
     MockLinkClock clock;
     MockLinkTransport transport;

@@ -92,6 +92,10 @@ int main(int argc, char** argv) {
     std::uint64_t s1 = 0, s2 = 0;
     if (!engine->open_session("a", s1, {}, "local", true).ok) return 1;
     if (!engine->open_session("b", s2, {}, "local", false).ok) return 1;
+    // Tabs {3, 4}: two more sessions of a, without mail, that the walk closes (AppBus CloseTab).
+    std::uint64_t t3 = 0, t4 = 0;
+    if (!engine->open_session("a", t3, "tab3").ok || t3 != 3) return 1;
+    if (!engine->open_session("a", t4, {}).ok || t4 != 4) return 1;
 
     walk::Random rng(args.seed);
     std::vector<std::string> msg_ids;
@@ -103,7 +107,7 @@ int main(int argc, char** argv) {
     auto snapshot_rec = [&](std::string op, bool obs, int sess = 0, std::vector<int> msgs = {},
                             std::string ai = "a", std::string duty_val = "on",
                             std::string key_val = "k1", std::string note_val = "none",
-                            std::string override_stage = {}) {
+                            std::string override_stage = {}, int tab = 0) {
         const BusState st = engine->snapshot();
         auto find_msg_stage = [&](int m_index) -> std::string {
             if (!override_stage.empty()) return override_stage;
@@ -121,6 +125,11 @@ int main(int argc, char** argv) {
             if (w.author_ai == "a" && w.key == "k1") ++sa;
             if (w.author_ai == "b" && w.key == "k1") ++sb;
         }
+        bool arch3 = false, arch4 = false;
+        for (const auto& se : st.sessions) {
+            if (se.id == t3) arch3 = se.archived;
+            if (se.id == t4) arch4 = se.archived;
+        }
         std::size_t takers = 0;
         if (note_val != "none" && real_note_id.count(note_val)) {
             const std::string& rid = real_note_id.at(note_val);
@@ -129,18 +138,19 @@ int main(int argc, char** argv) {
             }
         }
         const std::string rep_stage = msgs.empty() ? "unused" : find_msg_stage(msgs.front());
-        char buf[640];
+        char buf[768];
         std::snprintf(buf, sizeof(buf),
                       "[op |-> \"%s\", observed |-> %s, sess |-> %d, msgs |-> %s, ai |-> \"%s\", "
                       "duty |-> \"%s\", key |-> \"%s\", note |-> \"%s\", "
                       "msg_count |-> %zu, msg_stage |-> \"%s\", duty_a |-> \"%s\", duty_b |-> \"%s\", "
-                      "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu]",
+                      "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu, "
+                      "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s]",
                       op.c_str(), walk::boolean(obs).c_str(), sess, set_literal(msgs).c_str(), ai.c_str(),
                       duty_val.c_str(), key_val.c_str(), note_val.c_str(),
                       st.messages.size(), rep_stage.c_str(),
                       duty_str(da), duty_str(db),
                       walk::boolean(turn_open[1]).c_str(), walk::boolean(turn_open[2]).c_str(),
-                      sa, sb, takers);
+                      sa, sb, takers, tab, walk::boolean(arch3).c_str(), walk::boolean(arch4).c_str());
         records.emplace_back(buf);
     };
 
@@ -172,6 +182,15 @@ int main(int argc, char** argv) {
                     continue;
                 }
             }
+        }
+
+        // Close the tabs at fixed steps, off the random stream so the rest of the walk is unchanged: 3, then 4,
+        // then 3 again (a repeat close is a no-op), each observed so Matches checks no close revives the other.
+        if (step == args.steps / 4 || step == args.steps / 2 || step == (3 * args.steps) / 4) {
+            const std::uint64_t tab = step == args.steps / 2 ? t4 : t3;
+            if (!engine->archive_session(tab).ok) return 1;
+            snapshot_rec("close_tab", true, 0, {}, "a", "on", "k1", "none", {}, static_cast<int>(tab));
+            continue;
         }
 
         const unsigned op = rng.below(10);

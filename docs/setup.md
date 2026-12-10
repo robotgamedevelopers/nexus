@@ -110,6 +110,7 @@ brings an older one up).
 ```sh
 git clone https://github.com/robotgamedevelopers/nexus.git
 cd nexus
+# Builds unified Nexus v2 (core + app + game) on branch v2; pass -DNEXUS_V1_LEGACY=ON for the legacy v1 tree
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j "$(sysctl -n hw.ncpu)"
 ```
@@ -232,7 +233,8 @@ On a desktop, with the window:
 ```sh
 git clone https://github.com/robotgamedevelopers/nexus.git
 cd nexus
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=ON
+# Legacy v1 Linux desktop window (omit -DNEXUS_V1_LEGACY=ON and -DNEXUS_WINDOW=ON on v2 for the unified v2 build)
+cmake -S . -B build -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=ON
 cmake --build build -j "$(nproc)"
 ```
 
@@ -353,7 +355,8 @@ neither):
 ```powershell
 git clone https://github.com/robotgamedevelopers/nexus.git C:\src\nexus
 cd C:\src\nexus
-cmake -S . -B build -A x64
+# Legacy v1 Windows client (on v2, configure standalone layers with `cmake -S core` / `cmake -S app`)
+cmake -S . -B build -A x64 -DNEXUS_V1_LEGACY=ON
 cmake --build build --config Release --parallel
 ```
 
@@ -381,7 +384,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 git clone https://github.com/robotgamedevelopers/nexus.git ~/nexus
 cd ~/nexus
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+# Legacy v1 WSL2 server (omit -DNEXUS_V1_LEGACY=ON on v2 for the unified v2 build)
+cmake -S . -B build -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j "$(nproc)"
 ```
 
