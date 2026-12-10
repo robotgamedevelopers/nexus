@@ -30,7 +30,6 @@ struct RedactScratch {
 class Redactor {
 public:
     explicit Redactor(RedactorConfig cfg = {});
-    Redactor(const Redactor& o) : cfg_(o.cfg_), table_(o.snapshot()) {}
     ~Redactor();
 
     void add_secret(std::string_view name, const SecretBytes& value);

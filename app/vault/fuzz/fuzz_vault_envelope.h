@@ -90,8 +90,8 @@ inline void fuzz_vault_envelope_one(const std::uint8_t* data, std::size_t size) 
     }
 
     // Mode 3: Redactor & StreamRedactor parity on cached rules + fuzz dynamic secrets + chunk splits.
-    static const Redactor kCachedRedactor = []() {
-        Redactor r;
+    static const Redactor& kCachedRedactor = []() -> const Redactor& {
+        static Redactor r;
         r.add_secret_view("STATIC_SEC", "super-secret-vault-fuzz-token-01");
         return r;
     }();
