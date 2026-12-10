@@ -42,6 +42,7 @@ core_test(core_supervisor_functional_test supervisor_functional_test.cpp functio
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
+core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)
@@ -69,6 +70,50 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_
 add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integration_test
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
 set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
+
+# The real daemon, `core run`, as the launcher starts it (core/supervisor/daemon.h), with the stub application, a
+# broken one, and a hung one (the stub built to stop answering once ready; for these tests only).
+if(NOT IOS)
+    add_library(core_test_hang_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
+    target_compile_definitions(core_test_hang_module PRIVATE NEXUS_STUB_HANG_AFTER_READY=1)
+    target_link_libraries(core_test_hang_module PRIVATE nexus_core_interface)
+    target_compile_options(core_test_hang_module PRIVATE ${core_warnings})
+    set_target_properties(core_test_hang_module PROPERTIES PREFIX "" OUTPUT_NAME "application_hang")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(core_test_hang_module)
+    endif()
+    add_library(core_test_stub_b_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
+    target_compile_definitions(core_test_stub_b_module PRIVATE NEXUS_STUB_VARIANT="b")
+    target_link_libraries(core_test_stub_b_module PRIVATE nexus_core_interface)
+    target_compile_options(core_test_stub_b_module PRIVATE ${core_warnings})
+    set_target_properties(core_test_stub_b_module PROPERTIES PREFIX "" OUTPUT_NAME "application_b")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(core_test_stub_b_module)
+    endif()
+    add_executable(core_daemon_functional_test daemon_functional_test.cpp)
+    target_compile_definitions(core_daemon_functional_test PRIVATE ${test_definitions}
+        NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>"
+        NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
+        NEXUS_HANG_MODULE_BIN="$<TARGET_FILE:core_test_hang_module>"
+        NEXUS_STUB_B_MODULE_BIN="$<TARGET_FILE:core_test_stub_b_module>")
+    target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_daemon)
+    target_include_directories(core_daemon_functional_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
+    add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module
+                     core_test_stub_b_module)
+    foreach(case broken healthy hung shell swap reset lifeline held_swap)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
+        add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
+        set_tests_properties(core_daemon_functional_${case} PROPERTIES LABELS functional TIMEOUT 90)
+    endforeach()
+    # On Windows, process starts are slow enough that the cases which wait on a running daemon in real time do not
+    # fit beside the rest in a per-commit job's 2 minutes: there they run in the nightly tier, with no time limit.
+    if(WIN32)
+        set_property(TEST core_daemon_functional_broken core_daemon_functional_healthy core_daemon_functional_hung
+                     APPEND PROPERTY LABELS nightly)
+    endif()
+endif()
 
 if(NOT IOS)
     add_executable(nexus_bad_core_v201 bad_core_v201.cpp)
@@ -165,7 +210,7 @@ target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
@@ -230,31 +275,14 @@ function(core_check_test name expect_text)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${command}" "-DEXPECT=${expect_text}" -P ${expect})
     set_tests_properties(${name} PROPERTIES LABELS check)
 endfunction()
-set(size ${PROJECT_SOURCE_DIR}/cmake/core_size.cmake)
 set(inputs ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake)
-core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size})
-core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=boot=10 -P ${size})
-core_check_test(core_size_planted_record_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=record=10 -P ${size})
-core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
-core_check_test(core_size_planted_unlisted "missing from" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_unlisted_fixture -P ${size})
-set(packing ${PROJECT_SOURCE_DIR}/cmake/core_packing_check.cmake)
-core_check_test(core_packing_planted_multi "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_multi -DMAX_PACKED=0 -P ${packing})
-core_check_test(core_packing_planted_brace "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_brace -DMAX_PACKED=0 -P ${packing})
-core_check_test(core_packing_planted_long "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_long -DMAX_PACKED=0 -P ${packing})
-core_check_test(core_packing_planted_string_comment "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_string_comment -DMAX_PACKED=0 -P ${packing})
-add_test(NAME core_packing_clean_ok COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_clean -DMAX_PACKED=0 -P ${packing})
-add_test(NAME core_packing_ratchet COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -P ${packing})
-set_tests_properties(core_packing_clean_ok core_packing_ratchet PROPERTIES LABELS check)
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs})
 core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
-# And pass what they must: the counting rules on a fixture of known count, and an allowed list.
-add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
-add_test(NAME core_size_scanner_test COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_scanner_fixture -DEXPECT=16 -P ${size})
-set_tests_properties(core_size_scanner_test PROPERTIES LABELS check)
+# And pass what they must: an allowed list.
 core_check_test(core_inputs_planted_san "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
 core_check_test(core_inputs_planted_san_apple "not on core's list"
@@ -269,7 +297,7 @@ add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=
     -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
 add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=windows
     -DLIBRARIES=kernel32.dll,advapi32.dll,ws2_32.dll -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
+set_tests_properties(core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")

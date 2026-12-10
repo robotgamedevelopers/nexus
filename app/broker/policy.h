@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <string>
@@ -99,15 +100,21 @@ private:
     const PolicyEvaluator* hook_ = nullptr;
 };
 
+void strip_control_and_bidi(std::string& text);
+
 class DefaultSecretRedactor final : public SecretRedactor {
 public:
+    using ScrubFn = std::function<std::string(std::string_view)>;
+
     ~DefaultSecretRedactor() override;
+    void set_scrubber(ScrubFn fn);
     void register_secret(std::string value) override;
     std::string redact(std::string_view input) const override;
 
 private:
     mutable std::mutex mu_;
     std::vector<std::string> secrets_;
+    ScrubFn scrubber_;
 };
 
 }  // namespace nexus::app::broker

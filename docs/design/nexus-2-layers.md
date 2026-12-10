@@ -4,7 +4,7 @@ Status: **proposed, to be settled with Glenn.** Drafted 2026-12-04 on `v2`, besi
 [nexus-2.md](nexus-2.md). Each layer stands only on the layers below it (and on core's layer 6, the interface); each
 is secured before the next starts, by the same bar as core: a TLA+ model bound to the code by trace checks in CI,
 reversed witnesses, a layout model where it does index arithmetic, tests on a real store including every refusal, a
-second reader's probes, then locked with Glenn. Line estimates are non-blank lines of the layer's own code at 2.0. Terminology (Glenn, 2026-12-06): *"I would like to say that the application layer is the engine. The scripting layer is the game. The core is the kernel."*
+second reader's probes, then locked with Glenn. Terminology (Glenn, 2026-12-06): *"I would like to say that the application layer is the engine. The scripting layer is the game. The core is the kernel."*
 
 Scope (Glenn, 2026-12-04): "We do our whole security roadmap, in v2." / "nexus becomes secure. v2." / "plus the whole
 integration of nova-tools/nova-sprint, reimplemented from scratch inside application layer and scripting layer (with
@@ -13,35 +13,35 @@ the wall blocking an AI's own ssh and shell, and an MCP ssh tool that logs in as
 
 ## Application layer — the engine (C++ on Prax)
 
-| # | layer | owns | lines |
-|---|---|---|---|
-| A1 | Application runtime | `application.dylib` for both sides (`app server`, `app window`); core interface client (hello, ready, heartbeat, handover, channels, process requests); the manifest (interface major.minor, Core/Engine/Interface versions for `nexus_version`, record versions read); `build_unit_app_inputs` | 1,500 |
-| A2 | Store | journal, snapshot, versioned records with history, additive-only record changes, **transactions over several records**, watches; reads 1.0 stores (`0xA9`–`0xAE`, `credits` book, `ui-layer.json`); replaces PostgreSQL and Redis | 4,500 |
-| A3 | Vault | the C++ vault reading today's vaults, post-quantum recipients only, one seat per AI, per-AI ssh, signing and service (`bsky`, `mail`, `discord`) credentials held strictly per AI, a seat mismatch fails loudly with the fix, secrets handed over by name only (no non-admin `secrets.exec`), key shapes redacted from tool results | 3,000 |
-| A4 | AI users | admin or sandboxed, the user's choice per AI (defaults: the first AI admin, every other sandboxed); an admin runs as the person's login, nexus creates each sandboxed AI's user; one privileged verb adds a user and runs a program as it; the server launches each AI as its user | 1,500 |
-| A5 | Wall | per-AI and per-child sandbox (Seatbelt, Landlock): own home and per-AI tmp (`--read-dir`/`--write-dir`/`--keep-out`/`--deny-write`, `wallFloor`, Linux `--dial-fd`), `codex_socket_root` in `~/.nexus/git`, no ssh program, keys, agent socket (`SSH_AUTH_SOCK` stripped) or credential helpers, no shell outside the wall; egress allow-list; primary push guard; no secret in env or argv | 3,000 |
-| A6 | Jobs and timers | programs run in a wall as held processes (core layer 5) and tracked driver job trees (`ended-work`, `EndedWork.tla`), exit status, logs, cancel; repeating timers (`every` `5m`–`30d`) and ticks; housekeeping (`housekeep-run`, PID adoption, `openat`/`O_NOFOLLOW`, `mdworker` exclusion); the ledger of owned work; reserve slots (nova-reserve); one audit log | 2,000 |
-| A7 | Broker and MCP host | the MCP server and tool registry (unbounded `timeoutSeconds`, `nexus_version`, `nexus_ui`, `nexus_health`); **`nexus_ssh` as the calling AI with its own key** (exec, put, get, long jobs in ledger), onward hops as itself; pure C++ (`X25519MLKEM768` TLS, zero Python) `nexus_bsky`, `nexus_mail` and `nexus_discord`; GitHub (`SEC-02` blocks) through one central login config; policy per AI and per child; every call audited | 3,500 |
-| A8 | Drivers and sessions | the Claude driver and the Codex, Antigravity (`useG1Credits`, `--cli_dir_name=.`, 24h sweep), Grok and Muse drivers in C++, sessions, wake (`resetAt` auto-wakeup, `0%` `adminStart` guard), `SessionMeter`, `ended-work` delivery, separate `turnOpen`/children state, `/usage`/`/agents`/`/update`, AI memory, vendor CLIs kept up to date | 7,000 |
-| A9 | Bus | named inboxes, durable delivery with receipts and send times, collaborator availability pushes (`blocked`, `0%`, `immediate` coalesce bypass, `reliesOn`, landed delivery, `LedgerView::unavailable` restore), wake through A8, a secret scan on every message; replaces nova-bus and hooks | 2,500 |
-| A10 | Sync | records to the window over core's channels (`Nexus.schema` `kSchemaBuild`, `Hello.version`), original-resolution image `sync.blob` delivery to remote windows (`#1098`), `ui-layer.json` live sync, handover state (`resetAt`/availability/`ended-work`), the window's copy of the store | 12,000 |
-| A11 | Window application | the Prax shell, tab strip and groups, AI and terminal tabs, inline image quoting, original-resolution `Copy Image` & rich/plain mixed clipboard copy (`#1098`), the view kit dashboards and new apps are drawn with, client lock | 30,000 |
-| A12 | Work edges | git (clone, branch, push), the forge (PR, CI status, merge), a headless application server on each bench running dealt work, the plays runner | 3,000 |
-| A13 | Starlark host | starlark-rust in both hosts; the capability API below; bounded steps and time; trace events for TLC; live reload, last good, under 100 ms save to screen | 3,000 |
+| # | layer | owns |
+|---|---|---|
+| A1 | Application runtime | `application.dylib` for both sides (`app server`, `app window`); core interface client (hello, ready, heartbeat, handover, channels, process requests); the manifest (interface major.minor, Core/Engine/Interface versions for `nexus_version`, record versions read); `build_unit_app_inputs` |
+| A2 | Store | journal, snapshot, versioned records with history, additive-only record changes, **transactions over several records**, watches; reads 1.0 stores (`0xA9`–`0xAE`, `credits` book, `ui-layer.json`); replaces PostgreSQL and Redis |
+| A3 | Vault | the C++ vault reading today's vaults, post-quantum recipients only, one seat per AI, per-AI ssh, signing and service (`bsky`, `mail`, `discord`) credentials held strictly per AI, a seat mismatch fails loudly with the fix, secrets handed over by name only (no non-admin `secrets.exec`), key shapes redacted from tool results |
+| A4 | AI users | admin or sandboxed, the user's choice per AI (defaults: the first AI admin, every other sandboxed); an admin runs as the person's login, nexus creates each sandboxed AI's user; one privileged verb adds a user and runs a program as it; the server launches each AI as its user |
+| A5 | Wall | per-AI and per-child sandbox (Seatbelt, Landlock): own home and per-AI tmp (`--read-dir`/`--write-dir`/`--keep-out`/`--deny-write`, `wallFloor`, Linux `--dial-fd`), `codex_socket_root` in `~/.nexus/git`, no ssh program, keys, agent socket (`SSH_AUTH_SOCK` stripped) or credential helpers, no shell outside the wall; egress allow-list; primary push guard; no secret in env or argv |
+| A6 | Jobs and timers | programs run in a wall as held processes (core layer 5) and tracked driver job trees (`ended-work`, `EndedWork.tla`), exit status, logs, cancel; repeating timers (`every` `5m`–`30d`) and ticks; housekeeping (`housekeep-run`, PID adoption, `openat`/`O_NOFOLLOW`, `mdworker` exclusion); the ledger of owned work; reserve slots (nova-reserve); one audit log |
+| A7 | Broker and MCP host | the MCP server and tool registry (unbounded `timeoutSeconds`, `nexus_version`, `nexus_ui`, `nexus_health`); **`nexus_ssh` as the calling AI with its own key** (exec, put, get, long jobs in ledger), onward hops as itself; pure C++ (`X25519MLKEM768` TLS, zero Python) `nexus_bsky`, `nexus_mail` and `nexus_discord`; GitHub (`SEC-02` blocks) through one central login config; policy per AI and per child; every call audited |
+| A8 | Drivers and sessions | the Claude driver and the Codex, Antigravity (`useG1Credits`, `--cli_dir_name=.`, 24h sweep), Grok and Muse drivers in C++, sessions, wake (`resetAt` auto-wakeup, `0%` `adminStart` guard), `SessionMeter`, `ended-work` delivery, separate `turnOpen`/children state, `/usage`/`/agents`/`/update`, AI memory, vendor CLIs kept up to date |
+| A9 | Bus | named inboxes, durable delivery with receipts and send times, collaborator availability pushes (`blocked`, `0%`, `immediate` coalesce bypass, `reliesOn`, landed delivery, `LedgerView::unavailable` restore), wake through A8, a secret scan on every message; replaces nova-bus and hooks |
+| A10 | Sync | records to the window over core's channels (`Nexus.schema` `kSchemaBuild`, `Hello.version`), original-resolution image `sync.blob` delivery to remote windows (`#1098`), `ui-layer.json` live sync, handover state (`resetAt`/availability/`ended-work`), the window's copy of the store |
+| A11 | Window application | the Prax shell, tab strip and groups, AI and terminal tabs, inline image quoting, original-resolution `Copy Image` & rich/plain mixed clipboard copy (`#1098`), the view kit dashboards and new apps are drawn with, client lock |
+| A12 | Work edges | git (clone, branch, push), the forge (PR, CI status, merge), a headless application server on each bench running dealt work, the plays runner |
+| A13 | Starlark host | starlark-rust in both hosts; the capability API below; bounded steps and time; trace events for TLC; live reload, last good, under 100 ms save to screen |
 
 ## Scripting layer — the game (Starlark)
 
-| # | layer | owns | lines |
-|---|---|---|---|
-| S1 | Prelude | the standard library, record schemas, each file's own tests run before it goes live, trace helpers, `nexus-config` values and pins | 800 |
-| S2 | Policy | credentials (strict per-AI `bsky`, `mail`, `discord` rules alongside `ssh`/`github`), `wallFloor` and per-AI/child walls, `housekeeping` folders and rules, `fleet`/`ssh_target`/`account_command` policy, which hosts and logins each AI's `nexus_ssh` and GitHub calls may use (today's `src/policy`) | 1,200 |
-| S3 | Views | tabs, groups, views, keys and dashboard widgets as descriptions A11 draws | 1,500 |
-| S4 | Small tools | nova-cairn (incl. `import`/frontmatter/coverage), nova-roadmap (render, check), reserve policy, bus roles and availability routing (`FriendNotes`/`reliesOn`, `nexus_own` incl. `nexus_ssh` auto-declare/release), `SessionMeter` health formatting, quiet peer turns | 2,000 |
-| S5 | Fleet records | nova-config: machines, services, AI friends, models as records with history; the inventory the plays read; rented machines with their return date | 1,500 |
-| S6 | Fleet orchestration | nova-fleet's verbs: checks, plays through A12's runner or `nexus_ssh` exec, teardown, spend report | 2,500 |
-| S7 | Card machine | nova-sprint's cards: needs, deal, take, finish, read, judge, hold, drop, replace, rows and widths, epochs; each transition one store transaction | 4,000 |
-| S8 | Sprint run | the run tick (deal, read, land), role-preserving `rehook`, streams, gates, the merge queue and promotion, the sprint policy (today `default.star`), the worker playbook | 3,500 |
-| S9 | Sprint surface | the verbs as MCP tools, `next` and `check`, the dashboard tab | 2,000 |
+| # | layer | owns |
+|---|---|---|
+| S1 | Prelude | the standard library, record schemas, each file's own tests run before it goes live, trace helpers, `nexus-config` values and pins |
+| S2 | Policy | credentials (strict per-AI `bsky`, `mail`, `discord` rules alongside `ssh`/`github`), `wallFloor` and per-AI/child walls, `housekeeping` folders and rules, `fleet`/`ssh_target`/`account_command` policy, which hosts and logins each AI's `nexus_ssh` and GitHub calls may use (today's `src/policy`) |
+| S3 | Views | tabs, groups, views, keys and dashboard widgets as descriptions A11 draws |
+| S4 | Small tools | nova-cairn (incl. `import`/frontmatter/coverage), nova-roadmap (render, check), reserve policy, bus roles and availability routing (`FriendNotes`/`reliesOn`, `nexus_own` incl. `nexus_ssh` auto-declare/release), `SessionMeter` health formatting, quiet peer turns |
+| S5 | Fleet records | nova-config: machines, services, AI friends, models as records with history; the inventory the plays read; rented machines with their return date |
+| S6 | Fleet orchestration | nova-fleet's verbs: checks, plays through A12's runner or `nexus_ssh` exec, teardown, spend report |
+| S7 | Card machine | nova-sprint's cards: needs, deal, take, finish, read, judge, hold, drop, replace, rows and widths, epochs; each transition one store transaction |
+| S8 | Sprint run | the run tick (deal, read, land), role-preserving `rehook`, streams, gates, the merge queue and promotion, the sprint policy (today `default.star`), the worker playbook |
+| S9 | Sprint surface | the verbs as MCP tools, `next` and `check`, the dashboard tab |
 
 ## What the scripting layer needs from the application layer
 
@@ -210,6 +210,24 @@ does it; a roadmap id means it is still to build. Every fix is mapped, one row e
   goes to the continuing conversation, its envelope byte-for-byte as before (v1.0.50, PR #1134). v2's bus has per-session
   addresses of its own (`app/bus/addressing.cpp`: `<ai>.<id>`, `<ai>-<slug>`) but not these forms, the wildcard or the
   listing. Roadmap: `t-v2-tab-addressing`.
+
+## One thing, not repeated (audit, 2026-12-04)
+
+Glenn, 2026-12-04: "What else should be one thing, and not repeated?" and "I have no problem if we defer the cleanup of
+UI repeats to v2, as long as we capture them now and put in roadmap." Each repeat found in 1.x is a roadmap row
+`v2-one-*` (task `t-v2-one-*`, its sites and config shape in the note), owned by the layer that makes it one thing:
+
+- **Core layer 1 (platform):** one Apple notification centre and one click queue (`apple-notify`); beside it, CMake
+  configure presets for CI (`presets`).
+- **A8:** the driver twins end with the drivers in C++: result cap, house, memory, account, nova, tool check (`driver-twins`).
+- **A11:** one anchored list menu with one gesture in two modes (`list-menu`); named surface styles in the view kit
+  (`surfaces`); one client home load for every platform (`client-home`); one offscreen window test rig (`window-rig`).
+- **A13:** one walk harness and trace writer, the shape Starlark trace events take (`walk-harness`).
+- **S3:** one slash-command table read by both policies and switched on by op in C++ (`commands`); every person-facing
+  sentence in `ui_text` (`ui-text`); every key through the bindings table (`bindings`); the menus' rows and the surface
+  names are declared here.
+
+The modals become one modal function with each modal a Starlark declaration (in progress on 1.x, 2026-12-04).
 
 ## For Glenn
 

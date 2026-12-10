@@ -889,6 +889,206 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+void test_claude_steer_emits_stream_json() {
+    // drivers.md H4: Claude encode_steer must emit Claude stream-json user message,
+    // never a nexus-protocol proto::Steer ("kind":"steer") frame.
+    {
+        HarnessAdapter claude(Harness::Claude);
+        const std::string wire = claude.encode_steer(7, 1, 1, "sid-claude", "hello steer");
+        JsonValue doc;
+        CHECK(parse_json(wire, doc).is_ok());
+        CHECK(doc.get_str("type").value_or("") == "user");
+        CHECK(!doc.get_str("kind").has_value());
+        CHECK(!doc.get_str("method").has_value());
+        const JsonValue* msg = doc.get("message");
+        CHECK(msg != nullptr && msg->is_object());
+        CHECK(msg->get_str("role").value_or("") == "user");
+        CHECK(msg->get_str("content").value_or("") == "hello steer");
+    }
+
+    // End-to-end DriverSessionManager steer_open_turn on Harness::Claude -> verify stdin wire line!
+    {
+        TempDir tmp("claude-steer");
+        const fs::path store_dir = tmp.path / "store";
+        fs::create_directories(store_dir);
+
+        auto os_fs = st::make_os_fs();
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+        std::vector<std::string> written;
+        MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+            written.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "cs-guid", tmp.path.string(), mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-claude";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-claude", "initial prompt", nullptr, false).is_ok());
+        const std::size_t before_steer = written.size();
+        CHECK(before_steer >= 1);
+
+        CHECK(mgr->steer_open_turn("s-claude", "mid-turn steer", true).is_ok());
+        CHECK(written.size() > before_steer);
+        JsonValue steer_doc;
+        CHECK(parse_json(written.back(), steer_doc).is_ok());
+        CHECK(steer_doc.get_str("type").value_or("") == "user");
+        CHECK(!steer_doc.get_str("kind").has_value());
+        const JsonValue* smsg = steer_doc.get("message");
+        CHECK(smsg != nullptr && smsg->is_object());
+        CHECK(smsg->get_str("role").value_or("") == "user");
+        CHECK(smsg->get_str("content").value_or("") == "mid-turn steer");
+        const std::string steer_uuid = steer_doc.get_str("uuid").value_or("");
+        CHECK(!steer_uuid.empty());
+
+        // Item 2: Steer must NOT be marked delivered on write — still in-flight until Claude acks!
+        CHECK(mgr->session("s-claude")->delivered_steers.empty());
+        CHECK(mgr->session("s-claude")->in_flight_steers.size() == 1);
+
+        // Item 1: Replay claude-2.1.322-steer-boundary.jsonl two-result sequence:
+        // L16: command_lifecycle queued -> still in-flight, turn open.
+        proto::LineReader lr(proto::kMaxLineBytes);
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"command_lifecycle\",\"state\":\"queued\",\"command_uuid\":\"" + steer_uuid + "\"}\n",
+            1000ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 1);
+        CHECK(mgr->session("s-claude")->delivered_steers.empty());
+
+        // L25: First result BEFORE steer is taken -> MUST NOT close open_turn!
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Started.\"}\n",
+            1100ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 1);
+        CHECK(mgr->session("s-claude")->delivered_steers.empty());
+
+        // L26: command_lifecycle started -> Claude acked the steer, now marked delivered!
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"command_lifecycle\",\"state\":\"started\",\"command_uuid\":\"" + steer_uuid + "\"}\n",
+            1200ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 1);
+        CHECK(mgr->session("s-claude")->delivered_steers.size() == 1);
+        CHECK(mgr->session("s-claude")->in_flight_steers.empty());
+
+        // L36: Second result naming user_message_uuids -> completes steer and closes open_turn!
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"steer-read\","
+            "\"user_message_uuid\":\"" + steer_uuid + "\",\"user_message_uuids\":[\"" + steer_uuid + "\"]}\n",
+            1300ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 0);
+
+        // L37: command_lifecycle completed -> harmless after turn closed.
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"command_lifecycle\",\"state\":\"completed\",\"command_uuid\":\"" + steer_uuid + "\"}\n",
+            1400ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 0);
+    }
+
+    // Same-class check: none of the other vendor adapters emit nexus-protocol "kind":"steer".
+    for (Harness h : {Harness::Codex, Harness::Muse, Harness::Grok, Harness::Antigravity}) {
+        HarnessAdapter a(h);
+        const std::string wire = a.encode_steer(11, 1, 2, "sid-v", "vendor steer");
+        JsonValue doc;
+        CHECK(parse_json(wire, doc).is_ok());
+        CHECK(!doc.get_str("kind").has_value());
+        CHECK(doc.get_str("method").has_value());
+    }
+    // Case A (timeout): boundary result with NO command_lifecycle ack must close turn after timeout,
+    // requeue the untaken steer, and drain it immediately as turn 2 in that same poll_session call.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/srv/claude-steer-timeout", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-cl-to", "/srv/claude-steer-timeout", mgr, {}, 1000).is_ok());
+
+        SessionConfig sc;
+        sc.session_id = "s-cl-to";
+        sc.ai_name = "emma";
+        sc.harness = Harness::Claude;
+        sc.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(sc).is_ok());
+        CHECK(mgr->submit_prompt("s-cl-to", "initial prompt", nullptr, false).is_ok());
+        CHECK(mgr->session("s-cl-to")->open_turn == 1);
+        CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", true, nullptr, 1500).is_ok());
+        const std::size_t sent_before_close = sent.size();
+
+        // Feed pre-steer boundary result (no command_lifecycle ack, no matching user_message_uuid).
+        host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part1"})");
+        CHECK(mgr->poll_session("s-cl-to", 0, 2000).is_ok());
+        CHECK(mgr->session("s-cl-to")->open_turn == 1);
+
+        // Advance past steer-ack timeout (20,000 ms >= 15,000 ms) and poll -> turn 1 closes and
+        // untaken-timeout-steer is immediately drained as turn 2 in the same call!
+        CHECK(mgr->poll_session("s-cl-to", 0, 22000).is_ok());
+        const auto* snap = mgr->session("s-cl-to");
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(sent.size() > sent_before_close);
+        CHECK(sent.back().find("untaken-timeout-steer") != std::string::npos);
+    }
+
+    // Case B (second result without ack): a second result arriving while still awaiting ack for an
+    // untaken steer must NOT suppress Done a second time; it closes turn 1 and immediately drains
+    // the requeued steer as turn 2 in that same poll_session call.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/srv/claude-steer-res2", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-cl-r2", "/srv/claude-steer-res2", mgr, {}, 1000).is_ok());
+
+        SessionConfig sc;
+        sc.session_id = "s-cl-r2";
+        sc.ai_name = "emma";
+        sc.harness = Harness::Claude;
+        sc.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(sc).is_ok());
+        CHECK(mgr->submit_prompt("s-cl-r2", "initial prompt", nullptr, false).is_ok());
+        CHECK(mgr->session("s-cl-r2")->open_turn == 1);
+        CHECK(mgr->steer_open_turn("s-cl-r2", "untaken-second-result-steer", true, nullptr, 1500).is_ok());
+        const std::size_t sent_before_close = sent.size();
+
+        // Boundary result #1: suppressed while awaiting ack.
+        host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part1"})");
+        CHECK(mgr->poll_session("s-cl-r2", 0, 2000).is_ok());
+        CHECK(mgr->session("s-cl-r2")->open_turn == 1);
+
+        // Result #2 with no matching user_message_uuid: closes turn 1 and drains steer as turn 2 immediately!
+        host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part2"})");
+        CHECK(mgr->poll_session("s-cl-r2", 0, 2500).is_ok());
+        const auto* snap = mgr->session("s-cl-r2");
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(sent.size() > sent_before_close);
+        CHECK(sent.back().find("untaken-second-result-steer") != std::string::npos);
+    }
+
+    std::printf("  PASS test_claude_steer_emits_stream_json\n");
+}
+
 #if !defined(_WIN32)
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
@@ -2831,6 +3031,134 @@ void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
 } // namespace
 
 
+void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
+#if !defined(_WIN32)
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/usr/bin/true"};
+    if (::access("/usr/bin/true", X_OK) != 0) {
+        spec.argv = {"/bin/true"};
+    }
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    // Wait deterministically for child to exit and close its pipes (zero sleep).
+    std::vector<std::string> lines;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+    }
+    CHECK(eof);
+    // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
+    const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
+    CHECK(!ws.is_ok());
+    CHECK(ws.code() == Status::Code::Failed);
+    std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
+#endif
+}
+
+
+void test_dead_pipe_start_and_preempt_propagate_failed() {
+    const TempDir tmp("deadpipe");
+    class DeadPipeHandle final : public ProcessHandle {
+    public:
+        explicit DeadPipeHandle(int fail_after) : fail_after_(fail_after) {}
+        Status write_line(std::string_view) override {
+            if (writes_++ >= fail_after_) return Status::failed("simulated EPIPE");
+            return Status::ok();
+        }
+        Status close_stdin() override { return Status::ok(); }
+        Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+            eof = false;
+            return Status::ok();
+        }
+        ProcessExit poll_exit() override { return ProcessExit{}; }
+        Status terminate(bool) override { return Status::ok(); }
+        std::int64_t pid() const override { return 4242; }
+    private:
+        int fail_after_ = 0;
+        int writes_ = 0;
+    };
+    class DeadPipeHost final : public ProcessHost {
+    public:
+        explicit DeadPipeHost(int fail_after) : fail_after_(fail_after) {}
+        Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                     std::unique_ptr<ProcessHandle>& out) override {
+            out = std::make_unique<DeadPipeHandle>(fail_after_);
+            return Status::ok();
+        }
+    private:
+        int fail_after_ = 0;
+    };
+
+    // (a) encode_initialize write fails -> start_driver MUST return Failed (not ok).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp1", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(0);
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-init";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        const Status ss = mgr->start_driver("dp-init");
+        CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
+    }
+
+    // (b) encode_session_open write fails (2nd write) -> start_driver MUST return Failed.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp2", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(1);
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-open";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        const Status ss = mgr->start_driver("dp-open");
+        CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
+    }
+
+    // (c) person-preempt stop_line write fails -> steer MUST return Failed.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp3", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(3); // 0: init, 1: session_open, 2: turn_start, 3: stop_line fails!
+        DriverFaultToggles faults;
+        faults.send_cancel_on_person_preempt = true;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr, faults).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-preempt";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("dp-preempt", "start work", nullptr, false).is_ok());
+        CHECK(mgr->begin_mcp_wait("dp-preempt", "", "nexus_bus_status").is_ok());
+        const Status st_steer = mgr->steer_open_turn("dp-preempt", "stop now", /*person=*/true);
+        CHECK(st_steer.code() == st::Status::Code::Failed && st_steer.message().find("simulated EPIPE") != std::string::npos);
+    }
+    std::printf("  [ok] dead_pipe_start_and_preempt_propagate_failed\n");
+}
+
 void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     std::printf("  [drivers] test_stdout_framing_oversized_and_unparseable_preserves_done\n");
     st::MemFs fs;
@@ -2958,6 +3286,106 @@ void test_posix_host_oversized_stdout_line_recovery() {
 #endif
 }
 
+void test_h20_corrupt_session_quarantined_without_bricking_open() {
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/h20", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-good";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.memory_dir = "/ws";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+
+    // Plant one undecodable corrupt session record alongside healthy s-good.
+    const std::string bad_bytes = "{{{not json";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-corrupt",
+                      st::Bytes(bad_bytes.begin(), bad_bytes.end()),
+                      st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    std::unique_ptr<DriverSessionManager> reloaded;
+    const Status ost = DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded);
+    CHECK(ost.is_ok());
+    CHECK(reloaded->session("s-good") != nullptr);
+    CHECK(reloaded->session("s-corrupt") == nullptr);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+    CHECK(!reloaded->corrupt_sessions()[0].error.empty());
+
+    // Atomic quarantine: s-corrupt must have moved out of driver_session into driver_session_quarantined.
+    CHECK(!store->get(std::string(DriverSessionManager::kSessionKind), "s-corrupt").has_value());
+    const auto q_recs = store->list("driver_session_quarantined");
+    CHECK(q_recs.size() == 1);
+
+    // Creating a new healthy session with the SAME id "s-corrupt" must NOT clobber the quarantined copy,
+    // and both the healthy session and the quarantined record must survive reopen.
+    {
+        SessionConfig fresh;
+        fresh.session_id = "s-corrupt";
+        fresh.ai_name = "emma";
+        fresh.harness = Harness::Mock;
+        fresh.memory_dir = "/ws";
+        CHECK(reloaded->create_or_update_session(fresh).is_ok());
+    }
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-corrupt") != nullptr);
+    CHECK(reloaded->session("s-corrupt")->config.ai_name == "emma");
+    CHECK(store->list("driver_session_quarantined").size() == 1);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+
+    // Strict decode: {} and JSON objects missing required fields (session_id, ai_name, harness)
+    // or with next_turn == 0 must be rejected and quarantined instead of silently loading default values.
+    // A valid session object that omits next_turn defaults next_turn to 1.
+    const std::string empty_obj = "{}";
+    const std::string missing_ai = R"({"session_id":"s-no-ai","harness":"mock","next_turn":1})";
+    const std::string bad_harness = R"({"session_id":"s-bad-h","ai_name":"emma","harness":"unknown-xyz","next_turn":1})";
+    const std::string bad_turn = R"({"session_id":"s-zero-t","ai_name":"emma","harness":"mock","next_turn":0})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        Status st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-empty-obj",
+                           st::Bytes(empty_obj.begin(), empty_obj.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-no-ai",
+                    st::Bytes(missing_ai.begin(), missing_ai.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-bad-h",
+                    st::Bytes(bad_harness.begin(), bad_harness.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-zero-t",
+                      st::Bytes(bad_turn.begin(), bad_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-empty-obj") == nullptr);
+    CHECK(reloaded->session("s-no-ai") == nullptr);
+    CHECK(reloaded->session("s-bad-h") == nullptr);
+    CHECK(reloaded->session("s-zero-t") == nullptr);
+
+    // Valid session JSON without next_turn loads cleanly with next_turn defaulted to 1.
+    const std::string omit_turn = R"({"session_id":"s-default-turn","ai_name":"emma","harness":"mock"})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-default-turn",
+                      st::Bytes(omit_turn.begin(), omit_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-default-turn") != nullptr);
+    CHECK(reloaded->session("s-default-turn")->next_turn == 1ULL);
+    CHECK(reloaded->corrupt_sessions().size() == 5);
+    CHECK(store->list("driver_session_quarantined").size() == 5);
+    std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -2989,11 +3417,15 @@ int main(int argc, char** argv) {
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_h2_person_prompt_wakes_down_driver_and_respects_holds();
+        test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
+        test_h20_corrupt_session_quarantined_without_bricking_open();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_sigpipe_on_exited_driver_does_not_kill_server_c3();
+        test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
