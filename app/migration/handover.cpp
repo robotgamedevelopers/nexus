@@ -1335,9 +1335,31 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
     return svc_restore_st;
 }
 
+#if !defined(NEXUS_ENABLE_CUTOVER)
+#define NEXUS_ENABLE_CUTOVER 0
+#endif
+
+bool HandoverEngine::cutover_enabled_in_build() noexcept { return NEXUS_ENABLE_CUTOVER != 0; }
+
+namespace {
+// The one refusal of a build not configured to cut over: said before any lock, unit, marker or backup is touched.
+HandoverReport cutover_not_built() {
+    HandoverReport rep;
+    rep.status = Status::Refused(
+        "v1 -> v2 cutover is not built in: review findings C1-C5 and H1-H3 are open (the unit boots a deleted "
+        "core, the login item opens no window, it commits without v2 having run, v2 never reads the migrated bus "
+        "state, a re-run destroys the only v1 backup, recover_interrupted has no caller, rollback drops what v2 "
+        "did, an abort reports RolledBackToV1 with v1 stopped); nothing was touched. Configure with "
+        "-DNEXUS_ENABLE_CUTOVER=ON to build a cutover that runs",
+        "fix the findings, then configure with -DNEXUS_ENABLE_CUTOVER=ON");
+    return rep;
+}
+} // namespace
+
 HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
                                                const HealthProbeFn& health_probe) {
     HandoverReport rep;
+    if (!cutover_enabled_in_build()) return cutover_not_built();
     auto fill_rep = [&]() {
         rep.phase = phase_;
         rep.active_engine = active_engine_;
@@ -1603,6 +1625,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
 }
 
 HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) {
+    if (!cutover_enabled_in_build()) return cutover_not_built();
     HandoverReport rep;
     std::string marker_txt;
     if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok() &&

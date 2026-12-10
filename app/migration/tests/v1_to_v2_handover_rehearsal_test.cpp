@@ -1108,6 +1108,7 @@ bool refused_for_build(const Status& st) {
 // Built without NEXUS_ENABLE_CUTOVER (the default), every way into the cutover refuses before any side effect:
 // no lock, no unit swap, no marker, no backup, nothing on disk changed, the health probe never called.
 void run_refused_tests() {
+    CHECK(!HandoverEngine::cutover_enabled_in_build());
     for (const HostKind host : {HostKind::MacOs, HostKind::Linux}) {
         const std::string root = (fs::current_path() / (host == HostKind::MacOs ? "refused_macos" : "refused_linux")).string();
         auto fx = build_realistic_v1039_tree(root, host);
@@ -1160,6 +1161,8 @@ int main(int argc, char** argv) {
             dst_seeds = static_cast<std::size_t>(std::strtoull(argv[++i], nullptr, 10));
         }
     }
+    // The rehearsal itself runs the cutover, so it is built against the cutover-on library.
+    CHECK(do_refused || HandoverEngine::cutover_enabled_in_build());
     if (do_refused) {
         run_refused_tests();
         return 0;
