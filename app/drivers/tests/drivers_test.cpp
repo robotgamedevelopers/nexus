@@ -942,6 +942,54 @@ void test_claude_steer_emits_stream_json() {
         CHECK(smsg != nullptr && smsg->is_object());
         CHECK(smsg->get_str("role").value_or("") == "user");
         CHECK(smsg->get_str("content").value_or("") == "mid-turn steer");
+        const std::string steer_uuid = steer_doc.get_str("uuid").value_or("");
+        CHECK(!steer_uuid.empty());
+
+        // Item 2: Steer must NOT be marked delivered on write — still in-flight until Claude acks!
+        CHECK(mgr->session("s-claude")->delivered_steers.empty());
+        CHECK(mgr->session("s-claude")->in_flight_steers.size() == 1);
+
+        // Item 1: Replay claude-2.1.322-steer-boundary.jsonl two-result sequence:
+        // L16: command_lifecycle queued -> still in-flight, turn open.
+        proto::LineReader lr(proto::kMaxLineBytes);
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"command_lifecycle\",\"state\":\"queued\",\"command_uuid\":\"" + steer_uuid + "\"}\n",
+            1000ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 1);
+        CHECK(mgr->session("s-claude")->delivered_steers.empty());
+
+        // L25: First result BEFORE steer is taken -> MUST NOT close open_turn!
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Started.\"}\n",
+            1100ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 1);
+        CHECK(mgr->session("s-claude")->delivered_steers.empty());
+
+        // L26: command_lifecycle started -> Claude acked the steer, now marked delivered!
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"command_lifecycle\",\"state\":\"started\",\"command_uuid\":\"" + steer_uuid + "\"}\n",
+            1200ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 1);
+        CHECK(mgr->session("s-claude")->delivered_steers.size() == 1);
+        CHECK(mgr->session("s-claude")->in_flight_steers.empty());
+
+        // L36: Second result naming user_message_uuids -> completes steer and closes open_turn!
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"steer-read\","
+            "\"user_message_uuid\":\"" + steer_uuid + "\",\"user_message_uuids\":[\"" + steer_uuid + "\"]}\n",
+            1300ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 0);
+
+        // L37: command_lifecycle completed -> harmless after turn closed.
+        CHECK(mgr->feed_raw_chunk(
+            "s-claude", lr,
+            "{\"type\":\"command_lifecycle\",\"state\":\"completed\",\"command_uuid\":\"" + steer_uuid + "\"}\n",
+            1400ULL).is_ok());
+        CHECK(mgr->session("s-claude")->open_turn == 0);
     }
 
     // Same-class check: none of the other vendor adapters emit nexus-protocol "kind":"steer".

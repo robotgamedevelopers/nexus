@@ -1244,6 +1244,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
             Status ps = push_pending_steers(rt, now_ms);
             if (!ps.is_ok()) return ps;
         }
+        sync_steer_tracking(rt);
         return Status::ok();
     });
 }

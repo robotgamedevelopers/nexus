@@ -98,7 +98,7 @@ public:
                                   std::string_view prompt, std::string_view model = {},
                                   std::string_view effort = {}) const;
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
-                             std::string_view vendor_sid, std::string_view text) const;
+                             std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
 
@@ -222,6 +222,12 @@ private:
     bool saw_prompt_reply_ = false;
     std::uint64_t last_reply_ms_ = 0;
     std::set<std::string> parent_tools_;
+    struct ClaudeSteer {
+        std::uint64_t steer_id = 0;
+        std::string uuid;
+        bool taken = false;
+    };
+    std::vector<ClaudeSteer> claude_steers_;
     std::set<std::uint64_t> in_flight_steers_;
     std::vector<std::uint64_t> delivered_steers_;
     std::set<std::uint64_t> refused_steers_;
