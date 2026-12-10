@@ -1645,7 +1645,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     CallerContext bad{"../nova", "glenn", "robotgamedevelopers", false, "s-h7a", false, {}, {}, ""};
 
     // ssh_copy_roots_for: own root first, then shared; never the work/ parent; a bad name gets no own root.
-    const std::vector<std::string> roots = ssh_copy_roots_for(dir, emma);
+    const std::vector<SshCopyRoot> roots = ssh_copy_roots_for(dir, emma);
     CHECK(roots.size() == 2);
     CHECK(roots[0].path == base_given + "/.nexus/work/emma" && roots[0].read && roots[0].write);
     CHECK(roots[1].path == base_given + "/repo" && roots[1].read && !roots[1].write);
@@ -1673,7 +1673,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     fs::create_directories(base + "/repo/policy");
     write_file(base + "/repo/game/policy/wall.star", "policy\n");
     CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, roots, t, why));
-    CHECK(why.find("grants") != std::string::npos);  // no writable root holds it at all
+    CHECK(why.find("escapes") != std::string::npos);  // no writable root holds it
     CHECK(!validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, roots, t, why));
     CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, roots, t, why));
     CHECK(why.find("floor") != std::string::npos);
