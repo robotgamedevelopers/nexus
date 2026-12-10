@@ -39,13 +39,20 @@ endfunction()
 # with no compaction, and
 # AppSyncStore.cfg the store half at the full store dimensions (two keys, three transactions, a
 # compaction, a swap) with no commands. The two halves share only the wires a reconnect clears.
-# AppSyncFull.cfg, both at once (two keys, three transactions, two seqs), runs in the nightly,
+# AppSyncFull.cfg, both at once (two keys, three transactions, two seqs), and AppSyncLiveCmdFull.cfg
+# (liveness with three seqs, so a command held and one stalled) run in the nightly,
 # which has no time limit.
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
 app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
+# Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
+# command is answered with the queues toward the window filling up (two seqs), and both windows
+# (wire 2, and wire 1 with dedup-only transactions in the store) converge.
+app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
+app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
-set_property(TEST app_sync_tlc_model_full APPEND PROPERTY LABELS nightly)
-set_tests_properties(app_sync_tlc_model_full PROPERTIES TIMEOUT 0)
+app_sync_tlc(app_sync_tlc_live_cmd_full AppSync AppSyncLiveCmdFull.cfg pass)
+set_property(TEST app_sync_tlc_model_full app_sync_tlc_live_cmd_full APPEND PROPERTY LABELS nightly)
+set_tests_properties(app_sync_tlc_model_full app_sync_tlc_live_cmd_full PROPERTIES TIMEOUT 0)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)
@@ -60,6 +67,9 @@ app_sync_tlc(app_sync_tlc_failed_keeps_seq AppSync witnesses/WAppSyncFailedKeeps
 app_sync_tlc(app_sync_tlc_cmd_before_hello AppSync witnesses/WAppSyncCmdBeforeHello.cfg invariant PROPERTY AckHasOutcome)
 app_sync_tlc(app_sync_tlc_erase_undrained AppSync witnesses/WAppSyncEraseUndrained.cfg invariant PROPERTY CmdAtMostOnce)
 app_sync_tlc(app_sync_tlc_drop_when_full AppSync witnesses/WAppSyncDropWhenFull.cfg invariant PROPERTY NoCmdLost)
+app_sync_tlc(app_sync_tlc_hello_seen_before_reply AppSync witnesses/WAppSyncHelloSeenBeforeReply.cfg invariant PROPERTY AckHasOutcome)
+app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRead.cfg liveness PROPERTY CmdsAnswered)
+app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
