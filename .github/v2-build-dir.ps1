@@ -1,6 +1,7 @@
 # A v2 per-commit job's build directory on a fleet Windows runner (captain), kept between jobs: the pwsh side of
 # .github/v2-build-env.sh, which says why. D:\nexus-ci\<runner>\v2-<NAME> (C: is nearly full on captain), this
-# runner's own; a directory configured from another checkout path is started again. Prints the directory.
+# runner's own; a directory configured from another checkout path, or with an MSVC toolset Visual Studio no longer
+# has (.github/msvc-stale-build-dir.ps1), is started again. Prints the directory.
 #
 # Usage:  $dir = & ./.github/v2-build-dir.ps1 NAME
 param([Parameter(Mandatory = $true)][string]$Name)
@@ -15,6 +16,7 @@ if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMake
   Write-Host "v2-build-dir.ps1: $dir was configured from another source tree; starting it again"
   Remove-Item -Recurse -Force $dir
 }
+& "$PSScriptRoot/msvc-stale-build-dir.ps1" $dir
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Write-Host "v2-build-dir.ps1: $($env:RUNNER_NAME), $($env:NUMBER_OF_PROCESSORS) processors; build directory $dir"
 $dir
