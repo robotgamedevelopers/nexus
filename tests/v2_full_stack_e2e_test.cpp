@@ -643,12 +643,21 @@ void run_whole_stack_3tier_e2e(
         ucfg.subprocess_service_cfg.systemctl_executable = mock_ctl;
         ucfg.subprocess_service_cfg.launchd_domain = "gui/501";
         mig::HandoverReport live_rep;
-        E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
-        E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
-        E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
-        E2E_CHECK(live_rep.v1_byte_identical);
-        E2E_CHECK(fs::exists(svc_log));
-        E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
+        if (mig::HandoverEngine::cutover_enabled_in_build()) {
+            E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
+            E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
+            E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
+            E2E_CHECK(live_rep.v1_byte_identical);
+            E2E_CHECK(fs::exists(svc_log));
+            E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
+        } else {
+            // Not configured with NEXUS_ENABLE_CUTOVER: the live cutover refuses before any unit or file is touched.
+            E2E_CHECK(!ae::run_unified_cutover(ucfg, live_rep).ok());
+            E2E_CHECK(live_rep.status.code == mig::StatusCode::Refused);
+            E2E_CHECK(live_rep.status.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos);
+            E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
+            E2E_CHECK(!fs::exists(svc_log));
+        }
     }
     std::printf("[PASS] Phase 6: Day-1 nova-tools & nova-sprint host CLI bridge + PosixSubprocessServiceController cutover guard verified\n");
 
