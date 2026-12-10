@@ -20,6 +20,10 @@
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#include "pr/text_select.h"
+#endif
 #include "pr/ui.h"
 
 #include "frame_host.h"
@@ -127,8 +131,9 @@ struct Window {
         time += 1.0 / 120;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         const float cover = keyboard ? kKeyboard : 0;
-        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         struct Round { Window* w; float cover; } round{this, cover};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Round& r = *static_cast<Round*>(context);

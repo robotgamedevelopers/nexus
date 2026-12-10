@@ -1,6 +1,8 @@
 // nexus application, layer A7: access domains, PQ-crypto verification, owner key isolation, GitHub floor, auth, redactor.
 #include "app/broker/policy.h"
 
+#include "app/common/ai_name.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -44,7 +46,7 @@ bool valid_ai_token(std::string_view s) {
     for (const unsigned char c : s) {
         if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return false;
     }
-    return true;
+    return ai_name::windows_alias_reason(s) == nullptr;
 }
 
 std::string upper_secret_ai(std::string_view ai) {
@@ -379,6 +381,99 @@ bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& 
 #endif
 }
 
+std::string ssh_copy_win_norm(std::string p) {
+    for (char& c : p) if (c == '\\') c = '/';
+    if (p.rfind("//?/UNC/", 0) == 0) p = "//" + p.substr(8);
+    else if (p.rfind("//?/", 0) == 0) p = p.substr(4);
+    while (p.size() > 1 && p.back() == '/' && !(p.size() == 3 && p[1] == ':')) p.pop_back();
+    return p;
+}
+
+namespace {
+
+// The canonical path of an existing file or dir, following links: realpath, or the final path on Windows.
+bool ssh_copy_canon_existing_any(const std::string& p, std::string& out) {
+#if !defined(_WIN32)
+    char buf[PATH_MAX];
+    if (::realpath(p.c_str(), buf) == nullptr) return false;
+    out = buf;
+    return true;
+#else
+    std::error_code ec;
+    const std::filesystem::path c = std::filesystem::canonical(std::filesystem::u8path(p), ec);
+    if (ec) return false;
+    out = ssh_copy_win_norm(c.u8string());
+    return !out.empty();
+#endif
+}
+
+// Whether climbing above `p` would leave the volume it names: a filesystem root, a drive root, or a UNC share root
+// (//srv/share), whose parent is no place to resolve a missing tree from.
+bool ssh_copy_is_volume_root(const std::string& p) {
+    if (p.empty() || p == "/") return true;
+    if (p.size() <= 3 && p.size() >= 2 && p[1] == ':') return true;
+#if defined(_WIN32)
+    if (p.rfind("//", 0) == 0) {
+        const std::size_t srv_end = p.find('/', 2);
+        if (srv_end == std::string::npos) return true;
+        return p.find('/', srv_end + 1) == std::string::npos;
+    }
+#endif
+    return false;
+}
+
+}  // namespace
+
+std::string ssh_copy_fence_canon(const std::string& path) {
+#if defined(_WIN32)
+    const std::string given = ssh_copy_win_norm(path);
+#else
+    std::string given = path;
+    while (given.size() > 1 && given.back() == '/') given.pop_back();
+#endif
+    if (given.empty()) return {};
+    // Climb to the deepest ancestor that exists, keeping the names below it.
+    std::vector<std::string> missing;  // deepest first
+    std::string cur = given;
+    std::string base;
+    for (;;) {
+        if (ssh_copy_canon_existing_any(cur, base)) break;
+        base.clear();
+        if (ssh_copy_is_volume_root(cur)) break;
+        const std::size_t slash = cur.find_last_of('/');
+        if (slash == std::string::npos) break;
+        std::string parent = cur.substr(0, slash);
+        if (parent.empty() || (parent.size() == 2 && parent[1] == ':')) parent += '/';
+        missing.push_back(cur.substr(slash + 1));
+        cur = std::move(parent);
+    }
+    std::string out;
+    if (base.empty()) {
+        out = given;  // nothing of it exists: fenced as given
+    } else {
+        out = base;
+        for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
+            const std::string& comp = *it;
+            if (comp.empty() || comp == ".") continue;
+            if (comp == "..") {
+                const std::size_t slash = out.find_last_of('/');
+                if (slash != std::string::npos && !ssh_copy_is_volume_root(out)) {
+                    out.erase(slash == 0 || (slash == 2 && out[1] == ':') ? slash + 1 : slash);
+                }
+                continue;
+            }
+            if (out.back() != '/') out += '/';
+            out += comp;
+        }
+    }
+#if defined(_WIN32)
+    out = ssh_copy_win_norm(out);
+#else
+    while (out.size() > 1 && out.back() == '/') out.pop_back();
+#endif
+    return to_lower(out);
+}
+
 namespace {
 
 // A copy root must be a concrete project or work dir: never a filesystem root, a home dir or the dir of homes, a
@@ -469,32 +564,16 @@ bool ssh_copy_place(const std::string& canon_target, const std::vector<std::stri
     return true;
 }
 
-// The canonical form of a fenced path: realpath / the final path where it exists, else the path as given (normalised
-// separators, no trailing separator), so a tree not yet made is still fenced.
-std::string ssh_copy_fence_canon(const std::string& p) {
-    std::string out;
-#if !defined(_WIN32)
-    char buf[PATH_MAX];
-    if (::realpath(p.c_str(), buf) != nullptr) out = buf;
-#else
-    std::error_code ec;
-    const std::filesystem::path c = std::filesystem::canonical(std::filesystem::u8path(p), ec);
-    if (!ec) out = c.u8string();
-#endif
-    if (out.empty()) out = p;
-    for (char& c : out) if (c == '\\') c = '/';
-    if (out.rfind("//?/", 0) == 0) out = out.substr(4);
-    while (out.size() > 1 && out.back() == '/') out.pop_back();
-    return to_lower(out);
-}
-
 // A root is fenced off when it overlaps a protected tree (either contains the other), compared by canonical path and
 // without case; the only pass is a root inside the exempt dir, where the exempt dir itself lies inside that tree.
 bool ssh_copy_root_fenced(const std::string& canon_root, const SshCopyFence& fence) {
+#if defined(_WIN32)
+    std::string r = to_lower(ssh_copy_win_norm(canon_root));
+#else
     std::string r = canon_root;
-    for (char& c : r) if (c == '\\') c = '/';
     while (r.size() > 1 && r.back() == '/') r.pop_back();
     r = to_lower(r);
+#endif
     const std::string e = fence.exempt.empty() ? std::string() : ssh_copy_fence_canon(fence.exempt);
     for (const std::string& raw : fence.protected_trees) {
         if (raw.empty()) continue;
@@ -506,6 +585,18 @@ bool ssh_copy_root_fenced(const std::string& canon_root, const SshCopyFence& fen
     return false;
 }
 
+// A caller's own root must canonicalise to a dir named exactly the caller (same bytes, same case): "emma." that
+// Windows resolves to emma's dir, or "Emma" that a case-insensitive volume resolves to it, is no root. Roots that are
+// not a caller's own (own_name empty) pass.
+bool ssh_copy_own_leaf_matches(std::string_view canon_root, const std::string& own_name) {
+    if (own_name.empty()) return true;
+    std::string_view r = canon_root;
+    while (r.size() > 1 && (r.back() == '/' || r.back() == '\\')) r.remove_suffix(1);
+    const std::size_t sep = r.find_last_of("/\\");
+    const std::string_view leaf = sep == std::string_view::npos ? r : r.substr(sep + 1);
+    return leaf == own_name;
+}
+
 }  // namespace
 
 std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller) {
@@ -514,7 +605,7 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
         caller.ai_name.find("..") == std::string::npos) {
         std::string base = dir.ai_work_root_base;
         while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
-        roots.push_back(SshCopyRoot{base + "/" + caller.ai_name, true, true});
+        roots.push_back(SshCopyRoot{base + "/" + caller.ai_name, true, true, caller.ai_name});
     }
     for (const std::string& r : dir.allowed_workspace_roots) {
         if (!r.empty()) roots.push_back(SshCopyRoot{r, true, false});
@@ -571,7 +662,7 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
         if (::realpath(r.c_str(), rbuf) == nullptr) continue;
         struct stat rst {};
         if (::stat(rbuf, &rst) != 0 || !S_ISDIR(rst.st_mode) || ssh_copy_root_too_broad(rbuf) ||
-            ssh_copy_root_fenced(rbuf, fence)) {
+            ssh_copy_root_fenced(rbuf, fence) || !ssh_copy_own_leaf_matches(rbuf, roots[i].own_name)) {
             continue;
         }
         if (i == 0) first_root = rbuf;
@@ -626,13 +717,7 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
     }
     return ssh_copy_place(canon_target, canon_roots, false, out, why);
 #else
-    auto norm_win = [](std::string p) -> std::string {
-        for (char& c : p) if (c == '\\') c = '/';
-        if (p.rfind("//?/UNC/", 0) == 0) p = "//" + p.substr(8);
-        else if (p.rfind("//?/", 0) == 0) p = p.substr(4);
-        while (p.size() > 3 && p.back() == '/') p.pop_back();
-        return p;
-    };
+    auto norm_win = [](std::string p) -> std::string { return ssh_copy_win_norm(std::move(p)); };
     auto to_wide = [](const std::string& u8) -> std::wstring {
         if (u8.empty()) return {};
         const int n = MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
@@ -674,7 +759,7 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
         const std::string& r = allowed_roots[i];
         std::string cr;
         if (r.empty() || !canon_existing(r, true, cr) || ssh_copy_root_too_broad(cr) ||
-            ssh_copy_root_fenced(cr, fence)) {
+            ssh_copy_root_fenced(cr, fence) || !ssh_copy_own_leaf_matches(cr, roots[i].own_name)) {
             continue;
         }
         if (i == 0) first_root = cr;
@@ -881,11 +966,64 @@ bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
     return true;
 }
 
+std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported) {
+    std::string out;
+    std::size_t pos = 0;
+    while (pos < preferred.size()) {
+        const std::size_t comma = preferred.find(',', pos);
+        const std::string_view tok =
+            (comma == std::string_view::npos) ? preferred.substr(pos) : preferred.substr(pos, comma - pos);
+        if (!tok.empty() && supported.count(std::string(tok)) > 0) {
+            if (!out.empty()) out.push_back(',');
+            out.append(tok.data(), tok.size());
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return out.empty() ? std::string(kFallbackSshHostKeys) : out;
+}
+
+namespace {
+
+bool valid_key_alg_option(const std::vector<std::string>& argv, std::string_view prefix) {
+    std::set<std::string> allowed;
+    const std::string_view pref(kPqSshHostKeys);
+    std::size_t pos = 0;
+    while (pos < pref.size()) {
+        const std::size_t comma = pref.find(',', pos);
+        const std::string_view tok =
+            (comma == std::string_view::npos) ? pref.substr(pos) : pref.substr(pos, comma - pos);
+        if (!tok.empty()) allowed.emplace(tok);
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    for (const auto& a : argv) {
+        if (a.size() <= prefix.size() || std::string_view(a.data(), prefix.size()) != prefix) continue;
+        const std::string_view val(a.data() + prefix.size(), a.size() - prefix.size());
+        bool saw_any = false, saw_ed25519 = false;
+        std::size_t vp = 0;
+        while (vp < val.size()) {
+            const std::size_t c = val.find(',', vp);
+            const std::string_view t = (c == std::string_view::npos) ? val.substr(vp) : val.substr(vp, c - vp);
+            if (t.empty() || allowed.count(std::string(t)) == 0) return false;
+            saw_any = true;
+            if (t == "ssh-ed25519") saw_ed25519 = true;
+            if (c == std::string_view::npos) break;
+            vp = c + 1;
+        }
+        if (saw_any && saw_ed25519) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
     if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
-        !has_option(argv, "BatchMode=yes") || !has_option(argv, "StrictHostKeyChecking=yes") ||
-        !has_option(argv, "ForwardAgent=no") || !has_option(argv, "ClearAllForwardings=yes")) {
+        !has_option(argv, "IdentityFile=none") || !has_option(argv, "BatchMode=yes") ||
+        !has_option(argv, "StrictHostKeyChecking=yes") || !has_option(argv, "ForwardAgent=no") ||
+        !has_option(argv, "ClearAllForwardings=yes")) {
         why = "PQ-SSH refused: missing mandatory SSH isolation options";
         return false;
     }
@@ -895,6 +1033,11 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) 
     }
     if (!has_option(argv, std::string("Ciphers=") + kPqSshCiphers)) {
         why = "PQ-SSH refused: missing 256-bit AEAD SSH Ciphers";
+        return false;
+    }
+    if (!valid_key_alg_option(argv, "HostKeyAlgorithms=") ||
+        !valid_key_alg_option(argv, "PubkeyAcceptedAlgorithms=")) {
+        why = "PQ-SSH refused: missing validated SSH key algorithm constraints";
         return false;
     }
     return true;

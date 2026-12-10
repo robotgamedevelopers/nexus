@@ -10,6 +10,9 @@
 #include <string>
 
 #include "pr/font_set.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#endif
 #include "pr/layout_query.h"
 #include "pr/ui.h"
 #include "pr/text_font.h"

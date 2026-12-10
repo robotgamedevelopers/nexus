@@ -143,6 +143,8 @@ AuditLog::AuditLog(Clock& clock, AuditSink* sink)
     }
 }
 
+void AuditLog::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
+
 Status AuditLog::record(AuditKind kind, const std::string& actor, const std::string& subject,
                         const std::string& outcome, const std::string& detail) {
     AuditRecord rec;
@@ -150,9 +152,9 @@ Status AuditLog::record(AuditKind kind, const std::string& actor, const std::str
     rec.timestamp = clock_.now_seconds();
     rec.kind = kind;
     rec.actor = actor;
-    rec.subject = subject;
-    rec.outcome = outcome;
-    rec.detail = detail;
+    rec.subject = scrubber_ ? scrubber_(subject) : subject;
+    rec.outcome = scrubber_ ? scrubber_(outcome) : outcome;
+    rec.detail = scrubber_ ? scrubber_(detail) : detail;
     return sink_->append(rec);
 }
 

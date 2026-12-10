@@ -110,6 +110,14 @@ public:
                             std::uint64_t now_ms = 0);
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
+    // What begin_turn_context changes, so a turn that fails to open can be rolled back (defined below the class).
+    struct TurnContextSnapshot;
+
+    TurnContextSnapshot snapshot_turn_context() const;
+    void restore_turn_context(const TurnContextSnapshot& snap);
+    bool turn_active() const { return turn_active_; }
+    std::uint64_t p0_req_id() const { return p0_req_id_; }
+
     void begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
                             bool is_wake, bool is_peer, std::uint64_t now_ms);
     void set_turn_active(bool v);
@@ -131,6 +139,14 @@ public:
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
     void note_mcp_preempted();
     void on_steer_dispatched(std::uint64_t steer_id, bool person);
+    // A steer encode_steer recorded but whose line never reached the driver (refused or failed write):
+    // forget it, so no ack is awaited for it.
+    void forget_unsent_steer(std::uint64_t steer_id);
+    // A steer whose line was never written (over the cap at dispatch): recorded as refused, never in flight.
+    void mark_steer_refused(std::uint64_t steer_id) {
+        in_flight_steers_.erase(steer_id);
+        refused_steers_.insert(steer_id);
+    }
 
     const std::set<std::uint64_t>& in_flight_steers() const { return in_flight_steers_; }
     const std::vector<std::uint64_t>& delivered_steers() const { return delivered_steers_; }
@@ -155,6 +171,7 @@ public:
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
     std::size_t active_child_count() const { return active_children_.size(); }
+    std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
@@ -193,6 +210,12 @@ private:
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
+    std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
+    std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
+    std::set<std::string> claude_background_;                // non-nested background Claude task_ids
+    std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
+    std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
+    std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
     std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}
@@ -248,5 +271,33 @@ private:
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
 };
+
+struct HarnessAdapter::TurnContextSnapshot {
+    bool turn_active = false;
+    std::uint64_t p0_req_id = 0;
+    bool ahead = false;
+    bool turn_is_wake_or_peer = false;
+    bool tools_used = false;
+    bool had_person_steer = false;
+    bool has_pending_steers = false;
+    bool prompt_generating = false;
+    bool saw_prompt_reply = false;
+    std::uint64_t last_reply_ms = 0;
+    std::vector<ClaudeSteer> claude_steers;
+    bool claude_awaiting_steer_ack = false;
+    std::uint64_t claude_boundary_result_ms = 0;
+    std::vector<std::string> claude_untaken_steers;
+    std::set<std::uint64_t> in_flight_steers;
+    std::vector<std::uint64_t> delivered_steers;
+    std::set<std::uint64_t> refused_steers;
+    std::set<std::uint64_t> person_steers;
+    bool concurrent_steer_sent = false;
+};
+
+// Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);
+// vendor harnesses allow up to 16 MiB for base64-encoded pasted images.
+inline constexpr std::size_t max_write_line_bytes(Harness h) noexcept {
+    return (h == Harness::Mock) ? proto::kMaxLineBytes : proto::kMaxWriteLineBytes;
+}
 
 } // namespace nexus::app::drivers

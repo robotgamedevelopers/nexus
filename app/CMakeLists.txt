@@ -131,6 +131,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/wall_enforcer.h
+        engine/wall_enforcer.cpp
         engine/jobs_store.h
         engine/jobs_store.cpp)
     target_include_directories(nexus_app_engine PUBLIC
@@ -178,6 +180,11 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(nexus_app_engine PRIVATE
+            NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
+        add_dependencies(nexus_app_engine nexus-wall-exec)
+    endif()
 
     add_library(application SHARED engine/engine_entry.cpp)
     target_compile_definitions(application PRIVATE
@@ -286,6 +293,14 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
         set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
+        add_executable(app_engine_bus_delivery_test tests/engine_bus_delivery_test.cpp)
+        target_link_libraries(app_engine_bus_delivery_test PRIVATE nexus_app_engine)
+        add_test(NAME app_engine_bus_delivery_test COMMAND app_engine_bus_delivery_test)
+        set_tests_properties(app_engine_bus_delivery_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_driver_signin_test tests/engine_driver_signin_test.cpp)
+        target_link_libraries(app_engine_driver_signin_test PRIVATE nexus_app_engine)
+        add_test(NAME app_engine_driver_signin_test COMMAND app_engine_driver_signin_test)
+        set_tests_properties(app_engine_driver_signin_test PROPERTIES LABELS unit TIMEOUT 60)
         # The link key: random, made once, kept 0600, never on a command line; no wildcard bind (security C1, M2).
         add_executable(app_engine_link_key_test tests/engine_link_key_test.cpp)
         target_link_libraries(app_engine_link_key_test PRIVATE nexus_app_engine)
@@ -298,6 +313,17 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
+        target_link_libraries(app_engine_wall_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_wall_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_wall_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_wall_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
+        add_test(NAME app_engine_wall_test COMMAND app_engine_wall_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
+        set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -320,6 +346,14 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_redaction_test COMMAND app_engine_redaction_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_copy_roots_test tests/engine_copy_roots_test.cpp)
+        target_link_libraries(app_engine_copy_roots_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_copy_roots_test PRIVATE ${app_warnings})
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_copy_roots_test)
+        add_test(NAME app_engine_copy_roots_test COMMAND app_engine_copy_roots_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_copy_roots_test)
+        set_tests_properties(app_engine_copy_roots_test PROPERTIES LABELS unit TIMEOUT 60)
 
         add_executable(app_engine_jobs_persist_test tests/engine_jobs_persist_test.cpp)
         target_link_libraries(app_engine_jobs_persist_test PRIVATE nexus_app_engine)
@@ -371,6 +405,18 @@ if(NEXUS_UNIFIED_ENGINE)
             add_test(NAME app_engine_no_debug_crash_test COMMAND app_engine_no_debug_crash_test)
             set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         endif()
+
+        # app_engine_tests: every engine test executable defined above, found by name (engine_* or app_engine_*),
+        # so v2-unified.yml builds them all with one target and a new one cannot go unbuilt in CI.
+        get_property(app_dir_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+        set(app_engine_test_targets)
+        foreach(t IN LISTS app_dir_targets)
+            get_target_property(t_type ${t} TYPE)
+            if(t_type STREQUAL "EXECUTABLE" AND t MATCHES "^(app_)?engine_")
+                list(APPEND app_engine_test_targets ${t})
+            endif()
+        endforeach()
+        add_custom_target(app_engine_tests DEPENDS ${app_engine_test_targets})
     endif()
 endif()
 

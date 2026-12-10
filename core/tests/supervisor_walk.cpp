@@ -20,6 +20,7 @@
 
 #include "crypto/pq_sign.h"
 #include "rescue/rescue.h"
+#include "rescue/terminal.h"
 #include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
 #include "walk.h"
@@ -318,7 +319,7 @@ public:
 };
 
 // The shell behind the rescue view: started by the daemon, ended now and then by the walk (a person's `exit`).
-class WalkTerminal : public supervisor::RescueTerminal {
+class WalkTerminal : public rescue::RescueTerminal {
 public:
     bool alive = false;
     platform::Status start(std::uint16_t, std::uint16_t) override {

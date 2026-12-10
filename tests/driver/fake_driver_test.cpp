@@ -25,6 +25,9 @@
 
 #include "driver/protocol.h"
 #include "pr/process.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/process_select.h"
+#endif
 #include "sync/friend_notes.h"
 
 namespace {

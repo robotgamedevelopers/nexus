@@ -482,6 +482,75 @@ JobManager::~JobManager() {
     }
 }
 
+std::vector<OutputChannel> output_channels(const std::vector<std::string>& channel_names) {
+    std::vector<OutputChannel> out;
+    for (std::size_t i = 0; i < channel_names.size(); ++i) {
+        if (channel_names[i] == kStdoutChannel) {
+            out.push_back({i, 1});
+        } else if (channel_names[i] == kStderrChannel) {
+            out.push_back({i, 2});
+        }
+    }
+    return out;
+}
+
+bool engine_keeps_channel(std::string_view channel_name) {
+    return channel_name != kWallPlanChannel;
+}
+
+bool drain_outputs(const std::vector<OutputChannel>& outputs, bool final_drain, const DrainBudget& budget,
+                   std::size_t& bytes_drained, const DrainRead& read, const DrainSink& sink) {
+    std::vector<bool> open(outputs.size(), true);
+    char buf[4096];
+    std::size_t call_read = 0;
+    bool truncated = false;
+    bool progressed = true;
+    while (progressed && call_read < budget.call_limit) {
+        progressed = false;
+        for (std::size_t k = 0; k < outputs.size(); ++k) {
+            if (!open[k] || call_read >= budget.call_limit) {
+                continue;
+            }
+            const std::size_t to_read = std::min<std::size_t>(sizeof buf, budget.call_limit - call_read);
+            std::size_t got = 0;
+            const Status s = read(outputs[k].index, buf, to_read, got);
+            if (s.ok() && got > 0) {
+                call_read += got;
+                progressed = true;
+                const std::size_t keep = bytes_drained < budget.max_bytes
+                                             ? std::min<std::size_t>(got, budget.max_bytes - bytes_drained)
+                                             : 0;
+                if (keep > 0) {
+                    bytes_drained += keep;
+                    sink(outputs[k].stream, buf, keep);
+                }
+                if (keep < got) {
+                    truncated = true;
+                }
+            } else if (s.ok() && got == 0) {
+                open[k] = false;
+            } else if (s.code != Code::busy) {
+                open[k] = false;
+            }
+        }
+    }
+    if (final_drain && !truncated) {
+        for (std::size_t k = 0; k < outputs.size(); ++k) {
+            if (!open[k]) {
+                continue;
+            }
+            char probe = 0;
+            std::size_t pgot = 0;
+            const Status ps = read(outputs[k].index, &probe, 1, pgot);
+            if ((ps.ok() && pgot > 0) || ps.code == Code::busy) {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    return truncated;
+}
+
 const vault::Redactor& JobManager::active_redactor() const {
     return redactor_ != nullptr ? *redactor_ : default_redactor_;
 }
@@ -531,11 +600,19 @@ Status JobManager::lend_into(Entry& e) {
     core::held::LendResult lr;
     if (!(s = held_.lend(e.record.held_id, a, lr)).ok()) return s;
     e.lent_handles.clear();
+    e.lent_names.clear();
+    e.outputs.clear();
     for (std::size_t i = 0; i < lr.handles_sent; ++i) {
         Handle rec;
         if (!(s = core::platform::recv_handle(b, rec)).ok()) return s;
+        std::string name = i < lr.info.channels.size() ? lr.info.channels[i].name : std::string();
+        if (!engine_keeps_channel(name)) {
+            rec = Handle{};  // the child shares this open file description: the engine's copy is never read
+        }
         e.lent_handles.push_back(std::move(rec));
+        e.lent_names.push_back(std::move(name));
     }
+    e.outputs = output_channels(e.lent_names);
     if (lr.info.record.state == core::held::State::exited && e.record.state == JobState::running) {
         e.record.state = JobState::exited;
         e.record.has_exit_status = lr.info.record.has_exit_status;
@@ -546,64 +623,26 @@ Status JobManager::lend_into(Entry& e) {
 }
 
 void JobManager::drain_handles(Entry& e, bool final_drain) {
-    // Only drain stdout (1) and stderr (2); index 0 is child's stdin write end.
-    // Use non-blocking round-robin reads so neither an open pipe (e.g. inherited by a
-    // grandchild) nor a full pipe buffer (>16 KiB on macOS / >64 KiB on Linux) can deadlock
-    // the child or hang the engine. Bytes past max_drain_bytes are discarded while marking
-    // log_truncated explicitly so the child can finish without blocking on write().
+    // Only the outputs chosen by channel name (stdout, stderr) are read: never stdin, never the wall plan (whose
+    // engine copy lend_into closed), never a channel by its position. Non-blocking round-robin reads so neither an
+    // open pipe (e.g. inherited by a grandchild) nor a full pipe buffer can deadlock the child or hang the engine.
+    // Bytes past max_drain_bytes are discarded while marking log_truncated so the child can finish its write().
     const std::size_t max_bytes = e.max_drain_bytes > 0 ? e.max_drain_bytes : (16u * 1024u * 1024u);
-    const std::size_t call_limit = final_drain ? max_bytes : (64u * 1024u);
-    std::size_t call_read = 0;
-    std::vector<bool> open(e.lent_handles.size(), false);
-    for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-        open[idx] = e.lent_handles[idx].valid();
-    }
-    char buf[4096];
-    bool truncated = false;
-    bool progressed = true;
-    while (progressed && call_read < call_limit) {
-        progressed = false;
-        for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-            if (!open[idx] || call_read >= call_limit) {
-                continue;
+    DrainBudget budget;
+    budget.max_bytes = max_bytes;
+    budget.call_limit = final_drain ? max_bytes : (64u * 1024u);
+    const bool truncated = drain_outputs(
+        e.outputs, final_drain, budget, e.bytes_drained,
+        [&e](std::size_t index, char* buf, std::size_t cap, std::size_t& got) -> Status {
+            got = 0;
+            if (index >= e.lent_handles.size() || !e.lent_handles[index].valid()) {
+                return Status{Code::closed, 0, "job drain: output not lent"};
             }
-            const std::size_t to_read = std::min<std::size_t>(sizeof buf, call_limit - call_read);
-            std::size_t got = 0;
-            const Status s = core::platform::read_some_timeout(e.lent_handles[idx], buf, to_read, 0, got);
-            if (s.ok() && got > 0) {
-                call_read += got;
-                progressed = true;
-                const std::size_t keep = (e.bytes_drained < max_bytes)
-                                             ? std::min<std::size_t>(got, max_bytes - e.bytes_drained)
-                                             : 0;
-                if (keep > 0) {
-                    e.bytes_drained += keep;
-                    write_redacted_bytes(e, std::string(buf, keep), idx);
-                }
-                if (keep < got) {
-                    truncated = true;
-                }
-            } else if (s.ok() && got == 0) {
-                open[idx] = false;
-            } else if (s.code != Code::busy) {
-                open[idx] = false;
-            }
-        }
-    }
-    if (final_drain && !truncated) {
-        for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-            if (!open[idx]) {
-                continue;
-            }
-            char probe = 0;
-            std::size_t pgot = 0;
-            const Status ps = core::platform::read_some_timeout(e.lent_handles[idx], &probe, 1, 0, pgot);
-            if ((ps.ok() && pgot > 0) || ps.code == Code::busy) {
-                truncated = true;
-                break;
-            }
-        }
-    }
+            return core::platform::read_some_timeout(e.lent_handles[index], buf, cap, 0, got);
+        },
+        [this, &e](std::size_t stream, const char* bytes, std::size_t n) {
+            write_redacted_bytes(e, std::string(bytes, n), stream);
+        });
     if (truncated && !e.record.log_truncated) {
         e.record.log_truncated = true;
         const std::string marker = "\n[nexus: log truncated]\n";
@@ -647,6 +686,12 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
             return Status{Code::invalid, 0, "job submit: non-admin job requires a WallEnforcer"};
         }
     }
+    if (spec.wall.allow_network) {
+        if (caps_ == nullptr || spec.principal.empty() || !caps_->granted(spec.principal, "jobs.network")) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "jobs.network", "refused", spec.name);
+            return Status{Code::invalid, 0, "job submit: allow_network requires jobs.network capability"};
+        }
+    }
 
     core::held::SpawnRequest req;
     req.kind = spec.name.empty() ? "job" : spec.name;
@@ -654,9 +699,9 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     req.inherit_environment = spec.inherit_environment;
     req.environment = spec.environment;
     req.directory = spec.directory;
-    req.channels.push_back({{0}, "stdin", {}, {}});
-    req.channels.push_back({{1}, "stdout", {}, {}});
-    req.channels.push_back({{2}, "stderr", {}, {}});
+    req.channels.push_back({{0}, std::string(kStdinChannel), {}, {}});
+    req.channels.push_back({{1}, std::string(kStdoutChannel), {}, {}});
+    req.channels.push_back({{2}, std::string(kStderrChannel), {}, {}});
     if (!spec.wall.admin_unwalled) {
         const std::vector<std::string> orig_argv = req.argv;
         Status ws = wall_->wrap(spec.wall, req);
@@ -681,7 +726,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     if (!ss.ok()) return ss;
 
     Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, {},
-                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0};
+                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0, {}, {}};
     entry.record.id = job_id;
     entry.record.started_unix = clock_.now_seconds();
     entry.record.principal = spec.principal;
@@ -825,7 +870,7 @@ Status JobManager::adopt_swap() {
     std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
         Entry e{rec, LogRing(65536), {}, {},
-                16u * 1024u * 1024u, 0};
+                16u * 1024u * 1024u, 0, {}, {}};
         if (e.record.state == JobState::running || e.record.state == JobState::starting) {
             const bool was_starting = (e.record.state == JobState::starting);
             core::held::HeldInfo hi;
@@ -894,6 +939,18 @@ Status JobManager::append_log(std::uint64_t job_id, const std::string& bytes, in
 std::string JobManager::tail_log(std::uint64_t job_id) const {
     const Entry* e = find(job_id);
     return e == nullptr ? std::string() : e->ring.snapshot();
+}
+
+std::vector<JobManager::OutputHandle> JobManager::output_handles(std::uint64_t job_id) {
+    std::vector<OutputHandle> out;
+    Entry* e = find(job_id);
+    if (e == nullptr) return out;
+    for (const OutputChannel& oc : e->outputs) {
+        if (oc.index < e->lent_handles.size() && e->lent_handles[oc.index].valid()) {
+            out.push_back({&e->lent_handles[oc.index], static_cast<int>(oc.stream)});
+        }
+    }
+    return out;
 }
 
 std::vector<Handle*> JobManager::lent_handles(std::uint64_t job_id) {

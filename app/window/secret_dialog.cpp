@@ -1,5 +1,7 @@
 #include "secret_dialog.h"
 
+#include "common/ai_name.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -17,6 +19,21 @@ bool is_safe_segment(std::string_view v) noexcept {
         if (!ok) return false;
     }
     return true;
+}
+
+// The AI half of vault/<ai>/<account> is an AI name, so it takes the AI name rule the bus, broker and wall spec share
+// (app/common/ai_name.h): the AI name character set (no ':'), no leading '-' or '.', and no name Windows would alter
+// or alias. The account and key segments are not AI names and keep is_safe_segment.
+bool is_safe_ai_name(std::string_view v) noexcept {
+    if (v.empty() || v.size() > 64) return false;
+    if (v.front() == '-' || v.front() == '.') return false;
+    for (char rc : v) {
+        const unsigned char c = static_cast<unsigned char>(rc);
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                        c == '-' || c == '.';
+        if (!ok) return false;
+    }
+    return nexus::app::ai_name::windows_alias_reason(v) == nullptr;
 }
 
 const char* safe_secret_save_error(Status::Code code) noexcept {
@@ -91,7 +108,7 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
                                          std::string request_id,
                                          bool ai_initiated) {
     if (tab_id == 0) return Status::refused("secret dialog requires non-zero tab_id");
-    if (!is_safe_segment(ai_name)) return Status::refused("invalid vault AI name");
+    if (!is_safe_ai_name(ai_name)) return Status::refused("invalid vault AI name");
     if (!is_safe_segment(account)) return Status::refused("invalid vault account name");
     if (!is_safe_segment(key_name)) return Status::refused("invalid vault key name");
 

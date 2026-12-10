@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/broker/traits.h"
@@ -18,7 +19,11 @@ namespace nexus::app::broker {
 inline constexpr const char* kPqSshKex = "mlkem768x25519-sha256,sntrup761x25519-sha512";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
 inline constexpr const char* kPqSshHostKeys =
-    "ssh-mldsa44-ed25519,ssh-mldsa65-ed25519,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+    "ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert,"
+    "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519-cert-v01@openssh.com,"
+    "ssh-mldsa65-ed25519,ssh-mldsa65-ed25519@openssh.com,"
+    "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+inline constexpr const char* kFallbackSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
 
 struct SshHostEntry {
     std::string host;
@@ -69,6 +74,8 @@ struct BrokerDirectory {
     std::string nova_bin_dir;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
+    std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;
     std::map<std::string, MailAccountEntry> mail_accounts;
     std::map<std::string, DiscordAccountEntry> discord_accounts;
@@ -76,6 +83,7 @@ struct BrokerDirectory {
 };
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
+std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported);
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
 bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why);
 
@@ -93,9 +101,17 @@ bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& 
 // A copy root and what a copy may do there. copy_to reads a local file (needs read); copy_from writes one (needs
 // write). Only the caller's own work dir is writable: nothing shared is ever a copy_from destination.
 struct SshCopyRoot {
+    SshCopyRoot() = default;
+    SshCopyRoot(std::string path_in, bool read_in, bool write_in, std::string own_name_in = {})
+        : path(std::move(path_in)), read(read_in), write(write_in), own_name(std::move(own_name_in)) {}
+
     std::string path;
     bool read = false;
     bool write = false;
+    // Set on a caller's own work dir to the caller's AI name: the root's canonical last component must equal it
+    // exactly (same bytes, same case), or the root is skipped. A name the filesystem would alias (Windows strips a
+    // trailing dot; a case-insensitive volume folds case) then never lands in another AI's dir.
+    std::string own_name;
 };
 
 // The roots a caller may copy under: its own work dir (<ai_work_root_base>/<ai>, read and write, first, so a relative
@@ -110,6 +126,16 @@ struct SshCopyFence {
     std::string exempt;
 };
 SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller);
+
+// The form a fenced path is compared in: canonical through its deepest existing ancestor (realpath on POSIX, the
+// final path on Windows), with the part not yet made appended ('.' dropped, '..' taken up the canonical path), '/'
+// separators, no trailing separator, lower case. On Windows \\?\C:\x becomes C:/x and \\?\UNC\srv\x becomes
+// //srv/x, the same forms a copy root's final path takes, so a tree not made yet is fenced where it will be.
+std::string ssh_copy_fence_canon(const std::string& path);
+
+// Windows path text in the one form copy roots and fenced trees are compared in: '/' separators, \\?\ dropped,
+// \\?\UNC\ turned into //, no trailing separator (a drive root keeps its "C:/"). Pure string work, on every platform.
+std::string ssh_copy_win_norm(std::string path);
 
 // Where a checked copy path lies: the canonical root it is under and the path below that root.
 struct SshCopyLocalTarget {

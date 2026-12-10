@@ -23,6 +23,10 @@
 #include "pr/layout_tree.h"
 #include "pr/raw_string.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#include "pr/text_select.h"
+#endif
 #include "pr/ui.h"
 
 #include "model.h"
@@ -94,8 +98,9 @@ struct Harness {
         terminals->deliver(ui);
         beginWindowFrame(view, kit, fonts);
         time += 1.0 / 60;
-        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 60, .extent = PrVec2{1000, 780}, .maxRounds = 8,
+        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 60, .extent = PrVec2{1000, 780},
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 8);
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Harness& h = *static_cast<Harness*>(context);
             buildWindow(h.view, h.kit, kPrLayoutNodeNone);

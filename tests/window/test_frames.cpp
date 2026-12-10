@@ -58,6 +58,10 @@
 #include "pr/layout_tree.h"
 #include "pr/layout_style.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#include "pr/text_select.h"
+#endif
 #include "pr/time.h"
 #include "pr/ui.h"
 
@@ -395,8 +399,9 @@ struct Window {
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         {
             HitchScope scope(&hitch, Phase::Layout);
-            PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
+            PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent,
                 .display = prAppDisplayDefault(), .preferences = {}};
+            praxUiSetMaxRounds(ui, desc, 4);
             prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
                 Window& w = *static_cast<Window*>(context);
                 PrKitPanelStyle style{
@@ -412,7 +417,7 @@ struct Window {
             // As Prax's studio window draws: the frame committed the tree's scene to the compositor, whose frame
             // records it in the target's pixels.
             prDrawListClear(list);
-            prLayoutCompositorPlay(prUiCompositor(ui), 0, list);
+            praxLayoutCompositorPlay(prUiCompositor(ui), 0, list);
             prTextureCacheTrim(textures);   // as the app ends each frame (studio_app_shared.cpp)
         }
         if (hitch.frames() == 0) {

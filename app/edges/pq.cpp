@@ -54,7 +54,92 @@ bool match_glob(const char* pat, const char* txt) noexcept {
 
 }  // namespace
 
+namespace {
+
+bool is_allowed_pq_tls_kex(std::string_view group) noexcept {
+    return group == "X25519MLKEM768" || group == "SecP256r1MLKEM768" ||
+           group == "SecP384r1MLKEM1024" || group == "MLKEM1024";
+}
+
+bool is_allowed_pq_tls_cipher(std::string_view cipher) noexcept {
+    return cipher == "TLS_AES_256_GCM_SHA384" || cipher == "TLS_CHACHA20_POLY1305_SHA256";
+}
+
+bool is_allowed_pq_ssh_kex(std::string_view alg) noexcept {
+    return alg == "mlkem768x25519-sha256" || alg == "mlkem1024nistp384-sha384";
+}
+
+bool is_allowed_pq_ssh_cipher(std::string_view alg) noexcept {
+    return alg == "aes256-gcm@openssh.com" || alg == "chacha20-poly1305@openssh.com";
+}
+
+bool is_allowed_pq_ssh_mac(std::string_view alg) noexcept {
+    return alg == "hmac-sha2-512-etm@openssh.com" || alg == "hmac-sha2-256-etm@openssh.com";
+}
+
+// Parses a comma-separated OpenSSH algorithm list strictly (fail closed): refuses empty lists,
+// OpenSSH list-modifier prefixes ('+', '-', '^') that merge with classical defaults, whitespace
+// or control characters, and empty tokens (leading/trailing/repeated commas).
+bool parse_ssh_algo_list(std::string_view list, std::vector<std::string_view>& out_tokens) {
+    out_tokens.clear();
+    if (list.empty()) return false;
+    if (list[0] == '+' || list[0] == '-' || list[0] == '^') return false;
+    std::size_t start = 0;
+    while (start <= list.size()) {
+        const std::size_t comma = list.find(',', start);
+        const std::size_t end = (comma == std::string_view::npos) ? list.size() : comma;
+        const std::string_view tok = list.substr(start, end - start);
+        if (tok.empty()) return false;
+        for (char ch : tok) {
+            const auto c = static_cast<unsigned char>(ch);
+            if (c <= 0x20 || c == 0x7f) return false;
+        }
+        out_tokens.push_back(tok);
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+    return !out_tokens.empty();
+}
+
+}  // namespace
+
+bool validate_pq_tls_policy(const PqTlsPolicy& policy, std::string& out_why) {
+    if (policy.required_version != "TLSv1.3") {
+        out_why = "pq-tls policy: required_version '" + policy.required_version + "' must be 'TLSv1.3'";
+        return false;
+    }
+    if (policy.allowed_kex.empty()) {
+        out_why = "pq-tls policy: allowed_kex must not be empty";
+        return false;
+    }
+    for (const std::string& group : policy.allowed_kex) {
+        if (!is_allowed_pq_tls_kex(group)) {
+            out_why = "pq-tls policy: classical or disallowed KEX group '" + group + "'";
+            return false;
+        }
+    }
+    if (policy.allowed_ciphers.empty()) {
+        out_why = "pq-tls policy: allowed_ciphers must not be empty";
+        return false;
+    }
+    for (const std::string& cipher : policy.allowed_ciphers) {
+        if (!is_allowed_pq_tls_cipher(cipher)) {
+            out_why = "pq-tls policy: non-256-bit or disallowed cipher '" + cipher + "'";
+            return false;
+        }
+    }
+    if (!policy.require_peer_verified) {
+        out_why = "pq-tls policy: require_peer_verified must remain true";
+        return false;
+    }
+    out_why.clear();
+    return true;
+}
+
 bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why) {
+    if (!validate_pq_tls_policy(policy, out_why)) {
+        return false;
+    }
     if (hs.tls_version != policy.required_version) {
         out_why = "pq-tls: TLS version '" + hs.tls_version + "' != required '" + policy.required_version + "'";
         return false;
@@ -76,17 +161,38 @@ bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& po
 }
 
 bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why) {
-    if (policy.kex_algorithms.find("mlkem768x25519-sha256") == std::string::npos ||
-        policy.kex_algorithms.find("curve25519-sha256") != std::string::npos ||
-        policy.kex_algorithms.find("diffie-hellman") != std::string::npos) {
-        out_why = "pq-ssh: KexAlgorithms must enforce mlkem768x25519-sha256 without classical fallback";
+    std::vector<std::string_view> tokens;
+    if (!parse_ssh_algo_list(policy.kex_algorithms, tokens)) {
+        out_why = "pq-ssh: KexAlgorithms must be a strict list of PQ ML-KEM KEX algorithms without modifiers";
         return false;
     }
-    if (policy.ciphers.find("aes128") != std::string::npos || policy.ciphers.find("3des") != std::string::npos ||
-        (policy.ciphers.find("aes256-gcm@openssh.com") == std::string::npos &&
-         policy.ciphers.find("chacha20-poly1305@openssh.com") == std::string::npos)) {
-        out_why = "pq-ssh: Ciphers must allow only 256-bit AEAD suites";
+    for (std::string_view alg : tokens) {
+        if (!is_allowed_pq_ssh_kex(alg)) {
+            out_why = "pq-ssh: KexAlgorithms contains classical or disallowed algorithm '" + std::string(alg) + "'";
+            return false;
+        }
+    }
+    if (!parse_ssh_algo_list(policy.ciphers, tokens)) {
+        out_why = "pq-ssh: Ciphers must be a strict list of 256-bit AEAD suites without modifiers";
         return false;
+    }
+    for (std::string_view alg : tokens) {
+        if (!is_allowed_pq_ssh_cipher(alg)) {
+            out_why = "pq-ssh: Ciphers contains non-256-bit or non-AEAD suite '" + std::string(alg) + "'";
+            return false;
+        }
+    }
+    if (!policy.macs.empty()) {
+        if (!parse_ssh_algo_list(policy.macs, tokens)) {
+            out_why = "pq-ssh: MACs must be a strict list of SHA-2 ETM MACs without modifiers";
+            return false;
+        }
+        for (std::string_view alg : tokens) {
+            if (!is_allowed_pq_ssh_mac(alg)) {
+                out_why = "pq-ssh: MACs contains weak or non-ETM algorithm '" + std::string(alg) + "'";
+                return false;
+            }
+        }
     }
     if (!policy.identities_only) {
         out_why = "pq-ssh: IdentitiesOnly must remain true";
@@ -94,6 +200,10 @@ bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why) {
     }
     if (policy.forward_agent) {
         out_why = "pq-ssh: ForwardAgent must remain false for work-edge commands";
+        return false;
+    }
+    if (!policy.strict_host_key_checking) {
+        out_why = "pq-ssh: StrictHostKeyChecking must remain true";
         return false;
     }
     out_why.clear();
@@ -135,12 +245,21 @@ Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPoli
     Status s = build_pq_ssh_options(policy, identity_file, opts);
     if (!s.ok()) return s;
     std::string cmd = shell_quote_posix(pinned_ssh_path);
+    // No ssh config file: the server user's ~/.ssh/config (HostName, ProxyCommand, aliases) must not change which
+    // host is dialled, so allowed_hosts names exactly the host ssh connects to.
+#if defined(_WIN32)
+    cmd += " -F NUL";
+#else
+    cmd += " -F /dev/null";
+#endif
     for (const std::string& opt : opts) {
         cmd += " -o " + shell_quote_posix(opt);
     }
     out_cmd = std::move(cmd);
     return Status{};
 }
+
+void Redactor::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
 
 void Redactor::add_secret(std::string secret) {
     if (secret.size() >= 6 && std::find(secrets_.begin(), secrets_.end(), secret) == secrets_.end()) {
@@ -152,6 +271,9 @@ std::string Redactor::redact(const std::string& input) const {
     std::string out = input;
     for (const std::string& sec : secrets_) {
         replace_all(out, sec, "[REDACTED]");
+    }
+    if (scrubber_) {
+        return scrubber_(out);
     }
     structural_scan::StructuralOptions opts;
     opts.pem_label = "[REDACTED:PEM_KEY]";
@@ -216,14 +338,48 @@ std::string shell_quote_posix(const std::string& arg) {
     return out;
 }
 
+namespace {
+
+// Puts a relative path or PATHS pattern in the form the matcher compares: leading "./" segments dropped.
+// Answers false when the matcher cannot honour what is left, so it matches nothing and the caller refuses
+// it rather than guess what it was meant to name:
+//   - an unsafe path (see is_safe_rel_path);
+//   - one empty or rooted once its "./" are dropped ("", "./", "././", "/", ".//x");
+//   - one with an empty or "." segment inside it ("dir//", "a//b", "a/./b/", "a/."), which no path git
+//     reports can match. A single trailing "/" (a directory pattern, "dir/") is the one empty segment kept.
+bool normalize_rel_for_match(const std::string& raw, std::string& out) {
+    out.clear();
+    if (!is_safe_rel_path(raw)) return false;
+    std::size_t i = 0;
+    while (raw.size() - i >= 2 && raw[i] == '.' && raw[i + 1] == '/') i += 2;
+    if (i == raw.size() || raw[i] == '/') return false;
+    std::size_t seg = i;
+    while (seg < raw.size()) {
+        std::size_t slash = raw.find('/', seg);
+        if (slash == std::string::npos) slash = raw.size();
+        const std::size_t len = slash - seg;
+        if (len == 0 && slash != raw.size()) return false;  // "//" inside
+        if (len == 1 && raw[seg] == '.') return false;       // "/./" inside, or a trailing "/."
+        if (slash == raw.size()) break;
+        seg = slash + 1;
+    }
+    out.assign(raw, i, std::string::npos);
+    return true;
+}
+
+}  // namespace
+
+bool is_usable_allowed_pattern(const std::string& pattern) {
+    std::string norm;
+    return normalize_rel_for_match(pattern, norm);
+}
+
 bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed) {
-    if (!is_safe_rel_path(rel_path)) return false;
-    std::string norm = rel_path;
-    while (norm.size() >= 2 && norm[0] == '.' && norm[1] == '/') norm.erase(0, 2);
+    std::string norm;
+    if (!normalize_rel_for_match(rel_path, norm)) return false;
+    std::string pat;
     for (const std::string& raw : allowed) {
-        if (raw.empty() || !is_safe_rel_path(raw)) continue;
-        std::string pat = raw;
-        while (pat.size() >= 2 && pat[0] == '.' && pat[1] == '/') pat.erase(0, 2);
+        if (!normalize_rel_for_match(raw, pat)) continue;
         if (pat.back() == '/') {
             if (norm.size() >= pat.size() && norm.compare(0, pat.size(), pat) == 0) return true;
         } else if (pat.find('*') != std::string::npos) {
@@ -265,10 +421,12 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
     // Drain stdout and stderr pipes simultaneously inside the deadline loop using non-blocking
     // reads + bounded poll so neither a hanging child nor a large stderr burst can deadlock or
     // overshoot deadline_seconds.
-    auto handles = jobs.lent_handles(rec.id);
-    std::vector<bool> open(handles.size(), false);
-    for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-        open[idx] = (handles[idx] != nullptr && handles[idx]->valid());
+    // Only the job's stdout and stderr, chosen by channel name: never stdin, never the wall plan memfd the walled
+    // child reads with --plan-fd (the engine's copy is closed at lend, and is not among the outputs anyway).
+    const auto outputs = jobs.output_handles(rec.id);
+    std::vector<bool> open(outputs.size(), false);
+    for (std::size_t k = 0; k < outputs.size(); ++k) {
+        open[k] = (outputs[k].handle != nullptr && outputs[k].handle->valid());
     }
 
     const std::int64_t start = clock.now_seconds();
@@ -303,20 +461,20 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         bool any_progress = false;
         for (int round = 0; round < 16; ++round) {
             bool round_progress = false;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (!open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (!open[k]) {
                     continue;
                 }
                 std::size_t got = 0;
-                const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, 0, got);
+                const Status rs = core::platform::read_some_timeout(*outputs[k].handle, buf, sizeof buf, 0, got);
                 if (rs.ok() && got > 0) {
-                    (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
+                    (void)jobs.append_log(rec.id, std::string(buf, got), outputs[k].stream);
                     round_progress = true;
                     any_progress = true;
                 } else if (rs.ok() && got == 0) {
-                    open[idx] = false;
+                    open[k] = false;
                 } else if (rs.code != Code::busy) {
-                    open[idx] = false;
+                    open[k] = false;
                 }
             }
             if (!round_progress || deadline_expired()) {
@@ -350,10 +508,10 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             }
 #if !defined(_WIN32)
             std::vector<struct pollfd> pfds;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (open[k]) {
                     struct pollfd pfd{};
-                    pfd.fd = static_cast<int>(handles[idx]->get());
+                    pfd.fd = static_cast<int>(outputs[k].handle->get());
                     pfd.events = POLLIN;
                     pfds.push_back(pfd);
                 }
@@ -365,16 +523,17 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             }
 #else
             bool waited = false;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (open[k]) {
                     std::size_t got = 0;
-                    const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, wait_ms, got);
+                    const Status rs =
+                        core::platform::read_some_timeout(*outputs[k].handle, buf, sizeof buf, wait_ms, got);
                     if (rs.ok() && got > 0) {
-                        (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
+                        (void)jobs.append_log(rec.id, std::string(buf, got), outputs[k].stream);
                     } else if (rs.ok() && got == 0) {
-                        open[idx] = false;
+                        open[k] = false;
                     } else if (rs.code != Code::busy) {
-                        open[idx] = false;
+                        open[k] = false;
                     }
                     waited = true;
                     break;

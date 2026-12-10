@@ -489,7 +489,7 @@ endforeach()
 # CMakeLists.txt), where lib/process links, and with the fake driver (not on Windows).
 if(NEXUS_WINDOW_LOGIC AND NOT WIN32)
     add_executable(driver_fake_test fake_driver_test.cpp)
-    target_link_libraries(driver_fake_test PRIVATE nexus_driver prax::process)
+    target_link_libraries(driver_fake_test PRIVATE nexus_driver prax::process prax::process_select)
     target_compile_options(driver_fake_test PRIVATE ${warnings})
     add_dependencies(driver_fake_test nexus_fake_driver)
 

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "pr/app_display.h"
+#include "prax_compat.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/ui.h"
@@ -58,7 +59,7 @@ public:
     void frameAt(double time, double delta);
 
     // The display's headroom (app_display.h), as an XDR display gives it: the window draws its scanner brighter with it.
-    void setHeadroom(float headroom) { display_.headroom = display_.potentialHeadroom = headroom; }
+    void setHeadroom(float headroom) { praxDisplaySetHeadroom(display_, headroom); }
 
 private:
     bool render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFormat format, size_t pixelBytes);

@@ -22,6 +22,7 @@
 
 #include "check.h"
 #include "platform/platform.h"
+#include "rescue/terminal.h"
 #include "supervisor/daemon.h"
 
 using namespace nexus::core;
@@ -112,6 +113,15 @@ struct Root {
         app_id = placed.out.substr(0, placed.out.find('\n'));
     }
 
+    // The placed build, as boot::install names it: core.exe on Windows (CreateProcessW is given the program by name
+    // and adds no extension), core elsewhere.
+    std::string exe() const {
+#if defined(_WIN32)
+        return root + "/cores/" + core_id + "/core.exe";
+#else
+        return root + "/cores/" + core_id + "/core";
+#endif
+    }
     bool good() const { return fs::exists(root + "/cores/" + core_id + "/good"); }
     std::string status() { return run_cli({"status", root}, env).out; }
 };
@@ -125,7 +135,7 @@ struct Daemon {
         platform::Handle theirs;
         CHECK_OK(platform::local_pair(lifeline, theirs));
         platform::SpawnOptions sp{};
-        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless"};
+        sp.argv = {r.exe(), "run", r.root, r.core_id, "--headless"};
         sp.inherit_environment = false;
         sp.environment = r.env;
         sp.handles = {{0, theirs.get()}};
@@ -314,13 +324,13 @@ void test_reset_record() {
 void test_rescue_shell() {
     std::printf("-- the rescue shell on a real terminal\n");
 #if defined(_WIN32)
-    supervisor::ShellTerminal shell(fs::absolute(".").string(), "");
+    rescue::ShellTerminal shell(fs::absolute(".").string(), "");
     CHECK(!shell.start(80, 24).ok());
 #else
     const std::string root = fs::absolute("shell-root").string();
     fs::create_directories(root);
     (void)::setenv("SHELL", "/bin/sh", 1);
-    supervisor::ShellTerminal shell(root, "");
+    rescue::ShellTerminal shell(root, "");
     CHECK_OK(shell.start(80, 24));
     std::string out;
     auto type = [&](const std::string& text) {
@@ -364,7 +374,7 @@ void test_lifeline_and_lock() {
 
     auto run_with_null_stdin = [&](int& exit_code) {
         platform::SpawnOptions sp{};
-        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless", "--once"};
+        sp.argv = {r.exe(), "run", r.root, r.core_id, "--headless", "--once"};
         sp.inherit_environment = false;
         sp.environment = r.env;
 #if !defined(_WIN32)

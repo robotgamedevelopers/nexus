@@ -51,6 +51,7 @@ struct TlsHandshakeInfo {
     bool peer_verified = false;
 };
 
+[[nodiscard]] bool validate_pq_tls_policy(const PqTlsPolicy& policy, std::string& out_why);
 [[nodiscard]] bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why);
 
 struct PqSshPolicy {
@@ -71,12 +72,16 @@ struct PqSshPolicy {
 
 class Redactor {
 public:
+    using ScrubFn = std::function<std::string(std::string_view)>;
+
+    void set_scrubber(ScrubFn fn);
     void add_secret(std::string secret);
     std::string redact(const std::string& input) const;
     [[nodiscard]] static bool contains_secret_shape(const std::string& input);
 
 private:
     std::vector<std::string> secrets_;
+    ScrubFn scrubber_;
 };
 
 [[nodiscard]] bool is_hex40(const std::string& s);
@@ -84,6 +89,10 @@ private:
 [[nodiscard]] bool is_safe_git_ref(const std::string& ref);
 [[nodiscard]] bool is_safe_rel_path(const std::string& path);
 std::string shell_quote_posix(const std::string& arg);
+// A PATHS pattern the matcher can honour: a safe relative path that is neither empty nor rooted once its
+// leading "./" are dropped, with no empty or "." segment inside ("dir//", "a/./b/"); one trailing "/" is a
+// directory pattern. A path or pattern that fails this ("", "./", "/") matches nothing.
+[[nodiscard]] bool is_usable_allowed_pattern(const std::string& pattern);
 [[nodiscard]] bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed);
 
 struct CommandResult {
@@ -155,6 +164,9 @@ struct GitPolicy {
                                               {"mas-bandwidth", AccessDomain::mas}};
     std::vector<MirrorDomainConfig> mirrors;
     std::vector<std::pair<std::string, RepoRef>> local_repo_grants;
+    // Hosts a remote URL may name (https://, ssh:// and scp-style user@host:path alike); any other host is refused
+    // by clone, fetch and push. Local paths are governed by local_repo_grants instead.
+    std::vector<std::string> allowed_hosts = {"github.com"};
     std::string ssh_keys_dir;
     std::string git_home_dir;
     std::int64_t default_deadline_seconds = 300;
@@ -183,6 +195,14 @@ struct CloneResult {
     DomainDecision domain;
 };
 
+struct FetchRequest {
+    std::string repo_dir;
+    RepoRef repo;
+    std::string remote_url;          // fetched from directly; never a remote name read from the workspace config
+    std::string remote = "origin";   // names only the refs/remotes/<remote>/ namespace the results land in
+    std::string branch;              // empty: every branch
+};
+
 struct PushRequest {
     std::string repo_dir;
     RepoRef repo;
@@ -199,6 +219,8 @@ struct PushResult {
     DomainDecision domain;
 };
 
+struct CommitIdentityRunner;  // edges/commit_identity.h
+
 class GitEngine {
 public:
     GitEngine(JobManager& jobs, Clock& clock, AuditLog& audit, GitPolicy policy, const Redactor* redactor = nullptr);
@@ -208,8 +230,7 @@ public:
                             const std::string& requested_mirror_path, DomainDecision& out) const;
 
     [[nodiscard]] Status clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out);
-    [[nodiscard]] Status fetch(const CallerIdentity& caller, const std::string& repo_dir, const RepoRef& repo,
-                 const std::string& remote = "origin", const std::string& refspec = {});
+    [[nodiscard]] Status fetch(const CallerIdentity& caller, const FetchRequest& req);
     [[nodiscard]] Status checkout_branch(const CallerIdentity& caller, const std::string& repo_dir, const std::string& branch,
                            const std::string& start_point = {}, bool create = false);
     [[nodiscard]] Status create_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir,
@@ -235,8 +256,19 @@ private:
     Status prepare_env(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
                        bool with_push_guard, std::vector<std::string>& out_env,
                        std::vector<std::string>& extra_ro_paths) const;
-    Status verify_push_guard_commits(const CallerIdentity& caller, const PushRequest& req,
-                                     const DomainDecision& decision, const WallSpec& wall);
+    Status identity_runner(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
+                           CommitIdentityRunner& out) const;
+    Status workspace_objects_dir(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_dir);
+    Status list_remote_heads(const CallerIdentity& caller, const PushRequest& req, const DomainDecision& decision,
+                             const std::string& scratch_git_dir,
+                             std::vector<std::pair<std::string, std::string>>& out_sha_ref);
+    Status verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir,
+                                     const std::string& pinned_sha,
+                                     const std::vector<std::pair<std::string, std::string>>& remote_heads,
+                                     std::size_t& out_checked);
+    Status fetch_remote_copy(const CallerIdentity& caller, const PushRequest& req, const DomainDecision& decision,
+                             const std::string& scratch_git_dir, std::string& out_copy_dir,
+                             std::vector<std::pair<std::string, std::string>>& out_heads);
     Status run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
                    const std::vector<std::string>& git_args, const std::vector<std::string>& extra_rw,
                    const std::vector<std::string>& extra_ro, const DomainDecision* decision,
@@ -345,9 +377,14 @@ struct CheckRunStatus {
     std::string conclusion;
 };
 
+// Whether a check run's name carries the not-verified marker the -everywhere checks put in their title when a leg did
+// not finish (.github/everywhere.py): "<name> (not verified: 1 timed out at 2m, 2 did not run)". Such a check is
+// green but no verdict on the code; it is never read as passed (or as red): it is to be run again.
+[[nodiscard]] bool check_not_verified(const std::string& check_name);
+
 struct CiStatusReport {
     std::string head_sha;
-    std::string overall_state;  // "success", "pending", "failure"
+    std::string overall_state;  // "success", "pending", "failure", "not_verified", "unreadable"
     std::vector<CheckRunStatus> checks;
     bool all_passed = false;
 };
@@ -370,7 +407,8 @@ struct MergeResult {
 
 class ForgeClient {
 public:
-    ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit, ForgeConfig cfg = {});
+    ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit,
+                ForgeConfig cfg = {}, const Redactor* redactor = nullptr);
 
     [[nodiscard]] Status create_pr(const CallerIdentity& caller, const CreatePrRequest& req, PullRequestInfo& out);
     [[nodiscard]] Status view_pr(const CallerIdentity& caller, const RepoRef& repo, int pr_number, PullRequestInfo& out);
@@ -385,6 +423,7 @@ private:
     ForgeCredentialProvider& creds_;
     AuditLog& audit_;
     ForgeConfig cfg_;
+    const Redactor* redactor_ = nullptr;
 
     Status call_json(const CallerIdentity& caller, const RepoRef& repo, const std::string& audit_op,
                      const std::string& method, const std::string& path, const std::string& body, HttpResponse& out);

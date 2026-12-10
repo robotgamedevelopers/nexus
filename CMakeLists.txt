@@ -182,8 +182,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" 
     endif()
 endif()
 
-# Prax options: leave out what this window does not use. The sprint tab's page runs its scripts in QuickJS (PR_JS).
-set(PR_JS ON CACHE BOOL "" FORCE)
+# Prax options: leave out what this window does not use. PR_JS is set in cmake/prax.cmake for the fork pin only
+# (it no longer exists upstream).
 set(PR_CHARSET_LEGACY OFF CACHE BOOL "" FORCE)
 
 # Prax's Linux desktop backends (lib/app's X11 and Wayland, lib/font's fontconfig; on by default in Prax on Linux) link
@@ -212,41 +212,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
 endif()
 
 include(FetchContent)
-FetchContent_Declare(prax
-    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
-    # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
-    # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
-    # from inside a frame), and a Wayland window's swap chain presents the newest frame (the first present after a hide
-    # and a show blocked the window's thread for good). And a third (the fork's wayland-hidden-frame-geometry,
-    # 25323d7b): a window made hidden commits a first libdecor state at its size before it hides, because libdecor
-    # 0.2.2 sets a 0x0 window geometry on a frame not yet committed, which wlroots compositors (sway) answer by dropping
-    # the client at the overlay's first show; mutter ignored it. Tested live on GNOME 46 and sway 1.9, Ubuntu 24.04,
-    # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
-    # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
-    # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
-    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
-    # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
-    # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
-    # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
-    # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
-    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. And the Android
-    # client's six (the fork's nexus-android, fd5c91c6: d428e1a3 merged with each, then with fd8a9cdc; each a branch of
-    # its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow)
-    # that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over
-    # NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
-    # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
-    # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
-    # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
-    # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
-    # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
-    # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
-    # output. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e
-    URL_HASH SHA256=01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f
-    # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
-    SYSTEM
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(prax)
+# Prax, at one of two pins (NEXUS_PRAX_PIN): cmake/prax.cmake says which and why.
+include(cmake/prax.cmake)
 
 # NEXUS_OWN_OPTIMIZATION: an optimisation flag (say -O0) for nexus's own code alone in a Release build, in place of the
 # one CMAKE_<LANG>_FLAGS_RELEASE gives; empty (the default) changes nothing. ci.yml's linux job (nexus-build linux-pr)
@@ -812,7 +779,7 @@ if(NEXUS_WINDOW_LOGIC)
         src/transcript_find.cpp src/bus_line.cpp src/peer_talk.cpp)
     target_include_directories(nexus_window_logic PUBLIC src)
     target_compile_options(nexus_window_logic PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
+    target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::process_select prax::core_cpp)
     if(WIN32)
         # /restart's new window's command line, quoted as the relay's is (src/relay/relay_words.h windowsCommandLine).
         target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire)
@@ -836,14 +803,14 @@ if(NEXUS_WINDOW)
     target_compile_definitions(nexus_view PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
     target_compile_options(nexus_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_view PUBLIC nexus_policy nexus_window_logic nexus_hitch nexus_reply_images
-        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+        prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout prax::font prax::font_select prax::text prax::text_select prax::draw prax::app prax::core_cpp)
 
     # The terminal tabs' shells over Prax's terminal (view.h Terminals): built by the app, and run by the functional test.
     add_library(nexus_terminals STATIC src/terminals.cpp)
     target_include_directories(nexus_terminals PUBLIC src)
     target_compile_options(nexus_terminals PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_terminals PUBLIC nexus_view nexus_terminal_launch nexus_terminal_watch nexus_foreground
-        prax::studio_terminal prax::process prax::vterm prax::core prax::core_cpp)
+        prax::studio_terminal prax::process prax::process_select prax::vterm prax::core prax::core_cpp)
 
     # The sprint tab's page over Prax's HTML view, scripts and network (view.h Board): built by the app, and run by the
     # functional test on pages it serves from memory.
@@ -852,7 +819,8 @@ if(NEXUS_WINDOW)
     target_include_directories(nexus_board PUBLIC src)
     target_compile_options(nexus_board PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_board PUBLIC nexus_view prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs
-        prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select prax::compress_select prax::text prax::font prax::draw
+        prax::dom prax::fetch prax::fetch_select prax::net prax::net_select prax::tls prax::tls_select prax::http prax::http_select prax::task_select
+        prax::image_select prax::compress_select prax::text prax::text_select prax::font prax::font_select prax::draw
         prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
 
     # What the window does around the view each frame (src/frame_host.h), and its links opened in the system's browser
@@ -1136,7 +1104,7 @@ if(NEXUS_PROGRAM_CLIENT)
         target_link_libraries(nexus PRIVATE nexus_ui_audio_pcm ${CMAKE_DL_LIBS})
     else()
         target_sources(nexus PRIVATE src/ui_audio_prax.cpp)
-        target_link_libraries(nexus PRIVATE prax::audio)
+        target_link_libraries(nexus PRIVATE prax::audio prax::audio_select)
     endif()
     # Every app that ships has its voice and a real output (cmake/ui_audio_packaged.cmake), checked after each link.
     add_custom_command(TARGET nexus POST_BUILD
@@ -1145,7 +1113,7 @@ if(NEXUS_PROGRAM_CLIENT)
     target_link_libraries(nexus PRIVATE prax::png nexus_ui_audio_session nexus_ui_audio_cue nexus_sound_choices)
     target_compile_options(nexus PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus PRIVATE nexus_policy nexus_frame nexus_view nexus_terminals nexus_board
-        prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
+        prax::studio_app prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select)
     if(NEXUS_LINK)
         target_compile_definitions(nexus PRIVATE NEXUS_LINK=1)
         target_link_libraries(nexus PRIVATE nexus_link nexus_sync)

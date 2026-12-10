@@ -111,10 +111,12 @@ jobs:
           $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $caches = "$root\$runner"
           $dir = "$caches\app-ui-kit-${{ matrix.compiler }}"
+          & ./.github/windows-clean-dir.ps1 -Dir $dir
           $cargoTarget = "$caches\cargo-target-ui-kit"
           if (-not (Test-Path $cargoTarget) -and (Test-Path "$caches\cargo-target-ui-kit-clang-cl")) {
             Rename-Item -Path "$caches\cargo-target-ui-kit-clang-cl" -NewName "cargo-target-ui-kit"
           }
+          & ./.github/msvc-stale-build-dir.ps1 $dir
           New-Item -ItemType Directory -Force -Path $dir, $cargoTarget | Out-Null
           # Rust and the crates are on the machine already (cache-warm.yml windows-rust); nothing is fetched here.
           & ./.github/windows-rust.ps1 -Mode check
@@ -140,18 +142,23 @@ jobs:
       - name: Build and verify inputs
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake --build "$env:NEXUS_BUILD" --config Release --parallel -- /m
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir "$env:NEXUS_BUILD" -ExtraArgs @('--', '/m')
       - name: Run app/ui_kit tests and bench
         run: |
           $ErrorActionPreference = 'Stop'
           & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
-  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
-  app-ui-kit-everywhere:
-    name: app-ui-kit-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  app-ui-kit-everywhere-legs:
+    name: app-ui-kit-everywhere-legs
     needs: [linux, macos, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -159,6 +166,11 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -166,7 +178,35 @@ jobs:
           sparse-checkout: |
             .github
       - name: Every leg, by name
+        id: verdict
         env:
-          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }} ${{ needs.windows.result }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/everywhere.py app-ui-kit-everywhere 2m
+        run: python3 -I .github/everywhere.py app-ui-kit-everywhere 2m
+
+  app-ui-kit-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      app-ui-kit-everywhere${{ needs.app-ui-kit-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.app-ui-kit-everywhere-legs.outputs.marker)
+      || ((needs.app-ui-kit-everywhere-legs.outputs.state != 'passed' && needs.app-ui-kit-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [app-ui-kit-everywhere-legs]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.app-ui-kit-everywhere-legs.result }}
+          STATE: ${{ needs.app-ui-kit-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.app-ui-kit-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.app-ui-kit-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.app-ui-kit-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-app-ui-kit-everywhere: not verified: app-ui-kit-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=app-ui-kit-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=app-ui-kit-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi

@@ -561,8 +561,9 @@ public:
         CUTOVER_CHECK(sync_->put_blob("img-cutover-01", png).is_ok());
 
         sync_->set_command_handler([this](const nexus::app::sync::SyncCommand& cmd,
-                                          nexus::app::store::Store& st) {
-            return handle_command(cmd, st);
+                                          nexus::app::store::Transaction& tx,
+                                          nexus::app::sync::CommandResult& res) {
+            return handle_command(cmd, tx, res);
         });
         CUTOVER_CHECK(sync_->start().is_ok());
     }
@@ -609,9 +610,9 @@ private:
         return mods;
     }
 
-    nexus::app::sync::CommandResult handle_command(const nexus::app::sync::SyncCommand& cmd,
-                                                   nexus::app::store::Store& st) {
-        nexus::app::sync::CommandResult res;
+    nexus::app::store::Status handle_command(const nexus::app::sync::SyncCommand& cmd,
+                                             nexus::app::store::Transaction& tx,
+                                             nexus::app::sync::CommandResult& res) {
         res.cmd_seq = cmd.cmd_seq;
         const std::string body = bytes_str(cmd.payload);
 
@@ -623,7 +624,7 @@ private:
                 res.accepted = false;
                 res.code = 400;
                 res.payload = str_bytes("bad ui_layer.set payload");
-                return res;
+                return nexus::app::store::Status::ok();
             }
             const std::string key = body.substr(0, eq);
             const std::string val_json = body.substr(eq + 1);
@@ -633,15 +634,14 @@ private:
                 res.accepted = false;
                 res.code = 403;
                 res.payload = str_bytes(call.ok ? call.result_json : call.error);
-                return res;
+                return nexus::app::store::Status::ok();
             }
             const std::string layer_doc = "{\"" + key + "\":" + val_json + "}";
-            CUTOVER_CHECK(st.transact([&](nexus::app::store::Transaction& tx) {
-                return tx.put("ui_layer", "client", str_bytes(layer_doc));
-            }).is_ok());
+            auto pst = tx.put("ui_layer", "client", str_bytes(layer_doc));
+            if (!pst.is_ok()) return pst;
             res.accepted = true;
             res.payload = str_bytes(layer_doc);
-            return res;
+            return nexus::app::store::Status::ok();
         }
 
         if (cmd.name == "policy.reload") {
@@ -653,28 +653,27 @@ private:
                 res.accepted = false;
                 res.code = 422;
                 res.payload = str_bytes(rl.error);
-                return res;
+                return nexus::app::store::Status::ok();
             }
             const auto ev = starlark_.call("live_policy.star", "policy_banner", "[]");
             CUTOVER_CHECK(ev.ok);
-            CUTOVER_CHECK(st.transact([&](nexus::app::store::Transaction& tx) {
-                return tx.put("policy", "banner", str_bytes(ev.result_json));
-            }).is_ok());
+            auto pst = tx.put("policy", "banner", str_bytes(ev.result_json));
+            if (!pst.is_ok()) return pst;
             res.accepted = true;
             res.payload = str_bytes(ev.result_json);
-            return res;
+            return nexus::app::store::Status::ok();
         }
 
         if (cmd.name == "cutover.t1_done") {
             client_finished_ = true;
             res.accepted = true;
             res.payload = str_bytes("ack");
-            return res;
+            return nexus::app::store::Status::ok();
         }
 
         res.accepted = false;
         res.code = 404;
-        return res;
+        return nexus::app::store::Status::ok();
     }
 
     nexus::app::cutover::L4ChannelTransport& transport_;
