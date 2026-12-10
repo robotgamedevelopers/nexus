@@ -3211,9 +3211,48 @@ struct Builder {
             return;
         }
         auto& held = view.pictures[ref];
+        PrLayoutNode box = kPrLayoutNodeNone;
         if (!picture(parent, held, slot.bytes, slot.facts,
-                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab)))
+                prHashMixKeys(std::hash<std::string>{}(paragraph.image), session), PrKitAlign_Start, replyRoom(tab), &box))
             line(uiFormat(words.image_not_shown, {{"image", named}, {"reason", pictureError(held)}}), kNoticeTone);
+        else if (box != kPrLayoutNodeNone)
+            imageMarks(box, ClipImage{paragraph.image, paragraph.alt, slot.bytes, slot.facts});
+    }
+
+    // A reply's image drawn: declared to the selection in its place among the paragraphs (a double-click quotes it, a
+    // drag across it takes it, a right press or a long press copies it: issue #1098), and drawn over, inside its own
+    // frame alone, with the selection's tint while a selection holds it and the copy's flash while it flashes
+    // (ui_style image_copy_flash_ms and image_copy_flash_opacity, ui_colors image_copy_flash): nothing outside the
+    // image's frame changes and nothing moves.
+    void imageMarks(PrLayoutNode box, ClipImage image) {
+        const bool selected = view.selection.image(box, std::move(image));
+        const auto& ui = look.ui;
+        const bool copied = box == view.flashBox;
+        const float flash = copied
+            ? imageFlashOpacity(view.time - view.flashStart, ui.image_copy_flash_ms / 1000.0, ui.image_copy_flash_opacity)
+            : 0.f;
+        if (copied && view.time - view.flashStart < ui.image_copy_flash_ms / 1000.0)
+            view.energyAnimating = true;    // the next frames, until the flash has gone
+        if (!selected && flash <= 0) return;
+        {
+            // The marks stand on the image's frame: it holds them (position relative moves nothing).
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, box));
+            auto boxStyle = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+            boxStyle.position = PrLayoutPosition_Relative;
+            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &boxStyle);
+            prLayoutTreeFrameSetStyle(tree, box, prLayoutStyleIntern(tree, &record));
+        }
+        const auto mark = [&](std::string_view name, PrColor color) {
+            const auto node = prUiElement(this->ui, box, prHashString(sv(name), 0), style(this->ui, look, Part::SelectorLayer), 0);
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, node));
+            auto& group = record.groups[PrLayoutGroup_Decoration];
+            auto decoration = prLayoutDecorationStyleRecord(tree, group);
+            decoration.background = prColor16FromColor(color);
+            group = prLayoutDecorationStyleIntern(tree, &decoration);
+            prLayoutTreeFrameSetStyle(tree, node, prLayoutStyleIntern(tree, &record));
+        };
+        if (selected) mark("image-selected", faded(rgb(look.prompt.selection), look.ui.transcript_selection_opacity));
+        if (flash > 0) mark("image-copy-flash", faded(rgb(look.colors.image_copy_flash), flash));
     }
 
     enum class PictureState { Loading, Ready, Failed };
@@ -3512,7 +3551,8 @@ struct Builder {
     // Just make the image the bubble (no grey). rounded edges are good."). While it loads, an empty box of that size,
     // so that nothing moves when it comes; false if it did not load.
     bool picture(PrLayoutNode parent, View::Picture& picture, const std::shared_ptr<const std::string>& bytes,
-                 const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room) {
+                 const ImageFacts& facts, std::uint64_t key, PrKitAlign align, float room,
+                 PrLayoutNode* placed = nullptr) {
         const PictureState state = openPicture(picture, bytes);
         if (state == PictureState::Failed) return false;
         const auto [w, h] = pictureSize(facts, room);
@@ -3525,6 +3565,7 @@ struct Builder {
         const auto box = prKitBox(kit, parent, {.key = key}, frame);
         roundedClip(box, attachmentCorner(w, h));
         if (state == PictureState::Loading) return true;
+        if (placed) *placed = box;
         PrKitImageStyle style{.fit = PrKitImageFit_Contain, .alignX = align};
         style.place.width = prKitPercent(100);
         style.place.height = prKitPercent(100);
@@ -7949,6 +7990,42 @@ struct Builder {
         }
     }
 
+    // The image menu (image_copy.h; issue #1098), while it shows: one row, ui_text image_copy, at the press that opened
+    // it, in the account menu's look (account_menu's fill, ink, row height, padding and corners), its row lit under the
+    // pointer or by the arrows. It goes with nothing done when its tab is no longer shown or a card came over it. A
+    // finger held on an image asks a frame each round until it copies or lets go (tickImageLongPress).
+    void imageDropMenu(PrLayoutNode window) {
+        if (view.longPress.armed()) view.energyAnimating = true;
+        auto& menu = view.imageMenu;
+        menu.node = kPrLayoutNodeNone;
+        if (menu.gesture.open() && (!model.tab_count() || model.tab(model.active()).id != menu.tab ||
+                asking != nullptr || view.help.open))
+            menu.gesture.cancel();
+        if (!menu.gesture.open()) return;
+        const auto& s = view.windowApp.surface.accountMenu;
+        const std::string& text = look.words.image_copy;
+        menu.layout = layoutImageMenu(menu.x, menu.y, 1, menuTextWidth(text), view.extent.x, view.extent.y, s);
+        const auto layer = prUiElement(ui, window, prHashString(sv("image-menu"), 0), style(ui, look, Part::SelectorLayer), 0);
+        placeFixed(layer, menu.layout.menu, s.fill, 1, s.radius);
+        menu.node = layer;
+        const auto row = prUiElement(ui, layer, prHashString(sv("image-menu-row"), 0), style(ui, look, Part::SelectorLayer), 0);
+        const bool lit = menu.gesture.lit() == std::optional<std::size_t>(0);
+        placeRow(row, menu.layout.rows[0].height(), s.paddingX, s.paddingX,
+                 lit ? std::optional<unsigned>(s.hoverFill) : std::nullopt, s.hoverOpacity, s.radius, s.radius);
+        {
+            auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
+            auto& flexGroup = record.groups[PrLayoutGroup_Flex];
+            auto flex = prLayoutFlexStyleRecord(tree, flexGroup);
+            flex.justifyContent = PrLayoutAlignment_FlexStart;    // aligned left, as every row
+            flexGroup = prLayoutFlexStyleIntern(tree, &flex);
+            prLayoutTreeFrameSetStyle(tree, row, prLayoutStyleIntern(tree, &record));
+        }
+        auto appearance = textStyle(kTabRole, PrKitTone_Primary);
+        appearance.wrap = PrKitWrap_Clip;
+        const auto shown = ellipsize(text, menu.layout.textMax, [&](std::string_view t) { return menuTextWidth(t); });
+        ink(label(row, shown, appearance), s.ink);
+    }
+
     // The account menu under the active AI's tab (account_menu.h), while the finger that opened it is down: one row per
     // signed-in account, the current one marked, then look.words.sign_in_another. Its top is just below the tab's
     // highlight and its left edge on the highlight's; each row's text starts where the tab label's text starts, in the
@@ -8082,6 +8159,7 @@ struct Builder {
         view.tableFrames.clear();
         view.selection.begin(tree, model.tab_count() ? model.tab(model.active()).id : SIZE_MAX,
             model.tab_count() ? model.tab(model.active()).transcriptGeneration : 0);
+        view.selection.imagePattern = look.words.image_clip_text;
         view.workNodes.clear();
         view.energyAnimating = false;
         view.breathing = false;     // until an AI's transcript draws a busy cursor this round
@@ -8168,6 +8246,7 @@ struct Builder {
         }
         accountDropMenu(window);
         sessionDropMenu(window);
+        imageDropMenu(window);
         accountDialog(window);
         const bool dialog = view.accountMenu != kPrLayoutNodeNone || asking != nullptr;
         if (dialog && !view.dialogVisible) view.chirp(view.windowApp.surface.dialogChirp);
@@ -10777,6 +10856,179 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
     }
     if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
     return step.consumed;
+}
+
+bool copyImage(View& view, const ClipImage& image, PrLayoutNode box) {
+    const auto& surface = view.windowApp.surface;
+    // The original bytes, as the server read them from the file, never the texture drawn (image_clip.h clipOfImage).
+    const bool copied = view.copyClip ? view.copyClip(clipOfImage(image, surface.words.image_clip_text))
+                                      : view.copy && view.copy(imageClipText(image, surface.words.image_clip_text));
+    if (!copied) {
+        view.problem = uiFormat(surface.words.image_copy_failed, {{"image", image.path}});
+        return false;
+    }
+    // Once per copy, on the press: the generic selection sound, the tab's bloop (sounds.select; Glenn, 2026-12-10:
+    // "you should make a sound and flash the image white very briefly", then "i like bloop"), never Command-C's
+    // sounds.copy; and the image's flash.
+    view.chirp(surface.selectChirp);
+    view.flashBox = box;
+    view.flashStart = view.time;
+    return true;
+}
+
+void quoteImageIntoPrompt(View& view, PrUi* ui, const ClipImage& image,
+                          const std::function<bool(std::string, std::string)>& stage) {
+    if (!view.model || !view.model->tab_count() || !image.bytes || !stage) return;
+    Model& model = *view.model;
+    const auto active = model.active();
+    if (model.tab(active).kind != TabKind::AI) return;
+    // The image itself, its original bytes, staged as a pasted image is (FrameHost::stageFile): sent with the next
+    // message. The draft's text and the clipboard stay as they are.
+    if (!stage(imageFileName(image), *image.bytes)) return;
+    view.promptDismissed = false;
+    view.promptCaret = static_cast<uint32_t>(model.tab(active).draft.size());
+    view.prompted = ~std::size_t(0);
+    PrLayoutTree* tree = ui ? prUiTree(ui) : nullptr;
+    if (tree && view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt)) prUiSetFocus(ui, view.prompt);
+}
+
+bool routeImageMenu(View& view, PrUi* ui, const PrAppEvent& event) {
+    auto& menu = view.imageMenu;
+    auto& gesture = menu.gesture;
+    const auto& surface = view.windowApp.surface;
+    const PrVec2 p = event.pointer.position;
+    ImageMenuGesture::Step step;
+    const auto pick = [&](std::optional<std::size_t> chosen) {
+        if (chosen && *chosen == 0) copyImage(view, menu.image, menu.box);
+    };
+    switch (event.kind) {
+        case PrAppEventKind_PointerDown: {
+            // A right press (a two-finger click) on a reply's image in the AI tab shown; never a finger's.
+            const bool secondary = event.pointer.button == 1 && event.pointer.type != PrAppPointerType_Touch;
+            std::optional<ClipImage> image;
+            PrLayoutNode box = kPrLayoutNodeNone;
+            if (secondary && surface.flags.image_copy && view.model && view.model->tab_count() &&
+                    view.model->tab(view.model->active()).kind == TabKind::AI)
+                image = view.selection.imageAt(p, view.transcript, &box);
+            if (image && !image->bytes) image.reset();
+            if (!gesture.open() && !image) return false;
+            step = gesture.down(p.x, p.y, secondary, image.has_value(), menu.layout);
+            if (step.opened) {
+                menu.image = std::move(*image);
+                menu.box = box;
+                menu.tab = view.model->tab(view.model->active()).id;
+                menu.x = p.x;
+                menu.y = p.y;
+                // Laid out at once (the round lays it out again with its text measured), so the lift has a menu.
+                menu.layout = layoutImageMenu(p.x, p.y, 1, menu.layout.textMax, view.extent.x, view.extent.y,
+                                              surface.accountMenu);
+            }
+            pick(step.chosen);
+            break;
+        }
+        case PrAppEventKind_PointerMove: {
+            const auto before = gesture.lit();
+            step = gesture.move(p.x, p.y, menu.layout);
+            if (gesture.lit() != before) {
+                if (gesture.lit() && view.playChirp) view.playChirp(surface.stepChirp);
+                if (ui) prUiRequestFrame(ui);
+            }
+            break;
+        }
+        case PrAppEventKind_PointerUp:
+            step = gesture.up(p.x, p.y, menu.layout);
+            pick(step.chosen);
+            break;
+        case PrAppEventKind_PointerCancel:
+            step = gesture.cancel();
+            break;
+        case PrAppEventKind_Scroll:
+            // A scroll closes it, nothing done, and scrolls as ever.
+            step = gesture.cancel();
+            step.consumed = false;
+            break;
+        case PrAppEventKind_Text:
+        case PrAppEventKind_Paste:
+        case PrAppEventKind_CompositionUpdate:
+        case PrAppEventKind_CompositionEnd:
+            return gesture.phase() == ImageMenuGesture::Phase::Open;
+        case PrAppEventKind_KeyDown:
+        case PrAppEventKind_KeyUp: {
+            if (gesture.phase() != ImageMenuGesture::Phase::Open) return false;
+            const auto key = event.keyboard.key;
+            if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
+                    key == PrAppKey_CapsLock || key == PrAppKey_Fn)
+                return false;
+            // On the press only, as every binding: the lift and a held key's repeats are taken and do nothing.
+            if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+            const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+            const auto is = [&](const std::string& name) {
+                PrAppKey k{};
+                PrAppModifierFlags m{};
+                return !name.empty() && uiChord(name, k, m) && k == key && m == modifiers;
+            };
+            const auto& keys = surface.keys;
+            auto k = ImageMenuGesture::Key::Other;
+            if (is(keys.previous)) k = ImageMenuGesture::Key::Up;
+            else if (is(keys.next)) k = ImageMenuGesture::Key::Down;
+            else if (is(keys.confirm)) k = ImageMenuGesture::Key::Enter;
+            else if (is(keys.dismiss)) k = ImageMenuGesture::Key::Escape;
+            const auto before = gesture.lit();
+            step = gesture.key(k, 1);
+            if (gesture.lit() != before && gesture.lit()) stepCue(view, before, gesture.lit());
+            pick(step.chosen);
+            break;
+        }
+        default:
+            return false;
+    }
+    if ((step.consumed || step.closed) && ui) prUiRequestFrame(ui);
+    return step.consumed;
+}
+
+void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event) {
+    (void)ui;
+    const PrVec2 p = event.pointer.position;
+    switch (event.kind) {
+        case PrAppEventKind_PointerDown: {
+            // A finger alone (the mouse's press is the right press's menu), on a reply's image in the AI tab shown.
+            std::optional<ClipImage> image;
+            PrLayoutNode box = kPrLayoutNodeNone;
+            if (event.pointer.type == PrAppPointerType_Touch && event.pointer.button == 0 &&
+                    view.windowApp.surface.flags.image_copy && view.model && view.model->tab_count() &&
+                    view.model->tab(view.model->active()).kind == TabKind::AI)
+                image = view.selection.imageAt(p, view.transcript, &box);
+            if (image && !image->bytes) image.reset();
+            view.longPress.press(p.x, p.y, view.time, image.has_value());
+            if (image) {
+                view.longPressImage = std::move(*image);
+                view.longPressBox = box;
+            }
+            break;
+        }
+        case PrAppEventKind_PointerMove:
+            view.longPress.move(p.x, p.y, float(kSlopPixels));
+            break;
+        case PrAppEventKind_PointerUp:
+        case PrAppEventKind_PointerCancel:
+        case PrAppEventKind_Scroll:
+            view.longPress.end();
+            break;
+        default:
+            break;
+    }
+}
+
+void tickImageLongPress(View& view, PrUi* ui, double now) {
+    if (!view.longPress.armed()) return;
+    if (!view.windowApp.surface.flags.image_copy) {
+        view.longPress.end();
+        return;
+    }
+    if (view.longPress.tick(now, view.windowApp.surface.ui.image_long_press_ms / 1000.0)) {
+        copyImage(view, view.longPressImage, view.longPressBox);
+        if (ui) prUiRequestFrame(ui);
+    }
 }
 
 bool routeAccountMenu(View& view, PrUi* ui, const PrAppEvent& event) {

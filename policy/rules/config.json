@@ -422,6 +422,9 @@
     "work_lines": 3
   },
   "ui_style": {
+    "image_long_press_ms": 1000,
+    "image_copy_flash_ms": 150,
+    "image_copy_flash_opacity": 0.25,
     "body_size": 28,
     "label_size": 24,
     "meta_size": 21,
@@ -535,6 +538,7 @@
     "overlay_scale_from": 0.98
   },
   "ui_colors": {
+    "image_copy_flash": "#ffffff",
     "background": "#0c0f13",
     "output_border": "#282a2e",
     "control_hover": "#303030",
@@ -555,6 +559,9 @@
     "table_highlight_ink": "#0c0f13"
   },
   "ui_text": {
+    "image_clip_text": "[Image: {image}]",
+    "image_copy": "Copy Image",
+    "image_copy_failed": "Could not copy the image {image}: the system refused the clipboard.",
     "sign_in_action": "Sign in to {account}",
     "sign_in_hint": "Press Enter or click to sign in.",
     "dashboard_unavailable": "this build has no dashboard",
@@ -686,6 +693,9 @@
     "history_next": "ArrowDown"
   },
   "ui_flags": {
+    "image_quote": true,
+    "image_copy": true,
+    "image_copy_rich": true,
     "overlay_blur": false,
     "overlay_accessory": true,
     "protect_overlay_focus": true,

@@ -1,3 +1,4 @@
+#include "clip_write.h"
 #include "pr/app_select.h"
 #include "pr/app_device.h"
 #include "pr/gpu_select.h"
@@ -870,6 +871,8 @@ bool open(void* context, PrStudioWindow* window) {
         return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
     };
+    // A copy of a reply's image, or of a selection across one, in every flavour the platform takes (clip_write.h).
+    a.view.copyClip = [&a](const ClipContent& clip) { return a.window && writeClip(prStudioWindowApp(a.window), clip); };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
     // Text dropped on the window: read, the prompt focused, and pasted, so it goes in as a paste does (pasteAsQuote).
@@ -931,6 +934,7 @@ bool open(void* context, PrStudioWindow* window) {
 // The terminals and the board end with the window, while its kit still exists. An overlay window that Prax closes
 // before it opened could not draw (its swap chain): the run stops with it, as its last window, and fails.
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
+    stopClipWrites();     // no copy's pixels reach the window once it goes (clip_write.h)
     App& a = appOf(context);
     if (a.overlay && overlayCloseFailed(a.opened, a.stopping)) {
         std::fprintf(stderr, "nexus: the overlay window could not open (Prax could not make its swap chain)\n");

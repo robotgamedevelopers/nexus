@@ -287,6 +287,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `list_column_em` | `0.7` |
 | `code_line_height` | `1.3` |
 | `quote_line_pitch` | `1.2` |
+| `image_long_press_ms` | `1000` (on a touch screen, how long a finger held still on a reply's image copies it, as Copy Image does; a finger that moves past the touch slop or lifts sooner does nothing new) |
+| `image_copy_flash_ms` | `150` (a copy of an image flashes it white, inside its frame alone, for this long: one smooth rise and fall) |
+| `image_copy_flash_opacity` | `0.25` (the flash's peak opacity: subtle, a confirmation) |
 | `prompt_border_width` | `1` |
 | `insertion_caret_width` | `2.5` |
 | `insertion_caret_min_width` | `2` |
@@ -368,6 +371,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `control_hover` | `"#303030"` |
 | `control_divider` | `"#373737"` |
 | `control_ink` | `"#f3f3f3"` |
+| `image_copy_flash` | `"#ffffff"` (the colour of a copied image's flash) |
 | `control_muted_ink` | `"#9e9e9e"` |
 | `control_faint_ink` | `"#8c8c8c"` |
 | `clock_ink` | `"#f3f3f3"` |
@@ -400,6 +404,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 |---|---|
 | `foreground_priority` | `true` |
 | `notch_aware` | `true` |
+| `image_quote` | `true` (a double-click, or a double tap, on a reply's image quotes the image itself: its original bytes are attached to the draft as a pasted image is, the draft's text and the clipboard untouched; `false`, it does nothing) |
+| `image_copy` | `true` (a right press on a reply's image opens the one-row menu Copy Image, and on a touch screen a finger held `image_long_press_ms` on it copies it; `false`, neither) |
+| `image_copy_rich` | `true` (a selection across a reply's image copies HTML with the image itself as well as the text; `false`, the text alone, each image's words in its place) |
 | `performance_recording` | `true` |
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
@@ -548,6 +555,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `image_waiting` | `"[Image {image}: asking the server for it.]"` |
 | `image_not_shown` | `"[Image not shown: {image}: {reason}.]"` (`{image}`; `{reason}`: why) |
 | `image_undecodable` | `"it did not decode ({status})"` (`{status}`: the decoder's) |
+| `image_copy` | `"Copy Image"` (the image menu's one row) |
+| `image_clip_text` | `"[Image: {image}]"` (an image in a plain-text copy; `{image}`: its alt and path, as image_named) |
+| `image_copy_failed` | `"Could not copy the image {image}: the system refused the clipboard."` (`{image}`: its path) |
 | `credits_out` | `"Out of credits"` |
 | `credits_resets_at` | `"Resets at {weekday} {day} {month}, {hour12}:{minute} {ampm}"` (`{weekday}`, `{day}`, `{month}`, `{year}`, `{hour12}`, `{hour24}`, `{minute}`, `{ampm}`, with `clock`'s names) |
 | `lock_title` | `"nexus is locked"` |

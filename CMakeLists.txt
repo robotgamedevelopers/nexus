@@ -661,7 +661,7 @@ target_compile_options(nexus_hitch PRIVATE ${NEXUS_WARNINGS})
 
 # The images a reply names (src/image_check.h, src/reply_images.h): what their bytes are, and the window's record of
 # each one it asked the server for, shown or refused. No OS, no time, no Prax, so the model job builds its trace alone.
-add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp)
+add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp src/image_clip.cpp)
 target_include_directories(nexus_reply_images PUBLIC src)
 target_compile_options(nexus_reply_images PRIVATE ${NEXUS_WARNINGS})
 
@@ -781,7 +781,7 @@ if(NEXUS_WINDOW)
             -P ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         DEPENDS ${PROJECT_SOURCE_DIR}/docs/nexus-banner.png ${PROJECT_SOURCE_DIR}/cmake/embed_file.cmake
         COMMENT "Embedding the help sheet's banner" VERBATIM)
-    add_library(nexus_view STATIC src/view.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp
+    add_library(nexus_view STATIC src/view.cpp src/clip_write.cpp src/chat_markdown.cpp src/chat_selection.cpp src/window_app.cpp src/native_tabs.cpp src/font_prefetch.cpp src/help_sheet.cpp
         src/ui_layer.cpp ${CMAKE_CURRENT_BINARY_DIR}/generated/help_banner.cpp)
     target_include_directories(nexus_view PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
     # The version the help sheet shows (help_sheet.cpp helpSheetOf; window.star help.version_format words it).

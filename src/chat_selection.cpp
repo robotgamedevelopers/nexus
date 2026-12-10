@@ -40,6 +40,8 @@ void ChatSelection::clear() {
     origin_.reset(); tip_.reset(); reveal.reset();
     ranges_.clear();
     text_.clear();
+    pieces_.clear();
+    selectedImages_.clear();
     pressedLink_.clear();
     dragging_ = false;
 }
@@ -53,8 +55,36 @@ void ChatSelection::begin(PrLayoutTree* tree, size_t tab, uint64_t generation) {
     generation_ = generation;
     blocks_.clear();
     paragraphs_.clear();
+    images_.clear();
     links_.clear();
     quoteAs_.clear();
+}
+
+bool ChatSelection::image(PrLayoutNode box, ClipImage image) {
+    images_.push_back({box, std::move(image), paragraphs_.size()});
+    return std::find(selectedImages_.begin(), selectedImages_.end(), box) != selectedImages_.end();
+}
+
+bool ChatSelection::spansImage() const {
+    return std::any_of(pieces_.begin(), pieces_.end(), [](const ClipPiece& p) { return p.image.has_value(); });
+}
+
+namespace {
+bool insideNode(PrLayoutTree* tree, PrLayoutNode node, PrVec2 p) {
+    if (!tree || !prLayoutNodeIsValid(tree, node)) return false;
+    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+    return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+}
+} // namespace
+
+std::optional<ClipImage> ChatSelection::imageAt(PrVec2 point, PrLayoutNode viewport, PrLayoutNode* box) const {
+    if (images_.empty() || !insideNode(tree_, viewport, point)) return std::nullopt;
+    for (const auto& im : images_)
+        if (insideNode(tree_, im.node, point)) {
+            if (box) *box = im.node;
+            return im.image;
+        }
+    return std::nullopt;
 }
 
 void ChatSelection::paragraph(PrLayoutNode root, PrColor16 ink, std::optional<Block> id) {
@@ -125,12 +155,21 @@ std::string ChatSelection::aiText(const ReadBlocks& read) const {
 }
 
 void ChatSelection::select(PrLayoutTextPosition end) {
-    struct Slice { PrLayoutNode node, paragraph; };
+    // The text nodes of the paragraphs and the images between them, in reading order: an image stands before the
+    // paragraph declared after it.
+    struct Slice { PrLayoutNode node, paragraph; const Image* image; };
     std::vector<Slice> nodes;
-    for (auto p : paragraphs_)
-        textNodes(tree_, p, [&](PrLayoutNode n) { nodes.push_back({n,p}); });
+    const auto imagesAfter = [&](std::size_t count) {
+        for (const auto& im : images_) if (im.after == count) nodes.push_back({im.node, im.node, &im});
+    };
+    for (std::size_t i = 0; i < paragraphs_.size(); ++i) {
+        imagesAfter(i);
+        const auto p = paragraphs_[i];
+        textNodes(tree_, p, [&](PrLayoutNode n) { nodes.push_back({n, p, nullptr}); });
+    }
+    imagesAfter(paragraphs_.size());
     auto locate = [&](PrLayoutNode n) {
-        return std::find_if(nodes.begin(), nodes.end(), [&](Slice s) { return s.node == n; });
+        return std::find_if(nodes.begin(), nodes.end(), [&](Slice s) { return !s.image && s.node == n; });
     };
     auto first = locate(anchor_.node), last = locate(end.node);
     if (first == nodes.end() || last == nodes.end()) return;
@@ -138,17 +177,30 @@ void ChatSelection::select(PrLayoutTextPosition end) {
     if (first > last || (first == last && start > stop)) {
         std::swap(first, last); std::swap(start, stop);
     }
-    ranges_.clear(); text_.clear();
+    ranges_.clear(); text_.clear(); pieces_.clear(); selectedImages_.clear();
     PrLayoutNode previous = kPrLayoutNodeNone;
     for (auto it = first; it <= last; ++it) {
+        if (it->image) {
+            // An image between the ends is taken whole: its words in the text, itself in the pieces.
+            if (previous) text_ += "\n\n";
+            text_ += imageClipText(it->image->image, imagePattern);
+            previous = it->node;
+            pieces_.push_back({{}, it->image->image});
+            selectedImages_.push_back(it->node);
+            continue;
+        }
         const auto s = prLayoutNodeText(tree_, it->node);
         const uint32_t a = it == first ? static_cast<uint32_t>(std::min<size_t>(start,s.size)) : 0;
         const uint32_t b = static_cast<uint32_t>(it == last ? std::min<size_t>(stop,s.size) : s.size);
         if (b > a) {
-            if (previous && previous != it->paragraph) text_ += "\n\n";
+            const bool newParagraph = previous && previous != it->paragraph;
+            if (newParagraph) text_ += "\n\n";
+            if (pieces_.empty() || pieces_.back().image) pieces_.push_back({});
+            else if (newParagraph) pieces_.back().text += "\n\n";
             previous = it->paragraph;
             ranges_.push_back({it->node,a,b,std::string(s.data,s.size)});
             text_.append(s.data+a,b-a);
+            pieces_.back().text.append(s.data+a,b-a);
         }
     }
 }
@@ -176,13 +228,16 @@ std::string ChatSelection::linkAt(PrVec2 point, PrLayoutNode leaf) const {
 
 bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
                           const std::function<void(const std::string&)>& open, bool macMode) {
-    if (paragraphs_.empty()) return false;
+    if (paragraphs_.empty() && images_.empty()) return false;
     const auto mods = PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
     if (e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&
         outputCopyModifiers(style::kKeyboardPlatform, macMode, mods) && !text_.empty() && copy) {
-        if (copy(text_)) {
+        // A selection across an image writes every flavour at once (image_clip.h); text alone, as ever.
+        if (spansImage() && copyPieces ? copyPieces(pieces_) : copy(text_)) {
             ranges_.clear();
             text_.clear();
+            pieces_.clear();
+            selectedImages_.clear();
             dragging_ = false;
         }
         return true;
@@ -190,6 +245,8 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
     if (e.kind == PrAppEventKind_Text || e.kind == PrAppEventKind_Paste) {
         ranges_.clear();
         text_.clear();
+        pieces_.clear();
+        selectedImages_.clear();
         dragging_ = false;
     }
     if (e.kind == PrAppEventKind_PointerCancel) { dragging_ = false; touching_ = false; return false; }
@@ -215,6 +272,13 @@ bool ChatSelection::event(const PrAppEvent& e, PrLayoutNode viewport, const std:
         if (!prLayoutNodeIsValid(tree_, viewport)) return false;
         const auto area = prLayoutRectToPx(prLayoutNodeBounds(tree_, viewport, PrLayoutCoordinates_Viewport));
         if (pos.x < area.left || pos.x >= area.right || pos.y < area.top || pos.y >= area.bottom) return false;
+        // A double-click (a double tap) on a reply's image quotes the image itself (issue #1098): the host attaches
+        // its bytes to the draft. Nothing stays selected.
+        if (e.pointer.clicks == 2)
+            if (auto image = imageAt(pos, viewport)) {
+                quote_ = Quote{std::nullopt, {}, std::move(*image)};
+                return true;
+            }
     }
     float nearestLine = std::numeric_limits<float>::infinity();
     float nearestColumn = std::numeric_limits<float>::infinity();

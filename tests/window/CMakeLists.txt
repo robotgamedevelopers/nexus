@@ -552,6 +552,11 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
     # A pasted image is its own rounded bubble, above the prompt and in a sent message: nothing painted behind it, the
     # prompt's left edge, one spacing around and between, no click that removes it, Command-Delete takes them all.
+    # Issue #1098, on one paragraph-image-paragraph fixture: a double-click on a reply's image quotes the image itself,
+    # Copy Image (the right press's menu, or a finger held 1 s) copies its original bytes with a bloop and a subtle
+    # flash inside its frame alone, and a selection across it copies HTML and text in reading order; all still.
+    add_test(NAME window_unit_image_quote_copy COMMAND nexus_input_tests --image-quote-copy)
+    set_tests_properties(window_unit_image_quote_copy PROPERTIES LABELS unit TIMEOUT 30)
     add_test(NAME window_unit_image_bubbles COMMAND nexus_input_tests --image-bubbles)
     set_tests_properties(window_unit_image_bubbles PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
@@ -975,6 +980,15 @@ if(NEXUS_WINDOW AND APPLE)
         "-framework UserNotifications")
     add_test(NAME window_functional_foreground_priority COMMAND nexus_platform_priority_tests)
     set_tests_properties(window_functional_foreground_priority PROPERTIES LABELS functional TIMEOUT 15)
+
+    # Issue #1098 on the real clipboard: Copy Image and a selection across an image written by clip_write.h and read
+    # back by another process (osascript) as another app pastes: the original PNG byte for byte, its full-size pixels,
+    # the HTML in reading order, the words in place. It saves the person's clipboard first and puts it back.
+    add_executable(nexus_clipboard_roundtrip clipboard_roundtrip_mac.mm)
+    target_compile_options(nexus_clipboard_roundtrip PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_clipboard_roundtrip PRIVATE nexus_view prax::app_select prax::png "-framework AppKit")
+    add_test(NAME window_functional_clipboard_roundtrip COMMAND nexus_clipboard_roundtrip)
+    set_tests_properties(window_functional_clipboard_roundtrip PROPERTIES LABELS functional TIMEOUT 30)
 
     # The system hotkey's zoom and fade measured on the window server (src/toggle_motion.h, platform.h scaleOverlay):
     # frames between hidden and whole, rising and ending exactly whole, nexus's own frame on each, a hide that leaves
