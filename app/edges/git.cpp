@@ -803,7 +803,11 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
     if (!ids.empty()) {
         // diff-tree with --no-commit-id prints paths only, each NUL-terminated (-z), so no token is ever a commit
         // line, whatever a path looks like (a directory named like a SHA-1 or SHA-256) and whatever the hash length.
-        const std::vector<std::string> diff = {"diff-tree", "--no-commit-id", "-r", "-m", "--root", "--no-renames",
+        // -c (combined): a merge lists a path only when it differs from every parent, so a merge that takes .mailmap
+        // unchanged from one side (a human's, already on the remote) is not refused, while a merge that writes a
+        // .mailmap of its own is; a commit with one parent (or none, --root) lists what it changes, as before. The
+        // fleet commit guards count a merge the same way.
+        const std::vector<std::string> diff = {"diff-tree", "--no-commit-id", "-r", "-c", "--root", "--no-renames",
                                                "--name-only", "-z"};
         auto mailmap_in = [](const std::string& changed) {
             static const std::string kMailmap = ".mailmap";

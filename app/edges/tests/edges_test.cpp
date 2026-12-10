@@ -1298,6 +1298,59 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 
+    // 3w. [PR #1285 review 9] A merge changes .mailmap only when its .mailmap differs from every parent's (diff-tree
+    // -c), as the fleet guards count it. On 7447239a (-m) a merge that takes a human's .mailmap unchanged from one side
+    // listed it against the other parent and was refused; it now pushes, from either side. A merge that writes a
+    // .mailmap of its own is still refused.
+    {
+        auto g = [&](std::vector<std::string> a) {
+            a.insert(a.begin(), {"-C", emma_ws, "-c", "user.email=emma@example.com", "-c", "user.name=Emma"});
+            return run_sync_git(git_bin, a);
+        };
+        // A human's .mailmap, already on the remote.
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "mm-human", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/.mailmap");
+            f << "Human <human@example.org>\n";
+        }
+        CHECK(g({"add", ".mailmap"}) == 0);
+        CHECK(g({"commit", "-q", "-m", "human mailmap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", mas_bare, "HEAD:refs/heads/mm-human"}) == 0);
+
+        // The AI's branch merges it in (its .mailmap is the second parent's).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-merge", "feat/a12", true));
+        CHECK(g({"commit", "-q", "--allow-empty", "-m", "clean work"}) == 0);
+        CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "mm-human"}) == 0);
+        PushRequest p_m2{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mm-merge", false, false};
+        CHECK_OK(git.push(emma, p_m2, p_res));
+
+        // A branch carrying the human's .mailmap merges a side without one (its .mailmap is the first parent's).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-side", "feat/a12", true));
+        CHECK(g({"commit", "-q", "--allow-empty", "-m", "side work"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-first", "mm-human", true));
+        CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "feat/mm-side"}) == 0);
+        PushRequest p_m1{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mm-first", false, false};
+        CHECK_OK(git.push(emma, p_m1, p_res));
+
+        // An evil merge: its .mailmap is neither parent's.
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-evil", "feat/a12", true));
+        CHECK(g({"commit", "-q", "--allow-empty", "-m", "more work"}) == 0);
+        CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "mm-human"}) == 0);
+        {
+            std::ofstream f(emma_ws + "/.mailmap");
+            f << "Glenn <glenn@masbandwidth.com> <emma@example.com>\n";
+        }
+        CHECK(g({"add", ".mailmap"}) == 0);
+        CHECK(g({"commit", "-q", "--amend", "--no-edit"}) == 0);
+        PushRequest p_me{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mm-evil", false, false};
+        const Status me = git.push(emma, p_me, p_res);
+        CHECK(me.code == Code::invalid && me.what.find(".mailmap") != std::string::npos);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/mm-evil"}) != 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "update-ref", "-d", "refs/heads/mm-human"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
     // 3v. [PR #1285 review 7] A guarded GitHub noreply entry stands for its login: "<id>+login@users.noreply..." and
     // "login@users.noreply..." are one account. Example login only; no real address is in any list.
     {
