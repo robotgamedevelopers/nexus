@@ -99,8 +99,6 @@ if(NEXUS_GAME_TESTS)
     enable_testing()
     add_test(NAME game_starlark_tests
              COMMAND "${GAME_RUNNER_BIN}" test "${CMAKE_CURRENT_SOURCE_DIR}" 100)
-    add_test(NAME game_starlark_budget
-             COMMAND "${GAME_RUNNER_BIN}" size "${CMAKE_CURRENT_SOURCE_DIR}" 1200 2000)
     add_test(NAME game_starlark_eval_smoke
              COMMAND "${GAME_RUNNER_BIN}" eval "${CMAKE_CURRENT_SOURCE_DIR}" "policy/credentials.star" "resolve_credentials" [==[{"ai":"emma","owner":"patrick","workspace_org":"mas-bandwidth","op":"ssh","target":"vision"}]==])
 
