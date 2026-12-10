@@ -1,0 +1,437 @@
+// Functional tests of the real daemon, `core run` (core/supervisor/daemon.h), as the launcher starts it: the core
+// binary, a root of its own, an application placed with `core place-app`, and the launcher's lifeline on its standard
+// input. Real processes, real files, a little real time; no network.
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include "check.h"
+#include "platform/platform.h"
+#include "supervisor/daemon.h"
+
+using namespace nexus::core;
+namespace fs = std::filesystem;
+
+namespace {
+
+const std::string kSeeds =
+    "daemon-test:"
+    "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f:"
+    "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
+
+// A clean environment: no NEXUS_* of the session that runs the tests (core refuses installs from inside a session).
+std::vector<std::string> clean_env(const std::string& home) {
+    std::vector<std::string> env = {"HOME=" + home, "NEXUS_CORE_HOME=" + home + "/core"};
+    std::string path;
+    if (platform::environment_value("PATH", path)) env.push_back("PATH=" + path);
+#if defined(_WIN32)
+    std::string sysroot;
+    if (platform::environment_value("SystemRoot", sysroot)) env.push_back("SystemRoot=" + sysroot);
+#endif
+    return env;
+}
+
+struct Ran {
+    int code = -1;
+    std::string out;
+};
+
+// Runs the core CLI to its end, with its standard output and error read into `out`.
+Ran run_cli(const std::vector<std::string>& args, const std::vector<std::string>& env) {
+    Ran ran;
+    platform::Handle mine, theirs;
+    if (!platform::local_pair(mine, theirs).ok()) return ran;
+    platform::SpawnOptions sp{};
+    sp.argv = {NEXUS_CORE_BIN};
+    sp.argv.insert(sp.argv.end(), args.begin(), args.end());
+    sp.inherit_environment = false;
+    sp.environment = env;
+    sp.handles = {{1, theirs.get()}, {2, theirs.get()}};
+    platform::Process proc;
+    if (!platform::Process::spawn(sp, proc).ok()) return ran;
+    theirs.reset();
+    char buf[1024];
+    for (;;) {
+        std::size_t got = 0;
+        if (!platform::read_some_timeout(mine, buf, sizeof buf, 20000, got).ok() || got == 0) break;
+        ran.out.append(buf, got);
+    }
+    platform::ExitStatus ex{};
+    if (proc.wait(ex).ok() && !ex.signaled) ran.code = ex.code;
+    // Windows writes text lines with \r\n: the lines are compared without it.
+    ran.out.erase(std::remove(ran.out.begin(), ran.out.end(), '\r'), ran.out.end());
+    return ran;
+}
+
+bool wait_for(int ms, const std::function<bool()>& done) {
+    for (int waited = 0; waited < ms; waited += 20) {
+        if (done()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return done();
+}
+
+// A root with this core installed as a build of its own, and the application at `app` placed (last_good).
+struct Root {
+    std::string home, root, core_id, app_id;
+    std::vector<std::string> env;
+
+    // `name` is under the test's directory; an absolute one (the control channel's socket path must be short) is
+    // taken as it is.
+    Root(const std::string& name, const std::string& app) {
+        home = fs::path(name).is_absolute() ? name : fs::absolute(name).string();
+        root = home + "/core";
+        fs::remove_all(home);
+        fs::create_directories(home);
+        env = clean_env(home);
+        Ran inst = run_cli({"install", root, NEXUS_CORE_BIN}, env);
+        CHECK(inst.code == 0);
+        std::string text;
+        CHECK_OK(platform::read_file(root + "/current", 64, text));
+        core_id = text.substr(0, text.find('\n'));
+        // Short timings, so the heartbeat cases run in seconds: core beats every 200 ms, a side silent 1 s is hung.
+        const std::string config = "heartbeat_timeout_ms 1000\nprobation_ms 3000\n";
+        CHECK_OK(platform::durable_replace(root + "/config", config.data(), config.size()));
+        Ran placed = run_cli({"place-app", "--root", root, "--app", app, "--sign-seeds", kSeeds}, env);
+        CHECK(placed.code == 0);
+        app_id = placed.out.substr(0, placed.out.find('\n'));
+    }
+
+    bool good() const { return fs::exists(root + "/cores/" + core_id + "/good"); }
+    std::string status() { return run_cli({"status", root}, env).out; }
+};
+
+// The daemon as the launcher runs it: `cores/<id>/core run ROOT ID --headless`, its lifeline on standard input.
+struct Daemon {
+    platform::Handle lifeline;
+    platform::Process proc;
+
+    explicit Daemon(const Root& r) {
+        platform::Handle theirs;
+        CHECK_OK(platform::local_pair(lifeline, theirs));
+        platform::SpawnOptions sp{};
+        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless"};
+        sp.inherit_environment = false;
+        sp.environment = r.env;
+        sp.handles = {{0, theirs.get()}};
+        CHECK_OK(platform::Process::spawn(sp, proc));
+    }
+
+    bool running() {
+        bool ended = false;
+        platform::ExitStatus ex{};
+        if (!proc.running()) return false;
+        return proc.poll(ended, ex).ok() && !ended;
+    }
+
+    // Closes the lifeline (the launcher is gone): the daemon ends, with 0.
+    int stop() {
+        lifeline.reset();
+        platform::ExitStatus ex{};
+        if (!wait_for(10000, [&] { return !running(); })) {
+            (void)proc.kill_group();
+            (void)proc.wait(ex);
+            return -1;
+        }
+        return 0;
+    }
+};
+
+// An application that is not a library at all: every start fails. The old `core run` exited 1 after 5 s, before
+// its good mark, and the launcher refused the core. Now it shows rescue, stays up, and marks its build good.
+void test_broken_application() {
+    std::printf("-- a broken application: core run stays up in rescue and marks itself good\n");
+    const std::string junk = fs::absolute("not-a-library").string();
+    std::ofstream(junk, std::ios::binary) << "this is not a shared library\n";
+    Root r("broken", junk);
+    Daemon d(r);
+    CHECK(wait_for(20000, [&] { return r.good(); }));
+    CHECK(wait_for(20000, [&] { return r.status().find("app.phase=rescue") != std::string::npos; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(6000));  // past the old 5 s window
+    CHECK(d.running());
+    CHECK(!fs::exists(r.root + "/cores/" + r.core_id + "/refused"));
+    CHECK(d.stop() == 0);
+}
+
+std::string field(const std::string& status, const std::string& name) {
+    const std::size_t at = status.find(name + "=");
+    if (at == std::string::npos) return {};
+    const std::size_t start = at + name.size() + 1;
+    return status.substr(start, status.find('\n', start) - start);
+}
+
+// The stub application, healthy: it answers core's heartbeats. The old peer never beat the server side, so after
+// one heartbeat timeout its server looked stalled, and in three it crash-looped and was shunned. Now it runs on.
+void test_healthy_application() {
+    std::printf("-- the stub application: still running, never shunned, after six heartbeat timeouts\n");
+    Root r("healthy", NEXUS_APP_MODULE_BIN);
+    Daemon d(r);
+    CHECK(wait_for(20000, [&] { return field(r.status(), "app.phase") == "running" && r.good(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(6000));
+    const std::string status = r.status();
+    CHECK(field(status, "app.phase") == "running");
+    CHECK(field(status, "app.shun_count") == "0");
+    CHECK(field(status, "app.last_good") == r.app_id);
+    CHECK(d.running());
+    CHECK(d.stop() == 0);
+}
+
+// A hung application: ready, then silent, its process alive and its connection open. Core's heartbeats go
+// unanswered; the supervisor restarts it until it crash-loops, and it is shunned: a hang is noticed, not only a
+// closed socket.
+void test_hung_application() {
+    std::printf("-- a hung application: noticed by its silence, shunned, rescue\n");
+    Root r("hung", NEXUS_HANG_MODULE_BIN);
+    Daemon d(r);
+    CHECK(wait_for(30000, [&] { return field(r.status(), "app.shun_count") == "1"; }));
+    const std::string status = r.status();
+    CHECK(field(status, "app.phase") == "rescue");
+    CHECK(status.find("heartbeat stalled") != std::string::npos);
+    CHECK(d.running() && r.good());
+    CHECK(d.stop() == 0);
+}
+
+// `core swap`, `core place-app --activate` and `core rollback` reach the running daemon over its control channel and
+// go through the check and probation; a failing candidate is rolled back and shunned; with no daemon running, a swap
+// is queued and taken at its next start. Before, place-app --activate wrote last_good straight, and a running daemon
+// overwrote what the record verbs wrote.
+void test_swap_over_control() {
+    std::printf("-- swap, activate and rollback over the control channel\n");
+#if defined(_WIN32)
+    std::printf("(Windows: the control channel is not wired; the swap is queued for the next start)\n");
+    Root r("swap", NEXUS_APP_MODULE_BIN);
+    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+    const std::string b = placed.out.substr(0, placed.out.find('\n'));
+    Ran swapped = run_cli({"swap", r.root, b}, r.env);
+    CHECK(swapped.code == 0 && fs::exists(r.root + "/swap.next"));
+#else
+    // A short root: the control channel is a socket at <root>/control, and socket paths are short.
+    const std::string home = "/tmp/nxcd-" + std::to_string(platform::current_process_id());
+    Root r(home, NEXUS_APP_MODULE_BIN);
+    const std::string a = r.app_id;
+    auto live = [&](const std::string& name) { return field(r.status(), "daemon").find(name) != std::string::npos; };
+    {
+        Daemon d(r);
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
+        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+        const std::string b = placed.out.substr(0, placed.out.find('\n'));
+        CHECK(placed.code == 0 && field(r.status(), "app.last_good") == a);
+        Ran swapped = run_cli({"swap", r.root, b}, r.env);
+        CHECK(swapped.code == 0 && swapped.out.find("ok swapping to " + b) != std::string::npos);
+        CHECK(field(r.status(), "app.last_good") == a);  // not straight to last_good
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + b); }));
+        CHECK(field(r.status(), "app.last_good") == b);
+
+        // place-app --activate: a candidate, never last_good at once; the hung one fails probation, is rolled back
+        // and shunned, and b runs on.
+        Ran hung = run_cli({"place-app", "--root", r.root, "--app", NEXUS_HANG_MODULE_BIN, "--sign-seeds", kSeeds, "--activate"},
+                           r.env);
+        // (its standard output, the id, comes last: the swap's answer goes to standard error first)
+        std::string h = hung.out.substr(0, hung.out.find_last_not_of('\n') + 1);
+        h = h.substr(h.find_last_of('\n') + 1);
+        CHECK(hung.code == 0 && field(r.status(), "app.last_good") == b);
+        CHECK(wait_for(20000, [&] {
+            const std::string st = r.status();
+            return field(st, "app.shun_count") == "1" && field(st, "daemon").find("phase=running last_good=" + b) != std::string::npos;
+        }));
+        CHECK(r.status().find("shun " + h) != std::string::npos);
+        CHECK(field(r.status(), "app.last_good") == b);
+
+        // core rollback: to the build before last_good, through the daemon.
+        Ran back = run_cli({"rollback", r.root}, r.env);
+        CHECK(back.code == 0 && back.out.find("ok rolling back") != std::string::npos);
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
+        CHECK(d.stop() == 0);
+    }
+    // No daemon: the swap is queued, and the next daemon takes it.
+    std::string b_id;
+    for (const auto& entry : fs::directory_iterator(r.root + "/apps")) {
+        const std::string id = entry.path().filename().string();
+        if (id != a && field(r.status(), "app.good_ring").find(id) != std::string::npos) b_id = id;
+    }
+    CHECK(!b_id.empty());
+    Ran queued = run_cli({"swap", r.root, b_id}, r.env);
+    CHECK(queued.code == 0 && queued.out.find("not running") != std::string::npos && fs::exists(r.root + "/swap.next"));
+    {
+        Daemon d(r);
+        CHECK(wait_for(30000, [&] { return live("phase=running last_good=" + b_id); }));
+        CHECK(!fs::exists(r.root + "/swap.next"));
+        CHECK(d.stop() == 0);
+    }
+    fs::remove_all(home);
+#endif
+}
+
+// An unreadable record (both slots bad): the daemon shows rescue and stays up; `core reset-record` moves the record
+// aside (its bytes kept) and the daemon reads it again; the next `core place-app` is swapped in by the daemon.
+void test_reset_record() {
+    std::printf("-- an unreadable record: rescue, core reset-record, an application placed again\n");
+#if defined(_WIN32)
+    std::printf("(Windows: the control channel is not wired; covered by core_record_test and core_daemon_test)\n");
+    CHECK(true);
+#else
+    const std::string home = "/tmp/nxcr-" + std::to_string(platform::current_process_id());
+    Root r(home, NEXUS_APP_MODULE_BIN);
+    const std::string junk(4096, 'J');
+    for (const char* slot : {"/record.slot.a", "/record.slot.b"}) {
+        CHECK_OK(platform::overwrite_file_inplace(r.root + slot, junk.data(), junk.size()));
+    }
+    Daemon d(r);
+    auto live = [&](const std::string& name) {
+        std::string reply;
+        return run_cli({"status", r.root}, r.env).out.find(name) != std::string::npos;
+    };
+    CHECK(wait_for(20000, [&] { return r.good() && live("phase=rescue"); }));
+    Ran reset = run_cli({"reset-record", r.root}, r.env);
+    CHECK(reset.code == 0 && reset.out.find("kept " + r.root + "/record.slot.a.bad-1") != std::string::npos);
+    CHECK(wait_for(10000, [&] { return live("daemon=ok phase=rescue last_good=(none)"); }));
+    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_APP_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+    CHECK(placed.code == 0);
+    CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + r.app_id); }));
+    CHECK(d.running());
+    CHECK(d.stop() == 0);
+    fs::remove_all(home);
+#endif
+}
+
+// The shell behind rescue, on a real pseudo-terminal: it runs a command; Ctrl-C reaches the job in front (the
+// terminal is the shell's controlling terminal); `exit` ends it.
+void test_rescue_shell() {
+    std::printf("-- the rescue shell on a real terminal\n");
+#if defined(_WIN32)
+    supervisor::ShellTerminal shell(fs::absolute(".").string(), "");
+    CHECK(!shell.start(80, 24).ok());
+#else
+    const std::string root = fs::absolute("shell-root").string();
+    fs::create_directories(root);
+    (void)::setenv("SHELL", "/bin/sh", 1);
+    supervisor::ShellTerminal shell(root, "");
+    CHECK_OK(shell.start(80, 24));
+    std::string out;
+    auto type = [&](const std::string& text) {
+        CHECK_OK(shell.write(std::vector<std::uint8_t>(text.begin(), text.end())));
+    };
+    auto wait_out = [&](const std::string& want, int ms) {
+        return wait_for(ms, [&] {
+            std::vector<std::uint8_t> got;
+            shell.read(got);
+            out.append(got.begin(), got.end());
+            return out.find(want) != std::string::npos;
+        });
+    };
+    type("echo nexus-$((6*7)) \"$NEXUS_CORE_ROOT\"\r");
+    CHECK(wait_out("nexus-42 " + root, 10000));
+    // Ctrl-C ends the job in front (the terminal is the shell's controlling terminal): the next command runs at
+    // once, not after the 30 s sleep.
+    type("sleep 30\r");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    type("\x03");
+    type("echo after-$((1+1))\r");
+    CHECK(wait_out("after-2", 5000));
+    // `exit` ends it (read on while it closes: a terminal's close waits for its output to drain).
+    type("exit\r");
+    CHECK(wait_for(5000, [&] {
+        std::vector<std::uint8_t> rest;
+        shell.read(rest);
+        return !shell.running();
+    }));
+#endif
+}
+
+
+// H4 + H2: core run with /dev/null (or NUL) on stdin does not exit on frame 0; a transient supervisor.lock holder
+// is retried and succeeds; a real held supervisor.lock is still refused.
+void test_lifeline_and_lock() {
+    std::printf("-- H4/H2: /dev/null stdin stays alive; transient supervisor.lock retries; held lock still refused\n");
+    const std::string junk = fs::absolute("not-a-library-ll").string();
+    std::ofstream(junk, std::ios::binary) << "junk\n";
+    Root r("lifeline", junk);
+
+    auto run_with_null_stdin = [&](int& exit_code) {
+        platform::SpawnOptions sp{};
+        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless", "--once"};
+        sp.inherit_environment = false;
+        sp.environment = r.env;
+#if !defined(_WIN32)
+        int devnull = ::open("/dev/null", O_RDONLY);
+        CHECK(devnull >= 0);
+        sp.handles = {{0, devnull}};
+#else
+        HANDLE devnull = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(devnull != INVALID_HANDLE_VALUE);
+        sp.handles = {{0, reinterpret_cast<platform::native_handle>(devnull)}};
+#endif
+        platform::Process proc;
+        CHECK_OK(platform::Process::spawn(sp, proc));
+#if !defined(_WIN32)
+        ::close(devnull);
+#else
+        CloseHandle(devnull);
+#endif
+        platform::ExitStatus ex{};
+        CHECK_OK(proc.wait(ex));
+        exit_code = ex.signaled ? -1 : ex.code;
+    };
+
+    // H4: /dev/null stdin must NOT stop core run before it marks itself good.
+    int code = -1;
+    run_with_null_stdin(code);
+    CHECK(code == 0);
+    CHECK(r.good());
+
+    // H2a: transient supervisor.lock (held 120 ms then released) must succeed via brief retry.
+    fs::remove(r.root + "/cores/" + r.core_id + "/good");
+    {
+        platform::Lock transient;
+        CHECK_OK(platform::Lock::try_acquire(r.root + "/supervisor.lock", transient));
+        std::thread releaser([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            transient.release();
+        });
+        code = -1;
+        run_with_null_stdin(code);
+        releaser.join();
+        CHECK(code == 0);
+        CHECK(r.good());
+    }
+
+    // H2b: real second daemon holding supervisor.lock must still be refused.
+    {
+        platform::Lock held;
+        CHECK_OK(platform::Lock::try_acquire(r.root + "/supervisor.lock", held));
+        code = -1;
+        run_with_null_stdin(code);
+        CHECK(code != 0);
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    const std::string which = argc > 1 ? argv[1] : "";
+    if (which == "broken") test_broken_application();
+    if (which == "healthy") test_healthy_application();
+    if (which == "hung") test_hung_application();
+    if (which == "shell") test_rescue_shell();
+    if (which == "swap") test_swap_over_control();
+    if (which == "reset") test_reset_record();
+    if (which == "lifeline") test_lifeline_and_lock();
+    return check::finish("core_daemon_functional_test");
+}

@@ -11,6 +11,7 @@
 
 #include "boot/boot.h"
 #include "held/held.h"
+#include "interface/interface.h"
 #include "platform/platform.h"
 #include "record/record.h"
 
@@ -76,6 +77,11 @@ public: virtual ~AppPeer() = default;
     virtual void set_idle(PairId pair, bool idle) = 0;
     virtual void poll_events(std::vector<AppEvent>& out) = 0;
     virtual bool pair_alive(PairId) const { return true; }
+    // Input from the window for the pair it shows (the daemon routes it; the rescue chord never comes here).
+    virtual void send_input(PairId pair, const interface::Message& message) {
+        (void)pair;
+        (void)message;
+    }
 };
 
 class PackageVerifier {
@@ -95,7 +101,6 @@ public: explicit FileRecordStore(std::string root, record::SurvivalOptions survi
     Status release_ballast(bool* released = nullptr);
     Status load(SupervisorRecord& out) override;
     Status save(const SupervisorRecord& record) override;
-    void set_fd_reserve(platform::EmergencyFdReserve* reserve) { fd_reserve_ = reserve; }
     bool build_placed(const std::string& root, const std::string& build_id) const override;
     Status read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const override;
     Status read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const override;
@@ -112,21 +117,19 @@ public: explicit FileRecordStore(std::string root, record::SurvivalOptions survi
 private: std::string root_;
     record::SurvivalOptions survival_;
     bool init_slots_ = false;
-    platform::EmergencyFdReserve* fd_reserve_ = nullptr;
     std::set<std::string> known_shuns_;
 };
 
 const char* application_library_name();
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 Status place_application(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
-Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra = {});
 
 enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue };
 enum class Step {
     place = 1, start_swap, cand_hello, cand_self_check, cand_ready, cand_surface, cand_crash_check, check_timeout,
     finish_check, cand_crash_before_switch, frame_switch, probation_advance, promote, cand_crash_probation,
     cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
-    lg_restart_present, lg_restart_fail, power_loss, ring_step_back,
+    lg_restart_present, lg_restart_fail, power_loss, ring_step_back, promote_retry,
 };
 
 class Observer {
@@ -167,6 +170,8 @@ public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer
     Status swap(const std::string& build_id);
     Status rollback_to(const std::string& build_id);
     Status unshun(const std::string& build_id);
+    // Shuns a build that is neither last_good nor the candidate (those are stepped back or rolled back instead).
+    Status shun(const std::string& build_id, const std::string& reason);
     Status step();
     void on_frame_tick();
     Status enter_rescue(const std::string& reason);
@@ -174,7 +179,6 @@ public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer
     StatusSnapshot snapshot() const;
     const SupervisorRecord& record() const { return record_; }
     bool is_shunned(const std::string& build_id, std::string* reason = nullptr) const;
-    std::size_t emergency_fds_available() const { return fd_reserve_.available(); }
 
 private: friend struct WalkFaultAccess;
     void inject_early_promote_for_test(bool enable) { fault_early_promote_ = enable; }
@@ -230,6 +234,8 @@ private: friend struct WalkFaultAccess;
     Phase phase_ = Phase::stopped;
     PairId next_pair_id_ = 1, active_pair_ = 0, lg_pair_ = 0, cand_pair_ = 0;
     std::string cand_id_, pending_fail_id_, pending_fail_reason_;
+    // A start of last_good that failed, judged at the next step as a failed restart is (begin_restart_last_good).
+    std::string pending_start_fail_;
     bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false, restart_ready_to_present_ = false;
     bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
@@ -239,6 +245,12 @@ private: friend struct WalkFaultAccess;
     CheckState check_{};
     std::vector<std::int64_t> lg_crash_times_;
 };
+
+// The running daemon's control channel (daemon.h, ControlChannel): where it listens for a root (POSIX: <root>/control;
+// Windows: a pipe named for the root), and one request to it, one line each way. Refusals: not_found or closed when
+// no daemon listens there (the caller then works on the record itself), os.
+std::string control_endpoint(const std::string& root);
+Status control_request(const std::string& root, const std::string& request, std::string& reply);
 
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out = stdout, std::FILE* err = stderr);
 int cli_main(int argc, char** argv, std::FILE* out = stdout, std::FILE* err = stderr);

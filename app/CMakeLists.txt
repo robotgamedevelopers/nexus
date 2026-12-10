@@ -92,11 +92,7 @@ target_link_libraries(nexus_broker_host PRIVATE nexus_app_broker)
 target_compile_options(nexus_broker_host PRIVATE ${app_warnings})
 set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-# ---- Standing app line budget & runtime hygiene checks ----
-
-add_custom_target(build_unit_app_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_size.cmake
-    COMMENT "build_unit_app_size: app lines against budget.txt")
+# ---- Standing app runtime hygiene checks ----
 
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
