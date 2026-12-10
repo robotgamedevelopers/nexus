@@ -1,7 +1,9 @@
 // Model-bound trace walk for AppWallTrace.tla: drives real C++ nexus::app::wall::build_plan(), wall_floor(),
 // check_command_line(), EnvArgvGuard, and HostCapabilities across seeded combinations of admin, ai1, ai2, and
 // child1 seats, sibling/protected/root-walk/secret-in-env/port-22 requests, and access attempts, verifying 300+
-// trace steps against AppWall.tla plus --faulty-siblingread rejection.
+// trace steps against AppWall.tla plus --faulty-siblingread rejection. Walled seats with net_deny may ask for provider
+// egress (net_egress_tcp {443}, wrap_driver's default): the request_provider step's sockets are read back from the
+// kernel plan build_plan made (Landlock connect ports, seccomp's UDP rule), and --faulty-driverdark drops them.
 #include <filesystem>
 #include <map>
 #include <set>
@@ -125,6 +127,8 @@ struct TraceRecorder : public WallObserver {
     bool pending_has_secret = false;
     std::vector<std::string> child_reads;
     std::vector<std::string> child_writes;
+    bool wants_provider = false;
+    bool faulty_driverdark = false;
     std::vector<std::string> req_r;
     std::vector<std::string> req_w;
     bool want_unwalled = false;
@@ -147,7 +151,8 @@ struct TraceRecorder : public WallObserver {
                           ", commandWalksRoot |-> " + walk::boolean(walks_root) +
                           ", envOrArgvHasSecret |-> " + walk::boolean(has_secret) +
                           ", childReadReached |-> " + tla_set(child_reads) +
-                          ", childWriteReached |-> " + tla_set(child_writes);
+                          ", childWriteReached |-> " + tla_set(child_writes) +
+                          ", wantsProvider |-> " + walk::boolean(wants_provider);
         if (!extra.empty()) rec += ", " + extra;
         rec += "]";
         records.push_back(std::move(rec));
@@ -167,6 +172,7 @@ struct TraceRecorder : public WallObserver {
             }
             plan_refused = false;
             phase = "planned";
+            wants_provider = false;
             admin_unwalled = plan->unwalled;
             read_grants = dirs->syms_of(plan->read_dirs);
             write_grants = dirs->syms_of(plan->write_dirs);
@@ -213,7 +219,8 @@ struct TraceRecorder : public WallObserver {
 int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    if (!args.faulty.empty() && args.faulty != "siblingread") return 2;
+    if (!args.faulty.empty() && args.faulty != "siblingread" && args.faulty != "driverdark") return 2;
+    const bool forced = !args.faulty.empty();
 
     WalkDirs dirs;
     dirs.setup("walk_root");
@@ -228,13 +235,14 @@ int main(int argc, char** argv) {
     TraceRecorder rec;
     rec.dirs = &dirs;
     rec.faulty_siblingread = args.faulty == "siblingread";
+    rec.faulty_driverdark = args.faulty == "driverdark";
     rec.emit_row("init");
 
     walk::Random rng(args.seed);
     static const char* const kSeats[] = {"admin", "ai1", "ai2", "child1"};
 
-    while (static_cast<int>(rec.records.size()) - 1 < args.steps || (rec.faulty_siblingread && !rec.faulted)) {
-        const std::string chosen = rec.faulty_siblingread ? "ai1" : kSeats[rng.below(4)];
+    while (static_cast<int>(rec.records.size()) - 1 < args.steps || (forced && !rec.faulted)) {
+        const std::string chosen = forced ? "ai1" : kSeats[rng.below(4)];
         rec.seat = chosen;
         rec.phase = "idle";
         rec.admin_unwalled = false;
@@ -251,7 +259,7 @@ int main(int argc, char** argv) {
         WallPolicySpec spec;
         spec.seat_name = chosen;
         spec.login_home = dirs.login_home;
-        spec.net_deny = rec.faulty_siblingread ? true : (rng.below(2) == 0);
+        spec.net_deny = forced ? true : (rng.below(2) == 0);
         spec.no_ssh = true;
         spec.ssh_stand_in_dir = dirs.standin_dir;
         spec.caller_env = {"PATH=/usr/bin:/bin", "SSH_AUTH_SOCK=/tmp/fake.sock", "LANG=C"};
@@ -281,7 +289,7 @@ int main(int argc, char** argv) {
             rec.req_r = {"sdk", "ai1_home", "ai1_tmp"};
             rec.req_w = {"ai1_home", "ai1_tmp"};
             spec.extra_read_dirs = {dirs.sdk};
-            if (!rec.faulty_siblingread) {
+            if (!forced) {
                 unsigned bad_req = rng.below(6);
                 if (bad_req == 0) {
                     spec.extra_read_dirs.push_back(dirs.ai2_home);
@@ -327,17 +335,43 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (!rec.faulty_siblingread && rng.below(5) == 0) {
+        // A walled seat with net_deny may be a driver: wrap_driver's provider egress, TCP 443 to any host.
+        const bool provider = chosen != "admin" && spec.net_deny && (rec.faulty_driverdark || (!forced && rng.below(2) == 0));
+        if (provider) spec.net_egress_tcp = {443};
+
+        if (!forced && rng.below(5) == 0) {
             rec.pending_walks_root = true;
             spec.shell_line_to_check = "find / -name foo";
         }
-        if (!rec.faulty_siblingread && rng.below(5) == 0) {
+        if (!forced && rng.below(5) == 0) {
             rec.pending_has_secret = true;
             spec.explicit_env.push_back("MY_TOKEN=sk-ant-api03-12345678901234567890");
         }
 
         WallPlan plan = build_plan(spec, host, default_secret_detector(), &rec);
         if (rec.faulty_siblingread && rec.faulted) break;
+
+        if (provider && plan.ok() && rec.phase == "preflight_ok") {
+            // The sockets the kernel plan really opens: a Landlock connect rule for 443 (egress_443), no Landlock net
+            // handling at all (remote_egress), port 22 (port22), and seccomp's UDP datagram rule (dns_udp).
+            const LinuxWallPlan& lp = plan.linux_plan;
+            if (!rec.faulty_driverdark) {
+                const bool confined = (lp.handled_net & (1ull << 1)) != 0;
+                if (!confined) rec.allowed_sockets.push_back("remote_egress");
+                for (std::uint16_t port : lp.connect_ports) {
+                    if (confined && port == 443) rec.allowed_sockets.push_back("egress_443");
+                    if (port == 22) rec.allowed_sockets.push_back("port22");
+                }
+                for (const std::string& d : lp.seccomp_descriptions) {
+                    if (d.find("UDP datagrams") != std::string::npos) rec.allowed_sockets.push_back("dns_udp");
+                }
+            } else {
+                rec.faulted = true;
+            }
+            rec.wants_provider = true;
+            rec.emit_row("request_provider");
+            if (rec.faulty_driverdark) break;
+        }
 
         if (plan.ok() && rec.phase == "preflight_ok") {
             rec.phase = "running";

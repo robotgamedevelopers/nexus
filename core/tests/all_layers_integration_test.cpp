@@ -586,9 +586,13 @@ void run_production_core_executable_boot() {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(good_text == "good\n");
+#if !defined(_WIN32)
+    // Windows: the control channel is not wired (Listener::accept_ready on a named pipe is not), so the daemon opens
+    // none and there is nothing to ask; daemon_functional_test skips its control cases there for the same reason.
     std::string ctrl_reply;
     CHECK_OK(supervisor::control_request(root, "status", ctrl_reply));
     CHECK(!ctrl_reply.empty());
+#endif
     life_parent.reset();
 
     platform::ExitStatus es{};
