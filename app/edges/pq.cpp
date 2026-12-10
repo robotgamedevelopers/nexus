@@ -223,14 +223,48 @@ std::string shell_quote_posix(const std::string& arg) {
     return out;
 }
 
+namespace {
+
+// Puts a relative path or PATHS pattern in the form the matcher compares: leading "./" segments dropped.
+// Answers false when the matcher cannot honour what is left, so it matches nothing and the caller refuses
+// it rather than guess what it was meant to name:
+//   - an unsafe path (see is_safe_rel_path);
+//   - one empty or rooted once its "./" are dropped ("", "./", "././", "/", ".//x");
+//   - one with an empty or "." segment inside it ("dir//", "a//b", "a/./b/", "a/."), which no path git
+//     reports can match. A single trailing "/" (a directory pattern, "dir/") is the one empty segment kept.
+bool normalize_rel_for_match(const std::string& raw, std::string& out) {
+    out.clear();
+    if (!is_safe_rel_path(raw)) return false;
+    std::size_t i = 0;
+    while (raw.size() - i >= 2 && raw[i] == '.' && raw[i + 1] == '/') i += 2;
+    if (i == raw.size() || raw[i] == '/') return false;
+    std::size_t seg = i;
+    while (seg < raw.size()) {
+        std::size_t slash = raw.find('/', seg);
+        if (slash == std::string::npos) slash = raw.size();
+        const std::size_t len = slash - seg;
+        if (len == 0 && slash != raw.size()) return false;  // "//" inside
+        if (len == 1 && raw[seg] == '.') return false;       // "/./" inside, or a trailing "/."
+        if (slash == raw.size()) break;
+        seg = slash + 1;
+    }
+    out.assign(raw, i, std::string::npos);
+    return true;
+}
+
+}  // namespace
+
+bool is_usable_allowed_pattern(const std::string& pattern) {
+    std::string norm;
+    return normalize_rel_for_match(pattern, norm);
+}
+
 bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed) {
-    if (!is_safe_rel_path(rel_path)) return false;
-    std::string norm = rel_path;
-    while (norm.size() >= 2 && norm[0] == '.' && norm[1] == '/') norm.erase(0, 2);
+    std::string norm;
+    if (!normalize_rel_for_match(rel_path, norm)) return false;
+    std::string pat;
     for (const std::string& raw : allowed) {
-        if (raw.empty() || !is_safe_rel_path(raw)) continue;
-        std::string pat = raw;
-        while (pat.size() >= 2 && pat[0] == '.' && pat[1] == '/') pat.erase(0, 2);
+        if (!normalize_rel_for_match(raw, pat)) continue;
         if (pat.back() == '/') {
             if (norm.size() >= pat.size() && norm.compare(0, pat.size(), pat) == 0) return true;
         } else if (pat.find('*') != std::string::npos) {
