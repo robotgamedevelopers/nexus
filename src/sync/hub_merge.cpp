@@ -1019,7 +1019,6 @@ bool Hub::mergeRequeue(const std::string& ai, SessionId made, std::string* text)
     for (const auto& [key, count] : store_.appliedFrom(stopPrefix(made))) {
         const auto [id, prompts] = stopOf(key, made);
         if (store_.find(id) == nullptr || count > prompts.size()) continue;
-        requeued.insert(id);
         for (std::size_t i = count - 1; i < prompts.size(); ++i) {
             std::string failed;
             const auto changes = responder_ != nullptr ? responder_->queue(id, prompts[i])
@@ -1030,6 +1029,7 @@ bool Hub::mergeRequeue(const std::string& ai, SessionId made, std::string* text)
                 whole = false;
                 break;
             }
+            requeued.insert(id);        // said only once one of its prompts is queued
         }
     }
     for (const SessionId id : requeued) {

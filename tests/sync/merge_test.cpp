@@ -1562,6 +1562,7 @@ void hub_dropped_survives_a_restart() {
 // never ends the record with prompts still owed: the failure stays begun, and the restart finishes it, every prompt
 // given back exactly once.
 void hub_give_back_cut_short_finishes_after_a_restart() {
+  for (const int ok : {0, 1}) {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
     f.prompt(two, "long work");
@@ -1575,9 +1576,14 @@ void hub_give_back_cut_short_finishes_after_a_restart() {
     }
     f.store.refuseArchive = two;
     f.store.refuseQueue = two;
-    f.store.queueOk = 1;                                       // "a" goes back; "b" is refused
+    f.store.queueOk = ok;                                      // "a" goes back or is refused; then the next is
     f.prompt(one, "/merge");
-    CHECK(f.store.find(two) && (f.store.find(two)->queue == std::vector<std::string>{"a"}));
+    CHECK(f.store.find(two) && f.store.find(two)->queue.size() == static_cast<std::size_t>(ok));
+    std::string said;
+    for (const SessionId id : f.store.ids())
+        for (const auto& e : f.store.find(id)->transcript)
+            if (e->text.starts_with("The merge did not finish")) said = e->text;
+    CHECK(!said.empty() && (said.find("queued there again") != std::string::npos) == (ok == 1));      // said only of what went
     CHECK(liveStops(f.store) == 1);                            // "b" and "c" still owed
     f.store.refuseQueue = 0;
     Hub& again = f.restart();
@@ -1585,6 +1591,7 @@ void hub_give_back_cut_short_finishes_after_a_restart() {
     CHECK(again.mergePhase("ada") == "failed" && liveStops(f.store) == 0 && !again.mergeOf("ada"));
     (void)f.restart().serveMerges();
     CHECK(f.store.find(two) && (f.store.find(two)->queue == std::vector<std::string>{"a", "b", "c"}));
+  }
 }
 
 // Johnny's review of #1302, 2: /clear ends the stop records whatever the phase it ends the merge in: the queue the stop
