@@ -19,6 +19,10 @@
 #include <unistd.h>
 
 #if defined(__linux__)
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #elif defined(__APPLE__)
@@ -84,6 +88,21 @@ bool env_has_mark(pid_t pid, const std::string& mark) {
     return env.rfind(with_nul, 0) == 0 || env.find('\0' + with_nul) != std::string::npos;
 }
 
+// The process's start time (clock ticks since boot), or 0 when it is gone.
+std::uint64_t start_of(pid_t pid) {
+    std::ifstream f("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(f, line)) return 0;
+    const std::size_t rp = line.rfind(')');
+    if (rp == std::string::npos) return 0;
+    std::istringstream rest(line.substr(rp + 2));
+    std::string field;
+    for (int i = 0; i < 19; ++i) rest >> field; // state .. itrealvalue
+    std::uint64_t start = 0;
+    rest >> start;
+    return start;
+}
+
 #elif defined(__APPLE__)
 
 std::vector<ProcInfo> list_procs() {
@@ -114,6 +133,13 @@ std::vector<ProcInfo> list_procs() {
         out.push_back(p);
     }
     return out;
+}
+
+// The process's start time (microseconds since the epoch), or 0 when it is gone.
+std::uint64_t start_of(pid_t pid) {
+    proc_bsdinfo bi{};
+    if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) != static_cast<int>(sizeof bi)) return 0;
+    return static_cast<std::uint64_t>(bi.pbi_start_tvsec) * 1000000u + bi.pbi_start_tvusec;
 }
 
 bool env_has_mark(pid_t pid, const std::string& mark) {
@@ -353,6 +379,73 @@ void reaper_end_tree(pid_t self) {
     }
 }
 
+#if defined(__x86_64__)
+#define NXE_AUDIT_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define NXE_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+// In the CLI's fork, before execve: a seccomp filter (inherited by every descendant, never removable) so that nothing
+// in the walled tree can signal or trace the reaper, which is what stops the tree escaping to init. Refused (EPERM):
+// kill to the reaper, its process group (-reaper: the reaper is alone in it) or every process (-1); tkill, tgkill,
+// rt_sigqueueinfo and rt_tgsigqueueinfo to the reaper; ptrace of anything. pidfd_open and pidfd_send_signal answer
+// ENOSYS (a /proc/<pid> directory is a pidfd too, so they cannot be filtered by target); callers fall back to kill.
+// Returns false if the filter could not be installed: the CLI then never runs.
+bool install_reaper_guard(pid_t reaper) {
+#if defined(NXE_AUDIT_ARCH)
+    const __u32 r = static_cast<__u32>(reaper);
+    const __u32 neg_r = static_cast<__u32>(-reaper);
+    constexpr __u32 kEperm = SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA);
+    constexpr __u32 kEnosys = SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA);
+    constexpr __u32 kPidfdSendSignal = 424; // the same number on every architecture since 5.1
+    constexpr __u32 kPidfdOpen = 434;
+    const __u32 arg0 = static_cast<__u32>(offsetof(struct seccomp_data, args[0])); // low word: little endian
+    sock_filter prog[] = {
+        /*  0 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, arch))),
+        /*  1 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NXE_AUDIT_ARCH, 1, 0),
+        /*  2 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+        /*  3 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
+#if defined(__x86_64__)
+        /*  4 */ BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1), // x32 calls: refused outright
+        /*  5 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+#else
+        /*  4 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
+        /*  5 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
+#endif
+        /*  6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill, 9, 0),               // -> 16
+        /*  7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill, 13, 0),             // -> 21
+        /*  8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 12, 0),            // -> 21
+        /*  9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigqueueinfo, 11, 0),   // -> 21
+        /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_tgsigqueueinfo, 10, 0), // -> 21
+        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdSendSignal, 2, 0),        // -> 14
+        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdOpen, 1, 0),              // -> 14
+        /* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 11, 13),           // -> 25 / -> 27
+        /* 14 */ BPF_STMT(BPF_RET | BPF_K, kEnosys),
+        /* 15 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        // kill(pid, sig)
+        /* 16 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
+        /* 17 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 7, 0),                       // -> 25
+        /* 18 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, neg_r, 6, 0),                   // -> 25
+        /* 19 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffffu, 5, 0),             // -> 25
+        /* 20 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        // tkill / tgkill / rt_sigqueueinfo / rt_tgsigqueueinfo: first argument is the target (thread) group
+        /* 21 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
+        /* 22 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 2, 0),                       // -> 25
+        /* 23 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        /* 24 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        /* 25 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
+        /* 26 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
+        /* 27 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    sock_fprog fprog{static_cast<unsigned short>(sizeof prog / sizeof prog[0]), prog};
+    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return false;
+    return ::syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fprog) == 0;
+#else
+    (void)reaper;
+    return false; // an architecture this filter does not know: refuse rather than run unguarded
+#endif
+}
+
 [[noreturn]] void reaper_main(pid_t host, int in_r, int in_w, int out_r, int out_w, char* const* argv,
                               char* const* envp, const char* cwd, const int* keep, std::size_t nkeep) {
     (void)::setpgid(0, 0);
@@ -383,6 +476,9 @@ void reaper_end_tree(pid_t self) {
         ::sigemptyset(&dfl.sa_mask);
         (void)::sigaction(SIGTERM, &dfl, nullptr);
         (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0); // dies with the reaper
+        // Its own process group, so that kill(0, ...) anywhere in the tree never reaches the reaper's.
+        (void)::setpgid(0, 0);
+        if (!install_reaper_guard(::getppid())) ::_exit(124);
         if (cwd && *cwd && ::chdir(cwd) != 0) ::_exit(126);
         for (std::size_t i = 0; i < nkeep; ++i) {
             const int flags = ::fcntl(keep[i], F_GETFD);
@@ -497,33 +593,39 @@ Status TreeProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<i
     ::close(out_pipe[1]);
     (void)::fcntl(in_pipe[1], F_SETFL, ::fcntl(in_pipe[1], F_GETFL) | O_NONBLOCK);
     (void)::fcntl(out_pipe[0], F_SETFL, ::fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
+    const std::uint64_t started = start_of(pid);
     {
         std::lock_guard<std::mutex> lock(mu_);
         root_ = pid;
         root_pgid_ = pid;
+        root_start_ = started;
     }
     out = std::make_unique<TreeHandle>(this, pid, in_pipe[1], out_pipe[0]);
     track();
     return Status::ok();
 }
 
-std::vector<pid_t> TreeProcessHost::members() {
+std::vector<TreeProcessHost::Member> TreeProcessHost::members() {
     const auto procs = list_procs();
     std::map<pid_t, const ProcInfo*> by_pid;
     for (const auto& p : procs) by_pid[p.pid] = &p;
     const pid_t self = ::getpid();
     const std::string mark = mark_of(tag_);
-    std::set<pid_t> found;
     std::set<pid_t> roots;
+    bool root_alive = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (root_ > 0) roots.insert(root_);
+        if (root_ > 0) {
+            const auto it = by_pid.find(root_);
+            root_alive = it != by_pid.end() && it->second->start == root_start_ && !it->second->zombie;
+            if (root_alive) roots.insert(root_);
+        }
         for (const auto& [pid, start] : known_) {
             const auto it = by_pid.find(pid);
             if (it != by_pid.end() && it->second->start == start) roots.insert(pid);
         }
     }
-    // Descendants of every root, by parent.
+    // Descendants of every live root, by parent: a child of a process that is ours now is ours.
     bool grew = true;
     std::set<pid_t> tree = roots;
     while (grew) {
@@ -535,34 +637,36 @@ std::vector<pid_t> TreeProcessHost::members() {
             }
         }
     }
+    std::vector<Member> found;
     for (const auto& p : procs) {
         if (p.pid == self || p.zombie) continue;
-        if (tree.count(p.pid) || (root_pgid_ > 1 && p.pgid == root_pgid_) || env_has_mark(p.pid, mark)) {
-            found.insert(p.pid);
-        }
+        // The group is matched only while its leader (the root) is alive with the start time recorded at spawn: once
+        // it is gone, the group id may be any later process's.
+        const bool in_group = root_alive && root_pgid_ > 1 && p.pgid == root_pgid_;
+        if (tree.count(p.pid) || in_group || env_has_mark(p.pid, mark)) found.push_back({p.pid, p.start});
     }
-    return {found.begin(), found.end()};
+    return found;
 }
 
 void TreeProcessHost::track() {
 #if defined(__APPLE__)
-    const auto procs = list_procs();
     const auto now = members();
     std::lock_guard<std::mutex> lock(mu_);
-    for (const pid_t pid : now) {
-        for (const auto& p : procs) {
-            if (p.pid == pid) known_[pid] = p.start;
-        }
-    }
+    for (const auto& m : now) known_[m.pid] = m.start;
 #endif
 }
 
-std::vector<pid_t> TreeProcessHost::alive() { return members(); }
+std::vector<pid_t> TreeProcessHost::alive() {
+    std::vector<pid_t> out;
+    for (const auto& m : members()) out.push_back(m.pid);
+    return out;
+}
 
 std::size_t TreeProcessHost::kill_all(int max_passes) {
 #if defined(__linux__)
-    // The reaper ends its tree on SIGTERM; give it a moment, then sweep what the mark and the group still find.
-    if (root_ > 0 && ::kill(root_, 0) == 0) {
+    // The reaper ends its tree on SIGTERM; give it a moment, then sweep what the mark and the group still find. The
+    // reaper is signalled only while it is still the process spawned (its start time), never a reused pid.
+    if (root_ > 0 && start_of(root_) == root_start_) {
         (void)::kill(root_, SIGTERM);
         for (int i = 0; i < 200; ++i) {
             int st = 0;
@@ -575,8 +679,21 @@ std::size_t TreeProcessHost::kill_all(int max_passes) {
     for (int pass = 0; pass < max_passes; ++pass) {
         const auto now = members();
         if (now.empty()) return 0;
-        for (const pid_t pid : now) (void)::kill(pid, SIGSTOP); // freeze first, so nothing forks during the pass
-        for (const pid_t pid : now) (void)::kill(pid, SIGKILL);
+        // Freeze first, so nothing forks during the pass; a stopped process cannot exit, so its pid cannot be reused
+        // between the re-check and the kill. Each pid is signalled only while its start time is the one the walk saw:
+        // a pid that changed hands since the walk is let go (SIGCONT if it was stopped) and never killed.
+        std::vector<Member> stopped;
+        for (const auto& m : now) {
+            if (start_of(m.pid) != m.start) continue;
+            if (::kill(m.pid, SIGSTOP) == 0) stopped.push_back(m);
+        }
+        for (const auto& m : stopped) {
+            if (start_of(m.pid) == m.start) {
+                (void)::kill(m.pid, SIGKILL);
+            } else {
+                (void)::kill(m.pid, SIGCONT);
+            }
+        }
         if (root_ > 0) {
             int st = 0;
             (void)::waitpid(root_, &st, WNOHANG);

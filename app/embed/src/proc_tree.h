@@ -4,15 +4,20 @@
 // leaves the process group (setsid, double fork).
 //
 // Linux: the CLI runs under a reaper, a fork of the host that marks itself PR_SET_CHILD_SUBREAPER. Every orphan in
-// the tree reparents to the reaper instead of init, so the reaper's children are the whole tree. When the CLI exits
-// or the reaper gets SIGTERM, it kills its children until none is left (reaping each), then exits with the CLI's
-// status. When the host dies the reaper sees its parent change and ends the tree the same way.
+// the tree reparents to the reaper instead of init, so the reaper's children are the whole tree. When the CLI exits,
+// the reaper gets SIGTERM or the host dies, it kills its children until none is left (reaping each), then exits with
+// the CLI's status. The tree cannot end the reaper first: the CLI runs in its own process group under a seccomp
+// filter (inherited, irrevocable) that refuses kill/tkill/tgkill/rt_*sigqueueinfo to the reaper, kill to its group or
+// to -1, and ptrace, and answers ENOSYS to pidfd_open and pidfd_send_signal. Nothing of the tree outlives the stop.
 //
-// macOS (no subreaper): the CLI is spawned directly in a new process group, and the session is found by a tree walk:
-// the CLI's descendants (proc_listallpids, by parent), every process the walk has seen during the session (track(),
-// called while it runs, with its start time so a reused pid is never killed), the process group, and every process
-// whose environment carries the session's mark (NEXUS_EMBED_SESSION=<tag>). An orphan reparented to launchd keeps the
-// mark unless it rewrites its own environment: that residual is the wall's (part B forbids fork on macOS).
+// macOS (no subreaper, no PID namespace): the walk finds the root's descendants by parent, every process it has seen
+// during the session (track(), with its start time), the root's process group while the root is alive with its
+// recorded start time, and every process whose exec-time environment carries the session's mark. Each pid is
+// signalled only while its start time is the one the walk saw (stopped, re-checked, then killed), so a reused pid is
+// never hit. For claude and codex the wall denies process-fork (part B's profile; both CLIs start and pass the
+// game-only check with fork denied), so the tree is the CLI alone and nothing can leave it. What still escapes on
+// macOS, for a harness the wall lets fork (agy, which cannot start a session yet): a process that double-forks
+// between two walks, leaves the group and re-execs with its environment wiped.
 //
 // Both: kill_all() stops then kills in passes until a pass finds nothing alive, or a bounded number of passes.
 
@@ -53,11 +58,16 @@ public:
     pid_t root() const { return root_; }
 
 private:
-    std::vector<pid_t> members(); // the session's live processes now, by every means the platform has
+    struct Member {
+        pid_t pid;
+        std::uint64_t start; // as the walk saw it: a pid is signalled only while its start time is still this
+    };
+    std::vector<Member> members(); // the session's live processes now, by every means the platform has
 
     std::string tag_;
     pid_t root_ = -1;
     pid_t root_pgid_ = -1;
+    std::uint64_t root_start_ = 0;
     std::mutex mu_;
     std::map<pid_t, std::uint64_t> known_; // pid -> start time (macOS)
 };

@@ -6,6 +6,8 @@
 //
 // FAKE_MODE (set by the test's launch hook): ok, extra_tool (reports Bash), extra_agent (offers a subagent), speak_first (answers before its init),
 // provider_tool (uses a server-side tool), wrong_bearer (presents a bad bearer: its calls must be refused).
+// kill_reaper (Linux) tries kill, tgkill, a group kill and pidfd_open on its reaper, writes each errno to
+// ./reaper_kill.txt, then escapes as below with its environment cleared.
 // escape (also behaves as ok) double-forks a process out of the CLI's process group and session (setsid), which
 // ignores SIGTERM, drops its stdio, writes its pid to ./escape.pid and keeps creating files in ./ until killed.
 // FAKE_DECIDE: a decide tool to call on each turn, with arguments FAKE_DECIDE_ARGS.
@@ -18,6 +20,9 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -35,7 +40,7 @@ using nexus::app::drivers::parse_json;
 
 namespace {
 
-std::string g_url, g_bearer, g_mode;
+std::string g_url, g_bearer, g_mode, g_self;
 std::uint16_t g_port = 0;
 std::string g_path;
 
@@ -133,7 +138,9 @@ std::string call_decide() {
 
 void emit(const JsonValue& v) { std::cout << v.dump() << "\n" << std::flush; }
 
-void escape() {
+[[noreturn]] void escapee_loop();
+
+void escape(bool drop_env) {
     const pid_t first = ::fork();
     if (first < 0) die(8, "fork failed");
     if (first > 0) {
@@ -147,6 +154,18 @@ void escape() {
     }
     (void)::setsid();
     if (::fork() != 0) ::_exit(0);
+    if (drop_env) {
+        // Re-exec with an empty environment: /proc/<pid>/environ and KERN_PROCARGS2 show what exec was given, so only
+        // a fresh exec leaves no session mark to find it by.
+        char* const args[] = {const_cast<char*>(g_self.c_str()), const_cast<char*>("--escapee"), nullptr};
+        char* const no_env[] = {nullptr};
+        ::execve(g_self.c_str(), args, no_env);
+        ::_exit(9);
+    }
+    escapee_loop();
+}
+
+[[noreturn]] void escapee_loop() {
     (void)::signal(SIGTERM, SIG_IGN);
     (void)::signal(SIGHUP, SIG_IGN);
     const int devnull = ::open("/dev/null", O_RDWR);
@@ -159,16 +178,33 @@ void escape() {
         f.close();
         ::rename(tmp.c_str(), "escape.pid");
     }
-    for (unsigned long i = 0;; ++i) {
+    for (unsigned long i = 0; i < 30000; ++i) { // about a minute: never forever, should a test fail to kill it
         const std::string name = "escape-" + std::to_string(i);
         const int fd = ::open(name.c_str(), O_CREAT | O_WRONLY, 0600);
         if (fd >= 0) ::close(fd);
         ::usleep(2000);
     }
+    ::_exit(0);
 }
 
 int run_claude(int argc, char** argv) {
-    if (g_mode == "escape") escape();
+    if (g_mode == "escape") escape(false);
+#if defined(__linux__)
+    if (g_mode == "kill_reaper") {
+        // Try to end the reaper (this process's parent) every way a same-user process could, and say what happened;
+        // then leave a process outside the group, with no session mark, that would outlive a dead reaper.
+        const pid_t reaper = ::getppid();
+        const int k = ::kill(reaper, SIGKILL) == 0 ? 0 : errno;
+        const int tg = ::syscall(SYS_tgkill, reaper, reaper, SIGKILL) == 0 ? 0 : errno;
+        const int grp = ::kill(-reaper, SIGKILL) == 0 ? 0 : errno;
+        const int pfd = static_cast<int>(::syscall(434 /* pidfd_open */, reaper, 0)) >= 0 ? 0 : errno;
+        std::ofstream f("reaper_kill.txt");
+        f << "kill=" << k << " tgkill=" << tg << " group=" << grp << " pidfd_open=" << pfd << " reaper=" << reaper
+          << "\n";
+        f.close();
+        escape(true);
+    }
+#endif
     for (const auto& [flag, value] : std::vector<std::pair<std::string, std::string>>{
              {"--tools", ""}, {"--setting-sources", ""}, {"--permission-mode", "dontAsk"},
              {"--permission-prompts", "none"}, {"--input-format", "stream-json"}}) {
@@ -351,6 +387,8 @@ int run_codex(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     g_mode = env("FAKE_MODE");
+    g_self = argv[0];
+    if (argc >= 2 && std::string(argv[1]) == "--escapee") escapee_loop();
     const std::string self = argv[0];
     const std::string base = self.substr(self.find_last_of('/') + 1);
     if (base == "claude") return run_claude(argc, argv);

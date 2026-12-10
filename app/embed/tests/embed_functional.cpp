@@ -18,7 +18,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -571,6 +573,67 @@ void test_escapee_is_killed_and_dir_wiped() {
     nx->runtime_destroy(rt);
 }
 
+#if defined(__linux__)
+// The walled tree cannot end its reaper: kill, tgkill and the group kill are refused (EPERM) and pidfd_open answers
+// ENOSYS. Then an escapee leaves the group and the session and clears its environment, so only the reaper can find
+// it: it must be dead after the stop, and the directory gone.
+void test_reaper_cannot_be_killed() {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir);
+    load_grants(rt);
+    nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "killreaper");
+    s->test_wrap = passthrough("kill_reaper");
+    const nxe_status st = nx->session_start(s);
+    CHECK(st == NXE_OK);
+    if (st != NXE_OK) {
+        std::fprintf(stderr, "kill_reaper start: %s\n", last_error(s).c_str());
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const std::string dir = s->dir;
+    const pid_t reaper = static_cast<pid_t>(s->proc->pid());
+    pid_t escapee = 0;
+    CHECK(wait_for([&] {
+        FILE* f = std::fopen((dir + "/work/escape.pid").c_str(), "r");
+        if (!f) return false;
+        long v = 0;
+        const bool ok = std::fscanf(f, "%ld", &v) == 1 && v > 1;
+        std::fclose(f);
+        escapee = static_cast<pid_t>(v);
+        return ok;
+    }));
+    std::string report;
+    {
+        std::ifstream f(dir + "/work/reaper_kill.txt");
+        std::getline(f, report);
+    }
+    std::printf("embed_functional: kill_reaper: %s\n", report.c_str());
+    CHECK(report.find("kill=" + std::to_string(EPERM) + " ") != std::string::npos);
+    CHECK(report.find("tgkill=" + std::to_string(EPERM) + " ") != std::string::npos);
+    CHECK(report.find("group=" + std::to_string(EPERM) + " ") != std::string::npos);
+    CHECK(report.find("pidfd_open=" + std::to_string(ENOSYS) + " ") != std::string::npos);
+    CHECK(::kill(reaper, 0) == 0); // the reaper lives
+    CHECK(wait_for([&] { return exists(dir + "/work/escape-20"); }));
+    {
+        std::ifstream env("/proc/" + std::to_string(escapee) + "/environ", std::ios::binary);
+        const std::string e((std::istreambuf_iterator<char>(env)), std::istreambuf_iterator<char>());
+        CHECK(e.find(kSessionMarkVar) == std::string::npos); // no mark: only the reaper holds it
+    }
+    CHECK(::getpgid(escapee) != ::getpgid(reaper));
+
+    CHECK(nx->session_stop(s) == NXE_OK);
+    CHECK(wait_for([&] { return ::kill(escapee, 0) != 0 && errno == ESRCH; }, 10));
+    if (escapee > 1 && ::kill(escapee, 0) == 0) {
+        std::fprintf(stderr, "the escapee %d survived the stop\n", static_cast<int>(escapee));
+        (void)::kill(escapee, SIGKILL);
+    }
+    CHECK(!exists(dir));
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+#endif
+
 void test_c_launch_hook() {
     const std::string hdir = install_fakes();
     nxe_runtime* rt = make_runtime(hdir, c_hook, 0); // walled: no ALLOW_UNWALLED flag
@@ -598,10 +661,16 @@ void test_real_clis() {
         nxe_session* s = make_session(rt, h, h == NXE_HARNESS_CLAUDE ? "real-claude" : "real-codex");
         s->test_wrap = [](const HarnessLaunchSpec& in, const nxe_launch&, HarnessLaunchSpec& out) {
             out = in;
+#if defined(__APPLE__)
+            // Game-only mode runs with fork denied: the CLI must start, report its tools and pass the check with no
+            // child process at all (proc_tree.h relies on it).
+            out.argv = {"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-fork)"};
+            out.argv.insert(out.argv.end(), in.argv.begin(), in.argv.end());
+#endif
             return NXE_OK;
         };
         const nxe_status st = nx->session_start(s);
-        std::printf("embed_functional: real %s start: %s %s\n", harness_binary_name(h), nx->status_name(st),
+        std::printf("embed_functional: real %s start (fork denied on macOS): %s %s\n", harness_binary_name(h), nx->status_name(st),
                     last_error(s).c_str());
         CHECK(st == NXE_OK);
         for (const auto& e : drain_events(s)) {
@@ -637,6 +706,9 @@ int main() {
     test_start_refusals();
     test_c_launch_hook();
     test_escapee_is_killed_and_dir_wiped();
+#if defined(__linux__)
+    test_reaper_cannot_be_killed();
+#endif
     test_real_clis();
 
     (void)wipe_tree(g_root);
