@@ -1086,10 +1086,14 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             rt.snap.return_carried = false; // Must re-deliver if still owed.
             if (dn->outcome == proto::Outcome::Error) rt.snap.driver_down = true;
         }
+        auto untaken = rt.adapter->take_untaken_steers();
+        for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
+            rt.snap.queue.push_front(std::move(*uit));
+        }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
 
-        // Pop next queued prompt now that turn has closed cleanly.
+        // Pop next queued prompt (including any steer requeued on timeout or second unacked result) at once.
         if (!rt.snap.queue.empty() && !rt.snap.driver_down &&
             rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
             std::string next_p = std::move(rt.snap.queue.front());
@@ -1143,8 +1147,18 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     }
     if (rt.snap.open_turn != 0) {
         rt.adapter->advance_clock(now_ms);
-        Status ps = push_pending_steers(rt, now_ms);
-        if (!ps.is_ok()) return ps;
+        std::vector<proto::DriverMessage> timeout_evs;
+        rt.adapter->check_claude_steer_timeout(rt.snap.open_turn, now_ms, timeout_evs);
+        for (const auto& ev : timeout_evs) {
+            Status as = apply_driver_message(rt, ev, now_ms);
+            if (!as.is_ok()) return as;
+        }
+        if (rt.snap.open_turn != 0) {
+            Status ps = push_pending_steers(rt, now_ms);
+            if (!ps.is_ok()) return ps;
+        } else {
+            sync_steer_tracking(rt);
+        }
     } else {
         sync_steer_tracking(rt);
     }
@@ -1384,6 +1398,7 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
                 return ps;
             }
         }
+        sync_steer_tracking(rt);
         return Status::ok();
     });
     const std::size_t dropped_now = reader.dropped_oversized_lines() - dropped_before;

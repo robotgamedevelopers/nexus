@@ -1,23 +1,22 @@
 #pragma once
 
-#include "common/pem_scan.h"
-#include "nexus/vault/types.h"
-
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include "nexus/vault/types.h"
+#include "common/pem_scan.h"
 
 namespace nexus::app::vault {
 
-struct RedactorConfig {
-    bool expand_base64 = true;
-    bool expand_hex = true;
-    bool expand_url_encoded = true;
-    bool scrub_structural_keys = true;
-    std::size_t min_secret_len = 6;
+struct RedactRule {
+    std::string name;
+    std::string needle;
 };
 
 struct RedactScratch {
@@ -27,6 +26,23 @@ struct RedactScratch {
     ~RedactScratch();
 };
 
+struct RedactorConfig {
+    // Minimum raw secret length to register for variant expansion / unprompted scanning (short values explicitly
+    // handed in exec can set min_exact_len lower if needed, while general scans avoid scrubbing short English words).
+    std::size_t min_secret_len = 6;
+    bool expand_base64 = true;
+    bool expand_hex = true;
+    bool expand_url_encoded = true;
+    bool scrub_structural_keys = true;
+};
+
+// High-speed linear-time secret redactor:
+//  1. Scrubs exact registered secret values (and their base64 / base64url / hex / URL-encoded variants) longest-first
+//     using `<NAME>` (or `[REDACTED:<NAME>]`) labels.
+//  2. Scrubs structural secret & private-key patterns in a single linear pass (no std::regex / zero ReDoS risk):
+//     PEM private key blocks, AGE-SECRET-KEY(-PQ)-1..., NXKEY-SECRET-..., Anthropic sk-ant-..., OpenAI sk-proj-/sk-...,
+//     GitHub ghp_/gho_/ghu_/ghs_/ghr_/github_pat_, Slack xox[baprs]-..., JWT eyJ..., AWS AKIA/ASIA..., Google AIza...,
+//     Discord bot tokens, and HTTP Authorization Bearer/Basic credentials.
 class Redactor {
 public:
     explicit Redactor(RedactorConfig cfg = {});
@@ -47,7 +63,6 @@ private:
     };
     struct NeedleTable {
         std::vector<Candidate> rules;
-        std::size_t max_literal_len = 0;
         ~NeedleTable();
     };
 
