@@ -148,10 +148,11 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
-  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
+  # Passes only when every leg finished and passed (.github/everywhere.py): a leg that failed, timed out (limit 2m),
+  # never got a runner, was cancelled, skipped or missing fails it, named by its cause in a per-leg table. A leg may
+  # be excused only by naming it in OPTIONAL here; none is.
   app-ui-kit-everywhere:
-    name: app-ui-kit-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+    name: app-ui-kit-everywhere
     needs: [linux, macos, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -167,6 +168,6 @@ jobs:
             .github
       - name: Every leg, by name
         env:
-          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }} ${{ needs.windows.result }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/everywhere.py app-ui-kit-everywhere 2m
+        run: python3 -I .github/everywhere.py app-ui-kit-everywhere 2m
