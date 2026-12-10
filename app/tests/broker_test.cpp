@@ -1163,8 +1163,8 @@ void test_h7_ssh_copy_local_path_confinement() {
         std::ofstream f2(outside_file);
         f2 << "outside-secret\n";
     }
-    (void)::symlink(outside_file.c_str(), link_to_outside.c_str());
-    (void)::symlink(outside.c_str(), link_dir_outside.c_str());
+    CHECK(::symlink(outside_file.c_str(), link_to_outside.c_str()) == 0);
+    CHECK(::symlink(outside.c_str(), link_dir_outside.c_str()) == 0);
 
     auto make_srv = [&](const std::vector<std::string>& roots, RecordingProcessRunner& runner) {
         BrokerConfig cfg;
@@ -1234,17 +1234,69 @@ void test_h7_ssh_copy_local_path_confinement() {
 
         CHECK(runner.specs.empty());
 
-        // 2g. Valid copy_to strictly inside ws -> ALLOWED!
+        // 2g. Valid copy_to strictly inside ws -> ALLOWED, and scp MUST receive a private staging path (never raw workspace path)!
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
             std::string(R"({"action":"copy_to","host":"vision","path":")") + inside_file + R"(","remote":"/tmp/r"})"), is_err);
         CHECK(!is_err);
         CHECK(runner.specs.size() == 1);
+        CHECK(runner.specs[0].argv.size() >= 2);
+        CHECK(runner.specs[0].argv[runner.specs[0].argv.size() - 2] != inside_file);
+        CHECK(runner.specs[0].argv[runner.specs[0].argv.size() - 2].find(ws) == std::string::npos);
 
-        // 2h. Valid copy_from to new file strictly inside ws -> ALLOWED!
+        // 2h. Valid copy_from to new file strictly inside ws -> ALLOWED, and scp MUST receive a private staging path!
+        const std::string dl_dst = ws + "/downloaded.txt";
         (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
-            std::string(R"({"action":"copy_from","host":"vision","path":")") + ws + R"(/downloaded.txt","remote":"/tmp/r"})"), is_err);
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + dl_dst + R"(","remote":"/tmp/r"})"), is_err);
         CHECK(!is_err);
         CHECK(runner.specs.size() == 2);
+        CHECK(runner.specs[1].argv.back() != dl_dst);
+        CHECK(runner.specs[1].argv.back().find(ws) == std::string::npos);
+    }
+
+    // 3. TOCTOU symlink-swap during copy_from MUST fail atomically (O_NOFOLLOW / ELOOP) without clobbering outside_file!
+    {
+        const std::string raced_dst = ws + "/raced.txt";
+        struct ToctouRaceRunner final : public ProcessRunner {
+            std::string raced_path;
+            std::string symlink_target;
+            std::vector<CommandSpec> specs;
+            CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+                specs.push_back(spec);
+                // Simulate scp writing downloaded bytes to the staged destination...
+                if (!spec.argv.empty()) {
+                    std::ofstream sf(spec.argv.back(), std::ios::binary | std::ios::trunc);
+                    sf << "overwritten-by-scp\n";
+                }
+                // ...while an attacker swaps raced_path with a symlink to outside_file before finalization!
+                ::unlink(raced_path.c_str());
+                const int sr = ::symlink(symlink_target.c_str(), raced_path.c_str()); (void)sr;
+                CommandOutput out;
+                out.exit_code = 0;
+                return out;
+            }
+        } race_runner;
+        race_runner.raced_path = raced_dst;
+        race_runner.symlink_target = outside_file;
+
+        BrokerConfig cfg;
+        cfg.directory.owner = "glenn";
+        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
+        cfg.directory.allowed_workspace_roots = {ws};
+        cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
+        cfg.process_runner = &race_runner;
+        McpServer srv(std::move(cfg));
+
+        const std::string txt = extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + raced_dst + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+        CHECK(txt.find("REFUSED") != std::string::npos);
+        // Verify outside_file was NOT clobbered!
+        std::ifstream chk(outside_file);
+        std::string line;
+        std::getline(chk, line);
+        CHECK(line == "outside-secret");
+        ::unlink(raced_dst.c_str());
     }
 
     ::unlink(link_to_outside.c_str());

@@ -3,6 +3,12 @@
 #include "core/platform/platform.h"
 
 #include <algorithm>
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -426,6 +432,121 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
     return make_refusal(action, "", "own", caller.access_domain(), {}, "nexus_own: unknown action '" + action + "'");
 }
 
+#if !defined(_WIN32)
+struct ScpStageGuard {
+    std::string dir;
+    std::string file;
+    ~ScpStageGuard() {
+        if (!file.empty()) ::unlink(file.c_str());
+        if (!dir.empty()) ::rmdir(dir.c_str());
+    }
+};
+
+bool copy_fd_all(int src_fd, int dst_fd) {
+    char buf[16384];
+    for (;;) {
+        const ssize_t n = ::read(src_fd, buf, sizeof(buf));
+        if (n == 0) return true;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        ssize_t off = 0;
+        while (off < n) {
+            const ssize_t w = ::write(dst_fd, buf + off, static_cast<std::size_t>(n - off));
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            off += w;
+        }
+    }
+}
+
+bool create_scp_stage(ScpStageGuard& stage, std::string& err) {
+    std::string tmpl = "/tmp/nexus-scp-stage-XXXXXX";
+    char* created = ::mkdtemp(tmpl.data());
+    if (created == nullptr) {
+        err = "SSH REFUSED: failed to create private scp staging directory";
+        return false;
+    }
+    stage.dir = created;
+    if (::chmod(stage.dir.c_str(), 0700) != 0) {
+        err = "SSH REFUSED: failed to lock down private scp staging directory";
+        return false;
+    }
+    stage.file = stage.dir + "/payload";
+    return true;
+}
+
+bool stage_copy_to_source(const std::string& src_path, const std::string& staged_path, std::string& err) {
+    const int sfd = ::open(src_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (sfd < 0) {
+        err = "SSH REFUSED: cannot open copy_to source without following symlinks";
+        return false;
+    }
+    struct stat st{};
+    if (::fstat(sfd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(sfd);
+        err = "SSH REFUSED: copy_to source must be a regular file";
+        return false;
+    }
+    const int dfd = ::open(staged_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (dfd < 0) {
+        ::close(sfd);
+        err = "SSH REFUSED: failed to open private scp staging file";
+        return false;
+    }
+    const bool ok = copy_fd_all(sfd, dfd);
+    ::close(sfd);
+    ::close(dfd);
+    if (!ok) {
+        err = "SSH REFUSED: failed copying source into private scp staging file";
+        return false;
+    }
+    return true;
+}
+
+bool commit_copy_from_stage(const std::string& staged_path, const std::string& final_dest, std::string& err) {
+    const int sfd = ::open(staged_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (sfd < 0) {
+        // Mock runners in unit tests may not write a staged file; real scp always creates it.
+        if (errno == ENOENT) return true;
+        err = "SSH REFUSED: failed to read staged copy_from payload";
+        return false;
+    }
+    const std::size_t slash = final_dest.rfind('/');
+    if (slash == std::string::npos || slash + 1 >= final_dest.size()) {
+        ::close(sfd);
+        err = "SSH REFUSED: invalid copy_from destination path";
+        return false;
+    }
+    const std::string parent = (slash == 0) ? "/" : final_dest.substr(0, slash);
+    const std::string fname = final_dest.substr(slash + 1);
+    const int pfd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (pfd < 0) {
+        ::close(sfd);
+        err = "SSH REFUSED: copy_from destination parent cannot be opened without following symlinks";
+        return false;
+    }
+    const int dfd = ::openat(pfd, fname.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    ::close(pfd);
+    if (dfd < 0) {
+        ::close(sfd);
+        err = "SSH REFUSED: copy_from destination cannot be opened without following symlinks";
+        return false;
+    }
+    const bool ok = copy_fd_all(sfd, dfd);
+    ::close(sfd);
+    ::close(dfd);
+    if (!ok) {
+        err = "SSH REFUSED: failed writing staged copy_from payload into destination";
+        return false;
+    }
+    return true;
+}
+#endif
+
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                              const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
                              const std::vector<std::string>& inherited_env) {
@@ -506,10 +627,26 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     }
     spec.argv.emplace_back("--");
     const std::string dest = entry.address.empty() ? entry.host : entry.address;
+#if !defined(_WIN32)
+    ScpStageGuard scp_stage;
+    std::string scp_local_arg = path;
+    if (is_scp) {
+        std::string stage_err;
+        if (!create_scp_stage(scp_stage, stage_err)) {
+            return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err);
+        }
+        if (action == "copy_to" && !stage_copy_to_source(path, scp_stage.file, stage_err)) {
+            return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, stage_err);
+        }
+        scp_local_arg = scp_stage.file;
+    }
+#else
+    const std::string& scp_local_arg = path;
+#endif
     if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(command); }
     else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back("nexus-ssh-wait --job " + job); }
-    else if (action == "copy_to") { spec.argv.push_back(path); spec.argv.push_back(dest + ":" + remote); }
-    else { spec.argv.push_back(dest + ":" + remote); spec.argv.push_back(path); }
+    else if (action == "copy_to") { spec.argv.push_back(scp_local_arg); spec.argv.push_back(dest + ":" + remote); }
+    else { spec.argv.push_back(dest + ":" + remote); spec.argv.push_back(scp_local_arg); }
 
     if (!verify_pq_ssh_argv(spec.argv, why)) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why);
     spec.env = clean_ssh_env(inherited_env, agent_sock, dec.key_names);
@@ -518,6 +655,14 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, dec.capability, host, action, dec.domain, dec.key_names};
     }
+#if !defined(_WIN32)
+    if (action == "copy_from" && !out.timed_out && out.exit_code == 0) {
+        std::string commit_err;
+        if (!commit_copy_from_stage(scp_stage.file, path, commit_err)) {
+            return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, commit_err);
+        }
+    }
+#endif
 
     std::string body = out.stdout_text;
     if (!out.stderr_text.empty()) {

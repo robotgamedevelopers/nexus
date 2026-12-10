@@ -484,19 +484,110 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
     out_resolved_path = std::move(canon_target);
     return true;
 #else
-    if (has_forbidden_segment(raw_path)) {
+    auto norm_win = [](std::string p) -> std::string {
+        for (char& c : p) if (c == '\\') c = '/';
+        if (p.rfind("//?/UNC/", 0) == 0) p = "//" + p.substr(8);
+        else if (p.rfind("//?/", 0) == 0) p = p.substr(4);
+        while (p.size() > 3 && p.back() == '/') p.pop_back();
+        return p;
+    };
+    auto to_wide = [](const std::string& u8) -> std::wstring {
+        if (u8.empty()) return {};
+        const int n = MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
+        if (n <= 0) return {};
+        std::wstring w(static_cast<std::size_t>(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), w.data(), n);
+        return w;
+    };
+    auto to_utf8 = [](const std::wstring& w) -> std::string {
+        if (w.empty()) return {};
+        const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+        if (n <= 0) return {};
+        std::string u8(static_cast<std::size_t>(n), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), u8.data(), n, nullptr, nullptr);
+        return u8;
+    };
+    auto canon_existing = [&](const std::string& p, bool require_dir, std::string& out_c) -> bool {
+        const std::wstring wp = to_wide(p);
+        if (wp.empty()) return false;
+        const DWORD attr = GetFileAttributesW(wp.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) return false;
+        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+        if (require_dir && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
+        HANDLE h = CreateFileW(wp.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        wchar_t buf[32768];
+        const DWORD len = GetFinalPathNameByHandleW(h, buf, static_cast<DWORD>(std::size(buf)), FILE_NAME_NORMALIZED);
+        CloseHandle(h);
+        if (len == 0 || len >= std::size(buf)) return false;
+        out_c = norm_win(to_utf8(std::wstring(buf, len)));
+        return !out_c.empty();
+    };
+
+    std::vector<std::string> canon_roots;
+    for (const std::string& r : allowed_roots) {
+        std::string cr;
+        if (!r.empty() && canon_existing(r, true, cr)) canon_roots.push_back(std::move(cr));
+    }
+    if (canon_roots.empty()) {
+        why = "SEC REFUSED: no valid canonical allowed_workspace_roots for nexus_ssh copy";
+        return false;
+    }
+    const std::string norm_raw = norm_win(raw_path);
+    const bool is_abs = (norm_raw.size() >= 2 && norm_raw[1] == ':') || norm_raw.rfind("//", 0) == 0;
+    const std::string candidate = is_abs ? norm_raw : (canon_roots.front() + "/" + norm_raw);
+
+    std::string canon_target;
+    if (is_copy_to) {
+        if (!canon_existing(candidate, false, canon_target)) {
+            why = "SEC REFUSED: copy_to source path does not exist, is a reparse point, or cannot be canonicalized";
+            return false;
+        }
+    } else {
+        const std::wstring wc = to_wide(candidate);
+        const DWORD attr = wc.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(wc.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            why = "SEC REFUSED: copy_from destination cannot overwrite a symlink or reparse point";
+            return false;
+        }
+        const std::size_t slash = candidate.rfind('/');
+        if (slash == std::string::npos || slash + 1 >= candidate.size()) {
+            why = "SEC REFUSED: copy_from destination must name a file inside an allowed workspace";
+            return false;
+        }
+        const std::string parent = candidate.substr(0, slash);
+        const std::string fname = candidate.substr(slash + 1);
+        if (fname.empty() || fname == "." || fname == ".." || fname == ".git") {
+            why = "SEC REFUSED: invalid copy_from destination filename";
+            return false;
+        }
+        std::string canon_parent;
+        if (!canon_existing(parent, true, canon_parent)) {
+            why = "SEC REFUSED: copy_from destination parent directory does not exist or is a reparse point";
+            return false;
+        }
+        canon_target = canon_parent + "/" + fname;
+    }
+
+    if (has_forbidden_segment(canon_target)) {
         why = "SEC REFUSED: nexus_ssh copy path violates workspace confinement floor";
         return false;
     }
+    const std::string low_target = to_lower(canon_target);
     bool inside = false;
-    for (const std::string& r : allowed_roots) {
-        if (!r.empty() && under_dir_prefix(raw_path, r)) { inside = true; break; }
+    for (const std::string& cr : canon_roots) {
+        if (under_dir_prefix(low_target, to_lower(cr))) {
+            inside = true;
+            break;
+        }
     }
     if (!inside) {
         why = "SEC REFUSED: nexus_ssh copy local path escapes allowed_workspace_roots";
         return false;
     }
-    out_resolved_path = raw_path;
+    out_resolved_path = std::move(canon_target);
     return true;
 #endif
 }
