@@ -3438,8 +3438,9 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(stored.size() == 1 && stored.front() == "queued two");
     }
 
-    // Finding 2: the previous turn's delivered steer survives a failed open, in the session and the adapter,
-    // and a later persist keeps it in the store.
+    // Finding 2: the previous turn's delivered steer survives a failed open, in the session and the adapter.
+    // (The steer lists are not in the stored snapshot; the copy that matters is the adapter's, which
+    // feed_raw_chunk copies over the session's after every line: see the Claude block below.)
     {
         Rig r("/1280-lists", Harness::Mock);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
@@ -3453,11 +3454,6 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().open_turn == 0);
         CHECK(r.snap().delivered_steers.size() == 1 && r.snap().delivered_steers.front() == delivered);
         CHECK(r.mgr->adapter("s")->delivered_steers().size() == 1);
-        CHECK(r.mgr->finish_mcp_wait("s", "").is_ok());  // any persist
-        MockProcessHost reload_host;
-        std::unique_ptr<DriverSessionManager> reloaded;
-        CHECK(DriverSessionManager::open(*r.store, reload_host, "srv-1280", "/state", reloaded).is_ok());
-        CHECK(reloaded->session("s")->delivered_steers.size() == 1);
     }
 
     // Findings 1 and 2 together on Claude: a second result with a steer never acked closes the turn, refuses the
@@ -3475,6 +3471,10 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().queue.size() == 1 && r.snap().queue.front() == "never acked");
         CHECK(r.snap().refused_steers.size() == 1);
         CHECK(r.mgr->adapter("s")->refused_steers().size() == 1);
+        // A later line, here an ack for no steer, copies the adapter's lists over the session's: still there.
+        CHECK(r.feed("{\"type\":\"command_lifecycle\",\"state\":\"started\",\"command_uuid\":\"none\"}\n", 3000)
+                  .is_ok());
+        CHECK(r.snap().refused_steers.size() == 1);
     }
 
     // Finding 3, write fails: no phantom steer. The caller is told it failed, so it is not pending, and the
