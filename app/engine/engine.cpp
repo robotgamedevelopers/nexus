@@ -611,10 +611,14 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
         if (!rep.ok) {
-            starlark_last_error_ = rep.error;
+            {
+                std::lock_guard<std::mutex> sl(starlark_state_mu_);
+                starlark_last_error_ = rep.error;
+            }
             std::fprintf(stderr, "nexus server: A13 load_game_tree failed (keeping server alive): %s\n",
                          rep.error.c_str());
         } else {
+            std::lock_guard<std::mutex> sl(starlark_state_mu_);
             starlark_last_error_.clear();
             starlark_modules_ = rep.module_count;
             starlark_tests_ = rep.test_count;
@@ -909,6 +913,21 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     return false;
 }
 
+std::size_t UnifiedServerEngine::loaded_starlark_modules() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_modules_;
+}
+
+std::size_t UnifiedServerEngine::passed_starlark_tests() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_tests_;
+}
+
+std::string UnifiedServerEngine::starlark_last_error() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_last_error_;
+}
+
 starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out_changed) {
     if (!starlark_ || cfg_.repo_root.empty()) {
         if (out_changed) *out_changed = false;
@@ -916,20 +935,59 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
     }
     bool changed = false;
     const auto rep = starlark_->reload_game_tree_if_changed(cfg_.repo_root, &changed);
-    if (rep.ok) {
-        starlark_last_error_.clear();
-        if (changed) {
-            starlark_modules_ = rep.module_count;
-            starlark_tests_ = rep.test_count;
+    {
+        std::lock_guard<std::mutex> sl(starlark_state_mu_);
+        if (rep.ok) {
+            starlark_last_error_.clear();
+            if (changed) {
+                starlark_modules_ = rep.module_count;
+                starlark_tests_ = rep.test_count;
+            }
+        } else if (!rep.error.empty()) {
+            starlark_last_error_ = rep.error;
         }
-    } else if (!rep.error.empty()) {
-        starlark_last_error_ = rep.error;
     }
     if (out_changed) *out_changed = changed;
     return rep;
 }
 
+namespace {
+
+std::string attach_starlark_error(std::string reply, const std::string& err) {
+    if (err.empty()) return reply;
+    namespace jl = nexus::starlark::detail;
+    std::size_t end = reply.size();
+    while (end > 0 && (reply[end - 1] == ' ' || reply[end - 1] == '\n' ||
+                       reply[end - 1] == '\r' || reply[end - 1] == '\t')) {
+        --end;
+    }
+    if (end == 0 || reply[end - 1] != '}') return reply;
+    std::size_t prev = end - 1;
+    while (prev > 0 && (reply[prev - 1] == ' ' || reply[prev - 1] == '\n' ||
+                        reply[prev - 1] == '\r' || reply[prev - 1] == '\t')) {
+        --prev;
+    }
+    const bool empty_obj = (prev > 0 && reply[prev - 1] == '{');
+    std::string field = (empty_obj ? "\"starlark_error\":" : ",\"starlark_error\":") + jl::json_escape(err);
+    reply.insert(end - 1, field);
+    return reply;
+}
+
+std::string first_error_line(const std::string& err) {
+    const std::size_t pos = err.find_first_of("\r\n");
+    std::string line = (pos == std::string::npos) ? err : err.substr(0, pos);
+    while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    return line;
+}
+
+} // namespace
+
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+    std::string reply = handle_rpc_inner(caller_ai, request_json);
+    return attach_starlark_error(std::move(reply), starlark_last_error());
+}
+
+std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
     jl::JsonValue req;
     std::string perr;
@@ -1133,10 +1191,14 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
         if (!rep.ok) {
-            starlark_last_error_ = rep.error;
+            {
+                std::lock_guard<std::mutex> sl(starlark_state_mu_);
+                starlark_last_error_ = rep.error;
+            }
             std::fprintf(stderr, "nexus window: Starlark load_game_tree failed (keeping window alive): %s\n",
                          rep.error.c_str());
         } else {
+            std::lock_guard<std::mutex> sl(starlark_state_mu_);
             starlark_last_error_.clear();
         }
     }
@@ -1209,6 +1271,11 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     return false;
 }
 
+std::string UnifiedWindowEngine::starlark_last_error() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_last_error_;
+}
+
 starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out_changed) {
     if (!starlark_ || cfg_.repo_root.empty()) {
         if (out_changed) *out_changed = false;
@@ -1216,10 +1283,13 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     }
     bool changed = false;
     const auto rep = starlark_->reload_game_tree_if_changed(cfg_.repo_root, &changed);
-    if (rep.ok) {
-        starlark_last_error_.clear();
-    } else if (!rep.error.empty()) {
-        starlark_last_error_ = rep.error;
+    {
+        std::lock_guard<std::mutex> sl(starlark_state_mu_);
+        if (rep.ok) {
+            starlark_last_error_.clear();
+        } else if (!rep.error.empty()) {
+            starlark_last_error_ = rep.error;
+        }
     }
     if (out_changed) *out_changed = changed;
     return rep;
@@ -1250,14 +1320,30 @@ Status UnifiedWindowEngine::render_surface_rgba(
     }
 
     (void)reload_starlark_if_changed();
+    const std::string reload_err = starlark_last_error();
     ui_kit::LockedUiPolicy ui_pol{};
     const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, static_cast<float>(height_px));
     if (!eval_out.ok && !eval_out.used_last_good) {
-        shell_.set_panel_starlark_error(1, surface_module, "Starlark UI error", eval_out.error);
+        const std::string detail = !reload_err.empty() ? reload_err : eval_out.error;
+        shell_.set_panel_starlark_error(1, surface_module, "script error: " + first_error_line(detail), detail);
     } else {
-        if (eval_out.ok) shell_.clear_panel_starlark_error(1);
         window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
         shell_.set_panel_tree(1, std::move(tree));
+        if (!reload_err.empty()) {
+            shell_.set_panel_starlark_error(
+                1,
+                surface_module,
+                "script error: " + first_error_line(reload_err) + " - showing the last good version",
+                reload_err);
+        } else if (!eval_out.ok) {
+            shell_.set_panel_starlark_error(
+                1,
+                surface_module,
+                "script error: " + first_error_line(eval_out.error) + " - showing the last good version",
+                eval_out.error);
+        } else {
+            shell_.clear_panel_starlark_error(1);
+        }
     }
 
     const window::RenderedFrame rf = shell_.render_active_frame(frame_seq);
@@ -1917,6 +2003,18 @@ Status run_ssp_client_e2e(
         if (c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
         }
+        // RPC reply while startup is broken MUST carry starlark_error.
+        const std::string r_broken_start = c3_srv.handle_rpc("emma", "{\"op\":\"bus.status\"}");
+        if (r_broken_start.find("\"starlark_error\":") == std::string::npos) {
+            return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
+        }
+
+        fs::create_directories(c3_root / "game" / "views", ec);
+        {
+            std::ofstream f(c3_root / "game" / "views" / "c3_panel.star", std::ios::binary);
+            f << "def surface(ctx):\n"
+                 "    return {\"id\":\"c3\",\"title\":\"C3\",\"watches\":[],\"root\":{\"kind\":\"column\",\"key\":\"r\",\"children\":[{\"kind\":\"text\",\"key\":\"t\",\"value\":\"ok\"}]}}\n";
+        }
         EngineConfig c3_wcfg;
         c3_wcfg.state_dir = (c3_base / "win_data").string();
         c3_wcfg.repo_root = c3_root.string();
@@ -1925,35 +2023,66 @@ Status run_ssp_client_e2e(
         if (c3_win.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: expected window starlark_last_error on broken startup script"};
         }
-        // Fix script live -> picked up automatically on next RPC without restart!
+        // Never-good startup: window banner MUST show actual compile error, NOT "no active Starlark bundle loaded".
+        std::vector<std::uint8_t> c3_rgba;
+        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 1, 320, 200, c3_rgba);
+        {
+            const auto& diags = c3_win.shell().diagnostics();
+            if (diags.empty() || !diags[0].active ||
+                diags[0].error_detail.find("no active Starlark bundle loaded") != std::string::npos ||
+                diags[0].error_detail.find("ping.star") == std::string::npos) {
+                return Status{Code::invalid, 0,
+                              "C3: never-good window banner did not show compile error: " +
+                                  (diags.empty() ? std::string("<none>") : diags[0].error_detail)};
+            }
+        }
+        // Fix script live -> picked up automatically on next RPC & window frame without restart!
         {
             std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
             f << "def ping():\n    return \"pong-v1\"\n";
         }
         const std::string r1 = c3_srv.handle_rpc(
             "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
-        if (r1.find("pong-v1") == std::string::npos) {
-            return Status{Code::invalid, 0, "C3: live fix not picked up: " + r1};
+        if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
+            return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
+        }
+        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
+        if (!c3_win.shell().diagnostics().empty() && c3_win.shell().diagnostics()[0].active) {
+            return Status{Code::invalid, 0, "C3: window banner did not clear after live fix"};
         }
         // Edit script live -> picked up automatically!
         {
             std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
-            f << "def ping():\n    return \"pong-v2\"\n";
+            f << "def ping():\n    return \"pong-v2-live\"\n";
         }
         const std::string r2 = c3_srv.handle_rpc(
             "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
-        if (r2.find("pong-v2") == std::string::npos) {
+        if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
-        // Break script live -> last-good pong-v2 keeps serving!
+        // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
+        // AND window shows "script error: ... - showing the last good version" banner!
         {
             std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
             f << "def ping(: broken\n";
         }
         const std::string r3 = c3_srv.handle_rpc(
             "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
-        if (r3.find("pong-v2") == std::string::npos || c3_srv.starlark_last_error().empty()) {
-            return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good: " + r3};
+        if (r3.find("pong-v2-live") == std::string::npos ||
+            r3.find("\"starlark_error\":") == std::string::npos ||
+            c3_srv.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good + surface starlark_error: " + r3};
+        }
+        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
+        {
+            const auto& diags = c3_win.shell().diagnostics();
+            if (diags.empty() || !diags[0].active ||
+                diags[0].summary.find("script error:") == std::string::npos ||
+                diags[0].summary.find("showing the last good version") == std::string::npos) {
+                return Status{Code::invalid, 0,
+                              "C3: last-good window banner missing on broken live edit: " +
+                                  (diags.empty() ? std::string("<none>") : diags[0].summary)};
+            }
         }
         c3_srv.close();
         fs::remove_all(c3_base, ec);

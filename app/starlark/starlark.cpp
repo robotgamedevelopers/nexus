@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sys/stat.h>
 #include <sstream>
 
 #include "json_lite.h"
@@ -720,6 +721,11 @@ StarlarkHost::StarlarkHost(CapabilityHost& host, EvalLimits default_limits)
 ReloadResult StarlarkHost::load_modules(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     std::lock_guard<std::mutex> lock(reload_mu_);
+    return load_modules_locked(modules, compile_limits);
+}
+
+ReloadResult StarlarkHost::load_modules_locked(
+    const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     auto start = std::chrono::steady_clock::now();
 
     std::shared_ptr<const CompiledBundle> prev = live_bundle();
@@ -739,11 +745,15 @@ ReloadResult StarlarkHost::load_modules(
     inputs.reserve(modules.size());
     for (const auto& m : modules) {
         if (m.name.empty() || m.name.find('\0') != std::string::npos) {
-            last_error_ = "invalid module name (empty or embedded NUL)";
+            const std::string err = "invalid module name (empty or embedded NUL)";
+            {
+                std::lock_guard<std::mutex> live_lock(live_mu_);
+                last_error_ = err;
+            }
             ReloadResult out{};
             out.ok = false;
             out.generation = prev_gen;
-            out.error = last_error_;
+            out.error = err;
             return out;
         }
         NexusA13ModuleInput item{};
@@ -772,7 +782,10 @@ ReloadResult StarlarkHost::load_modules(
     std::string err_str = take_owned_str(res.error);
 
     if (!res.bundle) {
-        last_error_ = err_str;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err_str;
+        }
         ReloadResult out{};
         out.ok = false;
         out.generation = prev_gen;
@@ -789,8 +802,8 @@ ReloadResult StarlarkHost::load_modules(
     {
         std::lock_guard<std::mutex> live_lock(live_mu_);
         live_ = next_bundle;
+        last_error_.clear();
     }
-    last_error_.clear();
 
     ReloadResult out{};
     out.ok = true;
@@ -803,10 +816,54 @@ ReloadResult StarlarkHost::load_modules(
 
 namespace {
 
-bool collect_game_tree_modules(
+bool stat_file_meta(const std::filesystem::path& p, std::string& out_stamp) {
+#if defined(_WIN32)
+    struct _stat64 st {};
+    if (_wstat64(p.c_str(), &st) != 0) return false;
+    out_stamp += std::to_string(static_cast<long long>(st.st_dev));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ino));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_size));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtime));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctime));
+    return true;
+#else
+    struct stat st {};
+    if (::stat(p.c_str(), &st) != 0) return false;
+    out_stamp += std::to_string(static_cast<long long>(st.st_dev));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<unsigned long long>(st.st_ino));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_size));
+    out_stamp.push_back(':');
+#if defined(__APPLE__)
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtimespec.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtimespec.tv_nsec));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctimespec.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctimespec.tv_nsec));
+#else
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtim.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtim.tv_nsec));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctim.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctim.tv_nsec));
+#endif
+    return true;
+#endif
+}
+
+bool collect_game_tree_stat_stamp(
     const std::string& repo_root,
-    std::vector<ModuleSource>& out_modules,
-    std::string& out_digest,
+    std::vector<std::filesystem::path>& out_files,
+    std::string& out_stamp,
     std::string& out_error) {
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -817,7 +874,7 @@ bool collect_game_tree_modules(
     }
 
     static const char* kSubdirs[] = {"prelude", "policy", "tools", "fleet", "sprint", "views"};
-    std::vector<fs::path> star_files;
+    out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
         if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
@@ -827,15 +884,38 @@ bool collect_game_tree_modules(
             const std::string fname = entry.path().filename().string();
             if (fname.empty() || fname[0] == '.') continue;
             if (entry.path().extension() == ".star") {
-                star_files.push_back(entry.path());
+                out_files.push_back(entry.path());
             }
         }
     }
-    std::sort(star_files.begin(), star_files.end());
+    std::sort(out_files.begin(), out_files.end());
 
+    // Prefix with a non-empty version tag so even an empty directory has a distinct sentinel stamp.
+    out_stamp = "v1:";
+    out_stamp.reserve(3 + out_files.size() * 64);
+    for (const auto& p : out_files) {
+        out_stamp += p.generic_string();
+        out_stamp.push_back('=');
+        if (!stat_file_meta(p, out_stamp)) {
+            out_error = "failed to stat Starlark file: " + p.string();
+            return false;
+        }
+        out_stamp.push_back('\n');
+    }
+    return true;
+}
+
+bool read_game_tree_modules(
+    const std::string& repo_root,
+    const std::vector<std::filesystem::path>& star_files,
+    std::vector<ModuleSource>& out_modules,
+    std::string& out_digest,
+    std::string& out_error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
     out_modules.clear();
     out_modules.reserve(star_files.size());
-    std::string digest_acc;
+    std::string digest_acc = "v1:";
     for (const auto& p : star_files) {
         std::ifstream ifs(p, std::ios::binary);
         if (!ifs) {
@@ -862,12 +942,28 @@ bool collect_game_tree_modules(
 ReloadResult StarlarkHost::load_game_tree(
     const std::string& repo_root,
     std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    std::vector<std::filesystem::path> star_files;
+    std::string stamp;
+    std::string err;
+    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = err;
+        return rep;
+    }
     std::vector<ModuleSource> modules;
     std::string digest;
-    std::string err;
-    if (!collect_game_tree_modules(repo_root, modules, digest, err)) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_error_ = err;
+    if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
         ReloadResult rep{};
         rep.ok = false;
         rep.generation = live_generation();
@@ -875,13 +971,12 @@ ReloadResult StarlarkHost::load_game_tree(
         return rep;
     }
     EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
-    ReloadResult res = load_modules(modules, eff);
-    {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_attempted_digest_ = digest;
-        if (res.ok) {
-            last_loaded_digest_ = std::move(digest);
-        }
+    ReloadResult res = load_modules_locked(modules, eff);
+    last_attempted_stat_stamp_ = stamp;
+    last_attempted_digest_ = digest;
+    if (res.ok) {
+        last_loaded_stat_stamp_ = std::move(stamp);
+        last_loaded_digest_ = std::move(digest);
     }
     return res;
 }
@@ -890,48 +985,91 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     const std::string& repo_root,
     bool* out_changed,
     std::optional<EvalLimits> compile_limits) {
-    std::vector<ModuleSource> modules;
-    std::string digest;
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    std::vector<std::filesystem::path> star_files;
+    std::string stamp;
     std::string err;
-    if (!collect_game_tree_modules(repo_root, modules, digest, err)) {
+    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
         if (out_changed) *out_changed = false;
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_error_ = err;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
         ReloadResult rep{};
         rep.ok = false;
         rep.generation = live_generation();
         rep.error = err;
         return rep;
     }
-    {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        auto cur = live_bundle();
-        if (cur && !last_loaded_digest_.empty() && digest == last_loaded_digest_) {
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = true;
-            out.generation = cur->generation();
-            out.module_count = cur->module_count();
-            out.test_count = cur->test_count();
-            return out;
-        }
-        if (!last_attempted_digest_.empty() && digest == last_attempted_digest_) {
+
+    auto cur = live_bundle();
+    if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
+        if (out_changed) *out_changed = false;
+        ReloadResult out{};
+        out.ok = true;
+        out.generation = cur->generation();
+        out.module_count = cur->module_count();
+        out.test_count = cur->test_count();
+        return out;
+    }
+    if (last_attempted_stat_stamp_.has_value() && stamp == *last_attempted_stat_stamp_) {
+        const std::string prev_err = last_error();
+        if (!prev_err.empty()) {
             if (out_changed) *out_changed = false;
             ReloadResult out{};
             out.ok = false;
             out.generation = cur ? cur->generation() : 0;
-            out.error = last_error_;
+            out.error = prev_err;
             return out;
         }
     }
-    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
-    ReloadResult res = load_modules(modules, eff);
-    {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_attempted_digest_ = digest;
-        if (res.ok) {
-            last_loaded_digest_ = std::move(digest);
+
+    // Metadata changed (or first load): read file contents and check content digest before compiling.
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
+        if (out_changed) *out_changed = false;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
         }
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = cur ? cur->generation() : 0;
+        rep.error = err;
+        return rep;
+    }
+
+    if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
+        last_loaded_stat_stamp_ = std::move(stamp);
+        if (out_changed) *out_changed = false;
+        ReloadResult out{};
+        out.ok = true;
+        out.generation = cur->generation();
+        out.module_count = cur->module_count();
+        out.test_count = cur->test_count();
+        return out;
+    }
+    if (last_attempted_digest_.has_value() && digest == *last_attempted_digest_) {
+        const std::string prev_err = last_error();
+        if (!prev_err.empty()) {
+            last_attempted_stat_stamp_ = std::move(stamp);
+            if (out_changed) *out_changed = false;
+            ReloadResult out{};
+            out.ok = false;
+            out.generation = cur ? cur->generation() : 0;
+            out.error = prev_err;
+            return out;
+        }
+    }
+
+    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    ReloadResult res = load_modules_locked(modules, eff);
+    last_attempted_stat_stamp_ = stamp;
+    last_attempted_digest_ = digest;
+    if (res.ok) {
+        last_loaded_stat_stamp_ = std::move(stamp);
+        last_loaded_digest_ = std::move(digest);
     }
     if (out_changed) *out_changed = res.ok;
     return res;
@@ -941,21 +1079,24 @@ ReloadResult StarlarkHost::load_from_directory(
     const std::string& dir_path,
     const std::vector<std::string>& prelude_dirs,
     std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
     std::vector<ModuleSource> modules;
     std::string digest;
     std::string err;
     if (!collect_modules_from_dirs(dir_path, prelude_dirs, modules, digest, err)) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_error_ = err;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
         ReloadResult out{};
         out.ok = false;
         out.generation = live_generation();
         out.error = err;
         return out;
     }
-    ReloadResult res = load_modules(modules, compile_limits);
+    ReloadResult res = load_modules_locked(modules, compile_limits);
+    last_attempted_digest_ = digest;
     if (res.ok) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
         last_loaded_digest_ = std::move(digest);
     }
     return res;
@@ -966,13 +1107,16 @@ ReloadResult StarlarkHost::reload_if_changed(
     const std::vector<std::string>& prelude_dirs,
     bool* out_changed,
     std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
     std::vector<ModuleSource> modules;
     std::string digest;
     std::string err;
     if (!collect_modules_from_dirs(dir_path, prelude_dirs, modules, digest, err)) {
         if (out_changed) *out_changed = false;
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_error_ = err;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
         ReloadResult out{};
         out.ok = false;
         out.generation = live_generation();
@@ -980,24 +1124,21 @@ ReloadResult StarlarkHost::reload_if_changed(
         return out;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        auto cur = live_bundle();
-        if (cur && !last_loaded_digest_.empty() && digest == last_loaded_digest_) {
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = true;
-            out.generation = cur->generation();
-            out.module_count = cur->module_count();
-            out.test_count = cur->test_count();
-            return out;
-        }
+    auto cur = live_bundle();
+    if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
+        if (out_changed) *out_changed = false;
+        ReloadResult out{};
+        out.ok = true;
+        out.generation = cur->generation();
+        out.module_count = cur->module_count();
+        out.test_count = cur->test_count();
+        return out;
     }
 
     if (out_changed) *out_changed = true;
-    ReloadResult res = load_modules(modules, compile_limits);
+    ReloadResult res = load_modules_locked(modules, compile_limits);
+    last_attempted_digest_ = digest;
     if (res.ok) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
         last_loaded_digest_ = std::move(digest);
     }
     return res;
@@ -1183,7 +1324,7 @@ uint64_t StarlarkHost::live_generation() const {
 }
 
 std::string StarlarkHost::last_error() const {
-    std::lock_guard<std::mutex> lock(reload_mu_);
+    std::lock_guard<std::mutex> lock(live_mu_);
     return last_error_;
 }
 
