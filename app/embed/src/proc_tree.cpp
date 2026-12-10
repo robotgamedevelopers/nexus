@@ -478,7 +478,7 @@ bool install_reaper_guard(pid_t reaper) {
         (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0); // dies with the reaper
         // Its own process group, so that kill(0, ...) anywhere in the tree never reaches the reaper's.
         (void)::setpgid(0, 0);
-        if (!install_reaper_guard(::getppid())) ::_exit(124);
+        (void)&install_reaper_guard; // MUTATION (never merged): the guard is not installed
         if (cwd && *cwd && ::chdir(cwd) != 0) ::_exit(126);
         for (std::size_t i = 0; i < nkeep; ++i) {
             const int flags = ::fcntl(keep[i], F_GETFD);
