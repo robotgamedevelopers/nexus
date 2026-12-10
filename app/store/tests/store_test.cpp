@@ -273,6 +273,115 @@ void test_torn_tail_crash_recovery() {
     std::printf("  PASS test_torn_tail_crash_recovery\n");
 }
 
+
+void test_torn_tail_with_embedded_valid_frame_h4() {
+    // Obtain a real, valid TXB2 batch frame with seq = 2 (as an untrusted value/bus message could embed).
+    Bytes embedded_frame;
+    {
+        MemFs donor;
+        std::unique_ptr<Store> ds;
+        CHECK(Store::open(donor, "donor", OpenOptions{}, ds).is_ok());
+        CHECK(ds->transact([](Transaction& tx) { return tx.put("m", "a", bytes_of("first")); }).is_ok());
+        const std::uint64_t b1_end = donor.durable_size("donor/log");
+        CHECK(ds->transact([](Transaction& tx) { return tx.put("m", "b", bytes_of("second")); }).is_ok());
+        CHECK(ds->close().is_ok());
+        Bytes full_donor;
+        CHECK(donor.read_whole("donor/log", full_donor).is_ok());
+        CHECK(full_donor.size() > b1_end);
+        embedded_frame.assign(full_donor.begin() + static_cast<std::ptrdiff_t>(b1_end), full_donor.end());
+    }
+
+    Bytes planted_val = bytes_of("prefix-");
+    planted_val.insert(planted_val.end(), embedded_frame.begin(), embedded_frame.end());
+    const Bytes suffix = bytes_of("-trailing-payload-bytes-0123456789abcdefghijklmnopqrstuvwxyz");
+    planted_val.insert(planted_val.end(), suffix.begin(), suffix.end());
+
+    // Prepare a clean 2-batch log so we know exact offsets of batch #1 and batch #2.
+    Bytes clean_b1_log;
+    Bytes clean_b1_b2_log;
+    {
+        MemFs base;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(base, "s", OpenOptions{}, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k1", bytes_of("safe")); }).is_ok());
+        CHECK(base.read_whole("s/log", clean_b1_log).is_ok());
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("t", "k2", planted_val); }).is_ok());
+        CHECK(base.read_whole("s/log", clean_b1_b2_log).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    const std::size_t b1_len = clean_b1_log.size();
+    const std::size_t b2_len = clean_b1_b2_log.size() - b1_len;
+    CHECK(b2_len > embedded_frame.size() + 40);
+
+    auto run_case = [&](const char* label, Bytes torn_log) {
+        MemFs mem;
+        CHECK(mem.make_dir("s").is_ok());
+        CHECK(mem.write_new("s/log", torn_log).is_ok());
+        CHECK(mem.sync_dir("s").is_ok());
+        std::unique_ptr<Store> s;
+        RecoveryReport rep;
+        Status st = Store::open(mem, "s", OpenOptions{}, s, &rep);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "H4 case %s failed: %s\n", label, st.message().c_str());
+        }
+        CHECK(st.is_ok());
+        CHECK(s != nullptr);
+        CHECK(rep.recovered_seq == 1);
+        CHECK(rep.truncated_tail_bytes == torn_log.size() - b1_len);
+        CHECK(str_of(s->get("t", "k1")->value) == "safe");
+        CHECK(!s->get("t", "k2").has_value());
+        CHECK(s->close().is_ok());
+    };
+
+    // Case A: valid batch #2 header, payload truncated right after the embedded TXB2 frame.
+    {
+        Bytes torn(clean_b1_b2_log.begin(), clean_b1_b2_log.end() - 20);
+        run_case("truncated-payload-with-embedded-TXB2", std::move(torn));
+    }
+
+    // Case B: valid batch #2 header, full payload to EOF with corrupt trailing byte (CRC mismatch).
+    {
+        Bytes torn = clean_b1_b2_log;
+        torn.back() ^= 0x55u;
+        run_case("corrupt-crc-at-eof-with-embedded-TXB2", std::move(torn));
+    }
+
+    // Case C (non-destructive safety): corrupt batch #1 header + two valid seq=2/seq=3 frames + 10 trailing
+    // garbage bytes MUST refuse as mid-log corruption and MUST NOT silently truncate valid committed frames.
+    {
+        MemFs mem;
+        {
+            std::unique_ptr<Store> s;
+            CHECK(Store::open(mem, "s_mid_tail", OpenOptions{}, s).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k1", bytes_of("v1")); }).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k2", bytes_of("v2")); }).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k3", bytes_of("v3")); }).is_ok());
+            CHECK(s->close().is_ok());
+        }
+        Bytes log;
+        CHECK(mem.read_whole("s_mid_tail/log", log).is_ok());
+        log[2] ^= 0x11u; // corrupt batch #1 header
+        const Bytes garbage = bytes_of("0123456789");
+        log.insert(log.end(), garbage.begin(), garbage.end()); // 10 trailing garbage bytes (not a valid header)
+        MemFs test_mem;
+        CHECK(test_mem.make_dir("s_mid_tail").is_ok());
+        CHECK(test_mem.write_new("s_mid_tail/log", log).is_ok());
+        CHECK(test_mem.sync_dir("s_mid_tail").is_ok());
+        const std::uint64_t orig_size = test_mem.durable_size("s_mid_tail/log");
+        std::unique_ptr<Store> reopened;
+        Status st = Store::open(test_mem, "s_mid_tail", OpenOptions{}, reopened);
+        if (st.is_ok()) {
+            std::fprintf(stderr, "H4 Case C silently truncated valid seq=2/seq=3 frames behind trailing garbage!\n");
+        }
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(reopened == nullptr);
+        CHECK(st.message().find("mid-log corruption") != std::string::npos);
+        CHECK(test_mem.durable_size("s_mid_tail/log") == orig_size);
+    }
+
+    std::printf("  PASS test_torn_tail_with_embedded_valid_frame_h4\n");
+}
+
 void test_mid_log_corruption_fails_loudly() {
     MemFs mem;
     {
@@ -525,9 +634,11 @@ void test_watches_only_after_durability() {
     CHECK(Store::open(mem, "store", OpenOptions{}, s2).is_ok());
     s2->unwatch(w_cards);
     s2->unwatch(w_all);
-    const auto caught_up = s2->poll_watches(0, WatchFilter{"cards", "stream-"});
+    std::vector<WatchEvent> caught_up;
+    CHECK(s2->poll_watches(0, caught_up, WatchFilter{"cards", "stream-"}).is_ok());
     CHECK(caught_up.size() == 1 && caught_up[0].tx_seq == 1);
-    CHECK(s2->poll_watches(1, WatchFilter{}).empty());
+    std::vector<WatchEvent> after_one;
+    CHECK(s2->poll_watches(1, after_one, WatchFilter{}).is_ok() && after_one.empty());
     std::printf("  PASS test_watches_only_after_durability\n");
 }
 
@@ -949,6 +1060,157 @@ void test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base()
     std::printf("  PASS test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base\n");
 }
 
+
+void test_history_byte_cap_and_non_poisoning_compaction_h5() {
+    // 1. Failed post-commit auto-compaction (e.g. ENOSPC on snapshot.tmp) must NOT poison the live Store:
+    //    subsequent transactions must keep committing cleanly against the intact log.
+    {
+        class EnospcSnapshotFs : public Fs {
+        public:
+            explicit EnospcSnapshotFs(MemFs& inner) : inner_(inner) {}
+            Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
+            Status list(const std::string& d, std::vector<std::string>& o) override { return inner_.list(d, o); }
+            Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
+            Status write_new(const std::string& p, ByteSpan d) override {
+                if (p.find("snapshot.tmp") != std::string::npos) {
+                    return Status::failed("ENOSPC writing snapshot.tmp");
+                }
+                return inner_.write_new(p, d);
+            }
+            Status rename(const std::string& a, const std::string& b) override { return inner_.rename(a, b); }
+            Status remove(const std::string& p) override { return inner_.remove(p); }
+            Status sync_dir(const std::string& d) override { return inner_.sync_dir(d); }
+            Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* s) override {
+                return inner_.open_append(p, o, s);
+            }
+            Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
+            Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
+            Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override { return inner_.adopt_lock(d, fd, o); }
+        private:
+            MemFs& inner_;
+        };
+        MemFs mem;
+        EnospcSnapshotFs ffs(mem);
+        OpenOptions opts;
+        opts.auto_compact_bytes = 1; // trigger auto-compact on every commit
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(ffs, "h5_enospc", opts, s).is_ok());
+        for (int i = 1; i <= 5; ++i) {
+            std::uint64_t cseq = 0;
+            Status st = s->transact([&](Transaction& tx) {
+                return tx.put("bus", "primary", bytes_of("state-" + std::to_string(i)));
+            }, &cseq);
+            if (!st.is_ok()) {
+                std::fprintf(stderr, "H5 commit #%d failed after auto-compact error: %s\n", i, st.message().c_str());
+            }
+            CHECK(st.is_ok());
+            CHECK(cseq == static_cast<std::uint64_t>(i));
+        }
+        CHECK(!s->compact().is_ok()); // explicit compact still reports ENOSPC
+        // Even after an explicit compact() ENOSPC, the live store remains writable!
+        CHECK(s->transact([](Transaction& tx) {
+            return tx.put("bus", "primary", bytes_of("state-6"));
+        }).is_ok());
+        CHECK(s->close().is_ok());
+
+        // Reopen verifies all 6 commits survived durably in the log.
+        std::unique_ptr<Store> reopened;
+        CHECK(Store::open(mem, "h5_enospc", OpenOptions{}, reopened).is_ok());
+        CHECK(reopened->seq() == 6);
+        CHECK(str_of(reopened->get("bus", "primary")->value) == "state-6");
+        CHECK(reopened->close().is_ok());
+    }
+
+    // 2. Repeated large-value overwrites (like bus_state) must stay bounded in snapshot size via max_history_bytes
+    //    even while entry count stays far below max_history_entries (10,000).
+    {
+        MemFs mem;
+        OpenOptions opts;
+        CHECK(opts.max_history_bytes == 16u * 1024u * 1024u); // default byte cap enabled
+        opts.max_history_entries = 10000;
+        opts.max_history_bytes = 256u * 1024u;
+        opts.auto_compact_bytes = 0; // manual compact below
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "h5_bytes", opts, s).is_ok());
+        const Bytes blob(64u * 1024u, static_cast<std::uint8_t>('B'));
+        // 20 overwrites of 64 KiB = 1.28 MiB of raw writes, exceeding 256 KiB max_history_bytes
+        // while staying far below max_history_entries (10,000).
+        for (int i = 0; i < 20; ++i) {
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("bus_state", "primary", blob);
+            }).is_ok());
+        }
+        CHECK(s->compact().is_ok());
+        const std::uint64_t snap_bytes = mem.durable_size("h5_bytes/snapshot");
+        if (snap_bytes > 400u * 1024u) {
+            std::fprintf(stderr, "H5 snapshot bloated to %llu bytes (> 400 KiB)\n",
+                         static_cast<unsigned long long>(snap_bytes));
+        }
+        CHECK(snap_bytes <= 400u * 1024u);
+        CHECK(s->history_floor_seq() > 1);
+        CHECK(s->get("bus_state", "primary")->value.size() == blob.size());
+        CHECK(s->close().is_ok());
+    }
+
+    // 3. History trim dropping ALL entries into floor_records_ (e.g. a single tx exceeding max_history_bytes
+    //    or max_history_entries == 0): floor MUST stay <= seq() and get_at(seq()) MUST answer from floor_records_.
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.max_history_bytes = 64; // smaller than the 128-byte value below -> entire tx trims into floor_records_
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "h5_all_trimmed", opts, s).is_ok());
+        const Bytes val1(128, static_cast<std::uint8_t>('X'));
+        const Bytes val2(128, static_cast<std::uint8_t>('Y'));
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "a", val1); }).is_ok());
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "a", val2); }).is_ok());
+        CHECK(s->seq() == 2);
+        if (s->history_floor_seq() > s->seq()) {
+            std::fprintf(stderr, "H5 floor %llu exceeded seq %llu!\n",
+                         static_cast<unsigned long long>(s->history_floor_seq()),
+                         static_cast<unsigned long long>(s->seq()));
+        }
+        CHECK(s->history_floor_seq() <= s->seq());
+        std::optional<Record> rec;
+        Status st = s->get_at("k", "a", s->seq(), rec);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "H5 get_at(seq=%llu) failed: %s\n",
+                         static_cast<unsigned long long>(s->seq()), st.message().c_str());
+        }
+        CHECK(st.is_ok());
+        CHECK(rec.has_value() && rec->value == val2);
+        CHECK(s->close().is_ok());
+    }
+
+    // 4. Slow poll_watches watcher behind history_floor_seq_ MUST receive an explicit truncation/resync signal
+    //    (never silently skip trimmed transactions).
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.max_history_entries = 10000;
+        opts.max_history_bytes = 256; // trims older 128-byte transactions
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "h5_slow_watch", opts, s).is_ok());
+        for (int i = 1; i <= 6; ++i) {
+            const Bytes val(128, static_cast<std::uint8_t>('A' + i));
+            CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "w", val); }).is_ok());
+        }
+        CHECK(s->history_floor_seq() > 1);
+        std::vector<WatchEvent> evs;
+        Status pst = s->poll_watches(0, evs);
+        CHECK(pst.code() == Status::Code::NotFound);
+        CHECK(pst.message().find("resync") != std::string::npos);
+        CHECK(evs.empty());
+
+        // A caught-up watcher at seq() is NOT truncated.
+        CHECK(s->poll_watches(s->seq(), evs).is_ok() && evs.empty());
+        CHECK(s->close().is_ok());
+    }
+    std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -966,6 +1228,7 @@ int main(int argc, char** argv) {
         test_multi_record_atomic_transaction();
         test_optimistic_cas_and_rollback();
         test_torn_tail_crash_recovery();
+        test_torn_tail_with_embedded_valid_frame_h4();
         test_mid_log_corruption_fails_loudly();
         test_sync_and_write_io_failures();
         test_bounded_history_and_point_in_time();
@@ -974,6 +1237,7 @@ int main(int argc, char** argv) {
         test_schema_additive_rollback_and_breaking_refusal();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
+        test_history_byte_cap_and_non_poisoning_compaction_h5();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");

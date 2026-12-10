@@ -148,6 +148,53 @@ void test_outage_catchup_and_compaction_snapshot_fallback() {
     CHECK(srv.snapshots_sent() == 1);
     CHECK(win.get("cards", "x7").has_value());
 
+    // Fully trimmed store (history_ empty, floor == seq_): client at seq_ - 1 MUST receive a snapshot
+    // rather than an empty delta (H5 sync/store floor agreement).
+    {
+        store_ns::MemFs fmem;
+        store_ns::OpenOptions fopts;
+        fopts.max_history_bytes = 64; // 128-byte tx trims entire history into floor_records_
+        fopts.auto_compact_bytes = 0;
+        std::unique_ptr<store_ns::Store> fstore;
+        CHECK(store_ns::Store::open(fmem, "fully_trimmed", fopts, fstore).is_ok());
+        CHECK(fstore->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "init", bytes_of("v1"));
+        }).is_ok());
+
+        sync_ns::MemoryChannelPair fch;
+        sync_ns::ServerSync fsrv(*fstore, fch.server_side());
+        CHECK(fsrv.start().is_ok());
+        sync_ns::WindowSync fwin(fch.window_side());
+        fwin.on_link_reconnected();
+        pump(fsrv, fwin);
+        CHECK(fwin.applied_seq() == 1);
+        const std::uint64_t snaps_before = fsrv.snapshots_sent();
+
+        // Outage while a single 128-byte commit fully trims history (floor == seq == 2, client at seq - 1 == 1)
+        fch.set_outage(true);
+        const store_ns::Bytes big_val(128, static_cast<std::uint8_t>('Z'));
+        CHECK(fstore->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "trimmed_last", big_val);
+        }).is_ok());
+        CHECK(fstore->seq() == 2);
+        CHECK(fstore->history_floor_seq() == 2);
+        CHECK(fstore->history().empty());
+        fch.drop_channel_queues(sync_ns::kChannelState);
+        fch.set_outage(false);
+        fwin.on_link_reconnected();
+
+        pump(fsrv, fwin);
+        if (fwin.applied_seq() != 2 || fsrv.snapshots_sent() <= snaps_before) {
+            std::fprintf(stderr, "RED-FIRST sync missed seq=2 on fully-trimmed store: applied=%llu snaps=%llu\n",
+                         static_cast<unsigned long long>(fwin.applied_seq()),
+                         static_cast<unsigned long long>(fsrv.snapshots_sent() - snaps_before));
+        }
+        CHECK(fsrv.snapshots_sent() > snaps_before);
+        CHECK(fwin.applied_seq() == 2);
+        CHECK(fwin.get("cards", "trimmed_last").has_value());
+        CHECK(fwin.get("cards", "trimmed_last")->value == big_val);
+    }
+
     // Corrupt / gapped DeltaBatch injection must refuse OutOfOrder without altering replica!
     store_ns::Writer wg;
     wg.u64(win.applied_seq() + 5);

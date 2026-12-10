@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,8 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    jobs::CapabilityChecker* bridge_caps = nullptr;
+    std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
     float scale = 1.0f;
@@ -91,15 +94,25 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }
     [[nodiscard]] const wall::WallPlan& active_wall_plan() const noexcept { return wall_plan_; }
-    [[nodiscard]] std::size_t loaded_starlark_modules() const noexcept { return starlark_modules_; }
-    [[nodiscard]] std::size_t passed_starlark_tests() const noexcept { return starlark_tests_; }
+    [[nodiscard]] std::size_t loaded_starlark_modules() const;
+    [[nodiscard]] std::size_t passed_starlark_tests() const;
+    [[nodiscard]] std::string starlark_last_error() const;
+    starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
+    vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
+    const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
+    [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
+        return vault_ && vault_->is_seat_unusable(seat);
+    }
+    [[nodiscard]] const jobs::MemoryAuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
 
@@ -125,13 +138,18 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
+    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);
+
+    mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
+    std::string starlark_last_error_;
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
     std::unique_ptr<vault::VaultStore> vault_;
     vault::PqIdentity server_pq_id_;
+    std::unique_ptr<vault::Redactor> shared_redactor_;
 
     wall::WallPlan wall_plan_;
 
@@ -175,6 +193,8 @@ public:
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
 
     [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr);
+    [[nodiscard]] std::string starlark_last_error() const;
+    starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -206,6 +226,8 @@ private:
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    mutable std::mutex starlark_state_mu_;
+    std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
 };
 

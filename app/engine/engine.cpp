@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,7 +113,8 @@ bool is_allowed_day1_nova_tool(const std::string& tool) {
 std::string run_day1_nova_cli_bridge(
     const std::string& nova_bin_dir,
     const std::string& tool,
-    const std::vector<std::string>& args) {
+    const std::vector<std::string>& args,
+    std::int64_t deadline_ms) {
     namespace jl = nexus::starlark::detail;
     if (!is_allowed_day1_nova_tool(tool)) {
         return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
@@ -155,19 +157,73 @@ std::string run_day1_nova_cli_bridge(
     if (!sp.ok()) {
         return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
     }
+    const std::int64_t pgid = proc.pid();
 
+    const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
+    constexpr std::size_t kMaxBridgeOutput = 262144u;
     std::string captured;
     char buf[4096];
-    while (captured.size() < 262144u) {
+    bool timed_out = false;
+    bool truncated = false;
+    while (captured.size() < kMaxBridgeOutput) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            timed_out = true;
+            break;
+        }
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int slice_ms = static_cast<int>(std::min<long long>(std::max<long long>(rem, 1), 50));
+        const std::size_t to_read = std::min<std::size_t>(sizeof(buf), kMaxBridgeOutput - captured.size());
         std::size_t got = 0;
-        const Status rs = core::platform::read_some_timeout(out_r, buf, sizeof(buf), 5000, got);
-        if (!rs.ok() || got == 0) break;
+        const Status rs = core::platform::read_some_timeout(out_r, buf, to_read, slice_ms, got);
+        if (rs.code == core::platform::Code::busy) {
+            continue;
+        }
+        if (!rs.ok() || got == 0) {
+            break;
+        }
         captured.append(buf, got);
     }
+    if (captured.size() >= kMaxBridgeOutput) {
+        char probe = 0;
+        std::size_t pgot = 0;
+        const Status ps = core::platform::read_some_timeout(out_r, &probe, 1, 0, pgot);
+        if ((ps.ok() && pgot > 0) || ps.code == core::platform::Code::busy) {
+            truncated = true;
+        }
+    }
     out_r.reset();
+
     core::platform::ExitStatus ex{};
-    (void)proc.wait(ex);
-    return "{\"ok\":" + std::string(ex.code == 0 && !ex.signaled ? "true" : "false") +
+    bool ended = false;
+    while (!ended) {
+        if (!proc.poll(ended, ex).ok() || ended) {
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            timed_out = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    // Always terminate the whole process group on exit — whether the leader exited
+    // (leaving grandchildren in its group), timed out, or poll() errored.
+    if (proc.running()) {
+        (void)proc.kill_group();
+        (void)proc.wait(ex);
+    }
+#if !defined(_WIN32)
+    if (pgid > 0) {
+        (void)::kill(-static_cast<pid_t>(pgid), SIGKILL);
+    }
+#else
+    (void)pgid;
+#endif
+    const bool ok = !timed_out && !ex.signaled && ex.code == 0;
+    return "{\"ok\":" + std::string(ok ? "true" : "false") +
+           ",\"timed_out\":" + std::string(timed_out ? "true" : "false") +
+           ",\"truncated\":" + std::string(truncated ? "true" : "false") +
            ",\"exit_code\":" + std::to_string(ex.code) +
            ",\"bridged_tool\":" + jl::json_escape(tool) +
            ",\"output\":" + jl::json_escape(captured) + "}";
@@ -537,6 +593,44 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
     }
 
+    // Shared exit-redactor fed live from A3 VaultStore (never logs secret values; zeroed on close).
+    shared_redactor_ = std::make_unique<vault::Redactor>();
+    auto feed_redactor = [this](std::string_view sname, const vault::SecretBytes& sval) {
+        if (!shared_redactor_ || sval.empty()) return;
+        if (sval.size() < 6) {
+            std::fprintf(stderr,
+                         "nexus: redactor: secret '%.*s' is shorter than 6 bytes and cannot be redacted\n",
+                         static_cast<int>(sname.size()), sname.data());
+            return;
+        }
+        shared_redactor_->add_secret(sname, sval);
+    };
+    vault_->set_secret_observer(feed_redactor);
+    std::vector<std::pair<std::string, std::string>> bad_seat_reasons;
+    for (const auto& seat_rec : vault_->list_seats()) {
+        vault::PqIdentity seat_id;
+        if (const auto ls = vault_->load_local_identity(seat_rec.seat, seat_id); !ls.ok()) {
+            vault_->mark_seat_unusable(seat_rec.seat, "load_local_identity failed: " + ls.message);
+            bad_seat_reasons.emplace_back(seat_rec.seat, "load_local_identity failed: " + ls.message);
+            std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_local_identity failed: %s)\n",
+                         seat_rec.seat.c_str(), ls.message.c_str());
+            continue;
+        }
+        feed_redactor(seat_rec.seat + ":seed", seat_id.seed);
+        feed_redactor(seat_rec.seat + ":x25519_sk", seat_id.x25519_sk);
+        feed_redactor(seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
+        vault::VaultPayload payload;
+        if (const auto ps = vault_->load_seat_payload({}, seat_rec.seat, seat_id, payload, true); !ps.ok()) {
+            vault_->mark_seat_unusable(seat_rec.seat, "load_seat_payload failed: " + ps.message);
+            bad_seat_reasons.emplace_back(seat_rec.seat, "load_seat_payload failed: " + ps.message);
+            std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_seat_payload failed: %s)\n",
+                         seat_rec.seat.c_str(), ps.message.c_str());
+            continue;
+        }
+        for (const auto& kv : payload.secrets) feed_redactor(kv.first, kv.second);
+        for (const auto& kv : payload.key_seeds) feed_redactor(kv.first, kv.second);
+    }
+
     // A4 + A5: Sandbox Wall Plan (macOS Seatbelt SBPL / Linux Landlock + seccomp)
     const wall::HostCapabilities host_caps = wall::probe_host_wall();
     wall::WallPolicySpec wall_spec;
@@ -552,11 +646,22 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
     held_mgr_ = std::make_unique<core::held::Manager>();
-    if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
+    if (Status hs = held_mgr_->open(); !hs.ok()) {
+        for (const auto& bad : bad_seat_reasons) {
+            std::fprintf(stderr, "nexus: audit(unflushed): seat '%s' unusable: %s\n",
+                         bad.first.c_str(), bad.second.c_str());
+        }
+        return hs;
+    }
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_);
+    for (const auto& bad : bad_seat_reasons) {
+        (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
+                                  "vault.seat.unusable", "refused", bad.second);
+    }
+    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, nullptr, nullptr,
+                                                  nullptr, shared_redactor_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
     (void)owned_ledger_->load();
     edges::GitPolicy git_pol;
@@ -615,10 +720,18 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
         if (!rep.ok) {
-            return Status{Code::invalid, 0, "A13 load_game_tree failed: " + rep.error};
+            {
+                std::lock_guard<std::mutex> sl(starlark_state_mu_);
+                starlark_last_error_ = rep.error;
+            }
+            std::fprintf(stderr, "nexus server: A13 load_game_tree failed (keeping server alive): %s\n",
+                         rep.error.c_str());
+        } else {
+            std::lock_guard<std::mutex> sl(starlark_state_mu_);
+            starlark_last_error_.clear();
+            starlark_modules_ = rep.module_count;
+            starlark_tests_ = rep.test_count;
         }
-        starlark_modules_ = rep.module_count;
-        starlark_tests_ = rep.test_count;
     }
 
     // A7: PQ MCP Broker
@@ -636,8 +749,16 @@ void UnifiedServerEngine::close() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (vault_) {
+        vault_->set_secret_observer(nullptr);
+    }
+    if (shared_redactor_) {
+        shared_redactor_->clear();
+        shared_redactor_.reset();
     }
     if (store_) {
         (void)store_->close();
@@ -909,8 +1030,86 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     return false;
 }
 
-std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+std::size_t UnifiedServerEngine::loaded_starlark_modules() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_modules_;
+}
+
+std::size_t UnifiedServerEngine::passed_starlark_tests() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_tests_;
+}
+
+std::string UnifiedServerEngine::starlark_last_error() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_last_error_;
+}
+
+starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out_changed) {
+    if (!starlark_ || cfg_.repo_root.empty()) {
+        if (out_changed) *out_changed = false;
+        return starlark::ReloadResult{};
+    }
+    bool changed = false;
+    const auto rep = starlark_->reload_game_tree_if_changed(cfg_.repo_root, &changed);
+    {
+        std::lock_guard<std::mutex> sl(starlark_state_mu_);
+        if (rep.ok) {
+            starlark_last_error_.clear();
+            if (changed) {
+                starlark_modules_ = rep.module_count;
+                starlark_tests_ = rep.test_count;
+            }
+        } else if (!rep.error.empty()) {
+            starlark_last_error_ = rep.error;
+        }
+    }
+    if (out_changed) *out_changed = changed;
+    return rep;
+}
+
+namespace {
+
+std::string attach_starlark_error(std::string reply, const std::string& err) {
+    if (err.empty()) return reply;
     namespace jl = nexus::starlark::detail;
+    std::size_t end = reply.size();
+    while (end > 0 && (reply[end - 1] == ' ' || reply[end - 1] == '\n' ||
+                       reply[end - 1] == '\r' || reply[end - 1] == '\t')) {
+        --end;
+    }
+    if (end == 0 || reply[end - 1] != '}') return reply;
+    std::size_t prev = end - 1;
+    while (prev > 0 && (reply[prev - 1] == ' ' || reply[prev - 1] == '\n' ||
+                        reply[prev - 1] == '\r' || reply[prev - 1] == '\t')) {
+        --prev;
+    }
+    const bool empty_obj = (prev > 0 && reply[prev - 1] == '{');
+    std::string field = (empty_obj ? "\"starlark_error\":" : ",\"starlark_error\":") + jl::json_escape(err);
+    reply.insert(end - 1, field);
+    return reply;
+}
+
+std::string first_error_line(const std::string& err) {
+    const std::size_t pos = err.find_first_of("\r\n");
+    std::string line = (pos == std::string::npos) ? err : err.substr(0, pos);
+    while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    return line;
+}
+
+} // namespace
+
+std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+    std::string reply = handle_rpc_inner(caller_ai, request_json);
+    return attach_starlark_error(std::move(reply), starlark_last_error());
+}
+
+std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
+    namespace jl = nexus::starlark::detail;
+    if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
+        return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
+               "' is unusable (failed vault load at startup)\"}";
+    }
     jl::JsonValue req;
     std::string perr;
     if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {
@@ -930,6 +1129,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
                 const std::string fargs = a.count("args") ? dump_jv(a.at("args")) : "[]";
+                (void)reload_starlark_if_changed();
                 const auto call_res = starlark_->call(mod, fn, fargs);
                 pump_sync();
                 if (!call_res.ok) {
@@ -955,15 +1155,24 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
             return "{\"ok\":false,\"error\":\"day1_bridge_nova_clis disabled\"}";
         }
         const std::string tool = (obj.count("tool") && obj.at("tool").as_string()) ? *obj.at("tool").as_string() : "";
+        if (cfg_.bridge_caps == nullptr || caller_ai.empty() ||
+            !cfg_.bridge_caps->granted(caller_ai, "nova.cli.bridge")) {
+            if (jobs_audit_ != nullptr) {
+                (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai,
+                                          "nova.cli.bridge", "refused", tool);
+            }
+            return "{\"ok\":false,\"error\":\"nova.cli.bridge requires nova.cli.bridge capability\"}";
+        }
         std::vector<std::string> bargs;
         if (obj.count("args") && obj.at("args").as_array()) {
             for (const auto& av : *obj.at("args").as_array()) {
                 if (av.as_string()) bargs.push_back(*av.as_string());
             }
         }
-        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs);
+        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
     }
     if (op == "starlark.call") {
+        (void)reload_starlark_if_changed();
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
         const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
         const std::string fargs = obj.count("args") ? dump_jv(obj.at("args")) : "[]";
@@ -990,11 +1199,27 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
+    auto format_starlark_retention = [&]() -> std::string {
+        const starlark::RetentionStats rs =
+            starlark_caps_ ? starlark_caps_->retention_stats() : starlark::RetentionStats{};
+        return "{\"dropped_audits\":" + std::to_string(rs.dropped_audits) +
+               ",\"dropped_traces\":" + std::to_string(rs.dropped_traces) +
+               ",\"dropped_jobs\":" + std::to_string(rs.dropped_jobs) +
+               ",\"audit_first_retained_seq\":" + std::to_string(rs.audit_first_retained_seq) + "}";
+    };
+
+    if (op == "engine.status" || op == "starlark.status") {
+        return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
+               ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
+               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+    }
+
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
         return "{\"ok\":true,\"who\":" + jl::json_escape(bus_->who()) +
-               ",\"delivery\":" + jl::json_escape(st) + "}";
+               ",\"delivery\":" + jl::json_escape(st) +
+               ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
     if (op == "store.put") {
@@ -1111,7 +1336,15 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
         if (!rep.ok) {
-            return Status{Code::invalid, 0, "Window Starlark load_game_tree failed: " + rep.error};
+            {
+                std::lock_guard<std::mutex> sl(starlark_state_mu_);
+                starlark_last_error_ = rep.error;
+            }
+            std::fprintf(stderr, "nexus window: Starlark load_game_tree failed (keeping window alive): %s\n",
+                         rep.error.c_str());
+        } else {
+            std::lock_guard<std::mutex> sl(starlark_state_mu_);
+            starlark_last_error_.clear();
         }
     }
     open_ = true;
@@ -1183,6 +1416,30 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     return false;
 }
 
+std::string UnifiedWindowEngine::starlark_last_error() const {
+    std::lock_guard<std::mutex> sl(starlark_state_mu_);
+    return starlark_last_error_;
+}
+
+starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out_changed) {
+    if (!starlark_ || cfg_.repo_root.empty()) {
+        if (out_changed) *out_changed = false;
+        return starlark::ReloadResult{};
+    }
+    bool changed = false;
+    const auto rep = starlark_->reload_game_tree_if_changed(cfg_.repo_root, &changed);
+    {
+        std::lock_guard<std::mutex> sl(starlark_state_mu_);
+        if (rep.ok) {
+            starlark_last_error_.clear();
+        } else if (!rep.error.empty()) {
+            starlark_last_error_ = rep.error;
+        }
+    }
+    if (out_changed) *out_changed = changed;
+    return rep;
+}
+
 Status UnifiedWindowEngine::render_surface_rgba(
     const std::string& surface_module,
     const std::string& surface_fn,
@@ -1207,14 +1464,31 @@ Status UnifiedWindowEngine::render_surface_rgba(
         panel_rt_->reserve_steady_state();
     }
 
+    (void)reload_starlark_if_changed();
+    const std::string reload_err = starlark_last_error();
     ui_kit::LockedUiPolicy ui_pol{};
     const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, static_cast<float>(height_px));
     if (!eval_out.ok && !eval_out.used_last_good) {
-        shell_.set_panel_starlark_error(1, surface_module, "Starlark UI error", eval_out.error);
+        const std::string detail = !reload_err.empty() ? reload_err : eval_out.error;
+        shell_.set_panel_starlark_error(1, surface_module, "script error: " + first_error_line(detail), detail);
     } else {
-        if (eval_out.ok) shell_.clear_panel_starlark_error(1);
         window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
         shell_.set_panel_tree(1, std::move(tree));
+        if (!reload_err.empty()) {
+            shell_.set_panel_starlark_error(
+                1,
+                surface_module,
+                "script error: " + first_error_line(reload_err) + " - showing the last good version",
+                reload_err);
+        } else if (!eval_out.ok) {
+            shell_.set_panel_starlark_error(
+                1,
+                surface_module,
+                "script error: " + first_error_line(eval_out.error) + " - showing the last good version",
+                eval_out.error);
+        } else {
+            shell_.clear_panel_starlark_error(1);
+        }
     }
 
     const window::RenderedFrame rf = shell_.render_active_frame(frame_seq);
@@ -1276,9 +1550,6 @@ public:
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
             return host_.send_channel(conn_, reply);
-        }
-        if (ch.name == "nexus.debug.crash") {
-            std::_Exit(137);
         }
         if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
             const std::string req_str(reinterpret_cast<const char*>(ch.payload.data()), ch.payload.size());
@@ -1358,9 +1629,6 @@ public:
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
             return host_.send_channel(conn_, reply);
-        }
-        if (ch.name == "nexus.debug.crash") {
-            std::_Exit(137);
         }
         if (ch.name == "nexus.window.render") {
             std::vector<std::uint8_t> rgba;
@@ -2000,6 +2268,112 @@ Status run_ssp_client_e2e(
         }
     }
     out_report.non_bg_pixels = non_bg;
+
+    // 6. C3 check: broken .star at startup does NOT brick server/window open(), live edits reload, broken live edit keeps last-good.
+    {
+        namespace fs = std::filesystem;
+        const fs::path c3_base = fs::path(client_cfg.state_dir.empty() ? "." : client_cfg.state_dir) / "c3_check";
+        const fs::path c3_root = c3_base / "repo";
+        std::error_code ec;
+        fs::remove_all(c3_base, ec);
+        fs::create_directories(c3_root / "game" / "tools", ec);
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping(:\n    return 1\n";
+        }
+        EngineConfig c3_scfg;
+        c3_scfg.state_dir = (c3_base / "srv_data").string();
+        c3_scfg.repo_root = c3_root.string();
+        c3_scfg.server_guid = "c3-srv";
+        UnifiedServerEngine c3_srv(c3_scfg);
+        if (Status os = c3_srv.open(); !os.ok()) return os;
+        if (c3_srv.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
+        }
+        // RPC reply while startup is broken MUST carry starlark_error.
+        const std::string r_broken_start = c3_srv.handle_rpc("emma", "{\"op\":\"bus.status\"}");
+        if (r_broken_start.find("\"starlark_error\":") == std::string::npos) {
+            return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
+        }
+
+        fs::create_directories(c3_root / "game" / "views", ec);
+        {
+            std::ofstream f(c3_root / "game" / "views" / "c3_panel.star", std::ios::binary);
+            f << "def surface(ctx):\n"
+                 "    return {\"id\":\"c3\",\"title\":\"C3\",\"watches\":[],\"root\":{\"kind\":\"column\",\"key\":\"r\",\"children\":[{\"kind\":\"text\",\"key\":\"t\",\"value\":\"ok\"}]}}\n";
+        }
+        EngineConfig c3_wcfg;
+        c3_wcfg.state_dir = (c3_base / "win_data").string();
+        c3_wcfg.repo_root = c3_root.string();
+        UnifiedWindowEngine c3_win(c3_wcfg);
+        if (Status ws = c3_win.open(); !ws.ok()) return ws;
+        if (c3_win.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: expected window starlark_last_error on broken startup script"};
+        }
+        // Never-good startup: window banner MUST show actual compile error, NOT "no active Starlark bundle loaded".
+        std::vector<std::uint8_t> c3_rgba;
+        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 1, 320, 200, c3_rgba);
+        {
+            const auto& diags = c3_win.shell().diagnostics();
+            if (diags.empty() || !diags[0].active ||
+                diags[0].error_detail.find("no active Starlark bundle loaded") != std::string::npos ||
+                diags[0].error_detail.find("ping.star") == std::string::npos) {
+                return Status{Code::invalid, 0,
+                              "C3: never-good window banner did not show compile error: " +
+                                  (diags.empty() ? std::string("<none>") : diags[0].error_detail)};
+            }
+        }
+        // Fix script live -> picked up automatically on next RPC & window frame without restart!
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping():\n    return \"pong-v1\"\n";
+        }
+        const std::string r1 = c3_srv.handle_rpc(
+            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        if (r1.find("pong-v1") == std::string::npos || r1.find("\"starlark_error\":") != std::string::npos) {
+            return Status{Code::invalid, 0, "C3: live fix not picked up cleanly: " + r1};
+        }
+        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 2, 320, 200, c3_rgba);
+        if (!c3_win.shell().diagnostics().empty() && c3_win.shell().diagnostics()[0].active) {
+            return Status{Code::invalid, 0, "C3: window banner did not clear after live fix"};
+        }
+        // Edit script live -> picked up automatically!
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping():\n    return \"pong-v2-live\"\n";
+        }
+        const std::string r2 = c3_srv.handle_rpc(
+            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        if (r2.find("pong-v2-live") == std::string::npos) {
+            return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
+        }
+        // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
+        // AND window shows "script error: ... - showing the last good version" banner!
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping(: broken\n";
+        }
+        const std::string r3 = c3_srv.handle_rpc(
+            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        if (r3.find("pong-v2-live") == std::string::npos ||
+            r3.find("\"starlark_error\":") == std::string::npos ||
+            c3_srv.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good + surface starlark_error: " + r3};
+        }
+        (void)c3_win.render_surface_rgba("game/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
+        {
+            const auto& diags = c3_win.shell().diagnostics();
+            if (diags.empty() || !diags[0].active ||
+                diags[0].summary.find("script error:") == std::string::npos ||
+                diags[0].summary.find("showing the last good version") == std::string::npos) {
+                return Status{Code::invalid, 0,
+                              "C3: last-good window banner missing on broken live edit: " +
+                                  (diags.empty() ? std::string("<none>") : diags[0].summary)};
+            }
+        }
+        c3_srv.close();
+        fs::remove_all(c3_base, ec);
+    }
     out_report.iosurface_or_shm_presented =
         (out_report.rendered_w == client_cfg.viewport_w &&
          out_report.rendered_h == client_cfg.viewport_h &&

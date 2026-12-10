@@ -2,12 +2,15 @@
 
 #include <cstddef>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "nexus/vault/types.h"
+#include "common/pem_scan.h"
 
 namespace nexus::app::vault {
 
@@ -57,15 +60,20 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
-        bool is_pem = false;
+    };
+    struct NeedleTable {
+        std::vector<Candidate> rules;
+        ~NeedleTable();
     };
 
-    void rebuild_order();
-    std::size_t max_holdback_len(std::string_view tail) const;
+    std::shared_ptr<const NeedleTable> snapshot() const;
+    void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
+                         std::string& out) const;
+    std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
+    mutable std::mutex mu_;
     RedactorConfig cfg_;
-    std::vector<Candidate> rules_;
-    std::size_t max_literal_len_ = 0;
+    std::shared_ptr<const NeedleTable> table_;
 };
 
 // Streaming wrapper with safe suffix holdback so neither split exact secrets, encoded variants, nor multi-line
@@ -81,6 +89,8 @@ public:
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    bool swallowing_secret_token_ = false;
+    pem_scan::PemStreamState pem_;
 };
 
 } // namespace nexus::app::vault

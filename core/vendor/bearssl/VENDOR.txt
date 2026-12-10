@@ -17,3 +17,30 @@ Vendored unmodified subset (aes_ct64 constant-time bitsliced AES and its LE code
   src/symcipher/aes_ct64_cbcdec.c
   src/symcipher/aes_ct64_ctr.c
   src/symcipher/aes_ct64_ctrcbc.c
+
+File-SHA-256 checksums (every file under this directory except VENDOR.txt):
+File-SHA-256: 771bf18c8633ea69ec9b07d2e604c4b99b7bef41b0f5ce6385d24df4448f61ca LICENSE.txt
+File-SHA-256: 5e73cb64005a5efd5082932bb9b7a3301a748969841c45d7f61123006e9ca5fe inc/bearssl.h
+File-SHA-256: 9d90afbc65535335517c028817ac0704af6b58971f2c262a65eb26e0b4099201 inc/bearssl_aead.h
+File-SHA-256: a00b4a48c42c824f2ec4ee775672df9cec86ad455b08cb8ae7eb8c89e63d082a inc/bearssl_block.h
+File-SHA-256: 3ee566b317361828cce70a96ce22d34d865b8dea73e65de55a6f511076bab766 inc/bearssl_ec.h
+File-SHA-256: adfe3039fe48962c7fd74a1031f6d9dde951fb12a6acdae65a39f4d8537d2ef9 inc/bearssl_hash.h
+File-SHA-256: a40c14a7a71d5b4fa21f8485d7ad3975d3a37b9cd8b9f72cd0fa032af8105614 inc/bearssl_hmac.h
+File-SHA-256: dee68113a97743febd0fee22d545c9548d81a6448e5b28311fa8ce384ee48bd8 inc/bearssl_kdf.h
+File-SHA-256: ef36260e8568e5927178e92c2aab849be71bc07414c01baeb1d12a3a51a82c3e inc/bearssl_pem.h
+File-SHA-256: 0162e674d6c49425bfa0e8e9c79b3d850530e7928288930284fb7ac940a12b17 inc/bearssl_prf.h
+File-SHA-256: 968335e8a2957e5bf64cb0b6b1f916e53bc330e8c66d5f2d2f658f415a56dd44 inc/bearssl_rand.h
+File-SHA-256: 1d9538cb78269cd02ca9ec118f67930ba88730eece4427f973fda2cb7122f9ff inc/bearssl_rsa.h
+File-SHA-256: 52ea66d52eac903661865d99a05b5621e743a4acb227d7faf154bb5ce1ea48f3 inc/bearssl_ssl.h
+File-SHA-256: 92a1674630209ee2a35d078990f7d8a1bf98753b4ec97db9aa9c288f7c294ab1 inc/bearssl_x509.h
+File-SHA-256: fb45ce9e370d72c495dfbb08267e2fd32dcf5215c28df5d2db24f842b2d2d43a src/codec/dec32le.c
+File-SHA-256: 7faa71643fc74570fd4c550974a075ec05485a0b3805cbdc826d662cb347e79b src/codec/enc32le.c
+File-SHA-256: 785d0cea25a7bbcb2b6d32e096072ac00b12f4d0b4819aa95ca28816a0e484d0 src/config.h
+File-SHA-256: 05a4c5b30599a00deda2648fbb842c07eb783bc5a62589ba90c3fada36ad732a src/inner.h
+File-SHA-256: 755144aacacfb0eb9434876661655d16b91caa4f54fa46351dc626a56d9048f1 src/symcipher/aes_ct64.c
+File-SHA-256: 58b6378ac6d3712bf4a9fcd52c986376393810ed10f9ecd9909bb9e322885559 src/symcipher/aes_ct64_cbcdec.c
+File-SHA-256: 424416a36533b4e0a0af26fa2fcb778b9d77a992c743f70857d9ec2dfd4e384e src/symcipher/aes_ct64_cbcenc.c
+File-SHA-256: 713a6e5afafa06f9bd608d5552abba5d38f5790a7d58f2c397c9257904a2943f src/symcipher/aes_ct64_ctr.c
+File-SHA-256: 88d1740993f7f89ae6b949e92b0d50f55f95941802a47dcfb18373ab2edb1598 src/symcipher/aes_ct64_ctrcbc.c
+File-SHA-256: 0774524980e1d53496556771c328af4f8d3a0dd9274aaa963601c688cac9a142 src/symcipher/aes_ct64_dec.c
+File-SHA-256: 3e2b380ddbc0f5d9bd3f8622d552e052a6361948ecc4077486a17273fa0148c4 src/symcipher/aes_ct64_enc.c
