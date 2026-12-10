@@ -18,6 +18,9 @@ endif()
 option(APP_MIGRATION_TESTS "Build and register app/migration unit, functional, and DST rehearsal tests" ${tests_default})
 option(APP_MIGRATION_MODELS "Register app/migration TLA+ model, witness, and trace checks" OFF)
 option(APP_MIGRATION_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
+# The live v1 -> v2 cutover stays refused until review findings C1-C5 and H1-H3 are fixed and a build is configured
+# to run it: off, execute_cutover and recover_interrupted refuse before any side effect (handover.cpp).
+option(NEXUS_ENABLE_CUTOVER "Build a live v1 -> v2 cutover that runs (off: it refuses before touching anything)" OFF)
 option(APP_MIGRATION_FUZZ "Build app/migration LibFuzzer target under fuzz/" OFF)
 option(SANITIZED "Allow sanitizer runtime libraries in build_unit_app_migration_inputs" OFF)
 
@@ -80,6 +83,23 @@ target_link_libraries(nexus_app_migration PUBLIC
     nexus_app_bus
 )
 target_compile_options(nexus_app_migration PRIVATE ${app_migration_warnings})
+if(NEXUS_ENABLE_CUTOVER)
+    target_compile_definitions(nexus_app_migration PRIVATE NEXUS_ENABLE_CUTOVER=1)
+endif()
+
+# The same sources with the cutover built in, for the tests that rehearse it, whatever the option says.
+add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL v1_json.cpp v1_parsers.cpp handover.cpp)
+target_include_directories(nexus_app_migration_cutover_on PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nexus_app_migration_cutover_on PUBLIC
+    nexus_core_supervisor
+    nexus_core_crypto
+    nexus_core_platform
+    nexus_app_store
+    nexus_app_vault
+    nexus_app_bus
+)
+target_compile_options(nexus_app_migration_cutover_on PRIVATE ${app_migration_warnings})
+target_compile_definitions(nexus_app_migration_cutover_on PRIVATE NEXUS_ENABLE_CUTOVER=1)
 
 add_custom_target(build_unit_app_migration_size ALL
     COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
@@ -88,6 +108,7 @@ add_custom_target(build_unit_app_migration_size ALL
 
 include(cmake/app_migration_inputs.cmake)
 app_migration_check_link_libraries(nexus_app_migration)
+app_migration_check_link_libraries(nexus_app_migration_cutover_on)
 
 add_executable(app_migration_probe tests/probe.cpp)
 target_link_libraries(app_migration_probe PRIVATE nexus_app_migration)

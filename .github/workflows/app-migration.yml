@@ -39,6 +39,7 @@ jobs:
           sparse-checkout: |
             core
             app/store
+            app/common
             app/vault
             app/bus
             app/migration
@@ -75,6 +76,7 @@ jobs:
           sparse-checkout: |
             core
             app/store
+            app/common
             app/vault
             app/bus
             app/migration

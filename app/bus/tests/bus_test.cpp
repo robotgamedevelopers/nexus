@@ -1,6 +1,10 @@
 #include "bus.h"
 
+#include <algorithm>
 #include <atomic>
+#include <map>
+#include <memory>
+#include <set>
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -594,6 +598,96 @@ void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_send
 
 } // namespace
 
+// Closing a tab archives its session, and archiving is one way: no archive (of any session, in any
+// order, through restarts and AI removal) ever sets another session's archived back to false, and
+// the open set after a close is a subset of the open set before it. (v1 brought archived sessions
+// back when an AI's tabs were closed; AppBus.tla ArchivedStaysArchived is this rule's model.)
+void test_archive_is_one_way() {
+    std::printf("-- archive_is_one_way\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    auto bus = std::make_unique<BusEngine>(store, clock, scanner, sink);
+    check(bus->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "0000000000000001").ok, "one-way: init");
+    check(bus->add_ai("rowan").ok && bus->add_ai("emma").ok && bus->add_ai("johnny").ok, "one-way: add ais");
+
+    std::vector<std::uint64_t> ids;
+    const char* owners[] = {"rowan", "rowan", "emma", "rowan", "emma", "rowan", "johnny", "emma"};
+    for (std::size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); ++i) {
+        std::uint64_t sid = 0;
+        check(bus->open_session(owners[i], sid, i % 2 == 0 ? std::string{} : "tab" + std::to_string(i), "local", i == 0).ok,
+              "one-way: open session");
+        ids.push_back(sid);
+    }
+    // Mail in flight to every AI, so archive moves and holds messages as it goes.
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        clock.advance(1000);
+        std::size_t j = (i + 1) % ids.size();
+        while (std::string(owners[j]) == owners[i]) j = (j + 1) % ids.size();
+        const SendReceipt rc = bus->send(SendRequest{ids[i], {}, owners[j], "s", "hi", {}, {}});
+        check(rc.status.ok, "one-way: send");
+    }
+    (void)bus->dispatch_session(ids[1]);
+
+    auto archived_of = [&](const BusState& st) {
+        std::map<std::uint64_t, bool> out;
+        for (const auto& s : st.sessions) out[s.id] = s.archived;
+        return out;
+    };
+    auto open_of = [](const std::map<std::uint64_t, bool>& a) {
+        std::set<std::uint64_t> out;
+        for (const auto& [id, arch] : a) {
+            if (!arch) out.insert(id);
+        }
+        return out;
+    };
+    auto close_and_check = [&](std::uint64_t target, const char* what) {
+        const auto before = archived_of(bus->snapshot());
+        clock.advance(1000);
+        check(bus->archive_session(target).ok, what);
+        const auto after = archived_of(bus->snapshot());
+        bool none_unarchived = true;
+        for (const auto& [id, arch] : before) {
+            if (arch && !after.at(id)) none_unarchived = false;
+            if (id != target && after.at(id) != arch) none_unarchived = false;
+        }
+        check(none_unarchived, "one-way: closing a session never un-archives or changes another session");
+        check(after.at(target), "one-way: the closed session is archived");
+        const auto ob = open_of(before);
+        const auto oa = open_of(after);
+        check(std::includes(ob.begin(), ob.end(), oa.begin(), oa.end()), "one-way: open set after a close is a subset of before");
+        check(oa.count(target) == 0, "one-way: the closed session left the open set");
+    };
+
+    // Close in an order that hits the continuing session, a slugged tab, then a second close of the same
+    // tab (a no-op that must stay archived), then every remaining tab of an AI, until none is open.
+    const std::size_t order[] = {0, 3, 3, 2, 6, 1, 4, 5, 7, 0};
+    for (std::size_t k = 0; k < sizeof(order) / sizeof(order[0]); ++k) {
+        close_and_check(ids[order[k]], "one-way: archive");
+        if (k == 4) {
+            // A restart between closes must load every archived session still archived.
+            const auto before = archived_of(bus->snapshot());
+            bus = std::make_unique<BusEngine>(store, clock, scanner, sink);
+            check(bus->simulate_restart_recovery().ok, "one-way: restart");
+            check(archived_of(bus->snapshot()) == before, "one-way: restart keeps every archived flag");
+        }
+    }
+    const auto end = archived_of(bus->snapshot());
+    check(open_of(end).empty(), "one-way: every session closed stays closed");
+
+    // Opening a new session never revives an archived one, and removing an AI leaves archived flags alone.
+    std::uint64_t fresh = 0;
+    check(bus->open_session("rowan", fresh).ok, "one-way: open a fresh rowan session");
+    auto now = archived_of(bus->snapshot());
+    for (const auto& [id, arch] : end) check(now.at(id) == arch, "one-way: opening a session leaves archived sessions archived");
+    check(!now.at(fresh), "one-way: the fresh session is open");
+    check(bus->remove_ai("emma").ok, "one-way: remove emma");
+    now = archived_of(bus->snapshot());
+    for (const auto& [id, arch] : end) check(!arch || now.at(id), "one-way: removing an AI un-archives nothing");
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
@@ -603,6 +697,7 @@ int main() {
     test_board_cas_and_concurrency();
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
+    test_archive_is_one_way();
     std::printf("app_bus_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

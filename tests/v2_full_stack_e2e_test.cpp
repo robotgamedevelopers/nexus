@@ -373,6 +373,8 @@ void run_whole_stack_3tier_e2e(
     // Phase 4: Injected `nexus-engine` Crash -> L9 Rescue View Fallback ->
     //          Hot-Restart `nexus-engine` with Zero Lost A2 Store / A9 Bus State
     // -------------------------------------------------------------------------
+    // Verify the removed `nexus.debug.crash` channel does NOT kill the production engine,
+    // then simulate a real hard crash via OS kill_group() (SIGKILL).
     {
         ci::Message crash_msg;
         crash_msg.kind = ci::MessageKind::channel;
@@ -380,7 +382,20 @@ void run_whole_stack_3tier_e2e(
         crash_msg.channel.id = 99;
         crash_msg.channel.name = "nexus.debug.crash";
         E2E_CHECK(eng1.core_sess.send(eng1.core_conn, crash_msg).ok());
+
+        ci::Message ping;
+        ping.kind = ci::MessageKind::channel;
+        ping.channel.op = ci::ChannelOp::data;
+        ping.channel.id = 100;
+        ping.channel.name = "echo";
+        const std::string body = "alive-after-debug-crash";
+        ping.channel.payload.assign(body.begin(), body.end());
+        E2E_CHECK(eng1.core_sess.send(eng1.core_conn, ping).ok());
+        ci::Message pong{};
+        E2E_CHECK(eng1.core_sess.recv(eng1.core_conn, pong).ok());
+        E2E_CHECK(pong.kind == ci::MessageKind::channel && pong.channel.name == "echo");
     }
+    E2E_CHECK(eng1.proc.kill_group().ok());
     cp::ExitStatus crash_exit{};
     E2E_CHECK(eng1.proc.wait(crash_exit).ok());
     eng1.core_conn.reset();
@@ -499,6 +514,7 @@ void run_whole_stack_3tier_e2e(
 
     ae::EngineConfig client_cfg;
     client_cfg.repo_root = repo_root;
+    client_cfg.state_dir = base_dir + "/ssp-client-state";
     client_cfg.viewport_w = 800;
     client_cfg.viewport_h = 500;
     ae::SspClientReport ssp_rep;
@@ -642,12 +658,21 @@ void run_whole_stack_3tier_e2e(
         ucfg.subprocess_service_cfg.systemctl_executable = mock_ctl;
         ucfg.subprocess_service_cfg.launchd_domain = "gui/501";
         mig::HandoverReport live_rep;
-        E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
-        E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
-        E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
-        E2E_CHECK(live_rep.v1_byte_identical);
-        E2E_CHECK(fs::exists(svc_log));
-        E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
+        if (mig::HandoverEngine::cutover_enabled_in_build()) {
+            E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
+            E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
+            E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
+            E2E_CHECK(live_rep.v1_byte_identical);
+            E2E_CHECK(fs::exists(svc_log));
+            E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
+        } else {
+            // Not configured with NEXUS_ENABLE_CUTOVER: the live cutover refuses before any unit or file is touched.
+            E2E_CHECK(!ae::run_unified_cutover(ucfg, live_rep).ok());
+            E2E_CHECK(live_rep.status.code == mig::StatusCode::Refused);
+            E2E_CHECK(live_rep.status.message.find("NEXUS_ENABLE_CUTOVER") != std::string::npos);
+            E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
+            E2E_CHECK(!fs::exists(svc_log));
+        }
     }
     std::printf("[PASS] Phase 6: Day-1 nova-tools & nova-sprint host CLI bridge + PosixSubprocessServiceController cutover guard verified\n");
 

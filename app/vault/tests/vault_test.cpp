@@ -598,6 +598,264 @@ void test_compat_import_and_redactor() {
 }
 
 
+void test_stream_redactor_long_tokens_h14() {
+    phase("stream_redactor_long_tokens_h14");
+    Redactor red;
+
+    auto stream_chunks = [&](std::string_view input, std::size_t chunk_sz) -> std::string {
+        StreamRedactor sr(red);
+        std::string out;
+        for (std::size_t off = 0; off < input.size(); off += chunk_sz) {
+            out += sr.feed(input.substr(off, std::min(chunk_sz, input.size() - off)));
+        }
+        out += sr.finish();
+        return out;
+    };
+
+    // 1. 1.2 KB JWT split across 512-byte, 13-byte, and 1-byte chunks
+    const std::string jwt_payload = "eyJ" + std::string(1000, 'A');
+    const std::string jwt_sig(128, 'Z');
+    const std::string jwt_1200 = "prefix eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9." + jwt_payload + "." + jwt_sig + " suffix";
+    for (std::size_t csz : {std::size_t(512), std::size_t(13), std::size_t(1)}) {
+        const std::string out = stream_chunks(jwt_1200, csz);
+        CHECK(!contains(out, "eyJhbGciOiJSUzI1Ni"));
+        CHECK(!contains(out, "AAAAAAAAAAAAAAAAAAAA"));
+        CHECK(!contains(out, "ZZZZZZZZZZZZZZZZZZZZ"));
+        CHECK(contains(out, "prefix "));
+        CHECK(contains(out, " suffix"));
+    }
+
+    // 2. Bearer <600 chars> split across 256-byte chunks AND split right after "Bearer "
+    const std::string bearer_600 = "Authorization: Bearer " + std::string(600, 'B') + "\nnext_line";
+    {
+        const std::string out = stream_chunks(bearer_600, 256);
+        CHECK(!contains(out, "BBBBBBBBBBBBBBBBBBBB"));
+        CHECK(contains(out, "next_line"));
+    }
+    {
+        StreamRedactor sr(red);
+        std::string out = sr.feed("Authorization: Bearer ");
+        out += sr.feed(std::string(600, 'C'));
+        out += sr.feed(" done");
+        out += sr.finish();
+        CHECK(!contains(out, "CCCCCCCCCCCCCCCCCCCC"));
+        CHECK(contains(out, " done"));
+    }
+
+    // 3. 4 KB JWT split across 512-byte chunks
+    const std::string jwt_4k = "tok=eyJhbGciOiJSUzI1NiJ9.eyJ" + std::string(3900, 'D') + "." + std::string(128, 'E') + " ok";
+    {
+        const std::string out = stream_chunks(jwt_4k, 512);
+        CHECK(!contains(out, "DDDDDDDDDDDDDDDDDDDD"));
+        CHECK(!contains(out, "EEEEEEEEEEEEEEEEEEEE"));
+        CHECK(contains(out, " ok"));
+    }
+
+    // 4. Giant 20 KB Bearer token (> 16 KiB holdback window): bounded memory, zero leaked secret bytes, tail intact
+    const std::string bearer_20k = "hdr Bearer " + std::string(20000, 'F') + " tail_visible";
+    {
+        const std::string out = stream_chunks(bearer_20k, 1024);
+        CHECK(!contains(out, "FFFFFFFFFFFFFFFFFFFF"));
+        CHECK(contains(out, "tail_visible"));
+    }
+
+    // 5. 40 KiB PEM private key (> 16 KiB holdback window) in 1-byte and 4 KiB chunks: no trailing base64 leak
+    std::string pem_40k = "before -----BEGIN RSA PRIVATE KEY-----\n";
+    for (int line = 0; line < 640; ++line) {
+        pem_40k.append(64, static_cast<char>('A' + (line % 26)));
+        pem_40k.push_back('\n');
+    }
+    pem_40k += "-----END RSA PRIVATE KEY----- after_pem";
+    for (std::size_t csz : {std::size_t(1), std::size_t(4096)}) {
+        const std::string out = stream_chunks(pem_40k, csz);
+        CHECK(contains(out, "before "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "AAAAAAAAAAAAAAAAAAAA"));
+        CHECK(!contains(out, "ZZZZZZZZZZZZZZZZZZZZ"));
+        CHECK(contains(out, " after_pem"));
+    }
+
+    // 6. 20 KiB JWT first segment (> 16 KiB window before first dot): must not emit first segment unredacted
+    const std::string jwt_20k_seg1 =
+        "jwt: eyJ" + std::string(20000, 'G') + ".eyJ" + std::string(64, 'H') + "." + std::string(64, 'I') + " after_jwt";
+    for (std::size_t csz : {std::size_t(1024), std::size_t(25000)}) {
+        const std::string out = stream_chunks(jwt_20k_seg1, csz);
+        CHECK(contains(out, "jwt: "));
+        CHECK(!contains(out, "GGGGGGGGGGGGGGGGGGGG"));
+        CHECK(!contains(out, "HHHHHHHHHHHHHHHHHHHH"));
+        CHECK(!contains(out, "IIIIIIIIIIIIIIIIIIII"));
+        CHECK(contains(out, " after_jwt"));
+    }
+
+    // 7. 20 KiB registered exact needle (> 16 KiB holdback window): must redact whole needle, never leak slices
+    {
+        RedactorConfig bcfg;
+        bcfg.expand_base64 = false;
+        bcfg.expand_hex = false;
+        bcfg.expand_url_encoded = false;
+        Redactor big_red(bcfg);
+        const std::string big_secret(20000, 'K');
+        big_red.add_secret_view("BIG_NEEDLE", big_secret);
+        const std::string payload = "lead " + big_secret + " trail";
+        StreamRedactor sr(big_red);
+        std::string out;
+        for (std::size_t off = 0; off < payload.size(); off += 1024) {
+            out += sr.feed(std::string_view(payload).substr(off, std::min<std::size_t>(1024, payload.size() - off)));
+        }
+        out += sr.finish();
+        CHECK(contains(out, "lead "));
+        CHECK(contains(out, "<BIG_NEEDLE>"));
+        CHECK(!contains(out, "KKKKKKKKKKKKKKKKKKKK"));
+        CHECK(contains(out, " trail"));
+    }
+
+    // 8. URL credentials (scheme://user:secret@host) one-shot and chunk-split
+    const std::string url_line =
+        "connect https://alice:supersecretpass123@example.invalid/api "
+        "postgres://dbuser:p4ssw0rdSecret@db.internal:5432/app "
+        "redis://:cacheSecret99@cache.internal:6379/0 done";
+    {
+        const std::string oneshot = red.scrub(url_line);
+        CHECK(!contains(oneshot, "supersecretpass123"));
+        CHECK(!contains(oneshot, "p4ssw0rdSecret"));
+        CHECK(!contains(oneshot, "cacheSecret99"));
+        CHECK(contains(oneshot, "https://alice:[REDACTED:URL_CREDENTIAL]@example.invalid/api"));
+        CHECK(contains(oneshot, "postgres://dbuser:[REDACTED:URL_CREDENTIAL]@db.internal:5432/app"));
+        CHECK(contains(oneshot, "redis://:[REDACTED:URL_CREDENTIAL]@cache.internal:6379/0"));
+        CHECK(contains(oneshot, " done"));
+    }
+    for (std::size_t csz : {std::size_t(1), std::size_t(5), std::size_t(13)}) {
+        const std::string out = stream_chunks(url_line, csz);
+        CHECK(!contains(out, "supersecretpass123"));
+        CHECK(!contains(out, "p4ssw0rdSecret"));
+        CHECK(!contains(out, "cacheSecret99"));
+        CHECK(contains(out, "https://alice:[REDACTED:URL_CREDENTIAL]@example.invalid/api"));
+        CHECK(contains(out, "postgres://dbuser:[REDACTED:URL_CREDENTIAL]@db.internal:5432/app"));
+        CHECK(contains(out, "redis://:[REDACTED:URL_CREDENTIAL]@cache.internal:6379/0"));
+        CHECK(contains(out, " done"));
+    }
+
+    // 9. Long PEM END line (> 64 bytes) in 40 KiB PEM: must match END and emit trailing normal text
+    {
+        const std::string long_label = "VERY LONG CUSTOM VENDOR ENCRYPTED HSM BACKUP RSA PRIVATE KEY";
+        std::string long_pem = "head -----BEGIN " + long_label + "-----\n";
+        for (int line = 0; line < 400; ++line) {
+            long_pem.append(64, static_cast<char>('A' + (line % 26)));
+            long_pem.push_back('\n');
+        }
+        long_pem += "-----END " + long_label + "----- after_long_end";
+        for (std::size_t csz : {std::size_t(1), std::size_t(4096)}) {
+            const std::string out = stream_chunks(long_pem, csz);
+            CHECK(contains(out, "head "));
+            CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+            CHECK(!contains(out, "AAAAAAAAAAAAAAAAAAAA"));
+            CHECK(contains(out, " after_long_end"));
+        }
+    }
+
+    // 10. Unclosed BEGIN PRIVATE KEY followed by base64 + non-key prose (both >16 KiB and short):
+    //     must redact key body and preserve subsequent non-key prose instead of dropping until finish()
+    {
+        std::string unclosed_big = "start -----BEGIN RSA PRIVATE KEY-----\n";
+        for (int line = 0; line < 320; ++line) {
+            unclosed_big.append(64, 'M');
+            unclosed_big.push_back('\n');
+        }
+        unclosed_big += "Normal log message after unclosed key.\n";
+        const std::string out = stream_chunks(unclosed_big, 4096);
+        CHECK(contains(out, "start "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MMMMMMMMMMMMMMMMMMMM"));
+        CHECK(contains(out, "Normal log message after unclosed key."));
+    }
+    {
+        const std::string unclosed_short =
+            "pre -----BEGIN EC PRIVATE KEY-----\n" + std::string(64, 'Q') + "\n" + std::string(64, 'R') +
+            "\nNormal short prose at EOF";
+        const std::string out = stream_chunks(unclosed_short, 32);
+        CHECK(contains(out, "pre "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "QQQQQQQQQQQQQQQQQQQQ"));
+        CHECK(!contains(out, "RRRRRRRRRRRRRRRRRRRR"));
+        CHECK(contains(out, "Normal short prose at EOF"));
+    }
+
+    // 11. PGP private key block (-----BEGIN PGP PRIVATE KEY BLOCK----- ... -----END PGP PRIVATE KEY BLOCK-----)
+    {
+        const std::string pgp =
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+            "Version: FictionalPGP 1.0\n"
+            "\n"
+            "lQOYBFakePGPSecretBase64LineOne0123456789+/==\n"
+            "=abcd\n"
+            "-----END PGP PRIVATE KEY BLOCK----- after_pgp";
+        const std::string out = stream_chunks(pgp, 17);
+        CHECK(contains(out, "pgp "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "lQOYBFakePGPSecretBase64LineOne"));
+        CHECK(contains(out, " after_pgp"));
+    }
+
+    // 12. JSON-escaped \n and \r\n inside unclosed PEM span
+    {
+        const std::string json_pem =
+            "{\"k\":\"-----BEGIN RSA PRIVATE KEY-----\\n"
+            "MIIJsonEscapedSecretLineOne111111+/==\\r\\n"
+            "MIIJsonEscapedSecretLineTwo222222+/==\\n"
+            "normal json prose after key\"}";
+        const std::string out = stream_chunks(json_pem, 23);
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MIIJsonEscapedSecretLineOne"));
+        CHECK(!contains(out, "MIIJsonEscapedSecretLineTwo"));
+        CHECK(contains(out, "normal json prose after key"));
+    }
+
+    // 13. Encrypted PEM with blank line after DEK-Info: must NOT leak base64 after the blank line
+    {
+        const std::string enc_pem =
+            "enc -----BEGIN RSA PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n"
+            "\n"
+            "MIIEncryptedPemSecretBodyAfterBlankLine999+/==\n"
+            "Normal prose after encrypted key.\n";
+        const std::string out = stream_chunks(enc_pem, 19);
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MIIEncryptedPemSecretBodyAfterBlankLine"));
+        CHECK(contains(out, "Normal prose after encrypted key."));
+    }
+
+    // 14. Lone CR (\r) line endings inside unclosed PEM
+    {
+        const std::string cr_pem =
+            "cr -----BEGIN EC PRIVATE KEY-----\r"
+            "MIILoneCrSecretBodyLineOne12345+/==\r"
+            "Normal prose after CR key.\r";
+        const std::string out = stream_chunks(cr_pem, 13);
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MIILoneCrSecretBodyLineOne"));
+        CHECK(contains(out, "Normal prose after CR key."));
+    }
+
+    // 15. Line-based END detection where -----END and PRIVATE KEY----- are > 256 bytes apart
+    {
+        const std::string huge_label(6144, 'X');
+        std::string huge_pem = "h -----BEGIN " + huge_label + " PRIVATE KEY-----\n";
+        for (int line = 0; line < 320; ++line) {
+            huge_pem.append(64, 'W');
+            huge_pem.push_back('\n');
+        }
+        huge_pem += "-----END " + huge_label + " PRIVATE KEY----- after_huge_end";
+        const std::string out = stream_chunks(huge_pem, 1);
+        CHECK(contains(out, "h "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "WWWWWWWWWWWWWWWWWWWW"));
+        CHECK(!contains(out, "PRIVATE KEY-----"));
+        CHECK(!contains(out, "XXXXXXXXXXXXXXXXXXXX"));
+        CHECK(contains(out, " after_huge_end"));
+    }
+}
+
 void test_concurrent_redactor_and_lock() {
     phase("concurrent_redactor_and_lock");
     const fs_std::path lock_file = fs_std::current_path() / "concurrent.lock";
@@ -773,6 +1031,66 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_c13_first_boot_seat_crash_recovery() {
+    namespace fs_std = std::filesystem;
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus-vault-c13-first-boot-crash";
+    fs_std::remove_all(root, ec);
+
+    // (a) Crash before keys/server.nxkey is written: registry.nvmeta MUST NOT exist yet on disk!
+    {
+        VaultStore store(root.string());
+        CHECK_OK(store.load());
+        bool registry_existed_before_key = false;
+        fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("server.nxkey") != std::string::npos) {
+                registry_existed_before_key = fs_std::exists(root / "registry.nvmeta");
+                return Status::fail(ErrorCode::io_error, "simulated crash before keys/server.nxkey rename");
+            }
+            return Status::success();
+        });
+        PqIdentity id;
+        CHECK_REFUSED(store.create_seat_identity("server", "server", Owner::glenn, id, true, true), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        // C13 invariant: registry must never be committed before the seat's key file is durable!
+        CHECK(!registry_existed_before_key);
+    }
+
+    // (b) Crash after keys/server.nxkey & seats/server.nv2 are durable, before registry.nvmeta commit:
+    //     next boot must find server unregistered and cleanly recreate & open it!
+    fs_std::remove_all(root, ec);
+    {
+        VaultStore boot1(root.string());
+        CHECK_OK(boot1.load());
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+                return Status::fail(ErrorCode::io_error, "simulated crash before registry.nvmeta commit");
+            }
+            return Status::success();
+        });
+        PqIdentity id1;
+        CHECK_REFUSED(boot1.create_seat_identity("server", "server", Owner::glenn, id1, true, true), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+    }
+    {
+        VaultStore boot2(root.string());
+        CHECK_OK(boot2.load());
+        CHECK(boot2.find_seat("server") == nullptr);
+        PqIdentity id2;
+        CHECK_OK(boot2.create_seat_identity("server", "server", Owner::glenn, id2, true, true));
+
+        VaultStore boot3(root.string());
+        CHECK_OK(boot3.load());
+        CHECK(boot3.find_seat("server") != nullptr);
+        PqIdentity id3;
+        CHECK_OK(boot3.load_local_identity("server", id3));
+        CHECK(id3.pub.bech32 == id2.pub.bech32);
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -780,7 +1098,9 @@ int main() {
     test_pq_envelope_and_refusals();
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
+    test_stream_redactor_long_tokens_h14();
     test_concurrent_redactor_and_lock();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
+    test_c13_first_boot_seat_crash_recovery();
     return check::finish("vault_unit_test");
 }
