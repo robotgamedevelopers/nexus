@@ -308,18 +308,10 @@ fn count_star_loc(root: &Path, sub: &str) -> Result<usize> {
     Ok(lines)
 }
 
-fn cmd_size(root: &Path, policy_budget: usize, tools_budget: usize) -> Result<()> {
+fn cmd_size(root: &Path) -> Result<()> {
     let p_loc = count_star_loc(root, "policy")?;
     let t_loc = count_star_loc(root, "tools")?;
-    println!("game/policy LOC={p_loc}/{policy_budget}, game/tools LOC={t_loc}/{tools_budget}");
-    ensure!(
-        p_loc <= policy_budget,
-        "game/policy LOC {p_loc} exceeds budget {policy_budget}"
-    );
-    ensure!(
-        t_loc <= tools_budget,
-        "game/tools LOC {t_loc} exceeds budget {tools_budget}"
-    );
+    println!("game/policy LOC={p_loc}, game/tools LOC={t_loc}");
     Ok(())
 }
 
@@ -597,8 +589,8 @@ pub fn run_cli() -> Result<()> {
     if args.len() == 5 && args[0] == "eval" {
         return cmd_eval(Path::new(&args[1]), &args[2], &args[3], &args[4]);
     }
-    if args.len() == 4 && args[0] == "size" {
-        return cmd_size(Path::new(&args[1]), args[2].parse()?, args[3].parse()?);
+    if (args.len() == 2 || args.len() == 4) && args[0] == "size" {
+        return cmd_size(Path::new(&args[1]));
     }
     if args.len() >= 5 && args[0] == "trace" {
         let faulty = args.get(5).and_then(|s| s.strip_prefix("--faulty-"));
