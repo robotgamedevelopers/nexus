@@ -833,6 +833,100 @@ void test_c13_first_boot_seat_crash_recovery() {
     fs_std::remove_all(root, ec);
 }
 
+void test_h15_rekey_mint_intent_crash_preserves_secrets() {
+    phase("security.md H15: failed rekey/mint intent never loses later secrets on restart");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_h15_intent";
+    fs_std::remove_all(root, ec);
+
+    PqIdentity id, new_id;
+    CHECK_OK(generate_pq_identity(new_id));
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK_OK(vs.accept_secret("emma", "SECRET_A", SecretBytes("alpha"), id, 256));
+
+        // 1. Fail rekey at live emma.nv2 replace (after .staged + intent are durable).
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.size() >= 8 &&
+                path.compare(path.size() - 8, 8, "emma.nv2") == 0) {
+                return Status::fail(ErrorCode::io_error, "simulated crash replacing emma.nv2 during rekey");
+            }
+            return Status::success();
+        });
+        CHECK_REFUSED(vs.rekey_seat("emma", id, new_id.pub.bech32, true, &new_id), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+
+        // Subsequent accept_secret succeeds and MUST survive restart!
+        CHECK_OK(vs.accept_secret("emma", "SECRET_B", SecretBytes("beta"), id, 256));
+    }
+    {
+        VaultStore vs2(root.string());
+        CHECK_OK(vs2.load());
+        PqIdentity id2;
+        CHECK_OK(vs2.load_local_identity("emma", id2));
+        SecretBytes out_a, out_b;
+        CHECK_OK(vs2.unwrap_secret("emma", "emma", "SECRET_A", id2, out_a));
+        CHECK_OK(vs2.unwrap_secret("emma", "emma", "SECRET_B", id2, out_b));
+        CHECK(out_a.view_utf8() == "alpha");
+        CHECK(out_b.view_utf8() == "beta");
+
+        // 2. Fail mint_identity_keys at live emma.nv2 replace (after .staged + intent are durable).
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.size() >= 8 &&
+                path.compare(path.size() - 8, 8, "emma.nv2") == 0) {
+                return Status::fail(ErrorCode::io_error, "simulated crash replacing emma.nv2 during mint");
+            }
+            return Status::success();
+        });
+        CHECK_REFUSED(vs2.mint_identity_keys("emma", id2), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+
+        CHECK_OK(vs2.accept_secret("emma", "SECRET_C", SecretBytes("gamma"), id2, 256));
+    }
+    {
+        VaultStore vs3(root.string());
+        CHECK_OK(vs3.load());
+        PqIdentity id3;
+        CHECK_OK(vs3.load_local_identity("emma", id3));
+        SecretBytes out_c;
+        CHECK_OK(vs3.unwrap_secret("emma", "emma", "SECRET_C", id3, out_c));
+        CHECK(out_c.view_utf8() == "gamma");
+
+        // 3. Fail mint_identity_keys at save_registry() AFTER emma.nv2 was replaced (intent remains pending):
+        //    accept_secret MUST refuse while an intent is pending, then succeed after reload/recovery.
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+                return Status::fail(ErrorCode::io_error, "simulated crash at registry.nvmeta during mint");
+            }
+            return Status::success();
+        });
+        CHECK_REFUSED(vs3.mint_identity_keys("emma", id3), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+
+        CHECK_REFUSED(vs3.accept_secret("emma", "SECRET_D", SecretBytes("delta"), id3, 256), ErrorCode::held_pending_durability);
+    }
+    {
+        VaultStore vs4(root.string());
+        CHECK_OK(vs4.load());
+        PqIdentity id4;
+        CHECK_OK(vs4.load_local_identity("emma", id4));
+        CHECK_OK(vs4.accept_secret("emma", "SECRET_D", SecretBytes("delta"), id4, 256));
+    }
+    {
+        VaultStore vs5(root.string());
+        CHECK_OK(vs5.load());
+        PqIdentity id5;
+        CHECK_OK(vs5.load_local_identity("emma", id5));
+        SecretBytes out_d;
+        CHECK_OK(vs5.unwrap_secret("emma", "emma", "SECRET_D", id5, out_d));
+        CHECK(out_d.view_utf8() == "delta");
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -843,5 +937,6 @@ int main() {
     test_concurrent_redactor_and_lock();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
+    test_h15_rekey_mint_intent_crash_preserves_secrets();
     return check::finish("vault_unit_test");
 }

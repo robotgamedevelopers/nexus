@@ -583,6 +583,11 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!load_s.ok()) return load_s;
 
+    std::error_code iec;
+    if (std::filesystem::exists(intent_file_path(seat), iec)) {
+        return Status::fail(ErrorCode::io_error, "pending rekey/mint intent for seat; reload vault to recover",
+                            std::string(seat));
+    }
     if (is_key_seed) {
         payload.key_seeds[std::string(name)] = value;
     } else {
@@ -850,6 +855,8 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size());
     if (!sws.ok()) {
         if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        std::filesystem::remove(intent_file_path(seat), ec);
+        cleanup_staged();
         return sws;
     }
     auto it = seats_.find(seat);
@@ -965,7 +972,11 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     }
 
     Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
-    if (!sws.ok()) return sws;
+    if (!sws.ok()) {
+        std::filesystem::remove(intent_file_path(seat), ec);
+        std::filesystem::remove(staged_nv2, ec);
+        return sws;
+    }
 
     auto it = seats_.find(seat);
     auto prev_keys = it->second.minted_keys;
