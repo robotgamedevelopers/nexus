@@ -2858,6 +2858,134 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 } // namespace
 
 
+void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
+#if !defined(_WIN32)
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/usr/bin/true"};
+    if (::access("/usr/bin/true", X_OK) != 0) {
+        spec.argv = {"/bin/true"};
+    }
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    // Wait deterministically for child to exit and close its pipes (zero sleep).
+    std::vector<std::string> lines;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+    }
+    CHECK(eof);
+    // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
+    const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
+    CHECK(!ws.is_ok());
+    CHECK(ws.code() == Status::Code::Failed);
+    std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
+#endif
+}
+
+
+void test_dead_pipe_start_and_preempt_propagate_failed() {
+    const TempDir tmp("deadpipe");
+    class DeadPipeHandle final : public ProcessHandle {
+    public:
+        explicit DeadPipeHandle(int fail_after) : fail_after_(fail_after) {}
+        Status write_line(std::string_view) override {
+            if (writes_++ >= fail_after_) return Status::failed("simulated EPIPE");
+            return Status::ok();
+        }
+        Status close_stdin() override { return Status::ok(); }
+        Status read_lines(int, std::vector<std::string>&, bool& eof) override {
+            eof = false;
+            return Status::ok();
+        }
+        ProcessExit poll_exit() override { return ProcessExit{}; }
+        Status terminate(bool) override { return Status::ok(); }
+        std::int64_t pid() const override { return 4242; }
+    private:
+        int fail_after_ = 0;
+        int writes_ = 0;
+    };
+    class DeadPipeHost final : public ProcessHost {
+    public:
+        explicit DeadPipeHost(int fail_after) : fail_after_(fail_after) {}
+        Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                     std::unique_ptr<ProcessHandle>& out) override {
+            out = std::make_unique<DeadPipeHandle>(fail_after_);
+            return Status::ok();
+        }
+    private:
+        int fail_after_ = 0;
+    };
+
+    // (a) encode_initialize write fails -> start_driver MUST return Failed (not ok).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp1", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(0);
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-init";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        const Status ss = mgr->start_driver("dp-init");
+        CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
+    }
+
+    // (b) encode_session_open write fails (2nd write) -> start_driver MUST return Failed.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp2", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(1);
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-open";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        const Status ss = mgr->start_driver("dp-open");
+        CHECK(ss.code() == st::Status::Code::Failed && ss.message().find("simulated EPIPE") != std::string::npos);
+    }
+
+    // (c) person-preempt stop_line write fails -> steer MUST return Failed.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dp3", st::OpenOptions{}, store).is_ok());
+        DeadPipeHost host(3); // 0: init, 1: session_open, 2: turn_start, 3: stop_line fails!
+        DriverFaultToggles faults;
+        faults.send_cancel_on_person_preempt = true;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr, faults).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "dp-preempt";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = "/bin/mock-agy";
+        cfg.account_home = tmp.path.string();
+        cfg.project_dir = tmp.path.string();
+        cfg.include_project_tools = false;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("dp-preempt", "start work").is_ok());
+        CHECK(mgr->begin_mcp_wait("dp-preempt", "", "nexus_bus_status").is_ok());
+        const Status st_steer = mgr->steer_open_turn("dp-preempt", "stop now", /*person=*/true);
+        CHECK(st_steer.code() == st::Status::Code::Failed && st_steer.message().find("simulated EPIPE") != std::string::npos);
+    }
+    std::printf("  [ok] dead_pipe_start_and_preempt_propagate_failed\n");
+}
+
 void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     std::printf("  [drivers] test_stdout_framing_oversized_and_unparseable_preserves_done\n");
     st::MemFs fs;
@@ -3115,12 +3243,14 @@ int main(int argc, char** argv) {
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
         test_h20_corrupt_session_quarantined_without_bricking_open();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)

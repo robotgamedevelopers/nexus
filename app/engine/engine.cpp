@@ -18,6 +18,7 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -651,6 +652,20 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
 Status UnifiedServerEngine::open(bool is_restart_recovery) {
+#if !defined(_WIN32)
+    // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
+    // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
+    // install SIG_IGN for SIGPIPE before spawning threads.
+    {
+        struct sigaction sa{};
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+            return Status{Code::os, errno, "UnifiedServerEngine: sigaction(SIGPIPE, SIG_IGN) failed"};
+        }
+    }
+#endif
     if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};

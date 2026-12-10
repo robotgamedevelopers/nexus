@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -921,5 +924,36 @@ int main(int argc, char** argv) {
 
         fs::remove_all(sb_root);
     }
+
+#if !defined(_WIN32)
+    // Walled child must restore SIGPIPE to SIG_DFL (never inherit SIG_IGN from parent engine).
+    {
+        struct sigaction ign{};
+        ign.sa_handler = SIG_IGN;
+        sigemptyset(&ign.sa_mask);
+        struct sigaction prev{};
+        CHECK(::sigaction(SIGPIPE, &ign, &prev) == 0);
+
+        const fs::path wroot = fs::temp_directory_path() / "nexus_wall_sigpipe_test";
+        fs::create_directories(wroot / "home");
+        fs::create_directories(wroot / "tmp");
+        WallPolicySpec sp;
+        sp.role = SeatRole::admin;
+        sp.seat_name = "admin";
+        sp.login_home = wroot.string();
+        sp.ai_home = (wroot / "home").string();
+        sp.tmp_dir = (wroot / "tmp").string();
+        sp.cwd = (wroot / "home").string();
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh", "-c", "kill -PIPE $$; echo SURVIVED"};
+        const RunResult rr = run_walled(sp, default_secret_detector(), true);
+        (void)::sigaction(SIGPIPE, &prev, nullptr);
+        CHECK(rr.plan.ok());
+        CHECK(rr.stdout_text.find("SURVIVED") == std::string::npos);
+        CHECK(rr.exit_code != 0);
+        fs::remove_all(wroot);
+    }
+#endif
+
     return wall_check::finish("app_wall_test");
 }

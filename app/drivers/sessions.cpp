@@ -539,11 +539,17 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     if (rt.snap.config.harness != Harness::Mock) {
         const std::string init_msg = rt.adapter->encode_initialize(rt.next_req_id++, rt.startup_context);
-        if (!init_msg.empty()) (void)rt.proc->write_line(init_msg);
+        if (!init_msg.empty()) {
+            Status ws = rt.proc->write_line(init_msg);
+            if (!ws.is_ok()) return ws;
+        }
         const std::string open_msg = rt.adapter->encode_session_open(
             rt.next_req_id++, rt.snap.config.project_dir, rt.snap.vendor_session_id,
             rt.snap.config.include_project_tools, rt.snap.config.model, rt.snap.config.effort);
-        if (!open_msg.empty()) (void)rt.proc->write_line(open_msg);
+        if (!open_msg.empty()) {
+            Status ws = rt.proc->write_line(open_msg);
+            if (!ws.is_ok()) return ws;
+        }
     }
     return Status::ok();
 }
@@ -728,7 +734,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             rt.snap.last_steer_sent_cancel = true;
             const std::string stop_line =
                 rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
-            (void)rt.proc->write_line(stop_line);
+            Status ws = rt.proc->write_line(stop_line);
+            if (!ws.is_ok()) return ws;
             rt.snap.child_count = 0;
             rt.snap.child_labels.clear();
             rt.snap.child_models.clear();
