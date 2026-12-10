@@ -11,13 +11,12 @@ customization keeps.
 ## What it describes: one target
 
 The body describes one build target. Where the owner has ruled, the target is his newest ruling. Where he has not, it
-is the behaviour of the live build on `origin/main` (`v1.0.61-23-g2030348e`, commit `2030348e`, 2026-12-10). Where the
-live build falls short of a ruling, the body says "Build this:" and the appendix "Where origin/main differs" names what
-the live build does instead. "Not determined:" marks the few points neither a ruling nor the code settles.
+is the behaviour of the live build on `origin/main` (tag `v1.0.62`, commit `0e5d52b9`, 2026-12-10). Where the live
+build falls short of a ruling, the body says "Build this:" and the appendix "Where v1.0.62 differs" names what the live
+build does instead. "Not determined:" marks the few points neither a ruling nor the code settles.
 
-Line numbers in "Where origin/main differs" reflect `origin/main` (`2030348e`) where updated and `v1.0.23` (`db859191`)
-where unchanged; the sources and fixed values appendices cite `v1.0.19` (`8ed00239`), `v1.0.23` (`db859191`), or
-`origin/main` (`2030348e`) as noted. The body has none.
+Line numbers in the appendices ("Sources", "Fixed values index", and "Where v1.0.62 differs") cite `v1.0.62` (commit
+`0e5d52b9`) throughout; Prax paths cite the toolkit `v1.0.62` pins (`77764d7c`). The body has none.
 
 ## How to read it
 
@@ -52,7 +51,7 @@ where unchanged; the sources and fixed values appendices cite `v1.0.19` (`8ed002
 | Appendix | Holds |
 |---|---|
 | [Rulings](ui-spec/appendix-rulings.md) | the owner's words, once each, with dates and IDs; the newest on a point wins |
-| [Where origin/main differs](ui-spec/appendix-differs.md) | one line per place the live build differs from the target, including stale copies of values |
+| [Where v1.0.62 differs](ui-spec/appendix-differs.md) | one line per place the live build differs from the target, including stale copies of values |
 | [Fixed values index](ui-spec/appendix-fixed-values.md) | every value a person cannot yet change: the remaining work toward the goal |
 | [Sources](ui-spec/appendix-sources.md) | the code behind each section |
 | [Conformance](ui-spec/appendix-conformance.md) | how to check each section |
