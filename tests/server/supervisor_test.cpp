@@ -3778,6 +3778,25 @@ void testBlankSlateDropsGivenBackSteers() {
     CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
 }
 
+// The blank slate keeps another AI's message waiting for the next turn, its text whole, also when it is all that waits
+// (a bug found on the way: the kept prompts were moved out of a list that then stayed, so /stop all gave other AIs'
+// messages to the AI as empty prompts).
+void testBlankSlateKeepsPeerMessagesWhole() {
+    bool stopped = false;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart + 1);
+    const std::string note = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    s.bus(note, kStart + 2);
+    CHECK(s.state().waiting == std::vector<std::string>{note});
+    stopped = true;
+    s.blankSlate(kStart + 3);
+    CHECK(s.state().waiting == std::vector<std::string>{note});
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -5040,6 +5059,7 @@ const Group kGroups[] = {
     {"person_prompt_while_stopped", testPersonPromptWhileStopped},
     {"stop_gives_back_the_persons_only", testStopGivesBackThePersonsOnly},
     {"blank_slate_drops_given_back_steers", testBlankSlateDropsGivenBackSteers},
+    {"blank_slate_keeps_peer_messages_whole", testBlankSlateKeepsPeerMessagesWhole},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

@@ -886,8 +886,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
                 if (i == 0) personNext_ = false;
                 out_.durable = true;
             }
-            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(),
-                                          [](const std::string& p) { return sync::busPrompt(p); });
+            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(), [this](const std::string& p) {
+                return sync::busPrompt(p) || std::find(peerWaiting_.begin(), peerWaiting_.end(), p) != peerWaiting_.end();
+            });
             at = static_cast<std::size_t>(bus - state_.waiting.begin());
             lastStopped_ = false;
         }
@@ -1062,10 +1063,15 @@ Output Supervisor::blankSlate(Millis now) {
         std::vector<std::string> kept;
         std::vector<std::uint64_t> goals;
         for (std::size_t i = 0; i < state_.waiting.size(); ++i) {
-            if (!sync::keptByStop(sync::busPrompt(state_.waiting[i]))) continue;
+            // Another AI's: a bus message, or a command another AI sent (admitted raw, peerWaiting_).
+            const bool peer = sync::busPrompt(state_.waiting[i]) ||
+                std::find(peerWaiting_.begin(), peerWaiting_.end(), state_.waiting[i]) != peerWaiting_.end();
+            if (!sync::keptByStop(peer)) continue;
             if (std::find(state_.waitingGoals.begin(), state_.waitingGoals.end(), i) != state_.waitingGoals.end())
                 goals.push_back(kept.size());
-            kept.push_back(std::move(state_.waiting[i]));
+            // A copy: when every prompt is kept, the waiting list stays as it is, and must still hold them (a move here
+            // left them empty, and /stop all then gave other AIs' messages to the AI as empty prompts).
+            kept.push_back(state_.waiting[i]);
         }
         if (kept.size() != state_.waiting.size()) {
             if (kept.empty() || state_.waiting.front() != kept.front()) wakeNext_ = false;
