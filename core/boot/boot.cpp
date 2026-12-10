@@ -207,14 +207,14 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         return Process::spawn(o, process);
     };
     auto reap_child = [&](ExitStatus& st_out, bool graceful = false) -> Status {
-        lifeline.reset(); if (!process.running()) return Status{};
-        if (graceful) { bool done = false; for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) return ps; clock.sleep_ms(10); } }
+        lifeline.reset(); if (!process.running()) { return Status{}; }
+        if (graceful) { bool done = false; for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; } clock.sleep_ms(10); } }
         Status ks = process.kill_group(), ws = process.wait(st_out); return !ks.ok() ? ks : ws;
     };
     auto finish = [&](const std::string& id) {
         bool done = false; Status r;
-        while (!done && !g_stop) { if (!(r = process.poll(done, ended)).ok()) return r; if (!done) clock.sleep_ms(options.poll_ms); }
-        if (!done) r = reap_child(ended, true); return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
+        while (!done && !g_stop) { if (!(r = process.poll(done, ended)).ok()) { return r; } if (!done) { clock.sleep_ms(options.poll_ms); } }
+        if (!done) { r = reap_child(ended, true); } return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
     };
     // The fallback in place of `current`: started only when it is good.
     auto start_fallback = [&](const std::string& why) {
