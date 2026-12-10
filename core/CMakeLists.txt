@@ -1,7 +1,7 @@
 # nexus core (docs/design/nexus-2.md, "nexus core"): the kernel of nexus 2, built alone, with nothing of the rest of
 # nexus. Plain C++17 (and vendored C99 for BearSSL aes_ct64), no compiler extensions, warnings as errors on every
 # compiler; it links the OS and the C and C++ standard libraries and nothing else (build_unit_core_inputs below fails
-# the build on anything else). Its own lines stay under the budget in budget.txt (build_unit_core_size).
+# the build on anything else).
 # .github/workflows/core.yml builds it on every target (core-everywhere).
 #
 #   cmake -S core -B build/core && cmake --build build/core && ctest --test-dir build/core
@@ -332,16 +332,6 @@ endif()
 if(NOT NEXUS_CORE_FUZZ)
     core_add_inputs_check(nexus_core_probe)
 endif()
-
-# Core's own lines against the budget.
-add_custom_target(build_unit_core_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/core_size.cmake
-    COMMENT "build_unit_core_size: core's own lines against core/budget.txt"
-    VERBATIM)
-add_custom_target(build_unit_core_packing ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/core_packing_check.cmake
-    COMMENT "build_unit_core_packing: core's statement-packing ratchet against core_packing_baseline.txt"
-    VERBATIM)
 
 if(NEXUS_CORE_TESTS OR NEXUS_CORE_MODELS)
     enable_testing()

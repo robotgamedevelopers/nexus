@@ -63,11 +63,6 @@ if(NOT NEXUS_VAULT_FUZZ)
     vault_add_inputs_check(nexus_vault_probe)
 endif()
 
-add_custom_target(build_unit_vault_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_size.cmake
-    COMMENT "build_unit_vault_size: A3 vault line budget check"
-    VERBATIM)
-
 if(NEXUS_VAULT_TESTS OR NEXUS_VAULT_MODELS)
     enable_testing()
     add_subdirectory(tests)

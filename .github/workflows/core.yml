@@ -11,9 +11,8 @@
 #   macos                           the macOS ARM64 runners, native, arm64 and x86-64 in one; the tests run
 #   ios                             the macOS ARM64 runners, the iOS SDK, compile only
 #   windows-msvc, windows-clang-cl  the Windows X64 runners (captain), native; the tests run
-# Every build runs core's own two checks, targets of its ALL: build_unit_core_inputs (what core links, and what the
-# probe that calls all of core loads, each on the platform's allowed list; Prax refused first) and
-# build_unit_core_size (core's own lines under core/budget.txt). The cross toolchains come from the machine's
+# Every build runs core's own check, a target of its ALL: build_unit_core_inputs (what core links, and what the
+# probe that calls all of core loads, each on the platform's allowed list; Prax refused first). The cross toolchains come from the machine's
 # nexus-ci cache (.github/core-toolchains.sh, .github/android-ndk.sh; cache-warm.yml -f only=core fetches them). The
 # core-everywhere job passes only when every build job passed: one skipped, cancelled or failed fails it.
 #

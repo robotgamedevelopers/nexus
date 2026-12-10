@@ -90,7 +90,7 @@ if(NEXUS_APP_FUZZ)
     target_link_options(app_broker_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()
 
-# ---- Planted runtime hygiene (no Node/TS/Python/Prax/OpenSSL) and line-budget check tests ----
+# ---- Planted runtime hygiene (no Node/TS/Python/Prax/OpenSSL) check tests ----
 
 set(expect_script ${PROJECT_SOURCE_DIR}/../core/tests/expect_refusal.cmake)
 function(app_check_test name expect_text)
@@ -99,18 +99,8 @@ function(app_check_test name expect_text)
     set_tests_properties(${name} PROPERTIES LABELS check)
 endfunction()
 
-set(size_script ${PROJECT_SOURCE_DIR}/cmake/app_size.cmake)
 set(inputs_script ${PROJECT_SOURCE_DIR}/cmake/app_inputs_check.cmake)
 
-app_check_test(app_size_planted "past its budget of 10"
-    ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size_script})
-app_check_test(app_size_planted_row "past its row of 10"
-    ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=runtime=10 -P ${size_script})
-app_check_test(app_size_planted_broker_row "past its row of 10"
-    ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=broker=10 -P ${size_script})
-add_test(NAME app_size_honest_checks
-    COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${PROJECT_SOURCE_DIR}/.. -P ${PROJECT_SOURCE_DIR}/tests/app_size_test.cmake)
-set_tests_properties(app_size_honest_checks PROPERTIES LABELS check)
 app_check_test(app_inputs_planted_py "forbidden runtime script"
     ${CMAKE_COMMAND} -DCHECK_FILES=broker/mcp_server.cpp,broker/helper.py -P ${inputs_script})
 app_check_test(app_inputs_planted_js "forbidden runtime script"

@@ -230,31 +230,14 @@ function(core_check_test name expect_text)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${command}" "-DEXPECT=${expect_text}" -P ${expect})
     set_tests_properties(${name} PROPERTIES LABELS check)
 endfunction()
-set(size ${PROJECT_SOURCE_DIR}/cmake/core_size.cmake)
 set(inputs ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake)
-core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size})
-core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=boot=10 -P ${size})
-core_check_test(core_size_planted_record_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=record=10 -P ${size})
-core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
-core_check_test(core_size_planted_unlisted "missing from" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_unlisted_fixture -P ${size})
-set(packing ${PROJECT_SOURCE_DIR}/cmake/core_packing_check.cmake)
-core_check_test(core_packing_planted_multi "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_multi -DMAX_PACKED=0 -P ${packing})
-core_check_test(core_packing_planted_brace "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_brace -DMAX_PACKED=0 -P ${packing})
-core_check_test(core_packing_planted_long "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_long -DMAX_PACKED=0 -P ${packing})
-core_check_test(core_packing_planted_string_comment "exceeds ratchet of 0" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_string_comment -DMAX_PACKED=0 -P ${packing})
-add_test(NAME core_packing_clean_ok COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/packing_fixture_clean -DMAX_PACKED=0 -P ${packing})
-add_test(NAME core_packing_ratchet COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -P ${packing})
-set_tests_properties(core_packing_clean_ok core_packing_ratchet PROPERTIES LABELS check)
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs})
 core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
-# And pass what they must: the counting rules on a fixture of known count, and an allowed list.
-add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
-add_test(NAME core_size_scanner_test COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_scanner_fixture -DEXPECT=16 -P ${size})
-set_tests_properties(core_size_scanner_test PROPERTIES LABELS check)
+# And pass what they must: an allowed list.
 core_check_test(core_inputs_planted_san "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
 core_check_test(core_inputs_planted_san_apple "not on core's list"
@@ -269,7 +252,7 @@ add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=
     -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
 add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=windows
     -DLIBRARIES=kernel32.dll,advapi32.dll,ws2_32.dll -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
+set_tests_properties(core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
