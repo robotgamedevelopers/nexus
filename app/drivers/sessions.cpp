@@ -382,9 +382,12 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
 }
 
 Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
+    return persist_record(snap.config.session_id, serialize_session(snap));
+}
+
+Status DriverSessionManager::persist_record(const std::string& session_id, Bytes record) {
     return store_.transact([&](store::Transaction& tx) {
-        return tx.put(std::string(kSessionKind), snap.config.session_id, serialize_session(snap),
-                      store::SchemaVersion{1, 0, 1});
+        return tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 0, 1});
     });
 }
 
@@ -742,14 +745,14 @@ std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string
                                          rt.snap.config.model, rt.snap.config.effort);
 }
 
-bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt) const {
+bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt, bool is_peer) const {
     // The line its queued open would write, with the widest turn and request ids and the RETURNED notice owed
     // now (with its "possibly repeated"): only a notice owed after this, or a pasted image that changes, can
     // make the open's own line larger.
     std::string full_prompt;
     if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
     full_prompt += prompt;
-    const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, false);
+    const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, is_peer);
     return line.size() <= max_write_line_bytes(rt.snap.config.harness);
 }
 
@@ -857,6 +860,14 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     }
     if (is_wake) rt.snap.wake_pending = false;
 
+    // The session record this open will store, built before the write: a record over the store's limit could
+    // never be stored, so the open is refused before a byte reaches the driver (never sent, then rolled back).
+    Bytes record = serialize_session(rt.snap);
+    if (record.size() > store::kMaxValueBytes) {
+        restore_in_memory();
+        return Status::refused(std::string(kSessionRecordTooLarge));
+    }
+
     // Write the turn to the driver BEFORE persisting open_turn to A2 Store:
     // - If write_line fails, restore_in_memory() leaves the store untouched (zero phantom open turn on restart).
     // - If write_line succeeds and persist_session fails, retry once then terminate & quarantine the driver
@@ -867,9 +878,9 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         return ws;
     }
 
-    Status ps = persist_session(rt.snap);
+    Status ps = persist_record(rt.snap.config.session_id, record);
     if (!ps.is_ok()) {
-        ps = persist_session(rt.snap);  // retry once before quarantining
+        ps = persist_record(rt.snap.config.session_id, std::move(record));  // retry once before quarantining
     }
     if (!ps.is_ok()) {
         restore_in_memory();
@@ -918,13 +929,17 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
         Status os =
             open_turn_internal(rt, next_p.text, next_p.is_wake, effective_now, turn_out, next_p.is_peer);
         if (os.is_ok()) return os;
-        if (os.message() == kPromptLineTooLarge) {
+        if (os.message() == kPromptLineTooLarge || os.message() == kSessionRecordTooLarge) {
+            const std::string why =
+                os.message() == kPromptLineTooLarge
+                    ? "with what goes with it, its line is over this harness's limit of " +
+                          std::to_string(max_write_line_bytes(rt.snap.config.harness)) + " bytes"
+                    : "the session's stored record would be over the store's limit of " +
+                          std::to_string(store::kMaxValueBytes) + " bytes";
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, 0,
-                "A queued prompt of " + std::to_string(next_p.text.size()) +
-                    " bytes was not sent: with what goes with it, its line is over this harness's limit of " +
-                    std::to_string(max_write_line_bytes(rt.snap.config.harness)) +
-                    " bytes. It was taken out of the queue."});
+                "A queued prompt of " + std::to_string(next_p.text.size()) + " bytes was not sent: " + why +
+                    ". It was taken out of the queue."});
             (void)persist_session(rt.snap);
             continue;
         }
@@ -946,7 +961,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     // is queued. A failed persist takes it back out, so a prompt the caller is told failed is never sent later.
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
         std::string scrubbed = scrub_text(prompt);
-        if (!queued_prompt_fits(rt, scrubbed)) return Status::refused(std::string(kPromptLineTooLarge));
+        if (!queued_prompt_fits(rt, scrubbed, is_peer)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(SessionSnapshot::QueuedPrompt{std::move(scrubbed), is_peer, false});
         if (turn_out) *turn_out = 0;
         Status ps = persist_session(rt.snap);
@@ -980,7 +995,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (!rt.snap.queue.empty()) {
         // Never overtake an already-queued prompt: append behind existing entries (FIFO) and drain front.
         std::string scrubbed = scrub_text(prompt);
-        if (!queued_prompt_fits(rt, scrubbed)) {
+        if (!queued_prompt_fits(rt, scrubbed, is_peer)) {
             if (cleared_down) rt.snap.driver_down = true;
             return Status::refused(std::string(kPromptLineTooLarge));
         }
@@ -1046,6 +1061,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         sync_steer_tracking(rt);
         return Status::ok();
     }
+    bool refused_any = false;
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
         const SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
         const std::uint64_t steer_req_id = rt.next_req_id;
@@ -1058,11 +1074,19 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
                                             rt.snap.vendor_session_id, ps.text);
         }
         if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
-            rt.adapter->forget_unsent_steer(ps.steer_id);
+            // Never sent: marked refused, with a notice the person sees, and the next steer is tried. Not an
+            // error, so a poll's batch of driver output goes on being applied.
+            const std::uint64_t refused_id = ps.steer_id;
+            rt.adapter->forget_unsent_steer(refused_id);
+            rt.adapter->mark_steer_refused(refused_id);
             rt.snap.pending_steers.pop_front();
             rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
-            sync_steer_tracking(rt);
-            return Status::refused("steer line exceeds harness max write line bytes");
+            rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+                SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn,
+                "A steer was not sent: its line is over this harness's limit of " +
+                    std::to_string(max_write_line_bytes(rt.snap.config.harness)) + " bytes."});
+            refused_any = true;
+            continue;
         }
         Status ws = rt.proc->write_line(line);
         if (!ws.is_ok()) {
@@ -1083,6 +1107,7 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
     }
     rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
     sync_steer_tracking(rt);
+    if (refused_any) return persist_session(rt.snap);
     return Status::ok();
 }
 
@@ -1095,7 +1120,23 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         return Status::refused("no open turn to steer");
     }
     if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
-        return Status::refused("steer text exceeds harness max write line bytes");
+        return Status::refused(std::string(kSteerLineTooLarge));
+    }
+    {
+        // The line this steer would be written as (escaping can make it several times the text), with the widest
+        // request id: one that could never be sent is refused now, before it is queued.
+        const std::uint64_t probe_id = rt.next_steer_id;
+        std::string probe;
+        if (rt.snap.config.harness == Harness::Mock) {
+            probe = proto::encode_server_message(proto::Steer{rt.snap.open_turn, probe_id, text, false, person});
+        } else {
+            probe = rt.adapter->encode_steer(proto::kMaxInteger, rt.snap.open_turn, probe_id,
+                                             rt.snap.vendor_session_id, text);
+            rt.adapter->forget_unsent_steer(probe_id);
+        }
+        if (probe.size() > max_write_line_bytes(rt.snap.config.harness)) {
+            return Status::refused(std::string(kSteerLineTooLarge));
+        }
     }
     rt.snap.last_steer_sent_cancel = false;
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
@@ -1146,6 +1187,11 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                 q.end());
         rt.adapter->set_has_pending_steers(!q.empty());
         return ds;
+    }
+    if (rt.adapter->refused_steers().count(sid) != 0) {
+        // Its line was over the cap when written (a pasted image grew since the check above): never sent.
+        (void)persist_session(rt.snap);
+        return Status::refused(std::string(kSteerLineTooLarge));
     }
     return persist_session(rt.snap);
 }
@@ -1430,9 +1476,14 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* wk = std::get_if<proto::Wake>(&msg)) {
+        // A wake whose open fails is never lost: it waits in the queue below. A failed write was this event's one
+        // try, so it is sent at a later event; one that can never be sent is dropped by the drain with a notice.
+        std::optional<Status> open_failed;
         if (rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
             if (rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty()) {
-                return open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
+                Status os = open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
+                if (os.is_ok()) return os;
+                open_failed = std::move(os);
             }
         }
         if (!wk->prompt.empty()) {
@@ -1441,6 +1492,10 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.wake_pending = true;
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
+        if (open_failed && open_failed->message() != kPromptLineTooLarge &&
+            open_failed->message() != kSessionRecordTooLarge) {
+            return *open_failed;
+        }
         return drain_queue_internal(rt, now_ms);
     }
     if (const auto* dn = std::get_if<proto::Done>(&msg)) {

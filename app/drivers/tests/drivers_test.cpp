@@ -4080,6 +4080,86 @@ struct Rig {
 
 } // namespace pr1280
 
+// Cold read of c386af5b: a turn whose session record could never be stored is refused before its write (never
+// sent, then quarantined and sent again); a steer whose escaped line is over the cap is refused before it is
+// queued; a wake whose open fails waits in the queue, never lost.
+void test_pr1280_record_cap_steer_escape_and_wake() {
+    using pr1280::Rig;
+
+    // Record cap: each 15 MiB prompt stays in the transcript, so an open whose record would pass the store's
+    // 64 MiB is refused with nothing written, the driver up and no turn open; a small prompt still opens.
+    {
+        Rig r("/1280-record-cap", Harness::Claude);
+        const std::string big(15u << 20, 'x');
+        int opened = 0;
+        bool refused = false;
+        for (int i = 0; i < 8 && !refused; ++i) {
+            const int writes = r.host.write_attempts;
+            const std::uint64_t next_turn = r.snap().next_turn;
+            Status st = r.mgr->submit_prompt("s", big);
+            if (!st.is_ok()) {
+                refused = true;
+                CHECK(st.message().find("max value bytes") != std::string::npos);
+                CHECK(r.host.write_attempts == writes);
+                CHECK(!r.snap().driver_down && r.snap().driver_alive);
+                CHECK(r.snap().open_turn == 0 && r.snap().next_turn == next_turn);
+                break;
+            }
+            ++opened;
+            CHECK(r.feed(pr1280::kClaudeResult, 2000 + static_cast<std::uint64_t>(i)).is_ok());
+            CHECK(r.snap().open_turn == 0);
+        }
+        CHECK(refused && opened >= 3);
+        CHECK(r.mgr->submit_prompt("s", "small").is_ok());
+        CHECK(r.snap().open_turn != 0);
+        CHECK(r.host.last->written.back().find("small") != std::string::npos);
+
+        // Queued behind the open turn, a prompt whose record could not be stored is refused and taken back out,
+        // in memory and in the store: nothing is left to be sent later.
+        CHECK(!r.mgr->submit_prompt("s", big).is_ok());
+        CHECK(r.snap().queue.empty());
+        CHECK(r.stored_queue().empty());
+        CHECK(r.mgr->submit_prompt("s", "after").is_ok());
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "after");
+    }
+
+    // Steer escaping: under the cap as text, over it as a line (every quote escaped): refused before it is
+    // queued, with nothing written and nothing left pending; a small steer still goes.
+    {
+        Rig r("/1280-steer-escape", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::size_t writes = r.host.last->written.size();
+        const std::string quotes((proto::kMaxLineBytes / 2) + 1024, '"');
+        Status st = r.mgr->steer_open_turn("s", quotes, true, nullptr, 1500);
+        CHECK(!st.is_ok() && st.code() == st::Status::Code::Refused);
+        CHECK(r.snap().pending_steers.empty());
+        CHECK(r.host.last->written.size() == writes);
+        CHECK(r.mgr->steer_open_turn("s", "small steer", true, nullptr, 1600).is_ok());
+        CHECK(r.host.last->written.size() == writes + 1);
+    }
+
+    // Wake whose write fails: one try this event, then it waits in the queue as a wake; the next event sends it.
+    {
+        Rig r("/1280-wake-fail", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.feed(pr1280::mock_done(1), 1000).is_ok());
+        CHECK(r.snap().open_turn == 0);
+        r.host.fail_writes = true;
+        const int tries = r.host.write_attempts;
+        CHECK(!r.feed(proto::encode_driver_message(proto::Wake{"wake-x"}) + "\n", 2000).is_ok());
+        CHECK(r.host.write_attempts == tries + 1);
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == "wake-x" && r.snap().queue.front().is_wake);
+        CHECK(r.stored_queue().size() == 1);
+        r.host.fail_writes = false;
+        CHECK(r.feed(pr1280::mock_hello(), 3000).is_ok());
+        CHECK(r.snap().open_turn == 2 && r.snap().open_turn_is_wake);
+        CHECK(r.snap().queue.empty());
+        CHECK(r.host.last->written.back().find("wake-x") != std::string::npos);
+    }
+    std::printf("  PASS test_pr1280_record_cap_steer_escape_and_wake\n");
+}
+
 void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
     using pr1280::Rig;
 
@@ -4657,6 +4737,7 @@ int main(int argc, char** argv) {
         test_stdout_framing_oversized_and_unparseable_preserves_done();
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
+        test_pr1280_record_cap_steer_escape_and_wake();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

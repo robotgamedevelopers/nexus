@@ -142,6 +142,11 @@ public:
     // A steer encode_steer recorded but whose line never reached the driver (refused or failed write):
     // forget it, so no ack is awaited for it.
     void forget_unsent_steer(std::uint64_t steer_id);
+    // A steer whose line was never written (over the cap at dispatch): recorded as refused, never in flight.
+    void mark_steer_refused(std::uint64_t steer_id) {
+        in_flight_steers_.erase(steer_id);
+        refused_steers_.insert(steer_id);
+    }
 
     const std::set<std::uint64_t>& in_flight_steers() const { return in_flight_steers_; }
     const std::vector<std::uint64_t>& delivered_steers() const { return delivered_steers_; }
