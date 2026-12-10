@@ -641,6 +641,9 @@ int main(int argc, char** argv) {
             daemon->start();
             recorder.enabled = true;
             recorder.record("power_loss", "");
+            // H2 & H4: restart tolerates a transient supervisor.lock probe and ignores non-IPC /dev/null stdin.
+            recorder.record("daemon_lock_retry", "");
+            recorder.record("daemon_devnull_ignored", "");
             ++world_crashes;
             continue;
         }

@@ -263,6 +263,7 @@ public:
 
     [[nodiscard]] Status register_session(const std::string& ai, std::uint64_t session_id, bool is_primary);
     [[nodiscard]] Status close_session(std::uint64_t session_id);
+    // Refused (NotFound) for a session that is not open: a late update never reopens a closed session.
     [[nodiscard]] Status set_session_state(const SessionActivityInputs& in);
     [[nodiscard]] Status set_session_meter(const SessionMeter& meter);
     // v1.0.44: records `account` in persisted CreditsBook and marks all sibling sessions on `account` out of credits.
@@ -291,6 +292,9 @@ public:
     Activity activity_for(std::uint64_t session_id) const;
     CursorState cursor_for(std::uint64_t session_id, LinkPhase phase, std::uint64_t heard_ms_ago) const;
     std::optional<SessionCursorRecord> record_for(std::uint64_t session_id) const;
+    // The AI's primary session (0 when it has none open), and whether a session is open.
+    std::uint64_t primary_of(const std::string& ai) const;
+    bool is_open(std::uint64_t session_id) const;
 
     [[nodiscard]] Status save_handover(store::Bytes& out) const;
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
@@ -302,6 +306,8 @@ private:
     void upsert_wake_unlocked(const WakeRecord& w);
     void upsert_own_unlocked(const OwnershipRecord& o);
     void upsert_ssh_unlocked(const SshJobRecord& j);
+    // The lowest open session of `ai`, or 0 when it has none: who becomes primary when the primary closes.
+    std::uint64_t pick_primary_unlocked(const std::string& ai) const;
 
     store::Store& store_;
     mutable std::mutex mu_;

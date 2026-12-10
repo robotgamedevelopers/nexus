@@ -62,8 +62,9 @@ public:
                         std::string instance = "local", bool authoritative_acceptance = false);
     Status set_session_slug(std::uint64_t session_id, std::string slug);
     Status mark_session_replied(std::uint64_t session_id);
+    // Archiving is one way: no BusEngine call sets archived back to false. A restore, if one is ever
+    // wanted, is its own named call outside every close/archive path (AppBus.tla ArchivedStaysArchived).
     Status archive_session(std::uint64_t session_id);
-    Status load_session(std::uint64_t session_id);
 
     // Messaging & bridge (#1016 §3, bridge spec, secret scan)
     SendReceipt send(const SendRequest& req);
@@ -93,6 +94,7 @@ public:
     Status on_driver_exit(std::uint64_t session_id);
     Status reconcile_pending(std::uint64_t session_id);
     Status simulate_restart_recovery();
+    Status migrate_legacy();
 
     // Scheduled wakes & repeating timers (at/in/every/key/cancel)
     ScheduleReceipt schedule(const ScheduleRequest& req);

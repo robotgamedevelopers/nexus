@@ -2,6 +2,7 @@
 #include "boot/boot.h"
 
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -25,6 +26,8 @@ const char* const executable_name = "core";
 const char* const boot_name = "boot";
 #endif
 const std::size_t max_build = std::size_t(256) << 20;  // a build or launcher past this is refused
+volatile std::sig_atomic_t g_stop = 0;
+void on_stop_signal(int) { g_stop = 1; }
 
 class SystemClock : public Clock {
 public: std::int64_t now_ms() override {
@@ -223,7 +226,17 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         for (int n : {1, 2}) { native_handle h = standard_handle(n); if (h != invalid_handle) o.handles.push_back({n, h}); }
         return Process::spawn(o, process);
     };
-    auto finish = [&](const std::string& id) { Status r = process.wait(ended); return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{}); };
+    auto reap_child = [&](ExitStatus& st_out, bool graceful = false) -> Status {
+        lifeline.reset(); if (!process.running()) { return Status{}; }
+        if (graceful) { bool done = false; for (int i = 0; i < 200; ++i) { Status ps = process.poll(done, st_out); if (!ps.ok() || done) { return ps; } clock.sleep_ms(10); } }
+        Status ks = process.kill_group(), ws = process.wait(st_out); return !ks.ok() ? ks : ws;
+    };
+    auto finish = [&](const std::string& id) {
+        bool done = false;
+        Status r;
+        while (!done && !g_stop) { if (!(r = process.poll(done, ended)).ok()) { return r; } if (!done) { clock.sleep_ms(options.poll_ms); } }
+        if (!done) { r = reap_child(ended, true); } return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
+    };
     // The fallback in place of `current`: started only when it is good.
     auto start_fallback = [&](const std::string& why) {
         bool fallback_good = false;
@@ -285,13 +298,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         why = "it could not be started: " + started.what;
         if (report(Step::ended, current)) return stopped(Step::ended);
     }
-    auto reap_child = [&](ExitStatus& st_out) -> Status {
-        lifeline.reset();
-        if (!process.running()) return Status{};
-        Status ks = process.kill_group(), ws = process.wait(st_out);
-        return !ks.ok() ? ks : ws;
-    };
-    while (why.empty() && !seen) {
+    while (why.empty() && !seen && !g_stop) {
         bool done = false, current_good_now = false;
         const std::int64_t now_ms = clock.now_ms();
         const bool timed_out = options.deadline_ms <= 0 || (now_ms >= start_ms && (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >= static_cast<std::uint64_t>(options.deadline_ms));
@@ -310,6 +317,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             if (report(Step::deadline, current)) return stopped(Step::deadline);
         } else clock.sleep_ms(options.poll_ms);
     }
+    if (g_stop) return reap_child(ended, true);
     if (!seen) {
         (void)reap_child(ended);
         Lock jlock; Status js;
@@ -356,10 +364,9 @@ int verb(const std::vector<std::string>& args) {
     const std::string word = n > 0 ? args[0] : "";
     Status s;
     if (word == "boot" && n == 2) {
-        Lock service_lock;
-        (void)durable_make_directory(args[1]);
-        (void)Lock::try_acquire(args[1] + "/service.lock", service_lock);
-        for (;;) {
+        g_stop = 0; std::signal(SIGTERM, on_stop_signal); std::signal(SIGINT, on_stop_signal); Lock service_lock;
+        (void)durable_make_directory(args[1]); (void)Lock::try_acquire(args[1] + "/service.lock", service_lock);
+        while (!g_stop) {
             std::uint64_t lsz = 0;
             if (file_size(args[1] + "/boot.log", lsz).ok() && lsz > (std::uint64_t(4) << 20)) {
                 std::string tail;
@@ -370,8 +377,8 @@ int verb(const std::vector<std::string>& args) {
             ExitStatus ended;
             s = launch(args[1], system_clock(), LaunchOptions{}, ended);
             std::fprintf(stderr, "nexus core boot: %s\n", s.ok() ? ("the core ended: " + describe(ended)).c_str() : s.what.c_str());
-            system_clock().sleep_ms(1000);
-        }
+            if (!g_stop) system_clock().sleep_ms(1000);
+        } return 0;
     } else if (word == "install" && n == 3) {
         std::string id;
         if ((s = install(args[1], args[2], id)).ok()) std::printf("installed %s as current; it starts at the launcher's next start\n", id.c_str());

@@ -115,11 +115,12 @@ The core alone (logic only; no Prax, no link), with its unit tests:
 The app for the simulator, or for a watch. CMake builds Swift with the Ninja and Xcode generators only. A device build
 is signed with `-DNEXUS_WATCH_TEAM=<identity>`, or ad hoc without one, which no watch installs.
 
-    cmake -S . -B build-watch-sim -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
+    # Legacy v1 watchOS app (pass -DNEXUS_V1_LEGACY=ON explicitly):
+    cmake -S . -B build-watch-sim -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
           -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
     cmake --build build-watch-sim        # build-watch-sim/watch/nexus.app
 
-    cmake -S . -B build-watch-device -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
+    cmake -S . -B build-watch-device -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
           -DCMAKE_OSX_ARCHITECTURES=arm64_32 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
 
 ## Tests

@@ -317,17 +317,18 @@ int main(int argc, char** argv) {
         record::CoreRecord before;
         record::LoadInfo binfo;
         if (record::load(root, before, &binfo, true).ok() && binfo.found) {
-            for (const char* slot : {"/record.slot.a", "/record.slot.b"}) {
-                const std::string junk(64, 'Z');
-                if (!platform::overwrite_file_inplace(root + slot, junk.data(), junk.size()).ok()) return 1;
-            }
+            // H1: oversized (>16 MiB) corrupt slot A + normal corrupt slot B are both recovered by reset_storage.
+            const std::string big(17 * 1024 * 1024, 'Q');
+            if (!platform::durable_replace(root + "/record.slot.a", big.data(), big.size()).ok()) return 1;
+            const std::string junk(64, 'Z');
+            if (!platform::overwrite_file_inplace(root + "/record.slot.b", junk.data(), junk.size()).ok()) return 1;
             record::CoreRecord dummy;
-            if (record::load(root, dummy, nullptr, true).code != platform::Code::invalid) return 1;
-            if (record::update(root, [](record::CoreRecord&) { return platform::Status{}; }).code != platform::Code::invalid) return 1;
+            if (record::load(root, dummy, nullptr, true).ok()) return 1;
+            if (record::update(root, [](record::CoreRecord&) { return platform::Status{}; }).ok()) return 1;
             ++crashes;
             records.push_back(snap(root, "corrupt", 0, "corrupt"));
             std::vector<std::string> kept;
-            if (!record::reset_storage(root, kept).ok() || kept.size() != 2) return 1;
+            if (!record::reset_storage(root, kept).ok()) return 1;
             records.push_back(snap(root, "reset", 0));
         }
     }

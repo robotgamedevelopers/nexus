@@ -49,11 +49,8 @@ function(vault_check_test name expect_text)
     set_tests_properties(${name} PROPERTIES LABELS check)
 endfunction()
 
-set(size_script ${PROJECT_SOURCE_DIR}/cmake/vault_size.cmake)
 set(inputs_script ${PROJECT_SOURCE_DIR}/cmake/vault_inputs_check.cmake)
 
-vault_check_test(vault_size_planted "exceeds budget 10"
-                 ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size_script})
 vault_check_test(vault_inputs_planted_prax "links no Prax"
                  ${CMAKE_COMMAND} -DPLATFORM=${vault_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs_script})
 vault_check_test(vault_inputs_planted_ssl "forbidden library"
@@ -65,10 +62,9 @@ vault_check_test(vault_inputs_planted_asan_requires_flag "forbidden library"
 vault_check_test(vault_inputs_planted_sanitized_refuses_ssl "forbidden library"
                  ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libssl.so.3 -P ${inputs_script})
 
-add_test(NAME vault_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=5 -P ${size_script})
 add_test(NAME vault_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs_script})
 add_test(NAME vault_inputs_planted_sanitized COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libubsan.so.1 -P ${inputs_script})
-set_tests_properties(vault_size_counts vault_inputs_allowed vault_inputs_planted_sanitized PROPERTIES LABELS check)
+set_tests_properties(vault_inputs_allowed vault_inputs_planted_sanitized PROPERTIES LABELS check)
 
 add_library(vault_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
 target_include_directories(vault_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/include)

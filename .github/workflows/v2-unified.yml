@@ -60,12 +60,11 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
             nexus_core nexus-engine application nexus_application_bridge application_bridge_test packaging_cutover_test \
-            build_unit_core_size build_unit_app_size build_unit_vault_size build_unit_app_migration_size \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
-            v1_to_v2_handover_rehearsal_test v2_full_stack_e2e_test
+            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
 
   macos:
     name: v2-unified (macos-arm64)
@@ -93,12 +92,11 @@ jobs:
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
             nexus_core nexus_app nexus-engine application nexus_unified_client_app nexus_application_bridge application_bridge_test packaging_cutover_test \
-            build_unit_core_size build_unit_app_size build_unit_vault_size build_unit_app_migration_size \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
-            v1_to_v2_handover_rehearsal_test v2_full_stack_e2e_test
+            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+            -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
 
   # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
   # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.

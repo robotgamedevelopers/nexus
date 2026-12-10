@@ -11,14 +11,14 @@ with the iOS targets (`rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 (policy/native, Rust) needs:
 
 ```sh
-# The simulator, where the tests run (an iOS simulator runtime: xcodebuild -downloadPlatform iOS)
-cmake -S . -B build-ios-sim -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+# Legacy v1 iOS app — simulator, where the tests run (for v2 core cross-compile, configure core/ directly: cmake -S core ...)
+cmake -S . -B build-ios-sim -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-ios-sim -j "$(sysctl -n hw.ncpu)"
 ctest --test-dir build-ios-sim -j "$(sysctl -n hw.ncpu)"
 
-# Devices (arm64)
-cmake -S . -B build-ios -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+# Legacy v1 iOS app — devices (arm64)
+cmake -S . -B build-ios -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-ios -j "$(sysctl -n hw.ncpu)"
 ```
