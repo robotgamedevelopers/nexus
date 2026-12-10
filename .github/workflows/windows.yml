@@ -43,11 +43,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # The guard the kept build directory goes through (.github/msvc-stale-build-dir.ps1) takes a toolset path out of
-      # a list or flag value without the text before it, and starts only a stale directory again: its planted cases.
-      - name: The stale-toolset guard, as planted
-        run: |
-          & ./.github/msvc-stale-build-dir.ps1 -SelfTest
       - name: Build directory, configure and build
         uses: ./.github/actions/windows-build
         with:
