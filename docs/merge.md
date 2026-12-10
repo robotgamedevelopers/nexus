@@ -30,7 +30,15 @@ sessions. Both stop a busy tab and archive it at once.
    new session with it (two steps, which a restart settles if the server stopped between them, so none is given
    twice), and go there once it can take them, after its opening. A merge that fails gives them back to their
    sessions, and says so. The only wait left is the person's own doing: while the new session is archived, a session
-   holding messages stays open until it is loaded back, and the new session says so.
+   holding messages stays open until it is loaded back, and the new session says so. Only its archive waits: its work
+   is stopped at once all the same (the coordinator, under "when the user says do it, we do it"; Johnny's review of
+   #1293), and a turn begun in it meanwhile is stopped at the next pass. A stopped turn is never started again: if the
+   merge fails, the failure names each session whose work it stopped and says that work does not start again by
+   itself, and the queue /merge's stop dropped is queued again in each session that came back. A turn open when it was
+   stopped stays open in the archived session's record (its harness's end never comes, its driver ended), and so may a
+   continuation; neither resumes, since an archived session has no driver and loading it back (Command-L) clears both,
+   listing the continuation as unsent. File jobs (nexus's own, not the driver's) run to their end, as with a single
+   `/close`.
    Until the merged session's opening has gone out, a prompt the person sends it waits (shown where it was sent) and
    goes after the opening, in order (the mark that it went rides in the same step as its sending, and a restart sends
    what had not gone, each once); another AI's message or a wake for the AI waits too. If the new session is archived
@@ -135,15 +143,19 @@ session, so the merge completes as above.
   /close all's included, is never taken up again.
 - `models/Merge.tla` is the specification: a merge stops a busy session before it archives it, so no archived
   session's work runs on (`StoppedBeforeArchived`), the server's pass never leaves a merge waiting on a session at
-  work (`BusyNeverWaited`, an action property; /close all too), a merge's Waiting always ends under the server's pass
-  unless the person keeps its new session archived (`WaitingEnds`, liveness, `models/MergeLive.cfg`), the pass reads
+  work, held messages or not (`BusyNeverWaited`, an action property; /close all too), the work of a session whose
+  archive waits for its held messages is stopped all the same (`BusyStopped`, liveness, as a pass that leaves it
+  running changes nothing; `models/MergeHeldWait.cfg` starts there, since this model's messages never reach it), a
+  merge's Waiting always ends under the server's pass unless the person keeps its new session archived
+  (`WaitingEnds`, liveness, `models/MergeLive.cfg`); a session's child agents and background programs are not model
+  state, and the unit and functional tests check the stop ends them; the pass reads
   every session
   (`CompactAfterAll`), one loaded back is never archived again (`LoadedBackStays`), held messages move and are
   never lost (`MailKept`) nor held twice, a crash between a move's two steps included (`NoDoubleMail`), one pass (`OnePass`), none for /close all (`NoPassForCloseAll`), the opening goes out exactly
   when a merge is done (`OpenedOnlyDone`), no turn before it (`NoTurnBeforeOpening`), and a failure gives every session
   back (`FailedRestored`); each has a reversed witness (`models/witnesses/WMerge*.cfg`: `WMergeNoStop` archives a
   busy session unstopped, `WMergeWait` and `WMergeWaitLive` wait for it as the 12-08 design did, `WMergeCloseWait`
-  has /close all wait for it as it did until 2026-12-10). `tests/sync/merge_walk.cpp`
+  has /close all wait for it as it did until 2026-12-10, `WMergeHeldRun` leaves it running while its archive waits). `tests/sync/merge_walk.cpp`
   drives the real hub over a store in memory (several merges, sessions archived by the person, prompts to the new
   session, restarts as a new hub over the same store) and writes traces TLC checks against it
   (`models/MergeTrace.tla`; a walk whose stop is lost, `--faulty-nostop`, is rejected). Unit tests: `tests/sync/merge_test.cpp`; the entry's time: `store_unit_entry_time`

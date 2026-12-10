@@ -273,7 +273,7 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
     info.clean = true;
     const SessionId made = store_.nextId();
     MergeState state{merge::Run(sources, closeAll), made, 0, 0, {}, {}, mergeKey(ai, made, closeAll, sources),
-                     action.session, {}, {}, {}, false};
+                     action.session, {}, {}, {}, false, {}, {}, {}};
     state.labels = std::move(labels);
     // Its record first: a server that stops anywhere after it takes the merge up again (resumeMerges).
     if (!mergeRecord(state, kWaiting)) return refuse(command + " could not start: the store did not take its record.");
@@ -486,26 +486,41 @@ bool Hub::serveMerges() {
     return changed;
 }
 
-// Archive source `id`, stopped first when it is at work (mergeBusy); the archive then ends its driver, and with it
-// every program it started, as any archive does. /merge stops it with the blank slate's stop (blankSession): its turn,
-// child agents and background work ended, its queue dropped, since its sources are merged. /close all stops it as a
-// single /close archive does (sync::closeActions: the plain stop, Command-Escape's, then the archive), so its queue is
-// kept in the archived session (Glenn, 2026-12-10: "Make /close all do the same thing as /close."). Neither stops the
-// AI itself: the new session remains.
-bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
-    if (mergeBusy(id)) {
-        if (!m.run.fresh()) {
-            (void)blankSession(id, ai);
-        } else if (responder_ != nullptr) {
-            std::string failed;
-            const auto changes = responder_->stop(id);
-            const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
-            responder_->sent(id, ok);
-            if (!ok) logQuiet(id, ai, "close all: the stop was not stored: " + failed);
-            refresh(id);
-        }
-        logQuiet(id, ai, "merge: stopped, to be archived into session " + std::to_string(m.made));
+// Stop source `id`'s work when it is at work (mergeBusy); `always`: even a turn stopped before (the archive follows).
+// /merge stops it with the blank slate's stop (blankSession): its turn, child agents and background work ended, its
+// queue dropped, since its sources are merged; what it dropped is kept, and a failed merge gives it back (mergeFailed).
+// /close all stops it as a single /close archive does (sync::closeActions: the plain stop, Command-Escape's), its
+// queue kept (Glenn, 2026-12-10: "Make /close all do the same thing as /close."). Neither stops the AI itself: the new
+// session remains. A source whose archive waits for its held messages is stopped all the same: only the archive waits
+// (Glenn: "when the user says do it, we do it"); once per turn, so a stop already sent is not sent on every pass.
+void Hub::mergeStop(const std::string& ai, MergeState& m, SessionId id, bool always) {
+    const auto* s = store_.find(id);
+    if (s == nullptr || !mergeBusy(id)) {
+        m.stopping.erase(id);
+        return;
     }
+    if (const auto it = m.stopping.find(id); !always && it != m.stopping.end() && it->second == s->driver.nextTurn) return;
+    m.stopping[id] = s->driver.nextTurn;
+    m.stopped.insert(id);
+    if (!m.run.fresh()) {
+        auto& dropped = m.dropped[id];
+        dropped.insert(dropped.end(), s->queue.begin(), s->queue.end());
+        (void)blankSession(id, ai);
+    } else if (responder_ != nullptr) {
+        std::string failed;
+        const auto changes = responder_->stop(id);
+        const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+        responder_->sent(id, ok);
+        if (!ok) logQuiet(id, ai, "close all: the stop was not stored: " + failed);
+        refresh(id);
+    }
+    logQuiet(id, ai, "merge: its work stopped, for the merge into session " + std::to_string(m.made));
+}
+
+// Archive source `id`, its work stopped first (mergeStop, after its held messages moved, so no restart comes between
+// the stop and the archive); the archive then ends its driver, and with it every program it started, as any archive
+// does. File jobs (nexus's own, not the driver's) run to their end, as with a single /close.
+bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
     // Messages held for it move to the new session, where they go once it can take them (after its opening): first
     // the copy there (its entry and its held receipt, one step), then the mark that it moved, so a crash between leaves
     // it held in both places at most, and the move done again finds the copy made.
@@ -538,6 +553,7 @@ bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::
         held_.push_back(HeldMail{m.made, h.id, h.prompt});
         refresh(m.made);
     }
+    mergeStop(ai, m, id, true);
     // Which sessions the merge archived is kept once the archive is committed (mergeNoteClosed): one found open again
     // after a restart was loaded back.
     if (!closeSession(internal(ActionKind::Close, id, std::string(kArchiveClose)), why, std::string())) return false;
@@ -567,7 +583,10 @@ bool Hub::mergeStep(const std::string& ai) {
         std::map<SessionId, std::string> waits;
         const merge::Effects effects = m.run.tick([&](SessionId id) {
             std::string w = mergeWait(id);
-            if (!w.empty()) waits[id] = std::move(w);
+            if (!w.empty()) {
+                mergeStop(ai, m, id, false);        // only the archive waits; the work does not
+                waits[id] = std::move(w);
+            }
             return waits.contains(id);
         });
         for (const SessionId id : effects.archive) {
@@ -900,6 +919,26 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
         for (std::size_t i = 0; i < gone.size(); ++i) text += (i ? ", " : " ") + gone[i];
         text += ".";
     }
+    // The work it stopped stays stopped (a stopped turn is not started again), so no session is said to be as it was;
+    // the queue /merge's stop dropped is given back to each session that is open again (Johnny's review of #1293).
+    if (!m.stopped.empty()) {
+        text += " It had stopped the work in";
+        std::size_t i = 0;
+        for (const SessionId id : m.stopped) text += std::string(i++ ? ", " : " ") + merge::label(ai, id);
+        text += "; that work does not start again by itself.";
+    }
+    for (const auto& [id, prompts] : m.dropped) {
+        if (store_.find(id) == nullptr || prompts.empty()) continue;
+        for (const auto& prompt : prompts) {
+            std::string failed;
+            const auto changes = responder_ != nullptr ? responder_->queue(id, prompt)
+                                                       : std::vector<SessionChange>{SessionChange{nullptr, prompt}};
+            const bool ok = storeCommit(id, changes, std::string(), 0, &failed);
+            if (responder_ != nullptr) responder_->sent(id, ok);
+        }
+        refresh(id);
+        text += " The prompts queued in " + merge::label(ai, id) + " are queued there again.";
+    }
     // Prompts the person sent the new session before its opening: sent there now when it is open (below); when it is
     // not, never sent, and said here word for word, so nothing is lost silently.
     if (!madeOpen) {
@@ -984,7 +1023,7 @@ void Hub::resumeMerges() {
         if (merges_.contains(parsed->ai)) continue;
         const bool cleared = store_.applied(freshKey(parsed->ai, parsed->made)) != 0;
         const bool fresh = parsed->closeAll || cleared;
-        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, key, 0, {}, {}, {}, false};
+        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, key, 0, {}, {}, {}, false, {}, {}, {}};
         for (const SessionId id : parsed->sources) state.labels.push_back(merge::label(parsed->ai, id));
         state.run.restarted();
         // Archived by the merge and open again: loaded back by the person, left out and never archived again.

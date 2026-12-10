@@ -99,11 +99,17 @@ public:
         sends.push_back({id, prompt});
         return {SessionChange{nullptr, prompt}};
     }
-    // A plain stop (/close all's, as a single /close's): the turn ends; lost in the faulty walk.
-    std::vector<SessionChange> stop(SessionId) override {
-        if (faulty_) return {};
-        return {SessionChange{nullptr, {}, DriverState{}}};
+    // A plain stop (/close all's, as a single /close's), as Supervisor::stop makes it: a turn about to begin (its
+    // prompt waiting for the driver) is cancelled; a turn open stays open until its done. Lost in the faulty walk.
+    std::vector<SessionChange> stop(SessionId id) override {
+        const StoredSession* s = store != nullptr ? store->find(id) : nullptr;
+        if (faulty_ || s == nullptr || s->driver.openTurn != 0 || s->driver.waiting.empty()) return {};
+        DriverState d = s->driver;
+        d.waiting.erase(d.waiting.begin());
+        d.waitingGoals.clear();
+        return {SessionChange{nullptr, {}, d}};
     }
+    const MemoryStore* store = nullptr;
     std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state) override {
         if (faulty_) return {};
         return Responder::blankSlate(id, queued, state);
@@ -129,6 +135,7 @@ std::string set(const std::set<std::size_t>& ids) {
 class Walk {
 public:
     Walk(std::uint64_t seed, bool faulty) : rng_{seed * 2654435761u + 1}, ai_(faulty) {
+        ai_.store = &store_;
         hub_ = newHub();
         if (!apply(ActionKind::Create, 0, {}, "bea")) fail("no session made for bea");
         bea_ = store_.ids().back();

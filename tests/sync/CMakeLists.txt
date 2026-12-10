@@ -568,13 +568,15 @@ endforeach()
 # restarts, every invariant and BusyNeverWaited; under the server's pass, a merge never waits forever (MergeLive.cfg,
 # WaitingEnds); a reversed witness per bug class (a busy session archived without its stop: StoppedBeforeArchived; a
 # busy session waited for, the 12-08 design: BusyNeverWaited, and WaitingEnds under fairness; /close all waiting, as
-# it did until 2026-12-10: BusyNeverWaited; the pass before every
+# it did until 2026-12-10: BusyNeverWaited; a busy session left running while its archive waits for held messages,
+# from HeldWaitInit (MergeHeldWait.cfg): BusyStopped; the pass before every
 # session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass: OnePass; a
 # summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening; the pass's session
 # archived by the person bringing archived sessions back: PassArchivedRevivesNothing); the hub's walks (merge_walk)
 # checked against the spec, and a walk whose stop of a busy session is lost rejected.
 tlc_test(tlc_merge Merge Merge.cfg pass)
 tlc_test(tlc_merge_live Merge MergeLive.cfg pass)
+tlc_test(tlc_merge_held_wait Merge MergeHeldWait.cfg pass)
 foreach(witness NoStop:StoppedBeforeArchived Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
                 ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening Rearchive:LoadedBackStays DropMail:MailKept
                 NoDedupe:NoDoubleMail Revive:PassArchivedRevivesNothing)
@@ -587,6 +589,7 @@ endforeach()
 tlc_test(tlc_merge_witness_wait Merge witnesses/WMergeWait.cfg action PROPERTY BusyNeverWaited)
 tlc_test(tlc_merge_witness_close_wait Merge witnesses/WMergeCloseWait.cfg action PROPERTY BusyNeverWaited)
 tlc_test(tlc_merge_witness_wait_live Merge witnesses/WMergeWaitLive.cfg liveness)
+tlc_test(tlc_merge_witness_held_run Merge witnesses/WMergeHeldRun.cfg liveness)
 foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 2 to 7, 11, 12 and 39 walk a crash mid-move
     tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
              DATA MergeTraceData SEED ${seed} STEPS 400)

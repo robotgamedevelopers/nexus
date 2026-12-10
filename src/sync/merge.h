@@ -1,8 +1,9 @@
 // /merge (docs/merge.md): every tab of one AI made one session. Typed in any of the AI's tabs, it archives all of the
 // AI's sessions (never deletes them: a load undoes it), opens one new session marked by a light blue "Merging" bubble,
-// waits for each session's live turn to end (never stopping one, never asking), interleaves every session's
-// transcript by time into one stream with each line attributed as <ai>.<session id>, and runs one summary pass over
-// that whole stream on the AI's own harness and account. The new session starts at the highest model and effort
+// stops each session at work first and archives it at once (never waiting for its turn, never asking; Glenn,
+// 2026-12-10: "Yes it should stop."), interleaves every session's transcript by time into one stream with each line
+// attributed as <ai>.<session id>, and runs one summary pass over that whole stream on the AI's own harness and
+// account. The new session starts at the highest model and effort
 // found among the sessions merged (a per-harness ranking kept as data: policy config "merge"), opens with the summary,
 // and goes on in that tab. A merge that fails says so in the new session and loads the archived sessions back.
 //

@@ -284,11 +284,21 @@ public:
     bool admitted() const override { return admit; }
     std::string catalog(const SessionInfo&) const override { return catalogJson; }
     std::string catalogJson;
-    // A plain stop (a single /close's, Command-Escape's): the turn ends, the queue stays.
+    // A plain stop (a single /close's, Command-Escape's), as Supervisor::stop makes it: a turn open is stopped at the
+    // harness and stays open in the store until its done comes; a turn about to begin (its prompt waiting for the
+    // driver) is cancelled, its prompt no longer waiting; sub-agents or background work with no turn open get a stop
+    // at the harness, nothing stored. The queue stays. blankSlate is Responder::blankSlate over this, as
+    // Supervisor::blankSlate is over Supervisor::stop: a continuation is dropped only with no turn open.
     std::vector<SessionChange> stop(SessionId id) override {
         stops.push_back(id);
-        return {SessionChange{nullptr, {}, DriverState{}}};
+        const StoredSession* s = store != nullptr ? store->find(id) : nullptr;
+        if (s == nullptr || s->driver.openTurn != 0 || s->driver.waiting.empty()) return {};
+        DriverState d = s->driver;
+        d.waiting.erase(d.waiting.begin());
+        d.waitingGoals.clear();
+        return {SessionChange{nullptr, {}, d}};
     }
+    const MemoryStore* store = nullptr;
     std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) override {
         why.clear();
         return {};
@@ -320,15 +330,30 @@ void set(Hub& hub, SessionId id, const std::string& model, const std::string& ef
     CHECK(hub.commit(id, {infoChange(info)}));
 }
 
+// A store in memory that can refuse the archive of one session (a store that failed mid-merge).
+class Store : public MemoryStore {
+public:
+    bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client, std::uint64_t num,
+                std::string* why) override {
+        if (id == refuseArchive &&
+                std::any_of(changes.begin(), changes.end(), [](const SessionChange& c) { return c.archive; })) {
+            if (why != nullptr) *why = "the store refused the archive";
+            return false;
+        }
+        return MemoryStore::commit(id, changes, client, num, why);
+    }
+    SessionId refuseArchive = 0;
+};
+
 struct Fixture {
     Ai ai;
-    MemoryStore store;
+    Store store;
     Limits lim;
     std::unique_ptr<Hub> owned;
     std::uint64_t now = kT0;
     Hub* h = nullptr;
     Hub& hub;
-    explicit Fixture(Limits limits = {}) : lim(limits), owned(make()), h(owned.get()), hub(*h) {}
+    explicit Fixture(Limits limits = {}) : lim(limits), owned(make()), h(owned.get()), hub(*h) { ai.store = &store; }
     std::unique_ptr<Hub> make() {
         auto next = std::make_unique<Hub>(store, lim, &ai, [] { return std::string(); });
         next->goalsWith([this] { return now; });
@@ -1325,9 +1350,120 @@ void entries_carry_their_time() {
     CHECK(s->entryMs.size() == s->transcript.size() && !s->entryMs.empty() && s->entryMs.back() == kT0);
 }
 
+// Johnny's review of #1293, 2: the stop is committed before the archive, and a stopped turn cannot be un-stopped; but
+// a failed archive never loses the queue the stop dropped (it is given back to its session), and the failure never
+// says the session came back as it was: it names the sessions whose work the merge stopped.
+void hub_failed_archive_gives_the_queue_back() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session();
+    f.prompt(two, "long work");                                // its turn runs
+    Action q;
+    q.kind = ActionKind::Queue;
+    q.session = two;
+    q.text = "after that";
+    CHECK(f.hub.apply(q));
+    f.store.refuseArchive = two;
+    f.prompt(one, "/merge");
+    CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "failed");
+    CHECK(f.store.find(two) != nullptr && f.store.find(one) != nullptr);              // back
+    CHECK(f.store.find(two) && f.store.find(two)->queue.size() == 1 && f.store.find(two)->queue.front() == "after that");
+    std::string said;
+    for (const SessionId id : f.store.ids())
+        for (const auto& e : f.store.find(id)->transcript)
+            if (e->text.starts_with("The merge did not finish")) said = e->text;
+    CHECK(said.find("could not be archived") != std::string::npos);
+    CHECK(said.find("stopped the work in ada." + std::to_string(two)) != std::string::npos);
+}
+
+// Johnny's review of #1293, 3: what the real stop leaves behind. A turn open is stopped at the harness and stays open
+// in the store until its done, which an archived session's ended driver never sends; with a turn open the blank
+// slate's stop keeps a continuation too (blankDriverState). Neither ever resumes: an archived session has no driver,
+// and loading it back (Command-L) clears the open turn and the continuation and lists the continuation as unsent
+// (loadSession), never sending it. For /merge and /close all alike.
+void hub_stopped_open_turn_never_resumes() {
+    for (const bool closeAll : {false, true}) {
+        Fixture f;
+        const SessionId one = f.session(), two = f.session();
+        DriverState open;
+        open.openTurn = 5;
+        open.nextTurn = 6;
+        open.continuationPrompt = "go on with the release";
+        CHECK(f.hub.commit(two, {SessionChange{nullptr, {}, open}}));
+        CHECK(f.hub.setActivity(two, Activity::Busy, 1));
+        f.prompt(one, closeAll ? "/close all" : "/merge");
+        CHECK(f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{two}));
+        const auto kept = f.store.archivedSession(two);
+        CHECK(kept && kept->driver.openTurn == 5 && kept->driver.continuationPrompt == "go on with the release");
+        CHECK(std::find(f.ai.closedIds.begin(), f.ai.closedIds.end(), two) != f.ai.closedIds.end());   // no driver
+        const std::size_t sends = f.ai.sends.size();
+        Action load;
+        load.kind = ActionKind::Load;
+        load.session = two;
+        CHECK(f.hub.apply(load));
+        const auto* back = f.store.find(two);
+        CHECK(back && back->driver.openTurn == 0 && back->driver.continuationPrompt.empty());
+        for (std::size_t i = sends; i < f.ai.sends.size(); ++i) CHECK(f.ai.sends[i].first != two);    // nothing resumed
+        CHECK(back && back->transcript.back()->text.find("go on with the release") != std::string::npos);  // listed
+    }
+}
+
+// Johnny's review of #1293, 1: a busy source whose archive waits for its held messages (the new session archived, so
+// they cannot move yet) still has its work stopped at once; only the archive waits (the coordinator, under Glenn's
+// "when the user says do it, we do it"). Reached as the code reaches it: the server stops mid-move in the command's own
+// tick, the person archives the new session before the restarted server's pass, and a new message is held for the
+// source, which the person has set to work.
+void hub_stops_a_source_whose_archive_waits() {
+    Fixture f;
+    Action c;
+    c.kind = ActionKind::Create;
+    c.aiName = "bea";
+    CHECK(f.hub.apply(c));
+    const SessionId bea = f.store.ids().back();
+    const SessionId one = f.session(), two = f.session();
+    std::string why;
+    Hub::LedgerAsk duty;
+    duty.action = "duty";
+    duty.state = "off";
+    (void)f.hub.ledgerAsk(one, duty, why);
+    CHECK(!f.hub.sendBus(bea, nonce(1), "ada", "a note", "hello", {}, why).empty());
+    CHECK(holds(f.store, one));
+    f.hub.testCrashAfterMailCopy();
+    f.prompt(two, "/merge");                                   // the crash, between the copy and its mark
+    Hub& again = f.restart();
+    const auto* m = again.mergeOf("ada");
+    CHECK(m != nullptr);
+    if (!m) return;
+    const SessionId made = m->made;
+    Action close;
+    close.kind = ActionKind::Close;
+    close.session = made;
+    close.text = std::string(kArchiveClose);
+    CHECK(again.apply(close));                                 // the person archives the new session
+    CHECK(!again.sendBus(bea, nonce(2), "ada", "a note", "again", {}, why).empty());
+    Action work;
+    work.kind = ActionKind::Send;
+    work.session = one;
+    work.text = "work";
+    CHECK(again.apply(work));
+    CHECK(again.setActivity(one, Activity::Busy, 1));          // its turn runs
+    const std::size_t before = f.ai.stops.size();
+    (void)again.serveMerges();
+    CHECK(f.store.find(one) != nullptr && again.mergePhase("ada") == "waiting");    // its archive waits
+    CHECK(f.ai.stops.size() == before + 1 && f.ai.stops.back() == one);              // its work does not
+    CHECK(f.store.find(one) && f.store.find(one)->driver.waiting.empty());
+    (void)again.serveMerges();
+    CHECK(f.ai.stops.size() == before + 1);                    // once: no stop sent again for the same turn
+}
+
 } // namespace
 
 int main() {
+    std::fprintf(stderr, "- hub_stopped_open_turn_never_resumes\n");
+    hub_stopped_open_turn_never_resumes();
+    std::fprintf(stderr, "- hub_failed_archive_gives_the_queue_back\n");
+    hub_failed_archive_gives_the_queue_back();
+    std::fprintf(stderr, "- hub_stops_a_source_whose_archive_waits\n");
+    hub_stops_a_source_whose_archive_waits();
     std::fprintf(stderr, "- interleave_orders_by_time_and_attributes\n");
     interleave_orders_by_time_and_attributes();
     std::fprintf(stderr, "- within_trims_from_the_oldest_end\n");
