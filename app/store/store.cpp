@@ -500,18 +500,16 @@ Status Store::get_at(const std::string& kind, const std::string& key, std::uint6
     return Status::ok();
 }
 
-std::vector<WatchEvent> Store::poll_watches(std::uint64_t after_tx_seq, const WatchFilter& filter,
-                                            bool* out_truncated) const {
+Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
+                           const WatchFilter& filter) const {
     std::lock_guard<std::mutex> g(mu_);
+    out.clear();
     const bool truncated =
         (history_floor_seq_ > 0) &&
         (history_.empty() ? (after_tx_seq < seq_) : (after_tx_seq + 1 < history_floor_seq_));
-    if (out_truncated != nullptr) {
-        *out_truncated = truncated;
-    }
-    std::vector<WatchEvent> out;
     if (truncated) {
-        return out;
+        return Status::not_found("history truncated before seq " + std::to_string(history_floor_seq_) +
+                                 "; resync from get()");
     }
     for (const auto& h : history_) {
         if (h.tx_seq <= after_tx_seq) continue;
@@ -519,17 +517,6 @@ std::vector<WatchEvent> Store::poll_watches(std::uint64_t after_tx_seq, const Wa
         if (filter.matches(e)) {
             out.push_back(std::move(e));
         }
-    }
-    return out;
-}
-
-Status Store::poll_watches_checked(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
-                                   const WatchFilter& filter) const {
-    bool truncated = false;
-    out = poll_watches(after_tx_seq, filter, &truncated);
-    if (truncated) {
-        return Status::not_found("history truncated before seq " + std::to_string(history_floor_seq()) +
-                                 "; resync from get()");
     }
     return Status::ok();
 }

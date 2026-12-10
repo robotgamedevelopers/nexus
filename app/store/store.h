@@ -198,10 +198,8 @@ public:
                                       std::uint64_t after_tx_seq = 0, std::size_t limit = 1000) const;
     Status get_at(const std::string& kind, const std::string& key, std::uint64_t at_tx_seq,
                   std::optional<Record>& out) const;
-    std::vector<WatchEvent> poll_watches(std::uint64_t after_tx_seq, const WatchFilter& filter = {},
-                                         bool* out_truncated = nullptr) const;
-    Status poll_watches_checked(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
-                                const WatchFilter& filter = {}) const;
+    [[nodiscard]] Status poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
+                                      const WatchFilter& filter = {}) const;
 
     WatcherId watch(WatchFilter filter, WatchCallback cb);
     void unwatch(WatcherId id);

@@ -525,9 +525,11 @@ void test_watches_only_after_durability() {
     CHECK(Store::open(mem, "store", OpenOptions{}, s2).is_ok());
     s2->unwatch(w_cards);
     s2->unwatch(w_all);
-    const auto caught_up = s2->poll_watches(0, WatchFilter{"cards", "stream-"});
+    std::vector<WatchEvent> caught_up;
+    CHECK(s2->poll_watches(0, caught_up, WatchFilter{"cards", "stream-"}).is_ok());
     CHECK(caught_up.size() == 1 && caught_up[0].tx_seq == 1);
-    CHECK(s2->poll_watches(1, WatchFilter{}).empty());
+    std::vector<WatchEvent> after_one;
+    CHECK(s2->poll_watches(1, after_one, WatchFilter{}).is_ok() && after_one.empty());
     std::printf("  PASS test_watches_only_after_durability\n");
 }
 
@@ -1087,19 +1089,14 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
             CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "w", val); }).is_ok());
         }
         CHECK(s->history_floor_seq() > 1);
-        bool truncated = false;
-        (void)s->poll_watches(0, WatchFilter{}, &truncated);
-        CHECK(truncated);
         std::vector<WatchEvent> evs;
-        Status pst = s->poll_watches_checked(0, evs);
+        Status pst = s->poll_watches(0, evs);
         CHECK(pst.code() == Status::Code::NotFound);
         CHECK(pst.message().find("resync") != std::string::npos);
+        CHECK(evs.empty());
 
         // A caught-up watcher at seq() is NOT truncated.
-        truncated = true;
-        evs = s->poll_watches(s->seq(), WatchFilter{}, &truncated);
-        CHECK(!truncated && evs.empty());
-        CHECK(s->poll_watches_checked(s->seq(), evs).is_ok() && evs.empty());
+        CHECK(s->poll_watches(s->seq(), evs).is_ok() && evs.empty());
         CHECK(s->close().is_ok());
     }
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
