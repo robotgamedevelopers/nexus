@@ -439,6 +439,7 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
 }
 
 Status VaultStore::load_local_identity(std::string_view seat, PqIdentity& identity_out) const {
+    if (Status us = check_seat_usable(seat); !us.ok()) return us;
     if (!is_valid_seat_name(seat)) {
         return Status::fail(ErrorCode::invalid_argument, "invalid seat name", std::string(seat));
     }
@@ -486,8 +487,21 @@ std::vector<SeatRecord> VaultStore::list_seats() const {
     return out;
 }
 
+void VaultStore::mark_seat_unusable(std::string_view seat, std::string reason) {
+    unusable_seats_[std::string(seat)] = reason;
+    record_audit({"seat_unusable", std::string(seat), std::string(seat), "", {}, "refused", std::move(reason)});
+}
+
+Status VaultStore::check_seat_usable(std::string_view seat) const {
+    if (auto uit = unusable_seats_.find(seat); uit != unusable_seats_.end()) {
+        return Status::fail(ErrorCode::tampered_or_corrupt, "seat '" + std::string(seat) + "' is unusable: " + uit->second, std::string(seat));
+    }
+    return Status::success();
+}
+
 Status VaultStore::verify_seat_identity(std::string_view caller_ai, std::string_view target_seat,
                                         const PqIdentity& identity, SeatRecord* record_out) const {
+    if (Status us = check_seat_usable(target_seat); !us.ok()) return us;
     const SeatRecord* rec = find_seat(target_seat);
     if (!rec) {
         std::string known;
@@ -637,6 +651,7 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
                                       }),
                        pending_.end());
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)}, "stored", ""});
+        if (secret_observer_) secret_observer_(name, value);
         return Status::success();
     }
     if (ws.code == ErrorCode::io_error || ws.code == ErrorCode::lock_busy) {
@@ -649,6 +664,7 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
             }
         }
         if (!updated) pending_.push_back({std::string(seat), std::string(name), value, false});
+        if (secret_observer_) secret_observer_(name, value);
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)},
                       "held_pending_durability", ws.message});
         return Status::fail(ErrorCode::held_pending_durability,
@@ -673,6 +689,7 @@ Status VaultStore::flush_pending(const std::map<std::string, PqIdentity>& seat_k
         Status ws = upsert_seat_payload(item.seat, item.name, item.value, item.is_key_seed, kit->second, 256);
         if (ws.ok()) {
             if (flushed_out) ++(*flushed_out);
+            if (secret_observer_) secret_observer_(item.name, item.value);
             record_audit({"flush_pending", item.seat, item.seat, "", {item.name}, "flushed", ""});
         } else {
             last_err = ws;
@@ -753,6 +770,7 @@ Status VaultStore::list_secret_names(std::string_view caller_ai, std::string_vie
 Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_recovery_identity,
                               std::string_view new_pq_recipient, bool update_local_key,
                               const PqIdentity* new_identity) {
+    if (Status us = check_seat_usable(seat); !us.ok()) return us;
     const SeatRecord* rec = find_seat(seat);
     if (!rec) {
         return Status::fail(ErrorCode::unknown_seat, "unknown seat for rekey: " + std::string(seat), std::string(seat));
@@ -872,6 +890,11 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     cleanup_staged();
     std::filesystem::remove(intent_file_path(seat), ec);
     record_audit({"rekey_seat", rec->ai_name, rec->seat, owner_name(rec->owner), {new_pk.bech32}, "ok", ""});
+    if (secret_observer_ && new_identity) {
+        secret_observer_(std::string(seat) + ":seed", new_identity->seed);
+        secret_observer_(std::string(seat) + ":x25519_sk", new_identity->x25519_sk);
+        secret_observer_(std::string(seat) + ":mlkem_dk", new_identity->mlkem_dk);
+    }
     return Status::success();
 }
 
@@ -966,6 +989,9 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
 
     Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!sws.ok()) return sws;
+    if (secret_observer_) {
+        for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
+    }
 
     auto it = seats_.find(seat);
     auto prev_keys = it->second.minted_keys;
