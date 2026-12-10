@@ -221,7 +221,8 @@ bool names(const std::vector<std::string>& values) {
 
 std::string escape(const std::string& s) {
     std::string o;
-    for (unsigned char c : s) {
+    for (const char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c >= 0x21 && c < 0x7f && c != '\\') {
             o.push_back(static_cast<char>(c));
         } else {
