@@ -231,6 +231,28 @@ void noreply_forms() {
         CHECK(!names_guarded_address(id_with("12345+renamed-login@users.noreply.github.com", ""), login, g2, role2));
     }
 
+    // [#1331 review 9] Ids are numbers: leading zeros dropped on both sides, in every role alike.
+    {
+        std::string g3, role3;
+        CHECK(names_guarded_address(id_with("012345+x@users.noreply.github.com", ""), with_id, g3, role3) &&
+              role3 == "author");
+        CHECK(names_guarded_address(id_with("0000012345+x@users.noreply.github.com", ""), with_id, g3, role3));
+        CommitIdentity c = id_with("a@x", "");
+        c.committer.email = "012345+x@users.noreply.github.com";
+        CHECK(names_guarded_address(c, with_id, g3, role3) && role3 == "committer");
+        CHECK(names_guarded_address(id_with("a@x", "X <0012345+x@users.noreply.github.com>"), with_id, g3, role3) &&
+              role3 == "co-author");
+        const std::vector<std::string> padded = {"0012345+someone@users.noreply.github.com"};
+        CHECK(names_guarded_address(id_with("12345+x@users.noreply.github.com", ""), padded, g3, role3));
+        CHECK(names_guarded_address(id_with("a@x", "X <12345+x@users.noreply.github.com>"), padded, g3, role3));
+        CHECK(!names_guarded_address(id_with("0123456+x@users.noreply.github.com", ""), padded, g3, role3));
+        // An id of all zeros is 0, however many zeros.
+        const std::vector<std::string> zero = {"00+z@users.noreply.github.com"};
+        CHECK(names_guarded_address(id_with("0+q@users.noreply.github.com", ""), zero, g3, role3));
+        CHECK(names_guarded_address(id_with("000+q@users.noreply.github.com", ""), zero, g3, role3));
+        CHECK(!names_guarded_address(id_with("10+q@users.noreply.github.com", ""), zero, g3, role3));
+    }
+
     // An ordinary address is matched as itself only.
     CHECK(!names_guarded_address(id_with("1+someone@example.com", ""), {"someone@example.com"}, g, role));
 }

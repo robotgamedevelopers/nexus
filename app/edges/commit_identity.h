@@ -21,7 +21,8 @@
 //     0x00-0x20 and 0x7f removed. Author and committer emails must differ from each guarded address; a Co-authored-by
 //     value must not contain one anywhere. A GitHub noreply entry (login@users.noreply.github.com, with or without an
 //     "<id>+") stands for the login and matches both forms; an entry with an id also stands for that id, which GitHub
-//     credits to the account whatever login follows it, so any "<id>+...@users.noreply.github.com" matches. This rule
+//     credits to the account whatever login follows it, so any "<id>+...@users.noreply.github.com" matches; ids are
+//     compared as numbers, leading zeros dropped ("012345678+" is id 12345678; all zeros is 0), in every role. This rule
 //     is app/edges' own: the fleet's commit guards (tools/config/guard.go, nova-fleet) are separate code and are being
 //     brought level separately.
 //

@@ -125,15 +125,26 @@ std::string noreply_id(std::string_view a) {
     for (std::size_t i = 0; i < plus; ++i) {
         if (local[i] < '0' || local[i] > '9') return {};
     }
-    return std::string(local.substr(0, plus));
+    // One number, however it is written: leading zeros go (an id of all zeros is "0"), so "012345678+x" is id
+    // 12345678 as author, as committer and in a Co-authored-by alike.
+    std::string_view digits = local.substr(0, plus);
+    while (digits.size() > 1 && digits.front() == '0') digits.remove_prefix(1);
+    return std::string(digits);
 }
 
-// True when v (match form) holds "<id>+<anything>@users.noreply.github.com" for this id. Over-matching (digits before
-// the id, '<' inside the login) only refuses more.
+// True when v (match form) holds "<id>+<anything>@users.noreply.github.com" for this id (id without leading zeros, as
+// noreply_id gives it), the digits before the '+' read the way noreply_id reads them: leading zeros dropped. Any digits
+// before the id also match ("912345678+" holds "12345678+"): over-matching only refuses more.
 bool contains_noreply_id(const std::string& v, const std::string& id) {
-    const std::string needle = id + "+";
-    for (std::size_t at = v.find(needle); at != std::string::npos; at = v.find(needle, at + 1)) {
-        if (v.find(kNoreply, at + needle.size() + 1) != std::string::npos) return true;
+    for (std::size_t plus = v.find('+'); plus != std::string::npos; plus = v.find('+', plus + 1)) {
+        std::size_t start = plus;
+        while (start > 0 && v[start - 1] >= '0' && v[start - 1] <= '9') --start;
+        if (start == plus) continue;
+        std::string_view digits(v.data() + start, plus - start);
+        while (digits.size() > 1 && digits.front() == '0') digits.remove_prefix(1);
+        const bool same = digits == id ||
+                          (digits.size() > id.size() && digits.substr(digits.size() - id.size()) == id);
+        if (same && v.find(kNoreply, plus + 2) != std::string::npos) return true;
     }
     return false;
 }

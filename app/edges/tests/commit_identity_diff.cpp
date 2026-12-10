@@ -56,7 +56,8 @@ std::string git_path;
 
 // Runs argv with stdin from in_path (or /dev/null) and stdout and stderr into out_path; returns the exit status.
 int run(const std::vector<std::string>& argv, const std::string& in_path, const std::string& out_path,
-        const std::string& cwd) {
+        const std::string& cwd, const std::string& author_email = "a@example.org",
+        const std::string& committer_email = "c@example.org") {
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, in_path.empty() ? "/dev/null" : in_path.c_str(), O_RDONLY, 0);
@@ -64,8 +65,8 @@ int run(const std::vector<std::string>& argv, const std::string& in_path, const 
     posix_spawn_file_actions_adddup2(&fa, 1, 2);
     std::vector<std::string> env = {"PATH=/usr/bin:/bin", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1",
                                     "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C", "GIT_AUTHOR_NAME=A",
-                                    "GIT_AUTHOR_EMAIL=a@example.org", "GIT_COMMITTER_NAME=C",
-                                    "GIT_COMMITTER_EMAIL=c@example.org", "GIT_AUTHOR_DATE=1700000000 +0000",
+                                    "GIT_AUTHOR_EMAIL=" + author_email, "GIT_COMMITTER_NAME=C",
+                                    "GIT_COMMITTER_EMAIL=" + committer_email, "GIT_AUTHOR_DATE=1700000000 +0000",
                                     "GIT_COMMITTER_DATE=1700000000 +0000"};
     // posix_spawn has no portable chdir file action, so git gets -C where it needs a directory (cwd is a git repo).
     std::vector<std::string> args = argv;
@@ -139,7 +140,8 @@ struct Gen {
     // The guarded address (or the guarded id under some login), possibly cased, cut by folds or odd bytes.
     std::string address() {
         static const char* const logins[] = {"guarded-login", "renamed", "x", "other-person"};
-        std::string a = chance(3) ? std::string("4242+") + logins[pick(4)] + "@users.noreply.github.com" : kGuarded;
+        static const char* const ids[] = {"4242+", "04242+", "0004242+", "14242+", "424+"};
+        std::string a = chance(3) ? std::string(ids[pick(5)]) + logins[pick(4)] + "@users.noreply.github.com" : kGuarded;
         if (chance(3)) {
             for (char& c : a) {
                 if (chance(2)) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -185,6 +187,16 @@ struct Gen {
             default: return "Reviewed-by: R <" + address() + ">";
         }
     }
+    // An author or committer email: ordinary, the guarded address, or a noreply address whose id is 4242 written with
+    // or without leading zeros, or a near-miss id.
+    std::string ident_email() {
+        static const char* const emails[] = {"a@example.org", "guarded@example.com", "GUARDED@Example.COM",
+                                             "4242+x@users.noreply.github.com", "04242+y@users.noreply.github.com",
+                                             "0004242+Renamed@users.noreply.github.com",
+                                             "14242+x@users.noreply.github.com", "424+x@users.noreply.github.com",
+                                             "4242+x@example.com"};
+        return chance(2) ? "a@example.org" : emails[pick(sizeof(emails) / sizeof(emails[0]))];
+    }
     std::string message() {
         std::string m = "subject " + noise(6) + "\n";
         if (chance(3)) m += "\nbody " + noise(20) + "\n";
@@ -217,8 +229,8 @@ std::vector<std::string> parse_interpret(const std::string& out) {
 }
 
 // Whether git's value credits a guarded account. Written independently of the module's rule: the value with every
-// byte <= 0x20 and 0x7f dropped, lower-cased, holds the address, or holds "4242+" followed by a login of
-// [a-z0-9-] and "@users.noreply.github.com".
+// byte <= 0x20 and 0x7f dropped, lower-cased, holds the address, or holds a digit run that is 4242 as a number
+// (leading zeros allowed), '+', a login of [a-z0-9-] and "@users.noreply.github.com".
 bool names(const std::vector<std::string>& values) {
     for (const std::string& v : values) {
         std::string f;
@@ -227,13 +239,38 @@ bool names(const std::vector<std::string>& values) {
             if (u > 0x20 && u != 0x7f) f.push_back(static_cast<char>(std::tolower(u)));
         }
         if (f.find(kGuarded) != std::string::npos) return true;
-        for (std::size_t at = f.find("4242+"); at != std::string::npos; at = f.find("4242+", at + 1)) {
-            std::size_t k = at + 5;
+        // An id is the whole digit run before the '+', read as a number (leading zeros dropped): 4242 and only 4242.
+        for (std::size_t plus = f.find('+'); plus != std::string::npos; plus = f.find('+', plus + 1)) {
+            std::size_t start = plus;
+            while (start > 0 && std::isdigit(static_cast<unsigned char>(f[start - 1]))) --start;
+            std::size_t first = start;
+            while (first + 1 < plus && f[first] == '0') ++first;
+            if (start == plus || f.compare(first, plus - first, "4242") != 0 || plus - first != 4) continue;
+            std::size_t k = plus + 1;
             while (k < f.size() && (std::isalnum(static_cast<unsigned char>(f[k])) || f[k] == '-')) ++k;
-            if (k > at + 5 && f.compare(k, 25, "@users.noreply.github.com") == 0) return true;
+            if (k > plus + 1 && f.compare(k, 25, "@users.noreply.github.com") == 0) return true;
         }
     }
     return false;
+}
+
+// Whether an author or committer email (git's %ae/%ce) is a guarded account, written independently of the module:
+// the address itself (any case), or "<digits>+<login>@users.noreply.github.com" whose digits are 4242 as a number.
+bool ident_names(const std::string& email) {
+    std::string e;
+    for (char c : email) e.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (e == kGuarded) return true;
+    const std::string host = "@users.noreply.github.com";
+    const std::size_t plus = e.find('+');
+    if (plus == std::string::npos || e.size() <= host.size() || e.compare(e.size() - host.size(), host.size(), host) != 0) {
+        return false;
+    }
+    std::size_t first = 0;
+    for (std::size_t i = 0; i < plus; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(e[i]))) return false;
+    }
+    while (first + 1 < plus && e[first] == '0') ++first;
+    return plus - first == 4 && e.compare(first, 4, "4242") == 0;
 }
 
 std::string escape(const std::string& s) {
@@ -273,10 +310,13 @@ void run_batch(const fs::path& dir, std::uint64_t seed, long first, long count, 
     for (long i = 0; i < count; ++i) {
         Gen g(seed * 0x9E3779B97F4A7C15ull + static_cast<std::uint64_t>(first + i));
         msgs.push_back(g.message());
+        const std::string author_email = g.ident_email();
+        const std::string committer_email = g.ident_email();
         const std::string mp = (dir / ("m" + std::to_string(i))).string();
         write_file(mp, msgs.back());
         std::string sha;
-        if (run({git_path, "--git-dir=" + repo, "commit-tree", kEmptyTree, "-F", mp}, "", tmp, "") == 0) {
+        if (run({git_path, "--git-dir=" + repo, "commit-tree", kEmptyTree, "-F", mp}, "", tmp, "", author_email,
+                committer_email) == 0) {
             sha = read_file(tmp);
             while (!sha.empty() && (sha.back() == '\n')) sha.pop_back();
             if (sha.size() > 40) sha = sha.substr(sha.size() - 40);  // a warning may precede it on stderr
@@ -299,7 +339,7 @@ void run_batch(const fs::path& dir, std::uint64_t seed, long first, long count, 
     const std::string batch = read_file(tmp);
     run({git_path, "--git-dir=" + repo, "-c", "log.showSignature=false", "log", "--no-walk=unsorted", "--stdin",
          "--format=%xff%xfd%H%xff%xfe%(trailers:key=Co-authored-by,valueonly,unfold,separator=%xff%xfc)%xff%xfe"
-         "%(trailers:key=Co-authored-by,valueonly,separator=%xff%xfc)%xff%xfe"},
+         "%(trailers:key=Co-authored-by,valueonly,separator=%xff%xfc)%xff%xfe%ae%xff%xfe%ce%xff%xfe"},
         list_path, tmp, "");
     const std::string logged = read_file(tmp);
 
@@ -328,12 +368,13 @@ void run_batch(const fs::path& dir, std::uint64_t seed, long first, long count, 
     };
     struct LogRec {
         std::vector<std::string> unfolded, folded;
+        std::string ae, ce;
     };
     std::vector<std::pair<std::string, LogRec>> logs;
     for (const std::string& rec : split(logged, "\xff\xfd")) {
         const std::vector<std::string> f = split(rec, "\xff\xfe");
-        if (f.size() < 3 || f[0].size() != 40) continue;
-        logs.push_back({f[0], {split(f[1], "\xff\xfc"), split(f[2], "\xff\xfc")}});
+        if (f.size() < 5 || f[0].size() != 40) continue;
+        logs.push_back({f[0], {split(f[1], "\xff\xfc"), split(f[2], "\xff\xfc"), f[3], f[4]}});
     }
 
     for (long i = 0; i < count; ++i) {
@@ -354,7 +395,8 @@ void run_batch(const fs::path& dir, std::uint64_t seed, long first, long count, 
         for (auto& l : logs) {
             if (l.first == sha) lr = l.second;
         }
-        const bool git_named = names(interp) || names(lr.unfolded) || names(lr.folded);
+        const bool git_named = names(interp) || names(lr.unfolded) || names(lr.folded) || ident_names(lr.ae) ||
+                               ident_names(lr.ce);
         if (names(interp) != names(lr.unfolded)) ++t.git_views_disagree;  // divider handling differs; information
         if (git_named) ++t.git_names;
 
