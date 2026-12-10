@@ -589,9 +589,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         if (it->second.snap.config.account != cfg.account) {
             it->second.snap.credits.account_changed();
         }
-        it->second.snap.sign_in_held = false;
-        if (!it->second.snap.credits.out()) {
-            it->second.snap.driver_down = false;
+        if (it->second.snap.sign_in_held) {
+            it->second.snap.sign_in_held = false;
+            if (!it->second.snap.credits.out()) {
+                it->second.snap.driver_down = false;
+            }
         }
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
@@ -1147,6 +1149,9 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
+    if (!rt.snap.sign_in_held) {
+        return Status::refused("session is not held for sign-in");
+    }
 
     rt.snap.sign_in_held = false;
     rt.snap.turn_errored = false;
@@ -1162,9 +1167,11 @@ Status DriverSessionManager::resume_after_sign_in(const std::string& session_id,
 
     if (!rt.snap.driver_down && rt.snap.open_turn == 0) {
         if (!rt.snap.queue.empty()) {
-            std::string next_p = std::move(rt.snap.queue.front());
+            std::string next_p = rt.snap.queue.front();
+            Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
+            if (!os.is_ok()) return os;
             rt.snap.queue.pop_front();
-            return open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
+            return persist_session(rt.snap);
         }
         if (rt.snap.wake_pending) {
             return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);

@@ -4477,6 +4477,70 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
     CHECK(!mgr->session("s-signin")->sign_in_held);
     CHECK(!mgr->session("s-signin-sib")->sign_in_held);
     CHECK(mgr->submit_prompt("s-signin-sib", "resumed sibling prompt").is_ok());
+
+    // Guard 1 (Finding 2): driver_down=true with sign_in_held=false MUST NOT be cleared by
+    // resume_after_sign_in or account/account_home change in create_or_update_session!
+    SessionConfig dcfg;
+    dcfg.session_id = "s-down-not-signin";
+    dcfg.ai_name = "emma";
+    dcfg.harness = Harness::Mock;
+    dcfg.account = "acct-down-1";
+    dcfg.account_home = "/tmp/home-a";
+    dcfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(dcfg).is_ok());
+    CHECK(mgr->submit_prompt("s-down-not-signin", "work before crash").is_ok());
+    CHECK(mgr->handle_driver_crash("s-down-not-signin", "simulated crash").is_ok());
+    CHECK(mgr->session("s-down-not-signin")->driver_down);
+    CHECK(!mgr->session("s-down-not-signin")->sign_in_held);
+    CHECK(!mgr->resume_after_sign_in("s-down-not-signin", 7000ULL).is_ok());
+    CHECK(mgr->session("s-down-not-signin")->driver_down);
+    dcfg.account_home = "/tmp/home-b";
+    CHECK(mgr->create_or_update_session(dcfg).is_ok());
+    CHECK(mgr->session("s-down-not-signin")->driver_down);
+
+    // Guard 2 (Finding 3): failed open_turn_internal during resume_after_sign_in MUST NOT drop queued prompt!
+    struct ToggleFailHost final : public ProcessHost {
+        MockProcessHost inner;
+        bool fail_spawn = false;
+        Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                     std::unique_ptr<ProcessHandle>& out) override {
+            if (fail_spawn) return Status::failed("simulated spawn failure");
+            return inner.spawn(spec, preserve_fds, out);
+        }
+    };
+    st::MemFs fs2;
+    std::unique_ptr<st::Store> store2;
+    CHECK(st::Store::open(fs2, "/mem/drivers-signin-q", st::OpenOptions{}, store2).is_ok());
+    ToggleFailHost thost;
+    std::unique_ptr<DriverSessionManager> mgr2;
+    CHECK(DriverSessionManager::open(*store2, thost, "guid-signin-q", "/mem/home", mgr2).is_ok());
+    SessionConfig qcfg;
+    qcfg.session_id = "s-q";
+    qcfg.ai_name = "emma";
+    qcfg.harness = Harness::Mock;
+    qcfg.account = "acct-q";
+    qcfg.binary = "/bin/mock";
+    CHECK(mgr2->create_or_update_session(qcfg).is_ok());
+    // Turn 1 opens, queue a second prompt while turn 1 is open, then NoCredential + crash kills driver.
+    CHECK(mgr2->submit_prompt("s-q", "turn 1").is_ok());
+    CHECK(mgr2->submit_prompt("s-q", "precious queued prompt").is_ok());
+    CHECK(mgr2->session("s-q")->queue.size() == 1);
+    {
+        proto::Error nc;
+        nc.cause = "No creds"; nc.fix = "Sign in"; nc.turn = 1; nc.code = proto::ErrorCode::NoCredential;
+        thost.inner.enqueue_stdout_all(proto::encode_driver_message(nc));
+    }
+    CHECK(mgr2->poll_session("s-q", 0, 1000ULL).is_ok());
+    CHECK(mgr2->handle_driver_crash("s-q", "driver stopped while signed out").is_ok());
+    CHECK(mgr2->session("s-q")->sign_in_held);
+    CHECK(mgr2->session("s-q")->queue.size() == 1);
+    // Inject spawn failure during resume_after_sign_in -> prompt MUST remain at front of queue!
+    thost.fail_spawn = true;
+    CHECK(!mgr2->resume_after_sign_in("s-q", 2000ULL).is_ok());
+    CHECK(mgr2->session("s-q")->queue.size() == 1);
+    if (!mgr2->session("s-q")->queue.empty()) {
+        CHECK(mgr2->session("s-q")->queue.front() == "precious queued prompt");
+    }
 }
 
 

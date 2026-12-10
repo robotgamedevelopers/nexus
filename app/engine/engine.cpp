@@ -1604,31 +1604,9 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     }
 
     if (op == "driver.sign_in_complete") {
-        const std::string sid =
-            (obj.count("session_id") && obj.at("session_id").as_string()) ? *obj.at("session_id").as_string() : "";
-        const std::string acct =
-            (obj.count("account") && obj.at("account").as_string()) ? *obj.at("account").as_string() : "";
-        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
-        if (!sid.empty()) {
-            const auto st = drivers_->resume_after_sign_in(sid, now_ms);
-            pump_sync();
-            if (!st.is_ok()) {
-                return R"({"ok":false,"error":)" + jl::json_escape(st.message()) + "}";
-            }
-            return R"({"ok":true,"resumed":[)" + jl::json_escape(sid) + "]}";
-        }
-        if (!acct.empty()) {
-            const auto resumed = drivers_->clear_account_sign_in_hold(acct, now_ms);
-            pump_sync();
-            std::string arr = "[";
-            for (std::size_t i = 0; i < resumed.size(); ++i) {
-                if (i > 0) arr += ",";
-                arr += jl::json_escape(resumed[i]);
-            }
-            arr += "]";
-            return R"({"ok":true,"resumed":)" + arr + "}";
-        }
-        return R"({"ok":false,"error":"session_id or account is required"})";
+        // Fail closed until authenticated person caller identity lands (drivers.md C1);
+        // local authorized recovery uses /signin (/resume-sign-in) and account-change config updates.
+        return R"json({"ok":false,"error":"forbidden: driver.sign_in_complete requires authenticated person caller identity (see drivers.md C1)"})json";
     }
 
     if (op == "bus.status") {
