@@ -720,7 +720,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         CHECK(snap->mcp_wait_tool.find(live_secret) == std::string::npos);
         CHECK(snap->last_return_notice.find(live_secret) == std::string::npos);
         for (const auto& q : snap->queue) {
-            CHECK(q.find(live_secret) == std::string::npos);
+            CHECK(q.text.find(live_secret) == std::string::npos);
         }
         for (const auto& ti : snap->transcript) {
             CHECK(ti.text.find(reg_secret) == std::string::npos);
