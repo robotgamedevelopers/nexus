@@ -117,7 +117,8 @@ bool branch_is_protected(const std::string& raw_branch, const std::vector<std::s
 
 bool is_safe_remote_url(const std::string& url) {
     if (url.empty() || url[0] == '-') return false;
-    for (unsigned char c : url) {
+    for (char ch : url) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c <= 0x20 || c == 0x7f) return false;
     }
     if (url.find("::") != std::string::npos) return false;
