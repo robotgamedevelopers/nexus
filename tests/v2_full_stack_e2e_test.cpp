@@ -201,6 +201,19 @@ void run_whole_stack_3tier_e2e(
 
     // Spawn supervised `nexus-engine` (loading `application.dylib` / `application.so`) over L6 IPC,
     // lending a real descriptor across L6 SCM_RIGHTS!
+    // Seed authoritative A2 Store grant for rowan before spawning supervised nexus-engine (drivers.md C2).
+    {
+        std::filesystem::create_directories(base_dir + "/engine-state/store");
+        auto gfs = nexus::app::store::make_os_fs();
+        std::unique_ptr<nexus::app::store::Store> gstore;
+        nexus::app::store::OpenOptions gopts;
+        gopts.create_if_missing = true;
+        E2E_CHECK(nexus::app::store::Store::open(*gfs, base_dir + "/engine-state/store", gopts, gstore).is_ok());
+        E2E_CHECK(gstore->transact([](nexus::app::store::Transaction& tx) {
+            return tx.put("engine_grant", "rowan:registry.machine.add", nexus::app::store::Bytes{'1'});
+        }).is_ok());
+    }
+
     SpawnedEnginePeer eng1 = spawn_supervised_engine(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
 
@@ -481,6 +494,17 @@ void run_whole_stack_3tier_e2e(
     // Phase 5: Real Core Layer 4 SSP (AES-256-OCB3 UDP) Client <-> Server E2E
     // -------------------------------------------------------------------------
     const std::string ssp_state = base_dir + "/ssp-server-state";
+    {
+        std::filesystem::create_directories(ssp_state + "/store");
+        auto gfs = nexus::app::store::make_os_fs();
+        std::unique_ptr<nexus::app::store::Store> gstore;
+        nexus::app::store::OpenOptions gopts;
+        gopts.create_if_missing = true;
+        E2E_CHECK(nexus::app::store::Store::open(*gfs, ssp_state + "/store", gopts, gstore).is_ok());
+        E2E_CHECK(gstore->transact([](nexus::app::store::Transaction& tx) {
+            return tx.put("engine_grant", "rowan:registry.machine.add", nexus::app::store::Bytes{'1'});
+        }).is_ok());
+    }
     const std::string ready_file = base_dir + "/ssp.ready";
     cp::Process ssp_srv;
     {
