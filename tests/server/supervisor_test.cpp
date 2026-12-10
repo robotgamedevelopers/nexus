@@ -3797,6 +3797,81 @@ void testBlankSlateKeepsPeerMessagesWhole() {
     CHECK(s.state().waiting == std::vector<std::string>{note});
 }
 
+// The harness's own later work (Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for the
+// session being stopped, they are cleared on /stop"; "It means stop everything. The only thing not done is clearing
+// the context."): what a harness schedules or keeps running in its own process (Claude Code's session crons, /loop
+// wakeups, background tasks; the rpc harnesses' own) ends with that process. So the blank slate ends the driver at its
+// first idle point, quietly (no failed start, no notice), and the next prompt starts a fresh one with --resume of the
+// same harness session: the context survives. Idle at the stop: ended at once. Working: ended at the stopped turn's
+// done. A prompt the person typed after the stop goes to the fresh driver, never the old one. Nothing to end with no
+// driver running.
+void testBlankSlateEndsTheHarness() {
+    bool stopped = false;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    const auto session = [&](Supervisor& s) {
+        s.prompt("one", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Session{"s-1"}, kStart + 2);
+    };
+    // Idle.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        session(s);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(s.phase() == Phase::Idle);
+        stopped = true;
+        o = s.blankSlate(kStart + 4);
+        CHECK(ended(s, o) && s.retiring() && o.effects.empty());
+        o = s.exited("exited with status 0", kStart + 5);
+        CHECK(s.phase() == Phase::None && s.failedStarts() == 0 && o.commands.empty());
+        stopped = false;
+        o = s.prompt("two", kStart + 6);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        CHECK(hasArgs(o, {"--resume", "s-1"}));
+        o = s.message(Hello{1, "h"}, kStart + 7);
+        CHECK(sends(o, 2, "two"));
+    }
+    // Working: the stopped turn's done ends it; the person's prompt typed meanwhile waits for the fresh driver.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        session(s);
+        stopped = true;
+        o = s.blankSlate(kStart + 3);
+        CHECK(written(o) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
+        CHECK(s.phase() == Phase::Stopping);
+        stopped = false;
+        s.prompt("after", kStart + 4);
+        s.message(Settled{1, false}, kStart + 5);
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(ended(s, o) && s.retiring());
+        CHECK(written(o).empty());                       // nothing written to the old harness
+        o = s.exited("exited with status 0", kStart + 6);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        CHECK(hasArgs(o, {"--resume", "s-1"}));
+        o = s.message(Hello{1, "h"}, kStart + 7);
+        CHECK(sends(o, 2, "after"));
+    }
+    // No driver: nothing to end; the next start is as ever.
+    {
+        sync::DriverState known;
+        known.session = "s-1";
+        known.sessionAccount = "";
+        Output o;
+        Supervisor s(c, known, kStart, &o);
+        stopped = true;
+        o = s.blankSlate(kStart + 1);
+        CHECK(o.commands.empty() && s.phase() == Phase::None);
+        stopped = false;
+        o = s.prompt("x", kStart + 2);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && hasArgs(o, {"--resume", "s-1"}));
+        o = s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(sends(o, 1, "x"));                         // a fresh harness is never ended for an old stop
+    }
+}
+
 // The person's prompt leads after a stop (#1272: "Their prompt goes first and the held messages and wakes come after
 // it"), also when it arrives while the stopped turn still ends, and also when a step comes between the hub's end of the
 // stop and the prompt (writeNext waits for it): bo's message, held, follows it.
@@ -5111,6 +5186,7 @@ const Group kGroups[] = {
     {"blank_slate_drops_given_back_steers", testBlankSlateDropsGivenBackSteers},
     {"blank_slate_keeps_peer_messages_whole", testBlankSlateKeepsPeerMessagesWhole},
     {"person_leads_after_stop", testPersonLeadsAfterStop},
+    {"blank_slate_ends_the_harness", testBlankSlateEndsTheHarness},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},
