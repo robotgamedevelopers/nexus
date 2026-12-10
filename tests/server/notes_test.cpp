@@ -354,14 +354,25 @@ void overdueParts() {
     CHECK(!sync::receiptNames(id, "nw-e-") && !sync::receiptNames(id, "nw-e-3") && !sync::receiptNames(id, ""));
     CHECK(sync::receiptNames("nw-e-1", "nw-e-1") && !sync::receiptNames("nw-e-11", "nw-e-1"));
     const std::string prompt = sync::overduePrompt({a, b}, kT0 + 3 * 24 * 60 * kMin);
-    CHECK(has(prompt, "2 timed messages came due while you were away"));
-    CHECK(has(prompt, "[1 of 2] OVERDUE: due " + sync::utcTime(kT0 + kMin) + " (2d23h59m ago)\nNote from ada"));
-    CHECK(has(prompt, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago)\nNote from bo"));
+    const std::string set = "; set " + sync::utcTime(kT0) + ")";
+    CHECK(has(prompt, "2 timed messages came due while you were away or busy"));
+    CHECK(has(prompt, "[1 of 2] OVERDUE: due " + sync::utcTime(kT0 + kMin) + " (2d23h59m ago" + set +
+                      "\nNote from ada"));
+    CHECK(has(prompt, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago" + set +
+                      "\nNote from bo"));
     // The authors' words only inside their envelopes (BUS-1): the subject is in the envelope, never in nexus's line.
-    CHECK(!has(prompt, "ago), subject"));
+    CHECK(!has(prompt, set + ", subject"));
     const std::string shown = sync::overdueDisplay({a, b}, kT0 + 3 * 24 * 60 * kMin);
-    CHECK(has(shown, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago), from bo (id nw-e-2)"
-                     "\n\nTwo\n\nsecond"));
+    CHECK(has(shown, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago" + set +
+                     ", from bo (id nw-e-2)\n\nTwo\n\nsecond"));
+    // One overdue alone (re-63d6d9b1): its lateness and when it was set stated, with no "[1 of 1]" and no count.
+    const std::string one = sync::overduePrompt({b}, kT0 + 2 * 24 * 60 * kMin + 2 * kMin);
+    CHECK(has(one, "A timed message came due while you were away or busy"));
+    CHECK(has(one, "\n\nOVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d ago" + set + "\nNote from bo"));
+    CHECK(!has(one, "[1 of 1]") && !has(one, "timed messages came due"));
+    const std::string oneShown = sync::overdueDisplay({b}, kT0 + 2 * kMin + 90 * kMin);
+    CHECK(has(oneShown, "\n\nOVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (1h30m ago" + set +
+                        ", from bo (id nw-e-2)\n\nTwo\n\nsecond"));
 }
 
 void timers() {
@@ -1995,9 +2006,10 @@ void overdueWakesComeTogether() {
         g.serve();
         const std::string in = g.toDriver("ada");
         CHECK(count(in, "\"kind\":\"send\"") == 1);
-        CHECK(has(in, "4 timed messages came due while you were away"));
+        CHECK(has(in, "4 timed messages came due while you were away or busy"));
         CHECK(count(in, "] OVERDUE: due ") == 4);
-        CHECK(has(in, "[1 of 4] OVERDUE: due " + sync::utcTime(kT0 + 60 * kMin) + " (2d23h ago)"));
+        CHECK(has(in, "[1 of 4] OVERDUE: due " + sync::utcTime(kT0 + 60 * kMin) + " (2d23h ago; set " +
+                      sync::utcTime(kT0) + ")"));
         CHECK(has(in, "[2 of 4] OVERDUE: due " + sync::utcTime(kT0 + 90 * kMin)));
         CHECK(has(in, "[4 of 4] OVERDUE: due " + sync::utcTime(kT0 + 180 * kMin)));
         for (const char* part : {"First check", "Second check", "Third check", "From bo", "look at the build",
@@ -2037,6 +2049,45 @@ void overdueWakesComeTogether() {
         CHECK(count(in, "Note from ada, set for " + sync::utcTime(g.wall)) == 1);
         CHECK(!has(in, "OVERDUE"));
         g.done("ada");
+    }
+    // Busy for hours (re-63d6d9b1): one that came due in the turn comes alone at its end, saying how late it is and
+    // when it was set; two that came due in the next long turn come together, in one turn.
+    {
+        Rig g(shared, root, num);
+        const std::uint64_t start = kT0 + 5 * 24 * 60 * kMin;
+        g.wall = start;
+        g.prompt("ada", "a long job");
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "10m", "Alone", "still wanted?"), "Scheduled").empty());
+        g.wall = start + 3 * 60 * kMin;
+        g.serve();
+        CHECK(!has(g.toDriver("ada"), "Alone"));                     // never into the open turn
+        g.done("ada");
+        g.serve();
+        g.opened("ada");
+        std::string in = g.toDriver("ada");
+        CHECK(count(in, "\"kind\":\"send\"") == 2);
+        CHECK(has(in, "A timed message came due while you were away or busy"));
+        CHECK(has(in, "OVERDUE: due " + sync::utcTime(start + 10 * kMin) + " (2h50m ago; set " + sync::utcTime(start) +
+                      ")"));
+        CHECK(has(in, "Note from ada, set for " + sync::utcTime(start + 10 * kMin)) && has(in, "still wanted?"));
+        CHECK(!has(in, "[1 of 1]"));
+        g.done("ada");
+        g.serve();
+        g.prompt("ada", "another long job");
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "10m", "First late", "a"), "Scheduled").empty());
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "20m", "Second late", "b"), "Scheduled").empty());
+        g.wall += 5 * 60 * kMin;
+        g.serve();
+        g.done("ada");
+        g.serve();
+        g.opened("ada");
+        in = g.toDriver("ada");
+        CHECK(count(in, "\"kind\":\"send\"") == 4);
+        CHECK(has(in, "2 timed messages came due while you were away or busy"));
+        CHECK(has(in, "[1 of 2] OVERDUE: due ") && has(in, "[2 of 2] OVERDUE: due "));
+        CHECK(has(in, "First late") && has(in, "Second late"));
+        g.done("ada");
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.empty());
     }
     fs::remove_all(root);
 }
@@ -2084,6 +2135,7 @@ void timerThroughTheServer() {
         g.opened("ada");
         CHECK(count(g.toDriver("ada"), "Timer from ada") == 2);
         CHECK(count(g.toDriver("ada"), "due " + sync::utcTime(kT0 + 60 * kMin)) == 1);
+        CHECK(!has(g.toDriver("ada"), "OVERDUE"));                  // a timer's missed times are one delivery, as ever
         CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.at(0).due == kT0 + 210 * kMin);
         g.done("ada");
         notesBefore = readFile(root / "notes" / "notes");

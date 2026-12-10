@@ -3503,16 +3503,18 @@ bool Drivers::serveWakes(bool* changed) {
         for (const sync::Wake& w : ws) showWaiting(w.author, changed);
         if (changed) *changed = true;
     };
-    // One wake, as it always came.
+    // One wake, as it always came; one overdue alone says so, with how late it is and when it was set.
     const auto deliverOne = [&](const sync::Wake& w, sync::SessionId session) {
         std::string why;
-        const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
-                                                  : "Timer, due " + sync::utcTime(w.due) + ", every " +
-                                                        sync::durationText(w.every) + " (key " + w.key + ")") +
-                                    "\n\n" + w.subject + "\n\n" + w.body;
+        const bool late = sync::overdue(w, now);
+        const std::string display = late ? sync::overdueDisplay({w}, now)
+                                         : (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
+                                                         : "Timer, due " + sync::utcTime(w.due) + ", every " +
+                                                               sync::durationText(w.every) + " (key " + w.key + ")") +
+                                               "\n\n" + w.subject + "\n\n" + w.body;
         // Each delivery of a timer has a receipt of its own (sync::deliveryId), so the next one is not read as done.
-        const auto r = hub_->deliverNote(w.to, sync::deliveryId(w), w.author, display, sync::wakePrompt(w), &why,
-                                         w.session);
+        const auto r = hub_->deliverNote(w.to, sync::deliveryId(w), w.author, display,
+                                         late ? sync::overduePrompt({w}, now) : sync::wakePrompt(w), &why, w.session);
         if (hub_->failed()) return false;
         if (r != sync::Hub::NoteDelivery::NotNow) settle({w}, r, why, session);
         return true;

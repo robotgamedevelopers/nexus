@@ -420,19 +420,29 @@ bool receiptNames(const std::string& receipt, const std::string& id) {
 
 namespace {
 
-// "OVERDUE: due 2026-12-02T09:26:40Z (2d23h ago)": nexus's own words. The subject and text are its author's, so the
-// prompt gives them only inside the wake's own envelope (AGENTS.md, BUS-1); the transcript shows the subject here.
+// "OVERDUE: due 2026-12-02T09:26:40Z (2d23h ago; set 2026-12-01T18:00:00Z)": nexus's own words. The subject and text
+// are its author's, so the prompt gives them only inside the wake's own envelope (AGENTS.md, BUS-1); the transcript
+// shows the subject here.
 std::string overdueLine(const Wake& w, std::uint64_t now) {
     std::string late = durationText(now >= w.due ? now - w.due : 0);
     // Minutes are enough to say how late it is.
     if (const auto s = late.find_last_of("dhm"); s != std::string::npos && late.back() == 's') late.resize(s + 1);
-    return "OVERDUE: due " + utcTime(w.due) + " (" + late + " ago)";
+    return "OVERDUE: due " + utcTime(w.due) + " (" + late + " ago; set " + utcTime(w.posted) + ")";
 }
 
 std::string overdueHead(std::size_t n) {
-    return std::to_string(n) + " timed messages came due while you were away. nexus gives them here together, in one "
-           "turn, earliest first, each marked OVERDUE with the time it was due and how late it is, then its subject and "
-           "text as its author wrote them; weigh whether each is still wanted now.";
+    if (n == 1)
+        return "A timed message came due while you were away or busy. It is marked OVERDUE with the time it was due, how "
+               "late it is and when it was set, then its subject and text as its author wrote them; weigh whether it is "
+               "still wanted now.";
+    return std::to_string(n) + " timed messages came due while you were away or busy. nexus gives them here together, "
+           "in one turn, earliest first, each marked OVERDUE with the time it was due, how late it is and when it was "
+           "set, then its subject and text as its author wrote them; weigh whether each is still wanted now.";
+}
+
+// "[2 of 3] " before each of a batch's; nothing before one alone.
+std::string overdueIndex(std::size_t i, std::size_t n) {
+    return n == 1 ? std::string() : "[" + std::to_string(i + 1) + " of " + std::to_string(n) + "] ";
 }
 
 } // namespace
@@ -440,16 +450,15 @@ std::string overdueHead(std::size_t n) {
 std::string overduePrompt(const std::vector<Wake>& ws, std::uint64_t now) {
     std::string out = overdueHead(ws.size());
     for (std::size_t i = 0; i < ws.size(); ++i)
-        out += "\n\n[" + std::to_string(i + 1) + " of " + std::to_string(ws.size()) + "] " + overdueLine(ws[i], now) +
-               "\n" + wakePrompt(ws[i]);
+        out += "\n\n" + overdueIndex(i, ws.size()) + overdueLine(ws[i], now) + "\n" + wakePrompt(ws[i]);
     return out;
 }
 
 std::string overdueDisplay(const std::vector<Wake>& ws, std::uint64_t now) {
     std::string out = overdueHead(ws.size());
     for (std::size_t i = 0; i < ws.size(); ++i)
-        out += "\n\n[" + std::to_string(i + 1) + " of " + std::to_string(ws.size()) + "] " + overdueLine(ws[i], now) +
-               ", from " + ws[i].author + " (id " + ws[i].id + ")\n\n" + ws[i].subject + "\n\n" + ws[i].body;
+        out += "\n\n" + overdueIndex(i, ws.size()) + overdueLine(ws[i], now) + ", from " + ws[i].author + " (id " +
+               ws[i].id + ")\n\n" + ws[i].subject + "\n\n" + ws[i].body;
     return out;
 }
 
