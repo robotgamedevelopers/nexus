@@ -1140,11 +1140,27 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
+    auto format_starlark_retention = [&]() -> std::string {
+        const starlark::RetentionStats rs =
+            starlark_caps_ ? starlark_caps_->retention_stats() : starlark::RetentionStats{};
+        return "{\"dropped_audits\":" + std::to_string(rs.dropped_audits) +
+               ",\"dropped_traces\":" + std::to_string(rs.dropped_traces) +
+               ",\"dropped_jobs\":" + std::to_string(rs.dropped_jobs) +
+               ",\"audit_first_retained_seq\":" + std::to_string(rs.audit_first_retained_seq) + "}";
+    };
+
+    if (op == "engine.status" || op == "starlark.status") {
+        return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
+               ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
+               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+    }
+
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
         return "{\"ok\":true,\"who\":" + jl::json_escape(bus_->who()) +
-               ",\"delivery\":" + jl::json_escape(st) + "}";
+               ",\"delivery\":" + jl::json_escape(st) +
+               ",\"starlark_retention\":" + format_starlark_retention() + "}";
     }
 
     if (op == "store.put") {
