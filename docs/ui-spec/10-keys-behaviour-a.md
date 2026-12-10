@@ -146,7 +146,7 @@ holds a command.
 | Command-C or Control-C | Alt-C (mac mode on), Ctrl-C (off) | none | copy the AI selection (Build this, R237: for selections crossing text + image + text, rich clipboard gets reading-order text & images; plain text gets readable text with image description in place); copy cue once; repeats nothing | (fixed) |
 | drag; click on AI text | the same | none: a finger drag scrolls (R015) | select text (and spanned images); a click makes an AI selection and the prompt loses the focus | (fixed) |
 | double-click | the same | double tap | quote the paragraph or work group (10.17, R064); Build this (R237, #1098): double-clicking a displayed reply image quotes the actual picture into the draft, preserving existing draft and clipboard | (fixed) |
-| right-click on an image | the same | long press | Build this (R237, #1098): open context action `Copy Image` to copy original-resolution bytes to clipboard (fetching via `sync.blob` when remote from the AI) | (fixed) |
+| right-click on an image | the same | long press (1 s, configurable, default `1000 ms`) | Build this (R237, #1098): desktop opens context action `Copy Image`; touch long-press copies directly at original resolution (fetching via `sync.blob` when remote from the AI; moving or lifting early does nothing new) | (fixed) / touch threshold configurable |
 | click on a link | the same | tap | open an `http` or `https` link | (fixed) |
 
 Typing or pasting drops an AI selection. Starting a selection by key: 4.10.
