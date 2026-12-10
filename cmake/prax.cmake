@@ -97,14 +97,18 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # (prax::components_kit, which links the icons, prax::icons, publicly) and lib/terminal (prax::terminal). nexus's
     # targets link them by their fork names, and at this pin each name stands for the library it became, so a target is
     # written once for both pins. Same headers (pr/kit*.h, pr/terminal.h); the API changes they bring are in
-    # src/prax_compat.h. The flip (the plan's N8) renames the links and deletes these.
-    foreach(moved studio_kit:components_kit studio_terminal:terminal)
+    # src/prax_compat.h. The terminal's also links the shaper's selector (prax::text_select): upstream's terminal takes
+    # a shaper its caller makes (prax_compat.h praxTerminalCreate), where the fork's made its own. The flip (the plan's
+    # N8) renames the links and deletes these.
+    foreach(moved "studio_kit:components_kit" "studio_terminal:terminal,text_select")
         string(REPLACE ":" ";" moved "${moved}")
         list(GET moved 0 old_name)
-        list(GET moved 1 new_name)
+        list(GET moved 1 new_names)
+        string(REPLACE "," ";" new_names "${new_names}")
+        list(TRANSFORM new_names PREPEND "prax::")
         if(NOT TARGET prax::${old_name})
             add_library(nexus_prax_moved_${old_name} INTERFACE)
-            target_link_libraries(nexus_prax_moved_${old_name} INTERFACE prax::${new_name})
+            target_link_libraries(nexus_prax_moved_${old_name} INTERFACE ${new_names})
             add_library(prax::${old_name} ALIAS nexus_prax_moved_${old_name})
         endif()
     endforeach()
