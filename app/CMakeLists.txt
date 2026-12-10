@@ -260,6 +260,14 @@ if(NEXUS_UNIFIED_ENGINE)
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
 
+        add_executable(app_engine_fault_mode_test engine/engine_fault_mode_test.cpp)
+        target_link_libraries(app_engine_fault_mode_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_fault_mode_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_fault_mode_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_fault_mode_test COMMAND app_engine_fault_mode_test)
+        set_tests_properties(app_engine_fault_mode_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
         add_executable(app_engine_retention_status_test engine/engine_retention_status_test.cpp)
         target_link_libraries(app_engine_retention_status_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_retention_status_test PRIVATE ${app_warnings})

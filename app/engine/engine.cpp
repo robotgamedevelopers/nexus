@@ -869,6 +869,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     }
     const auto& obj = *parsed.as_object();
 
+    if (cap == "host_fault_mode") {
+        handled = true;
+        out_json = jl::json_escape(cfg_.fault_mode);
+        return true;
+    }
+
     if (cap == "sprint_store_get") {
         handled = true;
         const auto it = obj.find("key");
@@ -1499,6 +1505,11 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     const std::string& args_json,
     std::string& out_json,
     bool& handled) {
+    if (cap == "host_fault_mode") {
+        handled = true;
+        out_json = nexus::starlark::detail::json_escape(cfg_.fault_mode);
+        return true;
+    }
     if (!win_sync_) {
         handled = false;
         return false;

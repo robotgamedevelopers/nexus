@@ -525,8 +525,8 @@ bool CapabilityHost::dispatch(
             if (!policy_.host_grants) return deny("capability 'host_has_grant' is disabled");
         } else if (capability == "trace_emit") {
             if (!policy_.trace_emit) return deny("capability 'trace_emit' is disabled");
-        } else if (capability == "config_pin") {
-            if (!policy_.config_pin) return deny("capability 'config_pin' is disabled");
+        } else if (capability == "config_pin" || capability == "host_fault_mode") {
+            if (!policy_.config_pin) return deny("capability '" + capability + "' is disabled");
         } else {
             return deny("capability '" + capability + "' is not permitted by host policy");
         }
