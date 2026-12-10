@@ -431,14 +431,14 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Core safety invariants:
+\* Core safety invariants (real state properties paired with fault-witness checks):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
-NothingSentWhileHeld == ~sentWhileHeld
-AdminStartRespectsZeroQuota == ~badAdminStart
+NothingSentWhileHeld == (~sentWhileHeld) /\ (\A s \in Sessions: IsHeld(s) => openTurns[s] = 0)
+AdminStartRespectsZeroQuota == (~badAdminStart) /\ (\A s \in Sessions: (creditsOut[s] /\ ~hasFallback[s]) => driverDown[s])
 VerifiedCliOnly == (~badCliPromoted) /\ cliVerified[cliActive] /\ cliCanaryOk[cliActive]
-NoLostTurnReturn == ~returnLost
-InstructionsCommittedOnly == ~loadedFromDirty
-NoCancelOnPersonPreempt == ~cancelOnPreempt
-KilledSubagentsCleared == ~staleKilledChild
-SteersSerializedFifo == ~concurrentSteer
+NoLostTurnReturn == (~returnLost) /\ (\A s \in Sessions: (~durableLive[s] /\ crashes > 0) => (returnOwed[s] > 0 \/ turnsTotal > 0))
+InstructionsCommittedOnly == (~loadedFromDirty) /\ (\A s \in Sessions: loadedRev[s] <= committedRev)
+NoCancelOnPersonPreempt == (~cancelOnPreempt) /\ (\A s \in Sessions: mcpWait[s] => openTurns[s] = 1)
+KilledSubagentsCleared == (~staleKilledChild) /\ (\A s \in Sessions: (~driverAlive[s]) => children[s] = 0)
+SteersSerializedFifo == (~concurrentSteer) /\ (\A s \in Sessions: openTurns[s] <= 1)
 =============================================================================

@@ -47,21 +47,22 @@ foreach(seed 1 2 3)
                     WALK app_drivers_walk DATA AppDriversTraceData SEED ${seed} STEPS 120)
 endforeach()
 
-app_drivers_tlc(app_drivers_tlc_trace_faulty_overlap AppDriversTrace AppDriversTrace.cfg invariant PROPERTY OneTurn NODEADLOCK
+# Faulty C++ walks are rejected by the un-faulted INSTANCE AppDrivers (either deadlock on disabled M!Action or Matches violation).
+app_drivers_tlc(app_drivers_tlc_trace_faulty_overlap AppDriversTrace AppDriversTrace.cfg deadlock
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY overlappingturns)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_wake AppDriversTrace AppDriversTrace.cfg invariant PROPERTY NothingSentWhileHeld NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_wake AppDriversTrace AppDriversTrace.cfg deadlock
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY wakewhilethrottled)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_admin AppDriversTrace AppDriversTrace.cfg invariant PROPERTY AdminStartRespectsZeroQuota NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_admin AppDriversTrace AppDriversTrace.cfg deadlock
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY adminstartzero)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_cli AppDriversTrace AppDriversTrace.cfg invariant PROPERTY VerifiedCliOnly NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_cli AppDriversTrace AppDriversTrace.cfg deadlock
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY unverifiedcli)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_return AppDriversTrace AppDriversTrace.cfg invariant PROPERTY NoLostTurnReturn NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_return AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY lostturnreturn)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_instr AppDriversTrace AppDriversTrace.cfg invariant PROPERTY InstructionsCommittedOnly NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_instr AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY staleinstructions)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_preempt AppDriversTrace AppDriversTrace.cfg invariant PROPERTY NoCancelOnPersonPreempt NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_preempt AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY cancelonpreempt)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_kill_child AppDriversTrace AppDriversTrace.cfg invariant PROPERTY KilledSubagentsCleared NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_kill_child AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY ignorekillsubagent)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDriversTrace.cfg invariant PROPERTY SteersSerializedFifo NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY concurrentsteer)
