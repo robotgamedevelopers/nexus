@@ -73,7 +73,7 @@ private:
     void push(PairId pair, int r, AppEvent::Kind kind);
     static void stop(Pair& p);
     void handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req);
-    void send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);
+    Status send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);
     void poll_held();
 
     std::string root_;
@@ -84,7 +84,6 @@ private:
     std::vector<AppEvent> events_;
     held::Manager* held_ = nullptr;
     PairId active_held_pair_ = 0;
-    std::set<std::pair<held::Epoch, held::HeldId>> notified_exits_;
 };
 
 }  // namespace nexus::core::supervisor
