@@ -82,6 +82,8 @@ private:
     std::string buffer_;
     bool swallowing_secret_token_ = false;
     bool in_pem_ = false;
+    bool pem_saw_armor_ = false;
+    bool pem_used_blank_ = false;
 };
 
 } // namespace nexus::app::vault

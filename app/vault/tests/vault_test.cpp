@@ -779,6 +779,79 @@ void test_stream_redactor_long_tokens_h14() {
         CHECK(!contains(out, "RRRRRRRRRRRRRRRRRRRR"));
         CHECK(contains(out, "Normal short prose at EOF"));
     }
+
+    // 11. PGP private key block (-----BEGIN PGP PRIVATE KEY BLOCK----- ... -----END PGP PRIVATE KEY BLOCK-----)
+    {
+        const std::string pgp =
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+            "Version: FictionalPGP 1.0\n"
+            "\n"
+            "lQOYBFakePGPSecretBase64LineOne0123456789+/==\n"
+            "=abcd\n"
+            "-----END PGP PRIVATE KEY BLOCK----- after_pgp";
+        const std::string out = stream_chunks(pgp, 17);
+        CHECK(contains(out, "pgp "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "lQOYBFakePGPSecretBase64LineOne"));
+        CHECK(contains(out, " after_pgp"));
+    }
+
+    // 12. JSON-escaped \n and \r\n inside unclosed PEM span
+    {
+        const std::string json_pem =
+            "{\"k\":\"-----BEGIN RSA PRIVATE KEY-----\\n"
+            "MIIJsonEscapedSecretLineOne111111+/==\\r\\n"
+            "MIIJsonEscapedSecretLineTwo222222+/==\\n"
+            "normal json prose after key\"}";
+        const std::string out = stream_chunks(json_pem, 23);
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MIIJsonEscapedSecretLineOne"));
+        CHECK(!contains(out, "MIIJsonEscapedSecretLineTwo"));
+        CHECK(contains(out, "normal json prose after key"));
+    }
+
+    // 13. Encrypted PEM with blank line after DEK-Info: must NOT leak base64 after the blank line
+    {
+        const std::string enc_pem =
+            "enc -----BEGIN RSA PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n"
+            "\n"
+            "MIIEncryptedPemSecretBodyAfterBlankLine999+/==\n"
+            "Normal prose after encrypted key.\n";
+        const std::string out = stream_chunks(enc_pem, 19);
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MIIEncryptedPemSecretBodyAfterBlankLine"));
+        CHECK(contains(out, "Normal prose after encrypted key."));
+    }
+
+    // 14. Lone CR (\r) line endings inside unclosed PEM
+    {
+        const std::string cr_pem =
+            "cr -----BEGIN EC PRIVATE KEY-----\r"
+            "MIILoneCrSecretBodyLineOne12345+/==\r"
+            "Normal prose after CR key.\r";
+        const std::string out = stream_chunks(cr_pem, 13);
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MIILoneCrSecretBodyLineOne"));
+        CHECK(contains(out, "Normal prose after CR key."));
+    }
+
+    // 15. Line-based END detection where -----END and PRIVATE KEY----- are > 256 bytes apart
+    {
+        const std::string huge_label(600, 'X');
+        std::string huge_pem = "h -----BEGIN " + huge_label + " PRIVATE KEY-----\n";
+        for (int line = 0; line < 320; ++line) {
+            huge_pem.append(64, 'W');
+            huge_pem.push_back('\n');
+        }
+        huge_pem += "-----END " + huge_label + " PRIVATE KEY----- after_huge_end";
+        const std::string out = stream_chunks(huge_pem, 1);
+        CHECK(contains(out, "h "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "WWWWWWWWWWWWWWWWWWWW"));
+        CHECK(contains(out, " after_huge_end"));
+    }
 }
 
 void test_concurrent_redactor_and_lock() {

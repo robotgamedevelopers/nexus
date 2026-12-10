@@ -1,5 +1,6 @@
 #include "nexus/vault/redactor.h"
 #include "nexus/vault/crypto.h"
+#include "common/pem_scan.h"
 
 #include <algorithm>
 
@@ -31,12 +32,6 @@ void wipe_prefix(std::string& s, std::size_t n) {
 
 void wipe_str(std::string& s) { wipe_prefix(s, s.size()); }
 
-std::size_t find_pem_end(std::string_view s, std::size_t from) {
-    const std::size_t eh = s.find("-----END ", from);
-    if (eh == std::string_view::npos) return std::string_view::npos;
-    const std::size_t et = s.find("PRIVATE KEY-----", eh);
-    return (et == std::string_view::npos) ? std::string_view::npos : (et + 16);
-}
 
 template <typename Pred>
 bool all_chars(std::string_view s, std::size_t pos, std::size_t len, Pred pred) {
@@ -63,52 +58,21 @@ std::string url_encode(std::string_view s, bool upper) {
 }
 
 bool ci_match(std::string_view hay, std::size_t pos, std::string_view lower_needle) {
-    if (pos + lower_needle.size() > hay.size()) return false;
-    for (std::size_t i = 0; i < lower_needle.size(); ++i) {
-        char c = hay[pos + i];
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        if (c != lower_needle[i]) return false;
-    }
-    return true;
+    return pos <= hay.size() && pem_scan::ci_starts_with(hay.substr(pos), lower_needle);
 }
 
 bool at_boundary(std::string_view s, std::size_t pos) {
     return pos == 0 || !is_word_token_char(static_cast<unsigned char>(s[pos - 1]));
 }
 
-bool is_pem_body_line(std::string_view line) {
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.empty()) return false;
-    if (ci_match(line, 0, "proc-type:") || ci_match(line, 0, "dek-info:")) return true;
-    for (unsigned char c : line) {
-        if (!is_alnum(c) && c != '+' && c != '/' && c != '=') return false;
-    }
-    return true;
-}
-
-std::size_t scan_unclosed_pem(std::string_view s, std::size_t p) {
-    if (p < s.size() && s[p] == '\r') ++p;
-    if (p < s.size() && s[p] == '\n') ++p;
-    while (p < s.size()) {
-        const std::size_t nl = s.find('\n', p);
-        const std::string_view line = (nl == std::string_view::npos) ? s.substr(p) : s.substr(p, nl - p);
-        if (!is_pem_body_line(line)) break;
-        p = (nl == std::string_view::npos) ? s.size() : (nl + 1);
-    }
-    return p;
-}
-
 // Returns total length to replace at s[pos], plus replacement label; 0 if no structural secret starts here.
 std::size_t match_structural(std::string_view s, std::size_t pos, std::string& repl) {
-    // 1. PEM Private Keys: -----BEGIN ... PRIVATE KEY----- ... -----END ... PRIVATE KEY-----
-    constexpr std::string_view kPemBegin = "-----BEGIN ";
-    if (pos + kPemBegin.size() < s.size() && s.substr(pos, kPemBegin.size()) == kPemBegin) {
-        const std::size_t line_end = s.find("PRIVATE KEY-----", pos + kPemBegin.size());
-        const std::size_t nl = s.find('\n', pos + kPemBegin.size());
-        if (line_end != std::string_view::npos && (nl == std::string_view::npos || line_end < nl)) {
-            const std::size_t end_pos = find_pem_end(s, line_end);
+    // 1. PEM / PGP Private Keys (shared pem_scan.h)
+    if (s[pos] == '-') {
+        bool closed = false;
+        if (const std::size_t n = pem_scan::scan_pem_span(s, pos, closed); n > 0) {
             repl.assign("[REDACTED:PRIVATE_KEY]");
-            return (end_pos != std::string_view::npos ? end_pos : scan_unclosed_pem(s, line_end + 16)) - pos;
+            return n;
         }
     }
 
@@ -358,8 +322,12 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
     for (const auto& rule : rules_) check_prefix(rule.needle);
     if (!cfg_.scrub_structural_keys) return hold;
     const std::size_t begin_pos = tail.rfind("-----BEGIN ");
-    if (begin_pos != std::string_view::npos && find_pem_end(tail, begin_pos) == std::string_view::npos) {
-        hold = std::max(hold, tail.size() - begin_pos);
+    if (begin_pos != std::string_view::npos) {
+        bool closed = false;
+        const std::size_t span = pem_scan::scan_pem_span(tail, begin_pos, closed);
+        if (!closed && (span == 0 || begin_pos + span == tail.size())) {
+            hold = std::max(hold, tail.size() - begin_pos);
+        }
     }
     check_prefix("-----BEGIN ");
 
@@ -399,19 +367,34 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         buffer_.append(chunk.data(), chunk.size());
         chunk = {};
         while (in_pem_) {
-            const std::size_t end_pos = find_pem_end(buffer_, 0);
-            if (end_pos != std::string_view::npos) {
-                wipe_prefix(buffer_, end_pos);
+            std::size_t blen = 0;
+            const std::size_t brk = pem_scan::next_line_break(buffer_, 0, blen);
+            const std::string_view line = (brk == std::string_view::npos)
+                                              ? std::string_view(buffer_)
+                                              : std::string_view(buffer_.data(), brk);
+            const std::size_t eend = pem_scan::find_marker_end(line, "-----END ");
+            if (eend != std::string_view::npos) {
+                wipe_prefix(buffer_, eend);
                 in_pem_ = false;
                 break;
             }
-            const std::size_t nl = buffer_.find('\n');
-            if (nl == std::string::npos) {
-                if (buffer_.size() > 512) wipe_prefix(buffer_, buffer_.size() - 256);
+            if (brk == std::string_view::npos) {
+                if (buffer_.size() > 4096) wipe_prefix(buffer_, buffer_.size() - 64);
+                else if (buffer_.size() > 1024 && buffer_.find("-----END ") == std::string::npos) {
+                    wipe_prefix(buffer_, buffer_.size() - 64);
+                }
                 return {};
             }
-            if (is_pem_body_line(std::string_view(buffer_.data(), nl))) {
-                wipe_prefix(buffer_, nl + 1);
+            if (pem_scan::is_armor_header(line)) {
+                pem_saw_armor_ = true;
+                pem_used_blank_ = false;
+                wipe_prefix(buffer_, brk + blen);
+            } else if (line.empty() && pem_saw_armor_ && !pem_used_blank_) {
+                pem_used_blank_ = true;
+                wipe_prefix(buffer_, brk + blen);
+            } else if (pem_scan::is_base64_line(line)) {
+                pem_saw_armor_ = false;
+                wipe_prefix(buffer_, brk + blen);
             } else {
                 in_pem_ = false;
             }
@@ -439,13 +422,14 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     }
     const std::string_view slice(buffer_.data(), emit_len);
     const std::size_t pb = slice.rfind("-----BEGIN ");
-    const std::size_t pb_end = (pb != std::string_view::npos) ? slice.find("PRIVATE KEY-----", pb) : std::string_view::npos;
-    const bool opens_pem = (pb_end != std::string_view::npos &&
-        find_pem_end(slice, pb) == std::string_view::npos &&
-        scan_unclosed_pem(slice, pb_end + 16) == slice.size());
+    bool pem_closed = false;
+    const bool opens_pem = (pb != std::string_view::npos &&
+        pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
     std::string out = redactor_.scrub(slice);
     if (opens_pem) {
         in_pem_ = true;
+        pem_saw_armor_ = false;
+        pem_used_blank_ = false;
     } else if (forced && out == slice) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
@@ -466,10 +450,10 @@ std::string StreamRedactor::finish() {
     swallowing_secret_token_ = false;
     if (in_pem_) {
         in_pem_ = false;
-        const std::size_t end_pos = find_pem_end(buffer_, 0);
-        if (end_pos != std::string_view::npos) {
-            wipe_prefix(buffer_, end_pos);
-        } else if (is_pem_body_line(buffer_)) {
+        const std::size_t eend = pem_scan::find_marker_end(buffer_, "-----END ");
+        if (eend != std::string_view::npos) {
+            wipe_prefix(buffer_, eend);
+        } else if (pem_scan::is_armor_header(buffer_) || pem_scan::is_base64_line(buffer_)) {
             wipe_str(buffer_);
             return {};
         }
