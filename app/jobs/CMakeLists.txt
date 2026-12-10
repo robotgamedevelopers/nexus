@@ -137,6 +137,8 @@ if(NEXUS_APP_JOBS_MODELS)
     jobs_tlc(app_tlc_jobs_autostart AppJobs witnesses/WAppJobsAutoStart.cfg invariant PROPERTY NeverAutoRestart NODEADLOCK)
     jobs_tlc(app_tlc_jobs_symlinkescape AppJobs witnesses/WAppJobsSymlinkEscape.cfg invariant PROPERTY HousekeepNoEscape NODEADLOCK)
     jobs_tlc(app_tlc_jobs_unwalledjob AppJobs witnesses/WAppJobsUnwalledJob.cfg invariant PROPERTY AllNonAdminJobsWalled NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_drainplan AppJobs witnesses/WAppJobsDrainPlan.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_drainfirst3 AppJobs witnesses/WAppJobsDrainFirst3.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     foreach(seed 1 2 3)
         jobs_tlc(app_tlc_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
                  WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)
