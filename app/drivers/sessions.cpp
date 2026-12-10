@@ -1020,6 +1020,18 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
             if (!ps.is_ok()) return ps;
         }
     }
+    const std::size_t host_dropped = rt.proc->take_dropped_oversized_lines();
+    if (host_dropped > 0 && rt.snap.open_turn != 0) {
+        const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
+        rt.snap.transcript.push_back(
+            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, msg});
+        proto::Error err;
+        err.cause = msg;
+        err.turn = rt.snap.open_turn;
+        err.code = proto::ErrorCode::Other;
+        Status as = apply_driver_message(rt, err, now_ms);
+        if (!as.is_ok()) return as;
+    }
     if (rt.snap.open_turn != 0) {
         rt.adapter->advance_clock(now_ms);
         Status ps = push_pending_steers(rt, now_ms);
@@ -1269,7 +1281,20 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
                      session_id.c_str(), dropped_now);
     }
     if (!cb_err.is_ok()) return cb_err;
-    if (dropped_now > 0) return Status::ok();
+    if (dropped_now > 0) {
+        if (rt.snap.open_turn != 0) {
+            const std::string msg = "driver output line exceeded 1 MiB limit and was dropped";
+            rt.snap.transcript.push_back(
+                SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, msg});
+            proto::Error err;
+            err.cause = msg;
+            err.turn = rt.snap.open_turn;
+            err.code = proto::ErrorCode::Other;
+            Status as = apply_driver_message(rt, err, now_ms);
+            if (!as.is_ok()) return as;
+        }
+        return Status::ok();
+    }
     return scan_st;
 }
 

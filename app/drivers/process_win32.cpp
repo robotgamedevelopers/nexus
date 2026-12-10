@@ -244,6 +244,12 @@ public:
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
+    std::size_t take_dropped_oversized_lines() override {
+        const std::size_t total = reader_.dropped_oversized_lines();
+        const std::size_t delta = total - reported_dropped_;
+        reported_dropped_ = total;
+        return delta;
+    }
 
 private:
     HANDLE proc_ = INVALID_HANDLE_VALUE;
@@ -253,6 +259,7 @@ private:
     bool reaped_ = false;
     std::optional<int> exit_status_;
     proto::LineReader reader_;
+    std::size_t reported_dropped_ = 0;
 };
 
 class Win32ProcessHost final : public ProcessHost {

@@ -129,6 +129,12 @@ public:
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
+    std::size_t take_dropped_oversized_lines() override {
+        const std::size_t total = reader_.dropped_oversized_lines();
+        const std::size_t delta = total - reported_dropped_;
+        reported_dropped_ = total;
+        return delta;
+    }
 
     Status detach_for_handover(HandoverProcessState& out) override {
         if (pid_ <= 0 || reaped_) return Status::refused("cannot detach non-running POSIX driver");
@@ -151,6 +157,7 @@ private:
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
     proto::LineReader reader_;
+    std::size_t reported_dropped_ = 0;
 };
 
 bool is_forbidden_child_env_var(std::string_view key) noexcept {

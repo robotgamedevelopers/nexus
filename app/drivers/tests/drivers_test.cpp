@@ -2723,6 +2723,63 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
         "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}\n";
     CHECK(mgr->feed_raw_chunk("s-h6-claude", claude_reader, claude_chunk, 2000ULL).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 0);
+
+    // 3. [RED-FIRST Item 1] Oversized Claude `result` line (>1 MiB) during an open turn with NO trailing Done
+    //    MUST close open_turn with an explicit error Notice (never wedge open_turn forever!).
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)").is_ok());
+    CHECK(mgr->session("s-h6-claude")->open_turn == 2);
+    {
+        proto::LineReader big_reader(proto::kMaxLineBytes);
+        const std::string huge_result =
+            std::string("{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"") +
+            std::string(1100u * 1024u, 'R') + "\"}\n";
+        CHECK(mgr->feed_raw_chunk("s-h6-claude", big_reader, huge_result, 2100ULL).is_ok());
+        const auto* snap = mgr->session("s-h6-claude");
+        CHECK(snap != nullptr && snap->open_turn == 0);
+        bool saw_oversized_notice = false;
+        for (const auto& item : snap->transcript) {
+            if (item.kind == SessionSnapshot::TranscriptItem::Kind::Notice &&
+                item.text.find("exceeded 1 MiB") != std::string::npos) {
+                saw_oversized_notice = true;
+            }
+        }
+        CHECK(saw_oversized_notice);
+    }
+}
+
+
+void test_posix_host_oversized_stdout_line_recovery() {
+#if !defined(_WIN32)
+    std::printf("  [drivers] test_posix_host_oversized_stdout_line_recovery\n");
+    auto host = make_posix_process_host();
+    CHECK(host != nullptr);
+    HarnessLaunchSpec spec;
+    spec.argv = {
+        "/bin/sh",
+        "-c",
+        "dd if=/dev/zero bs=1024 count=1100 2>/dev/null | tr '\\0' 'A'; printf '\\n{\"type\":\"ok\",\"seq\":2}\\n'",
+    };
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+
+    std::vector<std::string> all_lines;
+    std::size_t total_dropped = 0;
+    bool eof = false;
+    for (int i = 0; i < 200 && !eof; ++i) {
+        std::vector<std::string> chunk;
+        const Status rs = proc->read_lines(100, chunk, eof);
+        CHECK(rs.is_ok());
+        total_dropped += proc->take_dropped_oversized_lines();
+        for (auto& ln : chunk) all_lines.push_back(std::move(ln));
+    }
+    CHECK(eof);
+    CHECK(total_dropped >= 1);
+    bool saw_valid_after = false;
+    for (const auto& ln : all_lines) {
+        if (ln == "{\"type\":\"ok\",\"seq\":2}") saw_valid_after = true;
+    }
+    CHECK(saw_valid_after);
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -2760,6 +2817,7 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
 #endif
