@@ -1954,6 +1954,13 @@ impl EvalWorker {
     }
 }
 
+/// Tells the worker to stop and detaches it; never joins. The worker lives in a thread_local, so this runs
+/// during the caller's TLS teardown, and on Windows the main thread's TLS teardown runs inside ExitProcess,
+/// after the OS has already killed every other thread without unwinding. Joining a worker killed that way
+/// makes std's JoinHandle::join panic ("threads should not terminate unexpectedly": its result packet was
+/// never released), and a panic in a TLS destructor aborts the process (0xc0000409). Detaching is safe: the
+/// worker owns only its Arc of the shared state, holds no task once execute() has returned, and leaves its
+/// loop as soon as it sees shutdown.
 impl Drop for EvalWorker {
     fn drop(&mut self) {
         let (mu, cv) = &*self.shared;
@@ -1962,9 +1969,7 @@ impl Drop for EvalWorker {
             guard.shutdown = true;
             cv.notify_one();
         }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        drop(self.handle.take());
     }
 }
 
@@ -3147,5 +3152,51 @@ def deep_repr():
         });
         assert_eq!(res, Err("eval worker unavailable"));
         assert!(!ran, "closure must never fall back to caller stack when spawn fails");
+    }
+
+    /// Ends the calling OS thread at once, running none of its Rust frames' drops: what ExitProcess does to
+    /// every thread but the exiting one on Windows.
+    #[cfg(any(windows, all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    unsafe fn kill_current_thread_without_unwinding(_: *mut c_void) {
+        #[cfg(windows)]
+        {
+            extern "system" {
+                fn ExitThread(code: u32) -> !;
+            }
+            ExitThread(0);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            extern "C" {
+                fn syscall(num: std::os::raw::c_long, ...) -> std::os::raw::c_long;
+            }
+            #[cfg(target_arch = "x86_64")]
+            const SYS_EXIT: std::os::raw::c_long = 60;
+            #[cfg(target_arch = "aarch64")]
+            const SYS_EXIT: std::os::raw::c_long = 93;
+            // SYS_exit ends this thread only (exit_group would end the process).
+            syscall(SYS_EXIT, 0 as std::os::raw::c_long);
+            unreachable!("SYS_exit returned");
+        }
+    }
+
+    /// Windows CI ui_kit_test aborted with 0xc0000409 at process exit: the main thread's EVAL_WORKER TLS
+    /// destructor joined a worker ExitProcess had already killed, and join panicked with "threads should not
+    /// terminate unexpectedly". Kill a worker the same way, then drop it: the drop must not panic.
+    #[cfg(any(windows, all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[test]
+    fn eval_worker_drop_survives_worker_killed_without_unwinding() {
+        let worker = EvalWorker::spawn(EVAL_STACK_MIN_BYTES).expect("spawn eval worker");
+        {
+            let (mu, cv) = &*worker.shared;
+            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+            guard.task = Some(EvalTask {
+                run: kill_current_thread_without_unwinding,
+                data: std::ptr::null_mut(),
+            });
+            cv.notify_one();
+        }
+        // Before the fix this drop joined the dead worker and panicked.
+        drop(worker);
     }
 }

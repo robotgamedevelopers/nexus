@@ -28,6 +28,8 @@ wall_tlc(app_wall_tlc_rootwalk AppWall witnesses/WAppWallRootWalk.cfg invariant 
 wall_tlc(app_wall_tlc_parentwrite AppWall witnesses/WAppWallParentWrite.cfg invariant PROPERTY WriteConfined)
 wall_tlc(app_wall_tlc_netescape AppWall witnesses/WAppWallNetEscape.cfg invariant PROPERTY EgressConfined)
 wall_tlc(app_wall_tlc_keyleak AppWall witnesses/WAppWallKeyLeak.cfg invariant PROPERTY ProtectedHidden)
+wall_tlc(app_wall_tlc_driverdark AppWall witnesses/WAppWallDriverDark.cfg invariant PROPERTY ProviderReachable)
+wall_tlc(app_wall_tlc_egressany AppWall witnesses/WAppWallEgressAny.cfg invariant PROPERTY EgressConfined)
 
 foreach(seed 1 2 3)
     wall_tlc(app_wall_tlc_trace_${seed} AppWallTrace AppWallTrace.cfg pass
@@ -35,3 +37,5 @@ foreach(seed 1 2 3)
 endforeach()
 wall_tlc(app_wall_tlc_trace_faulty AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
          WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY siblingread)
+wall_tlc(app_wall_tlc_trace_driverdark AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
+         WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY driverdark)

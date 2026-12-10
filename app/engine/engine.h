@@ -48,6 +48,11 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    std::string wall_exec_bin;
+    // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
+    drivers::ProcessHost* driver_process_host_override = nullptr;
+    // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
+    jobs::CapabilityChecker* jobs_caps = nullptr;
     std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
     jobs::WallEnforcer* jobs_wall = nullptr;
@@ -129,7 +134,7 @@ public:
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     std::size_t deliver_pending_ended_work_notices();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
-    drivers::MockProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
+    drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
@@ -172,6 +177,7 @@ private:
     std::unique_ptr<jobs::Clock> jobs_clock_;
     std::unique_ptr<jobs::FileAuditSink> jobs_audit_sink_;
     std::unique_ptr<jobs::AuditLog> jobs_audit_;
+    std::unique_ptr<jobs::WallEnforcer> wall_enforcer_;
     std::unique_ptr<A2EndedWorkStore> jobs_ended_store_;
     std::unique_ptr<A2JobStore> jobs_record_store_;
     std::unique_ptr<A2TimerStore> jobs_timer_store_;
@@ -185,7 +191,8 @@ private:
     std::unique_ptr<edges::GitEngine> git_engine_;
     std::unique_ptr<edges::PlaysRunner> plays_runner_;
 
-    std::unique_ptr<drivers::MockProcessHost> driver_proc_host_;
+    std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
+    drivers::ProcessHost* driver_proc_host_ = nullptr;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;

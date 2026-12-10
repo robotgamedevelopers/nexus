@@ -4,6 +4,7 @@
 // expiry, noSlot=75, reserve.set capability), O_NOFOLLOW POSIX housekeeping + mdworker + BUG-10 PID start
 // verification, and unified append-only audit log. Zero sleep calls.
 #include <algorithm>
+#include <cerrno>
 #if !defined(_WIN32)
 #include <signal.h>
 #endif
@@ -76,6 +77,31 @@ public:
 };
 
 #if !defined(_WIN32)
+// A wall like PlatformWallEnforcer on Linux: it appends a fourth channel, "wall-plan", whose held copy and child copy
+// share one open file description (here a pipe holding the plan), at child fd 3.
+class PlanChannelWall final : public WallEnforcer {
+public:
+    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALL_MARKER=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+        int p[2] = {-1, -1};
+        if (::pipe(p) != 0) return Status{Code::os, errno, "pipe"};
+        const char plan[] = "PLAN-BYTES-42\n";
+        const bool wrote = ::write(p[1], plan, sizeof plan - 1) == static_cast<ssize_t>(sizeof plan - 1);
+        ::close(p[1]);
+        const int held_copy = ::fcntl(p[0], F_DUPFD_CLOEXEC, 3);
+        (void)::fcntl(p[0], F_SETFD, FD_CLOEXEC);
+        if (!wrote || held_copy < 0) {
+            ::close(p[0]);
+            if (held_copy >= 0) ::close(held_copy);
+            return Status{Code::os, errno, "plan pipe"};
+        }
+        req.channels.push_back({{3}, std::string(kWallPlanChannel), Handle(held_copy), Handle(p[0])});
+        return Status{};
+    }
+};
+
 int open_descriptors() {
     int n = 0;
     for (int fd = 0; fd < 1024; ++fd) n += ::fcntl(fd, F_GETFD) >= 0 ? 1 : 0;
@@ -117,6 +143,25 @@ int run_jobs_helper(int argc, char** argv) {
         if (!proc.wait(es).ok()) return 126;
         return es.signaled ? 125 : es.code;
     }
+#if !defined(_WIN32)
+    if (mode == "job-read-plan") {
+        // Waits for "go" on stdin, so the test drains this job first, then reads its plan from fd 3 to EOF: exit 0
+        // only if the plan arrived whole (nothing read it before this child).
+        std::string go;
+        char c = 0;
+        while (::read(0, &c, 1) == 1 && c != '\n') go += c;
+        std::string plan;
+        char buf[256];
+        for (;;) {
+            const ssize_t n = ::read(3, buf, sizeof buf);
+            if (n <= 0) break;
+            plan.append(buf, static_cast<std::size_t>(n));
+        }
+        std::printf("go=%s plan=%s", go.c_str(), plan.c_str());
+        std::fflush(stdout);
+        return plan == "PLAN-BYTES-42\n" ? 0 : 3;
+    }
+#endif
     if (mode == "job-big-stdout") {
         const std::string chunk(1024, 'A');
         for (int i = 0; i < 128; ++i) {
@@ -893,6 +938,52 @@ void exit_redaction_before_log_ring_and_disk() {
     red.clear();
 }
 
+#if !defined(_WIN32)
+void wall_plan_channel_never_drained() {
+    phase("wall_plan_channel_never_drained (a 4-handle walled job: the child reads its plan after the engine drains)");
+    ManualClock clock(1700095000);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    PlanChannelWall wall;
+    MemoryJobStore job_store;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    {
+        JobManager mgr(held, clock, audit, &job_store, &caps, &wall, nullptr);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "plan-reader";
+        sp.argv = {self, "job-read-plan"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 4096;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+
+        // Four lent handles; the engine's copy of the plan is closed, and only stdout and stderr are outputs.
+        auto lent = mgr.lent_handles(rec.id);
+        CHECK(lent.size() == 4);
+        CHECK(lent.size() == 4 && !lent[3]->valid());
+        const auto outs = mgr.output_handles(rec.id);
+        CHECK(outs.size() == 2 && outs[0].stream == 1 && outs[1].stream == 2);
+
+        // The child is blocked on stdin: every poll here drains (running drains, 64 KiB each) before it reads fd 3.
+        for (int i = 0; i < 8 && rec.state == JobState::running; ++i) CHECK_OK(mgr.poll(rec.id, rec));
+        CHECK(rec.state == JobState::running);
+        if (!lent.empty()) CHECK_OK(nexus::core::platform::write_all(*lent[0], "go\n", 3));
+        while (rec.state == JobState::running) CHECK_OK(mgr.poll(rec.id, rec));
+        CHECK(rec.state == JobState::exited && rec.has_exit_status && !rec.exit_status.signaled &&
+              rec.exit_status.code == 0);
+        const std::string log = mgr.tail_log(rec.id);
+        CHECK(log.find("go=go plan=PLAN-BYTES-42") != std::string::npos);
+        CHECK(log.find("PLAN-BYTES-42") == log.rfind("PLAN-BYTES-42"));  // once, from the child, never as a stream
+    }
+    CHECK_OK(held.shutdown());
+}
+#endif
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -909,6 +1000,9 @@ int main(int argc, char** argv) {
     walled_job_runner_and_swap_adoption();
     submit_writes_starting_row_before_spawn();
     exit_redaction_before_log_ring_and_disk();
+#if !defined(_WIN32)
+    wall_plan_channel_never_drained();
+#endif
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();

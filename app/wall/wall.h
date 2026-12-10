@@ -119,6 +119,12 @@ struct WallPolicySpec {
     std::vector<std::string> outer_write_dirs;  // for SeatRole::child containment
     bool net_deny = true;
     std::vector<std::string> net_allow;  // loopback host:port
+    // Outbound TCP to any host on these ports, with net_deny (v1's --net-tcp): Landlock filters TCP by port, not
+    // host, and macOS allows "*:<port>". Name resolution stays reachable: UDP datagram sockets on Linux (the
+    // resolver speaks UDP, which Landlock does not filter), the system resolver on macOS. No listen, no accept.
+    std::vector<std::uint16_t> net_egress_tcp;
+    // Directories that stay readable but are never writable, even inside a write grant (v1's --deny-write).
+    std::vector<std::string> deny_write;
     bool no_ssh = true;
     bool strip_agent_env = true;
     bool no_unix_sockets_in_writes = true;
@@ -158,6 +164,12 @@ struct LinuxWallPlan {
     std::vector<std::uint16_t> connect_ports;
     std::vector<BpfInsn> seccomp_program;
     std::vector<std::string> seccomp_descriptions;
+    // Caller-requested fds >= 3 (e.g. driver dial/IPC fds) preserved across nexus-wall-exec close-all.
+    std::vector<int> keep_fds;
+    // Every Linux wall build_plan makes has a seccomp program (it refuses a host without seccomp). The flag travels in
+    // the plan text, and both the helper's parser and apply_kernel_wall_in_child refuse a required program that is
+    // missing, so no damaged or truncated plan runs on Landlock alone.
+    bool seccomp_required = true;
 };
 
 struct DarwinWallPlan {
@@ -178,7 +190,9 @@ struct [[nodiscard]] WallPlan {
     bool no_ssh = true;
     bool no_unix_in_writes = true;
     bool ssh_env_stripped = true;
-    std::vector<std::uint16_t> net_ports;
+    std::vector<std::uint16_t> net_ports;         // loopback ports (net_allow)
+    std::vector<std::uint16_t> net_egress_ports;  // any-host ports (net_egress_tcp)
+    std::vector<std::string> deny_write;          // readable, never writable (clean and real spellings)
     std::string resolved_cwd;
     std::string resolved_command;
     std::vector<int> dial_fds;
@@ -227,5 +241,12 @@ struct [[nodiscard]] RunResult {
 
 [[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
                      bool capture_output = true, WallObserver* observer = nullptr);
+
+// The plan text handed to nexus-wall-exec. It is line based, so serialisation is the choke point: a rule path that is
+// not absolute or holds a control character (the line and field separators among them) is refused, whatever its
+// source, as is a plan whose required seccomp program is empty. The header counts every section; the parser refuses a
+// plan whose sections do not match them.
+[[nodiscard]] bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::string* err = nullptr);
+[[nodiscard]] bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::string* err = nullptr);
 
 }  // namespace nexus::app::wall
