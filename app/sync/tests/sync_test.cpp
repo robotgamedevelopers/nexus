@@ -1282,6 +1282,130 @@ void test_open_writes_the_repaired_primary() {
     CHECK(engine->primary_of("alpha") == 3);
 }
 
+
+void test_h1_server_restart_without_handover_accepts_commands() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "h1-srv", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    int real_executions = 0;
+    auto make_handler = [&]() {
+        return [&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+            ++real_executions;
+            sync_ns::CommandResult res;
+            res.cmd_seq = cmd.cmd_seq;
+            res.accepted = st.transact([&](store_ns::Transaction& tx) {
+                return tx.put("cmds", cmd.name + ":" + std::to_string(cmd.cmd_seq), cmd.payload);
+            }).is_ok();
+            res.code = res.accepted ? 0u : 1u;
+            res.payload = bytes_of("ok-" + std::to_string(cmd.cmd_seq));
+            return res;
+        };
+    };
+
+    auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv1->set_command_handler(make_handler());
+    CHECK(srv1->start().is_ok());
+
+    sync_ns::WindowOptions win_opts;
+    win_opts.client_id = "win-h1";
+    auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side(), win_opts);
+    pump(*srv1, *win);
+
+    // Send 3 commands and verify all 3 execute cleanly.
+    for (int i = 1; i <= 3; ++i) {
+        std::uint64_t seq = 0;
+        CHECK(win->send_command("cmd", bytes_of("p" + std::to_string(i)), &seq).is_ok());
+        CHECK(seq == static_cast<std::uint64_t>(i));
+    }
+    pump(*srv1, *win);
+    CHECK(real_executions == 3);
+    auto acks1 = win->take_command_results();
+    CHECK(acks1.size() == 3);
+    for (const auto& a : acks1) CHECK(a.accepted && a.code == 0);
+
+    // Restart ServerSync cleanly WITHOUT handover (simulating crash + fresh server over same durable store).
+    srv1->stop();
+    srv1.reset();
+    auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv2->set_command_handler(make_handler());
+    CHECK(srv2->start().is_ok());
+
+    // Surviving window reconnects and sends commands 4..6 -> MUST execute (never OutOfOrder!).
+    win->on_link_reconnected();
+    pump(*srv2, *win);
+    for (int i = 4; i <= 6; ++i) {
+        std::uint64_t seq = 0;
+        CHECK(win->send_command("cmd", bytes_of("p" + std::to_string(i)), &seq).is_ok());
+        CHECK(seq == static_cast<std::uint64_t>(i));
+    }
+    pump(*srv2, *win);
+    CHECK(real_executions == 6);
+    auto acks2 = win->take_command_results();
+    CHECK(acks2.size() == 3);
+    for (std::size_t idx = 0; idx < 3; ++idx) {
+        CHECK(acks2[idx].accepted);
+        CHECK(acks2[idx].code == 0);
+        CHECK(acks2[idx].cmd_seq == 4u + idx);
+    }
+    srv2->stop();
+}
+
+void test_h2_window_restart_same_client_id_executes_new_commands() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "h2-win", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    std::vector<std::string> executed_payloads;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+        std::string body = str_of(cmd.payload);
+        executed_payloads.push_back(body);
+        sync_ns::CommandResult res;
+        res.cmd_seq = cmd.cmd_seq;
+        res.accepted = st.transact([&](store_ns::Transaction& tx) {
+            return tx.put("cmds", std::to_string(executed_payloads.size()), cmd.payload);
+        }).is_ok();
+        res.code = res.accepted ? 0u : 1u;
+        res.payload = bytes_of("ran:" + body);
+        return res;
+    });
+    CHECK(srv->start().is_ok());
+
+    // Incarnation 1 of client "win-1" sends seq 1.
+    sync_ns::WindowOptions win_opts;
+    win_opts.client_id = "win-1";
+    {
+        auto win1 = std::make_unique<sync_ns::WindowSync>(channels.window_side(), win_opts);
+        pump(*srv, *win1);
+        std::uint64_t seq = 0;
+        CHECK(win1->send_command("action", bytes_of("old-before-restart"), &seq).is_ok());
+        CHECK(seq == 1);
+        pump(*srv, *win1);
+        auto acks = win1->take_command_results();
+        CHECK(acks.size() == 1 && acks[0].accepted && str_of(acks[0].payload) == "ran:old-before-restart");
+        CHECK(executed_payloads.size() == 1);
+    }
+
+    // Incarnation 2 of the SAME client_id "win-1" starts fresh at seq 1 and sends a NEW command!
+    {
+        auto win2 = std::make_unique<sync_ns::WindowSync>(channels.window_side(), win_opts);
+        pump(*srv, *win2);
+        std::uint64_t seq = 0;
+        CHECK(win2->send_command("action", bytes_of("new-after-restart"), &seq).is_ok());
+        CHECK(seq == 1);
+        pump(*srv, *win2);
+        auto acks = win2->take_command_results();
+        CHECK(acks.size() == 1 && acks[0].accepted);
+        // MUST execute the new command and return its fresh ack, NOT the stale "ran:old-before-restart" ack!
+        CHECK(executed_payloads.size() == 2);
+        CHECK(str_of(acks[0].payload) == "ran:new-after-restart");
+    }
+    srv->stop();
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -1304,6 +1428,8 @@ int main(int argc, char** argv) {
         test_evicted_command_ack_spillover_and_refusal();
         test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear();
         test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync();
+        test_h1_server_restart_without_handover_accepts_commands();
+        test_h2_window_restart_same_client_id_executes_new_commands();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

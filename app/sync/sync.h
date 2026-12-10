@@ -201,6 +201,7 @@ private:
         SyncVersion version;
         bool initialized = false;
         std::uint64_t stream_seq = 0;
+        std::uint64_t client_epoch = 0;
         std::uint64_t last_cmd_seq = 0;
         std::deque<CommandResult> recent_acks;
         std::deque<CommandResult> spillover_acks;
@@ -241,6 +242,7 @@ private:
 
 struct WindowOptions {
     std::string client_id = "window-1";
+    std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
     SyncVersion version;
     SyncObserver* observer = nullptr;
 };
@@ -258,6 +260,7 @@ public:
     void on_link_reconnected();
 
     std::uint64_t applied_seq() const;
+    std::uint64_t client_epoch() const;
     bool ready() const;
     Status last_error() const;
     std::optional<store::Record> get(const std::string& kind, const std::string& key) const;
@@ -332,6 +335,7 @@ private:
     bool ready_ = false;
     Status last_error_;
     std::uint64_t applied_seq_ = 0;
+    std::uint64_t client_epoch_ = 0;
     std::uint64_t next_cmd_seq_ = 0;
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;

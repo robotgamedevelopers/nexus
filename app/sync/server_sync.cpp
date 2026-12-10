@@ -248,14 +248,27 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     std::uint64_t applied_seq = r.u64();
     std::uint64_t last_cmd_seq = r.u64();
     bool force_resync = r.u8() != 0;
+    std::uint64_t client_epoch = 0;
+    if (r.ok() && !r.done()) client_epoch = r.u64();
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
 
     ClientSession& client = clients_[client_id];
     bool already_known = client.initialized;
     client.client_id = client_id;
     client.initialized = true;
-    if (last_cmd_seq > client.last_cmd_seq && client.last_cmd_seq == 0) {
-        // Server keeps authoritative command dedup watermark, never regressing.
+    if (already_known && client_epoch != 0 && client.client_epoch != 0 && client.client_epoch != client_epoch) {
+        // H2: restarted window incarnation with same client_id starts a fresh command sequence.
+        client.client_epoch = client_epoch;
+        client.last_cmd_seq = 0;
+        client.recent_acks.clear();
+        client.spillover_acks.clear();
+        already_known = false;
+    } else if (client_epoch != 0 && client.client_epoch == 0) {
+        client.client_epoch = client_epoch;
+    }
+    if (!already_known && client.last_cmd_seq == 0 && last_cmd_seq > 0) {
+        // H1: server restarted without handover; adopt surviving window's acked watermark.
+        client.last_cmd_seq = last_cmd_seq;
     }
 
     std::uint64_t head = store_.seq();
@@ -297,12 +310,24 @@ Status ServerSync::handle_command(store::ByteSpan body) {
     cmd.cmd_seq = r.u64();
     cmd.name = r.str();
     cmd.payload = r.bytes();
+    std::uint64_t client_epoch = 0;
+    if (r.ok() && !r.done()) client_epoch = r.u64();
     if (!r.ok() || !r.done() || cmd.client_id.empty() || cmd.cmd_seq == 0) {
         return Status::make(Code::Refused, "malformed SyncCommand");
     }
 
     ClientSession& client = clients_[cmd.client_id];
     client.client_id = cmd.client_id;
+    if (client_epoch != 0 && client.initialized && client.client_epoch != 0 && client.client_epoch != client_epoch) {
+        // H2: new window incarnation with same client_id; clear prior incarnation's dedup history.
+        client.client_epoch = client_epoch;
+        client.last_cmd_seq = 0;
+        client.recent_acks.clear();
+        client.spillover_acks.clear();
+    } else if (client_epoch != 0 && client.client_epoch == 0) {
+        client.client_epoch = client_epoch;
+    }
+    client.initialized = true;
     CommandResult res;
     res.cmd_seq = cmd.cmd_seq;
 
@@ -358,6 +383,7 @@ Status ServerSync::handle_command(store::ByteSpan body) {
     wa.u8(res.accepted ? 1 : 0);
     wa.u32(res.code);
     wa.bytes(res.payload);
+    if (client.client_epoch != 0) wa.u64(client.client_epoch);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::CommandAck, wa.out());
     return transport_.send(kChannelCmd, frame.data(), frame.size());
 }
@@ -493,6 +519,11 @@ Status ServerSync::save_handover(store::Bytes& out) const {
         w.str(bid);
         w.bytes(bd);
     }
+    w.u32(static_cast<std::uint32_t>(clients_.size()));
+    for (const auto& [id, cs] : clients_) {
+        w.str(id);
+        w.u64(cs.client_epoch);
+    }
     w.u32(store::crc32c(w.out()));
     out = w.take();
     return Status::ok();
@@ -549,6 +580,15 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         std::string bid = r.str();
         store::Bytes bd = r.bytes();
         restored_blobs.emplace(std::move(bid), std::move(bd));
+    }
+    if (r.ok() && !r.done()) {
+        std::uint32_t ec = r.u32();
+        for (std::uint32_t i = 0; i < ec && r.ok(); ++i) {
+            std::string id = r.str();
+            std::uint64_t ep = r.u64();
+            auto it = restored_clients.find(id);
+            if (it != restored_clients.end()) it->second.client_epoch = ep;
+        }
     }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt server handover");
 

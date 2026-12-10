@@ -1,6 +1,8 @@
 #include "wire.h"
 
 #include <algorithm>
+#include <atomic>
+#include <random>
 
 namespace nexus::app::sync {
 namespace {
@@ -95,9 +97,28 @@ void WindowSync::init_scratch_unlocked() {
     lookup_scratch_.key.reserve(64);
 }
 
+namespace {
+
+std::uint64_t next_window_epoch() {
+    static std::atomic<std::uint64_t> counter{1};
+    std::uint64_t seq = counter.fetch_add(1, std::memory_order_relaxed);
+    std::random_device rd;
+    std::uint64_t hi = (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+    std::uint64_t ep = (hi & ~std::uint64_t{0xFFFFULL}) | (seq & 0xFFFFULL);
+    return ep == 0 ? 1ULL : ep;
+}
+
+}  // namespace
+
 WindowSync::WindowSync(ChannelTransport& transport, WindowOptions opts)
-    : transport_(transport), opts_(std::move(opts)) {
+    : transport_(transport), opts_(std::move(opts)),
+      client_epoch_(opts_.client_epoch != 0 ? opts_.client_epoch : next_window_epoch()) {
     init_scratch_unlocked();
+}
+
+std::uint64_t WindowSync::client_epoch() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return client_epoch_;
 }
 
 void WindowSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
@@ -107,11 +128,18 @@ void WindowSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 Status WindowSync::send_hello(bool force_resync) {
     std::lock_guard<std::mutex> g(mu_);
     if (opts_.client_id.empty()) return Status::make(Code::Refused, "empty client_id");
+    // Report highest acknowledged command seq (excluding in-flight unacked pending_cmds_)
+    // plus this window instance's unique client_epoch.
+    std::uint64_t acked_cmd_seq = next_cmd_seq_;
+    if (!pending_cmds_.empty()) {
+        acked_cmd_seq = pending_cmds_.front().cmd_seq > 0 ? pending_cmds_.front().cmd_seq - 1 : 0;
+    }
     store::Writer w;
     w.str(opts_.client_id);
     w.u64(applied_seq_);
-    w.u64(next_cmd_seq_);
+    w.u64(acked_cmd_seq);
     w.u8(force_resync ? 1 : 0);
+    w.u64(client_epoch_);
     store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::WindowHello, w.out());
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
@@ -145,6 +173,7 @@ Status WindowSync::flush_pending_commands() {
         w.u64(cmd.cmd_seq);
         w.str(cmd.name);
         w.bytes(cmd.payload);
+        w.u64(client_epoch_);
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::Command, w.out());
         Status s = transport_.send(kChannelCmd, frame.data(), frame.size());
         if (!s.is_ok()) return s;
@@ -350,7 +379,10 @@ Status WindowSync::handle_command_ack(store::ByteSpan body) {
     bool accepted = r.u8() != 0;
     std::uint32_t code = r.u32();
     store::Bytes payload = r.bytes();
+    std::uint64_t ack_epoch = 0;
+    if (r.ok() && !r.done()) ack_epoch = r.u64();
     if (!r.ok() || !r.done() || client_id != opts_.client_id) return Status::make(Code::Refused, "bad CommandAck");
+    if (ack_epoch != 0 && ack_epoch != client_epoch_) return Status::ok();
 
     auto it = std::find_if(pending_cmds_.begin(), pending_cmds_.end(),
                            [cmd_seq](const PendingCmd& p) { return p.cmd_seq == cmd_seq; });
@@ -509,7 +541,7 @@ Status WindowSync::save_handover(store::Bytes& out) const {
     cmds.reserve(pending_cmds_.size());
     for (const auto& p : pending_cmds_) cmds.push_back(SyncCommand{opts_.client_id, p.cmd_seq, p.name, p.payload});
     out = wire::encode_window_handover(opts_.version, opts_.client_id, applied_seq_, next_cmd_seq_,
-                                       kinds_, records_, cmds, blobs_);
+                                       kinds_, records_, cmds, blobs_, client_epoch_);
     if (opts_.observer) opts_.observer->on_step({SyncStep::SaveHandover, applied_seq_, next_cmd_seq_, cmds.size()});
     return Status::ok();
 }
@@ -522,7 +554,8 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     std::map<store::RecordKey, store::Record> rmap;
     std::vector<SyncCommand> cmds;
     std::map<std::string, store::Bytes> bmap;
-    Status ds = wire::decode_window_handover(data, opts_.version, ver, cid, app_seq, ncmd, kmap, rmap, cmds, bmap);
+    std::uint64_t rest_epoch = 0;
+    Status ds = wire::decode_window_handover(data, opts_.version, ver, cid, app_seq, ncmd, kmap, rmap, cmds, bmap, &rest_epoch);
     if (!ds.is_ok()) {
         if (ds.code == Code::VersionMismatch) observe(SyncStep::VersionRefused, app_seq, 0, 1);
         return ds;
@@ -531,6 +564,7 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     std::lock_guard<std::mutex> g(mu_);
     opts_.client_id = std::move(cid);
     applied_seq_ = app_seq;
+    if (rest_epoch != 0) client_epoch_ = rest_epoch;
     next_cmd_seq_ = ncmd;
     kinds_ = std::move(kmap);
     records_ = std::move(rmap);

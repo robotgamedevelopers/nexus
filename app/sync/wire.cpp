@@ -200,7 +200,8 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
                                     std::uint64_t next_cmd_seq, const std::map<std::string, store::SchemaVersion>& kinds,
                                     const std::map<store::RecordKey, store::Record>& records,
                                     const std::vector<SyncCommand>& pending_cmds,
-                                    const std::map<std::string, store::Bytes>& blobs) {
+                                    const std::map<std::string, store::Bytes>& blobs,
+                                    std::uint64_t client_epoch) {
     store::Writer w;
     w.u32(kHandoverMagic);
     write_version(w, ver);
@@ -236,6 +237,7 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
         w.str(bid);
         w.bytes(bdata);
     }
+    w.u64(client_epoch);
     std::uint32_t crc = store::crc32c(w.out());
     w.u32(crc);
     return w.take();
@@ -246,7 +248,8 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
                               std::uint64_t& out_next_cmd_seq, std::map<std::string, store::SchemaVersion>& out_kinds,
                               std::map<store::RecordKey, store::Record>& out_records,
                               std::vector<SyncCommand>& out_pending_cmds,
-                              std::map<std::string, store::Bytes>& out_blobs) {
+                              std::map<std::string, store::Bytes>& out_blobs,
+                              std::uint64_t* out_client_epoch) {
     if (data.size() < 8) return Status::make(Code::Refused, "handover too short");
     std::size_t body_len = data.size() - 4;
     if (store::crc32c(data.subspan(0, body_len)) != store::get_u32(data.data() + body_len)) {
@@ -300,6 +303,9 @@ Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_
         store::Bytes bd = r.bytes();
         out_blobs.emplace(std::move(bid), std::move(bd));
     }
+    std::uint64_t ep = 0;
+    if (r.ok() && !r.done()) ep = r.u64();
+    if (out_client_epoch) *out_client_epoch = ep;
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt handover payload");
     return Status::ok();
 }
