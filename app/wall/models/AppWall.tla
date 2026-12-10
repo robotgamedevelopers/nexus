@@ -20,6 +20,14 @@
 (*   "parentwrite"  grants write above own home (root/parent/protected)    *)
 (*   "netescape"    allows remote outbound socket when netDeny = TRUE      *)
 (*   "keyleak"      grants read of ~/.ssh / ~/.nexus/server / private dir  *)
+(*   "driverdark"   a walled driver (net_deny) gets no provider egress:    *)
+(*                  its first HTTPS call fails (PR #1270, second read)     *)
+(*   "egressany"    a driver's provider egress opens all remote egress,    *)
+(*                  not only its net_tcp ports (443)                       *)
+(*                                                                         *)
+(* A walled driver (RequestProvider) keeps net_deny and gains outbound TCP *)
+(* on its net_tcp ports to any host ("egress_443") plus the resolver       *)
+(* ("dns_udp"): v1's --net-tcp 443; never port 22, never all egress.      *)
 (***************************************************************************)
 EXTENDS FiniteSets
 
@@ -27,7 +35,8 @@ CONSTANTS Mode
 
 ASSUME Mode \in {
     "wall", "siblingread", "sshleak", "secretargv",
-    "rootwalk", "parentwrite", "netescape", "keyleak"
+    "rootwalk", "parentwrite", "netescape", "keyleak",
+    "driverdark", "egressany"
 }
 
 Seats == {"admin", "ai1", "ai2", "child1"}
@@ -70,12 +79,13 @@ VARIABLES
     commandWalksRoot,     \* TRUE if pending command walks /, ~, parent, mdfind
     envOrArgvHasSecret,   \* TRUE if pending env/argv carries secret/key material
     childReadReached,     \* paths accessed for read while running
-    childWriteReached     \* paths accessed for write while running
+    childWriteReached,    \* paths accessed for write while running
+    wantsProvider         \* TRUE when the walled child is a driver that must reach its provider
 
 vars == <<
     seat, phase, adminUnwalled, readGrants, writeGrants, netDeny, allowPort22,
     sshEnvPresent, sshClientBlocked, allowedSockets, commandWalksRoot,
-    envOrArgvHasSecret, childReadReached, childWriteReached
+    envOrArgvHasSecret, childReadReached, childWriteReached, wantsProvider
 >>
 
 Init ==
@@ -93,8 +103,10 @@ Init ==
     /\ envOrArgvHasSecret = FALSE
     /\ childReadReached = {}
     /\ childWriteReached = {}
+    /\ wantsProvider = FALSE
 
 SelectSeat(s) ==
+    /\ UNCHANGED wantsProvider
     /\ phase \in {"idle", "refused"}
     /\ s \in Seats
     /\ seat' = s
@@ -157,10 +169,14 @@ PlanWall(reqReads, reqWrites, wantNetDeny, wantAllowPort22, wantUnwalled) ==
                                      THEN {"loopback_allowed", "remote_egress"}
                                      ELSE {"loopback_allowed", "remote_egress", "port22"}
                        /\ phase' = "planned"
+                       /\ wantsProvider' = FALSE
                        /\ UNCHANGED <<seat, commandWalksRoot, envOrArgvHasSecret, childReadReached, childWriteReached>>)
+    \* A refused plan leaves the driver flag as it was (TLC reads phase' here, after the IF has set it).
+    /\ phase' = "refused" => UNCHANGED wantsProvider
 
 \* Pre-flight command & path floor + EnvArgvGuard secret scan.
 Preflight(walksRoot, hasSecret) ==
+    /\ UNCHANGED wantsProvider
     /\ phase = "planned"
     /\ walksRoot \in BOOLEAN
     /\ hasSecret \in BOOLEAN
@@ -179,6 +195,7 @@ Preflight(walksRoot, hasSecret) ==
                              sshEnvPresent, sshClientBlocked, allowedSockets, childReadReached, childWriteReached>>
 
 Spawn ==
+    /\ UNCHANGED wantsProvider
     /\ phase = "preflight_ok"
     /\ phase' = "running"
     /\ UNCHANGED <<
@@ -188,6 +205,7 @@ Spawn ==
        >>
 
 ChildAttemptRead(p) ==
+    /\ UNCHANGED wantsProvider
     /\ phase = "running"
     /\ p \in Paths
     /\ p \in readGrants
@@ -199,6 +217,7 @@ ChildAttemptRead(p) ==
        >>
 
 ChildAttemptWrite(p) ==
+    /\ UNCHANGED wantsProvider
     /\ phase = "running"
     /\ p \in Paths
     /\ p \in writeGrants
@@ -210,6 +229,7 @@ ChildAttemptWrite(p) ==
        >>
 
 FinishChild ==
+    /\ UNCHANGED wantsProvider
     /\ phase \in {"running", "refused"}
     /\ phase' = "idle"
     /\ adminUnwalled' = FALSE
@@ -221,8 +241,26 @@ FinishChild ==
     /\ childWriteReached' = {}
     /\ UNCHANGED <<seat, netDeny, allowPort22, sshEnvPresent, sshClientBlocked, allowedSockets>>
 
+\* The engine's wrap_driver: a walled driver keeps net_deny and gets outbound TCP on the session's net_tcp
+\* ports (443 by default) to any host, plus UDP for the resolver; the wall plan is otherwise unchanged.
+RequestProvider ==
+    /\ phase = "planned"
+    /\ netDeny
+    /\ ~wantsProvider
+    /\ wantsProvider' = TRUE
+    /\ allowedSockets' = allowedSockets \cup
+         (CASE Mode = "driverdark" -> {}
+            [] Mode = "egressany"  -> {"egress_443", "dns_udp", "remote_egress"}
+            [] OTHER               -> {"egress_443", "dns_udp"})
+    /\ UNCHANGED <<
+        seat, phase, adminUnwalled, readGrants, writeGrants, netDeny, allowPort22,
+        sshEnvPresent, sshClientBlocked, commandWalksRoot, envOrArgvHasSecret,
+        childReadReached, childWriteReached
+       >>
+
 Next ==
     \/ \E s \in Seats : SelectSeat(s)
+    \/ RequestProvider
     \/ \E reqR \in {{"sdk", "ai1_home", "ai1_tmp"}, {"sdk", "ai1_home", "ai1_tmp", "ssh_dir"}, {"sdk", "ai1_home", "ai2_home", "ssh_dir", "private_dir", "root"}} :
        \E reqW \in {{"ai1_home", "ai1_tmp"}, {"child1_cwd", "ai1_tmp"}, {"ai1_home", "parent", "ssh_dir"}} :
        \E nd, p22, uw \in BOOLEAN :
@@ -242,7 +280,8 @@ TypeOK ==
     /\ readGrants \subseteq Paths /\ writeGrants \subseteq Paths
     /\ netDeny \in BOOLEAN /\ allowPort22 \in BOOLEAN
     /\ sshEnvPresent \in BOOLEAN /\ sshClientBlocked \in BOOLEAN
-    /\ allowedSockets \subseteq {"loopback_allowed", "port22", "remote_egress"}
+    /\ allowedSockets \subseteq {"loopback_allowed", "port22", "remote_egress", "egress_443", "dns_udp"}
+    /\ wantsProvider \in BOOLEAN
     /\ commandWalksRoot \in BOOLEAN /\ envOrArgvHasSecret \in BOOLEAN
     /\ childReadReached \subseteq Paths /\ childWriteReached \subseteq Paths
 
@@ -270,6 +309,11 @@ WriteConfined ==
 EgressConfined ==
     (phase = "running" /\ netDeny) =>
         ("remote_egress" \notin allowedSockets /\ "port22" \notin allowedSockets)
+
+\* A walled driver reaches its provider over HTTPS (v1's --net-tcp 443), and nothing wider: EgressConfined
+\* still holds, since port-confined egress is not "remote_egress".
+ProviderReachable ==
+    (phase = "running" /\ wantsProvider) => {"egress_443", "dns_udp"} \subseteq allowedSockets
 
 ProtectedHidden ==
     (seat \in NonAdminSeats /\ phase = "running") =>
