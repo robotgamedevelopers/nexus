@@ -6,7 +6,9 @@ every nexus target with Ninja keeping going past each failure (-k 0), and then r
 the build's log. Each nexus target (one whose directory is in nexus's own tree, so not Prax's or another fetched
 dependency's; executables and libraries, not utility or interface targets) gets one status:
 
-  built           Ninja has nothing left to do for it (`ninja -n <target>` says "no work to do")
+  built           Ninja has nothing left to do for it (a dry run, `ninja -n <target>`, says "no work to do"; run over a
+                  copy of build.ninja, since over build.ninja itself the CONFIGURE_DEPENDS globs make every dry run
+                  re-run CMake first and stop there)
   compile failed  one of its own objects failed to compile in this build (a FAILED line names CMakeFiles/<target>.dir)
   link failed     its own sources compiled, and its link or archive failed (a FAILED line names its artifact)
   blocked         nothing of its own failed: something it needs did not build, so Ninja never reached it
@@ -68,7 +70,8 @@ def nexus_targets(build):
     return sorted(out)
 
 
-FAILED = re.compile(r"^FAILED: (.*)$")
+# Ninja 1.12 and later write the edge's exit status first: "FAILED: [code=1] <outputs>".
+FAILED = re.compile(r"^FAILED: (?:\[code=-?[0-9]+\] )?(.*)$")
 OBJECT_DIR = re.compile(r"(?:^|/)CMakeFiles/([^/]+)\.dir/")
 
 
@@ -132,8 +135,14 @@ def ninja_up_to_date(build):
     if not ninja:
         raise SystemExit(f"no CMAKE_MAKE_PROGRAM in {build}/CMakeCache.txt")
 
+    # No edge outputs the copy, so Ninja does not regenerate it before the dry run (the status line above says why).
+    manifest = os.path.join(build, ".prax-upstream-check.ninja")
+    with open(os.path.join(build, "build.ninja"), "rb") as src, open(manifest, "wb") as dst:
+        dst.write(src.read())
+
     def check(name):
-        r = subprocess.run([ninja, "-C", build, "-n", name], capture_output=True, text=True)
+        r = subprocess.run([ninja, "-C", build, "-f", os.path.basename(manifest), "-n", name],
+                           capture_output=True, text=True)
         return r.returncode == 0 and "no work to do" in r.stdout
 
     return check
@@ -171,11 +180,13 @@ def selftest():
         "FAILED: tests/window/CMakeFiles/test_input.dir/test_input.cpp.o",
         "FAILED: nexus-server ",
         "FAILED: CMakeFiles/odd.dir/a$ b.cpp.o",
+        "FAILED: [code=1] CMakeFiles/nexus_frame.dir/src/frame_host.cpp.o ",
+        "FAILED: [code=-1] nexus ",
         "ninja: build stopped: cannot make progress due to previous errors.",
     ])
     objects, others = failures(log)
-    expect("failed objects by target", objects, {"nexus_view": 2, "test_input": 1, "odd": 1})
-    expect("failed outputs that are not objects", others, {"nexus-server"})
+    expect("failed objects by target", objects, {"nexus_view": 2, "test_input": 1, "odd": 1, "nexus_frame": 1})
+    expect("failed outputs that are not objects", others, {"nexus-server", "nexus"})
 
     targets = [
         ("nexus_core", "STATIC_LIBRARY", ["libnexus_core.a"]),
@@ -183,18 +194,20 @@ def selftest():
         ("nexus-server", "EXECUTABLE", ["nexus-server"]),
         ("nexus", "EXECUTABLE", ["nexus"]),
         ("test_input", "EXECUTABLE", ["tests/window/test_input"]),
+        ("test_view", "EXECUTABLE", ["tests/window/test_view"]),
     ]
     rows = classify(targets, objects, others, lambda n: n == "nexus_core")
     expect("statuses", [(r[0], r[2], r[3]) for r in rows], [
         ("nexus_view", "compile failed", "2 objects"),
         ("test_input", "compile failed", "1 object"),
+        ("nexus", "link failed", ""),
         ("nexus-server", "link failed", ""),
-        ("nexus", "blocked", "a dependency did not build"),
+        ("test_view", "blocked", "a dependency did not build"),
         ("nexus_core", "built", ""),
     ])
     text = table(rows, "linux-window")
-    expect("heading", text.splitlines()[0], "### Prax upstream pin, linux-window: 1 of 5 nexus targets build")
-    expect("totals", text.splitlines()[2], "compile failed: 2, link failed: 1, blocked: 1, built: 1")
+    expect("heading", text.splitlines()[0], "### Prax upstream pin, linux-window: 1 of 6 nexus targets build")
+    expect("totals", text.splitlines()[2], "compile failed: 2, link failed: 2, blocked: 1, built: 1")
 
     # The code model: a planted file API reply, with one of Prax's targets (an absolute directory, under _deps) and a
     # utility target, both left out.
