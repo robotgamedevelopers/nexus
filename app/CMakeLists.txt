@@ -131,6 +131,8 @@ if(NEXUS_UNIFIED_ENGINE)
     add_library(nexus_app_engine STATIC
         engine/engine.h
         engine/engine.cpp
+        engine/wall_enforcer.h
+        engine/wall_enforcer.cpp
         engine/jobs_store.h
         engine/jobs_store.cpp)
     target_include_directories(nexus_app_engine PUBLIC
@@ -178,6 +180,11 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_platform
         ${CMAKE_DL_LIBS})
     target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(nexus_app_engine PRIVATE
+            NEXUS_WALL_EXEC_BIN="$<TARGET_FILE:nexus-wall-exec>")
+        add_dependencies(nexus_app_engine nexus-wall-exec)
+    endif()
 
     add_library(application SHARED engine/engine_entry.cpp)
     target_compile_definitions(application PRIVATE
@@ -298,6 +305,17 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_wall_test tests/engine_wall_test.cpp)
+        target_link_libraries(app_engine_wall_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_wall_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_wall_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_wall_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
+        add_test(NAME app_engine_wall_test COMMAND app_engine_wall_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
+        set_tests_properties(app_engine_wall_test PROPERTIES LABELS functional TIMEOUT 60)
         add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
         target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)

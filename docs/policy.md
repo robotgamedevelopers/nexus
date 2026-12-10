@@ -494,6 +494,12 @@ slot in the host's one ledger, counted with every other build on the machine, an
   only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
   (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
+- `deny_write` (a directory readable but never writable inside a write grant) differs by platform. On macOS it is a
+  path-based `deny file-write*` rule, in v1 (`profile.go`) and in the v2 engine wall alike. Being path-based, it falls
+  to a rename: an AI that can write the grant can rename an ancestor of the denied directory that lies inside the
+  grant, write beneath the new name, and rename it back. On Linux, Landlock only adds access, so the v2 engine wall
+  (`app/wall/`) refuses to start a walled process whose `deny_write` is not empty rather than run without it; nothing
+  in v2 sets one yet.
 - `ais.json` `admin` (`--no-sandbox`) is the one exception: that AI runs with no sandbox, as the person. So no other
   AI's wall writes the admin's directories on this machine (`policy::adminKeptOut`): what another AI left there would
   run as the person. A write directory that holds one (the work root, when the admin works under it) becomes read
