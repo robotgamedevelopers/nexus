@@ -572,14 +572,15 @@ endforeach()
 # from HeldWaitInit (MergeHeldWait.cfg): BusyStopped; the pass before every
 # session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass: OnePass; a
 # summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening; the pass's session
-# archived by the person bringing archived sessions back: PassArchivedRevivesNothing); the hub's walks (merge_walk)
+# archived by the person bringing archived sessions back: PassArchivedRevivesNothing; a restart that forgets what the
+# stop stopped and dropped, so a failure after it gives nothing back: FailedGivesBack); the hub's walks (merge_walk)
 # checked against the spec, and a walk whose stop of a busy session is lost rejected.
 tlc_test(tlc_merge Merge Merge.cfg pass)
 tlc_test(tlc_merge_live Merge MergeLive.cfg pass)
 tlc_test(tlc_merge_held_wait Merge MergeHeldWait.cfg pass)
 foreach(witness NoStop:StoppedBeforeArchived Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
                 ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening Rearchive:LoadedBackStays DropMail:MailKept
-                NoDedupe:NoDoubleMail Revive:PassArchivedRevivesNothing)
+                NoDedupe:NoDoubleMail Revive:PassArchivedRevivesNothing Forget:FailedGivesBack)
     string(REPLACE ":" ";" parts ${witness})
     list(GET parts 0 name)
     list(GET parts 1 property)

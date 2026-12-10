@@ -490,7 +490,6 @@ public:
         bool cleared = false;        // /clear turned it into /close all: its session is an ordinary one, told nothing more
         std::map<SessionId, std::uint64_t> stopping;   // sources whose work it stopped, by the turn stopped (mergeStop)
         std::set<SessionId> stopped;                   // every source whose work it stopped, said if it fails
-        std::map<SessionId, std::vector<std::string>> dropped;   // the queue /merge's stop dropped, given back on failure
     };
     const MergeState* mergeOf(const std::string& ai) const {
         const auto it = merges_.find(ai);
@@ -631,8 +630,9 @@ public:
     // The blank slate's stop of one session `id` of AI `ai` (Responder::blankSlate, committed): its work stopped (its
     // turn, its child agents, its background work), its queue dropped, what waits for its driver dropped but another
     // AI's message; how many queued prompts it dropped (none when its step was not stored). blankSlate runs it on each open session of the AI; /merge on
-    // each busy session it archives (docs/merge.md; Glenn, 2026-12-10: "Yes it should stop.").
-    std::size_t blankSession(SessionId id, const std::string& ai);
+    // each busy session it archives (docs/merge.md; Glenn, 2026-12-10: "Yes it should stop."), `record` (its stop
+    // record, hub_merge.cpp) kept in the same step.
+    std::size_t blankSession(SessionId id, const std::string& ai, const std::string& record = {});
     // Stay stopped (sync/stop_rule.h; models/StopGrey.tla stoppedAI; Glenn, 2026-12-09 evening ET: "When I go /stop I
     // want everything to end. No timers. Don't wake up unless I talk to you. Also, I don't want other AIs to wake up
     // that AI on messaging." / "stay stopped."). Whether AI `ai` is stopped: from the person's stop (Command-Escape,
@@ -1205,6 +1205,7 @@ private:
     bool mergeOpen(const std::string& ai, MergeState& m, const std::string& summary, std::string* why);
     void mergeFailed(const std::string& ai, MergeState& m, const merge::Effects& effects);
     bool mergeRecord(MergeState& m, std::uint64_t phase);
+    void mergeStopsEnded(SessionId made);
     bool mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why);
     void mergeStop(const std::string& ai, MergeState& m, SessionId id, bool always);
     bool mergeHold(const Action& action, const std::string& text, std::string* why, const std::string& client);

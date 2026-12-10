@@ -19,7 +19,7 @@
 EXTENDS Naturals, Sequences, TLC, MergeTraceData
 
 VARIABLES fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
-          madeArchived, pending, cleared, passArchived, begins, restarts, merges, i
+          madeArchived, pending, cleared, passArchived, stopped, kept, told, begins, restarts, merges, i
 
 Q == INSTANCE Merge WITH N <- TraceN, MaxBegins <- TraceBegins, MaxRestarts <- TraceRestarts,
                          MaxMerges <- TraceMerges, Fault <- "none"
@@ -54,7 +54,7 @@ Is(r) == /\ fresh = r.fresh /\ phase = r.phase /\ busy = r.busy /\ archived = r.
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
-               madeArchived, pending, cleared, passArchived, begins, restarts, merges, i>>
+               madeArchived, pending, cleared, passArchived, stopped, kept, told, begins, restarts, merges, i>>
 
 TraceInit == Q!Init /\ fresh = TraceFresh /\ busy = TraceBusy /\ i = 1
 
@@ -83,4 +83,5 @@ PassArchivedRevivesNothing == Q!PassArchivedRevivesNothing
 LoadedBackStays == Q!LoadedBackStays
 MailKept == Q!MailKept
 NoDoubleMail == Q!NoDoubleMail
+FailedGivesBack == Q!FailedGivesBack
 =============================================================================
