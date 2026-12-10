@@ -152,8 +152,19 @@ int main(int argc, char** argv) {
     EndedWorkTracker walk_ended(env.clock, clean_audit, &env.ended_store);
     TimerWheel walk_timers(env.clock, clean_audit, &env.timer_store);
     OwnedLedger walk_ledger(env.clock, clean_audit, &env.owned_store);
+    class WalkWallEnforcer final : public WallEnforcer {
+    public:
+        Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+            if (spec.profile_id.empty()) {
+                return Status{Code::invalid, 0, "empty wall profile"};
+            }
+            req.environment.push_back("NEXUS_WALK_WALL=" + spec.profile_id);
+            return Status{};
+        }
+    };
+    WalkWallEnforcer walk_wall;
     auto make_jobs = [&]() {
-        return std::make_unique<JobManager>(env.held, env.clock, clean_audit, &env.job_store, &env.caps, nullptr, nullptr);
+        return std::make_unique<JobManager>(env.held, env.clock, clean_audit, &env.job_store, &env.caps, &walk_wall, nullptr);
     };
     std::unique_ptr<JobManager> walk_jobs = make_jobs();
 

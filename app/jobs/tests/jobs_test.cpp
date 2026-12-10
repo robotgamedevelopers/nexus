@@ -174,6 +174,24 @@ void walled_job_runner_and_swap_adoption() {
         denied.wall.profile_id = "deny-me";
         CHECK_REFUSED(mgr.submit(denied, bad_out), Code::invalid);
 
+        // Missing WallEnforcer (e.g. engine passing nullptr) MUST fail closed for non-admin jobs
+        // even when profile_id is non-empty (fable-whole.md C12).
+        {
+            MemoryJobStore no_wall_store;
+            JobManager mgr_no_wall(held, clock, audit, &no_wall_store, &caps, nullptr, nullptr);
+            JobSpec any_profile;
+            any_profile.principal = "worker-ai";
+            any_profile.name = "no-enforcer";
+            any_profile.argv = {self, "child", "exit", "0"};
+            any_profile.wall.profile_id = "any-string-at-all";
+            JobRecord nw_out;
+            const std::size_t audits_before = sink.all().size();
+            CHECK_REFUSED(mgr_no_wall.submit(any_profile, nw_out), Code::invalid);
+            CHECK(sink.all().size() > audits_before);
+            CHECK(sink.all().back().kind == AuditKind::capability_refused);
+            CHECK(sink.all().back().subject == "wall.enforcer");
+        }
+
         // Valid walled non-admin job: long-running interactive echo surviving swap!
         JobSpec s1;
         s1.principal = "worker-ai";

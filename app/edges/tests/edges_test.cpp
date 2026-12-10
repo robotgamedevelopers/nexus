@@ -4,6 +4,8 @@
 // BenchWorker (ReservePool + isolated worktree + wall + PATHS confinement), and pinned PlaysRunner (S5 JSON
 // inventory, PQ SSH args, clean git check, --check mode, runId idempotency, cancel). Zero sleep calls.
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -130,6 +132,23 @@ int run_builtin_helper(int argc, char** argv) {
             cf << (saw_check ? "check\n" : "apply\n");
         }
         std::printf("ansible ok check=%d\n", saw_check ? 1 : 0);
+        return 0;
+    }
+    if (mode == "sleep-hang") {
+        std::this_thread::sleep_for(std::chrono::seconds(4));
+        return 0;
+    }
+    if (mode == "stderr-flood") {
+        // Write 512 KiB to stderr (exceeds POSIX pipe buffer) while stdout remains open,
+        // then write a marker to stdout and exit.
+        const std::string chunk(4096, 'E');
+        for (int i = 0; i < 128; ++i) {
+            (void)std::fwrite(chunk.data(), 1, chunk.size(), stderr);
+        }
+        (void)std::fprintf(stderr, "done-err\n");
+        std::fflush(stderr);
+        std::printf("done-out\n");
+        std::fflush(stdout);
         return 0;
     }
     return -1;
@@ -805,6 +824,51 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
 
 }  // namespace
 
+void runner_deadline_and_stderr_flood() {
+    phase("runner deadline enforcement & simultaneous stderr flood drain (C12)");
+    ManualClock clock{1700060000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    TagWallEnforcer wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    WallSpec ws;
+    ws.profile_id = "edge-runner-test";
+
+    // 1. Deadline enforcement: deadline=1s vs 4s sleep must cancel around 1s with timed_out=true.
+    {
+        CommandResult cr;
+        const auto t0 = std::chrono::steady_clock::now();
+        Status s = run_walled_command(jobs, clock, "emma", "sleep-deadline", "s-c12-1",
+                                      {self_exe, "sleep-hang"}, "", ws, {}, 1, nullptr, cr);
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
+        CHECK_OK(s);
+        CHECK(cr.timed_out);
+        CHECK(elapsed_ms < 2800);
+    }
+
+    // 2. Large stderr output (> pipe buffer) while stdout stays open must drain without deadlocking.
+    {
+        CommandResult cr;
+        const auto t0 = std::chrono::steady_clock::now();
+        Status s = run_walled_command(jobs, clock, "emma", "stderr-flood", "s-c12-2",
+                                      {self_exe, "stderr-flood"}, "", ws, {}, 5, nullptr, cr);
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0).count();
+        CHECK_OK(s);
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(elapsed_ms < 4000);
+        CHECK(cr.output.find("done-err") != std::string::npos || cr.output.find("done-out") != std::string::npos);
+    }
+}
+
 int main(int argc, char** argv) {
     const int sub = run_builtin_helper(argc, argv);
     if (sub >= 0) return sub;
@@ -821,6 +885,7 @@ int main(int argc, char** argv) {
     CHECK(!ssh_bin.empty());
 
     pq_crypto_and_redactor();
+    runner_deadline_and_stderr_flood();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {
         real_git_clone_branch_merge_push_and_push_guard(git_bin, ssh_bin);

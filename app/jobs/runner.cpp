@@ -354,15 +354,37 @@ Status JobManager::lend_into(Entry& e) {
 
 void JobManager::drain_handles(Entry& e) {
     // Only drain stdout (1) and stderr (2); index 0 is child's stdin write end.
+    // Use non-blocking round-robin reads so neither an open pipe (e.g. inherited by a
+    // grandchild) nor a full stderr buffer can hang the engine.
+    constexpr std::size_t kMaxDrainBytes = 16u * 1024u * 1024u;
+    std::size_t total_drained = 0;
+    std::vector<bool> open(e.lent_handles.size(), false);
     for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-        char buf[1024];
-        std::size_t got = 0;
-        while (core::platform::read_some(e.lent_handles[idx], buf, sizeof buf, got).ok() && got > 0) {
-            const std::string chunk(buf, got);
-            e.ring.append(chunk);
-            if (!e.record.log_file_path.empty()) {
-                std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
-                out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        open[idx] = e.lent_handles[idx].valid();
+    }
+    char buf[4096];
+    bool progressed = true;
+    while (progressed && total_drained < kMaxDrainBytes) {
+        progressed = false;
+        for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
+            if (!open[idx]) {
+                continue;
+            }
+            std::size_t got = 0;
+            const Status s = core::platform::read_some_timeout(e.lent_handles[idx], buf, sizeof buf, 0, got);
+            if (s.ok() && got > 0) {
+                total_drained += got;
+                progressed = true;
+                const std::string chunk(buf, got);
+                e.ring.append(chunk);
+                if (!e.record.log_file_path.empty()) {
+                    std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
+                    out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                }
+            } else if (s.ok() && got == 0) {
+                open[idx] = false;
+            } else if (s.code != Code::busy) {
+                open[idx] = false;
             }
         }
     }
@@ -388,9 +410,15 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
             (void)audit_.record(AuditKind::capability_refused, spec.principal, "jobs.unwalled", "refused", spec.name);
             return Status{Code::invalid, 0, "job submit: unwalled job requires jobs.unwalled capability"};
         }
-    } else if (spec.wall.profile_id.empty()) {
-        (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.required", "refused", spec.name);
-        return Status{Code::invalid, 0, "job submit: non-admin job requires a non-empty WallSpec.profile_id"};
+    } else {
+        if (spec.wall.profile_id.empty()) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.required", "refused", spec.name);
+            return Status{Code::invalid, 0, "job submit: non-admin job requires a non-empty WallSpec.profile_id"};
+        }
+        if (wall_ == nullptr) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.enforcer", "refused", spec.name);
+            return Status{Code::invalid, 0, "job submit: non-admin job requires a WallEnforcer"};
+        }
     }
 
     core::held::SpawnRequest req;
@@ -402,11 +430,15 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     req.channels.push_back({{0}, "stdin", {}, {}});
     req.channels.push_back({{1}, "stdout", {}, {}});
     req.channels.push_back({{2}, "stderr", {}, {}});
-    if (wall_ != nullptr && !spec.wall.admin_unwalled) {
+    if (!spec.wall.admin_unwalled) {
         Status ws = wall_->wrap(spec.wall, req);
         if (!ws.ok()) {
             (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", ws.what);
             return ws;
+        }
+        if (req.argv.empty() || req.argv[0].empty()) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", "empty wrapped argv");
+            return Status{Code::invalid, 0, "job submit: wall wrapper produced empty argv"};
         }
     }
 
