@@ -1,4 +1,5 @@
 #include "sessions.h"
+#include "common/structural_scan.h"
 
 #include "json.h"
 
@@ -145,144 +146,89 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     return Status::ok();
 }
 
-// Standalone structural-only fallback redactor used when no Vault TurnRedactorFactory is installed,
-// so driver transcripts, prompts, and metadata never persist raw structural secrets silently.
+// Standalone structural-only fallback redactor delegating to shared app/common/structural_scan.h
+// (one canonical rule set across vault, edges, and drivers; zero app/vault dependency in app/drivers).
 class StructuralTurnRedactor final : public TurnStreamRedactor {
 public:
     std::string feed(std::string_view chunk) override {
+        if (pem_.active) {
+            buf_.append(chunk.data(), chunk.size());
+            std::size_t drop = 0;
+            const bool still = pem_.consume(buf_, drop);
+            if (drop > 0) buf_.erase(0, drop);
+            if (still) return {};
+            return drain(false);
+        }
         buf_.append(chunk.data(), chunk.size());
         return drain(false);
     }
-    std::string finish() override { return drain(true); }
+
+    std::string finish() override {
+        if (pem_.active) {
+            std::size_t drop = 0;
+            const bool all_pem = pem_.finish(buf_, drop);
+            if (drop > 0) buf_.erase(0, drop);
+            if (all_pem) return {};
+        }
+        return drain(true);
+    }
 
 private:
-    static bool is_tok_char(unsigned char c) noexcept {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-               c == '_' || c == '-' || c == '.' || c == '+' || c == '/' || c == '=';
-    }
-
-    static bool ci_eq(std::string_view a, std::string_view b) noexcept {
-        if (a.size() != b.size()) return false;
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
-            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
-            if (ca != cb) return false;
-        }
-        return true;
-    }
-
-    static void scrub_structural(std::string& s) {
-        // 1. PEM / PGP private key blocks
-        std::size_t pos = 0;
-        while ((pos = s.find("-----BEGIN ", pos)) != std::string::npos) {
-            const std::size_t nl = s.find('\n', pos);
-            const std::string_view hdr =
-                (nl == std::string::npos) ? std::string_view(s).substr(pos) : std::string_view(s).substr(pos, nl - pos);
-            if (hdr.find("PRIVATE KEY") != std::string_view::npos && hdr.find("-----", 11) != std::string_view::npos) {
-                std::size_t end_pos = s.find("-----END ", pos + 11);
-                if (end_pos != std::string::npos) {
-                    const std::size_t end_dash = s.find("-----", end_pos + 9);
-                    const std::size_t span_end = (end_dash != std::string::npos) ? (end_dash + 5) : s.size();
-                    s.replace(pos, span_end - pos, "[REDACTED:PEM_KEY]");
-                    pos += 18;
-                    continue;
-                }
-                s.replace(pos, s.size() - pos, "[REDACTED:PEM_KEY]");
-                break;
-            }
-            pos += 11;
-        }
-        // 2. Bearer tokens
-        for (std::size_t i = 0; i + 7 < s.size(); ++i) {
-            if (ci_eq(std::string_view(s).substr(i, 7), "bearer ")) {
-                std::size_t tok_start = i + 7;
-                while (tok_start < s.size() && s[tok_start] == ' ') ++tok_start;
-                std::size_t tok_end = tok_start;
-                while (tok_end < s.size() && is_tok_char(static_cast<unsigned char>(s[tok_end]))) ++tok_end;
-                if (tok_end > tok_start + 5) {
-                    s.replace(tok_start, tok_end - tok_start, "[REDACTED]");
-                    i = tok_start + 10;
-                }
-            }
-        }
-        // 3. High-confidence API key / secret token prefixes
-        static constexpr std::string_view kPrefixes[] = {
-            "sk-ant-", "sk-proj-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AKIA", "AGE-SECRET-KEY-",
-        };
-        for (std::string_view pfx : kPrefixes) {
-            std::size_t p = 0;
-            while ((p = s.find(pfx, p)) != std::string::npos) {
-                std::size_t end = p + pfx.size();
-                while (end < s.size() && is_tok_char(static_cast<unsigned char>(s[end]))) ++end;
-                if (end >= p + pfx.size() + 6) {
-                    s.replace(p, end - p, "[REDACTED:TOKEN]");
-                    p += 16;
-                } else {
-                    p += pfx.size();
-                }
-            }
-        }
-    }
-
     static bool is_ws(char c) noexcept {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r';
     }
 
-    static bool could_be_secret_word(std::string_view word) noexcept {
-        if (word.empty()) return false;
-        static constexpr std::string_view kMarkers[] = {
-            "-----BEGIN", "bearer", "sk-ant-", "sk-proj-", "ghp_", "gho_", "ghu_", "ghs_",
-            "github_pat_", "glpat-", "AKIA", "AGE-SECRET-KEY-",
-        };
-        for (std::string_view m : kMarkers) {
-            const std::size_t n = std::min(word.size(), m.size());
-            if (ci_eq(word.substr(0, n), m.substr(0, n))) return true;
-        }
-        return false;
-    }
-
     std::string drain(bool final_flush) {
         if (buf_.empty()) return {};
+        structural_scan::StructuralOptions opts;
+        opts.strict_min_len = false;
         if (!final_flush) {
-            // Hold while an incomplete PEM/PGP private key block is open.
-            if (buf_.find("-----BEGIN ") != std::string::npos && buf_.find("-----END ") == std::string::npos &&
-                buf_.size() < 65536) {
-                return {};
+            const std::size_t bp = buf_.rfind("-----BEGIN ");
+            if (bp != std::string::npos) {
+                bool closed = false;
+                const std::size_t span = pem_scan::scan_pem_span(buf_, bp, closed);
+                if (!closed && (span == 0 || bp + span == buf_.size()) && buf_.size() < 65536) {
+                    return {};
+                }
             }
-            // Hold trailing token ONLY if it could be a structural secret prefix or follows "Bearer ".
             std::size_t emit_len = buf_.size();
             std::size_t tail_start = emit_len;
             while (tail_start > 0 && !is_ws(buf_[tail_start - 1])) --tail_start;
             const std::string_view tail_word(buf_.data() + tail_start, emit_len - tail_start);
-            bool hold_tail = could_be_secret_word(tail_word);
-            // Check word before the whitespace preceding tail_word for "Bearer".
+            const bool hold_tail = structural_scan::could_be_secret_word(tail_word);
             std::size_t prev_end = tail_start;
             while (prev_end > 0 && is_ws(buf_[prev_end - 1])) --prev_end;
             std::size_t prev_start = prev_end;
             while (prev_start > 0 && !is_ws(buf_[prev_start - 1])) --prev_start;
-            const bool after_bearer =
+            const std::string_view prev_word(buf_.data() + prev_start, prev_end - prev_start);
+            const bool after_auth =
                 (prev_end > prev_start) &&
-                ci_eq(std::string_view(buf_.data() + prev_start, prev_end - prev_start), "bearer");
-            if (after_bearer) {
+                ((pem_scan::ci_starts_with(prev_word, "bearer") && prev_word.size() == 6) ||
+                 (pem_scan::ci_starts_with(prev_word, "basic") && prev_word.size() == 5));
+            if (after_auth) {
                 emit_len = prev_start;
             } else if (hold_tail) {
                 emit_len = tail_start;
             }
             if (emit_len == 0) return {};
-            std::string head = buf_.substr(0, emit_len);
+            const std::string_view slice(buf_.data(), emit_len);
+            const std::size_t pb = slice.rfind("-----BEGIN ");
+            bool pem_closed = false;
+            const bool opens_pem = (pb != std::string_view::npos &&
+                pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
+            std::string out = structural_scan::scrub_structural(slice, opts);
+            if (opens_pem) pem_.enter();
             buf_.erase(0, emit_len);
-            scrub_structural(head);
-            return head;
+            return out;
         }
         std::string all = std::move(buf_);
         buf_.clear();
-        scrub_structural(all);
-        return all;
+        return structural_scan::scrub_structural(all, opts);
     }
 
     std::string buf_;
+    pem_scan::PemStreamState pem_;
 };
-
 } // namespace
 
 DriverSessionManager::~DriverSessionManager() {

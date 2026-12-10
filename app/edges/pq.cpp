@@ -1,5 +1,5 @@
 #include "edges/edges.h"
-#include "common/pem_scan.h"
+#include "common/structural_scan.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,19 +22,6 @@ void replace_all(std::string& s, const std::string& needle, const std::string& r
     }
 }
 
-void scrub_prefix(std::string& s, const std::string& prefix) {
-    std::size_t pos = 0;
-    while ((pos = s.find(prefix, pos)) != std::string::npos) {
-        std::size_t end = pos + prefix.size();
-        while (end < s.size()) {
-            const unsigned char c = static_cast<unsigned char>(s[end]);
-            if (std::isalnum(c) || c == '_' || c == '-') ++end;
-            else break;
-        }
-        s.replace(pos, end - pos, "[REDACTED]");
-        pos += 10;
-    }
-}
 
 bool match_glob(const char* pat, const char* txt) noexcept {
     const char* star_pat = nullptr;
@@ -160,37 +147,14 @@ std::string Redactor::redact(const std::string& input) const {
     for (const std::string& sec : secrets_) {
         replace_all(out, sec, "[REDACTED]");
     }
-    for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
-        scrub_prefix(out, pfx);
-    }
-    std::size_t pos = 0;
-    while ((pos = out.find("Bearer ", pos)) != std::string::npos) {
-        std::size_t end = pos + 7;
-        while (end < out.size() && !std::isspace(static_cast<unsigned char>(out[end])) && out[end] != '"') ++end;
-        out.replace(pos, end - pos, "Bearer [REDACTED]");
-        pos += 17;
-    }
-    pos = 0;
-    constexpr std::string_view kPemRepl = "[REDACTED:PEM_KEY]";
-    while ((pos = out.find("-----BEGIN ", pos)) != std::string::npos) {
-        bool closed = false;
-        const std::size_t n = pem_scan::scan_pem_span(out, pos, closed);
-        if (n > 0) {
-            out.replace(pos, n, kPemRepl);
-            pos += kPemRepl.size();
-        } else {
-            pos += 11;
-        }
-    }
-    return out;
+    structural_scan::StructuralOptions opts;
+    opts.pem_label = "[REDACTED:PEM_KEY]";
+    opts.strict_min_len = false;
+    return structural_scan::scrub_structural(out, opts);
 }
 
 bool Redactor::contains_secret_shape(const std::string& input) {
-    for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
-        if (input.find(pfx) != std::string::npos) return true;
-    }
-    if (pem_scan::contains_private_key_marker(input)) return true;
-    return false;
+    return structural_scan::contains_structural_secret(input);
 }
 
 bool is_hex40(const std::string& s) {

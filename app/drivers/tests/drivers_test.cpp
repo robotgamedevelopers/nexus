@@ -931,6 +931,41 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
         if (ti.text.find("ok_tail") != std::string::npos) saw_ok_tail = true;
     }
     CHECK(saw_ok_tail);
+
+    // Unified structural_scan.h cases: PGP PRIVATE KEY BLOCK, lone CR, JSON \n-escaped PEM, Slack, URL cred
+    {
+        const std::string pgp_body = "MIIFAKEPGPBLOCKBODY778899";
+        const std::string cr_body = "MIIFAKELONECRBODY445566";
+        const std::string jesc_body = "MIIFAKEJSONESCPEM112233";
+        const std::string slack_tok = "xoxb-fictional-123456789012";
+        const std::string url_pass = "fictional_url_pass_9988";
+
+        CHECK(mgr->submit_prompt(
+            "s-nf",
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\n" + pgp_body +
+            "\n-----END PGP PRIVATE KEY BLOCK----- "
+            "cr -----BEGIN PRIVATE KEY-----\r" + cr_body + "\rclean_after_cr "
+            "json \"-----BEGIN PRIVATE KEY-----\\n" + jesc_body + "\\n-----END PRIVATE KEY-----\" "
+            "slack " + slack_tok + " url https://alice:" + url_pass + "@example.com/repo").is_ok());
+        proto::Done dn2;
+        dn2.turn = 2;
+        host.enqueue_stdout_all(proto::encode_driver_message(dn2));
+        CHECK(mgr->poll_session("s-nf", 0, 2000ULL).is_ok());
+
+        const auto* snap2 = mgr->session("s-nf");
+        CHECK(snap2 != nullptr);
+        bool saw_clean_after_cr = false;
+        for (const auto& ti : snap2->transcript) {
+            CHECK(ti.text.find(pgp_body) == std::string::npos);
+            CHECK(ti.text.find(cr_body) == std::string::npos);
+            CHECK(ti.text.find(jesc_body) == std::string::npos);
+            CHECK(ti.text.find(slack_tok) == std::string::npos);
+            CHECK(ti.text.find(url_pass) == std::string::npos);
+            if (ti.text.find("clean_after_cr") != std::string::npos) saw_clean_after_cr = true;
+        }
+        CHECK(saw_clean_after_cr);
+    }
+
     std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
 }
 
