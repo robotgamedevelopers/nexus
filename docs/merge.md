@@ -34,7 +34,8 @@ sessions. Both stop a busy tab and archive it at once.
    is stopped at once all the same (the coordinator, under "when the user says do it, we do it"; Johnny's review of
    #1293), and a turn begun in it meanwhile is stopped at the next pass. A stopped turn is never started again: if the
    merge fails, the failure names each session whose work it stopped and says that work does not start again by
-   itself, and the queue /merge's stop dropped is queued again in each session that came back. A turn open when it was
+   itself, and the queue /merge's stop dropped is queued again in each session that came back, a restart since
+   included (both kept in the store with the stop, in its own step). A turn open when it was
    stopped stays open in the archived session's record (its harness's end never comes, its driver ended), and so may a
    continuation; neither resumes, since an archived session has no driver and loading it back (Command-L) clears both,
    listing the continuation as unsent. File jobs (nexus's own, not the driver's) run to their end, as with a single
@@ -138,7 +139,13 @@ session, so the merge completes as above.
   (with "nexus:merge-failed:..." for a failure, "nexus:merge-pass:..." for each pass's session and
   "nexus:merge-held:<new id>:<n>:<place>" for each prompt held, naming its entry's place, never its text,
   "nexus:merge-arch:..." for each session the merge archived, and "nexus:merge-moved:..." for each held message it
-  moved; like every receipt the store keeps, these stay, a few dozen bytes each). A server that starts again takes up every merge not ended: those
+  moved; like every receipt the store keeps, these stay, a few dozen bytes each; and
+  "nexus:merge-stop:<new id>:<n>:<id>:<prompts>" for each stop, in the stop's own step, carrying the prompts it dropped
+  in hex, its counter one plus those a failure gave back and one past its prompts once the merge ended or /clear took
+  them, when it is never read again; the store removes no record, so its text stays as the waiting opening's does. A
+  failure is marked begun ("nexus:merge-failed:...") before its give-back, and is ended only once nothing is owed to a
+  session open: a give-back cut short, by a crash or a step refused, is finished by the next start, each prompt once). A server that
+  starts again takes up every merge not ended: those
   archived stay archived, a pass's session left open is archived, and the pass starts again, once. An ended merge,
   /close all's included, is never taken up again.
 - `models/Merge.tla` is the specification: a merge stops a busy session before it archives it, so no archived
@@ -152,10 +159,12 @@ session, so the merge completes as above.
   every session
   (`CompactAfterAll`), one loaded back is never archived again (`LoadedBackStays`), held messages move and are
   never lost (`MailKept`) nor held twice, a crash between a move's two steps included (`NoDoubleMail`), one pass (`OnePass`), none for /close all (`NoPassForCloseAll`), the opening goes out exactly
-  when a merge is done (`OpenedOnlyDone`), no turn before it (`NoTurnBeforeOpening`), and a failure gives every session
-  back (`FailedRestored`); each has a reversed witness (`models/witnesses/WMerge*.cfg`: `WMergeNoStop` archives a
+  when a merge is done (`OpenedOnlyDone`), no turn before it (`NoTurnBeforeOpening`), a failure gives every session
+  back (`FailedRestored`) and names the work it stopped and queues again what its stop dropped, a restart between
+  included, and nothing /clear took (`FailedGivesBack`); each has a reversed witness (`models/witnesses/WMerge*.cfg`: `WMergeNoStop` archives a
   busy session unstopped, `WMergeWait` and `WMergeWaitLive` wait for it as the 12-08 design did, `WMergeCloseWait`
-  has /close all wait for it as it did until 2026-12-10, `WMergeHeldRun` leaves it running while its archive waits). `tests/sync/merge_walk.cpp`
+  has /close all wait for it as it did until 2026-12-10, `WMergeHeldRun` leaves it running while its archive waits,
+  `WMergeForget` forgets at a restart what the stop stopped and dropped, `WMergeClearKeeps` leaves it owed after /clear). `tests/sync/merge_walk.cpp`
   drives the real hub over a store in memory (several merges, sessions archived by the person, prompts to the new
   session, restarts as a new hub over the same store) and writes traces TLC checks against it
   (`models/MergeTrace.tla`; a walk whose stop is lost, `--faulty-nostop`, is rejected). Unit tests: `tests/sync/merge_test.cpp`; the entry's time: `store_unit_entry_time`

@@ -5856,7 +5856,7 @@ void Hub::markFresh(SessionId id) {
         logQuiet(id, std::string(), "its fresh start was not kept: " + failed);
 }
 
-std::size_t Hub::blankSession(SessionId id, const std::string& ai) {
+std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::string& record) {
     const StoredSession* s = store_.find(id);
     if (s == nullptr) return 0;
     const std::size_t queued = s->queue.size();
@@ -5869,7 +5869,8 @@ std::size_t Hub::blankSession(SessionId id, const std::string& ai) {
             changes.push_back({nullptr, {}, std::move(after)});
     }
     std::string failed;
-    const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+    const bool ok = (changes.empty() && record.empty()) ||
+                    storeCommit(changes.empty() ? 0 : id, changes, record, record.empty() ? 0 : 1, &failed);
     if (responder_ != nullptr) responder_->sent(id, ok);
     if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
     refresh(id);

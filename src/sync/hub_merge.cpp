@@ -126,6 +126,35 @@ std::string failedKey(const std::string& ai, SessionId made) {
 }
 
 std::string heldPrefix(SessionId made) { return "nexus:merge-held:" + std::to_string(made) + ":"; }
+
+// A stop the merge made, kept in the stop's own step so a restart forgets neither the work it stopped nor what it
+// dropped: "nexus:merge-stop:<made>:<n, 6 digits>:<id>:<prompts>", the prompts the stop dropped from the queue (none
+// for /close all's, which keeps it) each in hex, joined by '.'. Its counter is one plus those a failure gave back,
+// and one past its prompts once the merge ended (mergeStopsEnded); a failed merge's record stays while it is owed.
+std::string stopPrefix(SessionId made) { return "nexus:merge-stop:" + std::to_string(made) + ":"; }
+
+std::string stopKey(SessionId made, std::size_t n, SessionId id, const std::vector<std::string>& dropped) {
+    char seq[16];
+    std::snprintf(seq, sizeof seq, "%06zu", n);
+    std::string out = stopPrefix(made) + seq + ":" + std::to_string(id) + ":";
+    for (std::size_t i = 0; i < dropped.size(); ++i) out += (i ? "." : "") + hexOf(dropped[i]);
+    return out;
+}
+
+std::pair<SessionId, std::vector<std::string>> stopOf(std::string_view key, SessionId made) {
+    key.remove_prefix(stopPrefix(made).size());
+    key.remove_prefix(key.find(':') + 1);
+    const auto colon = key.find(':');
+    std::pair<SessionId, std::vector<std::string>> out;
+    out.first = std::strtoull(std::string(key.substr(0, colon)).c_str(), nullptr, 10);
+    for (std::string_view list = key.substr(colon + 1); !list.empty();) {
+        const auto dot = list.find('.');
+        out.second.push_back(unhex(list.substr(0, dot)));
+        if (dot == std::string_view::npos) break;
+        list.remove_prefix(dot + 1);
+    }
+    return out;
+}
 // A source the merge itself archived (so one found open again after a restart was loaded back).
 std::string archKey(SessionId made, SessionId id) {
     return "nexus:merge-arch:" + std::to_string(made) + ":" + std::to_string(id);
@@ -203,7 +232,18 @@ bool Hub::mergeRecord(MergeState& m, std::uint64_t phase) {
             return false;
         }
     }
+    if (phase >= kDone) mergeStopsEnded(m.made, phase == kFailed);
     return true;
+}
+
+void Hub::mergeStopsEnded(SessionId made, bool failedMerge) {
+    for (const auto& [key, count] : store_.appliedFrom(stopPrefix(made))) {
+        std::string failed;
+        const std::uint64_t prompts = stopOf(key, made).second.size();
+        if (failedMerge && count <= prompts) continue;
+        for (std::uint64_t at = count; at < prompts + 2; ++at)
+            if (!storeCommit(0, {}, key, at + 1, &failed)) break;
+    }
 }
 
 bool Hub::startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client,
@@ -273,7 +313,7 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
     info.clean = true;
     const SessionId made = store_.nextId();
     MergeState state{merge::Run(sources, closeAll), made, 0, 0, {}, {}, mergeKey(ai, made, closeAll, sources),
-                     action.session, {}, {}, {}, false, {}, {}, {}};
+                     action.session, {}, {}, {}, false, {}, {}};
     state.labels = std::move(labels);
     // Its record first: a server that stops anywhere after it takes the merge up again (resumeMerges).
     if (!mergeRecord(state, kWaiting)) return refuse(command + " could not start: the store did not take its record.");
@@ -359,7 +399,8 @@ std::string Hub::mergePhase(const std::string& ai) const {
             phase = count;
         }
     }
-    if (phase == kDone) return store_.applied(failedKey(ai, newest)) ? "failed" : "done";
+    if (newest != 0 && store_.applied(failedKey(ai, newest))) return "failed";     // a failure begun counts as one
+    if (phase == kDone) return "done";
     if (phase == kCompacting) return "compacting";
     if (phase == kWaiting) return "waiting";
     return "none";
@@ -502,17 +543,15 @@ void Hub::mergeStop(const std::string& ai, MergeState& m, SessionId id, bool alw
     if (const auto it = m.stopping.find(id); !always && it != m.stopping.end() && it->second == s->driver.nextTurn) return;
     m.stopping[id] = s->driver.nextTurn;
     m.stopped.insert(id);
+    // Its record rides in the stop's own step: a stop whose step failed dropped nothing, and kept nothing.
+    const std::string record = stopKey(m.made, store_.appliedFrom(stopPrefix(m.made)).size() + 1, id,
+                                       m.run.fresh() ? std::vector<std::string>() : s->queue);
     if (!m.run.fresh()) {
-        // Kept to give back only once the drop is stored: a stop whose step failed dropped nothing.
-        const std::vector<std::string> queue = s->queue;
-        if (blankSession(id, ai) == queue.size() && !queue.empty()) {
-            auto& dropped = m.dropped[id];
-            dropped.insert(dropped.end(), queue.begin(), queue.end());
-        }
+        (void)blankSession(id, ai, record);
     } else if (responder_ != nullptr) {
         std::string failed;
         const auto changes = responder_->stop(id);
-        const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+        const bool ok = storeCommit(changes.empty() ? 0 : id, changes, record, 1, &failed);
         responder_->sent(id, ok);
         if (!ok) logQuiet(id, ai, "close all: the stop was not stored: " + failed);
         refresh(id);
@@ -930,18 +969,10 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
         for (const SessionId id : m.stopped) text += std::string(i++ ? ", " : " ") + merge::label(ai, id);
         text += "; that work does not start again by itself.";
     }
-    for (const auto& [id, prompts] : m.dropped) {
-        if (store_.find(id) == nullptr || prompts.empty()) continue;
-        for (const auto& prompt : prompts) {
-            std::string failed;
-            const auto changes = responder_ != nullptr ? responder_->queue(id, prompt)
-                                                       : std::vector<SessionChange>{SessionChange{nullptr, prompt}};
-            const bool ok = storeCommit(id, changes, std::string(), 0, &failed);
-            if (responder_ != nullptr) responder_->sent(id, ok);
-        }
-        refresh(id);
-        text += " The prompts queued in " + merge::label(ai, id) + " are queued there again.";
-    }
+    // The failure is marked begun before the give-back, so a restart finishes a give-back cut short (resumeMerges).
+    std::string failed;
+    const bool begun = store_.applied(failedKey(ai, m.made)) || storeCommit(0, {}, failedKey(ai, m.made), 1, &failed);
+    const bool whole = begun && mergeRequeue(ai, m.made, &text);
     // Prompts the person sent the new session before its opening: sent there now when it is open (below); when it is
     // not, never sent, and said here word for word, so nothing is lost silently.
     if (!madeOpen) {
@@ -971,13 +1002,42 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
         std::string failed;
         if (storeCommit(tell, {{notice(text, true, false), {}}}, std::string(), 0, &failed)) refresh(tell);
     }
-    mergeRecord(m, kFailed);
+    if (whole) mergeRecord(m, kFailed);
+    else logQuiet(m.made, ai, "merge failed: prompts its stop dropped are still owed; the next start gives them back");
     // What was held for the new session goes now, where it stands (its opening never came).
     if (madeOpen) mergeRelease(m.made);
     mergeFailing_.erase(ai);
     merges_.erase(ai);
 }
 
+
+// Read from the stop records, a restart's included; each prompt given back moves its record's counter in the same step,
+// so a restart mid-way gives none twice.
+bool Hub::mergeRequeue(const std::string& ai, SessionId made, std::string* text) {
+    bool whole = true;
+    std::set<SessionId> requeued;
+    for (const auto& [key, count] : store_.appliedFrom(stopPrefix(made))) {
+        const auto [id, prompts] = stopOf(key, made);
+        if (store_.find(id) == nullptr || count > prompts.size()) continue;
+        for (std::size_t i = count - 1; i < prompts.size(); ++i) {
+            std::string failed;
+            const auto changes = responder_ != nullptr ? responder_->queue(id, prompts[i])
+                                                       : std::vector<SessionChange>{SessionChange{nullptr, prompts[i]}};
+            const bool ok = storeCommit(id, changes, key, i + 2, &failed);
+            if (responder_ != nullptr) responder_->sent(id, ok);
+            if (!ok) {
+                whole = false;
+                break;
+            }
+            requeued.insert(id);        // said only once one of its prompts is queued
+        }
+    }
+    for (const SessionId id : requeued) {
+        refresh(id);
+        *text += " The prompts queued in " + merge::label(ai, id) + " are queued there again.";
+    }
+    return whole;
+}
 
 // Every merge the store holds not done or failed, taken up again: called when the server starts (serverStarted) and
 // at the first serveMerges. Its sessions already archived stay archived; a summary pass's session left open is archived
@@ -1018,15 +1078,26 @@ void Hub::resumeMerges() {
         if (!parsed) continue;
         // An ended merge whose held prompts did not all go before the server stopped: they go now (each once).
         if (phase >= kDone) {
+            // a stop record a restart left live: ended with its merge
+            mergeStopsEnded(parsed->made, store_.applied(failedKey(parsed->ai, parsed->made)) != 0);
             // (Not while its opening still waits for the session to be loaded back: they go after it.)
             if (store_.find(parsed->made) != nullptr && store_.applied(pendingKey(parsed->ai, parsed->made)) != 1)
                 mergeRelease(parsed->made);
             continue;
         }
-        if (merges_.contains(parsed->ai)) continue;
         const bool cleared = store_.applied(freshKey(parsed->ai, parsed->made)) != 0;
         const bool fresh = parsed->closeAll || cleared;
-        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, key, 0, {}, {}, {}, false, {}, {}, {}};
+        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, key, 0, {}, {}, {}, false, {},
+                         {}};
+        // A failure begun and cut short (a crash, a step refused): its give-back finishes, each prompt once.
+        if (std::string said; store_.applied(failedKey(parsed->ai, parsed->made))) {
+            if (mergeRequeue(parsed->ai, parsed->made, &said)) mergeRecord(state, kFailed);
+            logQuiet(parsed->made, parsed->ai, "merge failure finished after the server started." + said);
+            continue;
+        }
+        if (merges_.contains(parsed->ai)) continue;
+        for (const auto& [stop, n] : store_.appliedFrom(stopPrefix(parsed->made)))
+            state.stopped.insert(stopOf(stop, parsed->made).first);
         for (const SessionId id : parsed->sources) state.labels.push_back(merge::label(parsed->ai, id));
         state.run.restarted();
         // Archived by the merge and open again: loaded back by the person, left out and never archived again.
@@ -1117,6 +1188,7 @@ std::string Hub::mergeToCloseAll(SessionId made) {
     }
     m.run.makeFresh();
     m.cleared = true;
+    mergeStopsEnded(made, false);       // the queue its stops dropped went with the clear, whatever the phase
     logQuiet(made, ai, "merge ended as /close all by /clear; " + std::to_string(dropped) + " held prompt(s) dropped");
     if (m.run.phase() == merge::Phase::Done) {
         mergeRecord(m, kDone);
