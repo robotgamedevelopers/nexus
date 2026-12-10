@@ -363,7 +363,8 @@ enum class BusFault : std::uint8_t {
     MidTurnAvailable = 3,
     DeliverWhileOff = 4,
     SecretMessage = 5,
-    StackScheduled = 6
+    StackScheduled = 6,
+    MigrateDrop = 7
 };
 
 // Codec & pure string/time helpers (codec.cpp).
@@ -391,5 +392,13 @@ std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_lab
 std::string message_stage_name(MessageStage stage);
 std::string encode_state(const BusState& state);
 Status decode_state(std::string_view bytes, BusState& out);
+std::string encode_meta(const BusState& state);
+Status decode_meta(std::string_view bytes, BusState& out);
+std::string encode_message(const BusMessage& msg);
+Status decode_message(std::string_view bytes, BusMessage& out);
+std::string encode_wake(const ScheduledWake& wake);
+Status decode_wake(std::string_view bytes, ScheduledWake& out);
+std::string encode_board_note(const BoardNote& note);
+Status decode_board_note(std::string_view bytes, BoardNote& out);
 
 } // namespace nexus::app::bus

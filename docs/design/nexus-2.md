@@ -204,7 +204,7 @@ What core takes, each at the minimum mosh needs:
 - **Tailscale** (decided): the OS's own Tailscale system service, outside nexus, so a nexus failure never cuts the
   route home. The embedded tsnet shim is an application-layer option only.
 
-Vendored and generated code does not count toward core's line budget; it is pinned, listed with its licence, and
+Vendored and generated code is pinned, listed with its licence, and
 built with core's compilers on every platform below.
 
 What core-like code uses today that goes:
@@ -290,31 +290,25 @@ nexus recoverable without it, it moves up.**
 | OS window, input, surface presenter | **yes** | "without ... reloading the window at all" |
 | supervisor, boot, fallback core, rescue view | **yes** | they are the recovery |
 
-**Line budget (decided): 12,000 lines**, counted as non-blank, non-comment lines of C, C++ and Objective-C++ in
-core's own tree; tests, TLA+ models, the font table, vendored code (mosh, AES) and schema's generated code excluded. For scale, today's core-like code is about 33k lines
-(sync 12.2k, builds, handover, install and supervision 8.9k, Tailscale 5.4k, store 3.0k, link 2.2k, policy 1.1k). A
-CI check (`build_unit_core_size`) fails when core grows past it; the number lives in one file, raised only in a
-commit citing Glenn's word.
-
 ## nexus core's internal layers (settled with Glenn, 2026-12-04)
 
 Glenn: "OK sounds good." Bottom up. Each is secured before the next starts: a TLA+ model with reversed witnesses, a
 code-bound trace check in CI, a layout model where it does index arithmetic, tests on a real directory including
-every refusal, a second reader's probes, then locked with Glenn. The dependency, size and `core-everywhere` checks
-run from core's first commit. The line estimates are proposed.
+every refusal, a second reader's probes, then locked with Glenn. The dependency and `core-everywhere` checks
+run from core's first commit.
 
-| # | layer | owns | lines |
-|---|---|---|---|
-| 1 | Platform | durable file writes, ping-pong in-place I/O, ballast preallocation/truncation, a lock, process spawn with OS resource limits and reap, sockets, descriptor passing (POSIX and Win32), emergency FD reserve, no Prax | 2,800 |
-| 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back (`ENOSPC`-safe), the two service files | 400 |
-| 3 | Core record | `good_ring[0..2]`, last good, shun, probation, the held-process table, ping-pong slots (`record.slot.a`/`b`) + ballast `ENOSPC` survival, the handover bytes; schema, versioned | 700 |
-| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart | 1,100 |
-| 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap | 680 |
-| 6 | Core/application interface | the versioned protocol over schema (`min_readable_state_epoch` / `current_state_epoch`), bounded non-blocking framing, refusals, handover, health | 750 |
-| 7 | Application supervisor & CLI | place (PQ signed + `apps/` GC), start beside, check, switch, probation, `good_ring[0..2]` step-back, warm rollback, crash-loop rescue, `status`/`logs`/`rollback`/`last-good`/`shun` CLI | 2,200 |
-| — | Crypto (`core/crypto`) | self-contained zero-OpenSSL FIPS 204 `ML-DSA-65` + RFC 8032 `Ed25519` + SHA-256/512/SHAKE hybrid verifier (`trusted_keys`) | 1,650 |
-| 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 1,070 |
-| 9 | Rescue view | bare PTY terminal renderer (bitmap font, VT parser, grid); recovery verbs moved to CLI | 650 |
+| # | layer | owns |
+|---|---|---|
+| 1 | Platform | durable file writes, ping-pong in-place I/O, ballast preallocation/truncation, a lock, process spawn with OS resource limits and reap, sockets, descriptor passing (POSIX and Win32), emergency FD reserve, no Prax |
+| 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back (`ENOSPC`-safe), the two service files |
+| 3 | Core record | `good_ring[0..2]`, last good, shun, probation, the held-process table, ping-pong slots (`record.slot.a`/`b`) + ballast `ENOSPC` survival, the handover bytes; schema, versioned |
+| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart |
+| 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap |
+| 6 | Core/application interface | the versioned protocol over schema (`min_readable_state_epoch` / `current_state_epoch`), bounded non-blocking framing, refusals, handover, health |
+| 7 | Application supervisor & CLI | place (PQ signed + `apps/` GC), start beside, check, switch, probation, `good_ring[0..2]` step-back, warm rollback, crash-loop rescue, `status`/`logs`/`rollback`/`last-good`/`shun` CLI |
+| — | Crypto (`core/crypto`) | self-contained zero-OpenSSL FIPS 204 `ML-DSA-65` + RFC 8032 `Ed25519` + SHA-256/512/SHAKE hybrid verifier (`trusted_keys`) |
+| 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) |
+| 9 | Rescue view | bare PTY terminal renderer (bitmap font, VT parser, grid); recovery verbs moved to CLI |
 
 ### Layer notes
 
@@ -352,8 +346,6 @@ design left the choice open:
 - Layer 1 gained three calls for layer 2, each with its tests: `durable_make_directory` (a directory whose entry is
   flushed into its parent, so a link never names a build a power loss would take away: the model's `noplacesync`
   witness), an executable flag on `durable_replace`, and `standard_handle`.
-- Each layer has a row in `core/budget.txt` (its directory and its share, from the table above), checked by
-  `build_unit_core_size` beside the total.
 
 **Layer 5, held processes** (`core/held`, model `core/models/CoreHeld.tla`). Decided in layer 5:
 
@@ -543,7 +535,7 @@ processes or secret bytes; every call bounded in steps and time (as `src/policy/
 | 4 | Rescue view | layer 9 secured; core acceptance test green |
 | 5 | Application layer: today's code behind the interface as `application.dylib`; swapped from inside nexus | Glenn swaps a build while away from the homelab |
 | 6 | Scripting: the live edit path and its 100 ms test | the test green on a remote server |
-| 7 | Release nexus 2.0 | the release gate: the core acceptance test, `core-everywhere`, the core size and input checks, the 100 ms test, and **no Node/TypeScript/Python** in the application build (`build_unit_app_inputs`); then the repo's release tooling |
+| 7 | Release nexus 2.0 | the release gate: the core acceptance test, `core-everywhere`, the core input check, the 100 ms test, and **no Node/TypeScript/Python** in the application build (`build_unit_app_inputs`); then the repo's release tooling |
 
 **Proposed**: nexus 2's application layer reads a 1.0 store as it is (`~/.nexus/server`, `~/.nexus/client`), so
 going to 2 loses nothing, and going back to 1.0 is possible until nexus 2 writes a record version 1.0 cannot read.

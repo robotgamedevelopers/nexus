@@ -41,6 +41,8 @@ struct CapabilitySet {
     bool job_request = true;
     bool trace_emit = true;
     bool config_pin = true;
+    bool bus_access = true;
+    bool host_grants = true;
     std::vector<std::string> denied_key_prefixes = {"__internal/", "system/"};
     std::vector<std::string> allowed_job_kinds;
 };

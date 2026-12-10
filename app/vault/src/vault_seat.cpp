@@ -209,7 +209,6 @@ Status VaultStore::recover_intents() {
     namespace fs_std = std::filesystem;
     std::error_code ec;
     const fs_std::path intent_dir(root_dir_ + "/intents");
-    std::set<std::string> committed_seats;
 
     if (fs_std::is_directory(intent_dir, ec)) {
         for (const auto& entry : fs_std::directory_iterator(intent_dir, ec)) {
@@ -240,13 +239,8 @@ Status VaultStore::recover_intents() {
                         start = tab + 1;
                     }
                     if (f.size() == 7) {
-                        MintedKeyPublic mk;
-                        mk.key_name = f[2];
-                        mk.scope = (f[3] == "mas") ? KeyScope::mas : KeyScope::primary;
-                        mk.algorithm = f[4];
-                        mk.fingerprint = f[5];
-                        mk.public_line = f[6];
-                        minted.push_back(std::move(mk));
+                        minted.push_back(MintedKeyPublic{
+                            f[2], f[4], f[6], f[5], (f[3] == "mas") ? KeyScope::mas : KeyScope::primary});
                     }
                 }
             }
@@ -255,35 +249,33 @@ Status VaultStore::recover_intents() {
                 fs_std::remove(ip, ec);
                 continue;
             }
-            committed_seats.insert(seat);
             const std::string staged_nv2 = seat_file_path(seat) + ".staged";
             const std::string staged_key = key_file_path(seat) + ".staged";
 
-            SecretBytes nv2_bytes;
-            if (fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok()) {
-                Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size());
-                if (!sws.ok()) return sws;
+            SecretBytes nv2_bytes, key_bytes;
+            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
+                                nv2_bytes.size() >= 40 &&
+                                std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
+            const bool key_ok = !(op == "rekey" && has_key) ||
+                                (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
+            auto clear_intent_files = [&]() {
+                for (const std::string& path : {staged_nv2, staged_key, ip.string()}) fs_std::remove(path, ec);
+            };
+            if (!nv2_ok || !key_ok) {
+                clear_intent_files();
+                record_audit({"recover_intent_rollback", sit->second.ai_name, seat, owner_name(sit->second.owner),
+                              {op}, "rolled_back", "staged payload missing or corrupt"});
+                continue;
             }
+            if (Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size()); !sws.ok()) return sws;
             sit->second.has_vault_file = true;
-            if (op == "rekey" && !new_rec.empty()) {
-                sit->second.pq_recipient = new_rec;
-            } else if (op == "mint") {
-                sit->second.minted_keys = std::move(minted);
-            }
-            Status rws = save_registry();
-            if (!rws.ok()) return rws;
-
-            // Only AFTER both .nv2 and registry.nvmeta durably reference the new key do we replace .nxkey!
+            if (op == "rekey" && !new_rec.empty()) sit->second.pq_recipient = new_rec;
+            else if (op == "mint") sit->second.minted_keys = std::move(minted);
+            if (Status rws = save_registry(); !rws.ok()) return rws;
             if (op == "rekey" && has_key) {
-                SecretBytes key_bytes;
-                if (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok()) {
-                    Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size());
-                    if (!kws.ok()) return kws;
-                }
+                if (Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size()); !kws.ok()) return kws;
             }
-            fs_std::remove(staged_nv2, ec);
-            fs_std::remove(staged_key, ec);
-            fs_std::remove(ip, ec);
+            clear_intent_files();
         }
     }
 
@@ -597,6 +589,13 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!load_s.ok()) return load_s;
 
+    std::error_code iec;
+    if (std::filesystem::exists(intent_file_path(seat), iec)) {
+        if (Status rs_int = recover_intents(); !rs_int.ok()) return rs_int;
+        if (std::filesystem::exists(intent_file_path(seat), iec)) {
+            return Status::fail(ErrorCode::io_error, "pending intent could not be cleared", std::string(seat));
+        }
+    }
     if (is_key_seed) {
         payload.key_seeds[std::string(name)] = value;
     } else {
@@ -844,31 +843,29 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     if (!st_nv2.ok()) { cleanup_staged(); return st_nv2; }
 
     std::string encoded_key;
+    auto abort_rekey = [&](const Status& err, bool drop_intent) {
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        if (drop_intent) std::filesystem::remove(intent_file_path(seat), ec);
+        cleanup_staged();
+        return err;
+    };
     if (update_local_key) {
         encoded_key = encode_private_identity(*new_identity);
-        Status st_k = fs::durable_replace(staged_key, encoded_key.data(), encoded_key.size());
-        if (!st_k.ok()) {
-            wipe_memory(encoded_key.data(), encoded_key.size());
-            cleanup_staged();
-            return st_k;
+        if (Status st_k = fs::durable_replace(staged_key, encoded_key.data(), encoded_key.size()); !st_k.ok()) {
+            return abort_rekey(st_k, false);
         }
     }
 
     // 2. Write durable commit-intent record; once durable, load() rolls forward to completion on any crash.
     const std::string intent = "OP=rekey\nSEAT=" + std::string(seat) + "\nNEW_REC=" + new_pk.bech32 +
                                "\nHAS_KEY=" + (update_local_key ? "1" : "0") + "\n";
-    Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size());
-    if (!iws.ok()) {
-        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
-        cleanup_staged();
-        return iws;
+    if (Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size()); !iws.ok()) {
+        return abort_rekey(iws, false);
     }
 
     // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
-    Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size());
-    if (!sws.ok()) {
-        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
-        return sws;
+    if (Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size()); !sws.ok()) {
+        return abort_rekey(sws, true);
     }
     auto it = seats_.find(seat);
     const std::string prev_rec = it->second.pq_recipient;
@@ -967,10 +964,13 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     if (!ids.ok()) return ids;
     const std::string staged_nv2 = seat_file_path(seat) + ".staged";
     std::error_code ec;
-    Status st_nv2 = fs::durable_replace(staged_nv2, blob.data(), blob.size());
-    if (!st_nv2.ok()) {
+    auto abort_mint = [&](const Status& err, bool drop_intent) {
+        if (drop_intent) std::filesystem::remove(intent_file_path(seat), ec);
         std::filesystem::remove(staged_nv2, ec);
-        return st_nv2;
+        return err;
+    };
+    if (Status st_nv2 = fs::durable_replace(staged_nv2, blob.data(), blob.size()); !st_nv2.ok()) {
+        return abort_mint(st_nv2, false);
     }
 
     std::ostringstream intent_oss;
@@ -981,14 +981,12 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
                    << mk.fingerprint << "\t" << mk.public_line << "\n";
     }
     const std::string intent = intent_oss.str();
-    Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size());
-    if (!iws.ok()) {
-        std::filesystem::remove(staged_nv2, ec);
-        return iws;
+    if (Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size()); !iws.ok()) {
+        return abort_mint(iws, false);
     }
-
-    Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
-    if (!sws.ok()) return sws;
+    if (Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size()); !sws.ok()) {
+        return abort_mint(sws, true);
+    }
     if (secret_observer_) {
         for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
     }
