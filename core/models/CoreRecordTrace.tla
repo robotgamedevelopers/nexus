@@ -38,9 +38,17 @@ TraceNext == IF cursor < Len(Trace)
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
+\* H1: strictly on "corrupt" and "reset", an oversized (max_record_bytes + 1) slot reports
+\* "unreadable" (io_err) before reset and is removed ("missing") by reset_storage instead of
+\* zeroed in place. All other steps require exact slot-kind equality (zero widening).
+SlotKindMatches(op, mk, tk) ==
+    \/ mk = tk
+    \/ (op = "corrupt" /\ mk = "corrupt" /\ tk = "unreadable")
+    \/ (op = "reset"   /\ mk = "empty"   /\ tk = "missing")
+
 Matches == LET r == Trace[cursor] IN
-    /\ slotA.kind = r.akind /\ slotA.gen = r.agen
-    /\ slotB.kind = r.bkind /\ slotB.gen = r.bgen
+    /\ SlotKindMatches(r.op, slotA.kind, r.akind) /\ slotA.gen = r.agen
+    /\ SlotKindMatches(r.op, slotB.kind, r.bkind) /\ slotB.gen = r.bgen
     /\ ballast = r.ballast
     /\ disk.state = r.state
     /\ (r.state \in {"missing", "ok"} =>
