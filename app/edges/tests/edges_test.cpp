@@ -45,7 +45,9 @@ public:
 
 class TagWallEnforcer final : public WallEnforcer {
 public:
+    std::vector<std::vector<std::string>> wrapped_argvs;
     Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        wrapped_argvs.push_back(req.argv);
         if (spec.profile_id == "deny") return Status{Code::invalid, 0, "wall denied"};
         req.environment.push_back("NEXUS_EDGE_WALL=" + spec.profile_id);
 #if !defined(_WIN32)
@@ -562,10 +564,53 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     PushRequest p_del{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, true};
     CHECK_REFUSED(git.push(emma, p_del, p_res), Code::invalid);
 
+    // 3b. [fable-whole.md H14 Bypass 1] heads/main, +refspec, and non-heads refs/tags/* MUST be refused!
+    {
+        PushRequest p_heads_main{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "heads/main", false, false};
+        CHECK_REFUSED(git.push(emma, p_heads_main, p_res), Code::invalid);
+        PushRequest p_plus{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "+feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_plus, p_res), Code::invalid);
+        PushRequest p_tag{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "refs/tags/v9", false, false};
+        CHECK_REFUSED(git.push(emma, p_tag, p_res), Code::invalid);
+    }
+
+    // 3c. [fable-whole.md H14 Bypass 2] Fake local refs/remotes/origin/fake MUST NOT hide guarded-email commit!
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/fake-remote-bypass", "HEAD", true));
+        {
+            std::ofstream f(emma_ws + "/guarded_bypass.txt");
+            f << "bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "guarded_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded commit"}) == 0);
+        // Plant fake local remote tracking ref pointing at HEAD to try to fool --not --remotes=origin.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "update-ref", "refs/remotes/origin/fake-bypass", "HEAD"}) == 0);
+        PushRequest p_fake{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/fake-remote-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_fake, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "update-ref", "-d", "refs/remotes/origin/fake-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
     // 4. Valid push to feature branch succeeds & returns 40-hex head SHA.
+    wall.wrapped_argvs.clear();
     PushRequest p_ok{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, false};
     CHECK_OK(git.push(emma, p_ok, p_res));
     CHECK(is_hex40(p_res.head_sha));
+    {
+        bool saw_pinned_refspec = false;
+        bool saw_symbolic_head = false;
+        const std::string want_refspec = p_res.head_sha + ":refs/heads/feat/a12";
+        for (const auto& av : wall.wrapped_argvs) {
+            for (const auto& a : av) {
+                if (a == want_refspec) saw_pinned_refspec = true;
+                if (a.rfind("HEAD:", 0) == 0) saw_symbolic_head = true;
+            }
+        }
+        CHECK(saw_pinned_refspec);
+        CHECK(!saw_symbolic_head);
+    }
 
     // 5. Commit authored as guarded human email MUST be refused on push!
     CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/spoof", "origin/main", true));

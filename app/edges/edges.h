@@ -236,7 +236,7 @@ private:
                        bool with_push_guard, std::vector<std::string>& out_env,
                        std::vector<std::string>& extra_ro_paths) const;
     Status verify_push_guard_commits(const CallerIdentity& caller, const PushRequest& req,
-                                     const DomainDecision& decision, const WallSpec& wall);
+                                     const DomainDecision& decision, const std::string& pinned_sha);
     Status run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
                    const std::vector<std::string>& git_args, const std::vector<std::string>& extra_rw,
                    const std::vector<std::string>& extra_ro, const DomainDecision* decision,

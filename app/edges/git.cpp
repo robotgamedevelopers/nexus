@@ -71,6 +71,37 @@ std::string strip_refs_heads(std::string branch) {
     return branch;
 }
 
+bool canonicalize_push_branch(const std::string& raw, std::string& out_branch, std::string& why) {
+    out_branch.clear();
+    if (raw.empty()) {
+        why = "empty branch name";
+        return false;
+    }
+    if (raw[0] == '+' || raw[0] == '-' || raw[0] == '/' || raw.back() == '/') {
+        why = "push refspec prefix or leading/trailing slash forbidden";
+        return false;
+    }
+    if (raw.find(':') != std::string::npos || raw.find("..") != std::string::npos ||
+        raw.find("@{") != std::string::npos || raw.find("//") != std::string::npos) {
+        why = "invalid refspec syntax in branch name";
+        return false;
+    }
+    std::string norm = strip_refs_heads(raw);
+    if (norm.empty() || !is_safe_git_ref(norm) || norm == "HEAD") {
+        why = "unsafe or empty branch name";
+        return false;
+    }
+    for (const char* bad_pfx : {"refs/", "heads/", "tags/", "remotes/"}) {
+        const std::string p(bad_pfx);
+        if (norm.compare(0, p.size(), p) == 0) {
+            why = "non-canonical ref namespace '" + norm + "' forbidden";
+            return false;
+        }
+    }
+    out_branch = std::move(norm);
+    return true;
+}
+
 bool branch_is_protected(const std::string& raw_branch, const std::vector<std::string>& patterns) {
     const std::string branch = strip_refs_heads(raw_branch);
     for (const std::string& raw_pat : patterns) {
@@ -421,10 +452,41 @@ Status GitEngine::merge(const CallerIdentity& caller, const std::string& repo_di
 }
 
 Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const PushRequest& req,
-                                            const DomainDecision&, const WallSpec&) {
+                                            const DomainDecision& dec, const std::string& pinned_sha) {
     if (policy_.push_guard.guarded_author_emails.empty()) return Status{};
-    std::vector<std::string> args = {"-C", req.repo_dir, "log", "--format=%H|%ae|%ce", "HEAD", "--not",
-                                     "--remotes=" + req.remote};
+
+    // Query the actual remote via ls-remote (never trusting local refs/remotes/*, which can be spoofed).
+    CommandResult ls_cr;
+    Status ls_st = run_git(caller, "push-guard-ls-remote", req.repo_dir,
+                           {"-C", req.repo_dir, "ls-remote", "--heads", req.remote},
+                           {}, {req.repo_dir}, &dec, req.remote_url, false, ls_cr);
+    if (!ls_st.ok()) return ls_st;
+
+    std::vector<std::string> remote_shas;
+    for (const std::string& line : split_lines(ls_cr.output)) {
+        const std::size_t sep = line.find_first_of("\t ");
+        const std::string sha = (sep == std::string::npos) ? line : line.substr(0, sep);
+        if (is_hex40(sha)) remote_shas.push_back(sha);
+    }
+
+    std::vector<std::string> local_remote_shas;
+    if (!remote_shas.empty()) {
+        std::vector<std::string> rv_args = {"-C", req.repo_dir, "rev-list", "--no-walk", "--ignore-missing"};
+        for (const std::string& sha : remote_shas) rv_args.push_back(sha);
+        CommandResult rv_cr;
+        Status rv_st = run_git(caller, "push-guard-filter-remote", req.repo_dir, rv_args, {}, {req.repo_dir},
+                               nullptr, {}, false, rv_cr);
+        if (!rv_st.ok()) return rv_st;
+        for (const std::string& line : split_lines(rv_cr.output)) {
+            if (is_hex40(line)) local_remote_shas.push_back(line);
+        }
+    }
+
+    std::vector<std::string> args = {"-C", req.repo_dir, "log", "--format=%H|%ae|%ce", pinned_sha};
+    if (!local_remote_shas.empty()) {
+        args.push_back("--not");
+        for (const std::string& sha : local_remote_shas) args.push_back(sha);
+    }
     CommandResult cr;
     Status rs = run_git(caller, "push-guard-inspect", req.repo_dir, args, {}, {req.repo_dir}, nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
@@ -451,9 +513,17 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
 
 Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, PushResult& out) {
     out = PushResult{};
-    if (!is_safe_git_ref(req.branch) || !is_safe_git_ref(req.remote)) {
-        return Status{Code::invalid, 0, "git push: invalid remote or branch"};
+    if (!is_safe_git_ref(req.remote) || req.remote[0] == '-') {
+        return Status{Code::invalid, 0, "git push: invalid remote"};
     }
+    std::string canonical_branch;
+    std::string branch_why;
+    if (!canonicalize_push_branch(req.branch, canonical_branch, branch_why)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+                            branch_why);
+        return Status{Code::invalid, 0, "push_guard: " + branch_why};
+    }
+
     RepoRef repo = req.repo;
     if (!repo.valid() && !req.remote_url.empty()) {
         Status ps = parse_repo(req.remote_url, repo);
@@ -463,40 +533,54 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
     Status ds = authorize_domain(caller, repo, {}, dec);
     if (!ds.ok()) return ds;
 
+    // Resolve HEAD to an immutable 40-hex commit SHA BEFORE inspection so a concurrent ref move
+    // cannot swap the pushed commit between verify_push_guard_commits() and git push (no TOCTOU).
+    std::string pinned_sha;
+    if (!req.delete_branch) {
+        Status hs = head_sha(caller, req.repo_dir, pinned_sha);
+        if (!hs.ok()) return hs;
+    }
+
     if (policy_.push_guard.enabled) {
         if (req.delete_branch && !policy_.push_guard.allow_branch_delete) {
-            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
-                          "branch delete forbidden");
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + canonical_branch,
+                                "refused", "branch delete forbidden");
             return Status{Code::invalid, 0, "push_guard: branch deletion is forbidden"};
         }
         if (req.force && !policy_.push_guard.allow_force_push) {
-            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
-                          "force push forbidden");
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + canonical_branch,
+                                "refused", "force push forbidden");
             return Status{Code::invalid, 0, "push_guard: force push is forbidden"};
         }
-        if (branch_is_protected(req.branch, policy_.push_guard.protected_branches)) {
-            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
-                          "protected branch");
-            return Status{Code::invalid, 0, "push_guard: direct push to protected branch '" + req.branch + "' refused"};
+        if (branch_is_protected(canonical_branch, policy_.push_guard.protected_branches)) {
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + canonical_branch,
+                                "refused", "protected branch");
+            return Status{Code::invalid, 0,
+                          "push_guard: direct push to protected branch '" + canonical_branch + "' refused"};
         }
-        Status cs = verify_push_guard_commits(caller, req, dec, policy_.wall);
-        if (!cs.ok()) return cs;
+        if (!req.delete_branch) {
+            Status cs = verify_push_guard_commits(caller, req, dec, pinned_sha);
+            if (!cs.ok()) return cs;
+        }
     }
 
     std::vector<std::string> args = {"-C", req.repo_dir, "push"};
     if (req.force) args.push_back("--force-with-lease");
+    args.push_back("--");
     args.push_back(req.remote);
-    args.push_back(req.delete_branch ? (":" + req.branch) : ("HEAD:" + req.branch));
+    args.push_back(req.delete_branch ? (":refs/heads/" + canonical_branch)
+                                     : (pinned_sha + ":refs/heads/" + canonical_branch));
 
     CommandResult cr;
     Status rs = run_git(caller, "push", req.repo_dir, args, {req.repo_dir}, {}, &dec, req.remote_url, true, cr);
     (void)audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:push:" + repo.org + "/" + repo.name,
-                  rs.ok() ? "ok" : "failed", "branch=" + req.branch);
+                  rs.ok() ? "ok" : "failed", "branch=" + canonical_branch);
     if (!rs.ok()) return rs;
 
     out.domain = std::move(dec);
     out.output = std::move(cr.output);
-    return head_sha(caller, req.repo_dir, out.head_sha);
+    out.head_sha = pinned_sha;
+    return Status{};
 }
 
 Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40) {
