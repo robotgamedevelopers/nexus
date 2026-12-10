@@ -127,7 +127,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/engine.h
         engine/engine.cpp
         engine/wall_enforcer.h
-        engine/wall_enforcer.cpp)
+        engine/wall_enforcer.cpp
+        engine/jobs_store.h
+        engine/jobs_store.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -332,6 +334,32 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_jobs_persist_test tests/engine_jobs_persist_test.cpp)
+        target_link_libraries(app_engine_jobs_persist_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_jobs_persist_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_jobs_persist_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_jobs_persist_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
+        add_test(NAME app_engine_jobs_persist_test COMMAND app_engine_jobs_persist_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_persist_test)
+        set_tests_properties(app_engine_jobs_persist_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_jobs_walk tests/engine_jobs_walk.cpp)
+        target_link_libraries(app_engine_jobs_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_jobs_walk PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core
+            ${CMAKE_CURRENT_SOURCE_DIR}/../core/tests)
+        target_compile_options(app_engine_jobs_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_jobs_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk)
+        add_test(NAME app_engine_jobs_walk_test
+                 COMMAND app_engine_jobs_walk 1 250 ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk/AppJobsTraceData.tla
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_jobs_walk)
+        set_tests_properties(app_engine_jobs_walk_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_starlark_live_test tests/engine_starlark_live_test.cpp)
         target_link_libraries(app_engine_starlark_live_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_starlark_live_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)

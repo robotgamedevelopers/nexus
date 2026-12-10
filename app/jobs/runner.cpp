@@ -1,6 +1,24 @@
 #include "jobs/jobs.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
+#endif
 #include <fstream>
 #include <sstream>
 
@@ -17,12 +35,148 @@ const char* ended_outcome_name(EndedOutcome outcome) {
     return "unknown";
 }
 
+bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept {
+    out = 0;
+    if (pid <= 1) return false;
+#if defined(_WIN32)
+    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) return false;
+    FILETIME ct{}, et{}, kt{}, ut{};
+    const BOOL ok = ::GetProcessTimes(h, &ct, &et, &kt, &ut);
+    ::CloseHandle(h);
+    if (!ok) return false;
+    out = (static_cast<std::uint64_t>(ct.dwHighDateTime) << 32) | static_cast<std::uint64_t>(ct.dwLowDateTime);
+    return out != 0;
+#elif defined(__APPLE__)
+    struct proc_bsdinfo info{};
+    const int n = ::proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0, &info, static_cast<int>(sizeof(info)));
+    if (n != static_cast<int>(sizeof(info))) return false;
+    out = static_cast<std::uint64_t>(info.pbi_start_tvsec) * 1000000ULL +
+          static_cast<std::uint64_t>(info.pbi_start_tvusec);
+    return out != 0;
+#elif defined(__linux__)
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    if (!in) return false;
+    std::string line;
+    std::getline(in, line);
+    const std::size_t rparen = line.rfind(')');
+    if (rparen == std::string::npos || rparen + 2 >= line.size()) return false;
+    std::istringstream iss(line.substr(rparen + 2));
+    std::string tok;
+    // After ") ", token 0 is field 3 (state); field 22 (starttime) is token 19.
+    for (int i = 0; i <= 19; ++i) {
+        if (!(iss >> tok)) return false;
+    }
+    char* end = nullptr;
+    const unsigned long long val = std::strtoull(tok.c_str(), &end, 10);
+    if (end == tok.c_str() || *end != '\0' || val == 0) return false;
+    out = static_cast<std::uint64_t>(val);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept {
+    out = 0;
+    if (pid <= 1) return false;
+#if defined(_WIN32)
+    return false;
+#else
+    const pid_t p = ::getpgid(static_cast<pid_t>(pid));
+    if (p <= 0) return false;
+    out = static_cast<std::int64_t>(p);
+    return true;
+#endif
+}
+
+namespace {
+
+#if defined(__linux__)
+bool linux_proc_has_held_token(std::int64_t pid, const std::string& token) noexcept {
+    if (pid <= 1 || token.empty()) return false;
+    std::ifstream in("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
+    if (!in) return false;
+    const std::string needle = "NEXUS_CORE_HELD=" + token;
+    std::string entry;
+    while (std::getline(in, entry, '\0')) {
+        if (entry == needle) return true;
+    }
+    return false;
+}
+#endif
+
+// Verified termination of an unadopted job child on restart recovery.
+// Never signals a bare PID: requires recorded start time match (+ NEXUS_CORE_HELD token on Linux)
+// and only signals a process group when the child is verified to be its own group leader.
+void terminate_orphan_job(const JobRecord& rec) noexcept {
+    if (rec.pid <= 1) return;
+    if (rec.proc_start_time == 0) {
+        std::fprintf(stderr, "nexus jobs: no process start time recorded, skipping kill (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+    std::uint64_t live_start = 0;
+    if (!read_process_start_time(rec.pid, live_start) || live_start != rec.proc_start_time) {
+        std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+#if defined(__linux__)
+    if (!linux_proc_has_held_token(rec.pid, rec.held_token)) {
+        std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+#endif
+#if defined(_WIN32)
+    if (static_cast<DWORD>(rec.pid) == ::GetCurrentProcessId()) return;
+    HANDLE h = ::OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                             static_cast<DWORD>(rec.pid));
+    if (h != nullptr) {
+        FILETIME ct{}, et{}, kt{}, ut{};
+        if (::GetProcessTimes(h, &ct, &et, &kt, &ut)) {
+            const std::uint64_t hstart = (static_cast<std::uint64_t>(ct.dwHighDateTime) << 32) |
+                                         static_cast<std::uint64_t>(ct.dwLowDateTime);
+            if (hstart == rec.proc_start_time) {
+                (void)::TerminateProcess(h, 1);
+            }
+        }
+        ::CloseHandle(h);
+    }
+#else
+    const pid_t target = static_cast<pid_t>(rec.pid);
+    if (target == ::getpid()) return;
+    const bool verified_group_leader =
+        (rec.pgid > 1 && rec.pgid == rec.pid && ::getpgid(target) == static_cast<pid_t>(rec.pgid));
+    const pid_t sig_target = verified_group_leader ? -target : target;
+    (void)::kill(sig_target, SIGTERM);
+    for (int i = 0; i < 25; ++i) {
+        (void)::waitpid(target, nullptr, WNOHANG);
+        if (::kill(target, 0) != 0 && errno == ESRCH) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::uint64_t recheck_start = 0;
+    bool still_ours = read_process_start_time(rec.pid, recheck_start) && recheck_start == rec.proc_start_time;
+#if defined(__linux__)
+    if (still_ours) still_ours = linux_proc_has_held_token(rec.pid, rec.held_token);
+#endif
+    if (still_ours) {
+        (void)::kill(sig_target, SIGKILL);
+    }
+    (void)::waitpid(target, nullptr, WNOHANG);
+#endif
+}
+
+}  // namespace
+
 const char* job_state_name(JobState state) {
     switch (state) {
         case JobState::running: return "running";
         case JobState::exited: return "exited";
         case JobState::cancelled: return "cancelled";
         case JobState::lost: return "lost";
+        case JobState::starting: return "starting";
     }
     return "unknown";
 }
@@ -565,38 +719,60 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         }
     }
 
-    core::held::HeldInfo hinfo;
-    Status hs = held_.spawn(req, hinfo);
-    if (!hs.ok()) return hs;
-
+    // Write-row-first: allocate id and persist a durable `starting` row BEFORE spawning
+    // so a crash between spawn and post-spawn update never leaves an unrecorded orphan.
     const std::uint64_t job_id = next_id_++;
     Status ss = store_->save_next_id(next_id_);
-    if (!ss.ok()) {
-        ExitStatus ignored;
-        (void)held_.stop(hinfo.record.id, ignored);
-        (void)held_.retire(hinfo.record.id);
-        return ss;
-    }
+    if (!ss.ok()) return ss;
 
     Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, {},
                 spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0, {}, {}};
     entry.record.id = job_id;
-    entry.record.held_id = hinfo.record.id;
-    entry.record.held_token = hinfo.record.token;
-    entry.record.pid = hinfo.record.pid;
     entry.record.started_unix = clock_.now_seconds();
     entry.record.principal = spec.principal;
     entry.record.name = req.kind;
     entry.record.session_id = spec.session_id;
     entry.record.wall = spec.wall;
-    entry.record.state = JobState::running;
+    entry.record.state = JobState::starting;
     entry.record.log_file_path = spec.log_file_path;
+    if (!(ss = store_->upsert(entry.record)).ok()) return ss;
+
+    core::held::HeldInfo hinfo;
+    Status hs = held_.spawn(req, hinfo);
+    if (!hs.ok()) {
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
+        return hs;
+    }
+
+    // Persist OS pid + held_id onto the durable `starting` row immediately after spawn so any crash
+    // before transitioning to `running` can still locate and terminate or adopt the spawned child.
+    entry.record.held_id = hinfo.record.id;
+    entry.record.held_token = hinfo.record.token;
+    entry.record.pid = hinfo.record.pid;
+    (void)read_process_start_time(entry.record.pid, entry.record.proc_start_time);
+    (void)read_process_pgid(entry.record.pid, entry.record.pgid);
+    if (!(ss = store_->upsert(entry.record)).ok()) {
+        ExitStatus ignored;
+        (void)held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
+        return ss;
+    }
+
+    entry.record.state = JobState::running;
 
     Status ls = lend_into(entry);
     if (!ls.ok()) {
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
         (void)held_.retire(hinfo.record.id);
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
         return ls;
     }
     if (entry.record.state == JobState::exited) {
@@ -695,11 +871,15 @@ Status JobManager::adopt_swap() {
     for (JobRecord& rec : loaded) {
         Entry e{rec, LogRing(65536), {}, {},
                 16u * 1024u * 1024u, 0, {}, {}};
-        if (e.record.state == JobState::running) {
+        if (e.record.state == JobState::running || e.record.state == JobState::starting) {
+            const bool was_starting = (e.record.state == JobState::starting);
             core::held::HeldInfo hi;
-            Status as = held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi);
+            Status as = (e.record.held_id != 0)
+                            ? held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi)
+                            : Status{Code::not_found, 0, "starting job has no live held handle"};
             if (!as.ok()) {
-                // Prior core restarted or process gone: mark lost, NEVER restart unasked.
+                // Prior core restarted or process gone: terminate any surviving orphan child, mark lost, NEVER auto-restart.
+                if (e.record.pid > 1) terminate_orphan_job(e.record);
                 e.record.state = JobState::lost;
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);
@@ -719,6 +899,11 @@ Status JobManager::adopt_swap() {
                     (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
                     (void)record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
+                    if (was_starting) {
+                        e.record.state = JobState::running;
+                        Status ps = store_->upsert(e.record);
+                        if (!ps.ok()) return ps;
+                    }
                     if (!e.record.session_id.empty()) {
                         live_sessions.insert(e.record.session_id);
                     }

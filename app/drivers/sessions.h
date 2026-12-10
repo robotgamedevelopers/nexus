@@ -117,6 +117,15 @@ struct SessionSnapshot {
 enum class SessionActivity { Working, Busy, Idle, Down };
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
+class TurnStreamRedactor {
+public:
+    virtual ~TurnStreamRedactor() = default;
+    virtual std::string feed(std::string_view chunk) = 0;
+    virtual std::string finish() = 0;
+};
+
+using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
+
 struct CorruptSessionRecord {
     std::string key;
     std::string error;
@@ -136,6 +145,9 @@ public:
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+
+    ~DriverSessionManager();
+    void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
@@ -166,8 +178,8 @@ public:
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
-    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false);
+    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
+                         bool is_peer);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -234,6 +246,7 @@ private:
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
+        std::unique_ptr<TurnStreamRedactor> turn_redactor;
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -257,6 +270,9 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     void sync_steer_tracking(Runtime& rt);
+    std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
+    std::string scrub_text(std::string_view in) const;
+    void flush_turn_redactor(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
@@ -268,6 +284,7 @@ private:
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
     WallWrapper wall_wrapper_;
+    TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
 };

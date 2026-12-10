@@ -3,13 +3,14 @@
 (* nexus engine, layer A6: jobs, timers, reserve slots, ledger & audit log *)
 (* (app/jobs/jobs.h, docs/design/nexus-2-layers.md A6).                    *)
 (*                                                                         *)
-(* Mode "ok" is the implementation. Eight reversed witnesses:              *)
+(* Mode "ok" is the implementation. Nine reversed witnesses:               *)
 (*   "overcapacity"   Reserve admits slots above capacity or beside excl   *)
 (*   "stacktimer"     Duplicate-key timer stacks instead of replacing      *)
 (*   "dropendedwork"  Server crash/restart drops unconfirmed ended-work    *)
 (*   "autostart"      Engine restarts ended background work unasked        *)
 (*   "symlinkescape"  Housekeeping follows symlink / deletes unsafe target *)
 (*   "unwalledjob"    Non-admin job spawned without a WallSpec             *)
+(*   "loseonrestart"  A committed job record is lost across a restart      *)
 (*   "drainplan"      Drain reads every lent channel after stdin by        *)
 (*                    position (run_walled_command before PR #1270's fix): *)
 (*                    it eats the wall plan the walled child shares        *)
@@ -28,15 +29,16 @@ EXTENDS Integers, FiniteSets, Sequences
 CONSTANTS Owners, Capacity, Timers, Keys, Mode, MaxRestarts, MaxNow, MaxJobs
 
 ASSUME Mode \in {"ok", "overcapacity", "stacktimer", "dropendedwork", "autostart", "symlinkescape", "unwalledjob",
-                 "drainplan", "drainfirst3"}
+                 "loseonrestart", "drainplan", "drainfirst3"}
 ASSUME Capacity >= 2 /\ MaxNow >= 1 /\ MaxJobs >= 1
 
 VARIABLES
     up,               \* engine running
     restarts,         \* restart/swap count
     now,              \* logical clock (0..MaxNow)
-    jobState,         \* "none", "running", "ended"
+    jobState,         \* "none", "starting", "running", "ended"
     jobWalled,        \* whether active job carries a WallSpec (or admin exemption)
+    jobCommitted,     \* durable job record committed before any crash/restart
     jobsStarted,      \* number of explicit job starts (0..MaxJobs)
     endedOwed,        \* durable unconfirmed ended-work notices owed
     endedCarried,     \* durable flag: notice written into driver turn
@@ -62,7 +64,7 @@ VARIABLES
 
 chanVars == <<jobChans, planLeft, faultPlanDrained>>
 
-vars == <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+vars == <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
           timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
           faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
           faultLedgerDropped, faultTimerBurst, jobChans, planLeft, faultPlanDrained>>
@@ -96,6 +98,7 @@ Init ==
     /\ now = 0
     /\ jobState = "none"
     /\ jobWalled = TRUE
+    /\ jobCommitted = FALSE
     /\ jobsStarted = 0
     /\ endedOwed = 0
     /\ endedCarried = FALSE
@@ -127,6 +130,7 @@ SpawnJob(walled) ==
     /\ (walled = TRUE \/ Mode = "unwalledjob")
     /\ jobState' = "running"
     /\ jobWalled' = walled
+    /\ jobCommitted' = TRUE
     /\ jobsStarted' = jobsStarted + 1
     /\ faultUnwalled' = (faultUnwalled \/ ~walled)
     /\ auditKinds' = auditKinds \cup {"job"}
@@ -137,6 +141,30 @@ SpawnJob(walled) ==
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
 
+BeginSpawn(walled) ==
+    /\ up /\ jobState = "none" /\ jobsStarted < MaxJobs
+    /\ (walled = TRUE \/ Mode = "unwalledjob")
+    /\ jobState' = "starting"
+    /\ jobWalled' = walled
+    /\ jobCommitted' = TRUE
+    /\ jobsStarted' = jobsStarted + 1
+    /\ faultUnwalled' = (faultUnwalled \/ ~walled)
+    /\ auditKinds' = auditKinds \cup {"job"}
+    /\ \E lay \in (IF walled THEN WalledLayouts ELSE {UnwalledLayout}) : jobChans' = lay
+    /\ planLeft' = walled
+    /\ UNCHANGED faultPlanDrained
+    /\ UNCHANGED <<up, restarts, now, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
+                   faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+
+FinishSpawn ==
+    /\ up /\ jobState = "starting"
+    /\ jobState' = "running"
+    /\ UNCHANGED <<up, restarts, now, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
+                   faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED chanVars
+
 JobExit ==
     /\ up /\ jobState = "running"
     /\ jobState' = "ended"
@@ -144,7 +172,7 @@ JobExit ==
     /\ endedCarried' = FALSE
     /\ endedArrived' = FALSE
     /\ auditKinds' = auditKinds \cup {"job"}
-    /\ UNCHANGED <<up, restarts, now, jobWalled, jobsStarted,
+    /\ UNCHANGED <<up, restarts, now, jobWalled, jobCommitted, jobsStarted,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -152,6 +180,7 @@ JobExit ==
 RetireJob ==
     /\ up /\ jobState = "ended"
     /\ jobState' = "none"
+    /\ jobCommitted' = FALSE
     /\ UNCHANGED <<up, restarts, now, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
@@ -162,7 +191,7 @@ AutoRestartEnded ==
     /\ jobState' = "running"
     /\ faultAutoRestart' = TRUE
     /\ auditKinds' = auditKinds \cup {"job"}
-    /\ UNCHANGED <<up, restarts, now, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -170,7 +199,7 @@ AutoRestartEnded ==
 NoticeWrite ==
     /\ up /\ endedOwed > 0 /\ ~endedCarried
     /\ endedCarried' = TRUE
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -178,7 +207,7 @@ NoticeWrite ==
 NoticePipe ==
     /\ up /\ endedCarried /\ ~endedArrived
     /\ endedArrived' = TRUE
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -188,7 +217,7 @@ NoticeConfirm ==
     /\ endedOwed' = 0
     /\ endedCarried' = FALSE
     /\ endedArrived' = FALSE
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -206,7 +235,10 @@ EngineStopCrash ==
        THEN /\ endedOwed' = 0
             /\ faultDroppedEnded' = TRUE
        ELSE UNCHANGED <<endedOwed, faultDroppedEnded>>
-    /\ UNCHANGED <<now, jobState, jobWalled, jobsStarted,
+    /\ IF Mode = "loseonrestart" /\ jobCommitted
+       THEN jobState' = "none"
+       ELSE UNCHANGED jobState
+    /\ UNCHANGED <<now, jobWalled, jobCommitted, jobsStarted,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -215,7 +247,7 @@ EngineStart ==
     /\ ~up
     /\ up' = TRUE
     /\ auditKinds' = auditKinds \cup {"restart"}
-    /\ UNCHANGED <<restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -229,7 +261,7 @@ PostTimer(t, k) ==
        IN /\ timerKey' = [timerKey EXCEPT ![t] = k]
           /\ timerDue' = [u \in Timers |-> IF u = t THEN now + 1 ELSE IF u \in replaced THEN 0 ELSE timerDue[u]]
     /\ auditKinds' = auditKinds \cup {"timer"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -240,7 +272,7 @@ DeliverTimer(t) ==
     /\ timerLastAt' = [timerLastAt EXCEPT ![t] = now]
     /\ timerDue' = [timerDue EXCEPT ![t] = now + 1]
     /\ auditKinds' = auditKinds \cup {"timer"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped>>
     /\ UNCHANGED chanVars
@@ -249,7 +281,7 @@ CancelTimer(t) ==
     /\ up /\ timerDue[t] # 0
     /\ timerDue' = [timerDue EXCEPT ![t] = 0]
     /\ auditKinds' = auditKinds \cup {"timer"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -263,7 +295,7 @@ ReserveAcquire(o, n) ==
     /\ resHeld' = [resHeld EXCEPT ![o] = n]
     /\ resSaid' = Free(resHeld', resExcl)
     /\ auditKinds' = auditKinds \cup {"reserve"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resExcl, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -275,7 +307,7 @@ ReserveAcquireExcl(o) ==
     /\ resExcl' = [resExcl EXCEPT ![o] = TRUE]
     /\ resSaid' = Free(resHeld', resExcl')
     /\ auditKinds' = auditKinds \cup {"reserve"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -286,7 +318,7 @@ ReserveRelease(o) ==
     /\ resExcl' = [resExcl EXCEPT ![o] = FALSE]
     /\ resSaid' = Free(resHeld', resExcl')
     /\ auditKinds' = auditKinds \cup {"reserve"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, ownActive,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -298,7 +330,7 @@ OwnDeclare ==
     /\ up /\ ~ownActive
     /\ ownActive' = TRUE
     /\ auditKinds' = auditKinds \cup {"own"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -307,14 +339,14 @@ OwnRelease ==
     /\ up /\ ownActive
     /\ ownActive' = FALSE
     /\ auditKinds' = auditKinds \cup {"own"}
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
 
 Tick ==
     /\ now < MaxNow /\ now' = now + 1
-    /\ UNCHANGED <<up, restarts, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -327,10 +359,10 @@ HousekeepStep(isSymlink) ==
     /\ auditKinds' = auditKinds \cup {"hk"}
     /\ IF Mode = "symlinkescape"
        THEN /\ faultHousekeepEscape' = TRUE
-            /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+            /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                            timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                            faultUnwalled, faultAutoRestart, faultDroppedEnded, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
-       ELSE UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+       ELSE UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                        timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
                        faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink, faultLedgerDropped, faultTimerBurst>>
     /\ UNCHANGED chanVars
@@ -346,7 +378,7 @@ EngineDrain(i) ==
             /\ faultPlanDrained' = TRUE
        ELSE UNCHANGED <<planLeft, faultPlanDrained>>
     /\ UNCHANGED <<jobChans>>
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
                    faultLedgerDropped, faultTimerBurst>>
@@ -355,13 +387,13 @@ HelperReadsPlan ==
     /\ jobState = "running" /\ HasPlan(jobChans) /\ planLeft
     /\ planLeft' = FALSE
     /\ UNCHANGED <<jobChans, faultPlanDrained>>
-    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobsStarted, endedOwed, endedCarried, endedArrived,
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
                    timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive, auditKinds,
                    faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
                    faultLedgerDropped, faultTimerBurst>>
 
 Next ==
-    \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
+    \/ BeginSpawn(TRUE) \/ BeginSpawn(FALSE) \/ FinishSpawn \/ SpawnJob(TRUE) \/ SpawnJob(FALSE) \/ JobExit \/ RetireJob \/ AutoRestartEnded
     \/ NoticeWrite \/ NoticePipe \/ NoticeConfirm
     \/ EngineStopCrash \/ EngineStart
     \/ \E t \in Timers, k \in Keys : PostTimer(t, k)
@@ -378,7 +410,7 @@ Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ up \in BOOLEAN /\ restarts \in 0..MaxRestarts /\ now \in 0..MaxNow
-    /\ jobState \in {"none", "running", "ended"} /\ jobWalled \in BOOLEAN /\ jobsStarted \in 0..MaxJobs
+    /\ jobState \in {"none", "starting", "running", "ended"} /\ jobWalled \in BOOLEAN /\ jobCommitted \in BOOLEAN /\ jobsStarted \in 0..MaxJobs
     /\ endedOwed \in 0..MaxJobs /\ endedCarried \in BOOLEAN /\ endedArrived \in BOOLEAN
     /\ timerKey \in [Timers -> Keys \cup {0}] /\ timerDue \in [Timers -> 0..(MaxNow + 2)]
     /\ timerLastAt \in [Timers -> -1..MaxNow]
@@ -402,6 +434,7 @@ AllNonAdminJobsWalled == ~faultUnwalled
 AuditAppendOnly == ~faultAuditShrink
 LedgerNeverDroppedSilently == ~faultLedgerDropped
 TimerNoBurst == ~faultTimerBurst
+CommittedJobSurvivesRestart == (jobCommitted /\ up) => jobState # "none"
 \* The engine never reads the wall plan: the walled child alone reads it, whole.
 PlanNeverDrained == ~faultPlanDrained
 \* Every stdout and stderr the job lends is drained, wherever it sits in the layout.

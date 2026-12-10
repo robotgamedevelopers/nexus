@@ -103,7 +103,7 @@ private:
 
 class FileAuditSink : public AuditSink {
 public:
-    explicit FileAuditSink(std::string path) : path_(std::move(path)) {}
+    explicit FileAuditSink(std::string path);
     Status append(const AuditRecord& record) override;
     std::vector<AuditRecord> all() const override;
 
@@ -275,8 +275,10 @@ private:
     std::size_t dropped_ = 0;
 };
 
-enum class JobState { running = 1, exited, cancelled, lost };
+enum class JobState { running = 1, exited, cancelled, lost, starting };
 const char* job_state_name(JobState state);
+bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept;
+bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept;
 
 struct JobSpec {
     std::string principal;
@@ -297,6 +299,8 @@ struct JobRecord {
     core::held::HeldId held_id = 0;
     std::string held_token;
     std::int64_t pid = 0;
+    std::uint64_t proc_start_time = 0;
+    std::int64_t pgid = 0;
     std::int64_t started_unix = 0;
     std::int64_t ended_unix = 0;
     std::string principal;

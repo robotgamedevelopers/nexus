@@ -1,19 +1,24 @@
-// Held-process walk for CoreHeldTrace.tla: real processes in three slots with local_pair channels, SCM_RIGHTS /
-// DuplicateHandle handle lending across app swaps and disconnects, voluntary and killed exits, once-only reaping,
-// stop-after-reap refusal, descriptor retirement, simulated core restarts over a persisted HeldTable reconciling stale
-// PIDs safely, and core install origin checks inside and outside held children. --faulty-killreaped records a kill
-// after the reap without sending one (which CoreHeldTrace rejects).
+// Held-process walk for CoreHeldTrace.tla: real processes in three slots with local_pair channels, production
+// ManagerHeldHost::lend_to + activate -> ProcessPeer::lend_held_to -> ProcessNoticeOp::lent/exited handle lending
+// across app swaps and disconnects (with lentEpoch and exitDelivered emitted strictly from what the app child
+// actually received over the interface session), voluntary and killed exits, once-only reaping, stop-after-reap
+// refusal, descriptor retirement, simulated core restarts over a persisted HeldTable reconciling stale PIDs safely,
+// and core install origin checks inside and outside held children. --faulty-killreaped records a kill after the reap
+// without sending one (which CoreHeldTrace rejects).
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "children.h"
 #include "held/held.h"
+#include "supervisor/peer.h"
 #include "walk.h"
 
 #if !defined(_WIN32)
@@ -66,8 +71,10 @@ public:
 
 #if defined(_WIN32)
 std::string ctl_endpoint() { return "nexus-held-walk-" + std::to_string(GetCurrentProcessId()); }
+std::string app_obs_endpoint() { return "nexus-held-walk-obs-" + std::to_string(GetCurrentProcessId()); }
 #else
 std::string ctl_endpoint() { return "w/c.s"; }
+std::string app_obs_endpoint() { return "w/a.s"; }
 int open_descriptors() {
     int n = 0;
     for (int fd = 0; fd < 1024; ++fd) n += ::fcntl(fd, F_GETFD) >= 0 ? 1 : 0;
@@ -100,21 +107,83 @@ int run_walk_child(int argc, char** argv) {
     return code;
 }
 
+int run_walk_app(int argc, char** argv) {
+    if (argc < 5 || std::strcmp(argv[1], "app") != 0) return -1;
+    const interface::Side side =
+        std::strcmp(argv[2], "server") == 0 ? interface::Side::server : interface::Side::window;
+    const std::string obs_ep = argv[4];
+    const platform::native_handle conn_raw = platform::standard_handle(0);
+    const platform::native_handle says_raw = platform::standard_handle(1);
+    if (conn_raw == platform::invalid_handle || says_raw == platform::invalid_handle) return 2;
+    Handle conn(conn_raw);
+    Handle says(says_raw);
+    if (!platform::write_all(says, "IFACE\n", 6).ok()) return 3;
+    says.reset();
+    interface::Limits limits;
+    limits.io_timeout_ms = 5000;
+    interface::Session session(interface::Role::application, limits);
+    interface::Hello hello;
+    hello.side = side;
+    hello.major = interface::kInterfaceMajor;
+    hello.min_minor = 0;
+    hello.minor = interface::kInterfaceMinor;
+    hello.schema_build = interface::schema_build();
+    hello.current_state_epoch = 1;
+    interface::HelloReply reply;
+    if (!session.client_handshake(conn, hello, &reply).ok() || !reply.accepted) return 4;
+    Handle obs_conn;
+    if (side == interface::Side::server) {
+        if (!platform::connect_local(obs_ep, obs_conn).ok()) return 5;
+    }
+    std::vector<Handle> lent_handles;
+    interface::Message msg;
+    while (session.recv(conn, msg).ok()) {
+        if (msg.kind == interface::MessageKind::process_notice) {
+            if (msg.process_notice.op == interface::ProcessNoticeOp::lent && msg.handle.valid()) {
+                lent_handles.push_back(std::move(msg.handle));
+                if (obs_conn.valid()) {
+                    const std::string line = "L " + std::to_string(msg.process_notice.process_id) + " " +
+                                             std::to_string(msg.process_notice.descriptor_slot) + "\n";
+                    if (!platform::write_all(obs_conn, line.data(), line.size()).ok()) return 6;
+                }
+            } else if (msg.process_notice.op == interface::ProcessNoticeOp::exited) {
+                if (obs_conn.valid()) {
+                    const std::string line = "E " + std::to_string(msg.process_notice.process_id) + "\n";
+                    if (!platform::write_all(obs_conn, line.data(), line.size()).ok()) return 7;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 struct Slot {
     held::HeldId id = 0;
     Handle ctl;
     bool signaled_exit = false;
     bool was_exited = false;
     int lives = 0;
-    std::vector<Handle> lent_handles;
+    // App-observed lending & exit-delivery state (populated strictly from notices received by run_walk_app).
+    std::set<std::uint32_t> app_lent_slots;
+    held::Epoch app_lent_epoch = 0;
+    bool app_exit_delivered = false;
+
+    void clear_app_obs() {
+        app_lent_slots.clear();
+        app_lent_epoch = 0;
+        app_exit_delivered = false;
+    }
 };
 
 struct WalkObserver : public held::Observer {
     MemoryTable* table = nullptr;
     held::Manager* manager = nullptr;
     Slot* slots = nullptr;
+    Handle app_obs_conn;
+    std::string app_obs_buf;
     bool stale[3] = {false, false, false};
     bool in_restart = false;
+    bool in_activate = false;
     std::vector<std::string> records;
 
     int slot_of(held::HeldId id) const {
@@ -123,6 +192,61 @@ struct WalkObserver : public held::Observer {
             if (slots[i].id == id) return i;
         }
         return -1;
+    }
+
+    void reset_app_obs(Handle conn = Handle{}) {
+        app_obs_conn = std::move(conn);
+        app_obs_buf.clear();
+    }
+
+    void clear_all_slot_obs() {
+        for (int i = 0; i < 3; ++i) slots[i].clear_app_obs();
+    }
+
+    void apply_obs_line(const std::string& line) {
+        std::istringstream iss(line);
+        std::string kind;
+        held::HeldId id = 0;
+        if (!(iss >> kind >> id)) return;
+        const int idx = slot_of(id);
+        if (idx < 0) return;
+        if (kind == "L") {
+            std::uint32_t ch_slot = 0;
+            if (iss >> ch_slot) {
+                slots[idx].app_lent_slots.insert(ch_slot);
+                if (slots[idx].app_lent_slots.size() >= 2) {
+                    slots[idx].app_lent_epoch = manager->app_epoch();
+                }
+            }
+        } else if (kind == "E") {
+            slots[idx].app_exit_delivered = true;
+        }
+    }
+
+    void drain_app_obs(held::HeldId id, bool expect_exit) {
+        const int idx = slot_of(id);
+        if (idx < 0 || !app_obs_conn.valid()) return;
+        auto satisfied = [&]() {
+            return slots[idx].app_lent_slots.size() >= 2 && (!expect_exit || slots[idx].app_exit_delivered);
+        };
+        auto process_buf = [&]() {
+            for (;;) {
+                const std::size_t nl = app_obs_buf.find('\n');
+                if (nl == std::string::npos) break;
+                const std::string line = app_obs_buf.substr(0, nl);
+                app_obs_buf.erase(0, nl + 1);
+                apply_obs_line(line);
+            }
+        };
+        process_buf();
+        while (!satisfied()) {
+            char buf[256];
+            std::size_t got = 0;
+            const Status rs = platform::read_some_timeout(app_obs_conn, buf, sizeof buf, 2000, got);
+            if (!rs.ok() || got == 0) break;
+            app_obs_buf.append(buf, got);
+            process_buf();
+        }
     }
 
     static std::string tuple3(const std::string (&vals)[3]) {
@@ -171,11 +295,12 @@ struct WalkObserver : public held::Observer {
             es[i] = !info.record.has_exit_status ? "\"none\""
                     : info.record.exit_status.signaled ? "\"killed\""
                                                        : "\"exit\"";
-            ed[i] = walk::boolean(info.exit_delivered);
+            // Emitted strictly from what the app child actually received over the interface session.
+            ed[i] = walk::boolean(slots[i].app_exit_delivered);
             const bool has_handles = (st != held::State::retired && st != held::State::lost &&
                                       info.record.core_epoch == manager->core_epoch());
             ch[i] = has_handles ? "1" : "0";
-            le[i] = std::to_string(info.lent_epoch);
+            le[i] = std::to_string(slots[i].app_lent_epoch);
         }
         records.push_back("[op |-> \"" + op + "\", c |-> " + std::to_string(c) +
                           ", coreEpoch |-> " + std::to_string(manager->core_epoch()) +
@@ -188,20 +313,52 @@ struct WalkObserver : public held::Observer {
                           ", lentEpoch |-> " + tuple3(le) + "]");
     }
 
-    void seen(held::Step step, held::HeldId id, const held::HeldInfo*) override {
-        if (!in_restart) return;
-        if (step == held::Step::open) {
-            for (int i = 0; i < 3; ++i) {
-                held::HeldInfo tmp;
-                if (slots[i].id != 0 && !manager->get(slots[i].id, tmp).ok()) slots[i].id = 0;
+    void seen(held::Step step, held::HeldId id, const held::HeldInfo* info) override {
+        if (in_restart) {
+            if (step == held::Step::open) {
+                for (int i = 0; i < 3; ++i) {
+                    held::HeldInfo tmp;
+                    if (slots[i].id != 0 && !manager->get(slots[i].id, tmp).ok()) slots[i].id = 0;
+                    slots[i].clear_app_obs();
+                }
+                emit("restart", 0);
+            } else if (step == held::Step::reconcile) {
+                int idx = slot_of(id);
+                if (idx >= 0) {
+                    stale[idx] = false;
+                    slots[idx].was_exited = true;
+                    emit("reconcile", idx + 1);
+                }
             }
-            emit("restart", 0);
-        } else if (step == held::Step::reconcile) {
-            int idx = slot_of(id);
-            if (idx >= 0) {
-                stale[idx] = false;
-                slots[idx].was_exited = true;
-                emit("reconcile", idx + 1);
+            return;
+        }
+        if (in_activate) {
+            if (step == held::Step::poll_alive) {
+                int idx = slot_of(id);
+                if (idx >= 0) emit("poll_alive", idx + 1);
+            } else if (step == held::Step::poll_exited) {
+                int idx = slot_of(id);
+                if (idx >= 0) {
+                    if (!slots[idx].was_exited) {
+                        emit("child_exit", idx + 1, idx, slots[idx].app_lent_epoch);
+                        slots[idx].was_exited = true;
+                    }
+                    emit("poll_exited", idx + 1);
+                }
+            } else if (step == held::Step::app_begin) {
+                clear_all_slot_obs();
+                emit("app_begin", 0);
+            } else if (step == held::Step::lend) {
+                int idx = slot_of(id);
+                if (idx >= 0) {
+                    const bool is_exited = (info != nullptr && info->record.state == held::State::exited);
+                    if (is_exited && !slots[idx].was_exited) {
+                        emit("child_exit", idx + 1, idx, slots[idx].app_lent_epoch);
+                        slots[idx].was_exited = true;
+                    }
+                    drain_app_obs(id, is_exited);
+                    emit("lend", idx + 1);
+                }
             }
         }
     }
@@ -214,6 +371,8 @@ int main(int argc, char** argv) {
     if (ch >= 0) return ch;
     int wc = run_walk_child(argc, argv);
     if (wc >= 0) return wc;
+    int wa = run_walk_app(argc, argv);
+    if (wa >= 0) return wa;
 
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
@@ -243,13 +402,33 @@ int main(int argc, char** argv) {
     Status ls = platform::Listener::listen(ctl_endpoint(), ctl_listener);
     if (!ls.ok()) return fail("ctl listener", ls);
 
+    const std::string obs_ep = app_obs_endpoint();
+    platform::Listener app_obs_listener;
+    if (!(ls = platform::Listener::listen(obs_ep, app_obs_listener)).ok()) return fail("app obs listener", ls);
+
     MemoryTable table;
     held::Manager manager;
+    window::Presenter presenter;
+    supervisor::ProcessPeer peer(root, presenter, boot::system_clock());
+    peer.set_held(&manager);
+    supervisor::ManagerHeldHost held_host(manager);
+    held_host.set_pair_lender([&](supervisor::PairId pair, held::HeldId id) { return peer.lend_held_to(pair, id); });
+    supervisor::PairId active_pair = 0;
+    supervisor::PairId next_pair = 1;
     Slot slots[3];
     WalkObserver obs;
     obs.table = &table;
     obs.manager = &manager;
     obs.slots = slots;
+
+    auto teardown_active_pair = [&]() {
+        if (active_pair != 0) {
+            held_host.revoke(active_pair);
+            (void)peer.stop_pair(active_pair);
+            active_pair = 0;
+        }
+        obs.reset_app_obs();
+    };
 
     if (!(ls = manager.open(&table, &obs)).ok()) return fail("initial open", ls);
     obs.emit("start", 0);
@@ -274,8 +453,9 @@ int main(int argc, char** argv) {
                     }
                 }
                 slots[i].ctl.reset();
-                slots[i].lent_handles.clear();
+                slots[i].clear_app_obs();
             }
+            teardown_active_pair();
             if (!(ls = manager.shutdown()).ok()) return fail("shutdown for restart", ls);
             table.snap = crashed_snap;
             ++restarts;
@@ -289,16 +469,30 @@ int main(int argc, char** argv) {
         // Application lifecycle transitions or outside install check.
         unsigned global = random.below(14);
         if (global == 0 || !manager.app_connected()) {
-            held::Epoch ep = 0;
-            if (!(ls = manager.begin_app(ep)).ok()) return fail("begin_app", ls);
-            max_apps = std::max(max_apps, ep);
-            for (Slot& sl : slots) sl.lent_handles.clear();
-            obs.emit("app_begin", 0);
+            const supervisor::PairId old_pair = active_pair;
+            const supervisor::PairId new_pair = next_pair++;
+            if (!(ls = peer.start_pair(new_pair, obs_ep, "", {})).ok()) {
+                return fail("start_pair", ls);
+            }
+            Handle new_obs;
+            if (!(ls = app_obs_listener.accept(new_obs)).ok()) return fail("app obs accept", ls);
+            obs.reset_app_obs(std::move(new_obs));
+            active_pair = new_pair;
+            obs.in_activate = true;
+            ls = held_host.lend_to(new_pair);
+            if (ls.ok()) ls = held_host.activate(new_pair);
+            obs.in_activate = false;
+            if (!ls.ok()) return fail("ManagerHeldHost::activate", ls);
+            if (old_pair != 0) {
+                held_host.revoke(old_pair);
+                (void)peer.stop_pair(old_pair);
+            }
+            max_apps = std::max(max_apps, manager.app_epoch());
             continue;
         }
         if (global == 1 && manager.app_connected()) {
-            if (!(ls = manager.disconnect_app()).ok()) return fail("disconnect_app", ls);
-            for (Slot& sl : slots) sl.lent_handles.clear();
+            teardown_active_pair();
+            obs.clear_all_slot_obs();
             obs.emit("app_disconnect", 0);
             continue;
         }
@@ -336,11 +530,12 @@ int main(int argc, char** argv) {
                 s.ctl = std::move(ctl_conn);
                 s.signaled_exit = false;
                 s.was_exited = false;
-                s.lent_handles.clear();
+                s.clear_app_obs();
                 max_lives = std::max(max_lives, ++s.lives);
                 obs.emit("spawn", c + 1);
             } else if (cur == "lost" && choice < 6) {
                 if (!(ls = manager.retire(s.id)).ok()) return fail("retire lost", ls);
+                s.clear_app_obs();
                 obs.emit("retire", c + 1);
             } else if (cur == "retired" && choice == 6) {
                 ExitStatus st;
@@ -353,10 +548,7 @@ int main(int argc, char** argv) {
                 }
                 obs.emit("stop_refused", c + 1);
             } else if (choice == 7 && manager.app_connected()) {
-                Handle pair_a, pair_b;
-                if (!(ls = platform::local_pair(pair_a, pair_b)).ok()) return fail("local_pair", ls);
-                held::LendResult lr;
-                ls = manager.lend(s.id, pair_a, lr);
+                ls = peer.lend_held_to(active_pair, s.id);
                 if (s.id == 0 && ls.code == Code::not_found) continue;
                 if (ls.code != Code::closed) return fail("lend non-live not refused", ls);
                 obs.emit("lend_refused", c + 1);
@@ -378,7 +570,7 @@ int main(int argc, char** argv) {
                 }
                 obs.emit("install_held", c + 1);
             } else if (choice == 2) {
-                const held::Epoch pre_lent = info.lent_epoch;
+                const held::Epoch pre_lent = s.app_lent_epoch;
                 if (!(ls = manager.poll(s.id, info)).ok()) return fail("poll", ls);
                 if (info.record.state == held::State::running) {
                     obs.emit("poll_alive", c + 1);
@@ -388,33 +580,28 @@ int main(int argc, char** argv) {
                     obs.emit("poll_exited", c + 1);
                 }
             } else if (choice == 3) {
-                const held::Epoch pre_lent = info.lent_epoch;
-                Handle a, b;
-                if (!(ls = platform::local_pair(a, b)).ok()) return fail("local_pair", ls);
-                held::LendResult lr;
-                ls = manager.lend(s.id, a, lr);
+                const held::Epoch pre_lent = s.app_lent_epoch;
+                ls = peer.lend_held_to(active_pair, s.id);
                 if (ls.code == Code::busy) {
                     obs.emit("lend_refused", c + 1);
                 } else if (!ls.ok()) {
-                    return fail("lend", ls);
+                    return fail("lend_held_to", ls);
                 } else {
-                    for (std::size_t k = 0; k < lr.handles_sent; ++k) {
-                        Handle recv;
-                        if (!(ls = platform::recv_handle(b, recv)).ok()) return fail("recv_handle", ls);
-                        s.lent_handles.push_back(std::move(recv));
-                    }
-                    if (!s.was_exited && lr.info.record.state == held::State::exited) {
+                    held::HeldInfo after;
+                    const bool is_exited = (manager.get(s.id, after).ok() && after.record.state == held::State::exited);
+                    if (!s.was_exited && is_exited) {
                         obs.emit("child_exit", c + 1, c, pre_lent);
                         s.was_exited = true;
                     }
+                    obs.drain_app_obs(s.id, is_exited);
                     obs.emit("lend", c + 1);
                 }
-            } else if (choice == 4 && info.lent_epoch == manager.app_epoch() && info.lent_epoch != 0) {
+            } else if (choice == 4 && s.app_lent_epoch == manager.app_epoch() && s.app_lent_epoch != 0) {
                 if (!(ls = manager.reclaim(s.id)).ok()) return fail("reclaim", ls);
-                s.lent_handles.clear();
+                s.clear_app_obs();
                 obs.emit("reclaim", c + 1);
             } else if (choice >= 5) {
-                const held::Epoch pre_lent = info.lent_epoch;
+                const held::Epoch pre_lent = s.app_lent_epoch;
                 s.ctl.reset();
                 ExitStatus st;
                 if (!(ls = manager.stop(s.id, st)).ok()) return fail("stop", ls);
@@ -437,40 +624,35 @@ int main(int argc, char** argv) {
             }
             obs.emit("stop_refused", c + 1);
         } else if (choice < 4) {
-            Handle a, b;
-            if (!(ls = platform::local_pair(a, b)).ok()) return fail("local_pair", ls);
-            held::LendResult lr;
-            ls = manager.lend(s.id, a, lr);
+            ls = peer.lend_held_to(active_pair, s.id);
             if (ls.code == Code::busy || ls.code == Code::closed) {
                 obs.emit("lend_refused", c + 1);
             } else if (!ls.ok()) {
-                return fail("lend exited", ls);
+                return fail("lend_held_to exited", ls);
             } else {
-                for (std::size_t k = 0; k < lr.handles_sent; ++k) {
-                    Handle recv;
-                    if (!(ls = platform::recv_handle(b, recv)).ok()) return fail("recv_handle", ls);
-                    s.lent_handles.push_back(std::move(recv));
-                }
+                obs.drain_app_obs(s.id, true);
                 obs.emit("lend", c + 1);
             }
-        } else if (choice == 4 && info.lent_epoch == manager.app_epoch() && info.lent_epoch != 0) {
+        } else if (choice == 4 && s.app_lent_epoch == manager.app_epoch() && s.app_lent_epoch != 0) {
             if (!(ls = manager.reclaim(s.id)).ok()) return fail("reclaim exited", ls);
-            s.lent_handles.clear();
+            s.clear_app_obs();
             obs.emit("reclaim", c + 1);
         } else {
             s.ctl.reset();
-            s.lent_handles.clear();
+            s.clear_app_obs();
             if (!(ls = manager.retire(s.id)).ok()) return fail("retire", ls);
             obs.emit("retire", c + 1);
         }
     }
 
+    teardown_active_pair();
     for (Slot& sl : slots) {
         sl.ctl.reset();
-        sl.lent_handles.clear();
+        sl.clear_app_obs();
     }
     if (!(ls = manager.shutdown()).ok()) return fail("shutdown", ls);
     ctl_listener.close();
+    app_obs_listener.close();
     fs::remove_all("w");
 #if !defined(_WIN32)
     if (open_descriptors() != base_fds) {
