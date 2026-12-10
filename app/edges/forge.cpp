@@ -219,6 +219,33 @@ PullRequestInfo pr_from_json(const JsonVal& j) {
     return info;
 }
 
+bool is_valid_https_base_url(const std::string& url, std::string& why) {
+    if (url.size() <= 8) {
+        why = "api_base_url must use https:// with a non-empty host";
+        return false;
+    }
+    for (char ch : url) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c <= 0x20 || c == 0x7f) {
+            why = "api_base_url contains whitespace or control characters";
+            return false;
+        }
+    }
+    std::string scheme = url.substr(0, 8);
+    for (char& ch : scheme) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (scheme != "https://") {
+        why = "non-HTTPS api_base_url refused before sending credentials";
+        return false;
+    }
+    if (url[8] == '/' || url[8] == '?' || url[8] == '#') {
+        why = "api_base_url missing host";
+        return false;
+    }
+    return true;
+}
+
 const char* merge_method_name(MergeMethod m) {
     switch (m) {
         case MergeMethod::merge: return "merge";
@@ -229,6 +256,50 @@ const char* merge_method_name(MergeMethod m) {
 }
 
 }  // namespace
+
+Status PqHttpsClient::open_verified_session(const std::string& url, const PqTlsPolicy& policy,
+                                            TlsHandshakeInfo& out_tls,
+                                            std::unique_ptr<Session>& out_session) {
+    std::string why;
+    if (!is_valid_https_base_url(url, why)) {
+        return Status{Code::invalid, 0, "pq-tls: " + why};
+    }
+    out_tls = TlsHandshakeInfo{};
+    out_session.reset();
+    Status cs = connect_and_handshake(url, policy, out_tls, out_session);
+    if (!cs.ok()) {
+        out_session.reset();
+        return cs;
+    }
+    if (!out_session) {
+        return Status{Code::invalid, 0, "pq-tls: transport returned null session after handshake"};
+    }
+    if (!validate_pq_tls_handshake(out_tls, policy, why)) {
+        out_session.reset();
+        return Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"};
+    }
+    return Status{};
+}
+
+Status PqHttpsClient::finish_on_verified_session(Session& session, const TlsHandshakeInfo& handshake_tls,
+                                                 const HttpRequest& req, HttpResponse& resp) {
+    Status ss = send_on_session(session, req, resp);
+    if (!ss.ok()) return ss;
+    if (resp.tls.tls_version.empty()) resp.tls = handshake_tls;
+    std::string why;
+    if (!validate_pq_tls_handshake(resp.tls, req.tls_policy, why)) {
+        return Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"};
+    }
+    return Status{};
+}
+
+Status PqHttpsClient::request(const HttpRequest& req, HttpResponse& resp) {
+    TlsHandshakeInfo tls;
+    std::unique_ptr<Session> session;
+    Status os = open_verified_session(req.url, req.tls_policy, tls, session);
+    if (!os.ok()) return os;
+    return finish_on_verified_session(*session, tls, req, resp);
+}
 
 ForgeClient::ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit, ForgeConfig cfg)
     : http_(http), creds_(creds), audit_(audit), cfg_(std::move(cfg)) {}
@@ -242,31 +313,42 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
         return Status{Code::invalid, 0, why};
     }
 
-    std::string token;
-    Status cs = creds_.token_for(caller, repo, token);
-    if (!cs.ok() || token.empty()) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred", "refused",
-                      cs.ok() ? "empty token" : cs.what);
-        return cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs;
+    if (!is_valid_https_base_url(cfg_.api_base_url, why)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:tls", "refused", why);
+        return Status{Code::invalid, 0, "forge tls: " + why};
     }
 
+    const std::string full_url = cfg_.api_base_url + path;
     Redactor red;
-    red.add_secret(token);
-
-    HttpRequest req;
-    req.method = method;
-    req.url = cfg_.api_base_url + path;
-    req.headers.push_back({"Accept", "application/vnd.github+json"});
-    req.headers.push_back({"Authorization", "Bearer " + token});
-    req.headers.push_back({"Content-Type", "application/json"});
-    req.body = body;
-    // Scrub temporary credential copy promptly from caller local before external processing.
-    token.assign(token.size(), '\0');
-
-    Status hs = http_.request(req, out);
+    bool cred_failed = false;
+    Status hs = http_.request_after_tls(
+        full_url, cfg_.tls_policy,
+        [&](HttpRequest& req) -> Status {
+            std::string token;
+            Status cs = creds_.token_for(caller, repo, token);
+            if (!cs.ok() || token.empty()) {
+                cred_failed = true;
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred", "refused",
+                                    cs.ok() ? "empty token" : cs.what);
+                return cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs;
+            }
+            red.add_secret(token);
+            req.method = method;
+            req.headers.push_back({"Accept", "application/vnd.github+json"});
+            req.headers.push_back({"Authorization", "Bearer " + token});
+            req.headers.push_back({"Content-Type", "application/json"});
+            req.body = body;
+            // Scrub temporary credential copy promptly from caller local before external processing.
+            token.assign(token.size(), '\0');
+            return Status{};
+        },
+        out);
     if (!hs.ok()) {
-        (void)audit_.record(AuditKind::job_exit, caller.principal, "forge:" + audit_op, "transport_error",
-                      red.redact(hs.what));
+        if (cred_failed) return hs;
+        const bool is_tls_refusal = (hs.code == Code::invalid && hs.what.find("pq-tls") != std::string::npos);
+        (void)audit_.record(is_tls_refusal ? AuditKind::capability_refused : AuditKind::job_exit,
+                            caller.principal, is_tls_refusal ? "forge:pq-tls" : ("forge:" + audit_op),
+                            is_tls_refusal ? "refused" : "transport_error", red.redact(hs.what));
         return Status{hs.code, hs.os_error, red.redact(hs.what)};
     }
 
