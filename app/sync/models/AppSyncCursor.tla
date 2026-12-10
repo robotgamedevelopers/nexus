@@ -8,12 +8,16 @@
      3. scheduled self-wake (wakeSession) or active retry wake (wakeRetry), eagerly loaded at startup
      4. unreleased nexus_own declaration targeting this session (declare/release + restart durable)
      5. running/uncollected nexus_ssh job or active /goal loop
-   Bug = "none" passes all invariants; 6 reversed witnesses fail their targeted invariant. *)
+   Sessions open and close: p (the first primary) and s. CloseSession re-picks the primary (the other
+   open session, or none); only OpenSession (register_session) opens, and a LateUpdate (a state report
+   for a closed session) is refused. Waits aimed at the primary land on the primary that is open.
+   Bug = "none" passes all invariants; each reversed witness fails its targeted invariant. *)
 EXTENDS Integers
 
 CONSTANTS
     MaxRestarts,
     Bug  \* "none" | "lazy_notes" | "drop_self_wake" | "drop_wake_retry" | "drop_own" | "drop_ssh" | "drop_goal" | "passive_out_blue"
+         \*      | "late_reopen" (a late update reopens a closed session) | "stale_primary" (close keeps the primary)
 
 VARIABLES
     openTurn,
@@ -24,7 +28,10 @@ VARIABLES
     qPrompt,
     qCont,
     qBus,
-    secOpen,         \* whether a secondary session is open (for wakeSession fallback)
+    secOpen,         \* whether session s is open (for wakeSession fallback)
+    priOpen,         \* whether session p is open
+    primary,         \* "p" | "s" | "none": the AI's primary session
+    closed,          \* ghost SUBSET {"p", "s"}: closed and not since explicitly opened
     selfWake,        \* "none" | "primary" | "secondary"
     wakeRetry,
     ownHeld,         \* "none" | "primary" | "secondary"
@@ -40,10 +47,17 @@ VARIABLES
 
 vars == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus,
           secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded,
-          broken, creditsOut, link, restarts, srvAct, winLook>>
+          broken, creditsOut, link, restarts, srvAct, winLook, priOpen, primary, closed>>
+lifeVars == <<secOpen, priOpen, primary, closed>>
 
-SelfWakeTargetsPrimary == selfWake = "primary" \/ (selfWake = "secondary" /\ ~secOpen)
-OwnTargetsPrimary == ownHeld = "primary" \/ (ownHeld = "secondary" /\ ~secOpen)
+IsOpenIn(x, po, so) == IF x = "p" THEN po ELSE so
+\* A wait aimed at target t ("primary" or "secondary" = s) lands on the open primary (wake_session).
+TP(t, so, po, pr) ==
+    /\ pr # "none" /\ IsOpenIn(pr, po, so)
+    /\ (t = "primary" \/ (t = "secondary" /\ (~so \/ pr = "s")))
+
+SelfWakeTargetsPrimary == TP(selfWake, secOpen, priOpen, primary)
+OwnTargetsPrimary == TP(ownHeld, secOpen, priOpen, primary)
 
 ActiveTrying ==
     \/ openTurn \/ harnessBusy \/ childAgents > 0
@@ -78,9 +92,9 @@ ComputeWinLook(act, cr, lk) ==
 SyncViews ==
     /\ srvAct' = ComputeSrvAct(openTurn', starting', recoveryOwed', harnessBusy', childAgents',
                                qPrompt', qCont', qBus',
-                               (selfWake' = "primary" \/ (selfWake' = "secondary" /\ ~secOpen')),
+                               TP(selfWake', secOpen', priOpen', primary'),
                                wakeRetry',
-                               (ownHeld' = "primary" \/ (ownHeld' = "secondary" /\ ~secOpen')),
+                               TP(ownHeld', secOpen', priOpen', primary'),
                                sshState', goalActive', notesLoaded', broken', creditsOut')
     /\ winLook' = ComputeWinLook(srvAct', creditsOut', link')
 
@@ -88,7 +102,8 @@ TypeOK ==
     /\ openTurn \in BOOLEAN /\ starting \in BOOLEAN /\ recoveryOwed \in BOOLEAN /\ harnessBusy \in BOOLEAN
     /\ childAgents \in 0..1
     /\ qPrompt \in BOOLEAN /\ qCont \in BOOLEAN /\ qBus \in BOOLEAN
-    /\ secOpen \in BOOLEAN
+    /\ secOpen \in BOOLEAN /\ priOpen \in BOOLEAN
+    /\ primary \in {"p", "s", "none"} /\ closed \subseteq {"p", "s"}
     /\ selfWake \in {"none", "primary", "secondary"} /\ wakeRetry \in BOOLEAN
     /\ ownHeld \in {"none", "primary", "secondary"} /\ sshState \in {"none", "running", "uncollected"}
     /\ goalActive \in BOOLEAN /\ notesLoaded \in BOOLEAN
@@ -102,7 +117,7 @@ Init ==
     /\ openTurn = FALSE /\ starting = FALSE /\ recoveryOwed = FALSE /\ harnessBusy = FALSE
     /\ childAgents = 0
     /\ qPrompt = FALSE /\ qCont = FALSE /\ qBus = FALSE
-    /\ secOpen = TRUE
+    /\ secOpen = TRUE /\ priOpen = TRUE /\ primary = "p" /\ closed = {}
     /\ selfWake = "none" /\ wakeRetry = FALSE /\ ownHeld = "none"
     /\ sshState = "none" /\ goalActive = FALSE /\ notesLoaded = TRUE
     /\ broken = FALSE /\ creditsOut = FALSE /\ link = "live" /\ restarts = 0
@@ -116,7 +131,35 @@ ToggleChild == /\ childAgents' = 1 - childAgents /\ UNCHANGED <<openTurn, starti
 ToggleQPrompt == /\ qPrompt' = ~qPrompt /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qCont, qBus, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
 ToggleQCont == /\ qCont' = ~qCont /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qBus, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
 ToggleQBus == /\ qBus' = ~qBus /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
-ToggleSec == /\ secOpen' = ~secOpen /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
+lookIn == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, selfWake, wakeRetry,
+            ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
+SetOpen(x, b) == IF x = "p" THEN priOpen' = b /\ secOpen' = secOpen ELSE secOpen' = b /\ priOpen' = priOpen
+Other(x) == IF x = "p" THEN "s" ELSE "p"
+
+\* SessionCursorEngine::close_session: the primary moves to the other open session, or to none.
+CloseSession(x) ==
+    /\ IsOpenIn(x, priOpen, secOpen)
+    /\ SetOpen(x, FALSE)
+    /\ closed' = closed \cup {x}
+    /\ primary' = IF primary = x /\ Bug # "stale_primary"
+                  THEN (IF IsOpenIn(Other(x), priOpen, secOpen) THEN Other(x) ELSE "none")
+                  ELSE primary
+    /\ UNCHANGED lookIn
+
+\* register_session: the explicit open, the only way a closed session comes back.
+OpenSession(x) ==
+    /\ ~IsOpenIn(x, priOpen, secOpen)
+    /\ SetOpen(x, TRUE)
+    /\ closed' = closed \ {x}
+    /\ primary' = IF primary = "none" THEN x ELSE primary
+    /\ UNCHANGED lookIn
+
+\* set_session_state for a closed session (a driver report that arrives late): refused.
+LateUpdate(x) ==
+    /\ ~IsOpenIn(x, priOpen, secOpen)
+    /\ IF Bug = "late_reopen" THEN SetOpen(x, TRUE) ELSE UNCHANGED <<priOpen, secOpen>>
+    /\ UNCHANGED <<primary, closed>>
+    /\ UNCHANGED lookIn
 
 StepSelfWake == /\ selfWake' \in ({"none", "primary", "secondary"} \ {selfWake}) /\ notesLoaded' = TRUE /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, wakeRetry, ownHeld, sshState, goalActive, broken, creditsOut, link, restarts>>
 ToggleRetry == /\ wakeRetry' = ~wakeRetry /\ notesLoaded' = TRUE /\ UNCHANGED <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, secOpen, selfWake, ownHeld, sshState, goalActive, broken, creditsOut, link, restarts>>
@@ -139,10 +182,12 @@ ServerRestart ==
     /\ UNCHANGED <<recoveryOwed, qPrompt, qCont, qBus, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, broken, creditsOut, link>>
 
 Next ==
-    /\ (ToggleOpen \/ ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild
-        \/ ToggleQPrompt \/ ToggleQCont \/ ToggleQBus \/ ToggleSec
-        \/ StepSelfWake \/ ToggleRetry \/ StepOwn \/ StepSsh \/ ToggleGoal
-        \/ ToggleBroken \/ ToggleCredits \/ ToggleLink \/ ServerRestart)
+    /\ \/ /\ (ToggleOpen \/ ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild
+             \/ ToggleQPrompt \/ ToggleQCont \/ ToggleQBus
+             \/ StepSelfWake \/ ToggleRetry \/ StepOwn \/ StepSsh \/ ToggleGoal
+             \/ ToggleBroken \/ ToggleCredits \/ ToggleLink \/ ServerRestart)
+          /\ UNCHANGED <<priOpen, primary, closed>>
+       \/ \E x \in {"p", "s"} : CloseSession(x) \/ OpenSession(x) \/ LateUpdate(x)
     /\ SyncViews
 
 Spec == Init /\ [][Next]_vars
@@ -168,6 +213,12 @@ TryingIsBlue ==
 PassiveWaitYieldsToOutOfCredits ==
     (creditsOut /\ ~ActiveTrying /\ ~broken /\ link = "live") =>
         (srvAct = "idle" /\ winLook = "none")
+
+\* A closed session stays closed unless explicitly opened (no late update, no close, reopens it).
+ClosedStaysClosed == \A x \in closed : ~IsOpenIn(x, priOpen, secOpen)
+
+\* The primary is never a closed session.
+PrimaryIsOpen == primary # "none" => IsOpenIn(primary, priOpen, secOpen)
 
 CreditsHidesNonBroken ==
     (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "none")
