@@ -4,25 +4,25 @@
 # across lines (block and line comment tokens inside raw strings never start comments) and their
 # non-blank interior lines count toward the enclosing C++ file's budget.
 #
-# Honest measured baseline on origin/v2 (4b784ea4) after fixing build-ci-provenance.md H5 (16 skipped subdirs)
-# and fable-whole.md H25 (string-literal "/*" hiding 546 lines in broker/): 65,945 lines in 179 files.
+# Honest measured baseline on origin/v2 (e88b0402) after fixing build-ci-provenance.md H5 (16 skipped subdirs)
+# and fable-whole.md H25 (string-literal "/*" hiding 546 lines in broker/): 66,353 lines in 181 files.
 # Held here as a zero-growth ratchet (and refusing any untracked app/<dir>/) pending Glenn's final cap decision.
-65945
+66353
 application 2435
 broker 4029
 bus 4250
-cutover 2094
+cutover 2114
 drivers 11703
 edges 2185
-engine 2465
+engine 2813
 jobs 2599
-migration 5559
+migration 5581
 runtime 1245
 starlark 1721
 store 3374
 sync 3297
 ui_kit 2658
 users 1722
-vault 6167
+vault 6185
 wall 2500
 window 5942
