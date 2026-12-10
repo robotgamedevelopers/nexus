@@ -1955,8 +1955,8 @@ Status run_ssp_client_e2e(
         if (r3.find("pong-v2") == std::string::npos || c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good: " + r3};
         }
-        c3_win.close();
         c3_srv.close();
+        fs::remove_all(c3_base, ec);
     }
     out_report.iosurface_or_shm_presented =
         (out_report.rendered_w == client_cfg.viewport_w &&
