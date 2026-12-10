@@ -543,6 +543,8 @@ void test_driver_turn_stream_redaction() {
 
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;  // the engine's real OS host is the default; this test drives a mock
+    cfg.driver_process_host_override = &mock_host;
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
     CHECK(eng.vault().accept_secret("emma", "DRV_LIVE", to_secret(live_secret), emma_id).ok());
@@ -569,7 +571,7 @@ void test_driver_turn_stream_redaction() {
         drv::proto::Text tx;
         tx.turn = 1;
         tx.delta = ch;
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(tx));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(tx));
         CHECK(eng.drivers().poll_session("s-drv", 0, 1000ULL).is_ok());
         const auto* snap = eng.drivers().session("s-drv");
         CHECK(snap != nullptr);
@@ -583,7 +585,7 @@ void test_driver_turn_stream_redaction() {
     {
         drv::proto::Done dn;
         dn.turn = 1;
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(dn));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(dn));
         CHECK(eng.drivers().poll_session("s-drv", 0, 2000ULL).is_ok());
     }
     const auto* snap1 = eng.drivers().session("s-drv");
@@ -620,8 +622,8 @@ void test_driver_turn_stream_redaction() {
         drv::proto::Text t2;
         t2.turn = 2;
         t2.delta = "it_secret_778899 crash_trailer_ok";
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(t1));
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(t2));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t1));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t2));
         CHECK(eng.drivers().poll_session("s-drv", 0, 3000ULL).is_ok());
     }
     CHECK(eng.drivers().handle_driver_crash("s-drv", "simulated crash").is_ok());
@@ -659,6 +661,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
 
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
+    nexus::app::drivers::MockProcessHost mock_host;  // the engine's real OS host is the default; this test drives a mock
+    cfg.driver_process_host_override = &mock_host;
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
     CHECK(eng.vault().accept_secret("emma", "P_LIVE", to_secret(live_secret), emma_id).ok());
@@ -685,7 +689,7 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         drv::proto::Text t1;
         t1.turn = 1;
         t1.delta = std::string(120, 'A') + " before_cut mk_prompt_sec";
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(t1));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t1));
         CHECK(eng.drivers().poll_session("s-meta", 0, 1000ULL).is_ok());
     }
     CHECK(eng.drivers().seal_growing_text("s-meta").is_ok());
@@ -695,8 +699,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
         t2.delta = "ret_445566 after_cut_tail_ok";
         drv::proto::Done dn;
         dn.turn = 1;
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(t2));
-        eng.driver_proc_host().enqueue_stdout_all(drv::proto::encode_driver_message(dn));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(t2));
+        mock_host.enqueue_stdout_all(drv::proto::encode_driver_message(dn));
         CHECK(eng.drivers().poll_session("s-meta", 0, 2000ULL).is_ok());
     }
 

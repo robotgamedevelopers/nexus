@@ -573,6 +573,73 @@ void test_credits_reset_at_hold_and_auto_wake() {
     std::printf("  PASS test_credits_reset_at_hold_and_auto_wake\n");
 }
 
+// PR #1270 review, finding 4: a driver whose stdout closed before its exit is seen is reaped on a later poll, in
+// the caller's now_ms, never by sleeping inside poll_session. Time is the argument; the mock has no clock.
+void test_poll_session_reaps_eof_on_a_later_poll_without_sleeping() {
+    auto open_started = [](MockProcessHost& host, std::unique_ptr<st::Store>& store, st::MemFs& mem,
+                           std::unique_ptr<DriverSessionManager>& mgr, const char* id) {
+        CHECK(st::Store::open(mem, "eof", st::OpenOptions{}, store).is_ok());
+        CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = id;
+        cfg.ai_name = "eof-ai";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver(id).is_ok());
+        CHECK(mgr->session(id)->driver_alive);
+    };
+    // 1. Stdout closes, the exit follows: the first poll returns with the driver still alive (it does not wait),
+    //    and the poll that sees the exit records its status and resets the driver.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        open_started(host, store, mem, mgr, "eof-1");
+        host.close_stdout_all();
+        CHECK(mgr->poll_session("eof-1", 0, 1000).is_ok());
+        CHECK(mgr->session("eof-1")->driver_alive);
+        CHECK(mgr->poll_session("eof-1", 0, 1100).is_ok());
+        CHECK(mgr->session("eof-1")->driver_alive);
+        host.exit_all(0);
+        CHECK(mgr->poll_session("eof-1", 0, 1110).is_ok());
+        CHECK(!mgr->session("eof-1")->driver_alive);
+        CHECK(mgr->session("eof-1")->last_exit_status.has_value() && *mgr->session("eof-1")->last_exit_status == 0);
+    }
+    // 2. Stdout closes and the driver stays alive: reset once the grace (in now_ms) is spent, with no exit status.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        open_started(host, store, mem, mgr, "eof-2");
+        host.close_stdout_all();
+        CHECK(mgr->poll_session("eof-2", 0, 1000).is_ok());
+        CHECK(mgr->poll_session("eof-2", 0, 1000 + DriverSessionManager::kEofReapGraceMs - 1).is_ok());
+        CHECK(mgr->session("eof-2")->driver_alive);
+        CHECK(mgr->poll_session("eof-2", 0, 1000 + DriverSessionManager::kEofReapGraceMs).is_ok());
+        CHECK(!mgr->session("eof-2")->driver_alive);
+        CHECK(!mgr->session("eof-2")->last_exit_status.has_value());
+    }
+    // 3. A caller whose clock stands still: the poll bound still resets the driver.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        open_started(host, store, mem, mgr, "eof-3");
+        host.close_stdout_all();
+        for (std::uint32_t i = 1; i < DriverSessionManager::kEofReapMaxPolls; ++i) {
+            CHECK(mgr->poll_session("eof-3", 0, 5000).is_ok());
+        }
+        CHECK(mgr->session("eof-3")->driver_alive);
+        CHECK(mgr->poll_session("eof-3", 0, 5000).is_ok());
+        CHECK(!mgr->session("eof-3")->driver_alive);
+    }
+    std::printf("  PASS test_poll_session_reaps_eof_on_a_later_poll_without_sleeping\n");
+}
+
 void test_one_turn_child_separation_and_ended_work_return() {
     st::MemFs mem;
     {
@@ -3843,6 +3910,7 @@ int main(int argc, char** argv) {
         test_harness_adapters_and_catalog_sweep();
         test_session_meter_and_nexus_health();
         test_credits_reset_at_hold_and_auto_wake();
+        test_poll_session_reaps_eof_on_a_later_poll_without_sleeping();
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
