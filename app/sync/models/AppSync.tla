@@ -53,13 +53,14 @@ VARIABLES
     clientEpoch,
     srvDurableLastCmd,
     srvOutcome,      \* durable outcome per (epoch, cmd): "none" | "ok" | "failed"
+    fails,           \* failed command transactions so far (at most one per behaviour)
     connClient
 
 vars == <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
           winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
           snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
           badUncommitted, badHandoverLoss, badVersionAccepted,
-          restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+          restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 InitState == [k \in Keys |-> 0]
 
@@ -83,6 +84,7 @@ TypeOK ==
     /\ clientEpoch \in 1..2
     /\ srvDurableLastCmd \in [1..2 -> 0..MaxCmd]
     /\ srvOutcome \in [(1..2) \X (1..MaxCmd) -> Outcomes]
+    /\ fails \in 0..1
     /\ connClient \in [{1, 2} -> {0, 1}]
     /\ ~badOutOfOrder /\ ~badStaleCompacted /\ ~badUncommitted /\ ~badHandoverLoss /\ ~badVersionAccepted
 
@@ -100,6 +102,7 @@ Init ==
     /\ restarts = 0 /\ clientEpoch = 1
     /\ srvDurableLastCmd = [e \in 1..2 |-> 0]
     /\ srvOutcome = [ec \in (1..2) \X (1..MaxCmd) |-> "none"]
+    /\ fails = 0
     /\ connClient = [cn \in {1, 2} |-> IF cn = 1 THEN 1 ELSE 0]
 
 StageStoreTx ==
@@ -108,7 +111,7 @@ StageStoreTx ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, winApplied, winReplica, winNextCmd,
                    winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire,
                    swaps, compacts, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
-                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 CommitStoreTx ==
     /\ stagedPending /\ srvSeq < MaxTx
@@ -122,7 +125,7 @@ CommitStoreTx ==
            /\ deltaWire' = IF Cardinality(deltaWire) < 3 THEN deltaWire \cup {entry} ELSE deltaWire
     /\ UNCHANGED <<srvFloor, winApplied, winReplica, winNextCmd, winPendingCmds, cmdWire, ackWire,
                    srvLastCmd, cmdExecCount, snapWire, swaps, compacts, handover, badOutOfOrder,
-                   badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 WitnessUncommittedSync ==
     /\ Bug = "uncommittedsync" /\ stagedPending
@@ -130,7 +133,7 @@ WitnessUncommittedSync ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
                    snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
-                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 CompactStore ==
     /\ compacts < MaxCompacts /\ srvFloor <= srvSeq
@@ -139,7 +142,7 @@ CompactStore ==
     /\ UNCHANGED <<srvSeq, srvStore, srvLog, stagedPending, winApplied, winReplica, winNextCmd,
                    winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire,
                    swaps, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
-                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 WindowApplyDelta ==
     /\ \E d \in deltaWire:
@@ -155,7 +158,7 @@ WindowApplyDelta ==
                 ELSE UNCHANGED <<winApplied, winReplica, badOutOfOrder>>
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winNextCmd, winPendingCmds,
                    cmdWire, ackWire, srvLastCmd, cmdExecCount, snapWire, swaps, compacts, handover,
-                   badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 ServerResumeCatchUp ==
     /\ winApplied < srvSeq
@@ -173,7 +176,7 @@ ServerResumeCatchUp ==
                  /\ UNCHANGED <<deltaWire, badStaleCompacted>>
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, swaps,
-                   compacts, handover, badOutOfOrder, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   compacts, handover, badOutOfOrder, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 WindowApplySnapshot ==
     /\ snapWire.present
@@ -184,7 +187,7 @@ WindowApplySnapshot ==
        ELSE UNCHANGED <<winApplied, winReplica>>
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winNextCmd, winPendingCmds,
                    cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire, swaps, compacts, handover,
-                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 WindowSendCmd ==
     /\ winNextCmd < MaxCmd
@@ -194,14 +197,14 @@ WindowSendCmd ==
           /\ cmdWire' = cmdWire \cup {c}
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire, swaps, compacts, handover,
-                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 WindowRetryCmd ==
     /\ \E c \in winPendingCmds: cmdWire' = cmdWire \cup {c}
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire,
                    swaps, compacts, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
-                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 Outcome(c) == srvOutcome[<<clientEpoch, c>>]
 
@@ -209,24 +212,27 @@ Outcome(c) == srvOutcome[<<clientEpoch, c>>]
 \* every write it made rolls back). Either way the fixed server consumes the seq and records
 \* the outcome durably in that step; a later copy of the seq is answered from the record.
 ServerExecCmd ==
-    \E c \in cmdWire, ok \in BOOLEAN :
+    \E c \in cmdWire, ok \in IF fails < 1 THEN BOOLEAN ELSE {TRUE} :
         /\ cmdWire' = cmdWire \ {c}
         /\ IF c <= srvLastCmd
            THEN /\ ackWire' = ackWire \cup {[c |-> c, o |-> Outcome(c)]}
+                /\ UNCHANGED <<fails>>
                 /\ IF Bug = "duplicatecmd"
                    THEN cmdExecCount' = [cmdExecCount EXCEPT ![<<clientEpoch, c>>] = IF @ < 2 THEN @ + 1 ELSE 2]
                    ELSE UNCHANGED <<cmdExecCount>>
                 /\ UNCHANGED <<srvLastCmd, srvDurableLastCmd, srvOutcome>>
            ELSE IF c = srvLastCmd + 1
                 THEN IF ok
-                     THEN /\ srvLastCmd' = c
+                     THEN /\ UNCHANGED <<fails>>
+                          /\ srvLastCmd' = c
                           /\ cmdExecCount' = [cmdExecCount EXCEPT ![<<clientEpoch, c>>] = IF @ < 2 THEN @ + 1 ELSE 2]
                           /\ ackWire' = ackWire \cup {[c |-> c, o |-> "ok"]}
                           /\ IF Bug = "split-commit"
                              THEN UNCHANGED <<srvDurableLastCmd, srvOutcome>>
                              ELSE /\ srvDurableLastCmd' = [srvDurableLastCmd EXCEPT ![clientEpoch] = c]
                                   /\ srvOutcome' = [srvOutcome EXCEPT ![<<clientEpoch, c>>] = "ok"]
-                     ELSE /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
+                     ELSE /\ fails' = fails + 1
+                          /\ ackWire' = ackWire \cup {[c |-> c, o |-> "failed"]}
                           /\ UNCHANGED <<cmdExecCount>>
                           /\ IF Bug = "failed-keeps-seq"
                              THEN UNCHANGED <<srvLastCmd, srvDurableLastCmd, srvOutcome>>
@@ -235,7 +241,7 @@ ServerExecCmd ==
                                   /\ srvOutcome' = [srvOutcome EXCEPT ![<<clientEpoch, c>>] = "failed"]
                 \* c > srvLastCmd + 1 only by reordering on this unordered wire (the real channel is
                 \* ordered); the copy is dropped and the window's retry fills the gap.
-                ELSE UNCHANGED <<srvLastCmd, srvDurableLastCmd, srvOutcome, cmdExecCount, ackWire>>
+                ELSE UNCHANGED <<srvLastCmd, srvDurableLastCmd, srvOutcome, cmdExecCount, ackWire, fails>>
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, deltaWire, snapWire, swaps, compacts, handover,
                    badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted,
@@ -249,7 +255,7 @@ WindowRecvAck ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, cmdWire, srvLastCmd, cmdExecCount, deltaWire, snapWire, swaps,
                    compacts, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
-                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badHandoverLoss, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 SwapHandover ==
     /\ swaps < MaxSwaps
@@ -262,7 +268,7 @@ SwapHandover ==
        ELSE UNCHANGED <<winPendingCmds, winReplica, winApplied, badHandoverLoss>>
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winNextCmd, cmdWire, ackWire,
                    srvLastCmd, cmdExecCount, deltaWire, snapWire, compacts, handover,
-                   badOutOfOrder, badStaleCompacted, badUncommitted, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 IncompatiblePeer ==
     /\ Bug = "versionmismatch"
@@ -270,7 +276,7 @@ IncompatiblePeer ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
                    snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
-                   badUncommitted, badHandoverLoss, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badUncommitted, badHandoverLoss, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 LinkDrop ==
     /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
@@ -278,7 +284,7 @@ LinkDrop ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, srvLastCmd, cmdExecCount, swaps, compacts,
                    handover, badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss,
-                   badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   badVersionAccepted, restarts, clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 ServerRestart ==
     /\ restarts < 1
@@ -298,7 +304,7 @@ ServerRestart ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    winNextCmd, winPendingCmds, cmdExecCount, swaps, compacts, handover,
                    badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted,
-                   clientEpoch, srvDurableLastCmd, srvOutcome, connClient>>
+                   clientEpoch, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 WindowRestart ==
     /\ clientEpoch < 2
@@ -310,7 +316,7 @@ WindowRestart ==
     /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
                    cmdExecCount, deltaWire, snapWire, swaps, compacts, handover,
                    badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted,
-                   restarts, srvDurableLastCmd, srvOutcome, connClient>>
+                   restarts, srvDurableLastCmd, srvOutcome, fails, connClient>>
 
 ForeignHello(client_id, conn) ==
     /\ conn \in {1, 2}
@@ -323,7 +329,7 @@ ForeignHello(client_id, conn) ==
                    winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
                    snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
                    badUncommitted, badHandoverLoss, badVersionAccepted, restarts, clientEpoch,
-                   srvDurableLastCmd, srvOutcome>>
+                   srvDurableLastCmd, srvOutcome, fails>>
 
 Next ==
     \/ StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore

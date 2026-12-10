@@ -35,6 +35,11 @@ function(app_sync_tlc name module cfg expect)
 endfunction()
 
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
+# The full model, with per-epoch outcomes and the failed-transaction path, explores about 140 s
+# on a shared fleet bench: give it room past the 120 s default.
+if(NOT APP_SYNC_TLC_UNCAPPED)
+    set_tests_properties(app_sync_tlc_model PROPERTIES TIMEOUT 600)
+endif()
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)
