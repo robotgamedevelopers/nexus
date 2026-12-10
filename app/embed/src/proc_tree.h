@@ -8,11 +8,12 @@
 // the reaper gets SIGTERM or the host dies, it kills its children until none is left (reaping each), then exits with
 // the CLI's status. The tree cannot end the reaper first: the CLI runs in its own process group (checked before exec:
 // the CLI is never started in the reaper's) under a seccomp filter (inherited, irrevocable) that refuses
-// kill/tkill/tgkill/rt_*sigqueueinfo to the reaper, kill to its group or to -1, prlimit64 on the reaper, setpgid into
-// the reaper's group and ptrace, and answers ENOSYS to pidfd_open and pidfd_send_signal. kill(0, ...) needs no rule:
-// no process of the tree can be in the reaper's group. Nothing of the tree outlives the stop. Not covered by the
-// filter: writing the reaper's memory (process_vm_writev, /proc/<pid>/mem), which the kernel already refuses a
-// descendant under Yama ptrace_scope 1 or more.
+// kill/tkill/tgkill/rt_*sigqueueinfo to the reaper, kill to its group or to -1, process_vm_readv/writev and prlimit64
+// on the reaper, setpgid into the reaper's group and ptrace, and answers ENOSYS to pidfd_open and pidfd_send_signal.
+// kill(0, ...) needs no rule: no process of the tree can be in the reaper's group. The reaper is not dumpable, so the
+// kernel refuses its memory (/proc/<reaper>/mem, which no syscall filter can see by path) to the tree whatever Yama's
+// ptrace_scope; that holds against a tree without CAP_SYS_PTRACE, which is why the host must not run as root. Nothing
+// of the tree outlives the stop.
 //
 // macOS (no subreaper, no PID namespace): the walk finds the root's descendants by parent, every process it has seen
 // during the session (track(), with its start time), the root's process group while the root is alive with its

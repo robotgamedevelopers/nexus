@@ -8,8 +8,8 @@
 // provider_tool (uses a server-side tool), wrong_bearer (presents a bad bearer: its calls must be refused).
 // kill_reaper (Linux) tries every call the reaper's seccomp filter names on its reaper (kill, tkill, tgkill,
 // rt_sigqueueinfo, rt_tgsigqueueinfo, kill(-1), a group kill, prlimit64, pidfd_open, pidfd_send_signal, ptrace, and
-// setpgid into the reaper's group followed by kill(0)), writes each errno to ./reaper_kill.txt, then escapes as below
-// with its environment cleared.
+// setpgid into the reaper's group followed by kill(0)) and writes to its memory (process_vm_writev, readv, and
+// /proc/<reaper>/mem), writes each errno to ./reaper_kill.txt, then escapes as below with its environment cleared.
 // starve_reaper (Linux) sets its reaper's RLIMIT_NOFILE to 0 (errno to ./starve.txt), writes its own pid to ./cli.pid,
 // escapes as kill_reaper does, then behaves as ok: the test then kills the CLI, and the reaper must still end the tree.
 // escape (also behaves as ok) double-forks a process out of the CLI's process group and session (setsid), which
@@ -28,6 +28,7 @@
 #include <sys/ptrace.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #endif
 
 #include <cstdio>
@@ -217,6 +218,22 @@ int run_claude(int argc, char** argv) {
         {
             struct rlimit cur{};
             f << " prlimit=" << res(::syscall(SYS_prlimit64, reaper, RLIMIT_NOFILE, nullptr, &cur)); // read only
+        }
+        // The reaper's memory. A zero-length local iovec returns 0 before the kernel's ptrace-access check, so these show
+        // the filter's own rule under any Yama setting (Yama's refusal comes only after). Then a real one-byte write
+        // to the reaper's stack, and /proc/<reaper>/mem opened for writing: Yama (scope 1 or more) or the reaper's
+        // non-dumpable mm refuse them.
+        {
+            char byte = 0;
+            iovec none{&byte, 0};
+            iovec remote{reinterpret_cast<void*>(&byte), 1};
+            f << " vm_writev0=" << res(::process_vm_writev(reaper, &none, 1, &remote, 1, 0));
+            f << " vm_readv0=" << res(::process_vm_readv(reaper, &none, 1, &remote, 1, 0));
+            iovec one{&byte, 1};
+            f << " vm_writev=" << res(::process_vm_writev(reaper, &one, 1, &remote, 1, 0));
+            const int mem = ::open(("/proc/" + std::to_string(reaper) + "/mem").c_str(), O_RDWR);
+            f << " mem=" << (mem >= 0 ? 0 : errno);
+            if (mem >= 0) ::close(mem);
         }
         f << " pidfd_open=" << res(::syscall(434 /* pidfd_open */, reaper, 0));
         {

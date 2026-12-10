@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -628,7 +629,20 @@ void test_reaper_cannot_be_killed() {
     CHECK(said("ptrace_reaper", EPERM));
     CHECK(said("ptrace_child", EPERM)); // the filter's rule: Yama alone would let it attach its own child
     CHECK(said("join", EPERM));         // no process of the tree can enter the reaper's group, so kill(0) misses it
+    CHECK(said("vm_writev0", EPERM));   // the filter's rule (without it: 0, a write the kernel let through to the check)
+    CHECK(said("vm_readv0", EPERM));
+    CHECK(said("vm_writev", EPERM));
+    CHECK(!said("mem", 0));             // /proc/<reaper>/mem never opens for writing
     CHECK(::kill(reaper, 0) == 0); // the reaper lives
+    // The reaper is not dumpable: its /proc entry is root's (under a non-root host), and the walk still finds it.
+    if (::geteuid() != 0) {
+        struct stat rs{};
+        CHECK(::stat(("/proc/" + std::to_string(reaper)).c_str(), &rs) == 0 && rs.st_uid != ::geteuid());
+    }
+    {
+        const auto live = s->tree->alive();
+        CHECK(std::find(live.begin(), live.end(), reaper) != live.end());
+    }
     CHECK(wait_for([&] { return exists(dir + "/work/escape-20"); }));
     {
         std::ifstream env("/proc/" + std::to_string(escapee) + "/environ", std::ios::binary);

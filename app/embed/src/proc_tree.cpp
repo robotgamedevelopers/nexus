@@ -48,18 +48,34 @@ struct ProcInfo {
 
 #if defined(__linux__)
 
+// The process's effective uid, from /proc/<pid>/status (world readable). Not the owner of /proc/<pid>: that is root
+// for a process that is not dumpable, such as the reaper, which would hide it from the walk.
+bool euid_of(const std::string& dir, uid_t& out) {
+    std::ifstream f(dir + "/status");
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.compare(0, 4, "Uid:") != 0) continue;
+        std::istringstream in(line.substr(4));
+        unsigned long real = 0, eff = 0;
+        if (!(in >> real >> eff)) return false;
+        out = static_cast<uid_t>(eff);
+        return true;
+    }
+    return false;
+}
+
 std::vector<ProcInfo> list_procs() {
     std::vector<ProcInfo> out;
     DIR* d = ::opendir("/proc");
     if (!d) return out;
-    const uid_t me = ::getuid();
+    const uid_t me = ::geteuid();
     while (dirent* e = ::readdir(d)) {
         char* end = nullptr;
         const long pid = std::strtol(e->d_name, &end, 10);
         if (pid <= 1 || *end != '\0') continue;
         const std::string dir = std::string("/proc/") + e->d_name;
-        struct stat st{};
-        if (::stat(dir.c_str(), &st) != 0 || st.st_uid != me) continue;
+        uid_t uid = 0;
+        if (!euid_of(dir, uid) || uid != me) continue;
         std::ifstream f(dir + "/stat");
         std::string line;
         if (!std::getline(f, line)) continue;
@@ -388,7 +404,9 @@ void reaper_end_tree(pid_t self) {
 // In the CLI's fork, before execve: a seccomp filter (inherited by every descendant, never removable) so that nothing
 // in the walled tree can signal, trace or starve the reaper, which is what stops the tree escaping to init. Refused
 // (EPERM): kill to the reaper, its process group (-reaper: the reaper is alone in it) or every process (-1); tkill,
-// tgkill, rt_sigqueueinfo and rt_tgsigqueueinfo to the reaper; prlimit64 on the reaper (an RLIMIT_NOFILE of 0 would
+// tgkill, rt_sigqueueinfo and rt_tgsigqueueinfo to the reaper; process_vm_readv and process_vm_writev of the reaper
+// (its memory: the reaper is also not dumpable, which covers /proc/<reaper>/mem, a path seccomp cannot see);
+// prlimit64 on the reaper (an RLIMIT_NOFILE of 0 would
 // leave it unable to open /proc, so it would find no child to kill and exit, freeing the tree to init); setpgid into
 // the reaper's group (from there kill(0, ...) would reach it); ptrace of anything. pidfd_open and pidfd_send_signal
 // answer ENOSYS (a /proc/<pid> directory is a pidfd too, so they cannot be filtered by target); callers fall back to
@@ -416,33 +434,36 @@ bool install_reaper_guard(pid_t reaper) {
         /*  4 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
         /*  5 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
 #endif
-        /*  6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill, 11, 0),              // -> 18
-        /*  7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill, 14, 0),             // -> 22
-        /*  8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 13, 0),            // -> 22
-        /*  9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigqueueinfo, 12, 0),   // -> 22
-        /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_tgsigqueueinfo, 11, 0), // -> 22
-        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prlimit64, 10, 0),         // -> 22
-        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_setpgid, 11, 0),           // -> 24
-        /* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdSendSignal, 2, 0),        // -> 16
-        /* 14 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdOpen, 1, 0),              // -> 16
-        /* 15 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 10, 1),            // -> 26 / -> 17
-        /* 16 */ BPF_STMT(BPF_RET | BPF_K, kEnosys),
-        /* 17 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        /*  6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill, 13, 0),              // -> 20
+        /*  7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill, 16, 0),             // -> 24
+        /*  8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 15, 0),            // -> 24
+        /*  9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigqueueinfo, 14, 0),   // -> 24
+        /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_tgsigqueueinfo, 13, 0), // -> 24
+        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prlimit64, 12, 0),         // -> 24
+        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_vm_readv, 11, 0),  // -> 24
+        /* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_process_vm_writev, 10, 0), // -> 24
+        /* 14 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_setpgid, 11, 0),           // -> 26
+        /* 15 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdSendSignal, 2, 0),        // -> 18
+        /* 16 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdOpen, 1, 0),              // -> 18
+        /* 17 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 10, 1),            // -> 28 / -> 19
+        /* 18 */ BPF_STMT(BPF_RET | BPF_K, kEnosys),
+        /* 19 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
         // kill(pid, sig)
-        /* 18 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
-        /* 19 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 6, 0),                       // -> 26
-        /* 20 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, neg_r, 5, 0),                   // -> 26
-        /* 21 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffffu, 4, 5),             // -> 26 / -> 27
-        // tkill / tgkill / rt_sigqueueinfo / rt_tgsigqueueinfo / prlimit64: the first argument is the target
-        /* 22 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
-        /* 23 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 2, 3),                       // -> 26 / -> 27
+        /* 20 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
+        /* 21 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 6, 0),                       // -> 28
+        /* 22 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, neg_r, 5, 0),                   // -> 28
+        /* 23 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffffu, 4, 5),             // -> 28 / -> 29
+        // tkill / tgkill / rt_sigqueueinfo / rt_tgsigqueueinfo / prlimit64 / process_vm_*: the first argument is the
+        // target
+        /* 24 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
+        /* 25 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 2, 3),                       // -> 28 / -> 29
         // setpgid(pid, pgid): the second argument is the group joined
-        /* 24 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg1),
-        /* 25 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 0, 1),                       // -> 26 / -> 27
-        /* 26 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
-        /* 27 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        /* 26 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg1),
+        /* 27 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 0, 1),                       // -> 28 / -> 29
+        /* 28 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
+        /* 29 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    static_assert(sizeof prog / sizeof prog[0] == 28, "the jump offsets above count on 28 instructions");
+    static_assert(sizeof prog / sizeof prog[0] == 30, "the jump offsets above count on 30 instructions");
     sock_fprog fprog{static_cast<unsigned short>(sizeof prog / sizeof prog[0]), prog};
     if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return false;
     return ::syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fprog) == 0;
@@ -456,6 +477,10 @@ bool install_reaper_guard(pid_t reaper) {
                               char* const* envp, const char* cwd, const int* keep, std::size_t nkeep) {
     (void)::setpgid(0, 0);
     (void)::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    // Not dumpable, before the CLI exists: the kernel then refuses ptrace access to the reaper's memory
+    // (/proc/<reaper>/mem, process_vm_writev, pidfd_getfd, process_madvise) to any process without CAP_SYS_PTRACE,
+    // whatever Yama's ptrace_scope. Its /proc entries become root's; list_procs reads the uid from status instead.
+    if (::prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) ::_exit(124);
     // No PR_SET_PDEATHSIG here: it fires when the forking *thread* ends, and a host may start a session from a
     // thread that then exits. The loop below watches getppid() instead.
     if (::getppid() != host) ::_exit(125); // the host died already
