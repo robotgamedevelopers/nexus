@@ -82,6 +82,7 @@ private:
     const Redactor& redactor_;
     std::string buffer_;
     bool swallowing_secret_token_ = false;
+    bool in_pem_ = false;
 };
 
 } // namespace nexus::app::vault

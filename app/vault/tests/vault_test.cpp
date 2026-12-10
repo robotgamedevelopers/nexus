@@ -658,6 +658,82 @@ void test_stream_redactor_long_tokens_h14() {
         CHECK(!contains(out, "FFFFFFFFFFFFFFFFFFFF"));
         CHECK(contains(out, "tail_visible"));
     }
+
+    // 5. 40 KiB PEM private key (> 16 KiB holdback window) in 1-byte and 4 KiB chunks: no trailing base64 leak
+    std::string pem_40k = "before -----BEGIN RSA PRIVATE KEY-----\n";
+    for (int line = 0; line < 640; ++line) {
+        pem_40k.append(64, static_cast<char>('A' + (line % 26)));
+        pem_40k.push_back('\n');
+    }
+    pem_40k += "-----END RSA PRIVATE KEY----- after_pem";
+    for (std::size_t csz : {std::size_t(1), std::size_t(4096)}) {
+        const std::string out = stream_chunks(pem_40k, csz);
+        CHECK(contains(out, "before "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "AAAAAAAAAAAAAAAAAAAA"));
+        CHECK(!contains(out, "ZZZZZZZZZZZZZZZZZZZZ"));
+        CHECK(contains(out, " after_pem"));
+    }
+
+    // 6. 20 KiB JWT first segment (> 16 KiB window before first dot): must not emit first segment unredacted
+    const std::string jwt_20k_seg1 =
+        "jwt: eyJ" + std::string(20000, 'G') + ".eyJ" + std::string(64, 'H') + "." + std::string(64, 'I') + " after_jwt";
+    for (std::size_t csz : {std::size_t(1024), std::size_t(25000)}) {
+        const std::string out = stream_chunks(jwt_20k_seg1, csz);
+        CHECK(contains(out, "jwt: "));
+        CHECK(!contains(out, "GGGGGGGGGGGGGGGGGGGG"));
+        CHECK(!contains(out, "HHHHHHHHHHHHHHHHHHHH"));
+        CHECK(!contains(out, "IIIIIIIIIIIIIIIIIIII"));
+        CHECK(contains(out, " after_jwt"));
+    }
+
+    // 7. 20 KiB registered exact needle (> 16 KiB holdback window): must redact whole needle, never leak slices
+    {
+        RedactorConfig bcfg;
+        bcfg.expand_base64 = false;
+        bcfg.expand_hex = false;
+        bcfg.expand_url_encoded = false;
+        Redactor big_red(bcfg);
+        const std::string big_secret(20000, 'K');
+        big_red.add_secret_view("BIG_NEEDLE", big_secret);
+        const std::string payload = "lead " + big_secret + " trail";
+        StreamRedactor sr(big_red);
+        std::string out;
+        for (std::size_t off = 0; off < payload.size(); off += 1024) {
+            out += sr.feed(std::string_view(payload).substr(off, std::min<std::size_t>(1024, payload.size() - off)));
+        }
+        out += sr.finish();
+        CHECK(contains(out, "lead "));
+        CHECK(contains(out, "<BIG_NEEDLE>"));
+        CHECK(!contains(out, "KKKKKKKKKKKKKKKKKKKK"));
+        CHECK(contains(out, " trail"));
+    }
+
+    // 8. URL credentials (scheme://user:secret@host) one-shot and chunk-split
+    const std::string url_line =
+        "connect https://alice:supersecretpass123@example.invalid/api "
+        "postgres://dbuser:p4ssw0rdSecret@db.internal:5432/app "
+        "redis://:cacheSecret99@cache.internal:6379/0 done";
+    {
+        const std::string oneshot = red.scrub(url_line);
+        CHECK(!contains(oneshot, "supersecretpass123"));
+        CHECK(!contains(oneshot, "p4ssw0rdSecret"));
+        CHECK(!contains(oneshot, "cacheSecret99"));
+        CHECK(contains(oneshot, "https://alice:[REDACTED:URL_CREDENTIAL]@example.invalid/api"));
+        CHECK(contains(oneshot, "postgres://dbuser:[REDACTED:URL_CREDENTIAL]@db.internal:5432/app"));
+        CHECK(contains(oneshot, "redis://:[REDACTED:URL_CREDENTIAL]@cache.internal:6379/0"));
+        CHECK(contains(oneshot, " done"));
+    }
+    for (std::size_t csz : {std::size_t(1), std::size_t(5), std::size_t(13)}) {
+        const std::string out = stream_chunks(url_line, csz);
+        CHECK(!contains(out, "supersecretpass123"));
+        CHECK(!contains(out, "p4ssw0rdSecret"));
+        CHECK(!contains(out, "cacheSecret99"));
+        CHECK(contains(out, "https://alice:[REDACTED:URL_CREDENTIAL]@example.invalid/api"));
+        CHECK(contains(out, "postgres://dbuser:[REDACTED:URL_CREDENTIAL]@db.internal:5432/app"));
+        CHECK(contains(out, "redis://:[REDACTED:URL_CREDENTIAL]@cache.internal:6379/0"));
+        CHECK(contains(out, " done"));
+    }
 }
 
 void test_concurrent_redactor_and_lock() {
