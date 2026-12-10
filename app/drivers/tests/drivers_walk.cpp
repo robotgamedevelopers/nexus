@@ -41,6 +41,10 @@ struct TraceStep {
     bool loaded_from_dirty = false;
     bool mcp_wait = false;
     bool concurrent_steer = false;
+    bool unacked_crash = false;
+    std::uint64_t expected_children = 0;
+    std::uint64_t active_prompts = 0;
+    std::uint64_t loaded_rev = 1;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -195,6 +199,10 @@ int main(int argc, char** argv) {
         ts.return_owed = snap->return_owed;
         ts.cli_active = cli_active;
         ts.loaded_from_dirty = snap->loaded_from_dirty_tree;
+        ts.unacked_crash = (snap->return_owed > 0);
+        ts.expected_children = children_shadow;
+        ts.active_prompts = snap->concurrent_steer_sent ? 2u : ts.open_turns;
+        ts.loaded_rev = snap->loaded_from_dirty_tree ? 2u : 1u;
         return ts;
     };
 
@@ -417,6 +425,7 @@ int main(int argc, char** argv) {
                 if (open_turns_shadow == 1 && children_shadow == 1) {
                     host.enqueue_stdout_all(make_agy_kill_subagent_json("kill-f1", "conv-uuid-f1"));
                     if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                    if (children_shadow > 0) --children_shadow;
                     fault_fired = true;
                     trace.push_back(emit_state("kill_child"));
                     break;
@@ -574,7 +583,11 @@ int main(int argc, char** argv) {
             << ", cliActive |-> " << r.cli_active
             << ", loadedFromDirty |-> " << tbool(r.loaded_from_dirty)
             << ", mcpWait |-> " << tbool(r.mcp_wait)
-            << ", concurrentSteer |-> " << tbool(r.concurrent_steer) << "]";
+            << ", concurrentSteer |-> " << tbool(r.concurrent_steer)
+            << ", unackedCrash |-> " << tbool(r.unacked_crash)
+            << ", expectedChildren |-> " << r.expected_children
+            << ", activePrompts |-> " << r.active_prompts
+            << ", loadedRev |-> " << r.loaded_rev << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }

@@ -65,6 +65,10 @@ Matches == LET r == Trace[cursor] IN
         /\ r.loadedFromDirty = loadedFromDirty
         /\ r.mcpWait = mcpWait["s1"]
         /\ r.concurrentSteer = concurrentSteer
+        /\ r.unackedCrash = unackedCrash["s1"]
+        /\ r.expectedChildren = expectedChildren["s1"]
+        /\ r.activePrompts = activePrompts["s1"]
+        /\ r.loadedRev = loadedRev["s1"]
 
 TraceTypeOK == M!TypeOK
 TraceOneTurn == M!OneTurn
