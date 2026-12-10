@@ -796,7 +796,7 @@ fn check_json_depth(s: &str, max_depth: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result<JsonValue> {
+fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v>, depth: usize) -> anyhow::Result<JsonValue> {
     if depth > MAX_JSON_DEPTH {
         anyhow::bail!("json.encode: maximum nesting depth ({}) exceeded", MAX_JSON_DEPTH);
     }
@@ -817,7 +817,9 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result
         if let Ok(u) = s.parse::<u64>() {
             return Ok(JsonValue::Number(serde_json::Number::from(u)));
         }
-        anyhow::bail!("json.encode: integer out of JSON 64-bit range");
+        // Arbitrary-precision ints past 64 bits are refused explicitly because IEEE-754 JSON
+        // numbers / serde_json without arbitrary_precision cannot round-trip them losslessly.
+        anyhow::bail!("json.encode: integer out of JSON 64-bit range (arbitrary-precision ints refused)");
     }
     if let Some(f) = starlark::values::ValueLike::downcast_ref::<starlark::values::float::StarlarkFloat>(value) {
         let num = serde_json::Number::from_f64(f.0)
@@ -833,14 +835,14 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result
     if let Some(list) = starlark::values::list::ListRef::from_value(value) {
         let mut out = Vec::with_capacity(list.len());
         for item in list.iter() {
-            out.push(starlark_to_json_strict(item, depth + 1)?);
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
         }
         return Ok(JsonValue::Array(out));
     }
     if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(value) {
         let mut out = Vec::with_capacity(tuple.len());
         for item in tuple.iter() {
-            out.push(starlark_to_json_strict(item, depth + 1)?);
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
         }
         return Ok(JsonValue::Array(out));
     }
@@ -850,31 +852,121 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result
             let key = k.unpack_str().ok_or_else(|| {
                 anyhow::anyhow!("json.encode: dict keys must be strings, got {}", k.get_type())
             })?;
-            out.insert(key.to_owned(), starlark_to_json_strict(v, depth + 1)?);
+            out.insert(key.to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
         }
         return Ok(JsonValue::Object(out));
     }
     if let Some(st) = starlark::values::structs::StructRef::from_value(value) {
         let mut out = serde_json::Map::new();
         for (k, v) in st.iter() {
-            out.insert(k.as_str().to_owned(), starlark_to_json_strict(v, depth + 1)?);
+            out.insert(k.as_str().to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
         }
         return Ok(JsonValue::Object(out));
     }
     if let Some(rec) = starlark::values::record::Record::from_value(value) {
         let mut out = serde_json::Map::new();
         for (k, v) in rec.iter() {
-            out.insert(k.to_owned(), starlark_to_json_strict(v, depth + 1)?);
+            out.insert(k.to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if value.get_type() == "enum" {
+        if let Ok(Some(inner)) = value.get_attr("value", heap) {
+            return starlark_to_json_strict(inner, heap, depth + 1);
+        }
+    }
+    if value.get_type() == "set" {
+        let iter = value.iterate(heap).map_err(|e| anyhow::anyhow!("json.encode: set iterate failed: {}", e))?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    if value.get_type() == "namespace" {
+        let mut out = serde_json::Map::new();
+        for k in value.dir_attr() {
+            if let Ok(Some(v)) = value.get_attr(&k, heap) {
+                out.insert(k, starlark_to_json_strict(v, heap, depth + 1)?);
+            }
         }
         return Ok(JsonValue::Object(out));
     }
     anyhow::bail!("json.encode: cannot serialize type '{}'", value.get_type())
 }
 
+const MAX_VALUE_REPR_DEPTH: usize = 64;
+
+/// Iterative (zero-recursion) depth check protecting `str()` and `repr()` from overflowing
+/// small thread stacks (e.g. 1 MB) on deeply nested containers (e.g. 200,000-deep list).
+fn check_value_depth<'v>(root: Value<'v>, heap: starlark::values::Heap<'v>, max_depth: usize) -> anyhow::Result<()> {
+    let mut stack: Vec<(Value<'v>, usize)> = vec![(root, 0)];
+    while let Some((val, depth)) = stack.pop() {
+        if depth > max_depth {
+            anyhow::bail!("str/repr: maximum nesting depth ({}) exceeded", max_depth);
+        }
+        if let Some(list) = starlark::values::list::ListRef::from_value(val) {
+            for item in list.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(val) {
+            for item in tuple.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(dict) = starlark::values::dict::DictRef::from_value(val) {
+            for (k, v) in dict.iter() {
+                stack.push((k, depth + 1));
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(st) = starlark::values::structs::StructRef::from_value(val) {
+            for (_, v) in st.iter() {
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(rec) = starlark::values::record::Record::from_value(val) {
+            for (_, v) in rec.iter() {
+                stack.push((v, depth + 1));
+            }
+        } else if val.get_type() == "set" {
+            if let Ok(iter) = val.iterate(heap) {
+                for item in iter {
+                    stack.push((item, depth + 1));
+                }
+            }
+        } else if val.get_type() == "enum" {
+            if let Ok(Some(inner)) = val.get_attr("value", heap) {
+                stack.push((inner, depth + 1));
+            }
+        } else if val.get_type() == "namespace" {
+            for k in val.dir_attr() {
+                if let Ok(Some(v)) = val.get_attr(&k, heap) {
+                    stack.push((v, depth + 1));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[starlark_module]
+fn register_safe_str_repr(globals: &mut GlobalsBuilder) {
+    fn str<'v>(#[starlark(require = pos)] a: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        if let Some(s) = a.unpack_str() {
+            return Ok(s.to_owned());
+        }
+        check_value_depth(a, eval.heap(), MAX_VALUE_REPR_DEPTH).map_err(starlark::Error::new_other)?;
+        Ok(a.to_str())
+    }
+
+    fn repr<'v>(#[starlark(require = pos)] a: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        check_value_depth(a, eval.heap(), MAX_VALUE_REPR_DEPTH).map_err(starlark::Error::new_other)?;
+        Ok(a.to_repr())
+    }
+}
+
 #[starlark_module]
 fn register_json_ns(globals: &mut GlobalsBuilder) {
-    fn encode<'v>(x: Value<'v>) -> starlark::Result<String> {
-        let jv = starlark_to_json_strict(x, 0).map_err(starlark::Error::new_other)?;
+    fn encode<'v>(x: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        let jv = starlark_to_json_strict(x, eval.heap(), 0).map_err(starlark::Error::new_other)?;
         serde_json::to_string(&jv)
             .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.encode failed: {}", e)))
     }
@@ -905,6 +997,7 @@ fn shared_globals() -> &'static Globals {
         register_secret_ref_type(&mut builder);
         game_builtins::register_game_builtins(&mut builder);
         register_capabilities(&mut builder);
+        register_safe_str_repr(&mut builder);
         builder.namespace("store", register_store_ns);
         builder.namespace("vault", register_vault_ns);
         builder.namespace("job", register_job_ns);
@@ -922,12 +1015,50 @@ const MAX_SOURCE_EXPR_OPS: usize = 512;
 /// Linear-time pre-parse guard preventing starlark-rust's recursive-descent parser and AST
 /// compiler from overflowing the host stack on deeply nested brackets or long operator chains
 /// (game.md C1: e.g. 8000 nested parens or 5000 chained `+` terms).
+fn is_fstring_quote(b: &[u8], quote_idx: usize) -> bool {
+    if quote_idx == 0 {
+        return false;
+    }
+    let p1 = b[quote_idx - 1];
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    if matches!(p1, b'f' | b'F') {
+        if quote_idx == 1 || !is_ident(b[quote_idx - 2]) {
+            return true;
+        }
+        if quote_idx >= 2 && matches!(b[quote_idx - 2], b'r' | b'R')
+            && (quote_idx == 2 || !is_ident(b[quote_idx - 3]))
+        {
+            return true;
+        }
+    } else if matches!(p1, b'r' | b'R') && quote_idx >= 2 && matches!(b[quote_idx - 2], b'f' | b'F')
+        && (quote_idx == 2 || !is_ident(b[quote_idx - 3]))
+    {
+        return true;
+    }
+    false
+}
+
 fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
+    check_source_stack_safety_at(name, src, 1, 0)
+}
+
+fn check_source_stack_safety_at(
+    name: &str,
+    src: &str,
+    start_line: usize,
+    base_depth: usize,
+) -> Result<(), String> {
+    if base_depth > MAX_SOURCE_BRACKET_DEPTH {
+        return Err(format!(
+            "{}:{}:1: nesting depth exceeds limit ({})",
+            name, start_line, MAX_SOURCE_BRACKET_DEPTH
+        ));
+    }
     let b = src.as_bytes();
     let n = b.len();
     let mut i: usize = 0;
-    let mut line: usize = 1;
-    let mut bracket_depth: usize = 0;
+    let mut line: usize = start_line;
+    let mut bracket_depth: usize = base_depth;
     let mut expr_ops = [0usize; MAX_SOURCE_BRACKET_DEPTH + 1];
 
     while i < n {
@@ -962,11 +1093,57 @@ fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
             continue;
         }
         if c == b'"' || c == b'\'' {
+            let is_fstr = is_fstring_quote(b, i);
             let q = c;
             let triple = i + 2 < n && b[i + 1] == q && b[i + 2] == q;
             i += if triple { 3 } else { 1 };
             while i < n {
                 if b[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if is_fstr && b[i] == b'{' {
+                    if i + 1 < n && b[i + 1] == b'{' {
+                        i += 2;
+                        continue;
+                    }
+                    // Scan the `{...}` f-string expression up to its matching `}`.
+                    let expr_start = i + 1;
+                    let expr_line = line;
+                    i += 1;
+                    let mut brace_lvl: usize = 1;
+                    while i < n && brace_lvl > 0 {
+                        if b[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if b[i] == b'\n' {
+                            line += 1;
+                        } else if b[i] == b'{' {
+                            brace_lvl += 1;
+                        } else if b[i] == b'}' {
+                            brace_lvl -= 1;
+                            if brace_lvl == 0 {
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    let expr_end = i;
+                    if expr_end > expr_start {
+                        check_source_stack_safety_at(
+                            name,
+                            &src[expr_start..expr_end],
+                            expr_line,
+                            bracket_depth + 1,
+                        )?;
+                    }
+                    if i < n && b[i] == b'}' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if is_fstr && b[i] == b'}' && i + 1 < n && b[i + 1] == b'}' {
                     i += 2;
                     continue;
                 }
@@ -2449,5 +2626,81 @@ def broken(ctx):
         assert!(msg.contains("zero"), "got {}", msg);
         assert_eq!(emod, "ui_mod.star");
         assert_eq!(line, 19);
+    }
+
+    #[test]
+    fn json_encode_enum_set_namespace_and_bigint_refusal() {
+        let src = r#"
+Color = enum("red", "blue")
+def enc_enum():
+    return json.encode(Color("red"))
+def enc_set():
+    return json.encode(set([1, 2]))
+def enc_ns():
+    return json.encode(namespace(a = 1, b = Color("blue")))
+def enc_bigint():
+    return json.encode(1 << 100)
+"#;
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+        let (bundle, _, _, _) = compile_bundle_impl(&[("m.star", src)], default_limits(), cbs, None, None).expect("bundle should build");
+        let (r1, _) = bundle_call_impl(&bundle, "m.star", "enc_enum", Some("[]"), default_limits(), cbs);
+        assert_eq!(r1.expect("enum encode"), r#""\"red\"""#);
+        let (r2, _) = bundle_call_impl(&bundle, "m.star", "enc_set", Some("[]"), default_limits(), cbs);
+        let s2 = r2.expect("set encode");
+        assert!(s2.contains("1") && s2.contains("2"), "got {}", s2);
+        let (r3, _) = bundle_call_impl(&bundle, "m.star", "enc_ns", Some("[]"), default_limits(), cbs);
+        let s3 = r3.expect("ns encode");
+        assert!(s3.contains(r#"\"a\":1"#) && s3.contains(r#"\"b\":\"blue\""#), "got {}", s3);
+        let (r4, _) = bundle_call_impl(&bundle, "m.star", "enc_bigint", Some("[]"), default_limits(), cbs);
+        let err4 = r4.expect_err("bigint >64-bit must be refused");
+        assert!(err4.contains("64-bit"), "got {}", err4);
+    }
+
+    #[test]
+    fn fstring_5000_plus_chain_refused_before_parser() {
+        let mut expr = String::from("f\"{1");
+        for _ in 0..5000 {
+            expr.push_str(" + 1");
+        }
+        expr.push_str("}\"");
+        let src = format!("def f():\n    return {}\n", expr);
+        let err = check_source_stack_safety("fstr.star", &src)
+            .expect_err("5000-term + chain inside f-string must be refused");
+        assert!(err.contains("operator chain exceeds limit"), "got {}", err);
+    }
+
+    #[test]
+    fn deep_list_200k_str_and_repr_safe_on_1mb_stack() {
+        let handle = std::thread::Builder::new()
+            .name("starlark-1mb-stack".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let src = r#"
+def deep_str():
+    x = []
+    for _ in range(200000):
+        x = [x]
+    return str(x)
+
+def deep_repr():
+    x = []
+    for _ in range(200000):
+        x = [x]
+    return repr(x)
+"#;
+                let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+                let (bundle, _, _, _) = compile_bundle_impl(&[("deep.star", src)], default_limits(), cbs, None, None).expect("bundle");
+                let mut lim = default_limits();
+                lim.max_steps = 5_000_000;
+                lim.max_duration_ms = 10_000;
+                let (rs, _) = bundle_call_impl(&bundle, "deep.star", "deep_str", Some("[]"), lim, cbs);
+                let es = rs.expect_err("str() on 200k-deep list must fail cleanly");
+                assert!(es.contains("nesting depth"), "got {}", es);
+                let (rr, _) = bundle_call_impl(&bundle, "deep.star", "deep_repr", Some("[]"), lim, cbs);
+                let er = rr.expect_err("repr() on 200k-deep list must fail cleanly");
+                assert!(er.contains("nesting depth"), "got {}", er);
+            })
+            .expect("spawn 1MB thread");
+        handle.join().expect("1MB stack thread must not overflow");
     }
 }

@@ -821,13 +821,46 @@ void test_c1_stack_overflow_guards() {
         CHECK(!r_dec.ok && r_dec.error.find("depth") != std::string::npos);
         const auto r_st = host.call("deep_rt.star", "h_struct_deep", "[]");
         CHECK(!r_st.ok && r_st.error.find("depth") != std::string::npos);
-        // str, repr, == on 10,000-deep list must never abort the host:
+        // str, repr, == on 10,000-deep list must fail cleanly (bounded depth, never abort on 1MB stack):
         const auto r_str = host.call("deep_rt.star", "h_deep_str", "[]");
-        CHECK(r_str.ok);
+        CHECK(!r_str.ok && r_str.error.find("depth") != std::string::npos);
         const auto r_repr = host.call("deep_rt.star", "h_deep_repr", "[]");
-        CHECK(r_repr.ok);
+        CHECK(!r_repr.ok && r_repr.error.find("depth") != std::string::npos);
         const auto r_eq = host.call("deep_rt.star", "h_deep_eq", "[]");
         CHECK(!r_eq.ok && r_eq.error.find("recursion") != std::string::npos);
+    }
+
+    // 7. f-string `{...}` 5,000-term `+` chain must be refused before parser:
+    {
+        std::string fstr_src = "def h_fstr():\n    return f\"{1";
+        for (int i = 0; i < 5000; ++i) fstr_src += " + 1";
+        fstr_src += "}\"\n";
+        const auto rep = host.load_modules({ModuleSource{"fstr_chain.star", fstr_src}});
+        CHECK(!rep.ok && rep.error.find("operator chain exceeds limit") != std::string::npos);
+    }
+
+    // 8. json.encode supports enum, set, namespace and explicitly refuses >64-bit ints:
+    {
+        const std::string enc_src =
+            "Color = enum(\"red\", \"blue\")\n"
+            "def h_enum():\n"
+            "    return json.encode(Color(\"red\"))\n"
+            "def h_set():\n"
+            "    return json.encode(set([1, 2]))\n"
+            "def h_ns():\n"
+            "    return json.encode(namespace(a = 1, b = Color(\"blue\")))\n"
+            "def h_big():\n"
+            "    return json.encode(1 << 100)\n";
+        const auto rep = host.load_modules({ModuleSource{"json_types.star", enc_src}});
+        CHECK(rep.ok);
+        const auto re = host.call("json_types.star", "h_enum", "[]");
+        CHECK(re.ok && re.result_json.find("red") != std::string::npos);
+        const auto rs = host.call("json_types.star", "h_set", "[]");
+        CHECK(rs.ok && rs.result_json.find("1") != std::string::npos && rs.result_json.find("2") != std::string::npos);
+        const auto rn = host.call("json_types.star", "h_ns", "[]");
+        CHECK(rn.ok && rn.result_json.find("blue") != std::string::npos);
+        const auto rb = host.call("json_types.star", "h_big", "[]");
+        CHECK(!rb.ok && rb.error.find("64-bit") != std::string::npos);
     }
 
     std::printf("[PASS] test_c1_stack_overflow_guards\n");
