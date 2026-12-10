@@ -11,21 +11,25 @@ target_link_libraries(v1_to_v2_handover_rehearsal_test PRIVATE Threads::Threads)
 target_compile_options(v1_to_v2_handover_rehearsal_test PRIVATE ${app_migration_warnings})
 
 set(run_dir ${CMAKE_CURRENT_BINARY_DIR}/run)
-file(MAKE_DIRECTORY ${run_dir})
+file(MAKE_DIRECTORY
+    ${run_dir}/app_migration_unit
+    ${run_dir}/v1_to_v2_handover_rehearsal_test
+    ${run_dir}/app_migration_dst
+    ${run_dir}/app_migration_cutover_refused)
 
 add_test(NAME app_migration_unit
          COMMAND v1_to_v2_handover_rehearsal_test --unit
-         WORKING_DIRECTORY ${run_dir})
+         WORKING_DIRECTORY ${run_dir}/app_migration_unit)
 set_tests_properties(app_migration_unit PROPERTIES LABELS unit TIMEOUT 60)
 
 add_test(NAME v1_to_v2_handover_rehearsal_test
          COMMAND v1_to_v2_handover_rehearsal_test --functional
-         WORKING_DIRECTORY ${run_dir})
+         WORKING_DIRECTORY ${run_dir}/v1_to_v2_handover_rehearsal_test)
 set_tests_properties(v1_to_v2_handover_rehearsal_test PROPERTIES LABELS functional TIMEOUT 60)
 
 add_test(NAME app_migration_dst
          COMMAND v1_to_v2_handover_rehearsal_test --dst --seeds 16
-         WORKING_DIRECTORY ${run_dir})
+         WORKING_DIRECTORY ${run_dir}/app_migration_dst)
 set_tests_properties(app_migration_dst PROPERTIES LABELS functional TIMEOUT 90)
 
 # The same source against the library as configured (NEXUS_ENABLE_CUTOVER off by default): every way into the
@@ -36,7 +40,7 @@ target_link_libraries(app_migration_cutover_refused_test PRIVATE nexus_app_migra
 target_compile_options(app_migration_cutover_refused_test PRIVATE ${app_migration_warnings})
 add_test(NAME app_migration_cutover_refused
          COMMAND app_migration_cutover_refused_test --refused
-         WORKING_DIRECTORY ${run_dir})
+         WORKING_DIRECTORY ${run_dir}/app_migration_cutover_refused)
 set_tests_properties(app_migration_cutover_refused PROPERTIES LABELS unit TIMEOUT 60)
 
 add_executable(app_migration_walk migration_walk.cpp)
