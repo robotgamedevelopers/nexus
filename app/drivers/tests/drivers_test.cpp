@@ -2654,6 +2654,77 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 } // namespace
 
+
+void test_stdout_framing_oversized_and_unparseable_preserves_done() {
+    std::printf("  [drivers] test_stdout_framing_oversized_and_unparseable_preserves_done\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/drivers-h6", st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "guid-h6", "/mem/home", mgr).is_ok());
+
+    // 1. Oversized stdout line followed by Done in the same chunk (and split-chunk oversized line).
+    SessionConfig mcfg;
+    mcfg.session_id = "s-h6-mock";
+    mcfg.ai_name = "emma";
+    mcfg.harness = Harness::Mock;
+    mcfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(mcfg).is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 1").is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 1);
+
+    proto::LineReader reader(128);
+    proto::Done d1;
+    d1.turn = 1;
+    d1.outcome = proto::Outcome::Ok;
+    const std::string chunk1 = std::string(256, 'A') + "\n" + proto::encode_driver_message(d1) + "\n";
+    CHECK(mgr->feed_raw_chunk("s-h6-mock", reader, chunk1, 1000ULL).is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 0);
+    CHECK(reader.buffered_bytes() == 0);
+
+    // Split-chunk oversized line: chunk A overflows without newline, chunk B finishes it + has Done.
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 2").is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 2);
+    proto::Done d2;
+    d2.turn = 2;
+    d2.outcome = proto::Outcome::Ok;
+    CHECK(mgr->feed_raw_chunk("s-h6-mock", reader, std::string(200, 'B'), 1100ULL).is_ok());
+    CHECK(mgr->feed_raw_chunk("s-h6-mock", reader,
+                              std::string(100, 'C') + "\n" + proto::encode_driver_message(d2) + "\n",
+                              1200ULL).is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 0);
+
+    // 2a. Unparseable line followed by Done in poll_session (Mock / nexus protocol).
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 3").is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 3);
+    proto::Done d3;
+    d3.turn = 3;
+    d3.outcome = proto::Outcome::Ok;
+    host.enqueue_stdout_all("{not valid json!!!");
+    host.enqueue_stdout_all(proto::encode_driver_message(d3));
+    CHECK(mgr->poll_session("s-h6-mock", 0, 1300ULL).is_ok());
+    CHECK(mgr->session("s-h6-mock")->open_turn == 0);
+
+    // 2b. Unparseable garbage JSON followed by Claude result (Done) in the same chunk.
+    SessionConfig ccfg;
+    ccfg.session_id = "s-h6-claude";
+    ccfg.ai_name = "rowan";
+    ccfg.harness = Harness::Claude;
+    ccfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(ccfg).is_ok());
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1").is_ok());
+    CHECK(mgr->session("s-h6-claude")->open_turn == 1);
+
+    proto::LineReader claude_reader(4096);
+    const std::string claude_chunk =
+        "{unparseable vendor garbage\n"
+        "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\"}\n";
+    CHECK(mgr->feed_raw_chunk("s-h6-claude", claude_reader, claude_chunk, 2000ULL).is_ok());
+    CHECK(mgr->session("s-h6-claude")->open_turn == 0);
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -2684,6 +2755,7 @@ int main(int argc, char** argv) {
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_stdout_framing_oversized_and_unparseable_preserves_done();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

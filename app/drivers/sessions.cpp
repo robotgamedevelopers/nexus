@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "sessions.h"
 
 #include "json.h"
@@ -1005,7 +1006,11 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     for (const auto& ln : lines) {
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
-        if (!fs.is_ok()) return fs;
+        if (!fs.is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
+                         session_id.c_str(), fs.message().c_str());
+            continue;
+        }
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
@@ -1232,20 +1237,40 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     Runtime& rt = it->second;
     std::vector<proto::DriverMessage> evs;
     evs.reserve(4);
-    return reader.scan(chunk, [&](std::string_view line) {
+    const std::size_t dropped_before = reader.dropped_oversized_lines();
+    Status cb_err = Status::ok();
+    Status scan_st = reader.scan(chunk, [&](std::string_view line) {
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
-        if (!fs.is_ok()) return fs;
+        if (!fs.is_ok()) {
+            std::fprintf(stderr, "nexus drivers[%s]: skipped unparseable stdout line: %s\n",
+                         session_id.c_str(), fs.message().c_str());
+            return Status::ok();
+        }
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
-            if (!as.is_ok()) return as;
+            if (!as.is_ok()) {
+                cb_err = as;
+                return as;
+            }
         }
         if (rt.snap.open_turn != 0) {
             Status ps = push_pending_steers(rt, now_ms);
-            if (!ps.is_ok()) return ps;
+            if (!ps.is_ok()) {
+                cb_err = ps;
+                return ps;
+            }
         }
         return Status::ok();
     });
+    const std::size_t dropped_now = reader.dropped_oversized_lines() - dropped_before;
+    if (dropped_now > 0) {
+        std::fprintf(stderr, "nexus drivers[%s]: discarded %zu oversized stdout line(s)\n",
+                     session_id.c_str(), dropped_now);
+    }
+    if (!cb_err.is_ok()) return cb_err;
+    if (dropped_now > 0) return Status::ok();
+    return scan_st;
 }
 
 Status DriverSessionManager::apply_catalog(const std::string& session_id, const HarnessCatalog& cat) {

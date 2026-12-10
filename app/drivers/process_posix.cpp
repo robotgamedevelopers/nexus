@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "process.h"
 
 #include <algorithm>
@@ -84,9 +85,12 @@ public:
             if (n > 0) {
                 std::vector<std::string> chunk_lines;
                 Status fs = reader_.feed(std::string_view(buf, static_cast<std::size_t>(n)), chunk_lines);
-                if (!fs.is_ok()) return fs;
                 lines_out.insert(lines_out.end(), std::make_move_iterator(chunk_lines.begin()),
                                  std::make_move_iterator(chunk_lines.end()));
+                if (!fs.is_ok()) {
+                    std::fprintf(stderr, "nexus drivers: discarded oversized stdout line (%s)\n",
+                                 fs.message().c_str());
+                }
                 continue;
             }
             if (n == 0) {
