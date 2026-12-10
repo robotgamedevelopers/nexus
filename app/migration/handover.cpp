@@ -1657,6 +1657,9 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
 }
 
 Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_view reason) {
+    // The way back only for a host that cut over (marker probation or committed); otherwise refuse and write nothing.
+    std::string marker;
+    if (!nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker).ok() || (marker != "probation\n" && marker != "committed\n")) return Status::Refused("rollback refused: nothing to roll back, " + opts.v2_root_dir + "/cutover.marker does not say this host cut over (probation or committed); nothing was touched");
     if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
     std::vector<std::string> actions;
     std::string banner;
