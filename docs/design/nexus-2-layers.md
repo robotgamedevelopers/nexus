@@ -211,6 +211,24 @@ does it; a roadmap id means it is still to build. Every fix is mapped, one row e
   addresses of its own (`app/bus/addressing.cpp`: `<ai>.<id>`, `<ai>-<slug>`) but not these forms, the wildcard or the
   listing. Roadmap: `t-v2-tab-addressing`.
 
+## One thing, not repeated (audit, 2026-12-04)
+
+Glenn, 2026-12-04: "What else should be one thing, and not repeated?" and "I have no problem if we defer the cleanup of
+UI repeats to v2, as long as we capture them now and put in roadmap." Each repeat found in 1.x is a roadmap row
+`v2-one-*` (task `t-v2-one-*`, its sites and config shape in the note), owned by the layer that makes it one thing:
+
+- **Core layer 1 (platform):** one Apple notification centre and one click queue (`apple-notify`); beside it, CMake
+  configure presets for CI (`presets`).
+- **A8:** the driver twins end with the drivers in C++: result cap, house, memory, account, nova, tool check (`driver-twins`).
+- **A11:** one anchored list menu with one gesture in two modes (`list-menu`); named surface styles in the view kit
+  (`surfaces`); one client home load for every platform (`client-home`); one offscreen window test rig (`window-rig`).
+- **A13:** one walk harness and trace writer, the shape Starlark trace events take (`walk-harness`).
+- **S3:** one slash-command table read by both policies and switched on by op in C++ (`commands`); every person-facing
+  sentence in `ui_text` (`ui-text`); every key through the bindings table (`bindings`); the menus' rows and the surface
+  names are declared here.
+
+The modals become one modal function with each modal a Starlark declaration (in progress on 1.x, 2026-12-04).
+
 ## For Glenn
 
 1. **The two lists**, to settle as core's was.
