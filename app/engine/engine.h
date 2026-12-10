@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,11 +48,14 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
     jobs::WallEnforcer* jobs_wall = nullptr;
     std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
+    // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
+    bus::Clock* clock_override = nullptr;
     float scale = 1.0f;
 };
 
@@ -62,6 +66,9 @@ public:
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
+    [[nodiscard]] bool supports_keyed() const override { return true; }
+    [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
 
 private:
     store::Store& store_;
@@ -102,6 +109,12 @@ public:
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
+    vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
+    const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
+    [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
+        return vault_ && vault_->is_seat_unusable(seat);
+    }
+    [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
@@ -110,6 +123,7 @@ public:
     jobs::JobManager& job_manager() noexcept { return *job_mgr_; }
     jobs::EndedWorkTracker& ended_work() noexcept { return *ended_work_; }
     jobs::TimerWheel& timer_wheel() noexcept { return *timer_wheel_; }
+    jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
@@ -149,6 +163,7 @@ private:
     std::unique_ptr<store::Store> store_;
     std::unique_ptr<vault::VaultStore> vault_;
     vault::PqIdentity server_pq_id_;
+    std::unique_ptr<vault::Redactor> shared_redactor_;
 
     wall::WallPlan wall_plan_;
 
@@ -173,7 +188,8 @@ private:
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
-    std::unique_ptr<bus::ManualClock> bus_clock_;
+    std::unique_ptr<bus::Clock> owned_clock_;
+    bus::Clock* bus_clock_ = nullptr;
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
@@ -183,11 +199,11 @@ private:
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::unique_ptr<broker::SecretRedactor> broker_redactor_;
     std::unique_ptr<broker::McpServer> broker_;
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
-    std::int64_t game_now_ms_ = 1796000000000LL;
 };
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).

@@ -42,6 +42,7 @@ namespace st = nexus::app::store;
 
 struct WalkDiskSet {
     fs::path dir;
+    WallEnforcer* wall = nullptr;
     std::unique_ptr<st::Fs> fs;
     std::unique_ptr<st::Store> store;
     std::unique_ptr<FileAuditSink> audit_sink;
@@ -77,7 +78,7 @@ struct WalkDiskSet {
         timers = std::make_unique<TimerWheel>(clock, *audit, timer_store.get());
         ledger = std::make_unique<OwnedLedger>(clock, *audit, owned_store.get());
         reserve = std::make_unique<ReservePool>(clock, *audit, reserve_store.get(), &caps);
-        jobs = std::make_unique<JobManager>(held, clock, *audit, job_store.get(), &caps, nullptr, nullptr);
+        jobs = std::make_unique<JobManager>(held, clock, *audit, job_store.get(), &caps, wall, nullptr);
         return true;
     }
 };
@@ -224,8 +225,34 @@ int main(int argc, char** argv) {
         if (!init_pool.execute(set_req, set_rep).ok()) return 1;
     }
 
+    class WalkWallEnforcer final : public WallEnforcer {
+    public:
+        explicit WalkWallEnforcer(std::string self_path) : self_path_(std::move(self_path)) {}
+        Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+            if (spec.profile_id.empty()) {
+                return Status{Code::invalid, 0, "empty wall profile"};
+            }
+            req.environment.push_back("NEXUS_WALK_WALL=" + spec.profile_id);
+#if !defined(_WIN32)
+            (void)self_path_;
+            std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALK_WALL=" + spec.profile_id};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
+#else
+            std::vector<std::string> wrapped = {self_path_, "wall-wrap"};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
+#endif
+            return Status{};
+        }
+    private:
+        std::string self_path_;
+    };
+    WalkWallEnforcer walk_wall(env.self);
+
     disk::WalkDiskSet ds;
     ds.dir = walk_dir;
+    ds.wall = &walk_wall;
     if (!ds.reopen(env.held, env.clock, env.caps)) return 1;
     if (!ds.reserve->load().ok()) return 1;
 

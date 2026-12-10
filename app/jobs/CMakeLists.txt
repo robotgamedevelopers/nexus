@@ -39,7 +39,13 @@ add_library(nexus_app_jobs STATIC
     housekeep.cpp
 )
 target_include_directories(nexus_app_jobs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
-target_link_libraries(nexus_app_jobs PUBLIC nexus_core_held)
+if(NOT TARGET nexus_app_vault)
+    if(NOT DEFINED NEXUS_VAULT_TESTS)
+        set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../vault" "${CMAKE_CURRENT_BINARY_DIR}/vault" EXCLUDE_FROM_ALL)
+endif()
+target_link_libraries(nexus_app_jobs PUBLIC nexus_core_held nexus_app_vault)
 target_compile_options(nexus_app_jobs PRIVATE ${jobs_warnings})
 
 if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)

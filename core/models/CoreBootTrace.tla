@@ -35,6 +35,7 @@ Step(r) ==
       [] r.op = "judge"      -> Judge /\ lpc' = r.next
       [] r.op = "promote"    -> Promote /\ fallback' = r.c
       [] r.op = "die"        -> LauncherDie
+      [] r.op = "termstop"   -> TermStop
       [] r.op = "place"      -> Place(r.c)
       [] r.op = "link"       -> Link /\ current' = r.c
       [] r.op = "idie"       -> InstallDie
@@ -54,4 +55,5 @@ Matches == LET r == Trace[cursor] IN
     /\ good = r.good
     /\ tried = r.tried
     /\ refused = r.refused
+    /\ \A c \in DOMAIN r.starts : starts[c] = r.starts[c]
 =============================================================================

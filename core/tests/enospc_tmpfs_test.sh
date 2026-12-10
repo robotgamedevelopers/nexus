@@ -39,5 +39,10 @@ rm -f "$mnt/probe.fail"
 # Also trigger a file write needing free space (`durable_replace` via `shun clear`) to verify automatic ballast release!
 dd if=/dev/zero of="$mnt/fill.junk2" bs=512 count=64 2>/dev/null || true
 "$CORE_BIN" shun "$mnt" clear "$v2"
-echo "enospc_tmpfs_test: PASSED on real 100%-full 8 MiB tmpfs ($v2 -> $v1)"
+# Corrupt both slots under 100% ENOSPC (after ballast was already released) and verify reset-record still succeeds.
+dd if=/dev/zero of="$mnt/fill.junk3" bs=512 count=64 2>/dev/null || true
+printf 'CORRUPT_A' | dd of="$mnt/record.slot.a" conv=notrunc 2>/dev/null
+printf 'CORRUPT_B' | dd of="$mnt/record.slot.b" conv=notrunc 2>/dev/null
+"$CORE_BIN" reset-record "$mnt"
+echo "enospc_tmpfs_test: PASSED on real 100%-full 8 MiB tmpfs ($v2 -> $v1, reset-record under ENOSPC)"
 INNER
