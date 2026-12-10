@@ -9,6 +9,7 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -102,7 +103,12 @@ public:
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::JobManager& job_manager() noexcept { return *job_mgr_; }
+    jobs::EndedWorkTracker& ended_work() noexcept { return *ended_work_; }
+    jobs::TimerWheel& timer_wheel() noexcept { return *timer_wheel_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
+    jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
+    jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
@@ -143,10 +149,18 @@ private:
 
     std::unique_ptr<core::held::Manager> held_mgr_;
     std::unique_ptr<jobs::Clock> jobs_clock_;
-    std::unique_ptr<jobs::MemoryAuditSink> jobs_audit_sink_;
+    std::unique_ptr<jobs::FileAuditSink> jobs_audit_sink_;
     std::unique_ptr<jobs::AuditLog> jobs_audit_;
+    std::unique_ptr<A2EndedWorkStore> jobs_ended_store_;
+    std::unique_ptr<A2JobStore> jobs_record_store_;
+    std::unique_ptr<A2TimerStore> jobs_timer_store_;
+    std::unique_ptr<A2OwnedStore> jobs_owned_store_;
+    std::unique_ptr<A2ReserveStore> jobs_reserve_store_;
+    std::unique_ptr<jobs::EndedWorkTracker> ended_work_;
     std::unique_ptr<jobs::JobManager> job_mgr_;
+    std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::GitEngine> git_engine_;
     std::unique_ptr<edges::PlaysRunner> plays_runner_;
 

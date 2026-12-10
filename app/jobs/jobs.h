@@ -100,7 +100,7 @@ private:
 
 class FileAuditSink : public AuditSink {
 public:
-    explicit FileAuditSink(std::string path) : path_(std::move(path)) {}
+    explicit FileAuditSink(std::string path);
     Status append(const AuditRecord& record) override;
     std::vector<AuditRecord> all() const override;
 

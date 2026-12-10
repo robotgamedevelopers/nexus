@@ -554,11 +554,24 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     held_mgr_ = std::make_unique<core::held::Manager>();
     if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
-    jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
+    jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_);
-    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
-    (void)owned_ledger_->load();
+    jobs_ended_store_ = std::make_unique<A2EndedWorkStore>(*store_);
+    jobs_record_store_ = std::make_unique<A2JobStore>(*store_);
+    jobs_timer_store_ = std::make_unique<A2TimerStore>(*store_);
+    jobs_owned_store_ = std::make_unique<A2OwnedStore>(*store_);
+    jobs_reserve_store_ = std::make_unique<A2ReserveStore>(*store_);
+    ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
+    if (Status es = ended_work_->load(); !es.ok()) return es;
+    job_mgr_ = std::make_unique<jobs::JobManager>(
+        *held_mgr_, *jobs_clock_, *jobs_audit_, jobs_record_store_.get(), nullptr, nullptr, ended_work_.get());
+    if (Status js = job_mgr_->adopt_swap(); !js.ok()) return js;
+    timer_wheel_ = std::make_unique<jobs::TimerWheel>(*jobs_clock_, *jobs_audit_, jobs_timer_store_.get());
+    if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
+    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
+    if (Status os = owned_ledger_->load(); !os.ok()) return os;
+    reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
+    if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges::GitPolicy git_pol;
     git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
     edges::PlaysConfig plays_cfg;
