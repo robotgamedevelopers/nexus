@@ -93,6 +93,10 @@ jobs:
       # planted cases (tests/ci/tiers) say so.
       - name: The tiers, as planted
         run: bash .github/tiers-selftest.sh
+      # The -everywhere verdict passes only when every leg finished and passed, and names each other leg's cause:
+      # planted leg results (timed out, no runner, cancelled, missing, optional), no network.
+      - name: The everywhere verdict, as planted
+        run: python3 -I .github/everywhere_test.py
 
   # macOS Debug with the link (no LTO: Prax turns ThinLTO on for Release only; asserts on), built in the runner's own
   # build directory on the fleet Mac (Xcode, with its Metal toolchain for Prax's shaders), then the tier_pr tests. The
@@ -842,31 +846,69 @@ jobs:
       rosetta: false
       status: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
-  # Every check of this run by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A
-  # timeout is never a failure: this job fails only when a check finished on its own and was red, and a timed-out check
-  # is named in its title, its warnings and its summary, never counted as passed. The lander reads this one verdict;
-  # a timed-out check is re-run, never read as red. roadmap-publish is a publication, not a check, and is left out.
-  ci-everywhere:
-    name: ci-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # roadmap-publish is a publication, not a check, and is left out.
+  # Both run in a cancelled run too (if: always()): its stopped checks leave ci-everywhere not verified, never red,
+  # and a skipped ci-everywhere would read as passed to a required check.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  ci-everywhere-legs:
+    name: ci-everywhere-legs
     needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
             claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
             schema-generated, tailscale]
-    # Whatever the checks' results, but not in a run that was itself cancelled (a newer push to the pull request
-    # supersedes it): its checks were stopped, not timed out.
-    if: ${{ !cancelled() }}
+    if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: |
             .github
-      - name: Every check, by name
+      - name: Every leg, by name
+        id: verdict
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py ci-everywhere 2m roadmap-publish
+
+  ci-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      ci-everywhere${{ needs.ci-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.ci-everywhere-legs.outputs.marker)
+      || ((needs.ci-everywhere-legs.outputs.state != 'passed' && needs.ci-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [ci-everywhere-legs]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.ci-everywhere-legs.result }}
+          STATE: ${{ needs.ci-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.ci-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.ci-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.ci-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-ci-everywhere: not verified: ci-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=ci-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=ci-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi
