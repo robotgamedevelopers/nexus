@@ -346,11 +346,37 @@ void test_torn_tail_with_embedded_valid_frame_h4() {
         run_case("corrupt-crc-at-eof-with-embedded-TXB2", std::move(torn));
     }
 
-    // Case C: corrupt batch #2 header, embedded TXB2 inside payload (does not chain to EOF).
+    // Case C (non-destructive safety): corrupt batch #1 header + two valid seq=2/seq=3 frames + 10 trailing
+    // garbage bytes MUST refuse as mid-log corruption and MUST NOT silently truncate valid committed frames.
     {
-        Bytes torn = clean_b1_b2_log;
-        torn[b1_len + 2] ^= 0x11u;
-        run_case("corrupt-header-at-eof-with-embedded-TXB2", std::move(torn));
+        MemFs mem;
+        {
+            std::unique_ptr<Store> s;
+            CHECK(Store::open(mem, "s_mid_tail", OpenOptions{}, s).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k1", bytes_of("v1")); }).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k2", bytes_of("v2")); }).is_ok());
+            CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k3", bytes_of("v3")); }).is_ok());
+            CHECK(s->close().is_ok());
+        }
+        Bytes log;
+        CHECK(mem.read_whole("s_mid_tail/log", log).is_ok());
+        log[2] ^= 0x11u; // corrupt batch #1 header
+        const Bytes garbage = bytes_of("0123456789");
+        log.insert(log.end(), garbage.begin(), garbage.end()); // 10 trailing garbage bytes (not a valid header)
+        MemFs test_mem;
+        CHECK(test_mem.make_dir("s_mid_tail").is_ok());
+        CHECK(test_mem.write_new("s_mid_tail/log", log).is_ok());
+        CHECK(test_mem.sync_dir("s_mid_tail").is_ok());
+        const std::uint64_t orig_size = test_mem.durable_size("s_mid_tail/log");
+        std::unique_ptr<Store> reopened;
+        Status st = Store::open(test_mem, "s_mid_tail", OpenOptions{}, reopened);
+        if (st.is_ok()) {
+            std::fprintf(stderr, "H4 Case C silently truncated valid seq=2/seq=3 frames behind trailing garbage!\n");
+        }
+        CHECK(st.code() == Status::Code::Failed);
+        CHECK(reopened == nullptr);
+        CHECK(st.message().find("mid-log corruption") != std::string::npos);
+        CHECK(test_mem.durable_size("s_mid_tail/log") == orig_size);
     }
 
     std::printf("  PASS test_torn_tail_with_embedded_valid_frame_h4\n");
