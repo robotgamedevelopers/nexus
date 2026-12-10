@@ -822,5 +822,104 @@ int main(int argc, char** argv) {
         }
 #endif
     }
+    // Security H2 / fable-whole H11: macOS Seatbelt profile injection via argv[0] symlink & opt_roots.
+    {
+        std::printf("-- Seatbelt SBPL profile injection refused (security.md H2 / fable-whole.md H11)\n");
+        const std::string sb_root = (fs::temp_directory_path() / ("nexus-wall-h2-" + std::to_string(::getpid()))).string();
+        const std::string sb_home = sb_root + "/ai";
+        const std::string sb_tmp = sb_root + "/tmp";
+        fs::remove_all(sb_root);
+        fs::create_directories(sb_home);
+        fs::create_directories(sb_tmp);
+
+        HostCapabilities mac_host;
+        mac_host.os = TargetOS::macos;
+        mac_host.arch = CpuArch::arm64;
+        mac_host.sandbox_exec_available = true;
+
+        auto has_code = [](const WallPlan& pl, const std::string& code) {
+            for (const Refusal& r : pl.refusals) {
+                if (r.code == code) return true;
+            }
+            return false;
+        };
+
+#if !defined(_WIN32)
+        // 1. Exact H2/H11 exploit: symlink in ai_home whose filename injects `(allow default)` into SBPL.
+        const std::string evil_link = sb_home + "/x\"))(allow default)(allow file-read* (literal \"y";
+        const int sym_rc = ::symlink("/bin/sh", evil_link.c_str());
+        CHECK(sym_rc == 0);
+        {
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.seat_name = "emma";
+            sp.login_home = sb_root;
+            sp.ai_home = sb_home;
+            sp.tmp_dir = sb_tmp;
+            sp.cwd = sb_home;
+            sp.argv = {evil_link, "-c", "true"};
+            const WallPlan pl = build_plan(sp, mac_host);
+            CHECK(!pl.ok());
+            CHECK(has_code(pl, "bad_path"));
+            CHECK(pl.darwin.profile_text.find("(allow default)") == std::string::npos);
+        }
+
+        // 2. Backslash & newline control chars in argv[0] symlink.
+        const std::string evil_ctrl = sb_home + "/bs\\nl\nlink";
+        CHECK(::symlink("/bin/sh", evil_ctrl.c_str()) == 0);
+        {
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.seat_name = "emma";
+            sp.login_home = sb_root;
+            sp.ai_home = sb_home;
+            sp.tmp_dir = sb_tmp;
+            sp.cwd = sb_home;
+            sp.argv = {evil_ctrl, "-c", "true"};
+            const WallPlan pl = build_plan(sp, mac_host);
+            CHECK(!pl.ok());
+            CHECK(has_code(pl, "bad_path"));
+            CHECK(pl.darwin.profile_text.find("nl\nlink") == std::string::npos);
+        }
+#endif
+
+        // 3. Injection via HostCapabilities::darwin_opt_roots must also be refused at the SBPL sink.
+        {
+            HostCapabilities bad_host = mac_host;
+            bad_host.darwin_opt_roots = {"/opt/x\"))(allow default)(subpath \"/y"};
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.seat_name = "emma";
+            sp.login_home = sb_root;
+            sp.ai_home = sb_home;
+            sp.tmp_dir = sb_tmp;
+            sp.cwd = sb_home;
+            sp.argv = {"/bin/sh", "-c", "true"};
+            const WallPlan pl = build_plan(sp, bad_host);
+            CHECK(!pl.ok());
+            CHECK(has_code(pl, "bad_path"));
+            CHECK(pl.darwin.profile_text.find("(allow default)") == std::string::npos);
+        }
+
+        // 4. Unsafe characters in deny_sockets must also be refused with bad_path and cleared profile.
+        {
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.seat_name = "emma";
+            sp.login_home = sb_root;
+            sp.ai_home = sb_home;
+            sp.tmp_dir = sb_tmp;
+            sp.cwd = sb_home;
+            sp.deny_sockets = {"/var/run/x\")(allow default)\n"};
+            sp.argv = {"/bin/sh", "-c", "true"};
+            const WallPlan pl = build_plan(sp, mac_host);
+            CHECK(!pl.ok());
+            CHECK(has_code(pl, "bad_path"));
+            CHECK(pl.darwin.profile_text.empty());
+            CHECK(pl.darwin.params.empty());
+        }
+
+        fs::remove_all(sb_root);
+    }
     return wall_check::finish("app_wall_test");
 }

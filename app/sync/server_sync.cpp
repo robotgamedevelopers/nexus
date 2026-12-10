@@ -108,10 +108,8 @@ Status ServerSync::send_snapshot(ClientSession& client) {
                 assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
             }
         }
-        std::uint64_t floor_after = store_.history_floor_seq();
-        if (snap_seq + 1 < floor_after && store_.seq() > snap_seq) continue;
-
-        auto tail = store_.poll_watches(snap_seq);
+        std::vector<store::WatchEvent> tail;
+        if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
         for (const auto& ev : tail) {
             snap_seq = std::max(snap_seq, ev.tx_seq);
             store::RecordKey rk{ev.kind, ev.key};
@@ -192,8 +190,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
 
 Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
     std::uint64_t head = store_.seq();
-    std::uint64_t floor = store_.history_floor_seq();
-    if (after_seq > head || (after_seq < head && after_seq + 1 < floor)) {
+    if (after_seq > head) {
         return send_snapshot(client);
     }
     if (after_seq == head) {
@@ -201,9 +198,10 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         return Status::ok();
     }
 
-    std::vector<store::WatchEvent> events = store_.poll_watches(after_seq);
-    // Double-check floor wasn't pruned concurrently while reading poll_watches.
-    if (after_seq + 1 < store_.history_floor_seq()) return send_snapshot(client);
+    std::vector<store::WatchEvent> events;
+    if (!store_.poll_watches(after_seq, events).is_ok()) {
+        return send_snapshot(client);
+    }
 
     std::size_t i = 0;
     std::uint64_t prev_seq = after_seq;
@@ -262,9 +260,12 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
 
     std::uint64_t head = store_.seq();
     std::uint64_t floor = store_.history_floor_seq();
+    std::vector<store::WatchEvent> probe_events;
+    const bool history_truncated =
+        (applied_seq < head) && !store_.poll_watches(applied_seq, probe_events).is_ok();
     bool need_snap = force_resync || applied_seq > head ||
                      (!already_known && applied_seq == 0 && head > 0) ||
-                     (applied_seq < head && applied_seq + 1 < floor);
+                     history_truncated;
 
     store::Writer ws;
     ws.u8(need_snap ? 0 : 1);

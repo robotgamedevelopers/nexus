@@ -259,6 +259,84 @@ void pq_crypto_and_redactor() {
     CHECK(scrubbed.find("AGE-SECRET-KEY") == std::string::npos);
     CHECK(scrubbed.find("topsecretvalue999") == std::string::npos);
 
+    // Closed PEM private key: must redact entire header + base64 body + END marker to [REDACTED:PEM_KEY]
+    {
+        const std::string pem_closed =
+            "before -----BEGIN RSA PRIVATE KEY-----\n"
+            "MIIFakeBase64SecretLineOne0123456789+/==\n"
+            "MIIFakeBase64SecretLineTwo9876543210+/==\n"
+            "-----END RSA PRIVATE KEY----- after_closed";
+        const std::string out = red.redact(pem_closed);
+        CHECK(out.find("before ") != std::string::npos);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIFakeBase64SecretLineOne") == std::string::npos);
+        CHECK(out.find("MIIFakeBase64SecretLineTwo") == std::string::npos);
+        CHECK(out.find("PRIVATE KEY-----") == std::string::npos);
+        CHECK(out.find(" after_closed") != std::string::npos);
+    }
+
+    // Unclosed PEM private key: must redact header + base64 body lines without eating trailing non-key prose
+    {
+        const std::string pem_unclosed =
+            "lead -----BEGIN EC PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "MIIUnclosedBase64BodyLineOne11111111+/==\n"
+            "MIIUnclosedBase64BodyLineTwo22222222+/==\n"
+            "Normal trailing log line that must remain visible.\n";
+        const std::string out = red.redact(pem_unclosed);
+        CHECK(out.find("lead ") != std::string::npos);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIUnclosedBase64BodyLineOne") == std::string::npos);
+        CHECK(out.find("MIIUnclosedBase64BodyLineTwo") == std::string::npos);
+        CHECK(out.find("PRIVATE KEY-----") == std::string::npos);
+        CHECK(out.find("Normal trailing log line that must remain visible.") != std::string::npos);
+    }
+
+    // PGP private key block, JSON-escaped \n/\r\n, encrypted PEM blank line after DEK-Info:, and lone CR
+    {
+        const std::string pgp =
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+            "Version: FictionalPGP 1.0\n\n"
+            "lQOYBFakePGPSecretBase64LineOne0123456789+/==\n=abcd\n"
+            "-----END PGP PRIVATE KEY BLOCK----- after_pgp";
+        const std::string out = red.redact(pgp);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("lQOYBFakePGPSecretBase64LineOne") == std::string::npos);
+        CHECK(out.find(" after_pgp") != std::string::npos);
+    }
+    {
+        const std::string json_pem =
+            "{\"k\":\"-----BEGIN RSA PRIVATE KEY-----\\n"
+            "MIIJsonEscapedSecretLineOne111111+/==\\r\\n"
+            "normal json prose\"}";
+        const std::string out = red.redact(json_pem);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIJsonEscapedSecretLineOne") == std::string::npos);
+        CHECK(out.find("normal json prose") != std::string::npos);
+    }
+    {
+        const std::string enc_pem =
+            "enc -----BEGIN RSA PRIVATE KEY-----\n"
+            "Proc-Type: 4,ENCRYPTED\n"
+            "DEK-Info: AES-128-CBC,0123456789ABCDEF\n\n"
+            "MIIEncryptedPemSecretBodyAfterBlankLine999+/==\n"
+            "Normal prose after encrypted key.\n";
+        const std::string out = red.redact(enc_pem);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIIEncryptedPemSecretBodyAfterBlankLine") == std::string::npos);
+        CHECK(out.find("Normal prose after encrypted key.") != std::string::npos);
+    }
+    {
+        const std::string cr_pem =
+            "cr -----BEGIN EC PRIVATE KEY-----\r"
+            "MIILoneCrSecretBodyLineOne12345+/==\r"
+            "Normal prose after CR key.\r";
+        const std::string out = red.redact(cr_pem);
+        CHECK(out.find("[REDACTED:PEM_KEY]") != std::string::npos);
+        CHECK(out.find("MIILoneCrSecretBodyLineOne") == std::string::npos);
+        CHECK(out.find("Normal prose after CR key.") != std::string::npos);
+    }
+
     CHECK(is_hex40("0123456789abcdef0123456789abcdef01234567"));
     CHECK(!is_hex40("0123456789ABCDEF0123456789ABCDEF01234567"));
     CHECK(!is_hex40("deadbeef"));
@@ -769,6 +847,11 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     PlaySpec bad_sec = spec;
     bad_sec.extra_vars.push_back({"api_token", "ghp_leakedSecretToken999"});
     CHECK_REFUSED(runner.run(bad_sec, res), Code::invalid);
+
+    // PGP private key block in extra_vars refused (uses shared pem_scan::find_marker_end).
+    PlaySpec bad_pgp = spec;
+    bad_pgp.extra_vars.push_back({"gpg_key", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nfakebase64\n-----END PGP PRIVATE KEY BLOCK-----"});
+    CHECK_REFUSED(runner.run(bad_pgp, res), Code::invalid);
 
     // Dirty uncommitted repo refused when require_clean_git=true.
     {
