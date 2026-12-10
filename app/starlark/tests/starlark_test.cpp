@@ -717,6 +717,61 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+
+void test_c1_stack_overflow_guards() {
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+
+    // 1. Compile-time vector A: 5000 chained `+` terms (e5000.star from game.md C1) must return a clean error, never abort.
+    std::string e5000 = "def f():\n    x = 1";
+    for (int i = 0; i < 5000; ++i) e5000 += " + 1";
+    e5000 += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000.star", e5000}});
+        CHECK(!rep.ok);
+        CHECK(!rep.error.empty());
+    }
+
+    // 2. Compile-time vector B: 8000 nested parentheses must return a clean error, never abort.
+    std::string parens = "def g():\n    return " + std::string(8000, '(') + "1" + std::string(8000, ')') + "\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"parens8000.star", parens}});
+        CHECK(!rep.ok);
+        CHECK(!rep.error.empty());
+    }
+
+    // 3. Runtime vector A: json.encode on 300-deep nested dict (d300.star from game.md C1) must return a clean error, never abort.
+    const std::string d300 =
+        "def h_dict():\n"
+        "    a = {}\n"
+        "    for i in range(300):\n"
+        "        a = {\"k\": a}\n"
+        "    return json.encode(a)\n"
+        "def h_list():\n"
+        "    a = []\n"
+        "    for i in range(300):\n"
+        "        a = [a]\n"
+        "    return json.encode(a)\n"
+        "def h_ok():\n"
+        "    return json.decode(json.encode({\"a\": [1, 2, True, None]}))\n"
+        "def h_rec(n):\n"
+        "    return h_rec(n + 1)\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"d300.star", d300}});
+        CHECK(rep.ok);
+        const auto r_ok = host.call("d300.star", "h_ok", "[]");
+        CHECK(r_ok.ok);
+        const auto r_dict = host.call("d300.star", "h_dict", "[]");
+        CHECK(!r_dict.ok && !r_dict.error.empty());
+        const auto r_list = host.call("d300.star", "h_list", "[]");
+        CHECK(!r_list.ok && !r_list.error.empty());
+        const auto r_rec = host.call("d300.star", "h_rec", "[0]");
+        CHECK(!r_rec.ok && !r_rec.error.empty());
+    }
+
+    std::printf("[PASS] test_c1_stack_overflow_guards\n");
+}
+
 } // namespace
 
 int main() {
@@ -729,6 +784,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_c1_stack_overflow_guards();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

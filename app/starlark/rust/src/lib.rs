@@ -758,6 +758,71 @@ fn register_config_ns(globals: &mut GlobalsBuilder) {
     }
 }
 
+fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result<JsonValue> {
+    if depth > 64 {
+        anyhow::bail!("json.encode: maximum nesting depth (64) exceeded");
+    }
+    if value.is_none() {
+        return Ok(JsonValue::Null);
+    }
+    if let Some(b) = value.unpack_bool() {
+        return Ok(JsonValue::Bool(b));
+    }
+    if let Some(i) = value.unpack_i32() {
+        return Ok(JsonValue::Number(serde_json::Number::from(i)));
+    }
+    if let Some(s) = value.unpack_str() {
+        return Ok(JsonValue::String(s.to_owned()));
+    }
+    if starlark::values::ValueLike::downcast_ref::<SecretRef>(value).is_some() {
+        anyhow::bail!("json.encode: cannot serialize SecretRef");
+    }
+    if let Some(list) = starlark::values::list::ListRef::from_value(value) {
+        let mut out = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            out.push(starlark_to_json_strict(item, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(value) {
+        let mut out = Vec::with_capacity(tuple.len());
+        for item in tuple.iter() {
+            out.push(starlark_to_json_strict(item, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    if let Some(dict) = starlark::values::dict::DictRef::from_value(value) {
+        let mut out = serde_json::Map::new();
+        for (k, v) in dict.iter() {
+            let key = k.unpack_str().ok_or_else(|| {
+                anyhow::anyhow!("json.encode: dict keys must be strings, got {}", k.get_type())
+            })?;
+            out.insert(key.to_owned(), starlark_to_json_strict(v, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if let Ok(json_str) = value.to_json() {
+        let parsed: JsonValue = serde_json::from_str(&json_str)?;
+        return Ok(parsed);
+    }
+    anyhow::bail!("json.encode: cannot serialize type '{}'", value.get_type())
+}
+
+#[starlark_module]
+fn register_json_ns(globals: &mut GlobalsBuilder) {
+    fn encode<'v>(x: Value<'v>) -> starlark::Result<String> {
+        let jv = starlark_to_json_strict(x, 0).map_err(starlark::Error::new_other)?;
+        serde_json::to_string(&jv)
+            .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.encode failed: {}", e)))
+    }
+
+    fn decode<'v>(x: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let jv: JsonValue = serde_json::from_str(x)
+            .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.decode failed: {}", e)))?;
+        json_to_starlark(&jv, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+}
+
 fn shared_globals() -> &'static Globals {
     static GLOBALS: OnceLock<Globals> = OnceLock::new();
     GLOBALS.get_or_init(|| {
@@ -769,7 +834,6 @@ fn shared_globals() -> &'static Globals {
             LibraryExtension::Map,
             LibraryExtension::Filter,
             LibraryExtension::Partial,
-            LibraryExtension::Json,
             LibraryExtension::SetType,
             LibraryExtension::Print,
         ];
@@ -782,8 +846,112 @@ fn shared_globals() -> &'static Globals {
         builder.namespace("job", register_job_ns);
         builder.namespace("trace", register_trace_ns);
         builder.namespace("config", register_config_ns);
+        builder.namespace("json", register_json_ns);
         builder.build()
     })
+}
+
+
+const MAX_SOURCE_BRACKET_DEPTH: usize = 64;
+const MAX_SOURCE_EXPR_OPS: usize = 512;
+
+/// Linear-time pre-parse guard preventing starlark-rust's recursive-descent parser and AST
+/// compiler from overflowing the host stack on deeply nested brackets or long operator chains
+/// (game.md C1: e.g. 8000 nested parens or 5000 chained `+` terms).
+fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut i: usize = 0;
+    let mut line: usize = 1;
+    let mut bracket_depth: usize = 0;
+    let mut expr_ops: usize = 0;
+
+    while i < n {
+        let c = b[i];
+        if c == b'\n' {
+            line += 1;
+            if bracket_depth == 0 {
+                expr_ops = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'#' {
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            let q = c;
+            let triple = i + 2 < n && b[i + 1] == q && b[i + 2] == q;
+            i += if triple { 3 } else { 1 };
+            while i < n {
+                if b[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'\n' {
+                    line += 1;
+                    if !triple {
+                        i += 1;
+                        break;
+                    }
+                }
+                if triple {
+                    if i + 2 < n && b[i] == q && b[i + 1] == q && b[i + 2] == q {
+                        i += 3;
+                        break;
+                    }
+                } else if b[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match c {
+            b'(' | b'[' | b'{' => {
+                bracket_depth += 1;
+                if bracket_depth > MAX_SOURCE_BRACKET_DEPTH {
+                    return Err(format!(
+                        "{}:{}:1: nesting depth exceeds limit ({})",
+                        name, line, MAX_SOURCE_BRACKET_DEPTH
+                    ));
+                }
+                expr_ops = 0;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b';' | b',' | b':' => {
+                expr_ops = 0;
+                i += 1;
+            }
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^' | b'<' | b'>' | b'~' => {
+                expr_ops += 1;
+                if expr_ops > MAX_SOURCE_EXPR_OPS {
+                    return Err(format!(
+                        "{}:{}:1: expression operator chain exceeds limit ({})",
+                        name, line, MAX_SOURCE_EXPR_OPS
+                    ));
+                }
+                // Consume 2-char compound operators (`//`, `**`, `<=`, `>=`, `<<`, `>>`, `+=`, etc.) as one op.
+                if i + 1 < n && matches!(b[i + 1], b'=' | b'/' | b'*' | b'<' | b'>') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn a13_dialect() -> Dialect {
@@ -1241,6 +1409,7 @@ fn compile_bundle_impl(
         if !seen_names.insert(name.to_owned()) {
             return Err(format!("{}:1:1: duplicate module name '{}'", name, name));
         }
+        check_source_stack_safety(name, src)?;
         let ast = AstModule::parse(name, src.to_owned(), &dialect)
             .map_err(|e| format_starlark_error(&e, name))?;
         names.push(name.to_owned());
