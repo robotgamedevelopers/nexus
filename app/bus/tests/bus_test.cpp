@@ -688,9 +688,95 @@ void test_archive_is_one_way() {
     for (const auto& [id, arch] : end) check(!arch || now.at(id), "one-way: removing an AI un-archives nothing");
 }
 
+
+void test_dynamic_redactor_hook_refuses_send_wake_board() {
+    std::printf("-- dynamic_redactor_hook_refuses_send_wake_board\n");
+    const std::string secret = "fictional-bus-secret-99887766";
+    auto fake_vault_scrub = [&](std::string_view in) -> std::string {
+        std::string out(in);
+        std::size_t pos = 0;
+        while ((pos = out.find(secret, pos)) != std::string::npos) {
+            out.replace(pos, secret.size(), "<FICTIONAL_SECRET>");
+            pos += 18;
+        }
+        return out;
+    };
+
+    // Default SecretPolicy::Refuse: dynamic secret registered in vault redactor MUST be refused
+    // across send (subject & body), schedule, and board_post before touching BusState.
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "dyn: init_home");
+        check(bus.add_ai("emma").ok, "dyn: add emma");
+        check(bus.add_ai("rowan").ok, "dyn: add rowan");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok, "dyn: open e1");
+        check(bus.open_session("rowan", r1).ok, "dyn: open r1");
+
+        bus.set_redactor(fake_vault_scrub);
+
+        const SendReceipt rc_body = bus.send(SendRequest{e1, {}, "rowan", "hello", "val=" + secret, {}, {}});
+        check(!rc_body.status.ok && rc_body.status.code == "secret_detected", "dyn: send body refused");
+        check(rc_body.status.message.find(secret) == std::string::npos, "dyn: send refusal never echoes secret");
+
+        const SendReceipt rc_subj = bus.send(SendRequest{e1, {}, "rowan", "subj " + secret, "clean body", {}, {}});
+        check(!rc_subj.status.ok && rc_subj.status.code == "secret_detected", "dyn: send subject refused");
+        check(rc_subj.status.message.find(secret) == std::string::npos, "dyn: subject refusal never echoes secret");
+
+        const ScheduleReceipt rc_wake =
+            bus.schedule(ScheduleRequest{e1, "emma", "rowan", "wake", "body " + secret, "", "10m", "", ""});
+        check(!rc_wake.status.ok && rc_wake.status.code == "secret_detected", "dyn: schedule refused");
+
+        const BoardPostReceipt rc_board =
+            bus.board_post(BoardPostRequest{"emma", {}, "note with " + secret, {}});
+        check(!rc_board.status.ok && rc_board.status.code == "secret_detected", "dyn: board_post refused");
+
+        const BusState snap = bus.snapshot();
+        check(snap.messages.empty(), "dyn: no refused messages stored");
+        check(snap.wakes.empty(), "dyn: no refused wakes stored");
+        check(snap.board.empty(), "dyn: no refused board notes stored");
+
+        // Clean message still succeeds.
+        const SendReceipt rc_ok = bus.send(SendRequest{e1, {}, "rowan", "clean", "ordinary text", {}, {}});
+        check(rc_ok.status.ok, "dyn: clean send still succeeds");
+    }
+
+    // SecretPolicy::Redact mode: dynamic secret is scrubbed cleanly before persisting.
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusOptions opts;
+        opts.secret_policy = SecretPolicy::Redact;
+        BusEngine bus(store, clock, scanner, sink, opts);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "dyn-redact: init_home");
+        check(bus.add_ai("emma").ok, "dyn-redact: add emma");
+        check(bus.add_ai("rowan").ok, "dyn-redact: add rowan");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok, "dyn-redact: open e1");
+        check(bus.open_session("rowan", r1).ok, "dyn-redact: open r1");
+
+        bus.set_redactor(fake_vault_scrub);
+
+        check(bus.send(SendRequest{e1, {}, "rowan", "hello", "val=" + secret, {}, {}}).status.ok, "dyn-redact: send ok");
+        check(bus.board_post(BoardPostRequest{"emma", {}, "note " + secret, {}}).status.ok, "dyn-redact: board ok");
+        const BusState snap = bus.snapshot();
+        check(snap.messages.size() == 1 && snap.messages[0].body.find(secret) == std::string::npos,
+              "dyn-redact: stored message body scrubbed");
+        check(snap.board.size() == 1 && snap.board[0].text.find(secret) == std::string::npos,
+              "dyn-redact: stored board note scrubbed");
+    }
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
+    test_dynamic_redactor_hook_refuses_send_wake_board();
     test_duty_availability_and_friend_notes();
     test_reconcile_and_wake_failures();
     test_scheduled_and_repeating();

@@ -472,13 +472,15 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     std::string subj = req.subject;
     std::string body = req.body;
     BusFault active_fault = BusFault::None;
+    RedactorFn active_redactor;
     {
         std::lock_guard<std::mutex> lock(mu_);
         active_fault = fault_;
+        active_redactor = redactor_;
     }
     if (active_fault != BusFault::SecretMessage) {
-        const ScanResult sub_scan = scanner_.scan(subj, opts_.secret_policy);
-        const ScanResult body_scan = scanner_.scan(body, opts_.secret_policy);
+        const ScanResult sub_scan = scan_text(subj, opts_.secret_policy, active_redactor);
+        const ScanResult body_scan = scan_text(body, opts_.secret_policy, active_redactor);
         if (!sub_scan.clean || !body_scan.clean) {
             if (opts_.secret_policy == SecretPolicy::Refuse) {
                 std::string detail = "potential secret detected (";
@@ -908,6 +910,28 @@ void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
     outside_relay_fn_ = std::move(fn);
 }
 
+void BusEngine::set_redactor(RedactorFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    redactor_ = std::move(fn);
+}
+
+ScanResult BusEngine::scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const {
+    ScanResult res = scanner_.scan(text, policy);
+    if (redactor) {
+        const std::string_view input =
+            (!res.clean && policy == SecretPolicy::Redact) ? std::string_view(res.redacted_text) : text;
+        const std::string scrubbed = redactor(input);
+        if (scrubbed != input) {
+            res.clean = false;
+            res.findings.push_back(ScanFinding{"vault_redactor", 0, 0});
+            if (policy == SecretPolicy::Redact) {
+                res.redacted_text = scrubbed;
+            }
+        }
+    }
+    return res;
+}
+
 void BusEngine::update_friends(const std::vector<FriendStatus>& friends,
                                const std::vector<Undelivered>& landed) {
     const std::uint64_t now_ms = clock_.now_ms();
@@ -1330,9 +1354,16 @@ Status BusEngine::simulate_restart_recovery() {
 
 ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
     ScheduleReceipt rc;
-    if (opts_.secret_policy == SecretPolicy::Refuse && fault_ != BusFault::SecretMessage) {
-        const ScanResult s1 = scanner_.scan(req.subject, SecretPolicy::Refuse);
-        const ScanResult s2 = scanner_.scan(req.body, SecretPolicy::Refuse);
+    BusFault active_fault = BusFault::None;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_fault = fault_;
+        active_redactor = redactor_;
+    }
+    if (opts_.secret_policy == SecretPolicy::Refuse && active_fault != BusFault::SecretMessage) {
+        const ScanResult s1 = scan_text(req.subject, SecretPolicy::Refuse, active_redactor);
+        const ScanResult s2 = scan_text(req.body, SecretPolicy::Refuse, active_redactor);
         if (!s1.clean || !s2.clean) {
             rc.status = Status::Refused("secret_detected", "scheduled wake contains secret material",
                                         "remove secret material before scheduling");
@@ -1357,9 +1388,9 @@ ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
             }
             cleaned.author_ai = s->ai_name;
         }
-        if (opts_.secret_policy == SecretPolicy::Redact && fault_ != BusFault::SecretMessage) {
-            cleaned.subject = scanner_.scan(cleaned.subject, SecretPolicy::Redact).redacted_text;
-            cleaned.body = scanner_.scan(cleaned.body, SecretPolicy::Redact).redacted_text;
+        if (opts_.secret_policy == SecretPolicy::Redact && active_fault != BusFault::SecretMessage) {
+            cleaned.subject = scan_text(cleaned.subject, SecretPolicy::Redact, active_redactor).redacted_text;
+            cleaned.body = scan_text(cleaned.body, SecretPolicy::Redact, active_redactor).redacted_text;
         }
         rc = schedule_wake(st, cleaned, now_ms, fault_);
         return rc.status;
@@ -1493,8 +1524,15 @@ std::size_t BusEngine::tick() {
 
 BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
     BoardPostReceipt rc;
-    if (opts_.secret_policy == SecretPolicy::Refuse && fault_ != BusFault::SecretMessage) {
-        const ScanResult s = scanner_.scan(req.text, SecretPolicy::Refuse);
+    BusFault active_fault = BusFault::None;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_fault = fault_;
+        active_redactor = redactor_;
+    }
+    if (opts_.secret_policy == SecretPolicy::Refuse && active_fault != BusFault::SecretMessage) {
+        const ScanResult s = scan_text(req.text, SecretPolicy::Refuse, active_redactor);
         if (!s.clean) {
             rc.status = Status::Refused("secret_detected", "board note contains secret material",
                                         "remove secret material before posting to board");
@@ -1505,8 +1543,8 @@ BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
     std::lock_guard<std::mutex> lock(mu_);
     const Status mst = mutate_writable([&](BusState& st) {
         BoardPostRequest cleaned = req;
-        if (opts_.secret_policy == SecretPolicy::Redact && fault_ != BusFault::SecretMessage) {
-            cleaned.text = scanner_.scan(cleaned.text, SecretPolicy::Redact).redacted_text;
+        if (opts_.secret_policy == SecretPolicy::Redact && active_fault != BusFault::SecretMessage) {
+            cleaned.text = scan_text(cleaned.text, SecretPolicy::Redact, active_redactor).redacted_text;
         }
         rc = post_board_note(st, cleaned, now_ms);
         return rc.status;
