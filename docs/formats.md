@@ -304,6 +304,11 @@ server's state is.
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
   The tag is `0xAE`, not the next free byte: `0xAA` is the open turn's mail, and `0xAC` and `0xAD` were left for
   other changes in flight at the same time (a session archived), so no byte ever has two meanings.
+- The swap record's optional `written-persons` id list, after a session's written messages: those positively the
+  person's (`Supervisor::Written::person`; stay stopped, Glenn 2026-12-09: only the person's own words given back by a
+  stopped turn open the next turn while the AI is stopped). Written only when one is: a record without it reads in a
+  build before it, and one with it is refused there and the swap goes back, as `ended-work`'s. Absent: **none is the
+  person's**, which claims least (held while stopped, never opened).
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,
