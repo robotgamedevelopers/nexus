@@ -81,6 +81,11 @@ std::vector<wchar_t> build_env_block(const std::map<std::string, std::string>& e
     bool has_sysroot = false;
     bool has_windir = false;
     for (const auto& [k, v] : env) {
+        const std::string kl = to_ascii_lower(k);
+        if (kl == "ssh_auth_sock" || kl == "ssh_agent_pid" ||
+            kl.rfind("ld_", 0) == 0 || kl.rfind("dyld_", 0) == 0) {
+            continue;
+        }
         if (ascii_ieq(k, "SystemRoot")) has_sysroot = true;
         if (ascii_ieq(k, "windir")) has_windir = true;
         items.emplace_back(k, v);
@@ -256,6 +261,13 @@ public:
         (void)preserve_fds;
         out.reset();
         if (spec.argv.empty()) return Status::refused("empty launch argv");
+        const std::string& exe = spec.argv[0];
+        const bool is_drive_abs = exe.size() >= 3 && std::isalpha(static_cast<unsigned char>(exe[0])) != 0 &&
+                                  exe[1] == ':' && (exe[2] == '\\' || exe[2] == '/');
+        const bool is_unc_abs = exe.size() >= 2 && exe[0] == '\\' && exe[1] == '\\';
+        if (!is_drive_abs && !is_unc_abs) {
+            return Status::refused("executable path must be absolute: " + exe);
+        }
 
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(sa);
@@ -303,9 +315,10 @@ public:
         si.hStdOutput = out_wr;
         si.hStdError = err_handle;
 
+        const std::wstring wexe = widen_utf8(exe);
         PROCESS_INFORMATION pi{};
         const BOOL ok = ::CreateProcessW(
-            nullptr, cmd_mut.data(), nullptr, nullptr, TRUE,
+            wexe.c_str(), cmd_mut.data(), nullptr, nullptr, TRUE,
             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env_block.data(), cwd_ptr, &si, &pi);
 
         ::CloseHandle(in_rd);
