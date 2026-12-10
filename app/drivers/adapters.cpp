@@ -2116,21 +2116,27 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 const auto is_bg_opt = doc.get_bool("is_backgrounded");
                 const bool has_parent = !doc.get_str("parent_task_id").value_or("").empty();
                 const std::size_t before = active_children_.size();
+                const bool is_bg_task = is_bg_opt.value_or(false) ||
+                                        (!is_bg_opt.has_value() && task_type != "local_bash");
+                const bool counted = is_agent || is_bg_task;
                 bool migrated = false;
-                if (auto tuid = doc.get_str("tool_use_id"); tuid && !tuid->empty()) {
-                    claude_bg_tool_uses_.insert(*tuid);
+                const auto tuid = doc.get_str("tool_use_id");
+                if (tuid && !tuid->empty()) {
+                    // Migrated from tool_use_id to canonical task_id: release pending bg tool_use marker.
+                    claude_bg_tool_uses_.erase(*tuid);
+                    claude_fg_tool_to_task_.erase(*tuid);
                     if (record_child_end(*tuid)) migrated = true;
                 }
                 claude_foreground_.erase(task_id);
                 claude_background_.erase(task_id);
                 claude_commands_.erase(task_id);
-                const bool counted = is_agent || is_bg_opt.value_or(false) ||
-                                     (!is_bg_opt.has_value() && task_type != "local_bash");
                 if (counted) {
                     claude_task_run_id_[task_id] = run_id;
                     if (!is_agent) claude_commands_.insert(task_id);
-                    if ((is_bg_opt.value_or(false) || !is_bg_opt.has_value()) && !has_parent) {
+                    if (is_bg_task && !has_parent) {
                         claude_background_.insert(task_id);
+                    } else if (is_agent && !is_bg_task && tuid && !tuid->empty()) {
+                        claude_fg_tool_to_task_[*tuid] = task_id;
                     }
                     record_child_start(task_id, doc.get_str("description").value_or(""));
                 } else {
@@ -2183,6 +2189,10 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     const bool was_bg = claude_background_.erase(task_id) > 0;
                     claude_commands_.erase(task_id);
                     claude_task_run_id_.erase(task_id);
+                    for (auto fit = claude_fg_tool_to_task_.begin(); fit != claude_fg_tool_to_task_.end();) {
+                        if (fit->second == task_id) fit = claude_fg_tool_to_task_.erase(fit);
+                        else ++fit;
+                    }
                     if (record_child_end(task_id)) {
                         const bool wake = was_bg && status != "stopped" && active_children_.empty() && active_turn == 0;
                         events_out.push_back(make_child_agents_msg(wake));
@@ -2281,9 +2291,21 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     bool changed = false;
                     for (const auto& blk : *content->as_array()) {
                         if (blk.get_str("type").value_or("") == "tool_result") {
-                            if (auto tid = blk.get_str("tool_use_id");
-                                tid && claude_bg_tool_uses_.count(*tid) == 0 && record_child_end(*tid)) {
-                                changed = true;
+                            if (auto tid = blk.get_str("tool_use_id"); tid && !tid->empty()) {
+                                const bool is_err = blk.get_bool("is_error").value_or(false);
+                                const bool was_bg_launch = claude_bg_tool_uses_.erase(*tid) > 0;
+                                if (!was_bg_launch || is_err) {
+                                    if (record_child_end(*tid)) changed = true;
+                                }
+                                if (auto fit = claude_fg_tool_to_task_.find(*tid);
+                                    fit != claude_fg_tool_to_task_.end()) {
+                                    const std::string fg_task_id = fit->second;
+                                    claude_fg_tool_to_task_.erase(fit);
+                                    claude_task_run_id_.erase(fg_task_id);
+                                    claude_commands_.erase(fg_task_id);
+                                    claude_background_.erase(fg_task_id);
+                                    if (record_child_end(fg_task_id)) changed = true;
+                                }
                             }
                         }
                     }

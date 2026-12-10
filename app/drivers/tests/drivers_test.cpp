@@ -4342,6 +4342,39 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(claude.active_child_count() == 0);
     CHECK(!evs.empty() && std::holds_alternative<proto::ChildAgents>(evs.back()));
     CHECK(std::get<proto::ChildAgents>(evs.back()).wake_required);
+
+    // 8. Foreground Agent (run_in_background absent/false): increments to 1 on tool_use/task_started
+    //    and MUST drop back to 0 on tool_result!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_fg_ag","name":"Agent","input":{"description":"fg check"}}]}})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"system","subtype":"task_started","task_id":"task_fg_ag","run_id":"r5","tool_use_id":"tu_fg_ag","task_type":"local_agent","is_backgrounded":false,"description":"fg check"})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_fg_ag","content":"done"}]}})",
+        2, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+
+    // 9. Background Bash & Monitor whose launch tool_result has is_error=true (no task_started)
+    //    MUST release cleanly back to 0!
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_err_sh","name":"Bash","input":{"command":"bad","run_in_background":true}},{"type":"tool_use","id":"tu_err_mon","name":"Monitor","input":{"description":"bad mon"}}]}})",
+        3, evs).is_ok());
+    CHECK(claude.active_child_count() == 2);
+    evs.clear();
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_err_sh","is_error":true,"content":"denied"},{"type":"tool_result","tool_use_id":"tu_err_mon","is_error":true,"content":"failed"}]}})",
+        3, evs).is_ok());
+    CHECK(claude.active_child_count() == 0);
+    // 10. Pending background launch tool_use set MUST not retain finished entries!
+    CHECK(claude.claude_bg_tool_use_count() == 0);
 }
 
 int main(int argc, char** argv) {
@@ -4398,8 +4431,6 @@ int main(int argc, char** argv) {
         test_admin_from_authority_not_record();
         test_live_driver_restarts_when_its_wall_changes();
         test_handover_keeps_only_a_matching_decision();
-}
-
         test_h5_claude_background_agents_shells_and_monitors();
     }
     if (run_func) {
