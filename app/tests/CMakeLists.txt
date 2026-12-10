@@ -109,7 +109,7 @@ app_check_test(app_size_planted_row "past its row of 10"
 app_check_test(app_size_planted_broker_row "past its row of 10"
     ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=broker=10 -P ${size_script})
 add_test(NAME app_size_honest_checks
-    COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${PROJECT_SOURCE_DIR}/.. -P ${PROJECT_SOURCE_DIR}/../cmake/tests/app_size_test.cmake)
+    COMMAND ${CMAKE_COMMAND} -DREPO_ROOT=${PROJECT_SOURCE_DIR}/.. -P ${PROJECT_SOURCE_DIR}/tests/app_size_test.cmake)
 set_tests_properties(app_size_honest_checks PROPERTIES LABELS check)
 app_check_test(app_inputs_planted_py "forbidden runtime script"
     ${CMAKE_COMMAND} -DCHECK_FILES=broker/mcp_server.cpp,broker/helper.py -P ${inputs_script})
