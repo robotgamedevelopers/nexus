@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "nexus/vault/types.h"
+#include "common/pem_scan.h"
 
 namespace nexus::app::vault {
 
@@ -57,7 +58,6 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
-        bool is_pem = false;
     };
 
     void rebuild_order();
@@ -81,6 +81,8 @@ public:
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    bool swallowing_secret_token_ = false;
+    pem_scan::PemStreamState pem_;
 };
 
 } // namespace nexus::app::vault
