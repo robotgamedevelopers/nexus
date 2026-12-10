@@ -1,5 +1,26 @@
 # nexus 2 application layer line budget (docs/design/nexus-2-layers.md): non-blank lines that are not wholly
-# comment in C/C++/ObjC++ under app/; tests, models, cmake, vendored and generated code excluded.
-5000
-runtime 1500
-broker 3500
+# comment in C/C++/ObjC++ across ALL 18 production directories under app/; tests, models, cmake, vendored,
+# generated and fuzz subtrees excluded.
+#
+# Honest measured baseline on origin/v2 (4b784ea4) after fixing build-ci-provenance.md H5 (16 skipped subdirs)
+# and fable-whole.md H25 (string-literal "/*" hiding 546 lines in broker/): 65,945 lines in 179 files.
+# Held here as a zero-growth ratchet (and refusing any untracked app/<dir>/) pending Glenn's final cap decision.
+65945
+application 2435
+broker 4029
+bus 4250
+cutover 2094
+drivers 11703
+edges 2185
+engine 2465
+jobs 2599
+migration 5559
+runtime 1245
+starlark 1721
+store 3374
+sync 3297
+ui_kit 2658
+users 1722
+vault 6167
+wall 2500
+window 5942
