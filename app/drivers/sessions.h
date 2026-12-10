@@ -169,8 +169,8 @@ public:
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
-    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false);
+    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
+                         bool is_peer);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
