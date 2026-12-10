@@ -11,7 +11,7 @@ VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnS
           signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
           cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
           committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt,
-          staleKilledChild, concurrentSteer, cursor
+          staleKilledChild, concurrentSteer, unackedCrash, expectedChildren, activePrompts, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none"
 
@@ -20,7 +20,7 @@ allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, 
                   signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
                   cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
                   committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt,
-                  staleKilledChild, concurrentSteer>>
+                  staleKilledChild, concurrentSteer, unackedCrash, expectedChildren, activePrompts>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
