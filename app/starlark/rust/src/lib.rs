@@ -538,13 +538,18 @@ fn invoke_vault_secret_ref<'v>(
     Ok(SecretRef::new(handle.to_owned(), scope.to_owned()))
 }
 
+fn path_has_dir(path: &str, dir: &str) -> bool {
+    path.rsplit_once("/")
+        .is_some_and(|(parent, _)| parent.split("/").any(|seg| seg == dir))
+}
+
 #[starlark_module]
 fn register_capabilities(globals: &mut GlobalsBuilder) {
     fn store_get<'v>(key: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         let is_sprint_or_views = {
             let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
-            ctx.current_module.contains("sprint/")
-                || ctx.current_module.contains("views/")
+            path_has_dir(&ctx.current_module, "sprint")
+                || path_has_dir(&ctx.current_module, "views")
                 || key.starts_with("sprint/")
                 || key.starts_with("fleet/")
                 || key.starts_with("mail/")

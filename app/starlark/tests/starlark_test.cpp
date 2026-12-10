@@ -751,9 +751,18 @@ def call_clock():
 def call_sprint_get():
     return store_get("sprint/meta")
 
+def call_fault_mode():
+    return host_fault_mode()
+
 def test_unit_mock_still_works():
     r = edges_run_gate("fictional-stream", "0123456789abcdef", "echo ok")
     assert_true(r["ok"])
+    assert_true(host_fault_mode() == "")
+)STAR";
+
+    const std::string regular_store_src = R"STAR(
+def call_regular_store_get():
+    return store_get("regular/key")
 )STAR";
 
     // Live host with partial custom dispatcher (like app/engine/engine.cpp):
@@ -769,7 +778,11 @@ def test_unit_mock_still_works():
             return false;
         });
     StarlarkHost host(caps);
-    ReloadResult rep = host.load_modules({ModuleSource{"probe.star", probe_src}});
+    ReloadResult rep = host.load_modules({
+        ModuleSource{"probe.star", probe_src},
+        ModuleSource{"previews/foo.star", regular_store_src},
+        ModuleSource{"xsprint/bar.star", regular_store_src},
+    });
     if (!rep.ok) {
         std::fprintf(stderr, "c4 load_modules error: %s\n", rep.error.c_str());
     }
@@ -803,6 +816,25 @@ def test_unit_mock_still_works():
     }
     CHECK(!sg.ok);
     CHECK(sg.error.find("unknown host capability") != std::string::npos);
+
+    auto fm = host.call("probe.star", "call_fault_mode", "[]");
+    if (fm.ok) {
+        std::fprintf(stderr, "C4 FAIL: host_fault_mode silently succeeded without host: %s\n", fm.result_json.c_str());
+    }
+    CHECK(!fm.ok);
+    CHECK(fm.error.find("unknown host capability") != std::string::npos);
+
+    auto pv = host.call("previews/foo.star", "call_regular_store_get", "[]");
+    if (!pv.ok) {
+        std::fprintf(stderr, "C4 FAIL: previews/foo.star wrongly matched views/ segment: %s\n", pv.error.c_str());
+    }
+    CHECK(pv.ok);
+
+    auto xs = host.call("xsprint/bar.star", "call_regular_store_get", "[]");
+    if (!xs.ok) {
+        std::fprintf(stderr, "C4 FAIL: xsprint/bar.star wrongly matched sprint/ segment: %s\n", xs.error.c_str());
+    }
+    CHECK(xs.ok);
 
     std::printf("[PASS] test_unhandled_capability_fails_closed_no_silent_mock\n");
 }
