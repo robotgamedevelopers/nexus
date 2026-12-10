@@ -4022,6 +4022,33 @@ void testBlankSlateClearsTheGoal() {
     }
 }
 
+// The person's prompt is never stranded (#1272), a pending goal clear notwithstanding: the stop flag still on when it
+// comes (the hub could not end the stop: a failed store write), the person's prompt makes the clear and then itself
+// deliverable at once, in that order. It is what ends the stop.
+void testPersonPromptWhileStoppedWithGoalClear() {
+    Config c = config();
+    c.maxEntryBytes = 100;
+    c.stopped = [] { return true; };            // forced on: the store did not take the stop's end
+    const auto sent = [](const Output& o) {
+        std::vector<std::string> out;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) out.push_back(send->prompt);
+        return out;
+    };
+    sync::DriverState pending;
+    pending.waiting = {std::string(kPendingGoalClear) + "/goal clear"};
+    Output o;
+    Supervisor s(c, pending, kStart, &o);
+    CHECK(o.commands.empty());
+    o = s.prompt("hello", kStart + 1);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    o = s.message(Hello{1, "h"}, kStart + 2);
+    CHECK((sent(o) == std::vector<std::string>{"/goal clear"}));
+    o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+    CHECK((sent(o) == std::vector<std::string>{"hello"}));
+    CHECK(s.state().waiting.empty());
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -5288,6 +5315,7 @@ const Group kGroups[] = {
     {"person_leads_after_stop", testPersonLeadsAfterStop},
     {"blank_slate_ends_the_harness", testBlankSlateEndsTheHarness},
     {"blank_slate_clears_the_goal", testBlankSlateClearsTheGoal},
+    {"person_prompt_while_stopped_with_goal_clear", testPersonPromptWhileStoppedWithGoalClear},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

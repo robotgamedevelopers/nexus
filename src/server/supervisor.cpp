@@ -900,11 +900,11 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             lastStopped_ = false;
         }
         // The person's prompt is never left behind a stop that still holds (the hub could not end it): it goes first,
-        // and opens its turn (deliverable, personNext_); what is held stays held behind it, nothing dropped.
+        // and opens its turn (deliverable, personNext_); what is held stays held behind it, nothing dropped. A pending
+        // goal clear (kPendingGoalClear) goes right before it: theirs stands right behind the clear and lets it go, the
+        // clear and then their prompt deliverable at once, the stop flag on or not (writeNext passes personNext_ on).
         const bool stillStopped = person && stoppedNow();
         if (stillStopped && state_.openTurn == 0) at = 0;
-        // The blank slate's goal clear goes right before the person's next prompt (kPendingGoalClear): theirs stands
-        // right behind it, and lets it go.
         if (person && pendingClear()) {
             at = 1;
             clearWithPerson_ = true;
@@ -922,7 +922,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
         state_.waiting.insert(state_.waiting.begin() + static_cast<std::ptrdiff_t>(at), text);
-        if (stillStopped && at == 0) personNext_ = true;
+        if (stillStopped && (at == 0 || (at == 1 && clearWithPerson_))) personNext_ = true;
         out_.durable = true;
         if (held_) {
             held_ = false;
@@ -2371,7 +2371,8 @@ void Supervisor::writeNext() {
         popWaiting();
         if (clearTurn) {
             openPrompt_.erase(0, kPendingGoalClear.size());
-            clearWithPerson_ = false;
+            // The person's prompt it went with is first now: it goes next, stopped or not (deliverable).
+            personNext_ = std::exchange(clearWithPerson_, false);
             silentTurn_ = turn;
         }
         // A turn another AI's message opens is peer talk; any other (the person's, a goal's, a wake, a recovery's) is
