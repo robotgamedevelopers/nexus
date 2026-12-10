@@ -43,6 +43,7 @@ app_sync_tlc(app_sync_tlc_uncommittedsync AppSync witnesses/WAppSyncUncommittedS
 app_sync_tlc(app_sync_tlc_versionmismatch AppSync witnesses/WAppSyncVersionMismatch.cfg invariant PROPERTY VersionGate)
 app_sync_tlc(app_sync_tlc_restart_adopts_claim AppSync witnesses/WAppSyncRestartAdoptsClaim.cfg invariant PROPERTY CmdAtMostOnce)
 app_sync_tlc(app_sync_tlc_accept_foreign_hello AppSync witnesses/WAppSyncAcceptForeignHello.cfg invariant PROPERTY NoForeignHello)
+app_sync_tlc(app_sync_tlc_split_commit AppSync witnesses/WAppSyncSplitCommit.cfg invariant PROPERTY CmdAtMostOnce)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)

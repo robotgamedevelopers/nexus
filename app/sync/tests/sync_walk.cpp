@@ -25,9 +25,15 @@ store_ns::Bytes bytes_of(const std::string& s) { return store_ns::Bytes(s.begin(
 
 bool verify_replica_matches(const store_ns::Store& store, const sync_ns::WindowSync& win) {
     if (win.applied_seq() != store.seq()) return false;
+    // Assert internal dedup state NEVER leaks into the window's replica or advertised kinds.
+    if (!win.list(sync_ns::kSyncDedupKind).empty()) return false;
+    if (win.kinds().count(sync_ns::kSyncDedupKind) > 0) return false;
     for (const auto& [kind, sv] : store.disk_kinds()) {
         (void)sv;
-        if (kind == sync_ns::kSyncDedupKind) continue;
+        if (kind == sync_ns::kSyncDedupKind) {
+            if (!win.list(kind).empty() || win.kinds().count(kind) > 0) return false;
+            continue;
+        }
         auto expected = store.list(kind);
         auto got = win.list(kind);
         if (expected.size() != got.size()) return false;
@@ -286,18 +292,18 @@ int main(int argc, char** argv) {
     std::uint64_t snaps_prior = 0;
     std::uint64_t deltas_prior = 0;
     auto make_tx_handler = [&]() {
-        return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx) {
+        return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& res) {
             ++real_handler_execs;
-            sync_ns::CommandResult res;
             res.cmd_seq = cmd.cmd_seq;
             auto status = tx.put("cmds", "k-" + std::to_string(cmd.cmd_seq), cmd.payload);
-            res.accepted = status.is_ok();
-            res.code = status.is_ok() ? 0u : 1u;
-            return res;
+            if (!status.is_ok()) return status;
+            res.accepted = true;
+            res.code = 0u;
+            return store_ns::Status::ok();
         };
     };
     auto server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
-    server->set_transactional_command_handler(make_tx_handler());
+    server->set_command_handler(make_tx_handler());
     if (!server->start().is_ok()) return 1;
 
     sync_ns::WindowOptions win_opt;
@@ -351,7 +357,7 @@ int main(int argc, char** argv) {
             deltas_prior += server->deltas_sent();
             server->stop();
             server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
-            server->set_transactional_command_handler(make_tx_handler());
+            server->set_command_handler(make_tx_handler());
             if (!server->start().is_ok()) return 1;
             win->on_link_reconnected();
             if (!pump_sync()) return 1;

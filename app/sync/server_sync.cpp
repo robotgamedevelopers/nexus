@@ -1,6 +1,9 @@
 #include "wire.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdio>
+#include <optional>
 
 namespace nexus::app::sync {
 namespace {
@@ -9,6 +12,17 @@ constexpr std::size_t kRxScratchBytes = 64u * 1024u;
 
 std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
     return client_id + "#" + std::to_string(epoch);
+}
+
+std::optional<std::pair<std::string, std::uint64_t>> parse_dedup_store_key(const std::string& key) {
+    const std::size_t hash = key.rfind('#');
+    if (hash == std::string::npos || hash == 0 || hash + 1 >= key.size()) return std::nullopt;
+    std::uint64_t epoch = 0;
+    const char* begin = key.data() + hash + 1;
+    const char* end = key.data() + key.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, epoch);
+    if (ec != std::errc{} || ptr != end) return std::nullopt;
+    return std::make_pair(key.substr(0, hash), epoch);
 }
 
 void write_schema(store::Writer& w, const store::SchemaVersion& sv) {
@@ -27,13 +41,6 @@ ServerSync::~ServerSync() { stop(); }
 void ServerSync::set_command_handler(CommandHandler handler) {
     std::lock_guard<std::mutex> g(mu_);
     cmd_handler_ = std::move(handler);
-    tx_cmd_handler_ = nullptr;
-}
-
-void ServerSync::set_transactional_command_handler(TransactionalCommandHandler handler) {
-    std::lock_guard<std::mutex> g(mu_);
-    tx_cmd_handler_ = std::move(handler);
-    cmd_handler_ = nullptr;
 }
 
 Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& client_id) {
@@ -71,20 +78,21 @@ void ServerSync::set_active_connection(std::uint64_t conn_id) {
 
 Status ServerSync::check_and_bind_connection_unlocked(const std::string& client_id) {
     if (client_id.empty()) return Status::make(Code::Refused, "empty client_id");
-    if (auto cit = conn_to_client_.find(active_conn_id_); cit != conn_to_client_.end()) {
+    const std::uint64_t conn_id = (transport_.connection_id() != 0) ? transport_.connection_id() : active_conn_id_;
+    if (auto cit = conn_to_client_.find(conn_id); cit != conn_to_client_.end()) {
         if (cit->second != client_id) {
             emit_sync_error(Code::Refused, "client_id mismatch on bound connection");
             return Status::make(Code::Refused, "client_id mismatch on bound connection");
         }
     }
     if (auto lit = live_client_to_conn_.find(client_id); lit != live_client_to_conn_.end()) {
-        if (lit->second != active_conn_id_) {
+        if (lit->second != conn_id) {
             emit_sync_error(Code::Refused, "client_id already bound to another live connection");
             return Status::make(Code::Refused, "client_id already bound to another live connection");
         }
     }
-    conn_to_client_[active_conn_id_] = client_id;
-    live_client_to_conn_[client_id] = active_conn_id_;
+    conn_to_client_[conn_id] = client_id;
+    live_client_to_conn_[client_id] = conn_id;
     return Status::ok();
 }
 
@@ -140,12 +148,26 @@ bool ServerSync::decode_dedup_record(store::ByteSpan data, ClientSession& out) c
 
 void ServerSync::load_durable_dedup_unlocked() {
     durable_dedup_.clear();
+    corrupt_dedup_.clear();
+    corrupt_dedup_unparseable_ = false;
     for (const auto& rec : store_.list(kSyncDedupKind)) {
         ClientSession cs;
-        if (decode_dedup_record(rec.value, cs)) {
+        if (decode_dedup_record(rec.value, cs) && dedup_store_key(cs.client_id, cs.client_epoch) == rec.key) {
             durable_dedup_[{cs.client_id, cs.client_epoch}] = std::move(cs);
+        } else {
+            if (auto parsed = parse_dedup_store_key(rec.key); parsed.has_value()) {
+                corrupt_dedup_.insert(*parsed);
+            } else {
+                corrupt_dedup_unparseable_ = true;
+            }
+            std::fprintf(stderr, "ServerSync: corrupt durable dedup record for key '%s'; failing closed\n",
+                         rec.key.c_str());
         }
     }
+}
+
+bool ServerSync::is_dedup_corrupt_unlocked(const std::string& client_id, std::uint64_t epoch) const {
+    return corrupt_dedup_unparseable_ || corrupt_dedup_.count({client_id, epoch}) > 0;
 }
 
 bool ServerSync::hydrate_from_durable_unlocked(ClientSession& client, const std::string& client_id,
@@ -176,7 +198,9 @@ Status ServerSync::start() {
     }
     watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
         std::lock_guard<std::mutex> kg(kinds_mu_);
-        for (const auto& ev : batch.events) known_kinds_.insert(ev.kind);
+        for (const auto& ev : batch.events) {
+            if (ev.kind != kSyncDedupKind) known_kinds_.insert(ev.kind);
+        }
     });
     load_durable_dedup_unlocked();
     started_ = true;
@@ -191,6 +215,8 @@ void ServerSync::stop() {
         wid = watcher_id_;
         watcher_id_ = 0;
         started_ = false;
+        conn_to_client_.clear();
+        live_client_to_conn_.clear();
     }
     if (wid != 0) store_.unwatch(wid);
 }
@@ -240,6 +266,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         }
         std::map<store::RecordKey, store::Record> assembled;
         for (const auto& kind : kinds_to_scan) {
+            if (kind == kSyncDedupKind) continue;
             for (auto& rec : store_.list(kind)) {
                 snap_kinds[rec.kind] = rec.schema;
                 assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
@@ -322,6 +349,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
     }
 
     client.stream_seq = snap_seq;
+    client.scanned_seq = snap_seq;
     ++snapshots_sent_;
     return Status::ok();
 }
@@ -332,7 +360,7 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         return send_snapshot(client);
     }
     if (after_seq == head) {
-        client.stream_seq = head;
+        client.scanned_seq = head;
         return Status::ok();
     }
 
@@ -342,10 +370,10 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
     }
 
     std::size_t i = 0;
-    std::uint64_t prev_seq = after_seq;
+    std::uint64_t prev_store_seq = after_seq;
     while (i < events.size()) {
         std::uint64_t tx = events[i].tx_seq;
-        if (tx != prev_seq + 1) return send_snapshot(client);
+        if (tx != prev_store_seq + 1) return send_snapshot(client);
         std::size_t j = i;
         while (j < events.size() && events[j].tx_seq == tx) ++j;
 
@@ -353,8 +381,16 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         for (std::size_t k = i; k < j; ++k) {
             if (events[k].kind != kSyncDedupKind) ++vis_count;
         }
+        if (vis_count == 0) {
+            // Dedup-only internal transaction: never emit a count-0 DeltaBatch.
+            client.scanned_seq = tx;
+            prev_store_seq = tx;
+            i = j;
+            continue;
+        }
+
         store::Writer w;
-        w.u64(prev_seq);
+        w.u64(client.stream_seq);
         w.u64(tx);
         w.u32(vis_count);
         for (std::size_t k = i; k < j; ++k) {
@@ -378,7 +414,8 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         if (!s.is_ok()) return s;
 
         client.stream_seq = tx;
-        prev_seq = tx;
+        client.scanned_seq = tx;
+        prev_store_seq = tx;
         ++deltas_sent_;
         i = j;
     }
@@ -418,8 +455,9 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
         client.client_epoch = client_epoch;
         had_durable = hydrate_from_durable_unlocked(client, client_id, client_epoch);
     }
-    if (!already_known && !had_durable && client.last_cmd_seq == 0 && last_cmd_seq > 0) {
-        // H1 no-record lower-bound fallback ONLY when no durable record exists for (client_id, client_epoch).
+    if (!already_known && !had_durable && !is_dedup_corrupt_unlocked(client_id, client.client_epoch) &&
+        client.last_cmd_seq == 0 && last_cmd_seq > 0) {
+        // H1 no-record lower-bound fallback ONLY when no durable record (and no corrupt record) exists.
         client.last_cmd_seq = last_cmd_seq;
     }
 
@@ -441,6 +479,8 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     if (!ss.is_ok()) return ss;
 
     if (need_snap) return send_snapshot(client);
+    client.stream_seq = applied_seq;
+    client.scanned_seq = applied_seq;
     return send_delta_range(client, applied_seq);
 }
 
@@ -454,6 +494,8 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     ClientSession& client = clients_[client_id];
     client.client_id = client_id;
     client.initialized = true;
+    client.stream_seq = applied_seq;
+    client.scanned_seq = applied_seq;
     return send_delta_range(client, applied_seq);
 }
 
@@ -494,7 +536,13 @@ Status ServerSync::handle_command(store::ByteSpan body) {
     CommandResult res;
     res.cmd_seq = cmd.cmd_seq;
 
-    if (cmd.cmd_seq <= client.last_cmd_seq) {
+    if (is_dedup_corrupt_unlocked(cmd.client_id, client.client_epoch)) {
+        const std::string why = "corrupt durable dedup record for " + dedup_store_key(cmd.client_id, client.client_epoch);
+        emit_sync_error(Code::Refused, why);
+        res.accepted = false;
+        res.code = static_cast<std::uint32_t>(Code::Refused);
+        res.payload.assign(why.begin(), why.end());
+    } else if (cmd.cmd_seq <= client.last_cmd_seq) {
         ++deduped_cmds_;
         observe(SyncStep::DedupCmd, store_.seq(), cmd.cmd_seq, 1);
         auto it = std::find_if(client.recent_acks.begin(), client.recent_acks.end(),
@@ -531,41 +579,38 @@ Status ServerSync::handle_command(store::ByteSpan body) {
                 }
             }
         };
-        if (tx_cmd_handler_) {
-            // Atomic single-transaction commit: command effect + per-(client_id, client_epoch) dedup record!
-            ClientSession next_cs = client;
-            store::Status tx_st = store_.transact([&](store::Transaction& tx) -> store::Status {
-                res = tx_cmd_handler_(cmd, tx);
-                res.cmd_seq = cmd.cmd_seq;
-                next_cs = client;
-                append_ack(next_cs, res);
-                return tx.put(kSyncDedupKind, dedup_store_key(cmd.client_id, next_cs.client_epoch),
-                              encode_dedup_record(next_cs));
-            });
-            if (tx_st.is_ok()) {
-                client = std::move(next_cs);
-                durable_dedup_[{cmd.client_id, client.client_epoch}] = client;
-            } else {
-                res.accepted = false;
-                res.code = static_cast<std::uint32_t>(Code::Failed);
-            }
-        } else {
+        // Single atomic transaction: command effect + per-(client_id, client_epoch) durable dedup record.
+        // Any non-OK store::Status from the handler aborts the whole transaction without consuming cmd_seq.
+        ClientSession next_cs = client;
+        store::Status tx_st = store_.transact([&](store::Transaction& tx) -> store::Status {
+            res = CommandResult{};
+            res.cmd_seq = cmd.cmd_seq;
             if (cmd_handler_) {
-                res = cmd_handler_(cmd, store_);
+                store::Status hst = cmd_handler_(cmd, tx, res);
                 res.cmd_seq = cmd.cmd_seq;
+                if (!hst.is_ok()) return hst;
             } else {
                 res.accepted = false;
                 res.code = static_cast<std::uint32_t>(Code::Refused);
             }
-            append_ack(client, res);
+            next_cs = client;
+            append_ack(next_cs, res);
+            return tx.put(kSyncDedupKind, dedup_store_key(cmd.client_id, next_cs.client_epoch),
+                          encode_dedup_record(next_cs));
+        });
+        if (tx_st.is_ok()) {
+            client = std::move(next_cs);
             durable_dedup_[{cmd.client_id, client.client_epoch}] = client;
-            const store::Bytes encoded = encode_dedup_record(client);
-            (void)store_.transact([&](store::Transaction& tx) {
-                return tx.put(kSyncDedupKind, dedup_store_key(cmd.client_id, client.client_epoch), encoded);
-            });
+            ++executed_cmds_;
+            observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
+        } else {
+            res.accepted = false;
+            res.code = static_cast<std::uint32_t>(Code::Failed);
+            if (res.payload.empty() && !tx_st.message().empty()) {
+                const auto& msg = tx_st.message();
+                res.payload.assign(msg.begin(), msg.end());
+            }
         }
-        ++executed_cmds_;
-        observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
     }
 
     store::Writer wa;
@@ -673,8 +718,8 @@ Status ServerSync::tick() {
     std::uint64_t head = store_.seq();
     for (auto& [id, client] : clients_) {
         (void)id;
-        if (client.initialized && client.stream_seq < head) {
-            Status ds = send_delta_range(client, client.stream_seq);
+        if (client.initialized && client.scanned_seq < head) {
+            Status ds = send_delta_range(client, client.scanned_seq);
             if (!ds.is_ok()) return ds;
         }
     }
@@ -742,6 +787,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         cs.client_id = r.str();
         cs.initialized = true;
         cs.stream_seq = r.u64();
+        cs.scanned_seq = cs.stream_seq;
         cs.last_cmd_seq = r.u64();
         std::uint32_t ac = r.u32();
         for (std::uint32_t j = 0; j < ac && r.ok(); ++j) {

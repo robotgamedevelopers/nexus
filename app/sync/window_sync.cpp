@@ -300,7 +300,7 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
     if (!vr.ok || vr.rem != 0) return Status::make(Code::Failed, "malformed DeltaBatch");
 
     if (tx_seq <= applied_seq_) return Status::ok();
-    if (prev_seq != applied_seq_ || tx_seq != prev_seq + 1) {
+    if (prev_seq != applied_seq_ || tx_seq <= prev_seq) {
         ++out_of_order_refusals_;
         observe(SyncStep::RefuseOutOfOrder, tx_seq, 0, 1);
         store::Writer wr;

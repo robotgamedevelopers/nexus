@@ -122,9 +122,12 @@ public:
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
 
-    // Attaches or pumps an A10 ServerSync bound to a transport channel.
+    // Attaches, pumps, or detaches an A10 ServerSync bound to a transport channel.
+    // start_sync_channel allocates a connection id (binding on first hello); stop_sync_channel unbinds on disconnect.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
+    void stop_sync_channel();
     void pump_sync();
+    sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
 
     // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
@@ -180,6 +183,8 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    std::uint64_t next_sync_conn_id_ = 1;
+    std::uint64_t active_sync_conn_id_ = 0;
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;

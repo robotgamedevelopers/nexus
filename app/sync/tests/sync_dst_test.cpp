@@ -89,12 +89,12 @@ int main(int argc, char** argv) {
         auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
 
         std::uint64_t cmd_execs = 0;
-        srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+        srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
             ++cmd_execs;
-            (void)st.transact([&](store_ns::Transaction& tx) {
-                return tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
-            });
-            return sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+            auto pst = tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
+            if (!pst.is_ok()) return pst;
+            r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+            return store_ns::Status::ok();
         });
         CHECK(srv->start().is_ok());
 
@@ -215,12 +215,12 @@ int main(int argc, char** argv) {
                 in.child_agents = 0;
 
                 srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
-                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
                     ++cmd_execs;
-                    (void)st.transact([&](store_ns::Transaction& tx) {
-                        return tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
-                    });
-                    return sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    auto pst = tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
+                    if (!pst.is_ok()) return pst;
+                    r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    return store_ns::Status::ok();
                 });
                 CHECK(srv->start().is_ok());
 
@@ -235,12 +235,12 @@ int main(int argc, char** argv) {
                 srv->stop();
 
                 srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
-                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
                     ++cmd_execs;
-                    (void)st.transact([&](store_ns::Transaction& tx) {
-                        return tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
-                    });
-                    return sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    auto pst = tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
+                    if (!pst.is_ok()) return pst;
+                    r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    return store_ns::Status::ok();
                 });
                 CHECK(srv->restore_handover(srv_ho).is_ok());
                 CHECK(srv->start().is_ok());

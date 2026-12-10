@@ -834,6 +834,7 @@ void UnifiedServerEngine::close() {
         shared_redactor_->clear();
         shared_redactor_.reset();
     }
+    stop_sync_channel();
     if (store_) {
         (void)store_->close();
     }
@@ -841,12 +842,26 @@ void UnifiedServerEngine::close() {
 }
 
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport) {
+    stop_sync_channel();
+    active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport);
+    server_sync_->set_active_connection(active_sync_conn_id_);
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
+        active_sync_conn_id_ = 0;
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
     return Status{};
+}
+
+void UnifiedServerEngine::stop_sync_channel() {
+    if (server_sync_) {
+        if (active_sync_conn_id_ != 0) {
+            server_sync_->unbind_connection(active_sync_conn_id_);
+            active_sync_conn_id_ = 0;
+        }
+        server_sync_->stop();
+    }
 }
 
 void UnifiedServerEngine::pump_sync() {
@@ -1988,7 +2003,11 @@ namespace {
 // Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
 class SspSyncBridge final : public sync::ChannelTransport {
 public:
-    explicit SspSyncBridge(core::link::Session& session) : session_(session) {}
+    explicit SspSyncBridge(core::link::Session& session, std::uint64_t conn_id = 1)
+        : session_(session), conn_id_(conn_id) {}
+
+    std::uint64_t connection_id() const override { return conn_id_; }
+    void set_connection_id(std::uint64_t conn_id) { conn_id_ = conn_id; }
 
     void bind_existing_channels() {
         for (core::link::ChannelId cid : session_.channels()) {
@@ -2025,6 +2044,7 @@ public:
 
 private:
     core::link::Session& session_;
+    std::uint64_t conn_id_ = 1;
     std::map<std::string, core::link::ChannelId> ids_;
 };
 
@@ -2195,6 +2215,10 @@ int run_ssp_server_loop(
             if (engine.start_sync_channel(sync_bridge).ok()) {
                 sync_started = true;
             }
+        } else if (!session.connected() && sync_started) {
+            engine.stop_sync_channel();
+            sync_started = false;
+            sync_bridge.set_connection_id(sync_bridge.connection_id() + 1);
         }
         if (sync_started) {
             engine.pump_sync();

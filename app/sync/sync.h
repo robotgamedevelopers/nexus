@@ -75,6 +75,7 @@ public:
     virtual ~ChannelTransport() = default;
     virtual Status send(const std::string& channel, const void* data, std::size_t size) = 0;
     virtual Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) = 0;
+    virtual std::uint64_t connection_id() const { return 0; }
 };
 
 // In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.
@@ -172,8 +173,9 @@ struct ServerOptions {
 
 class ServerSync {
 public:
-    using CommandHandler = std::function<CommandResult(const SyncCommand&, store::Store&)>;
-    using TransactionalCommandHandler = std::function<CommandResult(const SyncCommand&, store::Transaction&)>;
+    // Single atomic command handler: runs inside the same A2 Store transaction as the durable dedup write.
+    // Returning a non-OK store::Status aborts the entire transaction without consuming cmd_seq.
+    using CommandHandler = std::function<store::Status(const SyncCommand&, store::Transaction&, CommandResult&)>;
 
     ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
     ~ServerSync();
@@ -181,7 +183,6 @@ public:
     ServerSync& operator=(const ServerSync&) = delete;
 
     void set_command_handler(CommandHandler handler);
-    void set_transactional_command_handler(TransactionalCommandHandler handler);
     [[nodiscard]] Status bind_connection(std::uint64_t conn_id, const std::string& client_id);
     void unbind_connection(std::uint64_t conn_id);
     void set_active_connection(std::uint64_t conn_id);
@@ -207,6 +208,7 @@ private:
         SyncVersion version;
         bool initialized = false;
         std::uint64_t stream_seq = 0;
+        std::uint64_t scanned_seq = 0;
         std::uint64_t client_epoch = 0;
         std::uint64_t last_cmd_seq = 0;
         std::deque<CommandResult> recent_acks;
@@ -229,6 +231,7 @@ private:
     void emit_sync_error(Code code, const std::string& msg);
     Status check_and_bind_connection_unlocked(const std::string& client_id);
     void load_durable_dedup_unlocked();
+    bool is_dedup_corrupt_unlocked(const std::string& client_id, std::uint64_t epoch) const;
     bool hydrate_from_durable_unlocked(ClientSession& client, const std::string& client_id, std::uint64_t epoch);
     store::Bytes encode_dedup_record(const ClientSession& client) const;
     bool decode_dedup_record(store::ByteSpan data, ClientSession& out) const;
@@ -237,7 +240,6 @@ private:
     ChannelTransport& transport_;
     ServerOptions opts_;
     CommandHandler cmd_handler_;
-    TransactionalCommandHandler tx_cmd_handler_;
     mutable std::mutex mu_;
     bool started_ = false;
     store::WatcherId watcher_id_ = 0;
@@ -245,6 +247,8 @@ private:
     std::set<std::string> known_kinds_;
     std::map<std::string, ClientSession> clients_;
     std::map<std::pair<std::string, std::uint64_t>, ClientSession> durable_dedup_;
+    std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
+    bool corrupt_dedup_unparseable_ = false;
     std::uint64_t active_conn_id_ = 1;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
