@@ -192,7 +192,7 @@ Status build_game_launch_plan(const GameLaunchOptions& o, GameLaunchPlan& out) {
                 allowed += (allowed.empty() ? "" : ",") + full;
             }
             argv = {o.binary, "--print", "--verbose", "--input-format", "stream-json", "--output-format",
-                    "stream-json"};
+                    "stream-json", "--include-partial-messages"};
             push_flag(argv, "--tools", "");
             argv.push_back("--restricted");
             argv.push_back("--strict-mcp-config");

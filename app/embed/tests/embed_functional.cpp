@@ -1,0 +1,519 @@
+// Functional tests of libnexus: real sockets on 127.0.0.1, real files, real processes (tests/fake_harness.cpp
+// installed as claude and codex in a temporary harness_dir), and the shared library loaded with dlopen.
+//
+// With NEXUS_EMBED_REAL_CLIS=1 and NEXUS_EMBED_REAL_HARNESS_DIR set to a directory holding the real claude and codex,
+// it also starts each real CLI in game-only mode with a dummy grant (no subscription is spent: the dummy is refused by
+// the provider) and requires the start-up tool check to pass against the real CLI's own report.
+
+#include "runtime.h"
+
+#include "http_client.h"
+#include "test_check.h"
+
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace nexus::embed;
+using nexus::app::drivers::HarnessLaunchSpec;
+using nexus::app::drivers::JsonValue;
+using nexus::app::drivers::parse_json;
+
+namespace {
+
+const nexus_api* nx = nullptr;
+std::string g_root;
+
+const char kClaudeToken[] = "tok-claude-0123456789abcdef-SECRET";
+const char kCodexAuth[] = R"({"OPENAI_API_KEY":null,"tokens":{"access_token":"tok-codex-SECRET-0123456789"}})";
+
+std::string fnv_hex(const std::string& s) {
+    std::uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(h));
+    return buf;
+}
+
+bool exists(const std::string& p) {
+    struct stat st{};
+    return ::lstat(p.c_str(), &st) == 0;
+}
+
+template <typename F>
+bool wait_for(F pred, int seconds = 20) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (std::chrono::steady_clock::now() < end) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return pred();
+}
+
+std::vector<std::string> g_log;
+void log_fn(void*, nxe_log_level, const char* utf8, std::size_t len) { g_log.emplace_back(utf8, len); }
+
+// ---- a fake game: a tiny in-memory world the tools read ----
+struct World {
+    std::int64_t frame = 0;
+};
+
+nxe_status get_unit(void* user, const char* args, std::size_t len, nxe_reply* reply) {
+    (void)user;
+    JsonValue v;
+    if (!parse_json(std::string_view(args, len), v).is_ok()) return NXE_BAD_ARG;
+    const std::string out = "{\"id\":" + std::to_string(v.get_i64("id").value_or(0)) + ",\"hp\":40}";
+    reply->write(reply->ctx, out.data(), out.size());
+    return NXE_OK;
+}
+
+nxe_status move_unit(void* user, const char* args, std::size_t len, nxe_decision* out, nxe_reply* reply) {
+    (void)user;
+    (void)reply;
+    JsonValue v;
+    if (!parse_json(std::string_view(args, len), v).is_ok()) return NXE_BAD_ARG;
+    out->kind = 3;
+    out->actor = static_cast<std::uint32_t>(v.get_i64("unit").value_or(0));
+    out->args[0] = v.get_i64("zone").value_or(0);
+    return NXE_OK;
+}
+
+const nxe_tool_def kTools[2] = {
+    {"get_unit", "A unit by id", R"({"type":"object","properties":{"id":{"type":"integer"}}})", NXE_TOOL_OBSERVE,
+     get_unit, nullptr, nullptr},
+    {"move_unit", "Order a unit to a zone",
+     R"({"type":"object","properties":{"unit":{"type":"integer"},"zone":{"type":"integer"}}})", NXE_TOOL_DECIDE,
+     nullptr, move_unit, nullptr},
+};
+
+nxe_runtime* make_runtime(const std::string& harness_dir, nxe_launch_wrap_fn wrap = nullptr, std::uint32_t flags =
+                                                                                                    NXE_RUNTIME_ALLOW_UNWALLED) {
+    nxe_runtime_config cfg{};
+    cfg.abi_version = NEXUS_ABI_VERSION;
+    cfg.role = NXE_ROLE_SERVER;
+    const std::string state = g_root + "/state";
+    cfg.state_dir = state.c_str();
+    cfg.harness_dir = harness_dir.c_str();
+    cfg.log = log_fn;
+    cfg.launch_wrap = wrap;
+    cfg.flags = flags;
+    nxe_runtime* rt = nullptr;
+    CHECK(nx->runtime_create(&cfg, &rt) == NXE_OK);
+    return rt;
+}
+
+void load_grants(nxe_runtime* rt) {
+    nxe_grant g{};
+    g.abi_version = NEXUS_ABI_VERSION;
+    g.harness = NXE_HARNESS_CLAUDE;
+    g.account = "commander";
+    g.subject = "ai@example.com";
+    g.secret = reinterpret_cast<const std::uint8_t*>(kClaudeToken);
+    g.secret_len = std::strlen(kClaudeToken);
+    CHECK(nx->signin_load(rt, &g) == NXE_OK);
+    g.harness = NXE_HARNESS_CODEX;
+    g.secret = reinterpret_cast<const std::uint8_t*>(kCodexAuth);
+    g.secret_len = std::strlen(kCodexAuth);
+    CHECK(nx->signin_load(rt, &g) == NXE_OK);
+}
+
+nxe_session* make_session(nxe_runtime* rt, nxe_harness h, const char* name, std::uint32_t outbox = 8) {
+    nxe_session_config sc{};
+    sc.abi_version = NEXUS_ABI_VERSION;
+    sc.name = name;
+    sc.harness = h;
+    sc.account = "commander";
+    sc.system_prompt = "You command the fleet.";
+    sc.opening_prompt = "Begin.";
+    sc.outbox_capacity = outbox;
+    sc.start_timeout_ms = 15000;
+    nxe_session* s = nullptr;
+    CHECK(nx->session_create(rt, &sc, kTools, 2, &s) == NXE_OK);
+    return s;
+}
+
+// The test's launch hook: passes the spawn through, adds the fake's mode, and checks no token byte is in it.
+LaunchWrap passthrough(const std::string& mode, std::vector<HarnessLaunchSpec>* seen = nullptr) {
+    return [mode, seen](const HarnessLaunchSpec& in, const nxe_launch& c_in, HarnessLaunchSpec& out) {
+        CHECK(c_in.mcp_port != 0);
+        CHECK(std::string(c_in.session_dir).find(g_root + "/state/sessions/") == 0);
+        for (const auto& a : in.argv) {
+            CHECK(a.find("SECRET") == std::string::npos);
+        }
+        for (const auto& [k, v] : in.env) {
+            CHECK(v.find("SECRET") == std::string::npos);
+        }
+        out = in;
+        out.env["FAKE_MODE"] = mode;
+        out.env["FAKE_DECIDE"] = "move_unit";
+        out.env["FAKE_DECIDE_ARGS"] = R"({"unit":5,"zone":9})";
+        if (seen) seen->push_back(in);
+        return NXE_OK;
+    };
+}
+
+std::string last_error(nxe_session* s) {
+    char* e = nx->session_last_error(s);
+    std::string out = e ? e : "";
+    nx->string_free(e);
+    return out;
+}
+
+std::vector<nxe_event> drain_events(nxe_session* s) {
+    std::vector<nxe_event> out;
+    nxe_event ev;
+    while (nx->session_poll_event(s, &ev) == NXE_OK) out.push_back(ev);
+    return out;
+}
+
+// ---- tests ----
+
+void test_dlopen_table() {
+    void* lib = ::dlopen(NEXUS_SHARED_PATH, RTLD_NOW | RTLD_LOCAL);
+    CHECK(lib != nullptr);
+    if (!lib) {
+        std::fprintf(stderr, "dlopen: %s\n", ::dlerror());
+        return;
+    }
+    auto ver = reinterpret_cast<nexus_abi_version_fn>(::dlsym(lib, "nexus_abi_version"));
+    auto get = reinterpret_cast<nexus_get_api_fn>(::dlsym(lib, "nexus_get_api"));
+    CHECK(ver && get);
+    CHECK(ver && ver() == NEXUS_ABI_VERSION);
+    CHECK(get && get(NEXUS_ABI_VERSION + 1) == nullptr);
+    const nexus_api* api = get ? get(NEXUS_ABI_VERSION) : nullptr;
+    CHECK(api && api->abi_version == NEXUS_ABI_VERSION && api->struct_size == sizeof(nexus_api));
+    CHECK(::dlsym(lib, "api_runtime_create") == nullptr); // internal names are hidden
+    if (api) {
+        nxe_runtime_config cfg{};
+        cfg.abi_version = NEXUS_ABI_VERSION;
+        cfg.role = NXE_ROLE_SERVER;
+        const std::string state = g_root + "/dl-state";
+        cfg.state_dir = state.c_str();
+        cfg.harness_dir = "/nonexistent";
+        nxe_runtime* rt = nullptr;
+        CHECK(api->runtime_create(&cfg, &rt) == NXE_WALL_UNAVAILABLE && rt == nullptr); // fail closed
+        cfg.abi_version = 99;
+        CHECK(api->runtime_create(&cfg, &rt) == NXE_VERSION);
+        CHECK(std::strcmp(api->status_name(NXE_TOOLS_UNEXPECTED), "tools unexpected") == 0);
+    }
+    ::dlclose(lib);
+}
+
+void test_tools_only_session_over_http() {
+    nxe_runtime* rt = make_runtime("/nonexistent");
+    nxe_session* s = make_session(rt, NXE_HARNESS_NONE, "probe", 2);
+    CHECK(nx->session_start(s) == NXE_OK);
+    const std::uint16_t port = s->listener.port();
+    const std::string bearer = s->bearer;
+    CHECK(port != 0 && bearer.size() == 64);
+    struct stat st{};
+    CHECK(::stat(s->dir.c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
+
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+    const std::string list = R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})";
+    CHECK(http_post(port, "/mcp", list, {{"Host", host}}).status == 401);
+    CHECK(http_post(port, "/mcp", list, {{"Host", host}, {"Authorization", "Bearer " + std::string(64, 'f')}}).status == 401);
+    CHECK(http_post(port, "/mcp", list, {{"Host", "evil.example"}, {"Authorization", "Bearer " + bearer}}).status == 403);
+    CHECK(http_post(port, "/mcp", list,
+                    {{"Host", host}, {"Origin", "http://evil.example"}, {"Authorization", "Bearer " + bearer}})
+              .status == 403);
+    CHECK(http_raw(port, "GET /mcp HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + bearer +
+                             "\r\nConnection: close\r\n\r\n")
+              .status == 405);
+    CHECK(http_raw(port, "this is not http\r\n\r\n").status == 400);
+
+    const HttpResult ok = http_post(port, "/mcp", list, {{"Host", host}, {"Authorization", "Bearer " + bearer}});
+    CHECK(ok.status == 200 && ok.body.find("\"move_unit\"") != std::string::npos);
+
+    // Pipelined keep-alive: two requests in one write, two answers.
+    const std::string one = R"({"jsonrpc":"2.0","id":7,"method":"ping"})";
+    std::string req = "POST /mcp HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer " + bearer +
+                      "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(one.size()) + "\r\n\r\n" + one;
+    const HttpResult two = http_raw(port, req + req.substr(0, req.size()) );
+    CHECK(two.status == 200);
+
+    CHECK(nx->session_note_frame(s, 50) == NXE_OK);
+    CHECK(nx->session_note_frame(s, 49) == NXE_BAD_ARG);
+    const std::string call = R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"move_unit","arguments":{"unit":4,"zone":6}}})";
+    for (int i = 0; i < 3; ++i) {
+        const HttpResult r = http_post(port, "/mcp", call, {{"Host", host}, {"Authorization", "Bearer " + bearer}});
+        CHECK(r.status == 200);
+        CHECK((i < 2) == (r.body.find("queued: decision") != std::string::npos)); // the third finds the outbox full
+    }
+    char* res = nullptr;
+    CHECK(nx->session_call_tool(s, "get_unit", R"({"id":3})", &res) == NXE_OK);
+    CHECK(res && std::string(res).find("\\\"hp\\\":40") != std::string::npos);
+    nx->string_free(res);
+
+    nxe_decision out[4];
+    std::uint32_t n = 0;
+    CHECK(nx->session_poll_decisions(s, out, 4, &n) == NXE_OK && n == 2);
+    CHECK(out[0].seq == 1 && out[1].seq == 2 && out[0].actor == 4 && out[0].args[0] == 6 && out[0].observed_frame == 50);
+    CHECK(nx->session_poll_decisions(s, out, 4, &n) == NXE_EMPTY);
+
+    bool refused = false;
+    for (const auto& e : drain_events(s)) refused = refused || e.kind == NXE_EV_REFUSED_CALL;
+    CHECK(refused);
+    for (const auto& line : g_log) CHECK(line.find(bearer) == std::string::npos);
+
+    const std::string dir = s->dir;
+    CHECK(nx->session_stop(s) == NXE_OK);
+    CHECK(!exists(dir));
+    CHECK(http_post(port, "/mcp", list, {{"Host", host}, {"Authorization", "Bearer " + bearer}}).status == 0);
+    CHECK(nx->session_poll_decisions(s, out, 4, &n) == NXE_CLOSED);
+    CHECK(nx->session_start(s) == NXE_STATE);
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+std::string install_fakes() {
+    const std::string dir = g_root + "/harness";
+    CHECK(make_private_dir(dir).is_ok());
+    for (const char* name : {"claude", "codex"}) {
+        const std::string link = dir + "/" + name;
+        ::unlink(link.c_str());
+        CHECK(::symlink(FAKE_HARNESS_PATH, link.c_str()) == 0);
+    }
+    return dir;
+}
+
+void run_cli_session(nxe_harness h, const char* name) {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir);
+    load_grants(rt);
+    nxe_session* s = make_session(rt, h, name);
+    std::vector<HarnessLaunchSpec> seen;
+    s->test_wrap = passthrough("ok", &seen);
+    const nxe_status st = nx->session_start(s);
+    CHECK(st == NXE_OK);
+    if (st != NXE_OK) {
+        std::fprintf(stderr, "%s start: %s\n", name, last_error(s).c_str());
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const std::string dir = s->dir;
+    CHECK(seen.size() == 1);
+    CHECK(nx->session_send(s, "Move again.", 11) == NXE_OK);
+
+    std::vector<nxe_event> events;
+    int turns = 0;
+    CHECK(wait_for([&] {
+        for (const auto& e : drain_events(s)) {
+            events.push_back(e);
+            turns += e.kind == NXE_EV_TURN_END;
+        }
+        return turns >= 2;
+    }));
+    const std::string token = h == NXE_HARNESS_CLAUDE ? kClaudeToken : kCodexAuth;
+    bool token_seen = false, queued = false;
+    for (const auto& e : events) {
+        const std::string t(e.text, e.text_len);
+        if (e.kind == NXE_EV_TEXT) {
+            token_seen = token_seen || t.find("token-fnv:" + fnv_hex(token)) != std::string::npos;
+            queued = queued || t.find("queued: decision") != std::string::npos;
+        }
+        CHECK(t.find("SECRET") == std::string::npos);
+    }
+    CHECK(token_seen); // the CLI got exactly the grant's bytes (descriptor for claude, 0600 file for codex)
+    CHECK(queued);
+    nxe_decision out[8];
+    std::uint32_t n = 0;
+    CHECK(nx->session_poll_decisions(s, out, 8, &n) == NXE_OK && n == 2);
+    CHECK(out[0].kind == 3 && out[0].actor == 5 && out[0].args[0] == 9);
+
+    CHECK(nx->session_stop(s) == NXE_OK);
+    CHECK(!exists(dir)); // the private dir, the token file with it, is gone
+    for (const auto& line : g_log) CHECK(line.find("SECRET") == std::string::npos);
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+void expect_refused_start(nxe_harness h, const char* mode, nxe_status want, const char* why) {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir);
+    load_grants(rt);
+    nxe_session* s = make_session(rt, h, mode);
+    s->test_wrap = passthrough(mode);
+    const nxe_status st = nx->session_start(s);
+    const std::string err = last_error(s);
+    CHECK(st == want);
+    if (st != want || err.find(why) == std::string::npos) {
+        std::fprintf(stderr, "mode %s: status %s, error: %s (wanted '%s')\n", mode, nx->status_name(st), err.c_str(), why);
+    }
+    CHECK(err.find(why) != std::string::npos);
+    CHECK(s->dir.empty() || !exists(s->dir));
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+void test_provider_tool_ends_session() {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir);
+    load_grants(rt);
+    nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "provider");
+    s->test_wrap = passthrough("provider_tool");
+    CHECK(nx->session_start(s) == NXE_OK);
+    bool ended = false;
+    CHECK(wait_for([&] {
+        for (const auto& e : drain_events(s)) {
+            ended = ended || (e.kind == NXE_EV_ERROR && e.status == NXE_TOOLS_UNEXPECTED);
+        }
+        return ended;
+    }));
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+void test_start_refusals() {
+    const std::string hdir = install_fakes();
+    // No grant.
+    {
+        nxe_runtime* rt = make_runtime(hdir);
+        nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "nogrant");
+        s->test_wrap = passthrough("ok");
+        CHECK(nx->session_start(s) == NXE_SIGNED_OUT);
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+    }
+    // No agy installed.
+    {
+        nxe_runtime* rt = make_runtime(hdir);
+        nxe_grant g{NEXUS_ABI_VERSION, NXE_HARNESS_AGY, "commander", nullptr,
+                    reinterpret_cast<const std::uint8_t*>("agy-token-SECRET"), 16, 0};
+        CHECK(nx->signin_load(rt, &g) == NXE_OK);
+        nxe_session* s = make_session(rt, NXE_HARNESS_AGY, "noagy");
+        CHECK(nx->session_start(s) == NXE_HARNESS_MISSING);
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+    }
+    // The hook refuses; the hook smuggles the token into the environment; the hook names a relative binary.
+    for (int variant = 0; variant < 3; ++variant) {
+        nxe_runtime* rt = make_runtime(hdir);
+        load_grants(rt);
+        nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "hook");
+        s->test_wrap = [variant](const HarnessLaunchSpec& in, const nxe_launch&, HarnessLaunchSpec& out) {
+            out = in;
+            if (variant == 0) return NXE_WALL_UNAVAILABLE;
+            if (variant == 1) out.env["LEAK"] = kClaudeToken;
+            if (variant == 2) out.argv[0] = "claude";
+            return NXE_OK;
+        };
+        CHECK(nx->session_start(s) == NXE_WALL_UNAVAILABLE);
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+    }
+    // A claude token with a newline cannot be delivered on one line.
+    {
+        nxe_runtime* rt = make_runtime(hdir);
+        nxe_grant g{NEXUS_ABI_VERSION, NXE_HARNESS_CLAUDE, "commander", nullptr,
+                    reinterpret_cast<const std::uint8_t*>("abc\ndefghijk"), 12, 0};
+        CHECK(nx->signin_load(rt, &g) == NXE_GRANT_INVALID);
+        nxe_grant_info info{};
+        CHECK(nx->signin_status(rt, NXE_HARNESS_CLAUDE, "commander", &info) == NXE_SIGNED_OUT);
+        load_grants(rt);
+        CHECK(nx->signin_status(rt, NXE_HARNESS_CLAUDE, "commander", &info) == NXE_OK);
+        CHECK(info.loaded == 1 && std::strcmp(info.subject, "ai@example.com") == 0);
+        CHECK(nx->signin_forget(rt, NXE_HARNESS_CLAUDE, "commander") == NXE_OK);
+        CHECK(nx->signin_status(rt, NXE_HARNESS_CLAUDE, "commander", &info) == NXE_SIGNED_OUT);
+        nx->runtime_destroy(rt);
+    }
+}
+
+// The C hook path: a hook that wraps through nxe_launch_out (as part B's wall will).
+std::vector<std::string> g_hook_argv;
+nxe_status c_hook(void* user, const nxe_launch* in, nxe_launch_out* out) {
+    (void)user;
+    g_hook_argv.assign(in->argv, in->argv + in->argc);
+    for (std::size_t i = 0; i < in->argc; ++i) out->arg(out->ctx, in->argv[i]);
+    for (std::size_t i = 0; i < in->envc; ++i) {
+        const std::string kv = in->env[i];
+        const std::size_t eq = kv.find('=');
+        out->env(out->ctx, kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str());
+    }
+    out->env(out->ctx, "FAKE_MODE", "ok");
+    out->env(out->ctx, "FAKE_DECIDE", "move_unit");
+    out->env(out->ctx, "FAKE_DECIDE_ARGS", R"({"unit":1,"zone":2})");
+    CHECK(in->keep_fdc == 1 && in->keep_fds[0] >= 3); // claude's token descriptor
+    CHECK(in->mcp_port != 0);
+    return NXE_OK;
+}
+
+void test_c_launch_hook() {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir, c_hook, 0); // walled: no ALLOW_UNWALLED flag
+    load_grants(rt);
+    nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "chook");
+    const nxe_status st = nx->session_start(s);
+    CHECK(st == NXE_OK);
+    if (st != NXE_OK) std::fprintf(stderr, "c hook start: %s\n", last_error(s).c_str());
+    CHECK(!g_hook_argv.empty() && g_hook_argv[0] == hdir + "/claude");
+    CHECK(nx->session_stop(s) == NXE_OK);
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
+void test_real_clis() {
+    const char* on = std::getenv("NEXUS_EMBED_REAL_CLIS");
+    const char* dir = std::getenv("NEXUS_EMBED_REAL_HARNESS_DIR");
+    if (!on || std::strcmp(on, "1") != 0 || !dir) {
+        std::printf("embed_functional: real CLIs not requested (NEXUS_EMBED_REAL_CLIS=1, NEXUS_EMBED_REAL_HARNESS_DIR)\n");
+        return;
+    }
+    for (nxe_harness h : {NXE_HARNESS_CLAUDE, NXE_HARNESS_CODEX}) {
+        nxe_runtime* rt = make_runtime(dir);
+        load_grants(rt);
+        nxe_session* s = make_session(rt, h, h == NXE_HARNESS_CLAUDE ? "real-claude" : "real-codex");
+        s->test_wrap = [](const HarnessLaunchSpec& in, const nxe_launch&, HarnessLaunchSpec& out) {
+            out = in;
+            return NXE_OK;
+        };
+        const nxe_status st = nx->session_start(s);
+        std::printf("embed_functional: real %s start: %s %s\n", harness_binary_name(h), nx->status_name(st),
+                    last_error(s).c_str());
+        CHECK(st == NXE_OK);
+        for (const auto& e : drain_events(s)) {
+            std::printf("  event %d %s: %.*s\n", e.kind, nx->status_name(e.status), static_cast<int>(e.text_len), e.text);
+        }
+        if (st == NXE_OK) CHECK(nx->session_stop(s) == NXE_OK);
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+    }
+}
+
+} // namespace
+
+int main() {
+    char tmpl[] = "/tmp/nexus-embed-ft-XXXXXX";
+    const char* root = ::mkdtemp(tmpl);
+    if (!root) return 2;
+    g_root = root;
+    nx = nexus_get_api(NEXUS_ABI_VERSION);
+
+    test_dlopen_table();
+    test_tools_only_session_over_http();
+    run_cli_session(NXE_HARNESS_CLAUDE, "commander");
+    run_cli_session(NXE_HARNESS_CODEX, "tactical");
+    expect_refused_start(NXE_HARNESS_CLAUDE, "extra_tool", NXE_TOOLS_UNEXPECTED, "unexpected tool Bash");
+    expect_refused_start(NXE_HARNESS_CLAUDE, "speak_first", NXE_TOOLS_UNEXPECTED, "answered before reporting");
+    expect_refused_start(NXE_HARNESS_CLAUDE, "wrong_bearer", NXE_TOOLS_UNEXPECTED, "missing game tool");
+    expect_refused_start(NXE_HARNESS_CODEX, "extra_tool", NXE_TOOLS_UNEXPECTED, "unexpected tool shell");
+    test_provider_tool_ends_session();
+    test_start_refusals();
+    test_c_launch_hook();
+    test_real_clis();
+
+    (void)wipe_tree(g_root);
+    return test_check_report("embed_functional");
+}
