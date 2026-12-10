@@ -115,6 +115,7 @@ store::Bytes ServerSync::encode_dedup_record(const ClientSession& client) const 
         w.bytes(ack.payload);
     }
     w.u64(client.touch);
+    w.u64(client.drained);
     return w.take();
 }
 
@@ -145,6 +146,7 @@ bool ServerSync::decode_dedup_record(store::ByteSpan data, ClientSession& out) c
         }
     }
     out.touch = r.u64();
+    out.drained = r.u64();
     return r.ok() && r.done() && !out.client_id.empty();
 }
 
@@ -183,44 +185,105 @@ bool ServerSync::hydrate_from_durable_unlocked(ClientSession& client, const std:
     client.recent_acks = it->second.recent_acks;
     client.spillover_acks = it->second.spillover_acks;
     client.touch = it->second.touch;
+    client.drained = it->second.drained;
     return true;
 }
+
+namespace {
+bool is_drained(std::uint64_t drained, std::uint64_t last_cmd_seq) { return drained >= last_cmd_seq; }
+
+void trim_acks_at_or_below(std::deque<CommandResult>& acks, std::uint64_t watermark) {
+    acks.erase(std::remove_if(acks.begin(), acks.end(),
+                              [watermark](const CommandResult& a) { return a.cmd_seq <= watermark; }),
+               acks.end());
+}
+}  // namespace
 
 // Bind a session to the epoch a hello or command names. A session already on this epoch (or a
 // legacy epoch-less frame on a live session) keeps its in-memory state. Anything else (a session
 // new to this server, a new window incarnation, or a session first made without an epoch, such as
-// by a ResyncRequest) starts from nothing and takes the durable record for this epoch. A hello's
-// acked watermark is then a floor: every seq at or below it has had its outcome delivered and is
-// never sent again, so max(durable, claim) never re-runs a command and never skips a pending one.
-// Returns true when the session was (re)entered.
+// by a ResyncRequest) starts from nothing and takes the durable record for this epoch. A hello
+// then applies its watermark (apply_watermark_unlocked) whether the epoch is new or not, so a
+// command that entered the epoch first never hides the watermark. Returns true when (re)entered.
 bool ServerSync::enter_epoch_unlocked(ClientSession& client, const std::string& client_id, std::uint64_t epoch,
                                       std::optional<std::uint64_t> acked_claim) {
     const bool same = client.initialized && (epoch == 0 || client.client_epoch == epoch);
     client.client_id = client_id;
     client.initialized = true;
-    if (same) return false;
-    client.client_epoch = epoch;
-    client.last_cmd_seq = 0;
-    client.recent_acks.clear();
-    client.spillover_acks.clear();
-    client.touch = 0;
-    (void)hydrate_from_durable_unlocked(client, client_id, epoch);
-    if (acked_claim.has_value() && !is_dedup_corrupt_unlocked(client_id, epoch) &&
-        *acked_claim > client.last_cmd_seq) {
-        client.last_cmd_seq = *acked_claim;
+    if (!same) {
+        client.client_epoch = epoch;
+        client.last_cmd_seq = 0;
+        client.recent_acks.clear();
+        client.spillover_acks.clear();
+        client.touch = 0;
+        client.drained = 0;
+        client.hello_seen = false;
+        client.parked.clear();
+        (void)hydrate_from_durable_unlocked(client, client_id, epoch);
     }
-    return true;
+    if (acked_claim.has_value()) {
+        client.hello_seen = true;
+        apply_watermark_unlocked(client, *acked_claim);
+    }
+    return !same;
 }
 
-// Stage this session's durable dedup record, and drop the records it bounds out: older epochs of
-// the same client_id, then the least recently written past max_durable_dedup_records.
+// The window's acked watermark: every seq at or below it has had its outcome delivered and is
+// never sent again. So the server may resume at max(last_cmd_seq, watermark) (never re-running a
+// command and never skipping a pending one), drop the acks at or below it, and count the record
+// drained up to it. When that makes the record fully drained, the record is written so the mark
+// survives a restart and the record can be erased (write_dedup_unlocked).
+void ServerSync::apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark) {
+    if (is_dedup_corrupt_unlocked(client.client_id, client.client_epoch)) return;
+    if (watermark > client.last_cmd_seq) client.last_cmd_seq = watermark;
+    if (watermark <= client.drained) return;
+    const bool was_drained = is_drained(client.drained, client.last_cmd_seq);
+    client.drained = watermark;
+    trim_acks_at_or_below(client.recent_acks, watermark);
+    trim_acks_at_or_below(client.spillover_acks, watermark);
+    const std::pair<std::string, std::uint64_t> key{client.client_id, client.client_epoch};
+    if (!was_drained && is_drained(client.drained, client.last_cmd_seq) && durable_dedup_.count(key) > 0) {
+        ClientSession next_cs = client;
+        std::vector<std::pair<std::string, std::uint64_t>> dropped;
+        store::Status st = store_.transact([&](store::Transaction& tx) -> store::Status {
+            return write_dedup_unlocked(tx, next_cs, dropped);
+        });
+        if (st.is_ok()) {
+            client.touch = next_cs.touch;
+            commit_dedup_unlocked(next_cs, dropped);
+        }
+    }
+}
+
+// Stage this session's durable dedup record, and drop the records it bounds out. Only a drained
+// record is ever erased (every outcome in it was delivered): a drained older epoch of the same
+// client_id, then, past max_durable_dedup_records, the drained record least recently written. An
+// undrained older epoch is trimmed to the acks above its drained mark instead. If only undrained
+// records are left over the cap, nothing is dropped and dedup_cap_overflows_ counts it.
 store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSession& cs,
                                                std::vector<std::pair<std::string, std::uint64_t>>& dropped) {
     dropped.clear();
     const std::pair<std::string, std::uint64_t> self{cs.client_id, cs.client_epoch};
     for (auto it = durable_dedup_.lower_bound({cs.client_id, 0});
          it != durable_dedup_.end() && it->first.first == cs.client_id; ++it) {
-        if (it->first != self) dropped.push_back(it->first);
+        if (it->first == self) continue;
+        const ClientSession& old = it->second;
+        if (is_drained(old.drained, old.last_cmd_seq)) {
+            dropped.push_back(it->first);
+            continue;
+        }
+        ClientSession trimmed = old;
+        trim_acks_at_or_below(trimmed.recent_acks, trimmed.drained);
+        trim_acks_at_or_below(trimmed.spillover_acks, trimmed.drained);
+        if (trimmed.recent_acks.size() + trimmed.spillover_acks.size() !=
+            old.recent_acks.size() + old.spillover_acks.size()) {
+            store::Status ps = tx.put(kSyncDedupKind, dedup_store_key(old.client_id, old.client_epoch),
+                                      encode_dedup_record(trimmed));
+            if (!ps.is_ok()) return ps;
+            // The cache takes the trim now. Should this tx abort, the store keeps acks the cache
+            // lacks, all at or below the drained mark, which are never asked for again.
+            it->second = std::move(trimmed);
+        }
     }
     const std::size_t cap = opts_.max_durable_dedup_records;
     std::size_t kept = durable_dedup_.size() - dropped.size() + (durable_dedup_.count(self) ? 0 : 1);
@@ -228,10 +291,17 @@ store::Status ServerSync::write_dedup_unlocked(store::Transaction& tx, ClientSes
         std::vector<std::pair<std::uint64_t, std::pair<std::string, std::uint64_t>>> by_age;
         for (const auto& [k, rec] : durable_dedup_) {
             if (k == self || k.first == cs.client_id) continue;
+            if (!is_drained(rec.drained, rec.last_cmd_seq)) continue;
             by_age.push_back({rec.touch, k});
         }
         std::sort(by_age.begin(), by_age.end());
         for (std::size_t i = 0; i < by_age.size() && kept > cap; ++i, --kept) dropped.push_back(by_age[i].second);
+        if (kept > cap) {
+            if (dedup_cap_overflows_++ == 0) {
+                std::fprintf(stderr, "ServerSync: %zu undrained dedup records exceed max_durable_dedup_records=%zu; "
+                             "keeping them\n", kept, cap);
+            }
+        }
     }
     for (const auto& k : dropped) {
         store::Status es = tx.erase(kSyncDedupKind, dedup_store_key(k.first, k.second));
@@ -513,18 +583,57 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
                      (!already_known && applied_seq == 0 && head > 0) ||
                      history_truncated;
 
+    // The head a resumed window can reach: transactions that only touch the dedup kind are never
+    // streamed, so when nothing visible follows applied_seq the window is already current.
+    std::uint64_t visible_head = head;
+    if (!need_snap && applied_seq < head &&
+        std::all_of(probe_events.begin(), probe_events.end(),
+                    [](const store::WatchEvent& ev) { return ev.kind == kSyncDedupKind; })) {
+        visible_head = applied_seq;
+    }
     store::Writer ws;
     ws.u8(need_snap ? 0 : 1);
-    ws.u64(head);
+    ws.u64(visible_head);
     ws.u64(floor);
     store::Bytes hello_frame = wire::encode_frame(opts_.version, wire::MsgType::ServerHello, ws.out());
     Status ss = transport_.send(kChannelState, hello_frame.data(), hello_frame.size());
     if (!ss.is_ok()) return ss;
 
-    if (need_snap) return send_snapshot(client);
-    client.stream_seq = applied_seq;
-    client.scanned_seq = applied_seq;
-    return send_delta_range(client, applied_seq);
+    Status rs;
+    if (need_snap) {
+        rs = send_snapshot(client);
+    } else {
+        client.stream_seq = applied_seq;
+        client.scanned_seq = applied_seq;
+        rs = send_delta_range(client, applied_seq);
+    }
+    if (!rs.is_ok()) return rs;
+    // Commands that reached this server before the hello and were ahead of the record run now,
+    // in the order they came, judged against the watermark.
+    std::deque<store::Bytes> parked = std::move(client.parked);
+    client.parked.clear();
+    for (const auto& body_bytes : parked) {
+        Status cs = handle_command(body_bytes);
+        if (!cs.is_ok()) return cs;
+    }
+    return Status::ok();
+}
+
+Status ServerSync::handle_watermark(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string client_id = r.str();
+    std::uint64_t client_epoch = r.u64();
+    std::uint64_t watermark = r.u64();
+    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed CommandWatermark");
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
+    auto it = clients_.find(client_id);
+    // Only for the epoch this server has a session on; a stale epoch's mark waits for its hello.
+    if (it == clients_.end() || !it->second.initialized || it->second.client_epoch != client_epoch) {
+        return Status::ok();
+    }
+    apply_watermark_unlocked(it->second, watermark);
+    return Status::ok();
 }
 
 Status ServerSync::handle_resync(store::ByteSpan body) {
@@ -588,6 +697,14 @@ Status ServerSync::handle_command(store::ByteSpan body) {
                 res.payload.assign(why.begin(), why.end());
             }
         }
+    } else if (cmd.cmd_seq > client.last_cmd_seq + 1 && !client.hello_seen) {
+        // The epoch was entered by a command, before its hello (sync.state and sync.cmd are not
+        // ordered against each other). The record may lag the window's watermark, so this is not
+        // known to be out of order: hold it unanswered and judge it once the hello's watermark is
+        // in (handle_hello). Past the bound it is dropped unanswered; the window resends its
+        // pending commands after its next hello.
+        if (client.parked.size() < opts_.max_parked_cmds_per_client) client.parked.emplace_back(body.begin(), body.end());
+        return Status::ok();
     } else if (cmd.cmd_seq > client.last_cmd_seq + 1) {
         res.accepted = false;
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
@@ -731,6 +848,7 @@ Status ServerSync::pump_channel(const std::string& ch) {
             case wire::MsgType::Command: hs = handle_command(body); break;
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body); break;
+            case wire::MsgType::CommandWatermark: hs = handle_watermark(body); break;
             case wire::MsgType::ServerHello:
             case wire::MsgType::SnapshotBegin:
             case wire::MsgType::SnapshotChunk:
@@ -827,6 +945,7 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
         ClientSession cs;
         cs.client_id = r.str();
         cs.initialized = true;
+        cs.hello_seen = true;  // a live session handed over: its window's state is exact here
         cs.stream_seq = r.u64();
         cs.scanned_seq = cs.stream_seq;
         cs.last_cmd_seq = r.u64();
@@ -888,6 +1007,7 @@ std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
     return it == clients_.end() ? 0 : it->second.last_cmd_seq;
 }
 std::size_t ServerSync::durable_dedup_records() const { std::lock_guard<std::mutex> g(mu_); return durable_dedup_.size(); }
+std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mutex> g(mu_); return dedup_cap_overflows_; }
 std::uint64_t ServerSync::executed_cmds() const { std::lock_guard<std::mutex> g(mu_); return executed_cmds_; }
 std::uint64_t ServerSync::deduped_cmds() const { std::lock_guard<std::mutex> g(mu_); return deduped_cmds_; }
 std::uint64_t ServerSync::snapshots_sent() const { std::lock_guard<std::mutex> g(mu_); return snapshots_sent_; }

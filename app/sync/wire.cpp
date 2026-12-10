@@ -52,6 +52,7 @@ Status MemoryChannelPair::Endpoint::receive(const std::string& channel, void* da
     if (!data && capacity > 0) return Status::make(Code::Refused, "null receive buffer");
     if (capacity == 0) return Status::ok();
     std::lock_guard<std::mutex> g(pair_.mu_);
+    if (server_side_ && pair_.held_w2s_.count(channel) > 0) return Status::ok();
     auto& m = server_side_ ? pair_.w2s_ : pair_.s2w_;
     auto it = m.find(channel);
     if (it == m.end() || it->second.available() == 0) return Status::ok();
@@ -180,7 +181,7 @@ Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store:
     }
     const std::uint8_t raw_type = r.u8();
     if (!r.ok() || raw_type < static_cast<std::uint8_t>(MsgType::WindowHello) ||
-        raw_type > static_cast<std::uint8_t>(MsgType::SyncError)) {
+        raw_type > static_cast<std::uint8_t>(MsgType::CommandWatermark)) {
         rx_buf.clear();
         return Status::make(Code::Failed, "invalid sync message type");
     }

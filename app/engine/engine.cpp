@@ -1471,7 +1471,9 @@ UnifiedWindowEngine::~UnifiedWindowEngine() = default;
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (open_) return Status{};
     if (sync_transport != nullptr) {
-        win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport);
+        sync::WindowOptions wopts;
+        wopts.client_id = cfg_.sync_client_id;
+        win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
         if (const auto st = win_sync_->send_hello(); !st.is_ok()) {
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }

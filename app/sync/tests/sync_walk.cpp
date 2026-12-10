@@ -23,8 +23,17 @@ private:
 
 store_ns::Bytes bytes_of(const std::string& s) { return store_ns::Bytes(s.begin(), s.end()); }
 
-bool verify_replica_matches(const store_ns::Store& store, const sync_ns::WindowSync& win) {
-    if (win.applied_seq() != store.seq()) return false;
+bool verify_replica_matches(store_ns::Store& store, const sync_ns::WindowSync& win) {
+    // Caught up: anything after applied_seq touches only the dedup kind, which is never streamed.
+    if (win.applied_seq() > store.seq()) return false;
+    if (win.applied_seq() < store.seq()) {
+        std::vector<store_ns::WatchEvent> evs;
+        if (store.poll_watches(win.applied_seq(), evs).is_ok()) {
+            for (const auto& ev : evs) {
+                if (ev.kind != sync_ns::kSyncDedupKind) return false;
+            }
+        }
+    }
     // Assert internal dedup state NEVER leaks into the window's replica or advertised kinds.
     if (!win.list(sync_ns::kSyncDedupKind).empty()) return false;
     if (win.kinds().count(sync_ns::kSyncDedupKind) > 0) return false;

@@ -91,6 +91,12 @@ public:
     void inject_server_to_window(const std::string& ch, store::ByteSpan bytes);
     void inject_window_to_server(const std::string& ch, store::ByteSpan bytes);
     void drop_channel_queues(const std::string& ch);
+    // Test hook: while held, the server reads nothing on this window->server channel (bytes queue),
+    // so a test can deliver sync.cmd before sync.state, as a real transport may.
+    void hold_window_to_server(const std::string& ch, bool held) {
+        std::lock_guard<std::mutex> g(mu_);
+        if (held) held_w2s_.insert(ch); else held_w2s_.erase(ch);
+    }
 
 private:
     class Endpoint final : public ChannelTransport {
@@ -118,6 +124,7 @@ private:
     std::size_t max_read_chunk_ = 0;
     std::map<std::string, ChannelRing> w2s_;
     std::map<std::string, ChannelRing> s2w_;
+    std::set<std::string> held_w2s_;
     Endpoint server_ep_{*this, true};
     Endpoint window_ep_{*this, false};
 };
@@ -168,11 +175,15 @@ struct ServerOptions {
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
     std::size_t max_cmd_history_per_client = 64;
     std::size_t max_spillover_acks_per_client = 4096;
-    // Durable dedup records kept, one per (client_id, client_epoch). A new epoch of a client_id
-    // supersedes that client_id's older epochs (a window instance without handover is a new
-    // process; the old one is gone). Past the cap, the record least recently written is dropped.
-    // 0 = no cap.
+    // Durable dedup records kept, one per (client_id, client_epoch). A record is erased only once
+    // it is drained: its window reported (by hello or CommandWatermark) a watermark at or above the
+    // record's last seq, so every outcome in it was delivered and none can be asked for again.
+    // A new epoch of a client_id erases that client_id's drained older records. Past the cap, the
+    // drained record least recently written goes; undrained records are never dropped, and when
+    // only undrained ones are left over the cap, dedup_cap_overflows() counts it. 0 = no cap.
     std::size_t max_durable_dedup_records = 256;
+    // Commands held per client while their epoch waits for its hello (see handle_command).
+    std::size_t max_parked_cmds_per_client = 1024;
     SyncObserver* observer = nullptr;
 };
 
@@ -182,6 +193,10 @@ public:
     // Returning a non-OK store::Status rolls back every write the handler made. The cmd_seq is still
     // consumed, with a definite CommandAck{accepted=false, code=Failed} recorded durably in its own
     // transaction, so a resend gets the same Failed answer and the window's next seq is in order.
+    // If that record cannot be written either, the seq is consumed in memory only: should the Failed
+    // ack then be lost and the server restart, the window's resend runs the handler again. Its store
+    // writes were rolled back, but anything the handler did outside the transaction (process state,
+    // calls out) happens twice, so a handler must keep such effects idempotent or inside the tx.
     using CommandHandler = std::function<store::Status(const SyncCommand&, store::Transaction&, CommandResult&)>;
 
     ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
@@ -205,6 +220,7 @@ public:
     std::uint64_t client_stream_seq(const std::string& client_id) const;
     std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
     std::size_t durable_dedup_records() const;
+    std::uint64_t dedup_cap_overflows() const;
     std::uint64_t executed_cmds() const;
     std::uint64_t deduped_cmds() const;
     std::uint64_t snapshots_sent() const;
@@ -221,7 +237,10 @@ private:
         std::uint64_t last_cmd_seq = 0;
         std::deque<CommandResult> recent_acks;
         std::deque<CommandResult> spillover_acks;
-        std::uint64_t touch = 0;  // logical clock of the last durable write, for the LRU cap
+        std::uint64_t touch = 0;    // logical clock of the last durable write, for the LRU cap
+        std::uint64_t drained = 0;  // highest watermark this epoch's window reported (durable)
+        bool hello_seen = false;    // this server has had a hello for this epoch
+        std::deque<store::Bytes> parked;  // commands ahead of last_cmd_seq + 1 before the hello
     };
 
     struct FrameBuf {
@@ -233,6 +252,8 @@ private:
     Status handle_hello(store::ByteSpan body);
     Status handle_command(store::ByteSpan body);
     Status handle_resync(store::ByteSpan body);
+    Status handle_watermark(store::ByteSpan body);
+    void apply_watermark_unlocked(ClientSession& client, std::uint64_t watermark);
     Status handle_blob_request(store::ByteSpan body);
     Status send_snapshot(ClientSession& client);
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
@@ -265,6 +286,7 @@ private:
     std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
     bool corrupt_dedup_unparseable_ = false;
     std::uint64_t touch_clock_ = 0;
+    std::uint64_t dedup_cap_overflows_ = 0;
     std::uint64_t active_conn_id_ = 1;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
@@ -277,7 +299,7 @@ private:
 };
 
 struct WindowOptions {
-    std::string client_id = "window-1";
+    std::string client_id;          // empty = a unique id for this WindowSync ("window-<epoch hex>")
     std::uint64_t client_epoch = 0; // 0 = auto-generate unique incarnation epoch per WindowSync
     SyncVersion version;
     SyncObserver* observer = nullptr;
@@ -297,6 +319,9 @@ public:
 
     std::uint64_t applied_seq() const;
     std::uint64_t client_epoch() const;
+    std::string client_id() const;
+    // Highest seq whose outcome this window has (every seq at or below it is done and never resent).
+    std::uint64_t acked_command_watermark() const;
     bool ready() const;
     Status last_error() const;
     std::optional<store::Record> get(const std::string& kind, const std::string& key) const;
@@ -353,6 +378,7 @@ private:
     void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
     Status send_hello_unlocked(bool force_resync);
     std::uint64_t acked_cmd_watermark_unlocked() const;
+    Status send_watermark_unlocked();
     Status flush_pending_commands();
     Status pump_channel(const std::string& ch);
     Status handle_server_hello(store::ByteSpan body);
@@ -375,6 +401,7 @@ private:
     std::uint64_t applied_seq_ = 0;
     std::uint64_t client_epoch_ = 0;
     std::uint64_t next_cmd_seq_ = 0;
+    std::uint64_t reported_watermark_ = 0;
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;
     std::map<std::string, store::SchemaVersion> kinds_;

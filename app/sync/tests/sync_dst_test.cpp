@@ -60,6 +60,20 @@ void converge(sync_ns::ServerSync& srv, sync_ns::WindowSync& win) {
     }
 }
 
+// Caught up: anything after applied_seq touches only the dedup kind, which is never streamed
+// (a command's drained mark is such a transaction).
+bool caught_up(nexus::app::store::Store& store, const sync_ns::WindowSync& win) {
+    const std::uint64_t applied = win.applied_seq();
+    if (applied == store.seq()) return true;
+    if (applied > store.seq()) return false;
+    std::vector<nexus::app::store::WatchEvent> evs;
+    if (!store.poll_watches(applied, evs).is_ok()) return false;
+    for (const auto& ev : evs) {
+        if (ev.kind != sync_ns::kSyncDedupKind) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -264,8 +278,8 @@ int main(int argc, char** argv) {
 
             converge(*srv, *win);
 
-            // Invariant 1: Replica sequence converges to store sequence.
-            CHECK(win->applied_seq() == store->seq());
+            // Invariant 1: Replica sequence converges to store sequence (dedup-only tail excepted).
+            CHECK(caught_up(*store, *win));
 
             // Invariant 2 (R239): Whenever any pending wait is active, cursor look MUST be Pulse (never Grey!).
             const bool any_wait = in.open_turn || in.child_agents > 0 || has_own || has_ssh || has_wake || !in.goal.empty();

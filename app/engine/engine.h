@@ -55,6 +55,9 @@ struct EngineConfig {
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
     float scale = 1.0f;
+    // This window's sync client_id: unique per window, so two windows on one server never share
+    // a command-dedup lineage. Empty: WindowSync makes one unique to this window instance.
+    std::string sync_client_id;
 };
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).

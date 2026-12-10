@@ -24,6 +24,9 @@ enum class MsgType : std::uint8_t {
     BlobRequest = 10,
     BlobChunk = 11,
     SyncError = 12,
+    // window -> server: client_id, client_epoch, acked watermark. Lets the server mark a dedup
+    // record drained without waiting for a reconnect.
+    CommandWatermark = 13,
 };
 
 struct FrameHeader {

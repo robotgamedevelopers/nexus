@@ -29,6 +29,21 @@ void fail_at(const char* expr, int line) {
 store_ns::Bytes bytes_of(const std::string& s) { return store_ns::Bytes(s.begin(), s.end()); }
 std::string str_of(const store_ns::Bytes& b) { return std::string(b.begin(), b.end()); }
 
+
+// Caught up: every transaction after the window's applied_seq touches only the dedup kind, which
+// is never streamed (a command's drained mark is such a transaction).
+bool caught_up(store_ns::Store& store, const sync_ns::WindowSync& win) {
+    const std::uint64_t applied = win.applied_seq();
+    if (applied == store.seq()) return true;
+    if (applied > store.seq()) return false;
+    std::vector<store_ns::WatchEvent> evs;
+    if (!store.poll_watches(applied, evs).is_ok()) return false;
+    for (const auto& ev : evs) {
+        if (ev.kind != sync_ns::kSyncDedupKind) return false;
+    }
+    return true;
+}
+
 void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
     for (int i = 0; i < rounds; ++i) {
         CHECK(win.tick().is_ok());
@@ -276,7 +291,7 @@ void test_handover_zero_resync_and_idempotent_commands() {
     channels.set_outage(false);
 
     pump(*srv, *win);
-    CHECK(win->applied_seq() == store->seq());
+    CHECK(caught_up(*store, *win));
     CHECK(srv->snapshots_sent() == pre_swap_snaps);  // Zero full snapshot resync across Engine swap!
     CHECK(real_executions == 2);
     CHECK(win->pending_command_count() == 0);
@@ -1940,6 +1955,204 @@ void test_dedup_records_capped_least_recently_written() {
     srv->stop();
 }
 
+// Round 5 review, finding 1: a command that reaches the server before the reconnect hello must
+// not enter the epoch in a way that hides the hello's watermark. Reviewer's repro, no restart:
+// window B (same client_id, new epoch) supersedes A's record, then A reconnects and sends.
+void review_r1_cmd_before_hello_wedges() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r1-before-hello", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    int executions = 0;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        ++executions;
+        auto pst = tx.put("cmds", std::to_string(executions) + ":" + std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions aopt;
+    aopt.client_id = "window-1";
+    aopt.client_epoch = 1001;
+    sync_ns::WindowSync a(channels.window_side(), aopt);
+    pump(srv, a);
+    CHECK(a.send_command("op", bytes_of("a1"), nullptr).is_ok());
+    CHECK(a.send_command("op", bytes_of("a2"), nullptr).is_ok());
+    pump(srv, a);
+    CHECK(a.take_command_results().size() == 2);
+    {
+        sync_ns::WindowOptions bopt;
+        bopt.client_id = "window-1";
+        bopt.client_epoch = 2002;
+        sync_ns::WindowSync b(channels.window_side(), bopt);
+        pump(srv, b);
+        CHECK(b.send_command("op", bytes_of("b1"), nullptr).is_ok());
+        pump(srv, b);
+        CHECK(b.take_command_results().size() == 1);
+    }
+    a.on_link_reconnected();
+    std::uint64_t seq = 0;
+    CHECK(a.send_command("op", bytes_of("a3"), &seq).is_ok());
+    CHECK(seq == 3);
+    CHECK(srv.tick().is_ok());
+    pump(srv, a);
+    CHECK(a.send_command("op", bytes_of("a4"), &seq).is_ok());
+    pump(srv, a);
+    auto acks = a.take_command_results();
+    CHECK(acks.size() == 2);
+    for (const auto& r : acks) CHECK(r.accepted && r.code == 0u);
+    CHECK(acks[0].cmd_seq == 3 && acks[1].cmd_seq == 4);
+    CHECK(a.pending_command_count() == 0);
+    CHECK(executions == 5);
+    srv.stop();
+}
+
+// Round 5 review, finding 2: superseding an epoch must never erase a record its window has not
+// drained. Reviewer's repro: A's a2 runs but its ack is lost, B (same client_id) runs b1, A
+// reconnects: a2 must not run again.
+void review_r2_superseded_rerun() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r2-supersede", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    std::vector<std::string> ran;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        ran.push_back(str_of(cmd.payload));
+        auto pst = tx.put("cmds", std::to_string(ran.size()), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions aopt;
+    aopt.client_id = "window-1";
+    aopt.client_epoch = 1001;
+    sync_ns::WindowSync a(channels.window_side(), aopt);
+    pump(srv, a);
+    CHECK(a.send_command("op", bytes_of("a1"), nullptr).is_ok());
+    pump(srv, a);
+    CHECK(a.take_command_results().size() == 1);
+    CHECK(a.send_command("op", bytes_of("a2"), nullptr).is_ok());
+    CHECK(srv.tick().is_ok());
+    CHECK(ran.size() == 2);
+    channels.drop_channel_queues(sync_ns::kChannelCmd);  // a2's ack is lost
+    {
+        sync_ns::WindowOptions bopt;
+        bopt.client_id = "window-1";
+        bopt.client_epoch = 2002;
+        sync_ns::WindowSync b(channels.window_side(), bopt);
+        pump(srv, b);
+        CHECK(b.send_command("op", bytes_of("b1"), nullptr).is_ok());
+        pump(srv, b);
+        CHECK(b.take_command_results().size() == 1);
+    }
+    a.on_link_reconnected();
+    pump(srv, a);
+    CHECK((ran == std::vector<std::string>{"a1", "a2", "b1"}));
+    auto acks = a.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 2 && acks[0].accepted);
+    CHECK(a.pending_command_count() == 0);
+    srv.stop();
+}
+
+// Finding 1, server side: sync.cmd read before sync.state. A command ahead of a record that lags
+// the window is held unanswered until the hello, then runs; never OutOfOrder.
+void test_cmd_read_before_hello_is_held_then_runs() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "cmd-before-hello", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    int executions = 0;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        ++executions;
+        auto pst = tx.put("cmds", std::to_string(executions) + ":" + std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowOptions aopt;
+    aopt.client_id = "shared";
+    aopt.client_epoch = 1001;
+    sync_ns::WindowSync a(channels.window_side(), aopt);
+    pump(srv, a);
+    CHECK(a.send_command("op", bytes_of("a1"), nullptr).is_ok());
+    CHECK(a.send_command("op", bytes_of("a2"), nullptr).is_ok());
+    pump(srv, a);
+    CHECK(a.take_command_results().size() == 2);
+    {
+        // A drained its record (watermark 2), so B's command erases it: A's durable record is gone.
+        sync_ns::WindowOptions bopt;
+        bopt.client_id = "shared";
+        bopt.client_epoch = 2002;
+        sync_ns::WindowSync b(channels.window_side(), bopt);
+        pump(srv, b);
+        CHECK(b.send_command("op", bytes_of("b1"), nullptr).is_ok());
+        pump(srv, b);
+    }
+    CHECK(!store->get(sync_ns::kSyncDedupKind, "shared#1001").has_value());
+    a.on_link_reconnected();
+    std::uint64_t seq = 0;
+    CHECK(a.send_command("op", bytes_of("a3"), &seq).is_ok());
+    CHECK(seq == 3);
+    channels.hold_window_to_server(sync_ns::kChannelState, true);
+    CHECK(a.tick().is_ok());   // hello (held on sync.state) then a3 on sync.cmd
+    CHECK(srv.tick().is_ok());  // reads a3 alone: no record, no hello yet
+    CHECK(executions == 3);
+    CHECK(a.tick().is_ok());
+    CHECK(a.take_command_results().empty());  // held, not answered OutOfOrder
+    channels.hold_window_to_server(sync_ns::kChannelState, false);
+    pump(srv, a);
+    CHECK(executions == 4);
+    auto acks = a.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 3 && acks[0].accepted);
+    CHECK(srv.client_last_cmd_seq("shared") == 3);
+    srv.stop();
+}
+
+// Finding 2, cap: undrained records are never evicted; the overflow is flagged instead.
+void test_dedup_cap_never_drops_undrained() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "dedup-undrained", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerOptions sopt;
+    sopt.max_durable_dedup_records = 2;
+    sync_ns::ServerSync srv(*store, channels.server_side(), sopt);
+    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        auto pst = tx.put("cmds", cmd.client_id, cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    for (int i = 0; i < 3; ++i) {
+        srv.unbind_connection(1);
+        sync_ns::WindowOptions wopt;
+        wopt.client_id = "u" + std::to_string(i);
+        sync_ns::WindowSync win(channels.window_side(), wopt);
+        pump(srv, win);
+        CHECK(win.send_command("op", bytes_of("x"), nullptr).is_ok());
+        CHECK(srv.tick().is_ok());  // runs; the window never reads its ack, so never drains
+        channels.drop_channel_queues(sync_ns::kChannelCmd);
+    }
+    CHECK(store->list(sync_ns::kSyncDedupKind).size() == 3);
+    CHECK(srv.dedup_cap_overflows() >= 1);
+    srv.stop();
+}
+
+void test_window_client_id_unique_by_default() {
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::WindowSync w1(ch.window_side());
+    sync_ns::WindowSync w2(ch.window_side());
+    CHECK(!w1.client_id().empty() && w1.client_id().rfind("window-", 0) == 0);
+    CHECK(w1.client_id() != w2.client_id());
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -1973,6 +2186,11 @@ int main(int argc, char** argv) {
         test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed();
         test_dedup_records_superseded_by_new_epoch();
         test_dedup_records_capped_least_recently_written();
+        review_r1_cmd_before_hello_wedges();
+        review_r2_superseded_rerun();
+        test_cmd_read_before_hello_is_held_then_runs();
+        test_dedup_cap_never_drops_undrained();
+        test_window_client_id_unique_by_default();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

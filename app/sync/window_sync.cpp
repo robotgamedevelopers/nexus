@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <random>
 
 namespace nexus::app::sync {
@@ -113,7 +114,23 @@ std::uint64_t next_window_epoch() {
 WindowSync::WindowSync(ChannelTransport& transport, WindowOptions opts)
     : transport_(transport), opts_(std::move(opts)),
       client_epoch_(opts_.client_epoch != 0 ? opts_.client_epoch : next_window_epoch()) {
+    if (opts_.client_id.empty()) {
+        // A unique id per WindowSync: windows never share a dedup lineage on the server.
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "window-%016llx", static_cast<unsigned long long>(client_epoch_));
+        opts_.client_id = buf;
+    }
     init_scratch_unlocked();
+}
+
+std::string WindowSync::client_id() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return opts_.client_id;
+}
+
+std::uint64_t WindowSync::acked_command_watermark() const {
+    std::lock_guard<std::mutex> g(mu_);
+    return acked_cmd_watermark_unlocked();
 }
 
 std::uint64_t WindowSync::client_epoch() const {
@@ -153,8 +170,24 @@ Status WindowSync::send_hello_unlocked(bool force_resync) {
     Status s = transport_.send(kChannelState, frame.data(), frame.size());
     if (s.is_ok()) {
         needs_hello_ = false;
+        reported_watermark_ = acked_cmd_watermark_unlocked();
         observe(SyncStep::SendHello, applied_seq_, next_cmd_seq_, force_resync ? 1 : 0);
     }
+    return s;
+}
+
+// Tell the server the watermark moved, so it can count this epoch's record drained (and trim it)
+// without waiting for a reconnect. Sent from tick() after acks land; never before the hello.
+Status WindowSync::send_watermark_unlocked() {
+    const std::uint64_t wm = acked_cmd_watermark_unlocked();
+    if (needs_hello_ || wm <= reported_watermark_) return Status::ok();
+    store::Writer w;
+    w.str(opts_.client_id);
+    w.u64(client_epoch_);
+    w.u64(wm);
+    store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::CommandWatermark, w.out());
+    Status s = transport_.send(kChannelCmd, frame.data(), frame.size());
+    if (s.is_ok()) reported_watermark_ = wm;
     return s;
 }
 
@@ -175,6 +208,9 @@ Status WindowSync::send_command(const std::string& name, store::ByteSpan payload
 }
 
 Status WindowSync::flush_pending_commands() {
+    // Nothing goes out ahead of the hello: the hello carries the watermark the server judges
+    // these seqs against. They wait, unsent, for tick() to send the hello first.
+    if (needs_hello_) return Status::ok();
     for (auto& cmd : pending_cmds_) {
         if (cmd.sent) continue;
         store::Writer w;
@@ -492,6 +528,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::Command:
             case wire::MsgType::ResyncRequest:
             case wire::MsgType::BlobRequest:
+            case wire::MsgType::CommandWatermark:
                 hs = Status::make(Code::Refused, "unexpected server message type");
                 break;
         }
@@ -517,6 +554,7 @@ Status WindowSync::tick() {
         if (final_status.is_ok()) final_status = pump_channel(ch_state_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
+        if (final_status.is_ok()) final_status = send_watermark_unlocked();
         if (!queued_watches_.empty()) {
             to_dispatch = std::move(queued_watches_);
             queued_watches_.clear();
