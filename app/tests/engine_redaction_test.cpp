@@ -556,7 +556,7 @@ void test_driver_turn_stream_redaction() {
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
 
     // Turn 1: stream chunk-split registered + live + Bearer JWT + PEM secrets, then normal Done.
-    CHECK(eng.drivers().submit_prompt("s-drv", "go").is_ok());
+    CHECK(eng.drivers().submit_prompt("s-drv", "go", nullptr, false).is_ok());
     const std::vector<std::string> chunks = {
         "start mk_driver_spl",
         "it_secret_778899 mid mk_driver_li",
@@ -612,7 +612,7 @@ void test_driver_turn_stream_redaction() {
     CHECK(raw_store.find("clean_trailer_ok") != std::string::npos);
 
     // Turn 2: crash mid-turn with split secret + clean trailer -> crash path flushes & scrubs tail!
-    CHECK(eng.drivers().submit_prompt("s-drv", "crash-turn").is_ok());
+    CHECK(eng.drivers().submit_prompt("s-drv", "crash-turn", nullptr, false).is_ok());
     {
         drv::proto::Text t1;
         t1.turn = 2;
@@ -672,8 +672,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
 
     // 1. UserPrompt + queued prompt must be scrubbed before persisting
-    CHECK(eng.drivers().submit_prompt("s-meta", "please check " + reg_secret + " now").is_ok());
-    CHECK(eng.drivers().submit_prompt("s-meta", "queued secret " + live_secret + " later").is_ok());
+    CHECK(eng.drivers().submit_prompt("s-meta", "please check " + reg_secret + " now", nullptr, false).is_ok());
+    CHECK(eng.drivers().submit_prompt("s-meta", "queued secret " + live_secret + " later", nullptr, false).is_ok());
 
     // 2. Metadata & mid-turn notices: mcp_wait_tool, append_mid_turn_notice, submit_user_command
     CHECK(eng.drivers().begin_mcp_wait("s-meta", "call-1", "tool_" + live_secret).is_ok());
