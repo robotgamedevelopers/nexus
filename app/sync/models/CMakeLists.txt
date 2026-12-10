@@ -34,9 +34,13 @@ function(app_sync_tlc name module cfg expect)
     set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
-# Per PR: one key, two transactions, no swap (the command properties do not depend on the store's
-# dimensions). The full store configuration runs in the nightly, which has no time limit.
+# Per PR, two small configurations within the usual limit: AppSync.cfg checks the command half
+# (two seqs, two epochs, a failure, a restart, a take) over a one-transaction store, and
+# AppSyncStore.cfg the store half (two transactions, a compaction, a swap) with no commands. The
+# two halves share only the wires a reconnect clears. AppSyncFull.cfg, both at once with two keys
+# and three transactions, runs in the nightly, which has no time limit.
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
+app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
 set_property(TEST app_sync_tlc_model_full APPEND PROPERTY LABELS nightly)
 set_tests_properties(app_sync_tlc_model_full PROPERTIES TIMEOUT 0)
