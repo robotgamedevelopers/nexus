@@ -2567,6 +2567,153 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 } // namespace
 
+
+void test_h3_large_prompt_and_write_failure_rollback() {
+    // 1. Real PosixProcessHost: a 1.5 MiB prompt (e.g. >780 KB pasted image in base64) MUST succeed
+    //    instead of failing at 1 MiB and wedging open_turn forever.
+#if !defined(_WIN32)
+    {
+        TempDir sink_tmp("h3_sink");
+        const fs::path sink_sh = sink_tmp.path / "sink.sh";
+        {
+            std::ofstream f(sink_sh);
+            f << "#!/bin/sh\ncat >/dev/null\n";
+        }
+        ::chmod(sink_sh.c_str(), 0755);
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-large", st::OpenOptions{}, store).is_ok());
+        auto host = make_posix_process_host();
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, *host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-large";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        cfg.binary = sink_sh.string();
+        cfg.account_home = sink_tmp.path.string();
+        cfg.project_dir = sink_tmp.path.string();
+        cfg.include_project_tools = false;
+        cfg.admin = true;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        const std::string big_prompt(1536u * 1024u, 'A');
+        std::uint64_t turn = 0;
+        const Status sr = mgr->submit_prompt("h3-large", big_prompt, &turn);
+        CHECK(sr.is_ok());
+        CHECK(turn == 1);
+        const auto snap = mgr->session("h3-large");
+        CHECK(snap != nullptr && snap->open_turn == 1);
+    }
+
+    // 2a. Over-cap (>16 MiB) prompt over PosixProcessHost MUST fail cleanly AND leave open_turn == 0
+    //     so the very next normal prompt succeeds immediately!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-overcap", st::OpenOptions{}, store).is_ok());
+        auto host = make_posix_process_host();
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, *host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-overcap";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Antigravity;
+        TempDir oc_tmp("h3_oc");
+        const fs::path oc_sink = oc_tmp.path / "sink.sh";
+        {
+            std::ofstream f(oc_sink);
+            f << "#!/bin/sh\ncat >/dev/null\n";
+        }
+        ::chmod(oc_sink.c_str(), 0755);
+        cfg.binary = oc_sink.string();
+        cfg.account_home = oc_tmp.path.string();
+        cfg.project_dir = oc_tmp.path.string();
+        cfg.include_project_tools = false;
+        cfg.admin = true;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        const std::string huge_prompt(17u * 1024u * 1024u, 'B');
+        std::uint64_t turn = 99;
+        const Status bad = mgr->submit_prompt("h3-overcap", huge_prompt, &turn);
+        CHECK(!bad.is_ok());
+        const auto snap_after_bad = mgr->session("h3-overcap");
+        CHECK(snap_after_bad != nullptr && snap_after_bad->open_turn == 0);
+        CHECK(snap_after_bad->transcript.empty());
+
+        std::uint64_t ok_turn = 0;
+        const Status ok = mgr->submit_prompt("h3-overcap", "hello after oversize", &ok_turn);
+        CHECK(ok.is_ok());
+        CHECK(ok_turn == 1);
+        const auto snap_after_ok = mgr->session("h3-overcap");
+        CHECK(snap_after_ok != nullptr && snap_after_ok->open_turn == 1);
+    }
+#endif
+
+    // 2b. Failing write_line (broken pipe / OS error) MUST roll back open_turn to 0 and not wedge!
+    {
+        class FailingWriteHandle final : public ProcessHandle {
+        public:
+            bool fail_write = true;
+            Status write_line(std::string_view) override {
+                return fail_write ? Status::failed("simulated EPIPE") : Status::ok();
+            }
+            Status close_stdin() override { return Status::ok(); }
+            Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
+                lines_out.clear();
+                eof_out = false;
+                return Status::ok();
+            }
+            ProcessExit poll_exit() override { return {}; }
+            Status terminate(bool) override { return Status::ok(); }
+            std::int64_t pid() const override { return 4242; }
+        };
+        class FailingWriteHost final : public ProcessHost {
+        public:
+            FailingWriteHandle* last = nullptr;
+            Status spawn(const HarnessLaunchSpec&, const std::vector<int>&,
+                         std::unique_ptr<ProcessHandle>& out) override {
+                auto h = std::make_unique<FailingWriteHandle>();
+                last = h.get();
+                out = std::move(h);
+                return Status::ok();
+            }
+        };
+
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "/h3-write-fail", st::OpenOptions{}, store).is_ok());
+        FailingWriteHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "srv-h3", "/state", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "h3-wf";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("h3-wf").is_ok());
+
+        std::uint64_t turn = 99;
+        const Status bad = mgr->submit_prompt("h3-wf", "prompt into dead pipe", &turn);
+        CHECK(!bad.is_ok());
+        const auto snap = mgr->session("h3-wf");
+        CHECK(snap != nullptr && snap->open_turn == 0);
+        CHECK(snap->transcript.empty());
+
+        host.last->fail_write = false;
+        std::uint64_t ok_turn = 0;
+        CHECK(mgr->submit_prompt("h3-wf", "recovered prompt", &ok_turn).is_ok());
+        CHECK(ok_turn == 1);
+        CHECK(mgr->session("h3-wf")->open_turn == 1);
+    }
+    std::printf("  [PASS] test_h3_large_prompt_and_write_failure_rollback\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -2601,6 +2748,7 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_h3_large_prompt_and_write_failure_rollback();
     }
 
     CHECK(g_checks.load() > 0);

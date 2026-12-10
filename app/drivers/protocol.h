@@ -22,6 +22,8 @@ inline constexpr std::string_view kFeatureCheck = "check";
 inline constexpr std::string_view kReadyKind = "ready";
 
 inline constexpr std::size_t kMaxLineBytes = 1u << 20;
+// Outbound prompt-line cap (driver stdin): allows multi-MB pasted images in base64 while staying bounded.
+inline constexpr std::size_t kMaxWriteLineBytes = 16u << 20;
 inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
 inline constexpr std::uint64_t kMaxTurn = kMaxInteger;
 inline constexpr std::size_t kMaxChildLabel = 480;

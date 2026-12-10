@@ -17,6 +17,7 @@ public:
 
     Status write_line(std::string_view line) override {
         if (exited_) return Status::failed("mock process already exited");
+        if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
         if (on_write_) {
             for (auto& reply : on_write_(line)) {
                 pending_lines_.push_back(std::move(reply));

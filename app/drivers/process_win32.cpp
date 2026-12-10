@@ -136,7 +136,7 @@ public:
 
     Status write_line(std::string_view line) override {
         if (in_wr_ == INVALID_HANDLE_VALUE) return Status::failed("driver stdin closed");
-        if (line.size() > proto::kMaxLineBytes) return Status::refused("line exceeds kMaxLineBytes");
+        if (line.size() > proto::kMaxWriteLineBytes) return Status::refused("line exceeds kMaxWriteLineBytes");
         std::string framed(line);
         framed.push_back('\n');
         std::size_t off = 0;

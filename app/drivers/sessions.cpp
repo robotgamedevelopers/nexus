@@ -491,12 +491,36 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.return_owed > 0) {
         const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
         full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
-        rt.snap.return_carried = true;
-        ++rt.snap.return_sent_count;
     }
     full_prompt += prompt;
 
-    const std::uint64_t turn = rt.snap.next_turn++;
+    const std::uint64_t turn = rt.snap.next_turn;
+    const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
+    std::string line;
+    if (rt.snap.config.harness == Harness::Mock) {
+        line = proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
+    } else {
+        line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id,
+                                             full_prompt, rt.snap.config.model, rt.snap.config.effort);
+    }
+    if (line.size() > proto::kMaxWriteLineBytes) {
+        return Status::refused("prompt line exceeds kMaxWriteLineBytes");
+    }
+
+    const SessionSnapshot prev_snap = rt.snap;
+    const std::uint64_t prev_req_id = rt.next_req_id;
+    auto rollback_turn = [&]() {
+        rt.snap = prev_snap;
+        rt.next_req_id = prev_req_id;
+        (void)persist_session(rt.snap);
+    };
+
+    if (rt.snap.return_owed > 0) {
+        rt.snap.return_carried = true;
+        ++rt.snap.return_sent_count;
+    }
+    ++rt.snap.next_turn;
+    if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
     rt.snap.open_turn = turn;
     rt.snap.open_turn_is_peer = is_peer;
     rt.snap.open_turn_is_wake = is_wake;
@@ -511,7 +535,6 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.mcp_wait_active = false;
     rt.snap.mcp_wait_nonce.clear();
     rt.snap.mcp_wait_tool.clear();
-    const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id++;
     rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
     rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     rt.adapter->begin_turn_context(p0_req_id, full_prompt, is_wake, is_peer, now_ms);
@@ -522,17 +545,17 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (is_wake) rt.snap.wake_pending = false;
 
     Status ps = persist_session(rt.snap);
-    if (!ps.is_ok()) return ps;
-
-    std::string line;
-    if (rt.snap.config.harness == Harness::Mock) {
-        line = proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
-    } else {
-        line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id,
-                                             full_prompt, rt.snap.config.model, rt.snap.config.effort);
+    if (!ps.is_ok()) {
+        rt.snap = prev_snap;
+        rt.next_req_id = prev_req_id;
+        return ps;
     }
+
     Status ws = rt.proc->write_line(line);
-    if (!ws.is_ok()) return ws;
+    if (!ws.is_ok()) {
+        rollback_turn();
+        return ws;
+    }
 
     if (turn_out) *turn_out = turn;
     return Status::ok();
