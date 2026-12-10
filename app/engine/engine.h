@@ -107,6 +107,7 @@ public:
     vault::VaultStore& vault() noexcept { return *vault_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
     jobs::JobManager& jobs() noexcept { return *job_mgr_; }
