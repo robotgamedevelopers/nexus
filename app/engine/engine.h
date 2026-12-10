@@ -46,6 +46,7 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    std::vector<std::pair<std::string, std::string>> initial_grants;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
     float scale = 1.0f;
@@ -113,6 +114,11 @@ public:
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Game commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+
+    // Authoritative fail-closed capability grants persisted in A2 Store (kind "engine_grant").
+    [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
 
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
