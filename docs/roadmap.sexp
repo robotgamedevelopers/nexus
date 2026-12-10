@@ -22,6 +22,7 @@
      ("fa-restart-notice" "The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy)")
      ("fa-sent-time" "Every delivered message carries its send time (Emma; PR 556)")
      ("fa-backlog" "A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566)")
+     ("fa-person-latest" "A person's newest message is never answered a turn late: one that lands during a turn is shown before the AI answers, and every message carries a per-sender sequence number beside its send time (Glenn, Aurora; 2026-12-07)")
      ("fa-durable" "A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567)")
      ("fa-memory" "An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558)")
      ("fa-memory-others" "The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses)")
@@ -71,7 +72,7 @@
      ("fa-prefix-once" "done" "t-fa-prefix-once")
      ("fa-restart-notice" "done" "t-fa-restart-notice")
      ("fa-sent-time" "done" "t-fa-sent-time")
-     ("fa-backlog" "done" "t-fa-backlog")
+     ("fa-backlog" "done" "t-fa-backlog") ("fa-person-latest" "done" "t-fa-person-latest")
      ("fa-durable" "done" "t-fa-durable")
      ("fa-memory" "done" "t-fa-memory")
      ("fa-memory-others" "done" "t-fa-memory-others")
@@ -132,6 +133,8 @@
    :evidence ("tests/store/durable_test.cpp: ctest -R durable_unit_bus_sent_time"))
   (:id "t-fa-backlog" :type :task :title "A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR" :state :done
    :evidence ("tests/server/supervisor_test.cpp testBusBacklog: ctest -R supervisor_unit_bus_backlog" "tests/server/bus_mail_walk.cpp, models/BusMail.tla: tlc_bus_mail*"))
+  (:id "t-fa-person-latest" :type :task :title "A person's newest message is never answered a turn late: one that lands during a turn is shown" :state :todo
+   :note "Observed by Glenn and Aurora, 2026-12-07: Glenn set Aurora's effort to medium, then corrected it (you are high now; you were set to minimal) while Aurora's turn was running; Aurora's reply answered the medium message, and the correction only reached her on the next turn, so she answered one message behind until Glenn asked which message she had last seen. A message from the person that lands during a turn must be shown before the AI answers (or the answer must wait for it), and every delivered message should carry a per-sender sequence number beside its send time so an AI can tell, and say, exactly which message it has seen most recently. Measure: a conformance case on every harness - two messages from the person sent back to back during a long turn; the AI's first answer must address the second, or name that it has only seen the first.")
   (:id "t-fa-durable" :type :task :title "A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its" :state :done
    :evidence ("tests/store/durable_test.cpp: ctest -R durable_unit_native_bus_held" "drivers/claude/test/unit/driver.test.ts: nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave" "drivers/rpc/test_driver.py: test_delivery_takes_the_sent_id" "models/BusMail.tla: tlc_bus_mail*"))
   (:id "t-fa-memory" :type :task :title "An AI's memory is one directory that belongs to the AI and loads at every start, whatever account" :state :done
