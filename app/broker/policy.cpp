@@ -427,9 +427,8 @@ bool ssh_copy_rel_forbidden(std::string_view rel) {
     for (std::size_t i = 0; i < comps.size(); ++i) {
         const std::string& c = comps[i];
         if (c.empty() || c == "." || c == "..") return true;
-        // game/ and policy/ hold the Starlark the engine reloads and runs (game/{prelude,policy,tools,...}/*.star).
         if (c == ".git" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" || c == ".nexus" ||
-            c == "vault" || c == "game" || c == "policy") {
+            c == "vault") {
             return true;
         }
         if (c == ".config" && i + 1 < comps.size() && (comps[i + 1] == "nova-bus" || comps[i + 1] == "nova-secrets")) {
@@ -470,6 +469,43 @@ bool ssh_copy_place(const std::string& canon_target, const std::vector<std::stri
     return true;
 }
 
+// The canonical form of a fenced path: realpath / the final path where it exists, else the path as given (normalised
+// separators, no trailing separator), so a tree not yet made is still fenced.
+std::string ssh_copy_fence_canon(const std::string& p) {
+    std::string out;
+#if !defined(_WIN32)
+    char buf[PATH_MAX];
+    if (::realpath(p.c_str(), buf) != nullptr) out = buf;
+#else
+    std::error_code ec;
+    const std::filesystem::path c = std::filesystem::canonical(std::filesystem::u8path(p), ec);
+    if (!ec) out = c.u8string();
+#endif
+    if (out.empty()) out = p;
+    for (char& c : out) if (c == '\\') c = '/';
+    if (out.rfind("//?/", 0) == 0) out = out.substr(4);
+    while (out.size() > 1 && out.back() == '/') out.pop_back();
+    return to_lower(out);
+}
+
+// A root is fenced off when it overlaps a protected tree (either contains the other), compared by canonical path and
+// without case; the only pass is a root inside the exempt dir, where the exempt dir itself lies inside that tree.
+bool ssh_copy_root_fenced(const std::string& canon_root, const SshCopyFence& fence) {
+    std::string r = canon_root;
+    for (char& c : r) if (c == '\\') c = '/';
+    while (r.size() > 1 && r.back() == '/') r.pop_back();
+    r = to_lower(r);
+    const std::string e = fence.exempt.empty() ? std::string() : ssh_copy_fence_canon(fence.exempt);
+    for (const std::string& raw : fence.protected_trees) {
+        if (raw.empty()) continue;
+        const std::string p = ssh_copy_fence_canon(raw);
+        if (!under_dir_prefix(r, p) && !under_dir_prefix(p, r)) continue;
+        if (!e.empty() && e != p && under_dir_prefix(e, p) && under_dir_prefix(r, e)) continue;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller) {
@@ -486,8 +522,16 @@ std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const Ca
     return roots;
 }
 
+SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller) {
+    SshCopyFence f;
+    f.protected_trees = dir.protected_trees;
+    const std::vector<SshCopyRoot> roots = ssh_copy_roots_for(dir, caller);
+    if (!dir.ai_work_root_base.empty() && !roots.empty() && roots.front().write) f.exempt = roots.front().path;
+    return f;
+}
+
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
-                                  SshCopyLocalTarget& out, std::string& why) {
+                                  SshCopyLocalTarget& out, std::string& why, const SshCopyFence& fence) {
     why.clear();
     out = SshCopyLocalTarget{};
     // Only the roots that grant this copy's access take part: a read-only root is never a copy_from destination.
@@ -526,7 +570,10 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
         char rbuf[PATH_MAX];
         if (::realpath(r.c_str(), rbuf) == nullptr) continue;
         struct stat rst {};
-        if (::stat(rbuf, &rst) != 0 || !S_ISDIR(rst.st_mode) || ssh_copy_root_too_broad(rbuf)) continue;
+        if (::stat(rbuf, &rst) != 0 || !S_ISDIR(rst.st_mode) || ssh_copy_root_too_broad(rbuf) ||
+            ssh_copy_root_fenced(rbuf, fence)) {
+            continue;
+        }
         if (i == 0) first_root = rbuf;
         canon_roots.emplace_back(rbuf);
     }
@@ -626,7 +673,10 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, 
     for (std::size_t i = 0; i < allowed_roots.size(); ++i) {
         const std::string& r = allowed_roots[i];
         std::string cr;
-        if (r.empty() || !canon_existing(r, true, cr) || ssh_copy_root_too_broad(cr)) continue;
+        if (r.empty() || !canon_existing(r, true, cr) || ssh_copy_root_too_broad(cr) ||
+            ssh_copy_root_fenced(cr, fence)) {
+            continue;
+        }
         if (i == 0) first_root = cr;
         canon_roots.push_back(std::move(cr));
     }

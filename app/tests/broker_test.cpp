@@ -1666,8 +1666,8 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     CHECK(validate_ssh_copy_local_path(base + "/repo/shared.txt", true, roots, t, why));
     CHECK(t.root == base + "/repo");
 
-    // Second review of #1281, finding 1: copy_from never writes a shared root, and game/ and policy/ are refused
-    // anywhere, so no AI can plant <repo_root>/game/policy/*.star for the engine to reload and run.
+    // Second review of #1281, finding 1: copy_from never writes a shared root, so no AI can plant
+    // <repo_root>/game/policy/*.star for the engine to reload and run, or write the human's checkout.
     fs::create_directories(base + "/repo/game/policy");
     fs::create_directories(base + "/repo/src");
     fs::create_directories(base + "/repo/policy");
@@ -1675,11 +1675,10 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, roots, t, why));
     CHECK(why.find("escapes") != std::string::npos);  // no writable root holds it
     CHECK(!validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, roots, t, why));
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, roots, t, why));
-    CHECK(why.find("floor") != std::string::npos);
     // Reversed witness: the a5a64482 wiring made repo_root a root for both directions, and that writes the checkout.
     const std::vector<SshCopyRoot> old_wiring = {SshCopyRoot{base + "/repo", true, true}};
     CHECK(validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, old_wiring, t, why));
+    CHECK(validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, old_wiring, t, why));
     // ...and the confined write under it reaches game/policy: only the path check stands in the way.
     {
         const std::string staged = base + "/staged-star";
@@ -1689,10 +1688,53 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         ::unlink((base + "/repo/game/policy/credentials.star").c_str());
         ::unlink(staged.c_str());
     }
-    // game/ and policy/ are refused even under a writable root (an AI's own checkout of the repo).
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, old_wiring, t, why));
-    CHECK(!validate_ssh_copy_local_path(base + "/repo/policy/x.star", false, old_wiring, t, why));
-    CHECK(!validate_ssh_copy_local_path(work + "/emma/sub/GAME/x", false, roots, t, why));
+
+    // Third pass: no folder-name deny for game/ or policy/; instead a fence, by canonical path, around the engine's
+    // live tree (<repo_root>/game, <repo_root>/policy) and its state dir outside the caller's own work dir.
+    BrokerDirectory eng = dir;
+    eng.protected_trees = {base_given + "/repo/game", base_given + "/repo/policy", base_given + "/.nexus"};
+    const SshCopyFence fence = ssh_copy_fence_for(eng, emma);
+    CHECK(fence.exempt == base_given + "/.nexus/work/emma");
+    const std::vector<SshCopyRoot> eroots = ssh_copy_roots_for(eng, emma);
+    // The own root lies inside the fenced state dir but is the exempt place: reachable both ways.
+    CHECK(validate_ssh_copy_local_path(work + "/emma/mine.txt", true, eroots, t, why, fence));
+    CHECK(validate_ssh_copy_local_path("sub/new.txt", false, eroots, t, why, fence));
+    // An AI's own checkout of a game repo: game/ and policy/ in it are ordinary folders.
+    fs::create_directories(work + "/emma/nova-stella/game/policy");
+    fs::create_directories(work + "/emma/nova-stella/policy");
+    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/game/policy/x.star", false, eroots, t, why, fence));
+    CHECK(t.rel == "nova-stella/game/policy/x.star");
+    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/policy/y.star", false, eroots, t, why, fence));
+    CHECK(validate_ssh_copy_local_path(work + "/emma/nova-stella/GAME", false, eroots, t, why, fence));
+    // The shared repo root contains the live tree, so it is fenced off even read-only.
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/shared.txt", true, eroots, t, why, fence));
+    // Reversed witness: a root pointing at the engine's live tree reads it without the fence, and is refused with it.
+    const std::vector<SshCopyRoot> live = {SshCopyRoot{base_given + "/repo/game", true, true}};
+    CHECK(validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, live, t, why));
+    CHECK(validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, live, t, why));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, live, t, why, fence));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, live, t, why, fence));
+    // By canonical path, not by name: an innocently named symlink to the live tree, and a root inside it.
+    CHECK(::symlink((base + "/repo/game").c_str(), (base + "/innocent").c_str()) == 0);
+    const std::vector<SshCopyRoot> alias = {SshCopyRoot{base_given + "/innocent", true, true}};
+    CHECK(validate_ssh_copy_local_path(base + "/innocent/policy/wall.star", true, alias, t, why));  // witness
+    CHECK(!validate_ssh_copy_local_path(base + "/innocent/policy/wall.star", true, alias, t, why, fence));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true,
+                                        {SshCopyRoot{base + "/repo/game/policy", true, true}}, t, why, fence));
+    // A root that contains the live tree.
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/src/main.cpp", true, {SshCopyRoot{base, true, true}}, t, why,
+                                        fence));
+    // The state dir outside the own work dir: work/ (holds the exempt dir but is not inside it), another AI's dir,
+    // and a sibling of work/.
+    fs::create_directories(base + "/.nexus/tmp");
+    write_file(base + "/.nexus/tmp/t.txt", "t\n");
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/mine.txt", true, {SshCopyRoot{work, true, true}}, t, why, fence));
+    CHECK(!validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, {SshCopyRoot{work + "/nova", true, true}}, t,
+                                        why, fence));
+    CHECK(validate_ssh_copy_local_path(base + "/.nexus/tmp/t.txt", true, {SshCopyRoot{base + "/.nexus/tmp", true, true}},
+                                       t, why));  // witness
+    CHECK(!validate_ssh_copy_local_path(base + "/.nexus/tmp/t.txt", true,
+                                        {SshCopyRoot{base + "/.nexus/tmp", true, true}}, t, why, fence));
     // Another AI's work dir: neither readable nor writable.
     CHECK(!validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, roots, t, why));
     CHECK(why.find("escapes") != std::string::npos);
@@ -1739,7 +1781,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
             }
         } runner;
         BrokerConfig cfg;
-        cfg.directory = dir;
+        cfg.directory = eng;  // engine-shaped: the fence is on, and emma's own dir is still reachable
         cfg.directory.owner = "glenn";
         cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";

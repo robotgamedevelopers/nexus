@@ -61,6 +61,10 @@ struct BrokerDirectory {
     // Parent of every AI's own work dir (the engine's <state_dir>/work): nexus_ssh copy gives a caller
     // <ai_work_root_base>/<caller.ai_name> as its own root, the only one it may write. Empty: no per-AI root.
     // allowed_workspace_roots are shared: nexus_ssh copy may read them (copy_to) and never writes them.
+    // Trees no nexus_ssh copy root may overlap, compared by canonical path: the engine's live Starlark tree
+    // (<repo_root>/game, <repo_root>/policy) and its state_dir. A root that contains or lies inside one is refused,
+    // read or write; the one exception is the caller's own work dir inside state_dir.
+    std::vector<std::string> protected_trees;
     std::string ai_work_root_base;
     std::string nova_bin_dir;
     bool enable_host_nova_bridge = true;
@@ -99,6 +103,14 @@ struct SshCopyRoot {
 // dir is never among them.
 std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller);
 
+// The fence a caller's roots must keep out of: dir.protected_trees, with the caller's own work dir as the one exempt
+// place inside them.
+struct SshCopyFence {
+    std::vector<std::string> protected_trees;
+    std::string exempt;
+};
+SshCopyFence ssh_copy_fence_for(const BrokerDirectory& dir, const CallerContext& caller);
+
 // Where a checked copy path lies: the canonical root it is under and the path below that root.
 struct SshCopyLocalTarget {
     std::string root;      // canonical root, as realpath / GetFinalPathNameByHandle gives it
@@ -108,12 +120,14 @@ struct SshCopyLocalTarget {
 
 // Fail-closed on no roots; canonicalises the path (the parent, for a copy_from destination not yet made) and requires
 // it under a root that grants the access (read for copy_to, write for copy_from). A root that is too broad (a
-// filesystem root, a home dir, a system tree, a credential dir) is skipped. Below the root no component may be .git,
-// .ssh, .gnupg, .aws, .kube, .nexus, vault, game, policy, or .config/nova-bus or .config/nova-secrets (compared
-// without case); the root itself may lie under .nexus (an AI's work dir does). The check is advisory against a racing
+// filesystem root, a home dir, a system tree, a credential dir) is skipped, and so is one that overlaps a fenced tree
+// (contains it or lies inside it, by canonical path, unless inside fence.exempt which lies inside that tree). Below
+// the root no component may be .git, .ssh, .gnupg, .aws, .kube, .nexus, vault, or .config/nova-bus or
+// .config/nova-secrets (compared without case); the root itself may lie under .nexus (an AI's work dir does). The check is advisory against a racing
 // caller: the copy reaches the file again from the root with confined_io.h, which follows no symlink.
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
-                                  SshCopyLocalTarget& out, std::string& why);
+                                  SshCopyLocalTarget& out, std::string& why,
+                                  const SshCopyFence& fence = SshCopyFence{});
 
 bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
                                   const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,

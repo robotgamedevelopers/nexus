@@ -635,7 +635,8 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
         if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
             return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)");
         }
-        if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), local_target, why)) {
+        if (!validate_ssh_copy_local_path(path, action == "copy_to", ssh_copy_roots_for(dir, caller), local_target, why,
+                                          ssh_copy_fence_for(dir, caller))) {
             return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why);
         }
         path = local_target.resolved;

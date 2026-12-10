@@ -912,6 +912,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
     // engine reloads and runs before every game call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
+    // And no copy root may overlap the engine's live Starlark tree or its state dir (outside the caller's own work dir),
+    // whatever a root is named: checked by canonical path in the broker.
+    if (!cfg_.repo_root.empty()) {
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/game");
+        bcfg.directory.protected_trees.push_back(cfg_.repo_root + "/policy");
+    }
+    bcfg.directory.protected_trees.push_back(cfg_.state_dir);
     bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
