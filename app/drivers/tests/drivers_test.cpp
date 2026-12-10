@@ -6,6 +6,8 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -929,7 +931,7 @@ void test_posix_spawn_no_execvp_env_leak() {
             bool eof = false;
             (void)proc->read_lines(50, batch, eof);
             for (auto& l : batch) lines.push_back(std::move(l));
-            if (eof || proc->poll_exit().exited) break;
+            if (eof) break;
         }
         bool saw_allowed = false;
         bool saw_leak = false;
@@ -956,12 +958,13 @@ void test_posix_spawn_no_execvp_env_leak() {
         CHECK(host->spawn(missing, {}, proc).is_ok());
         CHECK(proc != nullptr);
         ProcessExit ex;
-        for (int i = 0; i < 50; ++i) {
+        for (int i = 0; i < 500; ++i) {
             std::vector<std::string> ignored;
             bool eof = false;
             (void)proc->read_lines(20, ignored, eof);
             ex = proc->poll_exit();
             if (ex.exited) break;
+            if (eof) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         CHECK(ex.exited);
         CHECK(ex.status.value_or(-1) == 127);
