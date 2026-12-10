@@ -44,6 +44,9 @@
 (*              (MailKept)                                                 *)
 (*   nodedupe   a restart after a crash between a move's two steps leaves  *)
 (*              the message held in both sessions (NoDoubleMail)          *)
+(*   revive     the person archiving the summary pass's session fails     *)
+(*              the merge, and its archived sessions come back            *)
+(*              (PassArchivedRevivesNothing)                              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -72,17 +75,18 @@ VARIABLES fresh,     \* /close all (TRUE) or /merge (FALSE)
           madeArchived, \* the new session is archived (the person's Command-W): the merge goes on in it
           pending,   \* the merge is done while its new session is archived: its opening waits for it to be loaded
           cleared,   \* /clear in the new session turned the merge into /close all
+          passArchived, \* the person archived the summary pass's session before it answered
           begins, restarts, merges
 
 vars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
-          madeArchived, pending, cleared, begins, restarts, merges>>
-newVars == <<madeArchived, pending, cleared>>
+          madeArchived, pending, cleared, passArchived, begins, restarts, merges>>
+newVars == <<madeArchived, pending, cleared, passArchived>>
 mailVars == <<back, heldIn, heldMade, mails, movedFrom, crashed>>
 
 Init == /\ fresh \in BOOLEAN /\ phase = "none" /\ busy \in SUBSET Sources /\ archived = {} /\ passes = 0
         /\ opened = FALSE /\ early = FALSE /\ back = {} /\ heldIn = {} /\ heldMade = FALSE /\ mails = 0
         /\ movedFrom = {} /\ crashed = FALSE /\ madeArchived = FALSE /\ pending = FALSE /\ cleared = FALSE
-        /\ begins = 0 /\ restarts = 0 /\ merges = 1
+        /\ passArchived = FALSE /\ begins = 0 /\ restarts = 0 /\ merges = 1
 
 \* The hub's pass (Run::tick): each session not busy is archived; once all are, the one summary pass starts, or a
 \* /close all is done. A session holding messages waits while the new session is archived: they move to it, which
@@ -156,20 +160,21 @@ Opened == /\ phase = "compacting"
           /\ phase' = "done"
           \* its opening goes now, or, the new session archived, once it is loaded back (LoadNew)
           /\ opened' = ~madeArchived /\ pending' = madeArchived
-          /\ UNCHANGED <<fresh, busy, archived, passes, early, begins, restarts, merges, madeArchived, cleared>>
+          /\ UNCHANGED <<fresh, busy, archived, passes, early, begins, restarts, merges, madeArchived, cleared, passArchived>>
           /\ UNCHANGED mailVars
 
 \* The person archives the new session (Command-W) while the merge runs: archived like any tab, the merge goes on in
 \* it (Glenn, 2026-12-08), nothing restored.
 ArchiveNew == /\ phase \in {"waiting", "compacting"} /\ ~madeArchived
               /\ madeArchived' = TRUE
-              /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, pending, cleared>>
+              /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, pending, cleared,
+                             passArchived>>
               /\ UNCHANGED mailVars
 
 \* The person loads the new session back (Command-L): an opening that waited for it goes now.
 LoadNew == /\ madeArchived
            /\ madeArchived' = FALSE /\ pending' = FALSE /\ opened' = (opened \/ pending)
-           /\ UNCHANGED <<fresh, phase, busy, archived, passes, early, begins, restarts, merges, cleared>>
+           /\ UNCHANGED <<fresh, phase, busy, archived, passes, early, begins, restarts, merges, cleared, passArchived>>
            /\ UNCHANGED mailVars
 
 \* /clear in the new session before its opening (Glenn, 2026-12-08: "/clear doesn't cancel the merge. it clears the
@@ -178,8 +183,23 @@ LoadNew == /\ madeArchived
 ClearMerge == /\ phase \in {"waiting", "compacting"} /\ ~fresh /\ ~madeArchived
               /\ fresh' = TRUE /\ cleared' = TRUE
               /\ phase' = IF phase = "compacting" THEN "done" ELSE "waiting"
-              /\ UNCHANGED <<busy, archived, passes, opened, early, begins, restarts, merges, madeArchived, pending>>
+              /\ UNCHANGED <<busy, archived, passes, opened, early, begins, restarts, merges, madeArchived, pending,
+                             passArchived>>
               /\ UNCHANGED mailVars
+
+\* The person archives the summary pass's session (Command-W from the session menu) before it answered: no real error
+\* (docs/merge.md 7), so the merge ends with no summary and nothing archived comes back; Command-L alone loads one
+\* (Glenn, 2026-12-09: "when I closed them ... they came back individually").
+ArchivePass == /\ phase = "compacting" /\ ~fresh
+               /\ passArchived' = TRUE
+               /\ IF Fault = "revive"
+                  THEN /\ phase' = "failed" /\ archived' = {}
+                       /\ heldIn' = heldIn \cup movedFrom /\ heldMade' = FALSE /\ movedFrom' = {}
+                       /\ UNCHANGED <<back, mails, crashed>>
+                  ELSE phase' = "done" /\ UNCHANGED archived /\ UNCHANGED mailVars
+               \* ended as /clear ends it (Run::makeFresh): no summary, no opening
+               /\ fresh' = TRUE /\ cleared' = TRUE
+               /\ UNCHANGED <<busy, passes, opened, early, begins, restarts, merges, madeArchived, pending>>
 
 \* The merge fails (the pass went down or answered nothing, the opening could not go, the new session was closed):
 \* every session archived comes back.
@@ -211,12 +231,12 @@ Again == /\ phase \in {"done", "failed"} /\ merges < MaxMerges /\ ~madeArchived
          /\ phase' = "none" /\ archived' = {} /\ busy' \in SUBSET Sources /\ fresh' \in BOOLEAN
          /\ passes' = 0 /\ opened' = FALSE /\ early' = FALSE /\ merges' = merges + 1
          /\ back' = {} /\ heldIn' = {} /\ heldMade' = FALSE /\ mails' = 0 /\ movedFrom' = {} /\ crashed' = FALSE
-         /\ madeArchived' = FALSE /\ pending' = FALSE /\ cleared' = FALSE
+         /\ madeArchived' = FALSE /\ pending' = FALSE /\ cleared' = FALSE /\ passArchived' = FALSE
          /\ UNCHANGED <<begins, restarts>>
 
 Next == \/ crashed /\ Restart
         \/ ~crashed /\ (\/ Start \/ Tick \/ Hold \/ Opened \/ Fail \/ Restart \/ Again \/ MailHeld \/ CrashMove
-                        \/ ArchiveNew \/ LoadNew \/ ClearMerge
+                        \/ ArchiveNew \/ LoadNew \/ ClearMerge \/ ArchivePass
                         \/ \E s \in Sources : End(s) \/ Begin(s) \/ Gone(s) \/ LoadBack(s))
 
 Spec == Init /\ [][Next]_vars
@@ -259,6 +279,10 @@ NoTurnBeforeOpening == ~early
 \* A failed merge gives every session back.
 FailedRestored == phase = "failed" => archived = {}
 
+\* The person archiving the summary pass's session brings no archived session back.
+PassArchivedRevivesNothing == passArchived => (phase = "done" /\ archived \cup back = Sources)
+
 Safety == TypeOK /\ NothingKilled /\ CompactAfterAll /\ OnePass /\ NoPassForCloseAll /\ OpenedOnlyDone
           /\ NoTurnBeforeOpening /\ FailedRestored /\ LoadedBackStays /\ MailKept /\ NoDoubleMail
+          /\ PassArchivedRevivesNothing
 =============================================================================

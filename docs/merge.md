@@ -71,7 +71,10 @@ sessions.
 7. Only a real error fails a merge (the pass could not run, answered nothing, ran out of credits; the opening could
    not go out; a step was refused): then the new session says so and every session the merge archived, or the
    person archived meanwhile, is loaded back (one closed for good meanwhile is named as such). A session the person
-   loads back while the merge runs leaves it for good, a restart included, and the opening names it. When the limit on open sessions would refuse one, the new session is
+   loads back while the merge runs leaves it for good, a restart included, and the opening names it. The person archiving or
+   closing the summary pass's session is no error: the merge ends as `/clear` ends it, with no summary, and nothing
+   archived comes back (Command-L alone loads one; Glenn, 2026-12-09: "when I closed them ... they came back
+   individually"). When the limit on open sessions would refuse one, the new session is
    archived first and the failure is said in a session that came back.
 
 ## /close all

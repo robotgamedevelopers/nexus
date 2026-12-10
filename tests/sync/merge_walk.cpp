@@ -18,6 +18,7 @@
 //   mail     another AI's message to the AI is held (the AI off duty), in its first session
 //   archivenew the person archives the new session while the merge runs (the merge goes on in it)
 //   loadnew  the person loads the new session back (an opening that waited for it goes)
+//   archivepass the person archives the summary pass's session before it answered (the merge ends, nothing back)
 //   clear    the person types /clear in the new session before its opening (the merge goes on as /close all)
 //   crashmove the server stops between the two steps of moving that message to the new session (the copy made, the
 //            mark that it moved not), then starts again (recorded as crashmove, then restart)
@@ -239,6 +240,7 @@ private:
             ops.push_back({"opened"});
             ops.push_back({"opened"});
             ops.push_back({"fail"});
+            if (!fresh_) ops.push_back({"archivepass"});
         }
         const bool madeOpen = made_ != 0 && store_.find(made_) != nullptr;
         const bool madeArchived = made_ != 0 && store_.archived(made_);
@@ -313,6 +315,12 @@ private:
             const auto* m = hub_->mergeOf(kAi);
             if (m && m->summary != 0) (void)hub_->setActivity(m->summary, Activity::Down);
             (void)hub_->serveMerges();
+        } else if (op.name == "archivepass") {
+            const auto* m = hub_->mergeOf(kAi);
+            if (!m || m->summary == 0) fail("no summary pass to archive");
+            (void)apply(ActionKind::Close, m->summary, std::string(kArchiveClose));
+            (void)hub_->serveMerges();
+            fresh_ = true;      // ended as /clear ends it: no summary, no opening
         } else if (op.name == "archivenew") {
             (void)apply(ActionKind::Close, made_, std::string(kArchiveClose));
         } else if (op.name == "loadnew") {
