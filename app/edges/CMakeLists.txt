@@ -116,6 +116,15 @@ if(NEXUS_APP_EDGES_MODELS)
     edges_tlc(app_tlc_edges_unreservedbench AppEdges witnesses/WAppEdgesUnreservedBench.cfg invariant PROPERTY BenchRequiresReserve NODEADLOCK)
     edges_tlc(app_tlc_edges_bypasspushguard AppEdges witnesses/WAppEdgesBypassPushGuard.cfg invariant PROPERTY PushGuardEnforced NODEADLOCK)
     edges_tlc(app_tlc_edges_doubleplayrun AppEdges witnesses/WAppEdgesDoublePlayRun.cfg invariant PROPERTY NoDoublePlayRun NODEADLOCK)
+    # The push guard's object-store layout (AppEdgesPushGuard.tla): the shipped design and a reused copy hold
+    # PushedSubsetChecked; each earlier design breaks it; a clean push is reachable.
+    edges_tlc(app_tlc_edges_pushguard AppEdgesPushGuard AppEdgesPushGuard.cfg pass NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_reuse AppEdgesPushGuard AppEdgesPushGuardReuse.cfg pass NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_walkws AppEdgesPushGuard witnesses/WAppEdgesPushGuardWalkWs.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_stalecopy AppEdgesPushGuard witnesses/WAppEdgesPushGuardStaleCopy.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_ingestonly AppEdgesPushGuard witnesses/WAppEdgesPushGuardIngestOnly.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_nolease AppEdgesPushGuard witnesses/WAppEdgesPushGuardNoLease.cfg invariant PROPERTY PushedSubsetChecked NODEADLOCK)
+    edges_tlc(app_tlc_edges_pushguard_canpush AppEdgesPushGuard witnesses/WAppEdgesPushGuardCanPush.cfg invariant PROPERTY NothingEverPushed NODEADLOCK)
     foreach(seed 1 2 3)
         edges_tlc(app_tlc_edges_trace_${seed} AppEdgesTrace AppEdgesTrace.cfg pass
                   WALK app_edges_walk DATA AppEdgesTraceData SEED ${seed} STEPS 250)

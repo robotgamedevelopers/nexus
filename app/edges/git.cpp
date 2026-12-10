@@ -4,7 +4,6 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <random>
 #include <sstream>
 #include <system_error>
@@ -217,7 +216,7 @@ bool same_repo(const RepoRef& a, const RepoRef& b) {
 // config, so nothing in a workspace's .git can steer the commands run in it (url.*.insteadOf, pushInsteadOf,
 // remote.<url>.*, includes, refs/replace, info/grafts, shallow). borrow() adds one alternate object store.
 //
-// push() borrows only the engine-owned remote cache, never the workspace: git does not re-hash the objects a walk
+// push() borrows only a copy of the remote fetched fresh into the scratch, never the workspace: git does not re-hash the objects a walk
 // or pack-objects reads, so a store the AI can write could show the guard one commit and the push another.
 // fetch() borrows the workspace, which is safe there: it decides nothing, and writes only the caller's own refs.
 class ScratchGitDir {
@@ -705,69 +704,76 @@ Status GitEngine::list_remote_heads(const CallerIdentity& caller, const PushRequ
     return Status{};
 }
 
-// Checks every commit ingested into the scratch's own object store: the packs that index-pack wrote and hashed. It
-// enumerates the store rather than walking from the tip, so nothing reached through an alternate is consulted.
-Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir) {
-    namespace fs = std::filesystem;
-    std::vector<std::string> idx_files;
-    std::error_code ec;
-    for (fs::directory_iterator it(scratch_git_dir + "/objects", ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string leaf = it->path().filename().string();
-        // Ingest keeps everything as a pack (unpackLimit=1); a loose object here would escape the enumeration.
-        if (leaf.size() == 2 && std::isxdigit(static_cast<unsigned char>(leaf[0])) &&
-            std::isxdigit(static_cast<unsigned char>(leaf[1]))) {
-            return Status{Code::invalid, 0, "push_guard: unexpected loose object in the verified store"};
+// The guard. It reads exactly the commits pack-objects will send: rev-list <pinned> --not <the remote heads the copy
+// saw>, run in the scratch, whose stores are the verified ingest and the copy fetched from the remote (never the
+// workspace). The atomic lease in push() makes the push's own negatives at least those heads, so the push sends a
+// subset of this set (app/edges/models/AppEdgesPushGuard.tla, PushedSubsetChecked). Identities come NUL-separated
+// and each record must have exactly three fields, a 40-hex SHA, and appear once; anything else refuses the push.
+Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir,
+                                            const std::string& pinned_sha,
+                                            const std::vector<std::pair<std::string, std::string>>& remote_heads,
+                                            std::size_t& out_checked) {
+    out_checked = 0;
+    std::vector<std::string> args = {"--git-dir=" + scratch_git_dir, "-c", "core.commitGraph=false",
+                                     "-c", "log.showSignature=false", "log", "--no-color",
+                                     "--format=%H%x00%ae%x00%ce%x00", pinned_sha};
+    if (!remote_heads.empty()) {
+        args.push_back("--not");
+        for (const auto& sr : remote_heads) args.push_back(sr.first);
+    }
+    auto refuse = [&](const std::string& why) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard", "refused", why);
+        return Status{Code::invalid, 0, "push_guard: " + why};
+    };
+    // A shallow scratch would let the walk stop early; the ingest must never make one.
+    std::error_code sec;
+    if (std::filesystem::exists(scratch_git_dir + "/shallow", sec) || sec) {
+        return refuse("the ingest left a shallow scratch");
+    }
+    CommandResult cr;
+    Status rs = run_git(caller, "push-guard-inspect", scratch_git_dir, args, {}, {scratch_git_dir}, nullptr, {}, false,
+                        cr);
+    // A commit the walk cannot read (a workspace that hid it behind .git/shallow) is a commit the guard did not check.
+    if (!rs.ok()) return refuse("cannot read every commit the push would send: " + rs.what);
+    std::vector<std::string> seen;
+    for (const std::string& line : split_lines(cr.output)) {
+        std::vector<std::string> fields;
+        std::size_t at = 0;
+        for (;;) {
+            const std::size_t nul = line.find('\0', at);
+            if (nul == std::string::npos) {
+                fields.push_back(line.substr(at));
+                break;
+            }
+            fields.push_back(line.substr(at, nul - at));
+            at = nul + 1;
         }
-    }
-    if (ec) return Status{Code::os, ec.value(), "push_guard: cannot list the verified store"};
-    for (fs::directory_iterator it(scratch_git_dir + "/objects/pack", ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() == ".idx") idx_files.push_back(it->path().string());
-    }
-    if (ec) return Status{Code::os, ec.value(), "push_guard: cannot list the verified packs"};
-    if (policy_.push_guard.guarded_author_emails.empty()) return Status{};
-
-    std::vector<std::string> commits;
-    for (const std::string& idx : idx_files) {
-        CommandResult vp;
-        Status vs = run_git(caller, "push-guard-list", scratch_git_dir,
-                            {"--git-dir=" + scratch_git_dir, "verify-pack", "-v", idx}, {}, {scratch_git_dir},
-                            nullptr, {}, false, vp);
-        if (!vs.ok()) return vs;
-        for (const std::string& line : split_lines(vp.output)) {
-            const std::size_t sp = line.find(' ');
-            if (sp == 40 && is_hex40(line.substr(0, 40)) && line.compare(41, 7, "commit ") == 0) {
-                commits.push_back(line.substr(0, 40));
+        // "%H\0%ae\0%ce\0" -> four fields, the last empty.
+        if (fields.size() != 4 || !fields[3].empty() || !is_hex40(fields[0])) {
+            return refuse("malformed guard record (" + std::to_string(fields.size()) + " fields)");
+        }
+        const std::string& sha = fields[0];
+        if (std::find(seen.begin(), seen.end(), sha) != seen.end()) return refuse("duplicate guard record " + sha);
+        seen.push_back(sha);
+        auto norm = [](std::string e) {
+            e = lower_ascii(std::move(e));
+            const std::size_t b = e.find_first_not_of(" \t");
+            const std::size_t f = e.find_last_not_of(" \t");
+            return b == std::string::npos ? std::string{} : e.substr(b, f - b + 1);
+        };
+        const std::string ae = norm(fields[1]);
+        const std::string ce = norm(fields[2]);
+        for (const std::string& guarded_raw : policy_.push_guard.guarded_author_emails) {
+            const std::string guarded = norm(guarded_raw);
+            if (ae == guarded || ce == guarded) {
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha,
+                                    "refused", "guarded email " + guarded);
+                return Status{Code::invalid, 0,
+                              "push_guard: refusing commit " + sha + " authored/committed as guarded address"};
             }
         }
     }
-
-    const std::size_t chunk = 1000;
-    for (std::size_t at = 0; at < commits.size(); at += chunk) {
-        std::vector<std::string> args = {"--git-dir=" + scratch_git_dir, "-c", "core.commitGraph=false", "log",
-                                         "--no-walk=unsorted", "--format=%H|%ae|%ce"};
-        for (std::size_t i = at; i < commits.size() && i < at + chunk; ++i) args.push_back(commits[i]);
-        CommandResult cr;
-        Status rs = run_git(caller, "push-guard-inspect", scratch_git_dir, args, {}, {scratch_git_dir}, nullptr, {},
-                            false, cr);
-        if (!rs.ok()) return rs;
-        for (const std::string& line : split_lines(cr.output)) {
-            const std::size_t p1 = line.find('|');
-            const std::size_t p2 = p1 == std::string::npos ? std::string::npos : line.find('|', p1 + 1);
-            if (p1 == std::string::npos || p2 == std::string::npos) continue;
-            const std::string sha = line.substr(0, p1);
-            const std::string ae = lower_ascii(line.substr(p1 + 1, p2 - p1 - 1));
-            const std::string ce = lower_ascii(line.substr(p2 + 1));
-            for (const std::string& guarded_raw : policy_.push_guard.guarded_author_emails) {
-                const std::string guarded = lower_ascii(guarded_raw);
-                if (ae == guarded || ce == guarded) {
-                    (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha,
-                                        "refused", "guarded email " + guarded);
-                    return Status{Code::invalid, 0,
-                                  "push_guard: refusing commit " + sha + " authored/committed as guarded address"};
-                }
-            }
-        }
-    }
+    out_checked = seen.size();
     return Status{};
 }
 
@@ -825,23 +831,27 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
         }
     }
 
-    // From here on, no object is read from a store the AI can write. The scratch GIT_DIR (engine-owned) borrows only
-    // the engine-owned remote cache; the new commits are copied out of the workspace once, through index-pack
-    // --strict, which hashes every object; the guard checks every commit so copied; and the push packs from the
-    // scratch, where a missing object fails the push instead of being read from the workspace.
+    // From here on, no object is read from a store the AI can write (app/edges/models/AppEdgesPushGuard.tla):
+    //  1. a scratch GIT_DIR (engine-owned) holds a copy of the remote's branches, fetched fresh for this push;
+    //  2. the new commits are copied out of the workspace once, through index-pack --strict, which names every
+    //     object by its hash (a swapped or forged object no longer names what it claims, and the ingest fails);
+    //  3. the guard reads rev-list <pinned> --not <the copy's heads> inside the scratch: exactly what pack-objects
+    //     would send against those heads, whatever the workspace sent or hid (.git/shallow);
+    //  4. the push runs from the scratch, atomically, leasing every head the copy saw, so a remote branch deleted
+    //     or moved since the copy aborts the push instead of widening what pack-objects sends.
     ScratchGitDir scratch;
     Status ss = scratch.create(pinned_sha);
     if (!ss.ok()) return ss;
 
     std::vector<std::pair<std::string, std::string>> remote_heads;
-    std::string cache_dir;
+    std::string copy_dir;
     if (!req.delete_branch) {
         if (!is_absolute_executable_path(req.repo_dir) || has_dotdot_component(req.repo_dir)) {
             return Status{Code::invalid, 0, "git push: repo_dir must be a clean absolute path"};
         }
-        Status cs = refresh_push_cache(caller, req, repo, dec, scratch.path(), cache_dir, remote_heads);
+        Status cs = fetch_remote_copy(caller, req, dec, scratch.path(), copy_dir, remote_heads);
         if (!cs.ok()) return cs;
-        Status bs = scratch.borrow(cache_dir + "/objects");
+        Status bs = scratch.borrow(copy_dir + "/objects");
         if (!bs.ok()) return bs;
 
         std::vector<std::string> ingest = scratch.git_args();
@@ -854,7 +864,7 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
         ingest.push_back(req.repo_dir);
         ingest.push_back(pinned_sha + ":refs/nexus/push");
         CommandResult ic;
-        Status is = run_git(caller, "push-ingest", scratch.path(), ingest, {scratch.path()}, {req.repo_dir, cache_dir},
+        Status is = run_git(caller, "push-ingest", scratch.path(), ingest, {scratch.path()}, {req.repo_dir, copy_dir},
                             nullptr, {}, false, ic);
         if (!is.ok()) {
             (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + canonical_branch,
@@ -862,7 +872,8 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
             return Status{Code::invalid, 0, "push_guard: workspace objects failed verification on ingest: " + is.what};
         }
         if (policy_.push_guard.enabled) {
-            Status gs = verify_push_guard_commits(caller, scratch.path());
+            std::size_t checked = 0;
+            Status gs = verify_push_guard_commits(caller, scratch.path(), pinned_sha, remote_heads, checked);
             if (!gs.ok()) return gs;
         }
     } else if (req.force) {
@@ -871,23 +882,49 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
     }
 
     const std::string dst_ref = "refs/heads/" + canonical_branch;
+    std::string expected;
+    bool dst_exists = false;
+    for (const auto& sr : remote_heads) {
+        if (sr.second == dst_ref) {
+            expected = sr.first;
+            dst_exists = true;
+        }
+    }
     std::vector<std::string> args = scratch.git_args();
     args.push_back("push");
-    if (req.force) {
-        // A push to a URL has no remote-tracking ref, so the lease must be explicit: the branch must still be at the
-        // SHA the remote reported (the state the guard checked against), or absent if it was absent.
-        std::string expected;
+    std::vector<std::string> refspecs;
+    if (!req.delete_branch) {
+        // A lease implies force for its ref, so a plain push must be a fast-forward of what the copy saw.
+        if (!req.force && dst_exists) {
+            CommandResult ac;
+            Status as = run_git(caller, "push-ff-check", scratch.path(),
+                                {"--git-dir=" + scratch.path(), "merge-base", "--is-ancestor", expected, pinned_sha},
+                                {}, {scratch.path(), copy_dir}, nullptr, {}, false, ac);
+            if (!as.ok()) {
+                return Status{Code::invalid, 0, "git push: " + dst_ref + " is not a fast-forward of the remote's"};
+            }
+        }
+        args.push_back("--atomic");
         for (const auto& sr : remote_heads) {
-            if (sr.second == dst_ref) expected = sr.first;
+            if (sr.second == dst_ref) continue;
+            // Leasing a head at the value the copy saw, and "pushing" it unchanged, sends nothing for it; but if the
+            // remote no longer has it there, the lease fails and --atomic aborts the whole push before any pack.
+            args.push_back("--force-with-lease=" + sr.second + ":" + sr.first);
+            refspecs.push_back(sr.first + ":" + sr.second);
         }
         args.push_back("--force-with-lease=" + dst_ref + ":" + expected);
+        refspecs.push_back(pinned_sha + ":" + dst_ref);
+    } else {
+        // A push to a URL has no remote-tracking ref, so a forced delete's lease names the SHA ls-remote reported.
+        if (req.force) args.push_back("--force-with-lease=" + dst_ref + ":" + expected);
+        refspecs.push_back(":" + dst_ref);
     }
     args.push_back("--");
     args.push_back(req.remote_url);
-    args.push_back(req.delete_branch ? (":" + dst_ref) : (pinned_sha + ":" + dst_ref));
+    for (std::string& r : refspecs) args.push_back(std::move(r));
 
     std::vector<std::string> push_ro = {scratch.path()};
-    if (!cache_dir.empty()) push_ro.push_back(cache_dir);
+    if (!copy_dir.empty()) push_ro.push_back(copy_dir);
     CommandResult cr;
     Status rs = run_git(caller, "push", scratch.path(), args, {}, push_ro, &dec, req.remote_url, true, cr);
     (void)audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:push:" + repo.org + "/" + repo.name,
@@ -900,63 +937,48 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
     return Status{};
 }
 
-// The engine-owned copy of the remote's branches that a push's scratch borrows. With push_cache_dir set it is
-// <push_cache_dir>/<org>/<repo>.git, kept across pushes: only the engine writes it, and only by fetching from the
-// remote itself (index-pack hashes every object), so it holds nothing an AI wrote, and reuse makes each push fetch
-// only what is new. Without push_cache_dir it is made inside the scratch and fetched in full for this push.
-Status GitEngine::refresh_push_cache(const CallerIdentity& caller, const PushRequest& req, const RepoRef& repo,
-                                     const DomainDecision& dec, const std::string& scratch_git_dir,
-                                     std::string& out_cache_dir,
-                                     std::vector<std::pair<std::string, std::string>>& out_heads) {
+// A copy of the remote's branches for one push, inside its scratch, fetched from the remote itself (index-pack hashes
+// every object) and removed with the scratch. It is never reused: a kept copy would need an ownership check and a
+// cross-process lock, and it holds objects of branches since deleted (the model shows the rev-list guard covers those,
+// AppEdgesPushGuardReuse.cfg, but nothing calls push in production yet, so the cost of a full fetch is not paid today).
+Status GitEngine::fetch_remote_copy(const CallerIdentity& caller, const PushRequest& req, const DomainDecision& dec,
+                                    const std::string& scratch_git_dir, std::string& out_copy_dir,
+                                    std::vector<std::pair<std::string, std::string>>& out_heads) {
     namespace fs = std::filesystem;
     out_heads.clear();
-    if (policy_.push_cache_dir.empty()) {
-        out_cache_dir = scratch_git_dir + "/remote-cache.git";
-    } else {
-        if (!is_absolute_executable_path(policy_.push_cache_dir) || has_dotdot_component(policy_.push_cache_dir)) {
-            return Status{Code::invalid, 0, "git push: push_cache_dir must be a clean absolute path"};
-        }
-        const std::string org = lower_ascii(repo.org);
-        const std::string name = lower_ascii(repo.name);
-        if (has_dotdot_component(org) || has_dotdot_component(name) || org.find('/') != std::string::npos ||
-            name.find('/') != std::string::npos) {
-            return Status{Code::invalid, 0, "git push: unsafe repo name for the push cache"};
-        }
-        out_cache_dir = policy_.push_cache_dir + "/" + org + "/" + name + ".git";
-    }
-
-    std::lock_guard<std::mutex> lock(push_cache_mu_);
+    out_copy_dir = scratch_git_dir + "/remote-copy.git";
     std::error_code ec;
-    if (!fs::exists(out_cache_dir + "/HEAD", ec)) {
-        fs::create_directories(out_cache_dir, ec);
-        if (ec) return Status{Code::os, ec.value(), "git push: cannot create push cache " + out_cache_dir};
-        fs::permissions(out_cache_dir, fs::perms::owner_all, fs::perm_options::replace, ec);
-        CommandResult ic;
-        Status is = run_git(caller, "push-cache-init", out_cache_dir,
-                            {"init", "--bare", "--quiet", out_cache_dir}, {out_cache_dir}, {}, nullptr, {},
-                            false, ic);
-        if (!is.ok()) return is;
+    fs::create_directories(out_copy_dir + "/objects/info", ec);
+    if (!ec) fs::create_directories(out_copy_dir + "/objects/pack", ec);
+    if (!ec) fs::create_directories(out_copy_dir + "/refs/heads", ec);
+    if (ec) return Status{Code::os, ec.value(), "git push: cannot create the remote copy"};
+    {
+        std::ofstream head(out_copy_dir + "/HEAD", std::ios::binary | std::ios::trunc);
+        head << "ref: refs/heads/nexus-copy\n";
+        if (!head) return Status{Code::os, 0, "git push: cannot write the remote copy's HEAD"};
     }
-    const std::vector<std::string> cache = {"--git-dir=" + out_cache_dir, "-c", "protocol.ext.allow=never",
-                                            "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-                                            "-c", "core.commitGraph=false"};
-    std::vector<std::string> fa = cache;
-    for (const char* a : {"fetch", "--quiet", "--prune", "--no-tags", "--no-write-fetch-head", "--"}) fa.push_back(a);
+    const std::vector<std::string> copy = {"--git-dir=" + out_copy_dir, "-c", "protocol.ext.allow=never",
+                                           "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+                                           "-c", "core.commitGraph=false"};
+    std::vector<std::string> fa = copy;
+    for (const char* a : {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--"}) fa.push_back(a);
     fa.push_back(req.remote_url);
     fa.push_back("+refs/heads/*:refs/heads/*");
     CommandResult fc;
-    Status fs_st = run_git(caller, "push-cache-fetch", out_cache_dir, fa, {out_cache_dir}, {}, &dec, req.remote_url,
+    Status fs_st = run_git(caller, "push-copy-fetch", out_copy_dir, fa, {out_copy_dir}, {}, &dec, req.remote_url,
                            false, fc);
     if (!fs_st.ok()) return fs_st;
 
-    std::vector<std::string> ra = cache;
+    std::vector<std::string> ra = copy;
     for (const char* a : {"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"}) ra.push_back(a);
     CommandResult rc;
-    Status rs = run_git(caller, "push-cache-heads", out_cache_dir, ra, {}, {out_cache_dir}, nullptr, {}, false, rc);
+    Status rs = run_git(caller, "push-copy-heads", out_copy_dir, ra, {}, {out_copy_dir}, nullptr, {}, false, rc);
     if (!rs.ok()) return rs;
     for (const std::string& line : split_lines(rc.output)) {
         const std::size_t sp = line.find(' ');
-        if (sp == 40 && is_hex40(line.substr(0, 40))) out_heads.emplace_back(line.substr(0, 40), line.substr(41));
+        if (sp == 40 && is_hex40(line.substr(0, 40)) && line.size() > 41) {
+            out_heads.emplace_back(line.substr(0, 40), line.substr(41));
+        }
     }
     return Status{};
 }
