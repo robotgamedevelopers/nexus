@@ -151,6 +151,36 @@ std::string random_text(std::mt19937& rng, std::size_t max_len, bool email) {
     return s;
 }
 
+// git's unfold_value (trailer.c), written out independently: each newline and the whitespace after it become one
+// space; the result is trimmed of isspace.
+bool git_isspace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'; }
+std::string git_unfold(const std::string& v) {
+    std::string out;
+    for (std::size_t i = 0; i < v.size();) {
+        const char c = v[i++];
+        if (c == '\n') {
+            while (i < v.size() && git_isspace(v[i])) ++i;
+            out.push_back(' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    std::size_t b = 0, e = out.size();
+    while (b < e && git_isspace(out[b])) ++b;
+    while (e > b && git_isspace(out[e - 1])) --e;
+    return out.substr(b, e - b);
+}
+
+// One commit whose message is "s\n\n" + trailer_text + "\n"; its single Co-authored-by entry.
+CoAuthorTrailer only_co_author(const std::string& trailer_text, std::size_t* count = nullptr) {
+    const std::string body = build_commit("4b825dc642cb6eb9a060e54bf8d69288fbee4904", {}, "A <a@x> 1 +0000",
+                                          "C <c@x> 1 +0000", "", "s\n\n" + trailer_text + "\n");
+    CommitIdentity ci;
+    CHECK_OK(parse_commit_object(framed_sha(body), body, ci));
+    if (count != nullptr) *count = ci.co_authors.size();
+    return ci.co_authors.empty() ? CoAuthorTrailer{} : ci.co_authors[0];
+}
+
 void header_parser_properties() {
     phase("header_parser_properties");
     std::mt19937 rng(20261210u);
@@ -207,6 +237,66 @@ void header_parser_properties() {
         CHECK(refused("author " + author + "\ntree " + tree + "\ncommitter " + committer + "\n\n" + msg));
         CHECK(refused("tree " + tree + "\ncommitter " + committer + "\nauthor " + author + "\n\n" + msg));
         CHECK(refused("tree " + tree + "\nauthor " + author + "\n\n" + msg));  // no committer
+        // An empty author name is what fsck --strict allows (a space, then '<'); no space before '<' is refused.
+        {
+            CommitIdentity e;
+            const std::string b = build_commit(tree, parents, " <" + ae + "> 1 +0000", committer, "", msg);
+            CHECK_OK(parse_commit_object(framed_sha(b), b, e));
+            CHECK(e.author.name.empty() && e.author.email == ae);
+            CHECK(refused(build_commit(tree, parents, "<" + ae + "> 1 +0000", committer, "", msg)));
+        }
+
+        // Co-authored-by, folded at random points (a newline, then SP/HT runs): the value is git's unfold of it, the
+        // guard's match form still contains the address, and well_formed holds only if no fold fell in the email.
+        {
+            const std::string nm = random_text(rng, 12, false);
+            std::string em;
+            for (char c : random_text(rng, 20, true)) {
+                if (c != ' ') em.push_back(c);
+            }
+            if (em.empty()) em = "x@y";
+            const std::string value = nm + " <" + em + ">";
+            std::string folded;
+            std::uniform_int_distribution<int> coin(0, 5);
+            for (std::size_t k = 0; k < value.size(); ++k) {
+                if (k > 0 && coin(rng) == 0) {
+                    static const char* const ws[] = {" ", "\t", "  ", " \t ", "\t\t"};
+                    folded += "\n";
+                    folded += ws[coin(rng) % 5];
+                }
+                folded.push_back(value[k]);
+            }
+            std::size_t n = 0;
+            const CoAuthorTrailer t = only_co_author("Co-authored-by: " + folded, &n);
+            const std::string want = git_unfold(" " + folded);
+            CHECK(n == 1 && t.raw == want);
+            CHECK(identity_match_form(t.raw).find(identity_match_form(em)) != std::string::npos);
+            const std::size_t lt = want.find('<');
+            bool email_blank = false;
+            for (std::size_t k = lt + 1; k + 1 < want.size(); ++k) email_blank = email_blank || git_isspace(want[k]);
+            CHECK(t.well_formed == !email_blank);
+            CHECK(t.well_formed ? (t.email == em) : (t.email.empty() && t.name.empty()));
+            CommitIdentity holder;
+            holder.author.email = "<author>";  // no random email has brackets
+            holder.committer.email = "<committer>";
+            holder.co_authors.push_back(t);
+            std::string g, role;
+            CHECK(names_guarded_address(holder, {em}, g, role) && role == "co-author");
+
+            // Malformed shapes: raw keeps the whole value (so the guard still matches), name and email stay empty.
+            const std::vector<std::string> bad = {"<<" + em + ">>", nm + " <a@b> <" + em + ">", "< " + em + " >",
+                                                  em, nm + " <" + em, nm + " <" + em + "> tail", nm + " <> " + em,
+                                                  nm + " >" + em + "<"};
+            for (const std::string& b : bad) {
+                const CoAuthorTrailer m = only_co_author("Co-authored-by: " + b);
+                CHECK(!m.well_formed && m.name.empty() && m.email.empty());
+                CHECK(identity_match_form(m.raw).find(identity_match_form(em)) != std::string::npos);
+            }
+            // A tab-continued empty value: the address is all on the continuation line.
+            const CoAuthorTrailer tab = only_co_author("Co-authored-by:\n\t" + em);
+            CHECK(tab.raw == em && !tab.well_formed);
+        }
+
         // The right bytes under the wrong name.
         CommitIdentity x;
         std::string wrong = sha;
@@ -349,6 +439,56 @@ void real_git_witnesses(const std::string& git) {
             if (e.path().filename().string().rfind("nexus-identity-", 0) == 0) left = true;
         }
         CHECK(!left);
+    }
+
+    // Witness: folded Co-authored-by lines, made by plain git commit and accepted by fsck --strict. git's trailer
+    // parser joins the continuation; at f4067016 the module returned only the first line ("Glenn", "", "Glenn <glenn@"),
+    // so a contains-match on raw missed the address. Now raw is exactly git's unfolded value.
+    {
+        const std::string repo = base + "/folded";
+        const std::string store = make_repo(git, repo);
+        const std::vector<std::string> shapes = {"Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
+                                                 "Co-authored-by:\n\tglenn@masbandwidth.com",
+                                                 "Co-authored-by: Glenn <glenn@\n masbandwidth.com>"};
+        for (const std::string& shape : shapes) {
+            commit(git, repo, {}, "", "looks clean\n\n" + shape);
+            CHECK(run_sync(git, {"-C", repo, "fsck", "--strict", "--no-dangling"}) == 0);
+            const std::string tip = git_out(git, repo, {"rev-parse", "HEAD"});
+            const std::string git_value =
+                git_out(git, repo, {"log", "-1", "--format=%(trailers:key=Co-authored-by,unfold,valueonly)", tip});
+            std::vector<CommitIdentity> ids;
+            CHECK_OK(read_commit_identities(fx.runner, store, {tip}, ids));
+            CHECK(ids.size() == 1 && ids[0].co_authors.size() == 1);
+            if (ids.size() != 1 || ids[0].co_authors.size() != 1) continue;
+            CHECK(ids[0].co_authors[0].raw == git_value);
+            std::string g, role;
+            CHECK(names_guarded_address(ids[0], {"Glenn@MasBandwidth.com "}, g, role) && role == "co-author" &&
+                  g == kGuarded);
+        }
+        // The third shape unfolds to "Glenn <glenn@ masbandwidth.com>": not well formed, still the guarded address.
+        std::vector<CommitIdentity> ids;
+        CHECK_OK(read_commit_identities(fx.runner, store, {git_out(git, repo, {"rev-parse", "HEAD"})}, ids));
+        CHECK(!ids.empty() && !ids[0].co_authors.empty() && !ids[0].co_authors[0].well_formed &&
+              ids[0].co_authors[0].email.empty());
+    }
+
+    // An empty author name with its space is what fsck --strict accepts; the module reads it.
+    {
+        const std::string repo = base + "/noname";
+        const std::string store = make_repo(git, repo);
+        const std::string path = base + "/noname.commit";
+        {
+            std::ofstream f(path, std::ios::binary);
+            f << "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor  <a@x> 1 +0000\n"
+                 "committer C <c@x> 1 +0000\n\nm\n";
+        }
+        CHECK(run_sync(git, {"-C", repo, "hash-object", "-w", "-t", "tree", "/dev/null"}) == 0);
+        const std::string sha = git_out(git, repo, {"hash-object", "-w", "-t", "commit", path});
+        CHECK(sha.size() == 40);
+        CHECK(run_sync(git, {"-C", repo, "fsck", "--strict", "--no-dangling"}) == 0);
+        std::vector<CommitIdentity> ids;
+        CHECK_OK(read_commit_identities(fx.runner, store, {sha}, ids));
+        CHECK(ids.size() == 1 && ids[0].author.name.empty() && ids[0].author.email == "a@x");
     }
 
     // Witness: IBM037. git re-encodes the whole buffer before formatting, so the old reader's %ae and %ce are empty;
