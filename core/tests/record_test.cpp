@@ -716,6 +716,27 @@ void torn_first_write_reset_and_ballast(const std::string& base) {
     CHECK(!record::save(dir, second, torn).ok());
     CHECK_OK(record::load(dir, out));
     CHECK(out.last_good.id == "first");
+
+    // H1: oversized corrupt slot (> max_record_bytes) and 0-byte corrupt slots must still reset cleanly.
+    {
+        const std::string h1 = base + "-h1-reset";
+        fs::remove_all(h1);
+        CHECK_OK(record::init_survival_storage(h1, sopts));
+        write_raw(h1 + "/record.slot.a", "Q");
+        fs::resize_file(h1 + "/record.slot.a", record::max_record_bytes + 4096);
+        write_raw(h1 + "/record.slot.b", std::string(8192, 'Q'));
+        CHECK(!record::load(h1, out).ok());
+        std::vector<std::string> h1_kept;
+        CHECK_OK(record::reset_storage(h1, h1_kept));
+        CHECK_OK(record::load(h1, out, nullptr, true));
+        // 0-byte corrupt slots must also reset so load(..., allow_missing=true) succeeds.
+        write_raw(h1 + "/record.slot.a", "");
+        write_raw(h1 + "/record.slot.b", "");
+        CHECK(!record::load(h1, out).ok());
+        CHECK_OK(record::reset_storage(h1, h1_kept));
+        CHECK_OK(record::load(h1, out, nullptr, true));
+        fs::remove_all(h1);
+    }
     CHECK_OK(record::save(dir, second));
     CHECK_OK(record::load(dir, out));
     CHECK(out.last_good.id == "second");

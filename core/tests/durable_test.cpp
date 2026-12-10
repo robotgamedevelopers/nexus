@@ -199,10 +199,27 @@ void fsync_ordering() {
 #endif
 }
 
+
+void preallocate_basics() {
+    const std::string p = "work/prealloc.bin";
+    CHECK_OK(preallocate_file(p, 4096));
+    std::uint64_t sz = 0;
+    CHECK_OK(file_size(p, sz));
+    CHECK(sz == 4096);
+    CHECK_OK(durable_replace(p, "ABCD", 4));
+    CHECK_OK(preallocate_file(p, 8192));
+    CHECK_OK(file_size(p, sz));
+    CHECK(sz == 8192);
+    std::string raw;
+    CHECK_OK(read_file(p, 16384, raw));
+    CHECK(raw.size() == 8192 && raw.substr(0, 4) == "ABCD" && raw[4] == '\0' && raw[8191] == '\0');
+    CHECK_OK(durable_make_directory("work/prealloc_dir"));
+    CHECK_REFUSED(preallocate_file("work/prealloc_dir", 4096), Code::invalid);
+}
+
 }  // namespace
 
-int main() {
-    fs::remove_all("work");
+int main() {    fs::remove_all("work");
     fs::create_directories("work");
     phase("writes_and_replaces");
     writes_and_replaces();
@@ -214,6 +231,8 @@ int main() {
     executables_and_directories();
     phase("fsync_ordering");
     fsync_ordering();
+    phase("preallocate_basics");
+    preallocate_basics();
     fs::remove_all("work");
     return check::finish("core_durable_test");
 }

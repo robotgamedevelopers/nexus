@@ -111,8 +111,19 @@ int run_daemon(int argc, char** argv) {
         return core_fault(s);
     }
     platform::Lock sup_lock;
-    if (auto s = platform::Lock::try_acquire(root + "/supervisor.lock", sup_lock); !s.ok()) {
-        return core_fault(s);
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        platform::Status ls;
+        for (;;) {
+            ls = platform::Lock::try_acquire(root + "/supervisor.lock", sup_lock);
+            if (ls.code != platform::Code::busy || std::chrono::steady_clock::now() >= deadline) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (!ls.ok()) {
+            return core_fault(ls);
+        }
     }
     supervisor::FileRecordStore store(root);
     if (auto s = store.init_survival(); !s.ok()) {
@@ -166,10 +177,11 @@ int run_daemon(int argc, char** argv) {
         std::fprintf(stderr, "nexus core run: no control channel (%s); the verbs work on the record\n", s.what.c_str());
     }
     const platform::native_handle in_raw = platform::standard_handle(0);
-    platform::Handle lifeline(in_raw);
+    const bool has_lifeline = platform::is_lifeline_handle(in_raw);
+    platform::Handle lifeline(has_lifeline ? in_raw : platform::invalid_handle);
     for (;;) {
         // The launcher's end of the lifeline closing is the one way out: the launcher is gone.
-        if (in_raw != platform::invalid_handle) {
+        if (has_lifeline) {
             char ch = 0;
             std::size_t got = 0;
             const auto rs = platform::read_some_timeout(lifeline, &ch, 1, 16, got);

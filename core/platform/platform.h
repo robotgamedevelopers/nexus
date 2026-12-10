@@ -198,6 +198,7 @@ Status self_path(std::string& out);
 // The process's own standard input, output or error (0, 1, 2), not owned (never close it), for a child to be given
 // in SpawnOptions::handles; invalid_handle when it has none (Windows: a process started with no console).
 native_handle standard_handle(int which);
+bool is_lifeline_handle(native_handle h);
 
 // Reads `name` from the process environment (false when unset or invalid name). No NUL or '=' in `name`.
 bool environment_value(const std::string& name, std::string& value);

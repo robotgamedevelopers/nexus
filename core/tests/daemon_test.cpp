@@ -538,9 +538,70 @@ void test_promotion_save_retried() {
     CHECK(disk.last_good == b && disk.shun.empty());
 }
 
+
+void test_mark_good_retries_after_error() {
+    std::printf("-- H3: mark_good retries after a non-busy error instead of giving up permanently\n");
+    Rig rig("mark-retry-root", true);
+    const std::string cdir = rig.root + "/cores/" + rig.core_id;
+    // Block `good` with a directory so durable_replace fails with a non-busy error (EISDIR/EACCES).
+    fs::create_directories(cdir + "/good");
+
+    supervisor::DaemonOptions dopts;
+    dopts.root = rig.root;
+    dopts.core_id = rig.core_id;
+    dopts.mark_after_ms = 100;
+    supervisor::Daemon daemon(dopts, rig.sup, rig.peer, rig.runtime, rig.clock, nullptr);
+    daemon.start();
+    rig.clock.now += 200;
+    daemon.step();
+    CHECK(!daemon.marked());
+    // Clear the blocker and advance past backoff: mark_good must retry and succeed.
+    fs::remove_all(cdir + "/good");
+    rig.clock.now += 1500;
+    daemon.step();
+    CHECK(daemon.marked());
+    CHECK(fs::is_regular_file(cdir + "/good"));
+}
+
+void test_control_channel_keeps_first_client() {
+    std::printf("-- M6: ControlChannel::attach preserves a client that connected during open probe\n");
+#if !defined(_WIN32)
+    const std::string sock_dir = "cc-sock";
+    fs::remove_all(sock_dir);
+    fs::create_directories(sock_dir);
+    const std::string ep = supervisor::control_endpoint(sock_dir);
+    platform::Listener l;
+    CHECK_OK(platform::Listener::listen(ep, l));
+    platform::Handle client;
+    CHECK_OK(platform::connect_local(ep, client));
+    const std::string req = "status\n";
+    CHECK_OK(platform::write_all_timeout(client, req.data(), req.size(), 1000));
+
+    Rig rig("cc-rig", true);
+    supervisor::DaemonOptions dopts;
+    dopts.root = rig.root;
+    supervisor::Daemon daemon(dopts, rig.sup, rig.peer, rig.runtime, rig.clock, nullptr);
+    daemon.start();
+
+    supervisor::ControlChannel cc;
+    CHECK_OK(cc.attach(std::move(l)));
+    cc.serve(daemon);
+
+    char buf[256];
+    std::size_t got = 0;
+    CHECK_OK(platform::read_some_timeout(client, buf, sizeof buf, 1000, got));
+    CHECK(got > 0);
+    const std::string reply(buf, got);
+    CHECK(reply.rfind("ok ", 0) == 0);
+    fs::remove_all(sock_dir);
+#endif
+}
+
 }  // namespace
 
 int main() {
+    test_mark_good_retries_after_error();
+    test_control_channel_keeps_first_client();
     test_promotion_save_retried();
     test_control_verbs();
     test_rescue_shell();

@@ -10,6 +10,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include "check.h"
 #include "platform/platform.h"
@@ -344,6 +353,74 @@ void test_rescue_shell() {
 #endif
 }
 
+
+// H4 + H2: core run with /dev/null (or NUL) on stdin does not exit on frame 0; a transient supervisor.lock holder
+// is retried and succeeds; a real held supervisor.lock is still refused.
+void test_lifeline_and_lock() {
+    std::printf("-- H4/H2: /dev/null stdin stays alive; transient supervisor.lock retries; held lock still refused\n");
+    const std::string junk = fs::absolute("not-a-library-ll").string();
+    std::ofstream(junk, std::ios::binary) << "junk\n";
+    Root r("lifeline", junk);
+
+    auto run_with_null_stdin = [&](int& exit_code) {
+        platform::SpawnOptions sp{};
+        sp.argv = {r.root + "/cores/" + r.core_id + "/core", "run", r.root, r.core_id, "--headless", "--once"};
+        sp.inherit_environment = false;
+        sp.environment = r.env;
+#if !defined(_WIN32)
+        int devnull = ::open("/dev/null", O_RDONLY);
+        CHECK(devnull >= 0);
+        sp.handles = {{0, devnull}};
+#else
+        HANDLE devnull = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(devnull != INVALID_HANDLE_VALUE);
+        sp.handles = {{0, reinterpret_cast<platform::native_handle>(devnull)}};
+#endif
+        platform::Process proc;
+        CHECK_OK(platform::Process::spawn(sp, proc));
+#if !defined(_WIN32)
+        ::close(devnull);
+#else
+        CloseHandle(devnull);
+#endif
+        platform::ExitStatus ex{};
+        CHECK_OK(proc.wait(ex));
+        exit_code = ex.signaled ? -1 : ex.code;
+    };
+
+    // H4: /dev/null stdin must NOT stop core run before it marks itself good.
+    int code = -1;
+    run_with_null_stdin(code);
+    CHECK(code == 0);
+    CHECK(r.good());
+
+    // H2a: transient supervisor.lock (held 120 ms then released) must succeed via brief retry.
+    fs::remove(r.root + "/cores/" + r.core_id + "/good");
+    {
+        platform::Lock transient;
+        CHECK_OK(platform::Lock::try_acquire(r.root + "/supervisor.lock", transient));
+        std::thread releaser([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            transient.release();
+        });
+        code = -1;
+        run_with_null_stdin(code);
+        releaser.join();
+        CHECK(code == 0);
+        CHECK(r.good());
+    }
+
+    // H2b: real second daemon holding supervisor.lock must still be refused.
+    {
+        platform::Lock held;
+        CHECK_OK(platform::Lock::try_acquire(r.root + "/supervisor.lock", held));
+        code = -1;
+        run_with_null_stdin(code);
+        CHECK(code != 0);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -355,5 +432,6 @@ int main(int argc, char** argv) {
     if (which == "shell") test_rescue_shell();
     if (which == "swap") test_swap_over_control();
     if (which == "reset") test_reset_record();
+    if (which == "lifeline") test_lifeline_and_lock();
     return check::finish("core_daemon_functional_test");
 }

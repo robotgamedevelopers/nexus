@@ -94,7 +94,7 @@ public:
 
 private:
     void note(const char* where, const platform::Status& status);
-    void mark_good();
+    void mark_good(std::int64_t now);
     void tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t now);
     void take_queued_swap();
 
@@ -111,6 +111,7 @@ private:
     std::int64_t terminal_started_ms_ = 0;
     std::int64_t started_ms_ = 0;
     bool marked_ = false;
+    std::int64_t mark_retry_ms_ = 0;
     std::string last_note_;
     // A swap `core swap` queued in <root>/swap.next while no daemon ran: asked for once the supervisor is idle.
     std::string queued_swap_;
@@ -123,11 +124,13 @@ private:
 class ControlChannel {
 public:
     Status open(const std::string& root);
+    Status attach(platform::Listener&& listener);
     // Answers the requests waiting now (a few a frame).
     void serve(Daemon& daemon);
 
 private:
     platform::Listener listener_;
+    platform::Handle pending_;
     bool open_ = false;
 };
 

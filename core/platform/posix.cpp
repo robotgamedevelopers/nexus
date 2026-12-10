@@ -891,6 +891,11 @@ native_handle standard_handle(int which) {
     return which >= 0 && which <= 2 && ::fcntl(which, F_GETFD) != -1 ? which : invalid_handle;
 }
 
+bool is_lifeline_handle(native_handle h) {
+    struct stat st{};
+    return h >= 0 && ::fstat(static_cast<int>(h), &st) == 0 && (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode));
+}
+
 bool environment_value(const std::string& name, std::string& value) {
     value.clear();
     if (name.empty() || has_nul(name) || name.find('=') != std::string::npos) return false;

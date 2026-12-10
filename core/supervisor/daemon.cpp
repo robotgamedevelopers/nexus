@@ -176,8 +176,8 @@ void Daemon::step() {
     const std::int64_t now = clock_.now_ms();
     tend_terminal(typed, now);
     take_queued_swap();
-    if (!marked_ && now >= started_ms_ && now - started_ms_ >= options_.mark_after_ms) {
-        mark_good();
+    if (!marked_ && now >= started_ms_ && now - started_ms_ >= options_.mark_after_ms && now >= mark_retry_ms_) {
+        mark_good(now);
     }
 }
 
@@ -288,9 +288,15 @@ std::string Daemon::control(const std::string& request) {
 }
 
 Status ControlChannel::open(const std::string& root) {
-    if (Status s = platform::Listener::listen(control_endpoint(root), listener_); !s.ok()) {
+    platform::Listener l;
+    if (Status s = platform::Listener::listen(control_endpoint(root), l); !s.ok()) {
         return s;
     }
+    return attach(std::move(l));
+}
+
+Status ControlChannel::attach(platform::Listener&& listener) {
+    listener_ = std::move(listener);
     // A channel it cannot serve is not opened: a client would connect and wait for an answer that never comes (on
     // Windows, where a waiting accept is not wired yet). With none, the verbs work on the record.
     platform::Handle first;
@@ -299,6 +305,9 @@ Status ControlChannel::open(const std::string& root) {
         listener_.close();
         return s;
     }
+    if (got) {
+        pending_ = std::move(first);
+    }
     open_ = true;
     return Status{};
 }
@@ -306,9 +315,13 @@ Status ControlChannel::open(const std::string& root) {
 void ControlChannel::serve(Daemon& daemon) {
     for (int i = 0; open_ && i < kRequestsPerFrame; ++i) {
         platform::Handle conn;
-        bool got = false;
-        if (!listener_.accept_ready(conn, got).ok() || !got) {
-            return;
+        if (pending_.valid()) {
+            conn = std::move(pending_);
+        } else {
+            bool got = false;
+            if (!listener_.accept_ready(conn, got).ok() || !got) {
+                return;
+            }
         }
         std::string line;
         char buf[256];
@@ -328,14 +341,17 @@ void ControlChannel::serve(Daemon& daemon) {
     }
 }
 
-void Daemon::mark_good() {
+void Daemon::mark_good(std::int64_t now) {
     const std::string dir = options_.root + "/cores/" + options_.core_id;
     if (!options_.core_id.empty() && platform::directory_exists(dir)) {
         const platform::Status s = boot::mark_good(options_.root, options_.core_id);
-        if (s.code == platform::Code::busy) {
-            return;  // the launcher holds the judge's lock for a moment: the next frame marks
+        if (!s.ok()) {
+            if (s.code != platform::Code::busy) {
+                note("good mark", s);
+                mark_retry_ms_ = now + 1000;
+            }
+            return;
         }
-        note("good mark", s);
     }
     marked_ = true;
     if (observer_ != nullptr) {

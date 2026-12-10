@@ -516,6 +516,9 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
             DWORD wrote = 0;
             if (!WriteFile(as_handle(file.get()), kZeros, chunk, &wrote, nullptr) || wrote == 0) {
                 Status r = from_last(call + ": WriteFile");
+                if (existed && SetFilePointerEx(as_handle(file.get()), cur, nullptr, FILE_BEGIN)) {
+                    (void)SetEndOfFile(as_handle(file.get()));
+                }
                 file.reset();
                 if (!existed) DeleteFileW(wpath.c_str());
                 return r;
@@ -930,6 +933,8 @@ Status self_path(std::string& out) {
         path.resize(path.size() * 2);
     }
 }
+
+bool is_lifeline_handle(native_handle h) { return h != invalid_handle && GetFileType(as_handle(h)) == FILE_TYPE_PIPE; }
 
 native_handle standard_handle(int which) {
     static const DWORD ids[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};

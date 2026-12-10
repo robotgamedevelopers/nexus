@@ -588,11 +588,23 @@ Status reset_storage(const std::string& root, std::vector<std::string>& kept) {
         std::string bytes;
         Status s = platform::read_file(path, max_record_bytes, bytes);
         if (s.code == Code::not_found) continue;
+        if (s.code == Code::too_long) {
+            if (!(s = platform::remove_file(path)).ok()) return s;
+            continue;
+        }
         if (!s.ok()) return s;
-        const std::string copy = path + ".bad-" + std::to_string(n);
-        if (!(s = platform::durable_replace(copy, bytes.data(), bytes.size())).ok()) return s;
-        kept.push_back(copy);
-        if (std::string(name) == "record") {
+        if (!bytes.empty()) {
+            const std::string copy = path + ".bad-" + std::to_string(n);
+            Status bs = with_ballast_retry(root, [&]() {
+                return platform::durable_replace(copy, bytes.data(), bytes.size());
+            });
+            if (bs.ok()) {
+                kept.push_back(copy);
+            } else if (!platform::is_no_space(bs)) {
+                return bs;
+            }
+        }
+        if (std::string(name) == "record" || bytes.empty()) {
             if (!(s = platform::remove_file(path)).ok()) return s;
             continue;
         }
