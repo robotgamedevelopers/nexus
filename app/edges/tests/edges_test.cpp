@@ -5,6 +5,7 @@
 // inventory, PQ SSH args, clean git check, --check mode, runId idempotency, cancel). Zero sleep calls.
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include "edges/edges.h"
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -63,6 +65,34 @@ public:
         return Status{};
     }
 };
+
+#if !defined(_WIN32)
+// A wall like PlatformWallEnforcer on Linux: a fourth channel, "wall-plan", at child fd 3, whose held copy and child
+// copy share one open file description (a pipe holding the plan), so a reader of the held copy eats the child's plan.
+class PlanChannelWall final : public WallEnforcer {
+public:
+    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALL=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+        int p[2] = {-1, -1};
+        if (::pipe(p) != 0) return Status{Code::os, errno, "pipe"};
+        const char plan[] = "PLAN-BYTES-42\n";
+        const bool wrote = ::write(p[1], plan, sizeof plan - 1) == static_cast<ssize_t>(sizeof plan - 1);
+        ::close(p[1]);
+        const int held_copy = ::fcntl(p[0], F_DUPFD_CLOEXEC, 3);
+        (void)::fcntl(p[0], F_SETFD, FD_CLOEXEC);
+        if (!wrote || held_copy < 0) {
+            ::close(p[0]);
+            if (held_copy >= 0) ::close(held_copy);
+            return Status{Code::os, errno, "plan pipe"};
+        }
+        req.channels.push_back({{3}, std::string(kWallPlanChannel), nexus::core::platform::Handle(held_copy),
+                                nexus::core::platform::Handle(p[0])});
+        return Status{};
+    }
+};
+#endif
 
 std::string find_pinned(const std::vector<const char*>& candidates) {
     for (const char* p : candidates) {
@@ -164,6 +194,26 @@ int run_builtin_helper(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::seconds(4));
         return 0;
     }
+#if !defined(_WIN32)
+    if (mode == "plan-after-flood") {
+        // Writes 1 MiB to stdout first. The write cannot finish until run_walled_command has drained most of it,
+        // round after round, so the drain has run many times before this child reads its plan from fd 3. Exit 0
+        // only if the plan arrived whole.
+        const std::string chunk(4096, 'F');
+        for (int i = 0; i < 256; ++i) (void)std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+        std::fflush(stdout);
+        std::string plan;
+        char buf[256];
+        for (;;) {
+            const ssize_t n = ::read(3, buf, sizeof buf);
+            if (n <= 0) break;
+            plan.append(buf, static_cast<std::size_t>(n));
+        }
+        std::printf("\nplan-ok=%s\n", plan == "PLAN-BYTES-42\n" ? "yes" : "no");
+        std::fflush(stdout);
+        return plan == "PLAN-BYTES-42\n" ? 0 : 3;
+    }
+#endif
     if (mode == "stderr-flood") {
         // Write 512 KiB to stderr (exceeds POSIX pipe buffer) while stdout remains open,
         // then write a marker to stdout and exit.
@@ -1883,6 +1933,23 @@ void runner_deadline_and_stderr_flood() {
         CHECK(elapsed_ms < 4000);
         CHECK(cr.output.find("done-err") != std::string::npos || cr.output.find("done-out") != std::string::npos);
     }
+
+#if !defined(_WIN32)
+    // 3. Four lent handles (stdin, stdout, stderr, wall-plan): run_walled_command drains stdout and stderr only, so
+    //    the child still reads its whole plan after the drain has run, and the plan never reaches the log.
+    {
+        PlanChannelWall plan_wall;
+        JobManager plan_jobs(held, clock, audit, nullptr, &caps, &plan_wall);
+        CommandResult cr;
+        Status s = run_walled_command(plan_jobs, clock, "emma", "plan-after-flood", "s-c12-3",
+                                      {self_exe, "plan-after-flood"}, "", ws, {}, 30, nullptr, cr);
+        CHECK_OK(s);
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(cr.output.find("plan-ok=yes") != std::string::npos);
+        CHECK(cr.output.find("PLAN-BYTES-42") == std::string::npos);
+    }
+#endif
 }
 
 int main(int argc, char** argv) {

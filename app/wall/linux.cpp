@@ -153,6 +153,10 @@ HostCapabilities probe_host_os() {
 bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
     if (plan.unwalled) return true;
     const LinuxWallPlan& lp = plan.linux_plan;
+    if (lp.seccomp_required && lp.seccomp_program.empty()) {
+        write_err(err_fd, "wall plan requires seccomp but carries no program\n");
+        return false;
+    }
     const int abi = lp.abi;
     const std::size_t attr_size = (abi >= 6) ? 24 : ((abi >= 4) ? 16 : 8);
     RulesetAttr attr{lp.handled_fs, lp.handled_net, lp.scoped};
@@ -163,7 +167,11 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
     }
 
     for (const LandlockRule& ru : lp.rules) {
-        int fd = ::open(ru.path.c_str(), kLinuxOPath | O_CLOEXEC, 0);
+        // Every rule path is opened without following a symlink, and must name itself: a symlink in the last
+        // component (O_NOFOLLOW gives an fd on the link itself) or in any component before it (the fd's path is
+        // then not the rule's) is never granted. A rule that must hold fails the wall; an optional one is skipped
+        // (merged-/usr hosts make /bin, /lib and /lib64 symlinks into /usr, which has its own rule).
+        int fd = ::open(ru.path.c_str(), kLinuxOPath | O_NOFOLLOW | O_CLOEXEC, 0);
         if (fd < 0) {
             if (ru.must) {
                 ::close(static_cast<int>(ruleset_fd));
@@ -172,15 +180,19 @@ bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
             }
             continue;
         }
-        if (ru.must && !verify_fd_matches_path(fd, ru.path.c_str())) {
+        struct stat lst{};
+        const bool is_link = ::fstat(fd, &lst) != 0 || S_ISLNK(lst.st_mode);
+        if (is_link || !verify_fd_matches_path(fd, ru.path.c_str())) {
             ::close(fd);
-            ::close(static_cast<int>(ruleset_fd));
-            write_err(err_fd, "landlock path changed symlink/race\n");
-            return false;
+            if (ru.must) {
+                ::close(static_cast<int>(ruleset_fd));
+                write_err(err_fd, "landlock path is or passes through a symlink (or changed)\n");
+                return false;
+            }
+            continue;
         }
         std::uint64_t mask = ru.access;
-        struct stat st{};
-        if (::fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode)) mask &= file_mask_for_abi(abi);
+        if (!S_ISDIR(lst.st_mode)) mask &= file_mask_for_abi(abi);
 
         std::uint8_t packed[12];
         std::int32_t fd32 = static_cast<std::int32_t>(fd);
