@@ -11,8 +11,8 @@
 // walk began and the store holds, until it ends or the hub stops it (the merge's stop: what waits for its driver
 // dropped, open or archived); the sessions archived, the store's; the summary passes the AI was sent in this server
 // life; whether the merged session was sent its opening, and whether it was sent anything before it):
-//   start    the person types /merge or /close all in a session (the hub's first tick runs at once: every session
-//            archived, a busy one stopped first)
+//   start    the person types /merge or /close all in a session (the hub's first tick runs at once: /merge archives
+//            every session, a busy one stopped first; /close all every one not at work)
 //   end      a busy session's turn ends
 //   begin    the person sends a prompt to a session not archived
 //   gone     the person archives a session while the merge waits
@@ -33,7 +33,7 @@
 //   again    the AI's open sessions are archived, three new ones made, some at work: the next merge's sessions
 //
 // The fault, for the test that shows the check can fail:
-//   --faulty-nostop    the blank slate's stop does nothing (the AI as a responder whose stop is lost), so the hub
+//   --faulty-nostop    the blank slate's stop does nothing (the AI as a responder whose stop is lost), so a merge
 //                      archives a session whose turn still runs
 
 #include <cstdint>
@@ -243,7 +243,7 @@ private:
             ops.push_back({"mail"});
         // The model moves a session's held messages as one: the walk's crash comes with exactly one held.
         if ((p == "none" || p == "waiting") && heldCount(ids_[0]) == 1 && !archived(1) && !back_.contains(1) &&
-                restarts_ < kRestarts)
+                (!fresh_ || !busy_.contains(1)) && !(made_ != 0 && store_.archived(made_)) && restarts_ < kRestarts)
             for (int k = 0; k < 2; ++k) ops.push_back({"crashmove"});
         if (p == "compacting") {
             ops.push_back({"opened"});

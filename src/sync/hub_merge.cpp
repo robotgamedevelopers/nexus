@@ -258,9 +258,9 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
     }
     if (!choice.ok) return refuse(choice.why);
     if (!choice.note.empty()) logQuiet(action.session, ai, "merge: " + choice.note);
-    // Room for the new session: a session whose held messages wait for it stays open until they can move.
+    // Room for the new session: the sessions still at work stay open until their work ends (/close all's wait).
     std::size_t staying = 0;
-    for (const SessionId id : sources) staying += mergeWait(id).empty() ? 0 : 1;
+    for (const SessionId id : sources) staying += mergeWait(id, !closeAll).empty() ? 0 : 1;
     if (store_.size() - (sources.size() - staying) + 1 > limits_.sessions)
         return refuse(command + " needs room for the new session while " + std::to_string(staying) + " of " + ai +
                       "'s sessions finish their work, and nexus keeps at most " + std::to_string(limits_.sessions) +
@@ -297,29 +297,32 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
     return true;
 }
 
-// Whether session `id` is at work, so the merge stops it before it archives it, never waiting for it (Glenn,
-// 2026-12-09: "you have to first actualyl stop the sessions and anything they're running... you can' tjust wait";
-// 2026-12-10: "Yes it should stop."): a turn open or about to begin, or a continuation to resume (down or out of
-// credits too), its child agents, its background work while no turn runs (Working), or prompts queued in it. A session
-// down, out of credits or held at a model limit with nothing to resume is merged as it stands.
-bool Hub::mergeBusy(SessionId id) const {
+// Why a merge waits for session `id` ("": it does not). Busy tabs never block it. /close all waits for each tab's live
+// work to end (Glenn, 2026-12-08; 2026-12-09, "/close all is unchanged (it still waits for busy sessions)"): a turn
+// open or about to begin, or a continuation to resume (down or out of credits too), its child agents, its background
+// work while no turn runs (Working), or prompts queued in it. A session down, out of credits or held at a model limit
+// with nothing to resume is merged as it stands. /merge (`stops`) waits for none of that work: it stops it
+// (mergeArchive; Glenn, 2026-12-09: "you have to first actualyl stop the sessions and anything they're running...
+// you can' tjust wait"; 2026-12-10: "Yes it should stop."). Messages held for it are never waited on: they move to the
+// new session.
+std::string Hub::mergeWait(SessionId id, bool stops) {
     const auto* s = store_.find(id);
-    if (s == nullptr) return false;
+    if (s == nullptr) return {};
     const auto act = activity_.find(id);
     const Activity activity = act == activity_.end() ? Activity::Idle : act->second.first;
     const auto& d = s->driver;
-    if (!d.continuationPrompt.empty() || d.openTurn != 0 || !d.waiting.empty()) return true;
-    if (activity == Activity::Down || (credits_.contains(id) && credits_.at(id).out) || d.modelLimitPending) return false;
-    const auto kids = childCounts_.find(id);
-    return activity == Activity::Busy || (kids != childCounts_.end() && kids->second > 0) ||
-           (children_.contains(id) && !children_.at(id).empty()) || !s->queue.empty() || activity == Activity::Working ||
-           waiting_.contains(id) || running_.contains(id);
-}
-
-// Why a merge waits for session `id` ("": it does not). Never for its work, which it stops (mergeBusy): only while the
-// new session is archived and messages held for this one must move to it.
-std::string Hub::mergeWait(SessionId id) {
-    if (store_.find(id) == nullptr) return {};
+    const bool out = credits_.contains(id) && credits_.at(id).out;
+    // Work that will go on (a turn open or waiting to begin, a continuation to resume with --resume) is waited for, a
+    // session down or out of credits included: archiving it would end that work. The person may archive it to merge it
+    // as it stands, and the new session says so.
+    // Every reason ends saying the person may archive it to merge it as it stands (docs/merge.md).
+    const std::string archive = " (archive it to merge it as it stands)";
+    if (!stops && (!d.continuationPrompt.empty() || d.openTurn != 0 || !d.waiting.empty())) {
+        if (d.modelLimitPending) return "its work waits for a choice of model at its usage limit" + archive;
+        if (activity == Activity::Down) return "its work waits to resume while it is down" + archive;
+        if (out) return "its work waits to resume when its account has credits" + archive;
+        return "its turn is running" + archive;
+    }
     // Messages held for it move to the new session when it is archived, and an archived new session takes none: they
     // wait for it to be loaded back (Command-L), and so does this session.
     readHeld();
@@ -330,6 +333,16 @@ std::string Hub::mergeWait(SessionId id) {
         it != merges_.end() && store_.find(it->second.made) == nullptr &&
         std::any_of(held_.begin(), held_.end(), [&](const HeldMail& h) { return h.session == id; }))
         return "messages held for it move to the new session once that is loaded back (Command-L)";
+    if (stops) return {};
+    if (activity == Activity::Down || out || d.modelLimitPending) return {};
+    if (activity == Activity::Busy) return "its turn is running" + archive;
+    const auto kids = childCounts_.find(id);
+    if ((kids != childCounts_.end() && kids->second > 0) || (children_.contains(id) && !children_.at(id).empty()))
+        return "its child agents are running" + archive;
+    // Messages held for it are never waited on: they go with it to the new session (mergeArchive).
+    if (!s->queue.empty()) return "prompts are queued in it" + archive;
+    if (activity == Activity::Working || waiting_.contains(id) || running_.contains(id))
+        return "its background work is running" + archive;
     return {};
 }
 
@@ -485,11 +498,13 @@ bool Hub::serveMerges() {
     return changed;
 }
 
-// Archive source `id`, stopped first when it is at work (mergeBusy): the blank slate's stop (blankSession) ends its
-// turn, its child agents and its background work, and drops its queue; the archive then ends its driver, and with it
-// every program it started, as any archive does.
+// Archive source `id`. /merge stops it first when it is at work (mergeWait names its work): the blank slate's stop
+// (blankSession) ends its turn, its child agents and its background work, and drops its queue; the archive then ends
+// its driver, and with it every program it started, as any archive does. /close all archives it once its work ended,
+// its background programs spared and put on the AI's ledger now, so a failure or a restart later never orphans them;
+// spared only once the archive itself is committed (else the driver ends them as ever).
 bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why) {
-    if (mergeBusy(id)) {
+    if (!m.run.fresh() && !mergeWait(id).empty()) {
         (void)blankSession(id, ai);
         logQuiet(id, ai, "merge: stopped, to be archived into session " + std::to_string(m.made));
     }
@@ -525,9 +540,23 @@ bool Hub::mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::
         held_.push_back(HeldMail{m.made, h.id, h.prompt});
         refresh(m.made);
     }
+    std::vector<Responder::SparedJob> jobs;
+    if (responder_ != nullptr && m.run.fresh()) jobs = responder_->spareJobs(id);
     // Which sessions the merge archived is kept once the archive is committed (mergeNoteClosed): one found open again
     // after a restart was loaded back.
-    if (!closeSession(internal(ActionKind::Close, id, std::string(kArchiveClose)), why, std::string())) return false;
+    if (!closeSession(internal(ActionKind::Close, id, std::string(kArchiveClose)), why, std::string())) {
+        if (responder_ != nullptr) responder_->unspare(id);
+        return false;
+    }
+    for (const auto& job : jobs) {
+        std::string refused;
+        LedgerAsk ask;
+        ask.action = "declare";
+        ask.what = job.what;
+        ask.howToStop = job.howToStop;
+        (void)ledgerAsk(m.made, ask, refused);
+        if (!refused.empty()) logQuiet(m.made, ai, "merge: " + job.what + " was not declared: " + refused);
+    }
     logQuiet(id, ai, "archived by the merge into session " + std::to_string(m.made));
     return true;
 }
@@ -553,7 +582,7 @@ bool Hub::mergeStep(const std::string& ai) {
     if (m.run.phase() == merge::Phase::Waiting) {
         std::map<SessionId, std::string> waits;
         const merge::Effects effects = m.run.tick([&](SessionId id) {
-            std::string w = mergeWait(id);
+            std::string w = mergeWait(id, !m.run.fresh());
             if (!w.empty()) waits[id] = std::move(w);
             return waits.contains(id);
         });
@@ -581,7 +610,7 @@ bool Hub::mergeStep(const std::string& ai) {
             }
         }
         if (effects.open && m.run.fresh()) {
-            // /close all: every session is archived and the fresh one stands.
+            // /close all: every session is archived and the fresh one stands, its background work on the ledger.
             mergeRecord(m, kDone);
             logQuiet(m.made, ai, "close all done: " + std::to_string(m.run.sources().size()) + " sessions archived");
             merges_.erase(ai);
