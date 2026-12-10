@@ -316,7 +316,8 @@ public:
     virtual std::vector<SessionChange> stop(SessionId id) = 0;
     // The blank slate of session `id` (Hub::blankSlate; Glenn, 2026-12-09): its work stopped as stop() stops it, its
     // `queued` prompts (the store's queue) dropped, and what waits for its driver dropped but another AI's message
-    // (blankDriverState), committed the same way. A plain stop() keeps the queue.
+    // (blankDriverState), committed the same way. Responder::stop() alone keeps the queue (an archive's own stop of
+    // its session's turn, kArchiveClose); the person's Stop never comes to it bare, but goes through Hub::blankSlate.
     virtual std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state);
     // The blank slate's wakes: every wake AI `ai` set for itself, one-shot or repeating, cancelled (sync::
     // cancelSelfWakes); how many. None for a responder that keeps no wakes.
