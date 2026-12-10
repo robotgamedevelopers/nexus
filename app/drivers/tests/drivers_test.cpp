@@ -979,7 +979,7 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
 
     const std::string fake_tok = "sk-ant-api03-fictionalSecretToken9988776655";
     const std::string fake_pem_body = "MIIFAKENOFACTORYKEYBODY99887766";
-    CHECK(mgr->submit_prompt("s-nf", "key " + fake_tok).is_ok());
+    CHECK(mgr->submit_prompt("s-nf", "key " + fake_tok, nullptr, false).is_ok());
     proto::Text tx;
     tx.turn = 1;
     tx.delta = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.fakesig_nf_9988 "
@@ -1015,7 +1015,7 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
             "\n-----END PGP PRIVATE KEY BLOCK----- "
             "cr -----BEGIN PRIVATE KEY-----\r" + cr_body + "\rclean_after_cr "
             "json \"-----BEGIN PRIVATE KEY-----\\n" + jesc_body + "\\n-----END PRIVATE KEY-----\" "
-            "slack " + slack_tok + " url https://alice:" + url_pass + "@example.com/repo").is_ok());
+            "slack " + slack_tok + " url https://alice:" + url_pass + "@example.com/repo", nullptr, false).is_ok());
         proto::Done dn2;
         dn2.turn = 2;
         host.enqueue_stdout_all(proto::encode_driver_message(dn2));
@@ -1038,7 +1038,7 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
     // Red-first: Discord token split after its 1st byte ("M" + rest) must NOT leak in streaming fallback!
     {
         const std::string disc_tail = "TIzNDU2Nzg5MDEyMzQ1Njc4OTA.abcdef.123456789012345678901234567890";
-        CHECK(mgr->submit_prompt("s-nf", "discord-split").is_ok());
+        CHECK(mgr->submit_prompt("s-nf", "discord-split", nullptr, false).is_ok());
         proto::Text d1;
         d1.turn = 3;
         d1.delta = "tok=M";
