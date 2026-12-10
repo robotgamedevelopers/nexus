@@ -331,7 +331,7 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
                 ::close(mfd);
                 return Status{Code::os, errno, "wall refused: dup plan memfd failed"};
             }
-            held_req->channels.push_back({{child_plan_fd}, "wall-plan",
+            held_req->channels.push_back({{child_plan_fd}, std::string(jobs::kWallPlanChannel),
                                           core::platform::Handle(mfd),
                                           core::platform::Handle(dup_fd)});
         } else if (driver_preserve_fds != nullptr) {
