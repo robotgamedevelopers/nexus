@@ -18,6 +18,8 @@ ExpectedLook(pending, trying, broken, liveWork, credits, linkLost) ==
 
 ValidRecord(r) ==
     /\ r.eagerLoaded
+    /\ ~r.closedOpen      \* ClosedStaysClosed: a closed session is not open again until register_session
+    /\ r.primaryOpen     \* PrimaryIsOpen: the primary is an open session
     /\ r.act \in {"idle", "busy", "working", "down"}
     /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
     /\ (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
