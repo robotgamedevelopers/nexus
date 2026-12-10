@@ -132,13 +132,22 @@ void test('each agent carries the model it runs, for /agents: its Agent call\'s,
 });
 
 void test('a shell is labelled only by a description its call named, and at most 1024 labels go', async () => {
-    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
+    // Claude Code labels a shell whose Bash call named no description with its command: friends never read that, only
+    // what it is and the program it runs (re-d1ab5645: 13 "unlabelled" children said nothing of what they were).
     const { host } = await started();
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
     host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_bash', is_backgrounded: true, task_id: 'sh',
         tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
     await settle();
-    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['background program: cat']}]);
+    // One the SDK's level reports before its task_started: the same.
+    host.harness.emit({ ...base, subtype: 'background_tasks_changed', tasks: [
+        { task_id: 'sh', task_type: 'local_bash', description: 'cat ~/.ssh/config | grep Host' },
+        { task_id: 'sh2', task_type: 'local_bash', description: 'TOKEN=abc /usr/bin/sleep 600' }] } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 2, labels: ['background program: cat', 'background program: sleep']}]);
     // 1050 agents: the count stays 1050, and the labels and models carry the first 1024.
     const { host: many } = await started();
     for (let i = 0; i < 1050; i++)
