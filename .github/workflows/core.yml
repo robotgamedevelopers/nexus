@@ -120,6 +120,7 @@ jobs:
           $root = if (Test-Path 'D:\') { 'D:\nexus-ci' } else { "$env:RUNNER_TEMP\nexus-ci" }
           $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $dir = "$root\$runner\core-$env:COMPILER"
+          & ./.github/windows-clean-dir.ps1 -Dir $dir
           $srcSlash = "$PWD\core".Replace('\', '/')
           if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMakeCache.txt" -SimpleMatch $srcSlash -Quiet)) {
             Remove-Item -Recurse -Force $dir
@@ -129,8 +130,7 @@ jobs:
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S core -B $dir -A x64 @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build $dir --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $dir
           foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_bearssl.lib', 'nexus_core_monocypher.lib', 'nexus_core_pqclean.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib', 'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib', 'nexus_core_supervisor.lib', 'nexus_core_window.lib', 'nexus_core_rescue_font.lib', 'nexus_core_rescue.lib', 'nexus_core_daemon.lib', 'core.exe', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
