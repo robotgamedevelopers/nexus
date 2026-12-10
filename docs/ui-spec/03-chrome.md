@@ -289,7 +289,8 @@ Every tab action has a key (R019); 10 owns the chords. Command is Alt off macOS.
 | Within a focused strip | Left, Right (11.6) |
 | Move the tab | `tab_reorder` (Command-Shift-PageUp, PageDown) |
 | Open a terminal | `open_terminal` (Command-T, R170) |
-| Close | `close_tab` (Command-W): a terminal closes (R170); an AI tab with two live sessions or more archives (asking "Archive {session}?" if dirty, R148, R221); with one live session it clears (asking "Clear {session}?" if dirty, R241) and runs the blank slate (R245) |
+| Close | `close_tab` (Command-W): a desktop local terminal keeps its shell for undo close while a server terminal closes at once (R170, R246); an AI tab with two live sessions or more archives (asking "Archive {session}?" if dirty, R148, R221); with one live session it clears (asking "Clear {session}?" if dirty, R241) and runs the blank slate (R245) |
+| Reopen terminal | `reopen_terminal` (Command-Shift-T): reopens the newest closed local terminal in its place with its shell and scrollback intact (desktop only, within `terminal_undo_close_seconds`, up to `terminal_undo_close_kept`; server terminals close at once, R246) |
 | New session | `new_session` (Command-N) |
 | Session menu | a click on the selected AI tab (R139), or Command-Up, Command-Down (R167); 7 owns it |
 

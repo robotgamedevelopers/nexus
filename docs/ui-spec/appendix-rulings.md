@@ -1467,7 +1467,7 @@ customization may change anything here (R209, R018).
 
 ### R229 — No toolkit dialogs: one selection dialog, one modal
 
-- Date: 2026-12-05. Source: live, to Rowan's coordinator.
+- Date: 2026-12-05. Source: live, to Rowan's coordinator; built in `a959ed95` (`#1225`).
 - Words: "Are there any other dialogs that look like the yuck load dialog. I want these to stop being created. They are gross." / "They do not match the style of nexus." Of Load: "It should just be a standard selection dialog, like with models, and for the current AI only" / "it should scroll and wrap around" / "enter to load, esc cancel. easy."
 - Rule: Every list dialog is the model picker's selection dialog (it scrolls, wraps, Up/Down move, Enter picks, Escape cancels); every question is the one rounded modal; no toolkit dialog (no title bar, no close box, no buttons) is drawn, and a guard test refuses any other. Load is that selection dialog, for the current AI only.
 
@@ -1564,3 +1564,9 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-09. Source: AGENTS.md ("Stopping"), `policy/rules/client/window.star`; built in `0cc73abd` and `a4b54248`.
 - Words: "I want to get it back to a blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs are closed."
 - Rule: `/stop all` and closing every session tab of an AI (Command-W or `/close` on the last session) run one server action (`Hub::blankSlate`): every turn ends, queued prompts and ledger declarations are dropped, self-wakes are cancelled, sub-agents and background jobs are stopped, and the cursor goes grey, while other AIs' mail is preserved.
+
+### R246 — Terminal undo close (Command-Shift-T)
+
+- Date: 2026-12-05. Source: AGENTS.md, `policy/rules/client/window.star`, `docs/terminals.md`; built in `5a87ba36` (`#1051`).
+- Words: "Let's learn what we can from rex and incorporate its good ideas"
+- Rule: On the desktop, `Command-W` on a local terminal keeps its shell and scrollback alive for `terminal_undo_close_seconds` (default 600; `0` ends it at once), up to `terminal_undo_close_kept` (default 16; `0` keeps none, evicting the oldest past the cap), and `Command-Shift-T` (`reopen_terminal`) restores the newest closed local terminal in its place. Server terminals close at once and cannot be reopened.

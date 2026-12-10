@@ -62,7 +62,8 @@ with no keyboard; with one attached it takes the macOS chords (R017).
 | Command-=, Command-Shift-+ | Alt-=, Alt-Shift-= | none | `zoom_in`: every tab's text one step larger (R171) | `window_keys` |
 | Command-- | Alt-- | none | `zoom_out` | `window_keys` |
 | Command-T | Alt-T | iOS strip "+"; phone list "New terminal" | `open_terminal` (R170) | `window_keys` |
-| Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab`: a terminal closes (R170); on an AI tab, archive or clear last session (10.3, R241) | `window_keys` |
+| Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab`: a desktop local terminal keeps its shell for undo close while a server terminal closes at once (R170, R246); on an AI tab, archive or clear last session (10.3, R241) | `window_keys` |
+| Command-Shift-T | Alt-Shift-T | none | `reopen_terminal`: reopens the newest closed local terminal in its place with its shell and scrollback intact (desktop only; server terminals close at once, R246) | `window_keys` |
 | Command-N | Alt-N | none | `new_session` (10.3) | `window_keys` |
 | Command-Up, Down | Alt-Up, Down | none | `previous_session`, `next_session`: the session menu (10.3) | `window_keys` |
 | Command-L | Alt-L | type `/load` | `archived_sessions`: Load, on an AI tab only; `/load` is the same (R152, R219; 7.17) | `window_keys` |
@@ -83,6 +84,8 @@ No key opens the help sheet; `/help` does (R228). Command-Shift-/ is unbound, an
 | `tab_reorder` | {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1} |
 | `hide_mode_keys` | ["Command+H"] |
 | `reload_dashboard_keys` | [] |
+| `terminal_undo_close_seconds` | 600 (`0` ends a closed local terminal's shell at once; R246) |
+| `terminal_undo_close_kept` | 16 (`0` keeps none; a close past it ends the oldest kept shell; R246) |
 
 ## 10.3 An AI tab: sessions, pickers, accounts
 

@@ -80,7 +80,13 @@ the prompt limit with `ui_text.prompt_failure` (5.3).
   does nothing and a typed `/stop` shows `ui_text.stop_needs_ai`.
 - **close_tab** does nothing on the sprint tab or a tab whose group is not closable; in vanilla only terminals close
   (archiving an AI's session is 10.3). The tab before it in its group shows, else the one after, else the tab selected
-  before; the shell ends. A close plays `sounds.session_close` once on the press (R180).
+  before. On the desktop, a local terminal's shell stays alive in the undo stack for `terminal_undo_close_seconds`
+  (default 600; `0` ends it at once), keeping at most `terminal_undo_close_kept` (default 16; `0` keeps none, a close
+  past the cap ending the oldest); a server terminal closes at once and cannot be reopened (R246). A close plays
+  `sounds.session_close` once on the press (R180).
+- **reopen_terminal** (Command-Shift-T, desktop local terminals only) restores the newest closed local terminal in its
+  place in the tab strip with its live shell and scrollback intact, while `terminal_undo_close_seconds` have not passed
+  (R246).
 - **new_session**, **archive**, **Load**: 10.3.
 - **open_terminal** adds a terminal at the end of the terminals and shows it; a shell that cannot start takes its tab
   away, having said why.

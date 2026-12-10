@@ -87,7 +87,7 @@ the row defaults under `message_card`, then the config wins.
 | `message_card.selected_fill` / `selected_ink` | "#86c5ff" / "#ffffff" |
 | `message_card.selected_opacity` / `selected_radius` | 0.5 / 8 |
 | `message_card.row_height` / `row_gap` / `heading_gap` | 1.45 / 0.15 / 0.8 Body line heights |
-| `ui_style.dialog_width` / `dialog_inset` / `dialog_margin` | 420 / 120 / 60 |
+| `ui_style.dialog_width` / `dialog_inset` / `dialog_margin` | 420 / 120 / 24 |
 | `ui_style.selector_padding_lines` | 0.18 |
 | `ui_style.focused_outline_width` / `focused_outline_inset` | 2 / 4 |
 | `transcript_style.modal_outline_width` / `modal_pulse_slowdown` | 3 / 5 |
@@ -225,13 +225,13 @@ reason. `ui_text.change_server` has no key (R210, R211; 10.10).
 **Closes.** Backing out (Escape, press outside) closes only when a server is kept; with none it opens again
 next frame. **Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
 
-## 7.10 Policy modals: archive_session and logout
+## 7.10 Policy modals: archive_session, clear_session, logout, server, secret, vault
 
 Every question the window asks is one card declared in Starlark (`modals` in window.star, each declaration over the
 defaults) and drawn by one piece of code (R113). This card is the rounded modal: every question in the window, and
 every request for a value (with a field, as the ask card 7.7 and the server dialog 7.9), is drawn as it (R229). The card is the selector card without a face,
-`message_card.selector_width_em` wide, over the dim, with the outline; its title in Display (centred by `title_align`,
-or "left"), its lines in Body, `{ai}`, `{account}` and `{session}` filled by the window. A modal is the question
+`message_card.selector_width_em` wide, over the dim, with the outline; its title in Display (`title_size` `"large"` default, or `"body"`, as on `server`; centred by `title_align`,
+or "left"), its lines in Body, optional `fields` (`address`, `secret`, or `held` for a press-to-reveal vault entry), and placeholders (`{ai}`, `{account}`, `{session}`, `{ask}`, `{what}`, `{why}`) filled by the window. A modal is the question
 alone: it has no buttons and no close box, and nothing on the card confirms (R114, R221). A declaration cannot give a
 modal buttons: one that names `buttons` is refused like any malformed policy answer.
 

@@ -7,7 +7,7 @@ how they like it."
 
 This specification describes vanilla nexus, the window as the repository ships it, completely enough to rebuild it and
 then change it (R206). A fork or a person's customization may change any of it (R209). The target is the newest ruling
-where one speaks, else live `v1.0.62` (commit `0e5d52b9`, R207, R208). Workflow counts as much as look: keys, queues, notifications,
+where one speaks, else live `origin/main` (`v1.0.62-2-ga959ed95`, commit `a959ed95`, R207, R208). Workflow counts as much as look: keys, queues, notifications,
 sessions and sounds are all a person's to shape.
 
 This part owns no values. It states the rules that hold across the window and names keys; each value is written once,

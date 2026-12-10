@@ -800,7 +800,7 @@ v1.0.19, the step is manual on a build that has it.
   10.15, or a row of 10.10.
 
 ### 10.11
-- test_modal_escape `help`, `secretAndServer`, `accountDialogs`, `choicePickers`, `accountSelector`, `noCancelNoCue`,
+- tests/window/dialog_guard_scan.cmake (guard test refusing `prKitDialog`, `prKitSheet`, `dialogCard`); test_popups; test_account_menu; test_modal_escape `help`, `secretAndServer`, `accountDialogs`, `choicePickers`, `accountSelector`, `noCancelNoCue`,
   `everyKindWalked`; test_input `escapeWhileComposingDoesNotHide`, `enterWhileComposingCommitsOnly`,
   `problemStaysWithItsTab`, `lockedWindowDrawsOnlyTheLockScreen`.
 - Manual: Escape in the open session menu closes it with no sound.
@@ -828,7 +828,7 @@ v1.0.19, the step is manual on a build that has it.
 - tests/policy/window_commands.cpp (each command's operations); test_input `enterInThePromptLeavesSignInToTheAccount`.
 
 ### 10.17
-- test_input `commandWOnAAIDoesNothing` (v1.0.19; replaced by the archive check of 10.3), `commandWDrainsTheConsoleGroup`,
+- tests/window/test_terminal_undo.cpp, tests/window/test_terminal_rekey.cpp, tests/window/test_remote_terminals.cpp (desktop Command-W undo close, Command-Shift-T reopen, server terminal immediate close); test_input `commandWOnAAIDoesNothing` (v1.0.19; replaced by the archive check of 10.3), `commandWDrainsTheConsoleGroup`,
   `anEndedTerminalElsewhereKeepsTheSelection`, `aDoubleClickQuotesEveryKindOfBlock`, `commandRReloadsOnlyTheDashboard`,
   `hideModeTranscript`, `helpIsASheet`, `stopShowsNoGreyAheadOfTheServer`.
 
