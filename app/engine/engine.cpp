@@ -1424,6 +1424,25 @@ const NexusAppManifest* unified_engine_manifest() noexcept {
     return &kManifest;
 }
 
+Status resolve_state_dir(const std::string& given, const char* env_dir, const char* app_root, std::string& out) {
+    namespace fs = std::filesystem;
+    // Under core the state lives beside core's home: NEXUS_APP_ROOT is <root>/core and the store <root>/store, where
+    // the cutover put it (~/.nexus/core -> ~/.nexus). No throwaway store: with no state dir, refuse.
+    fs::path p(given);
+    std::string from = "--state-dir";
+    if (p.empty() && env_dir && *env_dir) p = env_dir, from = "NEXUS_ENGINE_STATE_DIR";
+    if (p.empty() && app_root && *app_root) p = fs::path(app_root) / "..", from = "the parent of NEXUS_APP_ROOT";
+    if (p.empty())
+        return Status{Code::invalid, 0, "no durable state dir (core's NEXUS_APP_ROOT, --state-dir or "
+                                        "NEXUS_ENGINE_STATE_DIR); refusing a throwaway store"};
+    const fs::path q = p.lexically_normal();
+    if (!q.is_absolute() || q == q.root_path())
+        return Status{Code::invalid, 0, from + " must be an absolute path that is not a filesystem root, not '" +
+                                            p.string() + "'"};
+    out = q.string();
+    return Status{};
+}
+
 int run_unified_l6_side(
     core::interface::Side side,
     NexusAppRunOptions* options,
@@ -1440,10 +1459,6 @@ int run_unified_l6_side(
     }
 
     EngineConfig cfg = in_cfg;
-    if (cfg.state_dir.empty()) {
-        const char* env_dir = std::getenv("NEXUS_ENGINE_STATE_DIR");
-        if (env_dir && env_dir[0] != '\0') cfg.state_dir = env_dir;
-    }
     if (cfg.repo_root.empty()) {
         const char* env_root = std::getenv("NEXUS_REPO_ROOT");
         if (env_root && env_root[0] != '\0') cfg.repo_root = env_root;
@@ -1467,15 +1482,11 @@ int run_unified_l6_side(
     runtime::AppHost host(hcfg);
 
     if (side == core::interface::Side::server) {
-        // Under core the state lives beside core's home: <root>/core is NEXUS_APP_ROOT and the store is <root>/store,
-        // where the cutover put it (~/.nexus/core -> ~/.nexus). No throwaway store: with no state dir, refuse.
-        const char* app_root = std::getenv("NEXUS_APP_ROOT");
-        if (cfg.state_dir.empty() && app_root && app_root[0] != '\0')
-            cfg.state_dir = (std::filesystem::path(app_root) / "..").lexically_normal().string();
-        if (cfg.state_dir.empty() || cfg.state_dir == "/") {
-            write_opt_error(options, "nexus_app_run_server: no durable state dir (core's NEXUS_APP_ROOT, --state-dir or "
-                                     "NEXUS_ENGINE_STATE_DIR); refusing a throwaway store");
-            return static_cast<int>(Code::invalid);
+        if (Status rs = resolve_state_dir(cfg.state_dir, std::getenv("NEXUS_ENGINE_STATE_DIR"),
+                                          std::getenv("NEXUS_APP_ROOT"), cfg.state_dir);
+            !rs.ok()) {
+            write_opt_error(options, "nexus_app_run_server: " + rs.what);
+            return static_cast<int>(rs.code);
         }
         UnifiedServerEngine server_eng(cfg);
         if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
