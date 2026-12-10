@@ -462,9 +462,10 @@ void hub_merges_after_the_live_turn() {
 // anything they're running... you can' tjust wait"; 2026-12-10: "Yes it should stop."), by /merge and by /close all
 // alike (2026-12-10: "Make /close all do the same thing as /close. Close is a disruptive option."): three sessions,
 // the third at work with a running turn, a child agent and a background job, a prompt queued behind it. The command's
-// own pass stops it (its turn, child and job; /merge with the blank slate's stop, its queue dropped; /close all with a
-// single /close's stop, its queue kept), archives it (its driver ended, and with it what it ran), and goes straight on:
-// the merge is never in Waiting.
+// own pass stops it with the blank slate's per-session stop (its turn, child and job ended, its queue dropped: for
+// /close all too, the coordinator's ruling of 2026-12-10 under Glenn's "...or I go /stop all, I expect the same blank
+// slate after all tabs are closed", which supersedes #1293's "its queue kept"), archives it (its driver ended, and with
+// it what it ran), and goes straight on: the merge is never in Waiting.
 void hub_stops_a_busy_source() {
     for (const bool closeAll : {false, true}) {
         Fixture f;
@@ -489,10 +490,9 @@ void hub_stops_a_busy_source() {
         CHECK(std::find(f.ai.closedIds.begin(), f.ai.closedIds.end(), three) != f.ai.closedIds.end());
         const auto kept = f.store.archivedSession(three);
         CHECK(kept && kept->driver.waiting.empty());                           // its turn stopped
-        // /merge: the blank slate's stop, its queue dropped (its sources are merged). /close all: the stop a single
-        // /close sends, its queue kept in the archived session, as a single /close keeps it.
-        CHECK((f.ai.blanked == (closeAll ? std::vector<SessionId>{} : std::vector<SessionId>{three})));
-        CHECK(kept && kept->queue.size() == (closeAll ? 1u : 0u));
+        // Both: the blank slate's per-session stop, its queue dropped.
+        CHECK((f.ai.blanked == std::vector<SessionId>{three}));
+        CHECK(kept && kept->queue.empty());
         if (closeAll) {
             CHECK(m == nullptr && f.hub.mergePhase("ada") == "done");          // done at once, no summary
             CHECK(f.hub.ledgerView(f.store.ids().back()).owned.empty());       // nothing carried to the ledger
@@ -590,8 +590,9 @@ void hub_close_all() {
     bool closedAll = false;
     CHECK(merge::bubbleLabels(f.store.find(made)->transcript[0]->text, &closedAll).size() == 2 && closedAll);
     CHECK(f.store.find(made)->transcript[0]->text.starts_with("Closed all: "));
+    // The blank slate's per-session stop (its queue dropped; the coordinator, 2026-12-10, superseding #1293's plain stop).
     CHECK(f.store.archived(one) && f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{two}) &&
-          f.ai.blanked.empty());
+          (f.ai.blanked == std::vector<SessionId>{two}));
     CHECK(f.ai.sends.size() == sends);        // no pass, no opening
     CHECK(f.store.find(made)->driver.nextTurn == 1 && f.store.find(made)->driver.waiting.empty());
     CHECK(f.store.find(made)->transcript.size() == 1);                     // the bubble alone: no wait said
@@ -759,9 +760,10 @@ void hub_merge_stops_queued_and_background_work() {
     CHECK(f.hub.ledgerView(m->made).owned.empty());
 }
 
-// /close all: queued prompts and background work are work too, stopped as a single /close stops a tab (the background
-// work ended with its driver, the queue kept in the archived session) and archived at once, never waited for; no wait
-// said, nothing on the ledger.
+// /close all: queued prompts and background work are work too, stopped with the blank slate's per-session stop (the
+// background work ended with its driver, the queue dropped: the coordinator's ruling of 2026-12-10 under Glenn's "...or I
+// go /stop all, I expect the same blank slate after all tabs are closed", superseding #1293's "the queue kept in the
+// archived session") and archived at once, never waited for; no wait said, nothing on the ledger.
 void hub_close_all_stops_queued_and_background_work() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
@@ -774,10 +776,9 @@ void hub_close_all_stops_queued_and_background_work() {
     f.prompt(one, "/close all");
     CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
     CHECK(f.store.archived(one) && f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{one, two}));
-    CHECK(f.ai.blanked.empty());
-    // The queue survives in the archived session, as a single /close keeps it (Command-L brings it back with it).
-    CHECK(f.store.archivedSession(two) && f.store.archivedSession(two)->queue.size() == 1 &&
-          f.store.archivedSession(two)->queue.front() == "later");
+    CHECK((f.ai.blanked == std::vector<SessionId>{one, two}));
+    // The queue is dropped, not kept in the archived session.
+    CHECK(f.store.archivedSession(two) && f.store.archivedSession(two)->queue.empty());
     const SessionId made = f.store.ids().back();
     CHECK(f.store.find(made)->transcript.size() == 1 && f.hub.ledgerView(made).owned.empty());
 }
@@ -1025,7 +1026,8 @@ void hub_close_all_stops_work_to_resume() {
     CHECK(f.hub.setActivity(two, Activity::Down));
     f.prompt(one, "/close all");
     CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
-    CHECK(f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{two}) && f.ai.blanked.empty());
+    CHECK(f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{two}) &&
+          (f.ai.blanked == std::vector<SessionId>{two}));
 }
 
 // The catalog's values decide what a model runs as (fable runs with its 1M context), and with no "default" of its own
@@ -1284,7 +1286,8 @@ void hub_close_all_stops_a_model_limited_session() {
     CHECK(f.hub.commit(two, {SessionChange{nullptr, {}, held}}));
     f.prompt(one, "/close all");
     CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
-    CHECK(f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{two}) && f.ai.blanked.empty());
+    CHECK(f.store.archived(two) && (f.ai.stops == std::vector<SessionId>{two}) &&
+          (f.ai.blanked == std::vector<SessionId>{two}));
     CHECK(f.store.find(f.store.ids().back())->transcript.size() == 1);    // the bubble alone
 }
 

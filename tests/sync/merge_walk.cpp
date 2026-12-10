@@ -99,7 +99,8 @@ public:
         sends.push_back({id, prompt});
         return {SessionChange{nullptr, prompt}};
     }
-    // A plain stop (/close all's, as a single /close's), as Supervisor::stop makes it: a turn about to begin (its
+    // A plain stop, as Supervisor::stop makes it, which the blank slate's per-session stop runs first (/merge's and
+    // /close all's: Responder::blankSlate): a turn about to begin (its
     // prompt waiting for the driver) is cancelled; a turn open stays open until its done. Lost in the faulty walk.
     std::vector<SessionChange> stop(SessionId id) override {
         const StoredSession* s = store != nullptr ? store->find(id) : nullptr;
