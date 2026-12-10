@@ -1732,7 +1732,9 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
     publish(sync::Activity::Idle, out);
     const std::size_t idx = w.tabOf("chat");
     const std::size_t tabId = w.model.tab(idx).id;
-    CHECK(w.view.cursor(tabId) == CursorState::None);
+    // The grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if out
+    // of credits.").
+    CHECK(w.view.cursor(tabId) == CursorState::Idle);
     CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
     // Frame 1 on the press, before pollLink hears the server: blue working cursor, no "Out of credits" bubble.
     w.model.set_draft(idx, "HI!");
@@ -1747,7 +1749,7 @@ void outOfCreditsClearsAndTurnsBlueOnThePress() {
     CHECK(w.view.cursor(tabId) == CursorState::Working && !w.view.outOfCredits(tabId).has_value());
     // Still out of credits: the turn ends at the limit, and the bubble returns immediately.
     publish(sync::Activity::Idle, out);
-    CHECK(w.view.cursor(tabId) == CursorState::None);
+    CHECK(w.view.cursor(tabId) == CursorState::Idle);
     CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
     // Try again -> answered: stays cleared and settles to Idle (grey).
     w.model.set_draft(idx, "HI again!");
