@@ -98,7 +98,7 @@ public:
                                   std::string_view prompt, std::string_view model = {},
                                   std::string_view effort = {}) const;
     std::string encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
-                             std::string_view vendor_sid, std::string_view text) const;
+                             std::string_view vendor_sid, std::string_view text);
     std::string encode_stop(std::uint64_t req_id, std::uint64_t turn, std::string_view vendor_sid) const;
     std::string encode_catalog_query(std::uint64_t req_id) const;
 
@@ -139,7 +139,11 @@ public:
     void set_ignore_manage_subagents_kill(bool v) { ignore_manage_subagents_kill_ = v; }
     void set_unbounded_queue_steers(bool v) { unbounded_queue_steers_ = v; }
 
+    static constexpr std::uint64_t kClaudeSteerAckTimeoutMs = 15000;
     void advance_clock(std::uint64_t now_ms);
+    void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
+                                    std::vector<proto::DriverMessage>& events_out);
+    std::vector<std::string> take_untaken_steers();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -240,6 +244,16 @@ private:
     bool saw_prompt_reply_ = false;
     std::uint64_t last_reply_ms_ = 0;
     std::set<std::string> parent_tools_;
+    struct ClaudeSteer {
+        std::uint64_t steer_id = 0;
+        std::string uuid;
+        std::string text;
+        bool taken = false;
+    };
+    std::vector<ClaudeSteer> claude_steers_;
+    bool claude_awaiting_steer_ack_ = false;
+    std::uint64_t claude_boundary_result_ms_ = 0;
+    std::vector<std::string> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;
     std::vector<std::uint64_t> delivered_steers_;
     std::set<std::uint64_t> refused_steers_;
