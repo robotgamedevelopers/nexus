@@ -158,6 +158,8 @@ struct LinuxWallPlan {
     std::vector<std::uint16_t> connect_ports;
     std::vector<BpfInsn> seccomp_program;
     std::vector<std::string> seccomp_descriptions;
+    // Caller-requested fds >= 3 (e.g. driver dial/IPC fds) preserved across nexus-wall-exec close-all.
+    std::vector<int> keep_fds;
 };
 
 struct DarwinWallPlan {

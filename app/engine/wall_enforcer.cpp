@@ -46,6 +46,14 @@ bool overlaps_forbidden(const std::string& path, const std::string& forbidden) {
     return is_same_or_under(path, forbidden) || is_same_or_under(forbidden, path);
 }
 
+bool is_valid_single_segment(const std::string& s) {
+    if (s.empty() || s == "." || s == "..") return false;
+    for (unsigned char c : s) {
+        if (c == '/' || c == '\\' || c == '\0' || c < 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
 bool has_sensitive_cred_segment(const std::string& path) {
     const std::string c = canonical_clean(path);
     auto has_suffix_or_infix = [&](const std::string& seg) -> bool {
@@ -292,7 +300,21 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
             return Status{Code::invalid, 0,
                           "wall refused: untrusted or missing nexus-wall-exec helper: " + trust_reason};
         }
-        const std::string encoded = wall::serialize_linux_plan(plan.linux_plan);
+        // Preserve caller-requested fds >= 3 (dial_fds / held channels) across nexus-wall-exec close-all;
+        // the wall plan memfd itself is added AFTER this so it is always closed before execve.
+        wall::LinuxWallPlan linux_plan = plan.linux_plan;
+        if (held_req != nullptr) {
+            for (const auto& ch : held_req->channels) {
+                for (int tfd : ch.target_fds) {
+                    if (tfd >= 3) linux_plan.keep_fds.push_back(tfd);
+                }
+            }
+        } else if (driver_preserve_fds != nullptr) {
+            for (int pfd : *driver_preserve_fds) {
+                if (pfd >= 3) linux_plan.keep_fds.push_back(pfd);
+            }
+        }
+        const std::string encoded = wall::serialize_linux_plan(linux_plan);
         const int mfd = make_plan_memfd(encoded);
         if (mfd < 0) {
             return Status{Code::os, errno, "wall refused: failed to create plan memfd"};
@@ -342,6 +364,7 @@ Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnR
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
     pspec.seat_name = spec.profile_id.empty() ? "job" : spec.profile_id;
+    if (!is_valid_single_segment(pspec.seat_name)) return Status{Code::invalid, 0, "wall refused: invalid seat_name/profile_id"};
     pspec.login_home = state_dir_;
     pspec.ai_home = !spec.rw_paths.empty()
                         ? spec.rw_paths[0]
@@ -367,6 +390,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     pspec.role = wall::SeatRole::ai;
     pspec.admin_unwalled = false;
     pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
+    if (!is_valid_single_segment(pspec.seat_name)) return drivers::Status::refused("wall refused: invalid seat_name");
     pspec.login_home = !scfg.account_home.empty() ? scfg.account_home : state_dir_;
     // Never grant account_home root as a write root: grant project_dir (or state_dir/work/<ai>) + memory_dir.
     if (!scfg.project_dir.empty()) {

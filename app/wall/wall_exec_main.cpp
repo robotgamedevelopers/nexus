@@ -39,9 +39,16 @@ bool read_all_fd(int fd, std::string& out) {
     return true;
 }
 
-void close_all_fds_above_stderr() {
+bool is_kept_fd(int fd, const std::vector<int>& keep_fds) {
+    for (int k : keep_fds) {
+        if (k == fd) return true;
+    }
+    return false;
+}
+
+void close_all_fds_above_stderr(const std::vector<int>& keep_fds) {
 #if defined(__NR_close_range)
-    if (::syscall(__NR_close_range, 3u, ~0u, 0u) == 0) {
+    if (keep_fds.empty() && ::syscall(__NR_close_range, 3u, ~0u, 0u) == 0) {
         return;
     }
 #endif
@@ -52,7 +59,7 @@ void close_all_fds_above_stderr() {
             if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
             char* endp = nullptr;
             const long fd = std::strtol(ent->d_name, &endp, 10);
-            if (endp && *endp == '\0' && fd >= 3 && fd != dfd) {
+            if (endp && *endp == '\0' && fd >= 3 && fd != dfd && !is_kept_fd(static_cast<int>(fd), keep_fds)) {
                 ::close(static_cast<int>(fd));
             }
         }
@@ -61,7 +68,9 @@ void close_all_fds_above_stderr() {
     }
     const long max_fd = ::sysconf(_SC_OPEN_MAX);
     const int lim = (max_fd > 3 && max_fd < 65536) ? static_cast<int>(max_fd) : 4096;
-    for (int fd = 3; fd < lim; ++fd) ::close(fd);
+    for (int fd = 3; fd < lim; ++fd) {
+        if (!is_kept_fd(fd, keep_fds)) ::close(fd);
+    }
 }
 
 }  // namespace
@@ -114,8 +123,6 @@ int main(int argc, char** argv) {
         return 126;
     }
 
-    // Close every inherited file descriptor above stderr (> 2) before applying the wall and execve.
-    close_all_fds_above_stderr();
 
     const char* target = argv[sep + 1];
     if (target == nullptr || target[0] != '/') {
@@ -131,6 +138,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "nexus-wall-exec: invalid plan: %s\n", perr.c_str());
         return 126;
     }
+
+    // Close every inherited fd > 2 except caller-named keep_fds (dial_fds); plan_fd is already closed above.
+    close_all_fds_above_stderr(plan.linux_plan.keep_fds);
 
     if (!nexus::app::wall::detail::apply_kernel_wall_in_child(plan, STDERR_FILENO)) {
         std::fprintf(stderr, "nexus-wall-exec: failed to apply Linux Landlock/seccomp wall\n");

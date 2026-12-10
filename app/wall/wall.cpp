@@ -354,6 +354,9 @@ std::string serialize_linux_plan(const LinuxWallPlan& plan) {
         oss << "B\t" << b.code << "\t" << static_cast<unsigned>(b.jt) << "\t"
             << static_cast<unsigned>(b.jf) << "\t" << b.k << "\n";
     }
+    for (int kfd : plan.keep_fds) {
+        if (kfd >= 3) oss << "F\t" << kfd << "\n";
+    }
     oss << "END\n";
     return oss.str();
 }
@@ -409,6 +412,10 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             r.path = line.substr(t2 + 1);
             if (r.path.empty() || r.path[0] != '/') return fail("non-absolute R rule path");
             out.rules.push_back(std::move(r));
+        } else if (line.rfind("F\t", 0) == 0) {
+            std::uint64_t fd_v = 0;
+            if (!parse_u64(line.substr(2), fd_v) || fd_v < 3 || fd_v > 100000) return fail("invalid keep fd");
+            out.keep_fds.push_back(static_cast<int>(fd_v));
         } else if (line.rfind("P\t", 0) == 0) {
             std::uint64_t p = 0;
             if (!parse_u64(line.substr(2), p) || p == 0 || p > 65535) return fail("invalid P port");

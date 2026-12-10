@@ -562,6 +562,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
     PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
     wall_enforcer_ = std::move(platform_wall);
+    // Note: jobs.network cannot be granted on the shipped engine yet (cfg_.jobs_caps defaults to nullptr),
+    // so allow_network=true fails closed by default until a production capability policy is wired.
     job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_,
                                                   nullptr, cfg_.jobs_caps, wall_enforcer_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);

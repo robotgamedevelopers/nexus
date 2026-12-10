@@ -212,14 +212,26 @@ void test_walled_job_and_driver_enforcement() {
         }
     }
 
-    // 5. [Item 7] Production UnifiedServerEngine::open() uses real make_os_process_host():
-    //    spawn a real walled driver process and verify it is alive & wrapped!
+    // 5. [Items 3 & 7] Production UnifiedServerEngine::open() uses real make_os_process_host():
+    //    spawn a real walled driver probe, wait for clean exit (not 126!), and verify it read
+    //    inside_file and was BLOCKED from reading outside_canary!
     {
+        const fs::path probe_sh = allowed_dir / "driver_probe.sh";
+        const fs::path probe_out = allowed_dir / "driver_probe_out.txt";
+        write_file(probe_sh,
+                   "#!/bin/sh\n"
+                   "cat \"" + inside_file.string() + "\" > \"" + probe_out.string() + "\"\n"
+                   "cat \"" + outside_canary.string() + "\" >> \"" + probe_out.string() +
+                       "\" 2>/dev/null || echo BLOCKED_OUTSIDE >> \"" + probe_out.string() + "\"\n"
+                   "exit 0\n");
+#if !defined(_WIN32)
+        ::chmod(probe_sh.c_str(), 0755);
+#endif
         drv::SessionConfig scfg;
         scfg.session_id = "drv-real-wall";
         scfg.ai_name = "emma";
         scfg.harness = drv::Harness::Antigravity;
-        scfg.binary = "/bin/cat";
+        scfg.binary = probe_sh.string();
         scfg.account_home = home_dir.string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
@@ -227,6 +239,21 @@ void test_walled_job_and_driver_enforcement() {
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const auto st = eng.drivers().start_driver("drv-real-wall");
         CHECK(st.is_ok());
+        if (st.is_ok()) {
+            for (int i = 0; i < 200; ++i) {
+                (void)eng.drivers().poll_session("drv-real-wall", 20, static_cast<std::uint64_t>(1000 + i));
+                const auto* snap = eng.drivers().session("drv-real-wall");
+                if (snap && !snap->driver_alive) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            const auto* snap = eng.drivers().session("drv-real-wall");
+            CHECK(snap != nullptr && !snap->driver_alive);
+            std::ifstream ifs(probe_out);
+            const std::string out((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            CHECK(out.find("INSIDE_ALLOWED_OK") != std::string::npos);
+            CHECK(out.find("BLOCKED_OUTSIDE") != std::string::npos);
+            CHECK(out.find("OUTSIDE_CANARY_SECRET_998877") == std::string::npos);
+        }
     }
 
     // 6. [Items 2, 3, 4] MockProcessHost override checks exact wrapped argv (--plan-fd, no --plan)
@@ -285,6 +312,16 @@ void test_walled_job_and_driver_enforcement() {
         vault_cfg.project_dir = (state2 / "vault").string();
         CHECK(meng.drivers().create_or_update_session(vault_cfg).is_ok());
         CHECK(!meng.drivers().start_driver("drv-vault-write").is_ok());
+
+        // [Item 1 RED-FIRST] Refusal: seat_name / ai_name traversal escape ("../../tmp/escape" or "foo/bar")!
+        for (const char* bad_seat : {"../../tmp/escape", "foo/bar", "..", "."}) {
+            drv::SessionConfig esc_cfg = scfg;
+            esc_cfg.session_id = std::string("drv-esc-") + bad_seat;
+            esc_cfg.ai_name = bad_seat;
+            esc_cfg.project_dir.clear();
+            CHECK(meng.drivers().create_or_update_session(esc_cfg).is_ok());
+            CHECK(!meng.drivers().start_driver(esc_cfg.session_id).is_ok());
+        }
 
         // Refusal: invalid relative keep_out
         drv::SessionConfig bad_cfg = scfg;
@@ -362,13 +399,19 @@ void test_walled_job_and_driver_enforcement() {
         const int fl = ::fcntl(leaked_fd, F_GETFD);
         ::fcntl(leaked_fd, F_SETFD, fl & ~FD_CLOEXEC);
 
+        const fs::path kept_file = allowed_dir / "kept_fd8.txt";
+        write_file(kept_file, "KEPT_FD8_ALIVE\n");
+        int kept_raw = ::open(kept_file.c_str(), O_RDONLY);
+        CHECK(kept_raw >= 3);
+
         engine::PlatformWallEnforcer enf(state_dir.string());
         jobs::WallSpec ws;
         ws.profile_id = "emma";
         ws.rw_paths = {allowed_dir.string()};
         core::held::SpawnRequest req;
         req.directory = allowed_dir.string();
-        req.argv = {"/bin/sh", "-c", "cat <&9 2>/dev/null || echo FD9_CLOSED"};
+        req.channels.push_back({{8}, "dial-fd", core::platform::Handle(::dup(kept_raw)), core::platform::Handle(kept_raw)});
+        req.argv = {"/bin/sh", "-c", "cat <&8 2>/dev/null || echo FD8_LOST; cat <&9 2>/dev/null || echo FD9_CLOSED"};
         const auto wst = enf.wrap(ws, req);
         CHECK(wst.ok());
         int out_pipe[2]{-1, -1};
@@ -399,6 +442,7 @@ void test_walled_job_and_driver_enforcement() {
         ::close(out_pipe[0]);
         int status = 0;
         ::waitpid(cpid, &status, 0);
+        CHECK(child_out.find("KEPT_FD8_ALIVE") != std::string::npos);
         CHECK(child_out.find("FD9_CLOSED") != std::string::npos);
         CHECK(child_out.find("LEAKED_FD_SECRET_554433") == std::string::npos);
     }
