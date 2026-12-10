@@ -7,8 +7,6 @@
 #include "json.h"
 
 #include <algorithm>
-#include <chrono>
-#include <thread>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -393,6 +391,8 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     Status as = host_.adopt(state, adopted);
     if (!as.is_ok()) return as;
     rt.proc = std::move(adopted);
+    rt.eof_since_ms.reset();
+    rt.eof_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.last_exit_status.reset();
     rt.snap.durable_live = true;
@@ -557,6 +557,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    rt.eof_since_ms.reset();
+    rt.eof_polls = 0;
     rt.snap.driver_alive = true;
     rt.snap.driver_down = false;
 
@@ -1160,14 +1162,23 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         sync_steer_tracking(rt);
     }
 
-    ProcessExit ex = rt.proc->poll_exit();
+    const ProcessExit ex = rt.proc->poll_exit();
     if (eof && !ex.exited) {
-        for (int wait_i = 0; wait_i < 50 && !ex.exited; ++wait_i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            ex = rt.proc->poll_exit();
+        // Stdout closed but waitpid has not seen the exit yet (the usual order for a driver that is exiting).
+        // Never sleep on the engine thread: come back on a later poll, which sees the exit and its status, and
+        // reset the driver anyway once the grace is spent (a driver that closed stdout but stays alive).
+        if (!rt.eof_since_ms) {
+            rt.eof_since_ms = now_ms;
+            rt.eof_polls = 0;
         }
+        ++rt.eof_polls;
+        const bool grace_spent =
+            now_ms >= *rt.eof_since_ms + kEofReapGraceMs || rt.eof_polls >= kEofReapMaxPolls;
+        if (!grace_spent) return Status::ok();
     }
     if (ex.exited || eof) {
+        rt.eof_since_ms.reset();
+        rt.eof_polls = 0;
         if (ex.exited) rt.snap.last_exit_status = ex.status;
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);

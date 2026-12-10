@@ -128,6 +128,10 @@ class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
     static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
+    // How long, in the caller's now_ms, a driver whose stdout closed may take to exit before it is reset anyway,
+    // and the most polls it may take (a bound that holds even if a caller's clock stands still).
+    static inline constexpr std::uint64_t kEofReapGraceMs = 250;
+    static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
                                              std::vector<std::string>&, std::vector<int>&)>;
@@ -233,6 +237,10 @@ private:
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
+        // Driver stdout reached EOF before its exit was seen: the first poll's now_ms, and polls since. The
+        // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
+        std::optional<std::uint64_t> eof_since_ms;
+        std::uint32_t eof_polls = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
