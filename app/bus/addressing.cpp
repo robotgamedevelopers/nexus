@@ -1,5 +1,7 @@
 #include "addressing.h"
 
+#include "common/ai_name.h"
+
 #include <algorithm>
 #include <charconv>
 
@@ -64,6 +66,7 @@ bool valid_ai_name(std::string_view name, std::string* why) {
     }
     if (ends_with_dot_digits(name)) return fail("AI name cannot end in .<digits> (reserved for <ai>.<session_id>)");
     if (is_guid_shape(name)) return fail("AI name cannot have GUID shape");
+    if (const char* alias = nexus::app::ai_name::windows_alias_reason(name)) return fail(alias);
     return true;
 }
 

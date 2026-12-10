@@ -68,6 +68,15 @@ void test_addressing_and_sessions() {
     // #1016 §2.4 uniqueness-by-construction name validation
     check(!bus.add_ai("rowan.2").ok, "AI name ending in .<digits> refused");
     check(!bus.add_ai(guid).ok, "AI name shaped like GUID refused");
+    // One name, one directory on every platform: names Windows would alter or alias are refused everywhere.
+    for (const char* aliased : {"emma.", "emma..", "con", "CON", "Nul", "aux.txt", "prn.tar.gz", "com1", "COM9.x",
+                                "lpt1", "lpt0", "com0", "emma~1"}) {
+        check(!bus.add_ai(aliased).ok, (std::string("Windows-aliased AI name refused: ") + aliased).c_str());
+    }
+    for (const char* fine : {"console", "connie", "com", "com10", "lpt", "lptx", "nulla", "e.mma", "aux-2"}) {
+        std::string why;
+        check(valid_ai_name(fine, &why), (std::string("near-miss AI name accepted: ") + fine).c_str());
+    }
     check(bus.add_ai("emma", "studio", {"emma-code"}).ok, "add emma + emma-code");
     check(bus.add_ai("rowan", "studio", {"rowan-code"}).ok, "add rowan + rowan-code");
 
