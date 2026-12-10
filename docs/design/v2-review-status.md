@@ -350,3 +350,36 @@
 | 6. Whole-System / Fable | `whole.md` M13 | M | The SSP server's per-channel buffer grows without limit — CONFIRMED by reading | OPEN | `app/engine/engine.cpp:1644-1650` |
 | 6. Whole-System / Fable | `fable-whole.md` L9 | L | Unbounded UI tree depth can overflow the stack instead of falling back (`ui_arena.cpp`, `app/engine/engine.cpp:303`). | OPEN | `app/engine/engine.cpp:303` |
 | 6. Whole-System / Fable | `whole.md` L2 | L | JSON-RPC replies always carry `"id":1` | OPEN | `app/engine/engine.cpp:931-935` |
+
+| 2. App Security, Vault & Store | `exit-redaction` C1 | C | Production exits bypass `vault::StreamRedactor` (zero production callers outside `app/vault/`): driver transcripts, window/UI surfaces, direct Engine RPCs, job logs/disk files/audit, and Starlark audits emit unredacted bytes; 3 disconnected non-streaming redactors lack vault secrets. | OPEN | `app/vault/include/nexus/vault/redactor.h:73`, `app/drivers/sessions.cpp:769-772`, `app/jobs/runner.cpp:578-589`, `app/edges/pq.cpp:292`, `app/engine/engine.cpp:912-1040`, `app/window/transcript.cpp:997-1135` |
+| 2. App Security, Vault & Store | `exit-redaction` C2 | C | `edges::Redactor::redact` PEM-body leak: only renames `"PRIVATE KEY-----"` to `"[REDACTED_KEY]-----"`, leaving the entire base64 private-key body intact; `edges::run_command` also writes raw unredacted bytes to `jobs.append_log` before redacting `out.output`. | OPEN | `app/edges/pq.cpp:172-174`, `app/edges/pq.cpp:292`, `app/edges/pq.cpp:311` |
+
+---
+
+## Exit-Redaction Shape Audit (verified against `origin/v2` `bafd4695`)
+
+`vault::Redactor` + `vault::StreamRedactor` (`app/vault/include/nexus/vault/redactor.h:43,73`, `app/vault/src/redactor.cpp:439-461`) is the only streaming, chunk-boundary-safe, PEM-body-scrubbing, dynamic-secret-aware redactor in the repo — and has **zero production callers outside `app/vault/`** (only `app/tests/engine_foundation_bench.cpp:290`).
+
+### Exit Surface Inventory
+
+| Exit Surface | Verified `file:line` (`origin/v2` `bafd4695`) | Redactor Running Today | Gap |
+|---|---|---|---|
+| **Driver transcripts** (AI stdout/deltas -> `growing_text`, `transcript`, store) | `app/drivers/sessions.cpp:55-70, 519, 769-772, 791, 1193` | **None** | Raw AI output written directly to snapshot & persisted store. |
+| **Window / UI surfaces & transcript** | `app/window/transcript.cpp:997-1135`, `app/engine/engine.cpp:1186-1230` | **None** | Renders replicated records & Starlark UI strings straight to RGBA. |
+| **Bus payloads** (messages, scheduled wakes, board notes) | `app/bus/bus.cpp:480-493, 1334-1362, 1497-1509` | `bus::SecretScanner` (`SecretPolicy::Refuse` default) | Pattern-only; not fed dynamic secrets from `VaultStore`. |
+| **Job logs, disk log files, & tail** | `app/jobs/runner.cpp:363-364, 578-589`, `app/edges/pq.cpp:292, 311` | **None** on `append_log`/`tail_log`/`log_file_path`; `edges::Redactor` only on `out.output` | Raw secrets hit disk (`log_file_path`) and `tail_log` unredacted; `out.output` is post-hoc non-streaming; `UnifiedServerEngine` passes `nullptr` (`app/engine/engine.cpp:563,565`). |
+| **MCP results, errors, & broker audit** | `app/broker/policy.cpp:851-891`, `app/broker/mcp_server.cpp:129, 148, 161, 196` | `broker::DefaultSecretRedactor` | Non-streaming; no PEM key scrubbing; not synced with `VaultStore` (only ad-hoc `register_secret` in `ssh_github.cpp` / `social_services.cpp`). |
+| **Direct Engine RPCs** (`starlark.call`, `store.get`, `nova.cli.bridge`, `bus.status`) | `app/engine/engine.cpp:912-1040` | **None** (only `"jsonrpc":"2.0"` at `:948` hits `broker_`) | Direct `{"op":...}` replies bypass redaction completely. |
+| **Forge / external commands** (`GitEngine`, `BenchWorker`, `PlaysRunner`, `forge.cpp`) | `app/edges/pq.cpp:157-175, 292, 311`, `app/edges/forge.cpp:269-279, 521-523` | `edges::Redactor` | **PEM-body leak** (`pq.cpp:172-174` replaces only `"PRIVATE KEY-----"`, leaving the entire base64 key body intact); empty `owned_redactor_` in `UnifiedServerEngine`. |
+| **Audit logs** (jobs, Starlark, vault, store) | `app/jobs/audit.cpp:76, 93-101`, `app/starlark/starlark.cpp:356-359, 595-601`, `app/vault/src/vault_seat.cpp:68-70` | **None** on jobs/Starlark (`sanitize_field` strips only `	`/`
+`); vault logs names/pubkeys only | Free-form `detail` / `summary` / trace fields in `jobs::AuditLog` and `CapabilityHost` are unredacted. |
+
+### Proposed Unified Shape (for Glenn/Rowan to settle before building)
+
+1. **Immediate standalone point-fix (no design gate)**: Fix `edges::Redactor::redact` (`app/edges/pq.cpp:172-174`) to scrub the full `-----BEGIN ... PRIVATE KEY-----` through `-----END ... PRIVATE KEY-----` block (including base64 body), with a red-first test.
+2. **One shared `vault::Redactor` instance owned by `UnifiedServerEngine`** (fed live secret values from `VaultStore` on `accept_secret`/`unwrap_secret` and zeroed on teardown), driving `vault::StreamRedactor` at **5 choke points** instead of per-caller scrubbing:
+   - **Choke point 1 — `DriverSessionManager` output ingress (`app/drivers/sessions.cpp`)**: one `vault::StreamRedactor` per active session turn scrubbing streaming deltas *before* `growing_text` and `SessionSnapshot::transcript` (protects transcripts, sync, and window display in one place).
+   - **Choke point 2 — `JobManager::append_log` (`app/jobs/runner.cpp`)**: one `vault::StreamRedactor` per job scrubbing every chunk *before* `LogRing` and `log_file_path` on disk (covers `edges::run_command`, `tail_log`, and disk logs simultaneously; eliminates post-hoc redaction in `pq.cpp:311`).
+   - **Choke point 3 — `UnifiedServerEngine::handle_rpc` + `McpServer` (`app/engine/engine.cpp`, `app/broker/mcp_server.cpp`)**: wire `McpServer`'s `redactor_override` to a thin adapter over the shared `vault::Redactor`, and scrub direct `{"op":...}` replies at the `handle_rpc` exit (retires `broker::DefaultSecretRedactor`'s duplicate rules).
+   - **Choke point 4 — `BusEngine` (`app/bus/bus.cpp`)**: keep `SecretPolicy::Refuse` as the policy decision, backed by the shared `vault::Redactor` so dynamic vault secrets are caught alongside static patterns.
+   - **Choke point 5 — Audit & Forge sinks (`app/jobs/audit.cpp`, `app/starlark/starlark.cpp`, `app/edges/forge.cpp`)**: scrub `detail`/`summary`/`trace` strings and forge responses through the shared `vault::Redactor` (retiring `edges::Redactor` as a separate implementation).
