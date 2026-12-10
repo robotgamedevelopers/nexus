@@ -526,6 +526,25 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     return Status::ok();
 }
 
+Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now_ms,
+                                                  std::uint64_t* turn_out) {
+    if (rt.snap.queue.empty() || rt.snap.open_turn != 0 || rt.snap.driver_down || rt.snap.sign_in_held) {
+        return Status::ok();
+    }
+    const bool has_fallback =
+        account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
+    if ((rt.snap.credits.out() && !has_fallback) ||
+        !rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
+        return Status::ok();
+    }
+    // Peek front and pop ONLY after open_turn_internal succeeds so zero queued prompts are lost.
+    std::string next_p = rt.snap.queue.front();
+    Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, turn_out);
+    if (!os.is_ok()) return os;
+    rt.snap.queue.pop_front();
+    return persist_session(rt.snap);
+}
+
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
                                            std::uint64_t* turn_out, bool is_peer) {
     auto it = sessions_.find(session_id);
@@ -536,6 +555,14 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         rt.snap.queue.push_back(std::move(prompt));
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
+    }
+    if (!rt.snap.queue.empty()) {
+        // Never overtake an already-queued prompt: append behind existing entries (FIFO) and drain front.
+        rt.snap.queue.push_back(std::move(prompt));
+        if (turn_out) *turn_out = 0;
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) return ps;
+        return drain_queue_internal(rt, 0);
     }
     return open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
 }
@@ -922,11 +949,16 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
         rt.snap.return_carried = false; // Turn did not confirm!
-        return persist_session(rt.snap);
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok()) return ps;
+        if (er->code != proto::ErrorCode::NoCredential && er->code != proto::ErrorCode::RateLimit) {
+            return drain_queue_internal(rt, now_ms);
+        }
+        return Status::ok();
     }
     if (const auto* wk = std::get_if<proto::Wake>(&msg)) {
         if (rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-            if (rt.snap.open_turn == 0 && !rt.snap.driver_down) {
+            if (rt.snap.open_turn == 0 && !rt.snap.driver_down && rt.snap.queue.empty()) {
                 return open_turn_internal(rt, wk->prompt, true, now_ms, nullptr);
             }
         }
@@ -967,14 +999,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
 
-        // Pop next queued prompt now that turn has closed cleanly.
-        if (!rt.snap.queue.empty() && !rt.snap.driver_down &&
-            rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-            std::string next_p = std::move(rt.snap.queue.front());
-            rt.snap.queue.pop_front();
-            return open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
-        }
-        return Status::ok();
+        // Drain next queued prompt now that turn has closed cleanly.
+        return drain_queue_internal(rt, now_ms);
     }
     return Status::ok();
 }
@@ -1102,12 +1128,7 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) return ps;
 
-    if (!rt.snap.queue.empty()) {
-        std::string next_p = std::move(rt.snap.queue.front());
-        rt.snap.queue.pop_front();
-        return open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
-    }
-    return Status::ok();
+    return drain_queue_internal(rt, now_ms);
 }
 
 std::vector<std::string> DriverSessionManager::check_reset_auto_wakes(std::uint64_t now_ms) {

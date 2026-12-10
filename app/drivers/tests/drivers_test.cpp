@@ -2652,6 +2652,153 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
     std::printf("  PASS test_v1_0_44_max_subagents_child_models_and_swap_credits\n");
 }
 
+
+void test_h10_queue_drains_on_error_and_fifo_no_overtake() {
+    // 1. Starvation on normal proto::Error: queued prompt B MUST drain immediately as turn 2.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-drain", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-drain";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        std::uint64_t t1 = 0, t2 = 99;
+        CHECK(mgr->submit_prompt("s-drain", "prompt-A", &t1).is_ok());
+        CHECK(t1 == 1 && mgr->session("s-drain")->open_turn == 1);
+        CHECK(mgr->submit_prompt("s-drain", "prompt-B", &t2).is_ok());
+        CHECK(t2 == 0 && mgr->session("s-drain")->queue.size() == 1);
+
+        proto::Error er;
+        er.cause = "transient tool failure";
+        er.turn = 1;
+        er.code = proto::ErrorCode::Other;
+        host.enqueue_stdout_all(proto::encode_driver_message(er));
+        CHECK(mgr->poll_session("s-drain", 0, 1000ULL).is_ok());
+
+        // Turn 1 ended in a non-blocking error: prompt-B must have drained as turn 2!
+        const auto* snap = mgr->session("s-drain");
+        CHECK(snap != nullptr);
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(sent.size() == 2);
+        CHECK(sent[1].find("prompt-B") != std::string::npos);
+    }
+
+    // 2. FIFO no overtaking: with prompt-B queued and open_turn == 0, submitting prompt-C must run B before C.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-fifo", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-fifo";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-A", &t1).is_ok());
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-B").is_ok());
+        CHECK(mgr->session("s-fifo")->queue.size() == 1);
+
+        // End turn 1 with RateLimit (no resets_at) so open_turn == 0, driver_down == false, queue == ["prompt-B"].
+        proto::Error rl;
+        rl.cause = "rate limited";
+        rl.turn = 1;
+        rl.code = proto::ErrorCode::RateLimit;
+        host.enqueue_stdout_all(proto::encode_driver_message(rl));
+        CHECK(mgr->poll_session("s-fifo", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-fifo")->open_turn == 0);
+        CHECK(!mgr->session("s-fifo")->driver_down);
+        CHECK(mgr->session("s-fifo")->queue.size() == 1);
+
+        // Submit prompt-C: MUST NOT overtake prompt-B! prompt-B opens turn 2, prompt-C waits in queue.
+        std::uint64_t tc = 99;
+        CHECK(mgr->submit_prompt("s-fifo", "prompt-C", &tc).is_ok());
+        CHECK(tc == 0);
+        CHECK(mgr->session("s-fifo")->open_turn == 2);
+        CHECK(mgr->session("s-fifo")->queue.size() == 1);
+        CHECK(mgr->session("s-fifo")->queue.front() == "prompt-C");
+        CHECK(sent.size() == 2);
+        CHECK(sent[1].find("prompt-B") != std::string::npos);
+
+        // Finish turn 2 cleanly: prompt-C now drains as turn 3.
+        proto::Done d2;
+        d2.turn = 2;
+        d2.outcome = proto::Outcome::Ok;
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        CHECK(mgr->poll_session("s-fifo", 0, 2000ULL).is_ok());
+        CHECK(mgr->session("s-fifo")->open_turn == 3);
+        CHECK(mgr->session("s-fifo")->queue.empty());
+        CHECK(sent.size() == 3);
+        CHECK(sent[2].find("prompt-C") != std::string::npos);
+    }
+
+    // 3. Blocking errors (NoCredential and UsageLimit without fallback) MUST still hold the queue.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h10-hold", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h10", "/srv", mgr).is_ok());
+
+        for (int kind = 0; kind < 2; ++kind) {
+            SessionConfig cfg;
+            cfg.session_id = kind == 0 ? "s-nocred" : "s-limit";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            cfg.account = kind == 0 ? "acct-nc" : "acct-ul";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+            CHECK(mgr->submit_prompt(cfg.session_id, "prompt-A").is_ok());
+            CHECK(mgr->submit_prompt(cfg.session_id, "prompt-B").is_ok());
+
+            proto::Error er;
+            er.turn = 1;
+            er.cause = kind == 0 ? "no credential" : "usage limit";
+            er.code = kind == 0 ? proto::ErrorCode::NoCredential : proto::ErrorCode::UsageLimit;
+            if (kind == 1) er.resets_at = 5000ULL;
+            host.enqueue_stdout_all(proto::encode_driver_message(er));
+            CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
+
+            const auto* snap = mgr->session(cfg.session_id);
+            CHECK(snap != nullptr);
+            CHECK(snap->open_turn == 0);
+            CHECK(snap->driver_down);
+            if (kind == 0) CHECK(snap->sign_in_held);
+            if (kind == 1) CHECK(snap->credits.out());
+            CHECK(snap->queue.size() == 1);
+            CHECK(snap->queue.front() == "prompt-B");
+        }
+    }
+
+    std::printf("  PASS test_h10_queue_drains_on_error_and_fifo_no_overtake\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2684,6 +2831,7 @@ int main(int argc, char** argv) {
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_h10_queue_drains_on_error_and_fifo_no_overtake();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
