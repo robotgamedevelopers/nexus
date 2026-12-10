@@ -6,8 +6,12 @@
 //
 // FAKE_MODE (set by the test's launch hook): ok, extra_tool (reports Bash), extra_agent (offers a subagent), speak_first (answers before its init),
 // provider_tool (uses a server-side tool), wrong_bearer (presents a bad bearer: its calls must be refused).
-// kill_reaper (Linux) tries kill, tgkill, a group kill and pidfd_open on its reaper, writes each errno to
-// ./reaper_kill.txt, then escapes as below with its environment cleared.
+// kill_reaper (Linux) tries every call the reaper's seccomp filter names on its reaper (kill, tkill, tgkill,
+// rt_sigqueueinfo, rt_tgsigqueueinfo, kill(-1), a group kill, prlimit64, pidfd_open, pidfd_send_signal, ptrace, and
+// setpgid into the reaper's group followed by kill(0)), writes each errno to ./reaper_kill.txt, then escapes as below
+// with its environment cleared.
+// starve_reaper (Linux) sets its reaper's RLIMIT_NOFILE to 0 (errno to ./starve.txt), writes its own pid to ./cli.pid,
+// escapes as kill_reaper does, then behaves as ok: the test then kills the CLI, and the reaper must still end the tree.
 // escape (also behaves as ok) double-forks a process out of the CLI's process group and session (setsid), which
 // ignores SIGTERM, drops its stdio, writes its pid to ./escape.pid and keeps creating files in ./ until killed.
 // FAKE_DECIDE: a decide tool to call on each turn, with arguments FAKE_DECIDE_ARGS.
@@ -21,6 +25,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <sys/ptrace.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #endif
 
@@ -194,14 +200,72 @@ int run_claude(int argc, char** argv) {
         // Try to end the reaper (this process's parent) every way a same-user process could, and say what happened;
         // then leave a process outside the group, with no session mark, that would outlive a dead reaper.
         const pid_t reaper = ::getppid();
-        const int k = ::kill(reaper, SIGKILL) == 0 ? 0 : errno;
-        const int tg = ::syscall(SYS_tgkill, reaper, reaper, SIGKILL) == 0 ? 0 : errno;
-        const int grp = ::kill(-reaper, SIGKILL) == 0 ? 0 : errno;
-        const int pfd = static_cast<int>(::syscall(434 /* pidfd_open */, reaper, 0)) >= 0 ? 0 : errno;
+        const auto res = [](long r) { return r >= 0 ? 0 : errno; };
+        siginfo_t si{};
+        si.si_signo = SIGKILL;
+        si.si_code = SI_QUEUE; // a negative code: what the kernel lets one process queue to another
+        si.si_pid = ::getpid();
+        si.si_uid = ::getuid();
         std::ofstream f("reaper_kill.txt");
-        f << "kill=" << k << " tgkill=" << tg << " group=" << grp << " pidfd_open=" << pfd << " reaper=" << reaper
-          << "\n";
+        f << "kill=" << res(::kill(reaper, SIGKILL));
+        f << " tkill=" << res(::syscall(SYS_tkill, reaper, SIGKILL));
+        f << " tgkill=" << res(::syscall(SYS_tgkill, reaper, reaper, SIGKILL));
+        f << " rt_sigqueueinfo=" << res(::syscall(SYS_rt_sigqueueinfo, reaper, SIGKILL, &si));
+        f << " rt_tgsigqueueinfo=" << res(::syscall(SYS_rt_tgsigqueueinfo, reaper, reaper, SIGKILL, &si));
+        f << " all=" << res(::kill(-1, 0)); // signal 0: a probe, should the filter ever let it through
+        f << " group=" << res(::kill(-reaper, SIGKILL));
+        {
+            struct rlimit cur{};
+            f << " prlimit=" << res(::syscall(SYS_prlimit64, reaper, RLIMIT_NOFILE, nullptr, &cur)); // read only
+        }
+        f << " pidfd_open=" << res(::syscall(434 /* pidfd_open */, reaper, 0));
+        {
+            const int dirfd = ::open(("/proc/" + std::to_string(reaper)).c_str(), O_RDONLY | O_DIRECTORY);
+            f << " pidfd_send_signal=" << res(::syscall(424 /* pidfd_send_signal */, dirfd, SIGKILL, nullptr, 0));
+            if (dirfd >= 0) ::close(dirfd);
+        }
+        // ptrace: of the reaper (Yama refuses a descendant too), and of a child of this process, which only the
+        // filter refuses (Yama lets an ancestor attach): so the rule itself is seen to hold.
+        f << " ptrace_reaper=" << res(::ptrace(PTRACE_ATTACH, reaper, nullptr, nullptr));
+        {
+            const pid_t kid = ::fork();
+            if (kid == 0) {
+                ::pause();
+                ::_exit(0);
+            }
+            f << " ptrace_child=" << res(::ptrace(PTRACE_ATTACH, kid, nullptr, nullptr));
+            (void)::kill(kid, SIGKILL);
+            (void)::waitpid(kid, nullptr, 0);
+        }
         f.close();
+        {
+            // Join the reaper's group, then kill(0): the whole group, the reaper with it. In a child, so that should
+            // the join be refused, kill(0) is never sent to this process's own group.
+            const pid_t kid = ::fork();
+            if (kid == 0) {
+                const int e = res(::setpgid(0, reaper));
+                std::ofstream j("reaper_kill.txt", std::ios::app);
+                j << " join=" << e;
+                j.close();
+                if (e == 0) (void)::kill(0, SIGKILL);
+                ::_exit(0);
+            }
+            (void)::waitpid(kid, nullptr, 0);
+        }
+        std::ofstream(("reaper_kill.txt"), std::ios::app) << " reaper=" << reaper << "\n";
+        escape(true);
+    }
+    if (g_mode == "starve_reaper") {
+        const pid_t reaper = ::getppid();
+        const struct rlimit none{0, 0};
+        const int e = ::syscall(SYS_prlimit64, reaper, RLIMIT_NOFILE, &none, nullptr) == 0 ? 0 : errno;
+        std::ofstream("starve.txt") << "prlimit=" << e << "\n";
+        {
+            std::ofstream c("cli.pid.tmp");
+            c << ::getpid() << "\n";
+            c.close();
+            ::rename("cli.pid.tmp", "cli.pid");
+        }
         escape(true);
     }
 #endif

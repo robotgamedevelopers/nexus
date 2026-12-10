@@ -52,7 +52,10 @@
  *   agy     reports no toolbox the library has seen on a live run, so an agy session always refuses to start until
  *           that report is verified.
  * At stop every process the session started is killed, including one that left the CLI's process group (Linux: a
- * subreaper; macOS: a process-tree walk plus an environment mark), and the private directory is walked until gone. The MCP server listens on 127.0.0.1 only, on an ephemeral port, and refuses any request without the
+ * subreaper; macOS: a process-tree walk plus an environment mark, which can miss a process that double-forks between
+ * two walks and re-execs with its environment wiped, unless the hook's wall denies process-fork), and the private
+ * directory is walked until gone.
+ * The MCP server listens on 127.0.0.1 only, on an ephemeral port, and refuses any request without the
  * session's random bearer, with a Host other than its own address, or with an Origin header. The provider token goes
  * to claude on a file descriptor, and to codex and agy as a 0600 file in the session's private 0700 directory, wiped
  * at stop: never in argv, the environment or a log. The OS wall and egress proxy are applied through the launch hook
@@ -127,6 +130,10 @@ typedef enum nxe_harness {
  *   in->harness_dir  the pinned install, read only
  *   in->mcp_port     the one loopback TCP port the child must reach (127.0.0.1)
  *   in->keep_fds     descriptors the child must inherit at the same numbers (claude's token descriptor)
+ *
+ * On macOS the wall should also deny process-fork to claude and codex: both start and pass the game-only check with it
+ * denied, and without it a process that double-forks out of the tree and wipes its environment can outlive the stop
+ * (the library has no subreaper there). The library does not deny it itself.
  *
  * Returning anything but NXE_OK refuses the start (reported as NXE_WALL_UNAVAILABLE with the hook's status in the
  * error text). The library then checks the wrapped spawn: argv[0] absolute, no loaded token or bearer bytes in any

@@ -609,10 +609,25 @@ void test_reaper_cannot_be_killed() {
         std::getline(f, report);
     }
     std::printf("embed_functional: kill_reaper: %s\n", report.c_str());
-    CHECK(report.find("kill=" + std::to_string(EPERM) + " ") != std::string::npos);
-    CHECK(report.find("tgkill=" + std::to_string(EPERM) + " ") != std::string::npos);
-    CHECK(report.find("group=" + std::to_string(EPERM) + " ") != std::string::npos);
-    CHECK(report.find("pidfd_open=" + std::to_string(ENOSYS) + " ") != std::string::npos);
+    const auto said = [&](const char* call, int err) {
+        const std::string want = std::string(" ") + call + "=" + std::to_string(err) + " ";
+        const bool ok = (" " + report).find(want) != std::string::npos;
+        if (!ok) std::fprintf(stderr, "kill_reaper: wanted%sin: %s\n", want.c_str(), report.c_str());
+        return ok;
+    };
+    CHECK(said("kill", EPERM));
+    CHECK(said("tkill", EPERM));
+    CHECK(said("tgkill", EPERM));
+    CHECK(said("rt_sigqueueinfo", EPERM));
+    CHECK(said("rt_tgsigqueueinfo", EPERM));
+    CHECK(said("all", EPERM));
+    CHECK(said("group", EPERM));
+    CHECK(said("prlimit", EPERM));
+    CHECK(said("pidfd_open", ENOSYS));
+    CHECK(said("pidfd_send_signal", ENOSYS));
+    CHECK(said("ptrace_reaper", EPERM));
+    CHECK(said("ptrace_child", EPERM)); // the filter's rule: Yama alone would let it attach its own child
+    CHECK(said("join", EPERM));         // no process of the tree can enter the reaper's group, so kill(0) misses it
     CHECK(::kill(reaper, 0) == 0); // the reaper lives
     CHECK(wait_for([&] { return exists(dir + "/work/escape-20"); }));
     {
@@ -629,6 +644,57 @@ void test_reaper_cannot_be_killed() {
         (void)::kill(escapee, SIGKILL);
     }
     CHECK(!exists(dir));
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+#endif
+
+#if defined(__linux__)
+// The tree cannot starve its reaper either: with RLIMIT_NOFILE at 0 the reaper could not open /proc, would find no
+// child to kill when the CLI exits, and would exit, handing an escapee with no mark to init, where nothing finds it.
+// The filter refuses prlimit64 on the reaper; when the CLI then dies, the reaper ends the escapee by itself.
+void test_reaper_cannot_be_starved() {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir);
+    load_grants(rt);
+    nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "starvereaper");
+    s->test_wrap = passthrough("starve_reaper");
+    const nxe_status st = nx->session_start(s);
+    CHECK(st == NXE_OK);
+    if (st != NXE_OK) {
+        std::fprintf(stderr, "starve_reaper start: %s\n", last_error(s).c_str());
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const std::string dir = s->dir;
+    const auto read_pid = [&](const std::string& name, pid_t& out) {
+        FILE* f = std::fopen((dir + "/work/" + name).c_str(), "r");
+        if (!f) return false;
+        long v = 0;
+        const bool ok = std::fscanf(f, "%ld", &v) == 1 && v > 1;
+        std::fclose(f);
+        out = static_cast<pid_t>(v);
+        return ok;
+    };
+    pid_t escapee = 0, cli = 0;
+    CHECK(wait_for([&] { return read_pid("escape.pid", escapee); }));
+    CHECK(wait_for([&] { return read_pid("cli.pid", cli); }));
+    std::string report;
+    {
+        std::ifstream f(dir + "/work/starve.txt");
+        std::getline(f, report);
+    }
+    std::printf("embed_functional: starve_reaper: %s\n", report.c_str());
+    CHECK(report == "prlimit=" + std::to_string(EPERM));
+    // The CLI dies (not a stop): the reaper alone must end the rest of the tree.
+    if (cli > 1) (void)::kill(cli, SIGKILL);
+    CHECK(wait_for([&] { return ::kill(escapee, 0) != 0 && errno == ESRCH; }, 10));
+    if (escapee > 1 && ::kill(escapee, 0) == 0) {
+        std::fprintf(stderr, "the escapee %d outlived its CLI\n", static_cast<int>(escapee));
+        (void)::kill(escapee, SIGKILL);
+    }
+    (void)nx->session_stop(s);
     nx->session_destroy(s);
     nx->runtime_destroy(rt);
 }
@@ -662,8 +728,8 @@ void test_real_clis() {
         s->test_wrap = [](const HarnessLaunchSpec& in, const nxe_launch&, HarnessLaunchSpec& out) {
             out = in;
 #if defined(__APPLE__)
-            // Game-only mode runs with fork denied: the CLI must start, report its tools and pass the check with no
-            // child process at all (proc_tree.h relies on it).
+            // A game-only wall can deny fork: the CLI must start, report its tools and pass the check with no child
+            // process at all (what proc_tree.h and nexus_host.h ask of the host's macOS wall).
             out.argv = {"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-fork)"};
             out.argv.insert(out.argv.end(), in.argv.begin(), in.argv.end());
 #endif
@@ -708,6 +774,7 @@ int main() {
     test_escapee_is_killed_and_dir_wiped();
 #if defined(__linux__)
     test_reaper_cannot_be_killed();
+    test_reaper_cannot_be_starved();
 #endif
     test_real_clis();
 

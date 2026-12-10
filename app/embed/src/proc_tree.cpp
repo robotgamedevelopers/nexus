@@ -386,11 +386,13 @@ void reaper_end_tree(pid_t self) {
 #endif
 
 // In the CLI's fork, before execve: a seccomp filter (inherited by every descendant, never removable) so that nothing
-// in the walled tree can signal or trace the reaper, which is what stops the tree escaping to init. Refused (EPERM):
-// kill to the reaper, its process group (-reaper: the reaper is alone in it) or every process (-1); tkill, tgkill,
-// rt_sigqueueinfo and rt_tgsigqueueinfo to the reaper; ptrace of anything. pidfd_open and pidfd_send_signal answer
-// ENOSYS (a /proc/<pid> directory is a pidfd too, so they cannot be filtered by target); callers fall back to kill.
-// Returns false if the filter could not be installed: the CLI then never runs.
+// in the walled tree can signal, trace or starve the reaper, which is what stops the tree escaping to init. Refused
+// (EPERM): kill to the reaper, its process group (-reaper: the reaper is alone in it) or every process (-1); tkill,
+// tgkill, rt_sigqueueinfo and rt_tgsigqueueinfo to the reaper; prlimit64 on the reaper (an RLIMIT_NOFILE of 0 would
+// leave it unable to open /proc, so it would find no child to kill and exit, freeing the tree to init); setpgid into
+// the reaper's group (from there kill(0, ...) would reach it); ptrace of anything. pidfd_open and pidfd_send_signal
+// answer ENOSYS (a /proc/<pid> directory is a pidfd too, so they cannot be filtered by target); callers fall back to
+// kill. Returns false if the filter could not be installed: the CLI then never runs.
 bool install_reaper_guard(pid_t reaper) {
 #if defined(NXE_AUDIT_ARCH)
     const __u32 r = static_cast<__u32>(reaper);
@@ -399,7 +401,9 @@ bool install_reaper_guard(pid_t reaper) {
     constexpr __u32 kEnosys = SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA);
     constexpr __u32 kPidfdSendSignal = 424; // the same number on every architecture since 5.1
     constexpr __u32 kPidfdOpen = 434;
-    const __u32 arg0 = static_cast<__u32>(offsetof(struct seccomp_data, args[0])); // low word: little endian
+    // Low words (little endian): pid_t is an int, and the kernel reads only these 32 bits of a pid argument.
+    const __u32 arg0 = static_cast<__u32>(offsetof(struct seccomp_data, args[0]));
+    const __u32 arg1 = static_cast<__u32>(offsetof(struct seccomp_data, args[1]));
     sock_filter prog[] = {
         /*  0 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, arch))),
         /*  1 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NXE_AUDIT_ARCH, 1, 0),
@@ -412,31 +416,33 @@ bool install_reaper_guard(pid_t reaper) {
         /*  4 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
         /*  5 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, static_cast<__u32>(offsetof(struct seccomp_data, nr))),
 #endif
-        /*  6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill, 9, 0),               // -> 16
-        /*  7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill, 13, 0),             // -> 21
-        /*  8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 12, 0),            // -> 21
-        /*  9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigqueueinfo, 11, 0),   // -> 21
-        /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_tgsigqueueinfo, 10, 0), // -> 21
-        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdSendSignal, 2, 0),        // -> 14
-        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdOpen, 1, 0),              // -> 14
-        /* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 11, 13),           // -> 25 / -> 27
-        /* 14 */ BPF_STMT(BPF_RET | BPF_K, kEnosys),
-        /* 15 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        /*  6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_kill, 11, 0),              // -> 18
+        /*  7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tkill, 14, 0),             // -> 22
+        /*  8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_tgkill, 13, 0),            // -> 22
+        /*  9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_sigqueueinfo, 12, 0),   // -> 22
+        /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rt_tgsigqueueinfo, 11, 0), // -> 22
+        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prlimit64, 10, 0),         // -> 22
+        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_setpgid, 11, 0),           // -> 24
+        /* 13 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdSendSignal, 2, 0),        // -> 16
+        /* 14 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, kPidfdOpen, 1, 0),              // -> 16
+        /* 15 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ptrace, 10, 1),            // -> 26 / -> 17
+        /* 16 */ BPF_STMT(BPF_RET | BPF_K, kEnosys),
+        /* 17 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
         // kill(pid, sig)
-        /* 16 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
-        /* 17 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 7, 0),                       // -> 25
-        /* 18 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, neg_r, 6, 0),                   // -> 25
-        /* 19 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffffu, 5, 0),             // -> 25
-        /* 20 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        // tkill / tgkill / rt_sigqueueinfo / rt_tgsigqueueinfo: first argument is the target (thread) group
-        /* 21 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
-        /* 22 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 2, 0),                       // -> 25
-        /* 23 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        /* 24 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-        /* 25 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
+        /* 18 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
+        /* 19 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 6, 0),                       // -> 26
+        /* 20 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, neg_r, 5, 0),                   // -> 26
+        /* 21 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xffffffffu, 4, 5),             // -> 26 / -> 27
+        // tkill / tgkill / rt_sigqueueinfo / rt_tgsigqueueinfo / prlimit64: the first argument is the target
+        /* 22 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg0),
+        /* 23 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 2, 3),                       // -> 26 / -> 27
+        // setpgid(pid, pgid): the second argument is the group joined
+        /* 24 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg1),
+        /* 25 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, r, 0, 1),                       // -> 26 / -> 27
         /* 26 */ BPF_STMT(BPF_RET | BPF_K, kEperm),
         /* 27 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
+    static_assert(sizeof prog / sizeof prog[0] == 28, "the jump offsets above count on 28 instructions");
     sock_fprog fprog{static_cast<unsigned short>(sizeof prog / sizeof prog[0]), prog};
     if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return false;
     return ::syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fprog) == 0;
@@ -476,8 +482,11 @@ bool install_reaper_guard(pid_t reaper) {
         ::sigemptyset(&dfl.sa_mask);
         (void)::sigaction(SIGTERM, &dfl, nullptr);
         (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0); // dies with the reaper
-        // Its own process group, so that kill(0, ...) anywhere in the tree never reaches the reaper's.
-        (void)::setpgid(0, 0);
+        // Its own process group, so that kill(0, ...) anywhere in the tree never reaches the reaper's. Checked: a CLI
+        // left in the reaper's group could end it with kill(0, ...), which the filter does not refuse (it cannot know
+        // the caller's group); the filter instead refuses setpgid into the reaper's group, so no process of the tree is
+        // ever in it.
+        if (::setpgid(0, 0) != 0 || ::getpgrp() != ::getpid()) ::_exit(124);
         if (!install_reaper_guard(::getppid())) ::_exit(124);
         if (cwd && *cwd && ::chdir(cwd) != 0) ::_exit(126);
         for (std::size_t i = 0; i < nkeep; ++i) {

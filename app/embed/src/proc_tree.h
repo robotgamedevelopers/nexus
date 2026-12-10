@@ -6,18 +6,23 @@
 // Linux: the CLI runs under a reaper, a fork of the host that marks itself PR_SET_CHILD_SUBREAPER. Every orphan in
 // the tree reparents to the reaper instead of init, so the reaper's children are the whole tree. When the CLI exits,
 // the reaper gets SIGTERM or the host dies, it kills its children until none is left (reaping each), then exits with
-// the CLI's status. The tree cannot end the reaper first: the CLI runs in its own process group under a seccomp
-// filter (inherited, irrevocable) that refuses kill/tkill/tgkill/rt_*sigqueueinfo to the reaper, kill to its group or
-// to -1, and ptrace, and answers ENOSYS to pidfd_open and pidfd_send_signal. Nothing of the tree outlives the stop.
+// the CLI's status. The tree cannot end the reaper first: the CLI runs in its own process group (checked before exec:
+// the CLI is never started in the reaper's) under a seccomp filter (inherited, irrevocable) that refuses
+// kill/tkill/tgkill/rt_*sigqueueinfo to the reaper, kill to its group or to -1, prlimit64 on the reaper, setpgid into
+// the reaper's group and ptrace, and answers ENOSYS to pidfd_open and pidfd_send_signal. kill(0, ...) needs no rule:
+// no process of the tree can be in the reaper's group. Nothing of the tree outlives the stop. Not covered by the
+// filter: writing the reaper's memory (process_vm_writev, /proc/<pid>/mem), which the kernel already refuses a
+// descendant under Yama ptrace_scope 1 or more.
 //
 // macOS (no subreaper, no PID namespace): the walk finds the root's descendants by parent, every process it has seen
 // during the session (track(), with its start time), the root's process group while the root is alive with its
 // recorded start time, and every process whose exec-time environment carries the session's mark. Each pid is
 // signalled only while its start time is the one the walk saw (stopped, re-checked, then killed), so a reused pid is
-// never hit. For claude and codex the wall denies process-fork (part B's profile; both CLIs start and pass the
-// game-only check with fork denied), so the tree is the CLI alone and nothing can leave it. What still escapes on
-// macOS, for a harness the wall lets fork (agy, which cannot start a session yet): a process that double-forks
-// between two walks, leaves the group and re-execs with its environment wiped.
+// never hit. What escapes on macOS, for every harness: a process that double-forks between two walks, leaves the
+// group and re-execs with its environment wiped. This library applies no wall and denies no fork itself; closing that
+// gap is the host's wall's job (launch_wrap, part B), by denying process-fork to the CLI. Claude 2.1.341 and codex
+// 0.153.4 start and pass the game-only check under (deny process-fork) (test_real_clis wraps them so), so the game-only
+// profile can deny it for both; until a wall that does is applied, the residual above holds for them too.
 //
 // Both: kill_all() stops then kills in passes until a pass finds nothing alive, or a bounded number of passes.
 
