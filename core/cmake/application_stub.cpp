@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -82,6 +83,14 @@ int run(interface::Side side, RunOptions* options) {
 #endif
         s = session.send(conn, ready);
     }
+    std::string app_root;
+    (void)platform::environment_value("NEXUS_APP_ROOT", app_root);
+#if defined(NEXUS_STUB_VARIANT)
+    const std::string held_log = app_root.empty() ? std::string() : (app_root + "/held_" NEXUS_STUB_VARIANT ".log");
+#else
+    const std::string held_log = app_root.empty() ? std::string() : (app_root + "/held_A.log");
+    bool held_spawn_sent = false;
+#endif
     if (s.ok() && side == interface::Side::window) {
         // One blank surface: shared memory of zeros, behind a handle core keeps (the far end of a pair here).
         platform::Handle near_end, far_end;
@@ -110,10 +119,44 @@ int run(interface::Side side, RunOptions* options) {
             out.kind = interface::MessageKind::heartbeat;
             out.heartbeat = {side, ++round};
             s = session.send(conn, out);
+#if !defined(NEXUS_STUB_VARIANT)
+            if (s.ok() && !held_spawn_sent && side == interface::Side::server && !app_root.empty()) {
+                std::string cmd;
+                if (platform::read_file(app_root + "/held_test.cmd", 4096, cmd).ok() && !cmd.empty()) {
+                    held_spawn_sent = true;
+                    interface::Message req;
+                    req.kind = interface::MessageKind::process_request;
+                    req.process_request.op = interface::ProcessOp::spawn;
+                    req.process_request.executable = "/bin/sh";
+                    req.process_request.args = {"-c", cmd};
+                    req.process_request.held = true;
+                    s = session.send(conn, req);
+                }
+            }
+#endif
         } else if (in.kind == interface::MessageKind::channel && in.channel.name == "nexus.runtime.drain") {
             out.kind = interface::MessageKind::handover;
             out.handover = {side, 1, {}};
             s = session.send(conn, out);
+        } else if (in.kind == interface::MessageKind::process_notice && !held_log.empty()) {
+            const auto& pn = in.process_notice;
+            std::ofstream lf(held_log, std::ios::app);
+            if (pn.op == interface::ProcessNoticeOp::held || pn.op == interface::ProcessNoticeOp::spawned) {
+                lf << "spawned id=" << pn.process_id << " pid=" << pn.os_pid << " handle=" << (in.handle.valid() ? 1 : 0) << "\n";
+            } else if (pn.op == interface::ProcessNoticeOp::lent) {
+                lf << "lent id=" << pn.process_id << " pid=" << pn.os_pid << " handle=" << (in.handle.valid() ? 1 : 0) << "\n";
+                if (in.handle.valid()) {
+                    const char wake[] = "go\n";
+                    (void)platform::write_all_timeout(in.handle, wake, sizeof(wake) - 1, 1000);
+                }
+            } else if (pn.op == interface::ProcessNoticeOp::exited) {
+                lf << "exited id=" << pn.process_id << " pid=" << pn.os_pid << " code=" << pn.exit_code
+                   << " signaled=" << (pn.signaled ? 1 : 0) << "\n";
+            } else if (pn.op == interface::ProcessNoticeOp::stopped) {
+                lf << "stopped id=" << pn.process_id << " code=" << pn.exit_code << "\n";
+            } else if (pn.op == interface::ProcessNoticeOp::failed) {
+                lf << "failed id=" << pn.process_id << " err=" << pn.error << "\n";
+            }
         }
     }
     (void)conn.release();

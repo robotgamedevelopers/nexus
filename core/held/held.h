@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <deque>
 #include <string>
 #include <vector>
@@ -98,7 +99,9 @@ public: Manager() = default;
     Status poll_all();
     Status adopt(const AdoptRequest& request, HeldInfo& out);
     Status reclaim(HeldId id);
+    using HandleSender = std::function<Status(std::size_t slot, platform::native_handle h)>;
     Status lend(HeldId id, const Handle& connection, LendResult& out);
+    Status lend_via(HeldId id, const HandleSender& send_one, LendResult& out);
     Status stop(HeldId id, ExitStatus& out);
     Status retire(HeldId id);
     Status get(HeldId id, HeldInfo& out) const;

@@ -159,6 +159,8 @@ int run_daemon(int argc, char** argv) {
     supervisor::ManagerHeldHost held_host(held_mgr);
     supervisor::ProcessPeer peer(root, runtime.presenter(), boot::system_clock(),
                                  std::max<std::int64_t>(50, config.heartbeat_timeout_ms / 5));
+    peer.set_held(&held_mgr);
+    held_host.set_pair_lender([&](supervisor::PairId pair, held::HeldId id) { return peer.lend_held_to(pair, id); });
     supervisor::Options sopts{};
     sopts.headless = headless;
     sopts.probation_ms = config.probation_ms;

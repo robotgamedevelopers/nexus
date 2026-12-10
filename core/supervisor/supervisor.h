@@ -51,10 +51,12 @@ class RecordHeldTable final : public held::HeldTable { public: explicit RecordHe
     Status upsert(const held::HeldRecord& record) override; Status remove(held::HeldId id) override; private: std::string root_; };
 
 // Real held::Manager-backed HeldHost staging candidate pairs at lend_to() and handing off fds atomically at activate().
-class ManagerHeldHost final : public HeldHost { public: explicit ManagerHeldHost(held::Manager& mgr) : mgr_(mgr) {} void bind_pair_channel(PairId pair, platform::Handle conn);
+class ManagerHeldHost final : public HeldHost { public: using PairLender = std::function<Status(PairId, held::HeldId)>;
+    explicit ManagerHeldHost(held::Manager& mgr) : mgr_(mgr) {} void bind_pair_channel(PairId pair, platform::Handle conn);
+    void set_pair_lender(PairLender fn) { lender_ = std::move(fn); }
     std::vector<std::string> list_held() const override; Status lend_to(PairId pair) override; Status activate(PairId pair) override; void revoke(PairId pair) override;
     PairId active_pair() const noexcept { return active_pair_; } bool is_staged(PairId pair) const { return staged_.count(pair) > 0; } private: held::Manager& mgr_;
-    std::set<PairId> staged_; std::map<PairId, platform::Handle> channels_; PairId active_pair_ = 0; };
+    std::set<PairId> staged_; std::map<PairId, platform::Handle> channels_; PairLender lender_; PairId active_pair_ = 0; };
 
 struct AppEvent {
     enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited };
