@@ -92,6 +92,10 @@ struct LaunchRequest {
     std::string cwd;               // inside session_dir; empty means session_dir
     // Descriptors the child keeps, as {parent fd, child fd}; for example the Claude token's socket at child fd 3.
     std::vector<std::pair<int, int>> pass_fds;
+    // The child takes this process's own 0, 1 and 2 instead of new pipes (the exec helper), and is killed when the
+    // thread that spawned it ends (Linux; meant for the single-threaded helper, never for a library thread).
+    bool inherit_stdio = false;
+    bool die_with_parent = false;
 };
 
 // Holds what keeps the wall alive in this process while the child runs (the Linux connect gate and the namespace
@@ -119,8 +123,29 @@ struct WrappedSpawn {
 // when a secret literal is in argv or env, and when the plan cannot be built.
 Status spawn_walled(const WallConfig& cfg, const WallHost& host, const LaunchRequest& req, WrappedSpawn& out);
 
-// The launch hook for part A: argv and env in, wrapped spawn out.
+// The launch hook for callers that let this library spawn: argv and env in, wrapped spawn out.
 using LaunchHook = std::function<Status(const LaunchRequest&, WrappedSpawn&)>;
 LaunchHook make_launch_hook(WallConfig cfg, WallHost host);
+
+// For callers that spawn the process themselves (part A's nxe_launch_wrap_fn): the argv to run instead.
+//   macOS  /usr/bin/sandbox-exec -D ... -p <profile> <argv...>
+//   Linux  <helper> --harness H --install D --session D --proxy-port P --mcp-port Q --netns M --keep-fds 3,.. --
+//          <argv...>: the helper (nexus-embed-wall-exec, a trusted binary outside the wall) forks, walls the child,
+//          runs the connect gate and the namespace relays, passes stdio and the kept descriptors straight through,
+//          and exits with the child's status (125 when the wall refused, the reason on stderr).
+// The checks spawn_walled makes on the request are made here too, so a request the wall would refuse is refused now.
+struct WrapRequest {
+    std::vector<std::string> argv;
+    std::vector<std::string> env;
+    std::string cwd;
+    std::vector<int> keep_fds;  // inherited at the same numbers
+};
+Status wrap_argv(const WallConfig& cfg, const WallHost& host, const std::string& helper_path, const WrapRequest& in,
+                 std::vector<std::string>& out_argv);
+
+// The helper's whole job, given its parsed arguments: spawn the walled child with this process's stdio and kept
+// descriptors, run the gate until the child ends, and return the child's exit status (125 and `why` if refused).
+int run_exec_helper(const WallConfig& cfg, const std::vector<std::string>& argv, const std::vector<std::string>& env,
+                    const std::vector<int>& keep_fds, std::string& why);
 
 }  // namespace nexus::app::embed_wall

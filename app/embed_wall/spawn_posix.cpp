@@ -8,6 +8,7 @@
 
 #include "egress_proxy.h"
 #include "plan.h"
+#include "spawn_internal.h"
 
 #include "internal.h"  // app/wall: detail::apply_kernel_wall_in_child
 #include "wall.h"      // app/wall: probe_host_wall, EnvArgvGuard, LiteralSecretDetector
@@ -128,6 +129,8 @@ struct Prepared {
     int exec_err[2] = {-1, -1};
     std::vector<std::pair<int, int>> pass;  // parent fd -> child fd
     long open_max = 1024;
+    bool inherit_stdio = false;
+    bool die_with_parent = false;
 
     void finish_arrays() {
         argv_c.clear();
@@ -149,7 +152,9 @@ struct Prepared {
 // In the child: stdio, passed descriptors at their numbers, `keep` moved above them, everything else closed.
 // Returns false (errno set) on failure. Async-signal-safe.
 bool child_descriptors(const Prepared& p, int* keep, int keep_n) {
-    if (::dup2(p.in[0], 0) < 0 || ::dup2(p.out[1], 1) < 0 || ::dup2(p.err[1], 2) < 0) return false;
+    if (!p.inherit_stdio && (::dup2(p.in[0], 0) < 0 || ::dup2(p.out[1], 1) < 0 || ::dup2(p.err[1], 2) < 0)) {
+        return false;
+    }
     // Move every source (pass fds and keep fds) above every target first, so no dup2 clobbers a source.
     int top = 3;
     for (const auto& pf : p.pass) top = std::max(top, pf.second + 1);
@@ -181,8 +186,11 @@ bool child_descriptors(const Prepared& p, int* keep, int keep_n) {
     return true;
 }
 
-Status prepare(const WallConfig& cfg, const LaunchRequest& req, plan::Paths& paths, Prepared& p) {
-    if (req.argv.empty()) return Status::refused("bad_argv", "the launch request has no argv");
+}  // namespace
+
+Status check_request(const WallConfig& cfg, const std::vector<std::string>& argv, const std::vector<std::string>& env,
+                     const std::string& cwd, plan::Paths& paths, std::string& resolved_cwd) {
+    if (argv.empty()) return Status::refused("bad_argv", "the launch request has no argv");
     paths.binary = real_path(cfg.binary);
     paths.install_dir = real_path(cfg.install_dir);
     paths.session_dir = real_path(cfg.session_dir);
@@ -193,8 +201,8 @@ Status prepare(const WallConfig& cfg, const LaunchRequest& req, plan::Paths& pat
     if (paths.session_dir.empty() || !is_dir(paths.session_dir)) {
         return Status::refused("bad_session", "session directory " + cfg.session_dir + " is not a directory");
     }
-    if (real_path(req.argv[0]) != paths.binary) {
-        return Status::refused("argv0_not_binary", "argv[0] " + req.argv[0] + " is not the configured harness binary " +
+    if (real_path(argv[0]) != paths.binary) {
+        return Status::refused("argv0_not_binary", "argv[0] " + argv[0] + " is not the configured harness binary " +
                                                        cfg.binary);
     }
     for (const std::string* path : {&paths.binary, &paths.install_dir, &paths.session_dir}) {
@@ -212,21 +220,29 @@ Status prepare(const WallConfig& cfg, const LaunchRequest& req, plan::Paths& pat
         return Status::refused("session_not_private",
                                "session directory " + paths.session_dir + " must be owned by this user with mode 0700");
     }
-    p.cwd = req.cwd.empty() ? paths.session_dir : real_path(req.cwd);
-    if (p.cwd.empty() || !plan::under(p.cwd, paths.session_dir)) {
+    resolved_cwd = cwd.empty() ? paths.session_dir : real_path(cwd);
+    if (resolved_cwd.empty() || !plan::under(resolved_cwd, paths.session_dir)) {
         return Status::refused("cwd_outside_session", "the working directory must be inside the session directory");
     }
     // The secret floor: no token (or other secret the vault's detector knows) in argv or env.
     wall::LiteralSecretDetector detector(cfg.secret_literals, true);
     std::vector<wall::SecretFinding> findings;
-    if (!wall::EnvArgvGuard::check(req.argv, req.env, detector, findings)) {
+    if (!wall::EnvArgvGuard::check(argv, env, detector, findings)) {
         std::string where;
         for (const auto& f : findings) where += (where.empty() ? "" : ", ") + f.location;
         return Status::refused("secret_in_launch", "refused to spawn: a secret is in " + where);
     }
-    for (const std::string& e : req.env) {
+    for (const std::string& e : env) {
         if (e.find('=') == std::string::npos) return Status::refused("bad_env", "env entry without '='");
     }
+    return Status::good();
+}
+
+namespace {
+
+Status prepare(const WallConfig& cfg, const LaunchRequest& req, plan::Paths& paths, Prepared& p) {
+    Status st = check_request(cfg, req.argv, req.env, req.cwd, paths, p.cwd);
+    if (!st.ok) return st;
     for (const auto& pf : req.pass_fds) {
         if (pf.first < 0 || pf.second < 3 || pf.second >= 64) {
             return Status::refused("bad_pass_fd", "passed descriptors go to child numbers 3..63");
@@ -235,9 +251,11 @@ Status prepare(const WallConfig& cfg, const LaunchRequest& req, plan::Paths& pat
     if (req.pass_fds.size() > 32) return Status::refused("bad_pass_fd", "at most 32 passed descriptors");
     p.env = req.env;
     p.pass = req.pass_fds;
+    p.inherit_stdio = req.inherit_stdio;
+    p.die_with_parent = req.die_with_parent;
     const long om = ::sysconf(_SC_OPEN_MAX);
     p.open_max = (om > 0 && om < 65536) ? om : 65536;
-    if (!make_pipe(p.in) || !make_pipe(p.out) || !make_pipe(p.err) || !make_pipe(p.exec_err)) {
+    if ((!p.inherit_stdio && (!make_pipe(p.in) || !make_pipe(p.out) || !make_pipe(p.err))) || !make_pipe(p.exec_err)) {
         p.close_all();
         return Status::refused("spawn", std::string("pipe: ") + std::strerror(errno));
     }
@@ -860,6 +878,7 @@ Status spawn_linux(const WallConfig& cfg, const WallHost& host, const plan::Path
         return Status::refused("spawn", std::string("socketpair: ") + std::strerror(errno));
     }
     int keep[2] = {p.exec_err[1], ctrl[1]};
+    const pid_t parent = ::getpid();
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(ctrl[0]);
@@ -869,6 +888,10 @@ Status spawn_linux(const WallConfig& cfg, const WallHost& host, const plan::Path
     }
     if (pid == 0) {
         (void)::setsid();
+        if (p.die_with_parent) {
+            (void)::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+            if (::getppid() != parent) ::_exit(126);
+        }
         if (!child_descriptors(p, keep, 2)) child_fail(keep[0], "descriptor setup failed");
         const int ef = keep[0];
         const int cs = keep[1];

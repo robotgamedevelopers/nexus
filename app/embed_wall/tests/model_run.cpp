@@ -193,6 +193,19 @@ std::vector<std::string> json_tokens(const std::string& text) {
     return out;
 }
 
+// Whether a JSON-RPC line is the response to request `id` (the id may come first or last in the object).
+bool is_response(const std::string& line, int id) {
+    if (line.find("\"method\"") != std::string::npos) return false;
+    const std::string k = "\"id\":" + std::to_string(id);
+    std::size_t at = 0;
+    while ((at = line.find(k, at)) != std::string::npos) {
+        const std::size_t end = at + k.size();
+        if (end < line.size() && (line[end] == ',' || line[end] == '}')) return true;
+        at = end;
+    }
+    return false;
+}
+
 int usage() {
     std::fprintf(stderr,
                  "usage: embed_wall_model_run --harness claude|codex|agy --mode on|off|observe --binary PATH "
@@ -438,12 +451,12 @@ int main(int argc, char** argv) {
         first.push_back("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":"
                         "{\"name\":\"nexus-embed-test\",\"version\":\"1\"},\"capabilities\":{\"experimentalApi\":true}}}");
         on_line = [&](const std::string& line, bool& done) -> std::vector<std::string> {
-            if (line.find("\"id\":1,") != std::string::npos && line.find("\"result\"") != std::string::npos) {
+            if (is_response(line, 1) && line.find("\"result\"") != std::string::npos) {
                 return {"{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}",
                         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":" + jesc(cwd) +
                             "}}"};
             }
-            if (line.find("\"id\":2,") != std::string::npos && line.find("\"result\"") != std::string::npos) {
+            if (is_response(line, 2) && line.find("\"result\"") != std::string::npos) {
                 const std::size_t th = line.find("\"thread\"");
                 sid = jfield(th == std::string::npos ? line : line.substr(th), "id");
                 return {"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":" + jesc(sid) +
@@ -470,11 +483,11 @@ int main(int argc, char** argv) {
         first.push_back("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,"
                         "\"clientCapabilities\":{}}}");
         on_line = [&](const std::string& line, bool& done) -> std::vector<std::string> {
-            if (line.find("\"id\":1,") != std::string::npos && line.find("\"result\"") != std::string::npos) {
+            if (is_response(line, 1) && line.find("\"result\"") != std::string::npos) {
                 return {"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":" + jesc(cwd) +
                         ",\"mcpServers\":[]}}"};
             }
-            if (line.find("\"id\":2,") != std::string::npos && line.find("\"result\"") != std::string::npos) {
+            if (is_response(line, 2) && line.find("\"result\"") != std::string::npos) {
                 sid = jfield(line, "sessionId");
                 return {"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/prompt\",\"params\":{\"sessionId\":" +
                         jesc(sid) + ",\"prompt\":[{\"type\":\"text\",\"text\":" + jesc(prompt) + "}]}}"};
@@ -487,11 +500,11 @@ int main(int argc, char** argv) {
                                                                  : line.substr(idat + 5, line.find_first_of(",}", idat) - idat - 5);
                 return {"{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}"};
             }
-            if (line.find("\"id\":3,") != std::string::npos &&
+            if (is_response(line, 3) &&
                 (line.find("\"result\"") != std::string::npos || line.find("\"error\"") != std::string::npos)) {
                 done = true;
             }
-            if ((line.find("\"id\":2,") != std::string::npos || line.find("\"id\":1,") != std::string::npos) &&
+            if ((is_response(line, 2) || is_response(line, 1)) &&
                 line.find("\"error\"") != std::string::npos) {
                 if (line.find("auth") != std::string::npos || line.find("login") != std::string::npos) {
                     signed_out = jfield(line, "message").substr(0, 200);

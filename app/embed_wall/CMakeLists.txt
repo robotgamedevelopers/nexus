@@ -39,11 +39,18 @@ add_library(nexus_app_embed_wall STATIC
     plan.cpp
     leak_scan.h
     leak_scan.cpp
+    spawn_internal.h
     spawn_posix.cpp
+    wrap.cpp
 )
 target_include_directories(nexus_app_embed_wall PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(nexus_app_embed_wall PUBLIC nexus_app_wall Threads::Threads)
 target_compile_options(nexus_app_embed_wall PRIVATE ${embed_wall_warnings})
+
+# The Linux exec helper (part A's launch hook puts it in front of the CLI); built everywhere, needed on Linux.
+add_executable(nexus-embed-wall-exec tools/exec_main.cpp)
+target_link_libraries(nexus-embed-wall-exec PRIVATE nexus_app_embed_wall)
+target_compile_options(nexus-embed-wall-exec PRIVATE ${embed_wall_warnings})
 
 if(NEXUS_EMBED_WALL_TESTS)
     enable_testing()
@@ -64,9 +71,10 @@ if(NEXUS_EMBED_WALL_TESTS)
     target_link_libraries(embed_wall_functional PRIVATE nexus_app_embed_wall)
     target_compile_options(embed_wall_functional PRIVATE ${embed_wall_warnings})
     target_include_directories(embed_wall_functional PRIVATE ${embed_wall_test_includes})
-    add_dependencies(embed_wall_functional embed_wall_probe)
+    add_dependencies(embed_wall_functional embed_wall_probe nexus-embed-wall-exec)
     add_test(NAME embed_wall_proxy COMMAND embed_wall_functional proxy)
-    add_test(NAME embed_wall_refusal_probe COMMAND embed_wall_functional probe $<TARGET_FILE:embed_wall_probe>)
+    add_test(NAME embed_wall_refusal_probe
+             COMMAND embed_wall_functional probe $<TARGET_FILE:embed_wall_probe> $<TARGET_FILE:nexus-embed-wall-exec>)
     set_tests_properties(embed_wall_proxy embed_wall_refusal_probe PROPERTIES LABELS functional TIMEOUT 120)
 
     # By hand or nightly: a real harness and model under the wall (see tests/model_run.cpp).
