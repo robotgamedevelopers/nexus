@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -98,6 +99,9 @@ public:
     vault::VaultStore& vault() noexcept { return *vault_; }
     vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
     const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
+    [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
+        return unusable_seats_.find(std::string(seat)) != unusable_seats_.end();
+    }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
@@ -136,6 +140,7 @@ private:
     std::unique_ptr<vault::VaultStore> vault_;
     vault::PqIdentity server_pq_id_;
     std::unique_ptr<vault::Redactor> shared_redactor_;
+    std::set<std::string> unusable_seats_;
 
     wall::WallPlan wall_plan_;
 

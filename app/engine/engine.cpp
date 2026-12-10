@@ -550,21 +550,27 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         shared_redactor_->add_secret(sname, sval);
     };
     vault_->set_secret_observer(feed_redactor);
+    unusable_seats_.clear();
+    std::vector<std::pair<std::string, std::string>> bad_seat_reasons;
     for (const auto& seat_rec : vault_->list_seats()) {
         vault::PqIdentity seat_id;
         if (const auto ls = vault_->load_local_identity(seat_rec.seat, seat_id); !ls.ok()) {
-            return Status{Code::os, 0,
-                          "A3 redactor feed: load_local_identity failed for seat '" + seat_rec.seat +
-                              "': " + ls.message};
+            unusable_seats_.insert(seat_rec.seat);
+            bad_seat_reasons.emplace_back(seat_rec.seat, "load_local_identity failed: " + ls.message);
+            std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_local_identity failed: %s)\n",
+                         seat_rec.seat.c_str(), ls.message.c_str());
+            continue;
         }
         feed_redactor(seat_rec.seat + ":seed", seat_id.seed);
         feed_redactor(seat_rec.seat + ":x25519_sk", seat_id.x25519_sk);
         feed_redactor(seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
         vault::VaultPayload payload;
         if (const auto ps = vault_->load_seat_payload({}, seat_rec.seat, seat_id, payload, true); !ps.ok()) {
-            return Status{Code::os, 0,
-                          "A3 redactor feed: load_seat_payload failed for seat '" + seat_rec.seat +
-                              "': " + ps.message};
+            unusable_seats_.insert(seat_rec.seat);
+            bad_seat_reasons.emplace_back(seat_rec.seat, "load_seat_payload failed: " + ps.message);
+            std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_seat_payload failed: %s)\n",
+                         seat_rec.seat.c_str(), ps.message.c_str());
+            continue;
         }
         for (const auto& kv : payload.secrets) feed_redactor(kv.first, kv.second);
         for (const auto& kv : payload.key_seeds) feed_redactor(kv.first, kv.second);
@@ -589,6 +595,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
+    for (const auto& bad : bad_seat_reasons) {
+        (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
+                                  "vault.seat.unusable", "refused", bad.second);
+    }
     job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, nullptr, nullptr,
                                                   nullptr, shared_redactor_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
@@ -685,6 +695,7 @@ void UnifiedServerEngine::close() {
         shared_redactor_->clear();
         shared_redactor_.reset();
     }
+    unusable_seats_.clear();
     if (store_) {
         (void)store_->close();
     }
@@ -957,6 +968,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
+    if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
+        return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
+               "' is unusable (failed vault load at startup)\"}";
+    }
     jl::JsonValue req;
     std::string perr;
     if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {

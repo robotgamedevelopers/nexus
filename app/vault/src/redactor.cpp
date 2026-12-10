@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <mutex>
 
 namespace nexus::app::vault {
 namespace {
@@ -267,18 +268,13 @@ void Redactor::add_secret(std::string_view name, const SecretBytes& value) {
 
 void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
+    std::unique_lock<std::shared_mutex> lk(mu_);
     const std::string tag = "<" + std::string(name) + ">";
-    auto wipe_std_str = [](std::string& str) {
-        if (!str.empty()) {
-            wipe_memory(str.data(), str.size());
-            str.clear();
-        }
-    };
-    auto add_cand = [&](std::string n) {
-        if (n.size() >= cfg_.min_secret_len || n == value) {
+    auto add_cand = [&](std::string n, bool keep = true) {
+        if (keep && (n.size() >= cfg_.min_secret_len || n == value)) {
             rules_.push_back({std::move(n), tag, false});
-        } else {
-            wipe_std_str(n);
+        } else if (!n.empty()) {
+            wipe_memory(n.data(), n.size());
         }
     };
     add_cand(std::string(value));
@@ -293,18 +289,17 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         const bool raw_diff = (b64_raw != b64_pad);
         const bool u_diff = (b64u != b64_raw);
         add_cand(std::move(b64_pad));
-        if (raw_diff) add_cand(std::move(b64_raw)); else wipe_std_str(b64_raw);
-        if (u_diff) add_cand(std::move(b64u)); else wipe_std_str(b64u);
+        add_cand(std::move(b64_raw), raw_diff);
+        add_cand(std::move(b64u), u_diff);
     }
-    if (cfg_.expand_hex) {
-        add_cand(crypto::hex_encode(value.data(), value.size()));
-    }
+    if (cfg_.expand_hex) add_cand(crypto::hex_encode(value.data(), value.size()));
     if (cfg_.expand_url_encoded) {
         std::string u_up = url_encode(value, true);
         std::string u_lo = url_encode(value, false);
+        const bool up_diff = (u_up != value);
         const bool lo_diff = (u_lo != u_up && u_lo != value);
-        if (u_up != value) add_cand(std::move(u_up)); else wipe_std_str(u_up);
-        if (lo_diff) add_cand(std::move(u_lo)); else wipe_std_str(u_lo);
+        add_cand(std::move(u_up), up_diff);
+        add_cand(std::move(u_lo), lo_diff);
     }
     rebuild_order();
 }
@@ -318,6 +313,7 @@ RedactScratch::~RedactScratch() {
 Redactor::~Redactor() { clear(); }
 
 void Redactor::clear() {
+    std::unique_lock<std::shared_mutex> lk(mu_);
     for (auto& r : rules_) {
         if (!r.needle.empty()) wipe_memory(r.needle.data(), r.needle.size());
         r.needle.clear();
@@ -338,6 +334,7 @@ void Redactor::rebuild_order() {
 }
 
 void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const {
+    std::shared_lock<std::shared_mutex> lk(mu_);
     std::string_view cur = input;
     // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : rules_) {
@@ -388,6 +385,7 @@ std::string Redactor::scrub(std::string_view input) const {
 }
 
 std::size_t Redactor::max_holdback_len(std::string_view tail) const {
+    std::shared_lock<std::shared_mutex> lk(mu_);
     std::size_t hold = 0;
     // Exact literal prefix holdback (matches tools/secrets/store_exec.go partialValueAtEnd semantics)
     for (const auto& rule : rules_) {

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <map>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -63,6 +64,7 @@ private:
     void rebuild_order();
     std::size_t max_holdback_len(std::string_view tail) const;
 
+    mutable std::shared_mutex mu_;
     RedactorConfig cfg_;
     std::vector<Candidate> rules_;
     std::size_t max_literal_len_ = 0;

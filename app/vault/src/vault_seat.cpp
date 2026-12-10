@@ -650,6 +650,7 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
             }
         }
         if (!updated) pending_.push_back({std::string(seat), std::string(name), value, false});
+        if (secret_observer_) secret_observer_(name, value);
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)},
                       "held_pending_durability", ws.message});
         return Status::fail(ErrorCode::held_pending_durability,
@@ -674,6 +675,7 @@ Status VaultStore::flush_pending(const std::map<std::string, PqIdentity>& seat_k
         Status ws = upsert_seat_payload(item.seat, item.name, item.value, item.is_key_seed, kit->second, 256);
         if (ws.ok()) {
             if (flushed_out) ++(*flushed_out);
+            if (secret_observer_) secret_observer_(item.name, item.value);
             record_audit({"flush_pending", item.seat, item.seat, "", {item.name}, "flushed", ""});
         } else {
             last_err = ws;
@@ -972,6 +974,9 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
 
     Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!sws.ok()) return sws;
+    if (secret_observer_) {
+        for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
+    }
 
     auto it = seats_.find(seat);
     auto prev_keys = it->second.minted_keys;
@@ -991,9 +996,6 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     for (const auto& m : minted) key_names.push_back(m.key_name);
     record_audit({"mint_identity_keys", rec.ai_name, rec.seat, owner_name(rec.owner), std::move(key_names), "ok",
                   std::string(crypto::kHybridSshKeyAlg)});
-    if (secret_observer_) {
-        for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
-    }
     return Status::success();
 }
 
