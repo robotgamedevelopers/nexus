@@ -1513,8 +1513,8 @@ customization may change anything here (R209, R018).
 
 ### R237 — Quote inline reply images and copy images with surrounding transcript text
 
-- Date: 2026-12-06. Source: GitHub Issue #1098. Words: none verbatim (synthesized from #1098).
-- Rule: In v2, extend transcript image interactions across three paths verified on one `paragraph–image–paragraph` fixture including external-app paste: (1) double-click a displayed reply image to quote the actual picture into the current draft while preserving existing draft and clipboard, delivering the image itself to the recipient on send; (2) right-click an image and choose `Copy Image` to copy at original resolution for paste into external apps, including when the Nexus window is on a different machine from the AI (`A10` `sync.blob` original bytes); (3) select from text above a picture through text below it and copy once so rich clipboard targets (HTML/RTF/`NSPasteboard`/Wayland/Win32) receive text and image in reading order while plain-text targets receive readable text with the image description in place.
+- Date: 2026-12-06 (settled 2026-12-10). Source: GitHub Issue #1098, v1 PR #1298 (`89992205`) (related: #1075, #1076). Words: none verbatim (synthesized from #1098 and v1 PR #1298).
+- Rule: In v2, match v1 PR #1298 (`89992205`) across one `paragraph, image, paragraph` unit fixture plus a macOS nightly real paste round-trip: (1) **Quote**: double-click (or double tap on touch) attaches the image's original server-read bytes to the draft like a paste (never a `> ` text line); draft text and clipboard are untouched, prompt takes focus, transcript does not move; (2) **Copy Image**: one-row right-press menu at the pointer styled like the session menu (click, press slid onto it, or `Enter` copies; `Escape`, press elsewhere, or scroll closes; takes keys on press only; v2 model ports v1's `models/ImageMenu.tla`), plus touch `1000 ms` long press (`ui_style.image_long_press_ms`; moving past slop or lifting early does nothing new); always copies original server-read bytes (never display copy, across machines via `A10` `sync.blob`, full-size pixels added from a background thread), playing `sounds.select` (tab bloop) exactly once per image copy (never `sounds.copy`) and one smooth in-frame white flash (`ui_colors.image_copy_flash`, peak `0.25` `ui_style.image_copy_flash_opacity`, `150 ms` `ui_style.image_copy_flash_ms`); (3) **Mixed selection**: image taken whole and tinted, `Command-C` keeps `sounds.copy`, writes HTML in reading order plus plain text `[Image: alt (path)]` (`ui_text.image_clip_text`). Config keys: `ui_flags` (`image_quote`, `image_copy`, `image_copy_rich`), `ui_style` (`image_long_press_ms`, `image_copy_flash_ms`, `image_copy_flash_opacity`), `ui_colors.image_copy_flash`, `ui_text` (`image_copy`, `image_clip_text`, `image_copy_failed`). Known platform gaps: Linux has no image clipboard flavour (HTML and text only), Android has no clipboard, iOS cannot attach files yet.
 
 ### R238 — Compact top tab bar height and pill height
 
@@ -1673,3 +1673,9 @@ Superseded by R267 (v1.0.52): the tool is retired and only the person creates se
 
 - Date: 2026-12-07. Source: `v1.0.52` (PR #1136, `27dbf9ef`, `a5fdaf04`, `AGENTS.md@v1.0.52`, `docs/driver-protocol.md`); AGENTS.md rule text (the owner's recorded decision). Supersedes R242.
 - Rule: Only the person creates new tab sessions, with Command-N for the selected AI; no AI driver offers an MCP tool or driver-protocol command that opens a sibling session, and the server treats the retired `session-open` driver message as an unknown kind and skips it.
+
+### R268 — `/merge` and `/close all` stop busy sessions immediately and never wait
+
+- Date: 2026-12-10. Source: v1 PR #1293 (`74e09c8b`).
+- Words: "when the user says do it, we do it"; "Make `/close all` do the same thing as `/close`."
+- Rule: Neither `/merge` nor `/close all` waits on or refuses a busy session: both stop any busy session immediately and proceed. A `/merge` durably records its `dropped` and `stopped` lists in the store so they survive a server restart.

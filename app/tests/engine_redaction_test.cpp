@@ -307,11 +307,228 @@ void test_stream_redactor_concurrent_snapshot_and_json_escaped_needles() {
     }
 }
 
+
+void test_rpc_and_mcp_exit_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_3";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string rpc_secret = "mk_rpc_registered_secret_554433";
+    const std::string quote_slash_secret = "mk_quote\"slash\\secret_887766";
+    const std::string fake_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.fakesig_rpc_99887766";
+    const std::string fake_pem_body = "MIIFAKEKEYBODYLINE998877665544332211";
+    const std::string fake_pem =
+        "-----BEGIN PRIVATE KEY-----\\n" + fake_pem_body + "\\n-----END PRIVATE KEY-----";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "RPC_TOKEN", to_secret(rpc_secret), emma_id).ok());
+        CHECK(pre.accept_secret("emma", "QUOTE_SLASH_TOKEN", to_secret(quote_slash_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    // 1. Direct handle_rpc (store.put -> store.get) returning registered secret + structural JWT & PEM.
+    const std::string put_req =
+        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
+        " Authorization: Bearer " + fake_jwt + " " + fake_pem + "\"}";
+    const std::string put_rep = eng.handle_rpc("emma", put_req);
+    CHECK(put_rep.find("\"ok\":true") != std::string::npos);
+
+    const std::string get_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"leak\"}");
+    CHECK(get_rep.find("\"found\":true") != std::string::npos);
+    CHECK(get_rep.find(rpc_secret) == std::string::npos);
+    CHECK(get_rep.find("fakesig_rpc_99887766") == std::string::npos);
+    CHECK(get_rep.find(fake_pem_body) == std::string::npos);
+
+    // 1b. Secret containing quotes and backslashes must be scrubbed BEFORE json_escape!
+    const std::string put_qs_req =
+        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"qs\",\"value\":\"val=mk_quote\\\"slash\\\\secret_887766 end\"}";
+    CHECK(eng.handle_rpc("emma", put_qs_req).find("\"ok\":true") != std::string::npos);
+    const std::string get_qs_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"qs\"}");
+    CHECK(get_qs_rep.find("\"found\":true") != std::string::npos);
+    CHECK(get_qs_rep.find("mk_quote") == std::string::npos);
+    CHECK(get_qs_rep.find("secret_887766") == std::string::npos);
+    CHECK(get_qs_rep.find("end") != std::string::npos);
+
+    // 1c. Quote/backslash secret returned inside Starlark result_json is caught by auto-registered JSON-escaped needles!
+    CHECK(eng.starlark().load_modules({{"echo_mod", "def echo(x):\n    return {\"leaked\": x}\n"}}).ok);
+    const std::string star_req =
+        "{\"op\":\"starlark.call\",\"module\":\"echo_mod\",\"fn\":\"echo\","
+        "\"args\":[\"prefix mk_quote\\\"slash\\\\secret_887766 suffix\"]}";
+    const std::string star_rep = eng.handle_rpc("emma", star_req);
+    CHECK(star_rep.find("\"ok\":true") != std::string::npos);
+    CHECK(star_rep.find("mk_quote") == std::string::npos);
+    CHECK(star_rep.find("secret_887766") == std::string::npos);
+    CHECK(star_rep.find("suffix") != std::string::npos);
+
+    // 2. McpServer (direct broker() call): error response + broker audit record scrub VaultStore secret & PEM.
+    nexus::app::broker::CallerContext caller;
+    caller.ai_name = "emma";
+    caller.owner = "glenn";
+    caller.workspace_org = "robotgamedevelopers";
+    caller.session_id = "sess-mcp-redact";
+    const std::string mcp_err_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"unknown_" +
+        rpc_secret + "_-----BEGIN PRIVATE KEY----- " + fake_pem_body +
+        " -----END PRIVATE KEY-----\",\"arguments\":{}}}";
+    const std::string mcp_err_rep = eng.broker().handle_json(caller, mcp_err_req);
+    CHECK(mcp_err_rep.find(rpc_secret) == std::string::npos);
+    CHECK(mcp_err_rep.find(fake_pem_body) == std::string::npos);
+
+    bool saw_audit = false;
+    for (const auto& rec : eng.broker().default_audit().snapshot()) {
+        if (rec.action == "call" && rec.capability == "mcp.tool.unknown") {
+            saw_audit = true;
+            CHECK(rec.reason.find(rpc_secret) == std::string::npos);
+            CHECK(rec.reason.find(fake_pem_body) == std::string::npos);
+        }
+    }
+    CHECK(saw_audit);
+
+    // 3. McpServer tool result (nexus_health returning ok result text containing registered secret + PEM).
+    caller.health.bus_status = "error";
+    caller.health.bus_detail = "diag " + rpc_secret + " -----BEGIN PRIVATE KEY----- " + fake_pem_body +
+                               " -----END PRIVATE KEY-----";
+    const std::string mcp_health_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_health\",\"arguments\":{}}}";
+    const std::string mcp_health_rep = eng.broker().handle_json(caller, mcp_health_req);
+    CHECK(mcp_health_rep.find("\"isError\":false") != std::string::npos);
+    CHECK(mcp_health_rep.find(rpc_secret) == std::string::npos);
+    CHECK(mcp_health_rep.find(fake_pem_body) == std::string::npos);
+
+    // 4. McpServer::serve_stream oversize frame carrying a secret routes through make_error_response (redacted).
+    {
+        nexus::core::platform::Handle srv_h, cli_h;
+        CHECK(nexus::core::platform::local_pair(srv_h, cli_h).ok());
+        nexus::core::platform::Status srv_st;
+        std::thread srv_thr([&]() {
+            srv_st = eng.broker().serve_stream(srv_h, caller);
+            srv_h.reset();
+        });
+        std::string huge = "{\"jsonrpc\":\"2.0\",\"id\":9,\"secret\":\"" + rpc_secret + "\",\"pad\":\"";
+        huge.append(1050u * 1024u, 'A');
+        huge += "\"}\n";
+        std::size_t off = 0;
+        while (off < huge.size()) {
+            const std::size_t n = std::min<std::size_t>(4096, huge.size() - off);
+            if (!nexus::core::platform::write_all(cli_h, huge.data() + off, n).ok()) break;
+            off += n;
+        }
+        std::string resp_buf;
+        char rchunk[1024];
+        while (true) {
+            std::size_t got = 0;
+            auto rs = nexus::core::platform::read_some(cli_h, rchunk, sizeof rchunk, got);
+            if (!rs.ok() || got == 0) break;
+            resp_buf.append(rchunk, got);
+        }
+        cli_h.reset();
+        srv_thr.join();
+        CHECK(!srv_st.ok() && srv_st.code == nexus::core::platform::Code::too_long);
+        CHECK(resp_buf.find("exceeds 1 MiB") != std::string::npos);
+        CHECK(resp_buf.find(rpc_secret) == std::string::npos);
+    }
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
+
+void test_bus_engine_exit_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_bus";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string open_secret = "mk_bus_open_secret_112233";
+    const std::string live_secret = "mk_bus_live_secret_445566";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "BUS_OPEN_SECRET", to_secret(open_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    CHECK(eng.vault().accept_secret("emma", "BUS_LIVE_SECRET", to_secret(live_secret), emma_id).ok());
+
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check";
+        req.body = "leaked " + open_secret + " here";
+        CHECK(!eng.bus().send(req).status.ok);
+    }
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check-live";
+        req.body = "leaked " + live_secret + " here";
+        CHECK(!eng.bus().send(req).status.ok);
+    }
+    {
+        nexus::app::bus::ScheduleRequest req;
+        req.author_ai = "emma";
+        req.to = "rowan";
+        req.subject = "sched-live";
+        req.body = "sched " + live_secret;
+        req.in = "60s";
+        CHECK(!eng.bus().schedule(req).status.ok);
+    }
+    {
+        nexus::app::bus::BoardPostRequest req;
+        req.author_ai = "emma";
+        req.to_ai = "rowan";
+        req.text = "board " + live_secret;
+        CHECK(!eng.bus().board_post(req).status.ok);
+    }
+    const auto st = eng.bus().snapshot();
+    for (const auto& m : st.messages) {
+        CHECK(m.body.find(open_secret) == std::string::npos);
+        CHECK(m.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& sc : st.wakes) {
+        CHECK(sc.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& b : st.board) {
+        CHECK(b.text.find(live_secret) == std::string::npos);
+    }
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "clean";
+        req.body = "all clear";
+        CHECK(eng.bus().send(req).status.ok);
+    }
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
 int main() {
     test_all_seats_and_live_observer();
     test_corrupt_seat_marks_unusable_without_bricking_open();
     test_concurrent_redactor_add_and_scrub();
     test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
+    test_rpc_and_mcp_exit_redaction();
+    test_bus_engine_exit_redaction();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
