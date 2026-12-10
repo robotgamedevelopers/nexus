@@ -529,15 +529,10 @@ std::string summaryPrompt(std::string_view ai, const std::vector<std::string>& l
 }
 
 std::string opening(std::string_view ai, SessionId made, const std::vector<std::string>& labels,
-                    const std::string& summary, const std::vector<std::string>& carried) {
+                    const std::string& summary) {
     std::string out = "You are " + label(ai, made) + ". You have now merged into one session, from " + listed(labels) +
         ".\n\n" + summary;
     while (!out.empty() && out.back() == '\n') out.pop_back();
-    if (!carried.empty()) {
-        out += "\n\n[nexus: background work from the merged sessions still runs, and is in your ledger (nexus_own "
-               "list), each with how to stop it:]";
-        for (const auto& line : carried) out += "\n- " + line;
-    }
     out += "\n\n[nexus: this session is named \"" + std::string(kMergedName) + "\". To name it otherwise, use "
            "nexus_bus_status with action name and the words as text; nexus keeps names lowercase.]";
     return out;

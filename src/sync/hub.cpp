@@ -5856,6 +5856,26 @@ void Hub::markFresh(SessionId id) {
         logQuiet(id, std::string(), "its fresh start was not kept: " + failed);
 }
 
+std::size_t Hub::blankSession(SessionId id, const std::string& ai) {
+    const StoredSession* s = store_.find(id);
+    if (s == nullptr) return 0;
+    const std::size_t queued = s->queue.size();
+    std::vector<SessionChange> changes;
+    if (responder_ != nullptr) {
+        changes = responder_->blankSlate(id, queued, s->driver);
+    } else {
+        changes.insert(changes.end(), queued, takeQueued());
+        if (DriverState after = blankDriverState(s->driver); !(after == s->driver))
+            changes.push_back({nullptr, {}, std::move(after)});
+    }
+    std::string failed;
+    const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
+    if (responder_ != nullptr) responder_->sent(id, ok);
+    if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
+    refresh(id);
+    return ok ? queued : 0;
+}
+
 void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried) {
     // A stop of the AI first (stopped()): nothing given below, and nothing after, opens a turn of it until the person
     // prompts it (Glenn, 2026-12-09 evening: "stay stopped."; models/StopGrey.tla BlankIsStopped).
@@ -5866,24 +5886,7 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
         if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai && !mergePass(id))
             sessions.push_back(id);
     std::size_t queued = 0;
-    for (const SessionId id : sessions) {
-        const StoredSession* s = store_.find(id);
-        if (s == nullptr) continue;
-        queued += s->queue.size();
-        std::vector<SessionChange> changes;
-        if (responder_ != nullptr) {
-            changes = responder_->blankSlate(id, s->queue.size(), s->driver);
-        } else {
-            changes.insert(changes.end(), s->queue.size(), takeQueued());
-            if (DriverState after = blankDriverState(s->driver); !(after == s->driver))
-                changes.push_back({nullptr, {}, std::move(after)});
-        }
-        std::string failed;
-        const bool ok = changes.empty() || storeCommit(id, changes, std::string(), 0, &failed);
-        if (responder_ != nullptr) responder_->sent(id, ok);
-        if (!ok) logQuiet(id, ai, "blank slate: the stop and the queue's drop were not stored: " + failed);
-        refresh(id);
-    }
+    for (const SessionId id : sessions) queued += blankSession(id, ai);
     // Its declarations, every one: released as the AI's own release does (counter 2).
     std::vector<std::string> held;
     for (const auto& [key, count] : store_.appliedFrom(ownPrefix(ai)))

@@ -363,19 +363,6 @@ public:
         (void)id;
         (void)present;
     }
-    // Session `id` is about to be archived by /merge (docs/merge.md): its driver's background programs are spared by
-    // the end that follows (nothing is killed), and each is returned with how to reach and stop it, for the merged
-    // session's ledger. None for a responder that runs no programs.
-    struct SparedJob {
-        std::string what;       // one line: the program, its pid and group, and the session it ran in
-        std::string howToStop;  // one line
-    };
-    virtual std::vector<SparedJob> spareJobs(SessionId id) {
-        (void)id;
-        return {};
-    }
-    // The archive spareJobs was asked for did not happen: the session's driver's end signals its jobs again as ever.
-    virtual void unspare(SessionId id) { (void)id; }
     // Session `id` was just closed, durable: its driver is ended, and nothing of it is written again.
     virtual void closed(SessionId id) { (void)id; }
     // Archived session `id` was just loaded, durable, its driver's state cleaned (Hub::loadSession): what is left of
@@ -494,7 +481,6 @@ public:
         SessionId summary = 0;       // the summary pass's session, once it started (0: none)
         std::size_t summaryFrom = 0; // its transcript's size when the pass was sent: the answer follows
         std::vector<std::string> labels;
-        std::vector<std::string> carried;   // background work put on the AI's ledger, one line each, for the opening
         std::string why;             // a failure's cause, said in the merged session
         std::string key;             // its record in the store
         SessionId typedIn = 0;       // the session the command was typed in (0: not known after a restart)
@@ -502,6 +488,9 @@ public:
         std::string waitSaid;        // what the merged session was last told it waits for
         std::vector<std::string> lateBack;  // loaded back while the summary was written: in it, but not their later work
         bool cleared = false;        // /clear turned it into /close all: its session is an ordinary one, told nothing more
+        std::map<SessionId, std::uint64_t> stopping;   // sources whose work it stopped, by the turn stopped (mergeStop)
+        std::set<SessionId> stopped;                   // every source whose work it stopped, said if it fails
+        std::map<SessionId, std::vector<std::string>> dropped;   // the queue /merge's stop dropped, given back on failure
     };
     const MergeState* mergeOf(const std::string& ai) const {
         const auto it = merges_.find(ai);
@@ -625,7 +614,8 @@ public:
     // no verb that stops a remote job, so a remote process the AI started keeps running: docs/coming-back.md). Nothing
     // is left to open a turn by itself, and the pip goes grey once the stopped turns are done (models/StopGrey.tla
     // BlankSlateEmpty, BlankSlateGoesGrey). Plain /stop and Command-Escape stop the session on screen only and keep its
-    // queue; /close all keeps its own design (docs/merge.md). The server log says what it did.
+    // queue; /merge stops each busy session it archives with this same stop (blankSession), /close all with a single
+    // /close's plain stop; neither stops the AI itself (docs/merge.md). The server log says what it did.
     // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
     // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
     // fresh one made for it when there is none, so friends' mail is never lost on either path (models/BusMail.tla
@@ -638,6 +628,11 @@ public:
         std::string display;    // its Bus entry's text, as the closed session showed it
     };
     void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {});
+    // The blank slate's stop of one session `id` of AI `ai` (Responder::blankSlate, committed): its work stopped (its
+    // turn, its child agents, its background work), its queue dropped, what waits for its driver dropped but another
+    // AI's message; how many queued prompts it dropped (none when its step was not stored). blankSlate runs it on each open session of the AI; /merge on
+    // each busy session it archives (docs/merge.md; Glenn, 2026-12-10: "Yes it should stop.").
+    std::size_t blankSession(SessionId id, const std::string& ai);
     // Stay stopped (sync/stop_rule.h; models/StopGrey.tla stoppedAI; Glenn, 2026-12-09 evening ET: "When I go /stop I
     // want everything to end. No timers. Don't wake up unless I talk to you. Also, I don't want other AIs to wake up
     // that AI on messaging." / "stay stopped."). Whether AI `ai` is stopped: from the person's stop (Command-Escape,
@@ -1202,6 +1197,7 @@ private:
     bool startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client,
                     bool closeAll = false);
     std::string mergeWait(SessionId id);    // why the merge waits for session id ("": it does not)
+    bool mergeBusy(SessionId id) const;     // session id is at work: the merge stops it before archiving it
     // A session's model and effort as another AI reads them (merge::settingWords, against its harness's catalog).
     merge::SettingWords settingShown(const SessionInfo& info) const;
     bool mergeStep(const std::string& ai);
@@ -1210,6 +1206,7 @@ private:
     void mergeFailed(const std::string& ai, MergeState& m, const merge::Effects& effects);
     bool mergeRecord(MergeState& m, std::uint64_t phase);
     bool mergeArchive(const std::string& ai, MergeState& m, SessionId id, std::string* why);
+    void mergeStop(const std::string& ai, MergeState& m, SessionId id, bool always);
     bool mergeHold(const Action& action, const std::string& text, std::string* why, const std::string& client);
     bool mergeRelease(SessionId made);
     std::vector<std::string> mergeUnsent(SessionId made);

@@ -1,8 +1,9 @@
 // /merge (docs/merge.md): every tab of one AI made one session. Typed in any of the AI's tabs, it archives all of the
 // AI's sessions (never deletes them: a load undoes it), opens one new session marked by a light blue "Merging" bubble,
-// waits for each session's live turn to end (never stopping one, never asking), interleaves every session's
-// transcript by time into one stream with each line attributed as <ai>.<session id>, and runs one summary pass over
-// that whole stream on the AI's own harness and account. The new session starts at the highest model and effort
+// stops each session at work first and archives it at once (never waiting for its turn, never asking; Glenn,
+// 2026-12-10: "Yes it should stop."), interleaves every session's transcript by time into one stream with each line
+// attributed as <ai>.<session id>, and runs one summary pass over that whole stream on the AI's own harness and
+// account. The new session starts at the highest model and effort
 // found among the sessions merged (a per-harness ranking kept as data: policy config "merge"), opens with the summary,
 // and goes on in that tab. A merge that fails says so in the new session and loads the archived sessions back.
 //
@@ -191,10 +192,9 @@ bool isBubble(const SessionEntry& entry);
 std::string summaryPrompt(std::string_view ai, const std::vector<std::string>& labels, const std::string& transcript,
                           std::size_t left);
 // The new session's opening, exactly as specified: "You are <ai>.<new id>. You have now merged into one session, from
-// <ai>.<id>, <ai>.<id>, ..." then the summary; then, after it, background work carried over (`carried`, one line each,
-// already in the AI's ledger) and how the session is named.
+// <ai>.<id>, <ai>.<id>, ..." then the summary; then how the session is named.
 std::string opening(std::string_view ai, SessionId made, const std::vector<std::string>& labels,
-                    const std::string& summary, const std::vector<std::string>& carried = {});
+                    const std::string& summary);
 
 // ---- The state machine (models/Merge.tla) ----
 

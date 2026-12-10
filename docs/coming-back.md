@@ -82,7 +82,8 @@ lost: with `/stop all` it stays in its session, and when the last tab is closed 
 that remains (Johnny's review of #1223, 2026-12-09; models/StopGrey.tla `MailKept`). Both also stop the AI (below), so
 on either path it is held until the person prompts the AI: this supersedes #1223's "either way it goes as any new
 message would". Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
-`/close all` waits for busy sessions and carries their background programs to the ledger, as docs/merge.md says
+`/close all` stops each busy session as a single `/close` does (the plain stop, its queue kept) and archives it at once, its background
+programs ending with it and nothing carried to the ledger, but leaves the AI itself as it was, as docs/merge.md says
 (models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`, `StopKeepsQueue`).
 
 ### Stay stopped
