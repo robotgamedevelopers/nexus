@@ -801,34 +801,52 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
     // mailmap.file and mailmap.blob only from config, and no config is tracked in a repository, so the file is the
     // only way a push can carry a mailmap.
     if (!ids.empty()) {
+        // diff-tree with --no-commit-id prints paths only, each NUL-terminated (-z), so no token is ever a commit
+        // line, whatever a path looks like (a directory named like a SHA-1 or SHA-256) and whatever the hash length.
+        const std::vector<std::string> diff = {"diff-tree", "--no-commit-id", "-r", "-m", "--root", "--no-renames",
+                                               "--name-only", "-z"};
+        auto mailmap_in = [](const std::string& changed) {
+            static const std::string kMailmap = ".mailmap";
+            std::size_t at = 0;
+            while (at < changed.size()) {
+                std::size_t end = changed.find('\0', at);
+                if (end == std::string::npos) end = changed.size();
+                const std::string path = changed.substr(at, end - at);
+                at = end + 1;
+                const std::string low = lower_ascii(path);
+                if (low == kMailmap || (low.size() > kMailmap.size() &&
+                                        low.compare(low.size() - kMailmap.size() - 1, std::string::npos,
+                                                    "/" + kMailmap) == 0)) {
+                    return path;
+                }
+            }
+            return std::string{};
+        };
         std::string list;
         for (const CommitIdentity& id : ids) list += id.sha + "\n";
+        std::vector<std::string> all = diff;
+        all.insert(all.begin() + 1, "--stdin");
         std::string changed;
-        Status ds = run_git_capture(runner, scratch_git_dir, "push-guard-mailmap",
-                                    {"diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames", "--name-only", "-z"},
-                                    changed, list);
+        Status ds = run_git_capture(runner, scratch_git_dir, "push-guard-mailmap", all, changed, list);
         if (!ds.ok()) return refuse("cannot list the paths the push changes: " + redactor_->redact(ds.what));
-        std::string commit;
-        std::size_t at = 0;
-        while (at < changed.size()) {
-            std::size_t end = changed.find('\0', at);
-            if (end == std::string::npos) end = changed.size();
-            const std::string token = changed.substr(at, end - at);
-            at = end + 1;
-            if (token.size() >= 40 && is_hex40(token.substr(0, 40))) {
-                commit = token.substr(0, 40);
-                continue;
+        const std::string found = mailmap_in(changed);
+        if (!found.empty()) {
+            // Which commit: asked of each in turn, only now that the push is refused anyway.
+            std::string commit = "(one of the pushed commits)";
+            for (const CommitIdentity& id : ids) {
+                std::vector<std::string> one = diff;
+                one.push_back(id.sha);
+                std::string paths;
+                if (run_git_capture(runner, scratch_git_dir, "push-guard-mailmap-one", one, paths).ok() &&
+                    !mailmap_in(paths).empty()) {
+                    commit = id.sha;
+                    break;
+                }
             }
-            const std::string path = lower_ascii(token);
-            static const std::string kMailmap = ".mailmap";
-            if (path == kMailmap ||
-                (path.size() > kMailmap.size() && path.compare(path.size() - kMailmap.size() - 1, std::string::npos,
-                                                               "/" + kMailmap) == 0)) {
-                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + commit,
-                                    "refused", "changes " + token);
-                return Status{Code::invalid, 0, "push_guard: refusing commit " + commit + ": it changes " + token +
-                                                    ", which rewrites who git log, shortlog and blame name as author"};
-            }
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + commit,
+                                "refused", "changes " + found);
+            return Status{Code::invalid, 0, "push_guard: refusing commit " + commit + ": it changes " + found +
+                                                ", which rewrites who git log, shortlog and blame name as author"};
         }
     }
     out_checked = ids.size();

@@ -1278,6 +1278,21 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "tidy docs"}) == 0);
         CHECK_REFUSED(git.push(emma, p_mm, p_res), Code::invalid);
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", "docs/.MailMap"}) == 0);
+        // [PR #1285 review 8] A directory named like a hash: on 105e40ed the parser took "<40-hex>/.mailmap" for a
+        // commit line and never tested it. Paths are now the only tokens (--no-commit-id -z), at any hash length.
+        for (const std::string& dir : {std::string("0123456789abcdef0123456789abcdef01234567"),
+                                      std::string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")}) {
+            std::filesystem::create_directories(emma_ws + "/" + dir);
+            {
+                std::ofstream f(emma_ws + "/" + dir + "/.mailmap");
+                f << "x\n";
+            }
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", dir + "/.mailmap"}) == 0);
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "hex dir"}) == 0);
+            const Status hx = git.push(emma, p_mm, p_res);
+            CHECK(hx.code == Code::invalid && hx.what.find(dir + "/.mailmap") != std::string::npos);
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", dir + "/.mailmap"}) == 0);
+        }
         CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "--allow-empty", "-m", "nothing"}) == 0);
         CHECK_OK(git.push(emma, p_mm, p_res));  // the same branch with no .mailmap goes through
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
@@ -1300,6 +1315,23 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
         CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
                                      "refs/heads/feat/noreply"}) != 0);
+        // [PR #1285 review 8] GitHub credits "<id>+<any login>@users.noreply.github.com" to the account with that id:
+        // the guarded id under another login, as author or co-author, is refused too. On 105e40ed both pushed.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=4242+another-login@users.noreply.github.com",
+                                     "commit", "-q", "--amend", "--reset-author", "--allow-empty", "-m",
+                                     "same id, other login"}) == 0);
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "--amend",
+                                     "--reset-author", "--allow-empty", "-m",
+                                     "clean\n\nCo-authored-by: R <4242+renamed@users.noreply.github.com>"}) == 0);
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/noreply"}) != 0);
+        // Another id with another login is another account: it pushes.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "--amend",
+                                     "--reset-author", "--allow-empty", "-m",
+                                     "clean\n\nCo-authored-by: P <4243+someone-else@users.noreply.github.com>"}) == 0);
+        CHECK_OK(git_nr.push(emma, p_nr, p_res));
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 
