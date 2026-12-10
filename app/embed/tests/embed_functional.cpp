@@ -862,7 +862,9 @@ void test_reaper_ends_a_deep_chain() {
 // The reaper is the OOM killer's last pick: it is not a copy of the host's memory (the host here holds 256 MB), and
 // the CLI runs at oom_score_adj 1000, which the tree cannot lower.
 void test_reaper_is_small_and_oom_last() {
-    std::vector<char> ballast(256u << 20, 1); // touched: resident in the host
+    std::vector<char> ballast(256u << 20);
+    volatile char* touch = ballast.data(); // every page written, so it is resident in the host whatever the optimizer
+    for (std::size_t i = 0; i < ballast.size(); i += 4096) touch[i] = 1;
     nxe_runtime* rt = make_runtime(install_fakes());
     load_grants(rt);
     nxe_session* s = start_mode(rt, "oom", "ok");
@@ -888,7 +890,7 @@ void test_reaper_is_small_and_oom_last() {
     CHECK(cli_adj == "1000");
     // oom_score shows (1000 + badness * 1000 / pages) * 2 / 3: about 667 at adj 0, about 1333 at adj 1000.
     CHECK(cli_score - reaper_score >= 600);
-    ballast[0] = 0;
+    touch[0] = 0;
     (void)nx->session_stop(s);
     nx->session_destroy(s);
     nx->runtime_destroy(rt);

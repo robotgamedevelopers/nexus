@@ -446,6 +446,8 @@ int main(int argc, char** argv) {
         /* A session of its own: no controlling terminal shared with the host, and a group no other session can join,
          * so kill(0, ...) and setpgid never reach the reaper's group. */
         if (setsid() < 0) _exit(124);
+        /* Dumpable again (the exec would make it so anyway), so that its own /proc files are its own to write. */
+        if (prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) != 0) _exit(124);
         /* The tree is the OOM killer's first pick (raising one's own score needs no privilege; lowering it back
          * does), and cannot raise its own scheduling priority. */
         if (write_file("/proc/self/oom_score_adj", "1000") != 0) _exit(124);

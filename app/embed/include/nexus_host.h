@@ -60,6 +60,16 @@
  * to claude on a file descriptor, and to codex and agy as a 0600 file in the session's private 0700 directory, wiped
  * at stop: never in argv, the environment or a log. The OS wall and egress proxy are applied through the launch hook
  * (nxe_launch_wrap_fn below).
+ *
+ * What the host must be, for the guards above to hold (src/proc_tree.h has the threat model):
+ *   - Not root, and with no capabilities: the CLI's tree inherits the host's uid, and a tree holding CAP_SYS_PTRACE,
+ *     CAP_KILL, CAP_SYS_NICE or CAP_SYS_RESOURCE gets past the kernel checks this library relies on.
+ *   - Its memory closed to its descendants (Linux): Yama ptrace_scope 1 or more, or the host non-dumpable
+ *     (prctl(PR_SET_DUMPABLE, 0)). The tree cannot call process_vm_readv/writev or ptrace at all, but /proc/<host>/mem
+ *     is a path, which only the kernel's ptrace check or the wall (part B) can refuse.
+ *   - Linux: memfds executable (vm.memfd_noexec 0 or 1): the reaper runs from one; with 2, no session starts.
+ *   - Not a cgroup the tree may write: under a user-delegated cgroup the tree could move or freeze the reaper unless
+ *     the wall keeps /sys/fs/cgroup read only (part B).
  */
 #ifndef NEXUS_HOST_H
 #define NEXUS_HOST_H

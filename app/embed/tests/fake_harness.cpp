@@ -316,8 +316,7 @@ int run_claude(int argc, char** argv) {
         {
             int p[2];
             int sv[2];
-            (void)::pipe(p);
-            (void)::socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+            if (::pipe(p) != 0 || ::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) die(8, "pipe or socketpair failed");
             const int me = ::getpid();
             f << " setown=" << res(::fcntl(p[0], F_SETOWN, me));
             f_owner_ex ox{F_OWNER_PID, me};
