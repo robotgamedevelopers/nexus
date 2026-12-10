@@ -244,10 +244,10 @@ jobs:
           set -euo pipefail
           cmake -S watch -B "$NEXUS_BUILD/core" -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD/core" --parallel "$JOBS" --target watch_core_test
-          cmake -S . -B "$NEXUS_BUILD/sim" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
+          cmake -S . -B "$NEXUS_BUILD/sim" -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD/sim" --parallel "$JOBS"
-          cmake -S . -B "$NEXUS_BUILD/device" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
+          cmake -S . -B "$NEXUS_BUILD/device" -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
             -DCMAKE_OSX_ARCHITECTURES=arm64_32 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD/device" --parallel "$JOBS"
 

@@ -231,11 +231,46 @@ if(NEXUS_UNIFIED_ENGINE)
     endif()
 
     if(NEXUS_APP_TESTS)
+        # resolve_state_dir on strings, POSIX- and Windows-shaped: portable.
+        add_executable(engine_state_dir_unit engine/state_dir_unit.cpp)
+        target_link_libraries(engine_state_dir_unit PRIVATE nexus_app_engine)
+        target_compile_options(engine_state_dir_unit PRIVATE ${app_warnings})
+        add_test(NAME engine_state_dir_unit COMMAND engine_state_dir_unit)
+        set_tests_properties(engine_state_dir_unit PROPERTIES LABELS "unit" TIMEOUT 30)
+
+        # Two starts under core's own `core app server` share one durable store; the override and refusals end to end.
+        # POSIX only: it hands the children descriptors past 2 (--connection-fd 3), a POSIX PATH and ::getpid, none of
+        # which a native Windows build has (and app/ is built only on macOS and Linux today).
+        if(NOT WIN32)
+            add_executable(engine_state_dir_test engine/state_dir_test.cpp)
+            target_link_libraries(engine_state_dir_test PRIVATE nexus_app_runtime)
+            target_compile_options(engine_state_dir_test PRIVATE ${app_warnings})
+            target_compile_definitions(engine_state_dir_test PRIVATE
+                NEXUS_SD_CORE_BIN="$<TARGET_FILE:nexus_core>"
+                NEXUS_SD_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
+                NEXUS_SD_APP_LIB="$<TARGET_FILE:application>")
+            add_dependencies(engine_state_dir_test nexus_core nexus-engine application)
+            add_test(NAME engine_state_dir_test COMMAND engine_state_dir_test)
+            set_tests_properties(engine_state_dir_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+        endif()
+
         add_test(NAME nexus_engine_self_check
             COMMAND $<TARGET_FILE:nexus-engine> self-check --ephemeral-state
                 --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+        # The link key: random, made once, kept 0600, never on a command line; no wildcard bind (security C1, M2).
+        add_executable(app_engine_link_key_test tests/engine_link_key_test.cpp)
+        target_link_libraries(app_engine_link_key_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_link_key_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_link_key_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_link_key_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
+        add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
+        set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
     endif()
 endif()
 

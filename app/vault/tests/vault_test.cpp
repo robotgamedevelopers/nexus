@@ -773,6 +773,66 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_c13_first_boot_seat_crash_recovery() {
+    namespace fs_std = std::filesystem;
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus-vault-c13-first-boot-crash";
+    fs_std::remove_all(root, ec);
+
+    // (a) Crash before keys/server.nxkey is written: registry.nvmeta MUST NOT exist yet on disk!
+    {
+        VaultStore store(root.string());
+        CHECK_OK(store.load());
+        bool registry_existed_before_key = false;
+        fs::set_fault_hook_for_test([&](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("server.nxkey") != std::string::npos) {
+                registry_existed_before_key = fs_std::exists(root / "registry.nvmeta");
+                return Status::fail(ErrorCode::io_error, "simulated crash before keys/server.nxkey rename");
+            }
+            return Status::success();
+        });
+        PqIdentity id;
+        CHECK_REFUSED(store.create_seat_identity("server", "server", Owner::glenn, id, true, true), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+        // C13 invariant: registry must never be committed before the seat's key file is durable!
+        CHECK(!registry_existed_before_key);
+    }
+
+    // (b) Crash after keys/server.nxkey & seats/server.nv2 are durable, before registry.nvmeta commit:
+    //     next boot must find server unregistered and cleanly recreate & open it!
+    fs_std::remove_all(root, ec);
+    {
+        VaultStore boot1(root.string());
+        CHECK_OK(boot1.load());
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+                return Status::fail(ErrorCode::io_error, "simulated crash before registry.nvmeta commit");
+            }
+            return Status::success();
+        });
+        PqIdentity id1;
+        CHECK_REFUSED(boot1.create_seat_identity("server", "server", Owner::glenn, id1, true, true), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+    }
+    {
+        VaultStore boot2(root.string());
+        CHECK_OK(boot2.load());
+        CHECK(boot2.find_seat("server") == nullptr);
+        PqIdentity id2;
+        CHECK_OK(boot2.create_seat_identity("server", "server", Owner::glenn, id2, true, true));
+
+        VaultStore boot3(root.string());
+        CHECK_OK(boot3.load());
+        CHECK(boot3.find_seat("server") != nullptr);
+        PqIdentity id3;
+        CHECK_OK(boot3.load_local_identity("server", id3));
+        CHECK(id3.pub.bech32 == id2.pub.bech32);
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -782,5 +842,6 @@ int main() {
     test_compat_import_and_redactor();
     test_concurrent_redactor_and_lock();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
+    test_c13_first_boot_seat_crash_recovery();
     return check::finish("vault_unit_test");
 }

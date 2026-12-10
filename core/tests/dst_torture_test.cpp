@@ -870,6 +870,8 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
     FaultyUdpNet net(rng);
     SimUdpPort c_port(net, true), s_port(net, false);
     link::SessionOptions c_opts;
+    link::MemoryEpochStore c_opts_epochs;
+    c_opts.epochs = &c_opts_epochs;
     c_opts.role = link::Role::client;
     c_opts.peer = net.server_ep;
     c_opts.heartbeat_ms = 5000;
@@ -877,6 +879,8 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
     c_opts.pacing_ms = 50;
     c_opts.outage_threshold_ms = 8000;
     link::SessionOptions s_opts;
+    link::MemoryEpochStore s_opts_epochs;
+    s_opts.epochs = &s_opts_epochs;
     s_opts.role = link::Role::server;
     s_opts.heartbeat_ms = 5000;
     s_opts.initial_rto_ms = 500;

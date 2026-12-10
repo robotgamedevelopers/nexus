@@ -54,13 +54,13 @@ jobs:
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD/core" -L unit --output-on-failure
       - name: The app, for the simulator
         run: |
-          cmake -S . -B "$NEXUS_BUILD/sim" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
+          cmake -S . -B "$NEXUS_BUILD/sim" -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchsimulator \
             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD/sim" --parallel "$JOBS"
           cmake "-DAPP=$NEXUS_BUILD/sim/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake
       - name: The app, for a watch
         run: |
-          cmake -S . -B "$NEXUS_BUILD/device" -G Ninja -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
+          cmake -S . -B "$NEXUS_BUILD/device" -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_SYSTEM_NAME=watchOS -DCMAKE_OSX_SYSROOT=watchos \
             -DCMAKE_OSX_ARCHITECTURES=arm64_32 -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD/device" --parallel "$JOBS"
           cmake "-DAPP=$NEXUS_BUILD/device/watch/nexus.app/nexus" -P watch/tests/no_test_options.cmake
