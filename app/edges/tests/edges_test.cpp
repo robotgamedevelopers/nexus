@@ -308,6 +308,8 @@ void pq_crypto_and_redactor() {
     CHECK(cmd.find("mlkem768x25519-sha256") != std::string::npos);
     CHECK(cmd.find("ForwardAgent=no") != std::string::npos);
     CHECK(cmd.find("IdentitiesOnly=yes") != std::string::npos);
+    // [PR #1285 hardening] No ssh config file, so ~/.ssh/config cannot change the host dialled.
+    CHECK(cmd.find(" -F /dev/null ") != std::string::npos);
 
     Redactor red;
     red.add_secret("topsecretvalue999");
@@ -530,7 +532,14 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
 
     {
         std::ofstream hk(base + "/guard/git-hooks/pre-push");
-        hk << "#!/bin/sh\nif git log -1 --format=%s | grep -q HOOK_DENY; then exit 1; fi\nexit 0\n";
+        // The swap lines serve test 3k: they put a workspace object back after the guard ran and before
+        // pack-objects, as a concurrent writer racing the push would.
+        hk << "#!/bin/sh\n"
+           << "if [ -f '" << base << "/swap/target' ]; then\n"
+           << "  t=$(cat '" << base << "/swap/target'); rm -f \"$t\"; cp '" << base << "/swap/real' \"$t\";\n"
+           << "  rm -f '" << base << "/swap/target'\n"
+           << "fi\n"
+           << "if git log -1 --format=%s | grep -q HOOK_DENY; then exit 1; fi\nexit 0\n";
     }
 #if !defined(_WIN32)
     ::chmod((base + "/guard").c_str(), 0700);
@@ -561,6 +570,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     pol.push_guard.enabled = true;
     pol.push_guard.guarded_author_emails = {"glenn@masbandwidth.com"};
     pol.push_guard.push_guard_dir = base + "/guard";
+    pol.push_cache_dir = base + "/push-cache";
 
     GitEngine git(jobs, clock, audit, pol);
     CallerIdentity patrick{"patrick-ai", "PATRICK_AI", AiOwner::patrick, "sp", "robotgamedevelopers"};
@@ -818,6 +828,68 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_OK(git_hosts.parse_repo(mas_bare, r));  // local granted paths are unaffected
     }
 
+    // 3k. [PR #1285 review 3] Race on the workspace object store. P (guarded) sits under a clean tip S. P's loose
+    // object is swapped for a clean twin's bytes before the push, so a walk through the workspace store reads the
+    // twin's author for P; the pre-push hook (after the guard, before pack-objects) puts the real P back. The push
+    // must be refused and P must not reach the remote: objects are now copied once through index-pack (which hashes
+    // them, so the swapped bytes no longer name P) and nothing is read from the workspace afterwards.
+    {
+        fs::create_directories(base + "/swap");
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/race-twin", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/race_twin.txt");
+            f << "twin\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_twin.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean twin"}) == 0);
+        std::string twin_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, twin_sha));
+
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/race", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/race_guarded.txt");
+            f << "guarded\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_guarded.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded parent"}) == 0);
+        std::string p_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, p_sha));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        {
+            std::ofstream f(emma_ws + "/race_tip.txt");
+            f << "tip\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_tip.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean tip"}) == 0);
+
+        const std::string objs = emma_ws + "/.git/objects/";
+        const std::string p_file = objs + p_sha.substr(0, 2) + "/" + p_sha.substr(2);
+        const std::string twin_file = objs + twin_sha.substr(0, 2) + "/" + twin_sha.substr(2);
+        CHECK(fs::exists(p_file) && fs::exists(twin_file));
+        fs::copy_file(p_file, base + "/swap/real", fs::copy_options::overwrite_existing);
+        fs::remove(p_file);
+        fs::copy_file(twin_file, p_file);
+        {
+            std::ofstream t(base + "/swap/target");
+            t << p_file;
+        }
+
+        PushRequest p_race{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/race", false, false};
+        const Status race_st = git.push(emma, p_race, p_res);
+        CHECK(!race_st.ok() && race_st.code == Code::invalid &&
+              race_st.what.find("failed verification on ingest") != std::string::npos);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/race"}) != 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", p_sha}) != 0);
+
+        if (fs::exists(base + "/swap/target")) {  // the hook never ran: put the real P back here
+            fs::remove(p_file);
+            fs::copy_file(base + "/swap/real", p_file);
+            fs::remove(base + "/swap/target");
+        }
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
     // 4. Valid push to feature branch succeeds & returns 40-hex head SHA.
     wall.wrapped_argvs.clear();
     PushRequest p_ok{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, false};
@@ -833,15 +905,17 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         for (const auto& av : wall.wrapped_argvs) {
             bool is_ls_remote = false;
             bool is_push = false;
+            bool is_cache_fetch = false;
             for (std::size_t i = 0; i < av.size(); ++i) {
                 const std::string& a = av[i];
                 if (a == "ls-remote") is_ls_remote = true;
+                if (a == "--git-dir=" + base + "/push-cache/mas-bandwidth/nexus.git") is_cache_fetch = true;
                 if (a == "push") is_push = true;
                 if (a == want_refspec) saw_pinned_refspec = true;
                 if (a.rfind("HEAD:", 0) == 0) saw_symbolic_head = true;
                 if ((is_ls_remote || is_push) && a == "origin") saw_remote_name = true;
                 if (a == "--" && i + 1 < av.size() && av[i + 1] == mas_bare) {
-                    if (is_ls_remote) saw_ls_remote_url = true;
+                    if (is_ls_remote || is_cache_fetch) saw_ls_remote_url = true;
                     if (is_push) saw_push_url = true;
                 }
             }
@@ -851,6 +925,10 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK(saw_ls_remote_url);
         CHECK(saw_push_url);
         CHECK(!saw_remote_name);
+        // The cache is engine-owned and reused: it exists after the push and holds the remote's branches as they
+        // were fetched before this push (feat/a12 arrives on the next push's refresh).
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + base + "/push-cache/mas-bandwidth/nexus.git", "rev-parse", "-q",
+                                     "--verify", "refs/heads/main"}) == 0);
     }
 
     // 4b. [PR #1285 review, finding 3] A bare --force-with-lease pushed to a URL has no remote-tracking ref to
@@ -859,6 +937,7 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     {
         GitPolicy force_pol = pol;
         force_pol.push_guard.allow_force_push = true;
+        force_pol.push_cache_dir.clear();  // exercises the no-cache path: the remote is fetched into the scratch
         GitEngine git_force(jobs, clock, audit, force_pol);
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/force-ok", "feat/a12", true));
         {

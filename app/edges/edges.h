@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -158,6 +159,9 @@ struct GitPolicy {
     // Hosts a remote URL may name (https://, ssh:// and scp-style user@host:path alike); any other host is refused
     // by clone, fetch and push. Local paths are governed by local_repo_grants instead.
     std::vector<std::string> allowed_hosts = {"github.com"};
+    // Engine-owned directory for per-repo copies of the remote's branches that pushes borrow (<dir>/<org>/<repo>.git),
+    // reused across pushes. No AI's wall may reach it. Empty: each push fetches the remote in full into its scratch.
+    std::string push_cache_dir;
     std::string ssh_keys_dir;
     std::string git_home_dir;
     std::int64_t default_deadline_seconds = 300;
@@ -241,6 +245,7 @@ private:
     GitPolicy policy_;
     Redactor owned_redactor_;
     const Redactor* redactor_;
+    std::mutex push_cache_mu_;
 
     Status prepare_env(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
                        bool with_push_guard, std::vector<std::string>& out_env,
@@ -249,9 +254,11 @@ private:
     Status list_remote_heads(const CallerIdentity& caller, const PushRequest& req, const DomainDecision& decision,
                              const std::string& scratch_git_dir,
                              std::vector<std::pair<std::string, std::string>>& out_sha_ref);
-    Status verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir,
-                                     const std::string& pinned_sha,
-                                     const std::vector<std::pair<std::string, std::string>>& remote_heads);
+    Status verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir);
+    Status refresh_push_cache(const CallerIdentity& caller, const PushRequest& req, const RepoRef& repo,
+                              const DomainDecision& decision, const std::string& scratch_git_dir,
+                              std::string& out_cache_dir,
+                              std::vector<std::pair<std::string, std::string>>& out_heads);
     Status run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
                    const std::vector<std::string>& git_args, const std::vector<std::string>& extra_rw,
                    const std::vector<std::string>& extra_ro, const DomainDecision* decision,
