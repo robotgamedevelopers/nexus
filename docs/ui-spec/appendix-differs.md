@@ -1,6 +1,6 @@
-# Appendix: where v1.0.23 differs
+# Appendix: where origin/main differs
 
-Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths are the toolkit v1.0.23 pins (77764d7c), whose kit and layout sources are those of c99549fe. The body of the spec describes what to build: the owner's newest ruling where one exists, otherwise the live v1.0.23 behaviour. Each line here is one place where the live build, or a stale copy of a value in it, differs from that target.
+Baseline is `origin/main` (`v1.0.61-23-g2030348e`, commit `2030348e`, 2026-12-10); unchanged historical line numbers cite `v1.0.23` (`db859191`), and prax paths cite the pinned toolkit. The body of the spec describes what to build: the owner's newest ruling where one exists, otherwise the live `origin/main` behaviour. Each line here is one place where the live build, or a stale copy of a value in it, still differs from that target. (Items fixed between `v1.0.23` and `origin/main`—including R220 refused-policy silence and named setting reasons, R228 removal of `help_keys`, R229 Load as the standard scrolling/wrapping selection dialog, `style::kBackground` removal, compact tab strip, 2/3rds knight rider bar with `+N` pill, `peer_talk` `"show"`, Out-of-credits blue trying cursor, LOCKED `/usage`, `/new`/`/terminal`/`/close`/`/close all`/`/merge`/`/stop all`, slash commands on all send keys, tab wrap, and blank slate—have been removed from this list.)
 
 ## 00 Principles
 
@@ -9,7 +9,7 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 0.2.4: the session menu's light for a lost link is a solid grey dot from `ui_style.cursor_lost_*`, not a hollow outline (src/view.cpp:767, :7547-7548)
 - 0.2.4: the session menu's stopped light is `tab_style.ink`, a second grey beside the idle cell's `prompt_style.fill` (src/view.cpp:7547-7548, :811)
 - 0.2.5, 7.1, 11.5 (R229): no guard test refuses a toolkit dialog (tests/: no test names prKitDialog or dialogCard)
-- 0.2.5, 7.1, 11.5 (R229): the window still draws the toolkit's dialog (title bar, close box, body) for Load, the accounts list, the vault's pages and the server dialog (src/view.cpp:7849-7867 dialogCard; :7990-7993 archivedDialog; :7659 accountDialog; :7120 secretDialog; :8055 serverDialog)
+- 0.2.5, 7.1, 11.5 (R229): the window still draws the toolkit's dialog (title bar, close box, body) for the accounts list, the vault's pages and the server dialog (src/view.cpp:8165 dialogCard; :7945 accountDialog; :7354 secretDialog; :8304 serverDialog); Load now uses the standard selection dialog
 - 0.2.6: the transcript panel's two upper corners go square whenever the transcript overflows (src/view.cpp:538, :5266-5275)
 - 0.2.6: toolkit buttons, fields and menu items outside a card are square (`kPrKitRadius` unused; prax lib/studio/kit/include/pr/kit_theme.h:262-263), including the account control under an AI's title (src/view.cpp:1901-1912); only cards and the controls in them are rounded (src/view.cpp:7896-7919)
 - 0.2.6: text highlights (selection, find matches) are square (prax lib/layout/src/layout_paint.cpp:2478-2484; src/view.cpp:4092-4094, :6603-6606)
@@ -23,7 +23,6 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 0.3: stale copy: docs/ui-configuration.md:113 says file tools use `#aa79dd` and shell lines orange `#dc7334`; the shipped `transcript_style.tool_inks.*` and `command_ink` are the AI's light blue (config.json:293, :347-368), which wins
 - 0.3: stale copy: AGENTS.md:282 says the sign-in card is white; shipped `message_card.fill` is dark grey with white ink (config.json:99-100; window.star:1055), which wins
 - 0.3: `message_card.email_ink` ships a mid blue, not the AI's light blue (config.json:97)
-- 0.5.3 (R220): a refused live edit is drawn on screen, one `ui_text.policy_refused` line under the transcript (src/view.cpp:8258-8263; src/window_app.cpp:1545-1559)
 - 0.5.5: only the modal has one generic builder, declared in window.star (src/view.cpp:7921-7928; window.star:294-313); every menu and bubble is still built per feature in src/view.cpp
 
 ## 01 Customizing
@@ -32,11 +31,8 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 1 (R213): on a phone, "Change server" reopens the Server dialog to change the kept server address, a configuration by UI (7.9). Build this: through the AI. The first entry, before any server and so any AI is reachable, stays a dialog.
 - 1.1: the client home's file list omits policy.bundle.json, ui-layer.json and ui-layer-history.jsonl (src/client_home.h:5-17)
 - 1.3: a `who` of only spaces passes the server's check and is refused by the layer as "the request needs \"who\"", not with the server's "say who asked" text (src/server/ui_call.cpp:75-79; policy/native/src/ui_layer.rs:203-209)
-- 1.4 (R228): `help_keys` is a window setting the layer accepts (policy/native/src/ui_layer.rs:24; window.star:568, :938)
 - 1.4: `show` does not print the default of a key only window.star holds (policy/native/src/ui_layer.rs:269-297)
-- 1.5: docs say the validator refuses "an unknown key" and gives "the reason"; code accepts unknown fields in prompt_style, sounds, tab_style, account_menu, message_card and unknown window_keys actions, and gives one generic reason that names neither key nor value (docs/ui-configuration.md:23-25, :71-72; src/window_app.cpp:1150; window.star:804-819)
-- 1.6 (R220): a refused live client edit (a bundle or hand-edited layer the window cannot take) is drawn on screen, one `ui_text.policy_refused` line under the transcript that the next key clears, against R220 (nothing drawn; the reason to the log and the requester only) (src/view.cpp:8258-8263; src/window_app.cpp:1545-1559; src/window_app.h:395-399; policy/rules/config.json:584)
-- 1.6 (R220): AGENTS.md still tells the on-screen line as the rule ("says why on screen in one short line (`ui_text.policy_refused`)") (AGENTS.md:51-55)
+- 1.5: code accepts unknown fields in prompt_style, sounds, tab_style, account_menu, message_card and unknown window_keys actions silently (validator reasons now name the setting for rejected values and unknown `ui_*` keys)
 - 1.8: stale copy: ui_layer.rs names AGENTS.md's section "How nexus behaves (locked: the owner's decisions)"; AGENTS.md's heading is "How nexus behaves (the owner's decisions: ...)" with no "locked" (policy/native/src/ui_layer.rs:36; AGENTS.md:98)
 
 ## 02 Words
@@ -46,11 +42,10 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 2.3: the system unlock reason is "unlock nexus" on macOS and Windows and "Unlock nexus" on iOS (src/lock_mac.mm:67, src/lock_win.cpp:73, src/lock_ios.mm:60).
 - 2.4: "Finish selecting the account before signing out." says sign out where the target says log out (src/frame_host.cpp:1962).
 - 2.4: `src/account_menu.h:34` `kSignInAnotherRow` copies `ui_text.sign_in_another` ("Log in to a new account…") and `account_menu.h:67` builds a row from the copy; the drawn rows read the key (src/view.cpp:7595, :7617, :7704).
-- 2.6: `close_session` copied as `_CLOSE_SESSION` in window.star (same words; config.json supplies the value) (window.star:242-245).
+- 2.6: `close_session.confirm` copied as `_CLOSE_SESSION` in window.star (same words; config.json supplies the value).
 - 2.7: `cutLine` reads the compiled `UiText{}.cut_prompt`, not the live key (src/view.cpp:9561; the window uses the live key at :9588).
 - 2.7: "32 KB" in `ui_text.combined_message_limit` and `cut_prompt` against "32 KiB" (src/frame_host.cpp:1927) and "KiB" (src/sync/client.cpp:76-77); the text does not follow the prompt limit (src/view.h:1205).
 - 2.7: `ui_text.cut_prompt` has no singular: "1 of 1 bytes were left out" (config.json:581).
-- 2.7: a refused live client policy edit shows `ui_text.policy_refused` ("Settings edit refused: {why}. The last good settings stay.") on screen as the problem line; the target shows nothing and gives the reason to the log and the requesting AI only (R220) (src/view.cpp:8262; src/window_app.h:395-399; src/window_app.cpp:1547; policy/rules/config.json:584).
 - 2.8: an over-limit text paste says the literal "The paste exceeds the 32 MiB attachment limit." in place of `ui_text.clipboard_size` (src/frame_host.cpp:3076).
 - 2.9: `ui_text.image_named` "{alt} ({path})" is hand-built a second time for non-AI messages (src/view.cpp:4767).
 - 2.9: the Details button has no lasting keyboard path on desktop (src/view.cpp:6989-6994).
@@ -61,17 +56,13 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 2.17: `window.star:menu_rows.hide_mode` "Hide mode" copies `ui_text.hide_mode_item` (window.star:912); `window.star:picker.heading` "Model"/"Effort" copies `ui_text.model_item_unknown`/`effort_item_unknown` (window.star:1113).
 - 2.19: `src/hotkey_portal.cpp:25` "Show or hide nexus" copies the help key row overlay text (window.star:567).
 - 2.20: `_COMMAND_PROBLEMS[/logout]` says "/logout takes nothing after it: it signs out of this conversation's account.", not "logs out" (policy/rules/client/window.star:149).
-- 2.21, 7.14 (R228): the help sheet's Essentials group has a "Show help" row naming the help key (window.star:410, :568-569)
-- 2.21, 7.14, 10.2 (R228): Command-Shift-/ (Command-?; Alt-Shift-/ on Linux and Windows) opens the help sheet from any tab; the target binds no key to help (policy/rules/client/window.star:337, :938-939)
 - 2.21: `command_help["/logout"]` "Log out" (window.star:86) is the same words as `ui_text.sign_out_title`.
 
 ## 03 Chrome
 
-- 3.1 (R220): a refused live client-policy edit is drawn on screen (`ui_text.policy_refused`); the target draws nothing (src/view.cpp:8258-8263; src/window_app.cpp:1545-1559)
 - 3.2.4: phone list rows and the back chevron are touch only in practice: no tab key closes the list (`view.phoneMenu` is cleared only by a tap) and no key goes back (src/view.cpp:1064-1067, :1086-1089, :1184)
 - 3.4: the `--screenshot --windowed` default size is a literal {1000, 780}, not `ui_style.window_width`/`window_height` (src/main.cpp:2290)
 - 3.5: the phone and tablet window extent is a literal {1000, 780} (src/main_ios.cpp:759, src/main_android.cpp:831); `board.initialExtent` literals too (src/main.cpp:845, src/main_ios.cpp:378, src/main_android.cpp:560)
-- 3.6: `style::kBackground` 0x181818 survives, read by nothing (shipped `ui_colors.background` #0c0f13); src/terminals.h:6 still names it (src/style.h:81)
 - 3.7: `TabStyle.fill` fallback 0x1b1b1b (shipped policy supplies #000000) (src/window_app.h:86)
 - 3.7.1: the terminal's room subtracts a literal 2 for the divider, not `ui_style.tab_divider_height` (src/view.cpp:7791)
 - 3.7.2: unchosen tab hover and press fills are the toolkit's square full rectangles (prax lib/studio/kit/src/kit.cpp:62-65)
@@ -90,7 +81,6 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 4.2: an overflowing panel's two upper corners are square where it meets the divider (src/view.cpp:337-339, :538)
 - 4.2: switching sessions clears the transcript selection and does not restore it (src/view.cpp:2313-2358)
 - 4.3.3: the Details toggle has no keyboard path: no binding, and the prompt takes the focus back each frame (src/view.cpp:2026-2033, :6989-6994)
-- 4.3.4 (R220): the refused live settings edit is drawn as a problem line (`ui_text.policy_refused`); the target draws nothing (src/view.cpp:8258-8263)
 - 4.3.6: `cutLine` formats `cut_prompt` from the compiled words, not the policy's (src/view.cpp:9561)
 - 4.4.8: the non-AI image text repeats `ui_text.image_named`'s format in C++ instead of reading it (src/view.cpp:4767); same words today
 - 4.7: find counts matches in peer talk folded away in hide mode (src/view.cpp:3994-3997)
@@ -102,7 +92,7 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 4.11: `transcript_style.person_ink` default `ink`, 0xf3f3f3 (src/window_app.h:198); the policy supplies "#ffffff"
 - 4.11: `transcript_style.panel_fill` default unset, falling back to `tab_style.fill` (src/window_app.h:201); the policy supplies "#15171b"
 - 4.11: `transcript_style.command_ink` default unset (src/window_app.h:201); the policy supplies "#86c5ff"
-- 4.11: `transcript_style.hidden_notice_fragments` default empty (src/window_app.h:233); the policy supplies six strings
+- 4.11: `transcript_style.hidden_notice_fragments` default empty (src/window_app.h:233); the policy supplies nine strings
 - 4.11: `tool_inks`, `tool_previews`, `tool_prompts` default empty (src/window_app.h:269-270); the policy supplies the maps
 - 4.11: docs/ui-configuration.md:106 gives `transcript_style.panel_fill` "#272728"; the policy supplies "#15171b"
 - 4.11: docs/ui-configuration.md:113 and docs/policy.md:783-784 say file tools use "#aa79dd"; the policy's `tool_inks` supply "#86c5ff"
@@ -148,7 +138,6 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 7.8: no key reveals the value on the vault Read page; only a pointer holding the reveal button does (view.cpp:7153-7157).
 - 7.9 (R229): the server dialog is a toolkit dialog (title bar "Server", close box) holding a toolkit text field, not the rounded modal with a field (src/view.cpp:8041-8098)
 - 7.9: `ui_text.change_server` is pointer only (view.cpp:9330).
-- 7.11, 7.19 (R229): the selection dialog does not scroll: a list taller than the cap runs out of the card (src/view.cpp:1521-1532; no scroll container in accountSelector)
 - 7.11: R041 (undated) asks for the sign-in action as an opaque rounded white card with the email in light blue; the target follows R124 (2026-12-02), the dark account picker (`message_card.fill` "#303030", `message_card.ink` "#ffffff"); vanilla draws no separate sign-in card.
 - 7.11: stale copy `centered_account_menu` False at window.star:1057 and false in window_app.h:371 (`centeredAccounts`); the shipped config.json supplies true.
 - 7.11: stale copy `sign_in_on_select` False at window.star:1058 and accounts.star:29, false at window_app.h:372; the shipped config.json supplies true.
@@ -160,16 +149,7 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 7.14: stale sRGB copies of help colours background, title, intro, section, heading, key_fill and rule (help_sheet.h:65-67); window.star:454-464 supplies the OKLCH values.
 - 7.15: `account_menu.dialog_text_em` is read only by the toolkit dialogs the target removes (src/view.cpp:7701, :8013)
 - 7.15: stale comment `account_menu.mark` "shown before the current account" (account_menu.h:134); the menus draw it after the text (view.cpp:7572-7575, :7622-7625).
-- 7.16 (R228): `session_menu_passes` ships with "help" in it (window.star:802)
 - 7.16: lights: a session waiting on tools is orange (`cursor_working_*`), a lost one a solid grey dot (`cursor_lost_*`), the stopped light `tab_style.ink` (view.cpp:7547-7548, :764, :767); settled in 06 (S6).
-- 7.17, 9.5 (R229): Load plays no `sounds.dialog` on show, no `sounds.step` on a move and no `sounds.confirm` on a load (src/frame_host.cpp:2876-2889; src/view.cpp:8031-8035)
-- 7.17 (R229): Command-L again while Load is open does nothing (Load takes every key) instead of moving the light (src/frame_host.cpp:2852-2891)
-- 7.17 (R229): a press outside Load closes it (the toolkit's dismissal), where the selection dialog swallows it (src/view.cpp:7994-7998)
-- 7.17 (R229): Load's rows are cut with "…" to `account_menu.dialog_text_em` ems (src/view.cpp:8013-8024)
-- 7.17 (R229): Load shows at most 8 rows (fixed) rather than as many as the selection dialog's height cap allows (src/view.h:348; src/frame_host.cpp:2859-2876)
-- 7.17 (R229): Load's Up/Down stop at the ends instead of wrapping (src/frame_host.cpp:2878-2883)
-- 7.17 (R229): Load is a toolkit dialog titled "Archived sessions" with a close box; its rows are toolkit buttons (lit row Primary, others Ghost, small), not the selection dialog's rows (src/view.cpp:7990-7993, :8026-8030)
-- 7.17: a load from Load (Enter or a click on a row) plays no `sounds.confirm` (R179) (src/frame_host.cpp:2876-2880; src/view.cpp:8035-8038).
 - 7.20: the phone list's rows and chevron have no nexus key binding; only Tab focus reaches them (view.cpp:1064, :1086, :1184; 11.3).
 - 7.24: the talk mic, the prompt mic and "Open {AI}" are tap only (view.cpp:1126, :1135, :1785).
 
@@ -187,7 +167,6 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 - 9.1: `sounds.copy` has no entry in config.json; its value lives only in C++ (src/window_app.h:140).
 - 9.4: stale copies of the cancel cue's length: AGENTS.md:115 and docs/policy.md:1420 say 60 ms rising over 25 ms; the shipped config.json:137-144 supplies 30 ms rising over 12 ms.
 - 9.4: stale copy of the new-session cue: docs/policy.md:1422 says the chick then the note; the shipped config.json:241-247 supplies the note alone (R183).
-- 9.5: a load from Load (Enter or a click) plays no accept cue, and a press outside Load closes it silently (R179) (src/frame_host.cpp:2876-2880; src/view.cpp:7995-7999, :8035-8038).
 - 9.5: the `/account` card's pick plays no `confirm` (R179) (src/view.cpp:1396-1398).
 
 ## 10 Keys and behaviour
@@ -201,7 +180,7 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 
 - 11.3: Tab from the prompt has no lasting effect on desktop (the prompt takes the focus back every frame), so "show details" and other kit buttons in an AI tab have no keyboard path (src/view.cpp:6989-6994).
 - 11.3: the focus ring is a square outline (prax lib/studio/kit/src/kit.cpp:326-334).
-- 11.4: the vault's names and reveal and Load's rows are toolkit buttons inside a modal (src/view.cpp:7143, :7153, :8026)
+- 11.4: the vault's names and reveal are toolkit buttons inside a modal (src/view.cpp:7354)
 - 11.4: a button's corners and fills are square outside a card (prax lib/studio/kit/include/pr/kit_theme.h:262-263).
 - 11.5: the account popover under an AI's title has square corners (src/view.cpp:1921; it is no popup the window rounds).
 - 11.6: an unchosen tab's hover and press fills are square full rectangles (prax lib/studio/kit/src/kit.cpp:62-65).

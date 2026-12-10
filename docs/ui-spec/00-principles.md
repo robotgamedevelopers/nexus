@@ -7,7 +7,7 @@ how they like it."
 
 This specification describes vanilla nexus, the window as the repository ships it, completely enough to rebuild it and
 then change it (R206). A fork or a person's customization may change any of it (R209). The target is the newest ruling
-where one speaks, else live v1.0.23 (R207, R208). Workflow counts as much as look: keys, queues, notifications,
+where one speaks, else live `origin/main` (`v1.0.61-23-g2030348e`, R207, R208). Workflow counts as much as look: keys, queues, notifications,
 sessions and sounds are all a person's to shape.
 
 This part owns no values. It states the rules that hold across the window and names keys; each value is written once,
@@ -56,8 +56,9 @@ Example: hide mode (see 4.6).
 
 A solid grey cell under an AI tab's last text means one thing: the AI is stopped and waiting for the person (R032).
 Light blue is at work, one lamp per active agent (R092); steady red is broken (R033); a hollow grey outline is a lost
-link (R032, R034). Out of credits shows no cursor; the red bubble is the status (R103). Nothing pressed shows grey ahead
-of the server. A session's light in a menu follows the same scheme (R035).
+link (R032, R034). Out of credits shows no cursor at rest—the red bubble is the status (R103)—and hides the bubble to
+show the blue working strip immediately when trying again (R236). Nothing pressed shows grey ahead of the server. A
+session's light in a menu follows the same scheme (R035).
 
 Build this: the session menu's light is light blue while the harness waits on tools, a hollow outline when the link is
 lost, and the state cursor's own stopped grey when stopped.

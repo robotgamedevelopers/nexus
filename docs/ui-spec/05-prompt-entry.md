@@ -65,9 +65,11 @@ window, centred, so they share their left and right edges. The dashboard and ter
   the state cell's row is taken out of the flow and pinned to the panel's foot, its bottom one room-below up (fixed).
   It stands beside your last bubble, not under it, and takes no height: a bubble that comes or goes does not push the
   cell, and the cell does not push the bubbles.
-- The bar uses its row's full width (R092). Build this: the person's bubbles that share the bar's row stand beside it
-  until the bar passes 50% of the row, then move to the line above the bar (R076); the share is configurable:
-  `ui_style.scanner_share_percent` (to be added), shipped 50.
+- The bar grows up to `ui_style.scanner_share_percent` of the row (`66.666667`, two thirds, matching
+  `transcript_style.reply_width`; R234), clipping with a grey `+N` pill on the right when more agents work than fit
+  within that share (06). While the drawn strip fits in the horizontal room beside `ui_style.person_bubble_max_percent`
+  (50% on desktop), the person's bubbles share its line on the right; past half width, the person's bubbles stand on the
+  lines above the bar (R076, R234).
 - The bubbles at the foot stand, top to bottom: sent and unread (oldest first), then sending, then the held bubble,
   always lowest, nearest the prompt (fixed). Each is its own entry, `ui_style.entry_gap` apart.
 - Enter or Command-Enter with a draft or a held bubble jumps the transcript to its end on that press, with no glide
@@ -246,7 +248,7 @@ of its range around its middle, at `selection_opacity`. Build this: the selectio
 past the 64th span, have rounded corners like every shape nexus draws (R020), `message_card.selected_radius` × k.
 `prompt_style.selection` is the transcript's selection colour, not the prompt's. Command-Shift-Left and
 Command-Shift-Right select to the start or end of the whole draft, across lines. Shift with the arrows and the word
-keys extend a selection as 11.1 says. A selection holds a quote whole or not at all.
+keys extend a selection as 11.1 says. A selection holds a quote whole or not at all. Whenever a tab menu, compact phone menu, or modal popup is open on the active tab, the active prompt's caret and selection highlight are suppressed, preserving and restoring prior selection and focus on dismissal.
 
 | key | value |
 |---|---|
@@ -269,6 +271,10 @@ itself, another app) and text dragged and dropped on the window take the same pa
 
 - text of 4096 bytes or more becomes an attachment named `pasted.txt` (fixed), or, past the 32 MiB attachment limit
   (fixed), is refused with one problem line; this check comes first;
+- with `ui_flags.paste_link_plain` on (shipped `true`, R230), text that is—trimmed of surrounding whitespace—a single
+  link alone on one line (as the transcript's `chatLinks` finds links) goes in plain at the caret without that
+  whitespace; a link with words beside it, multiple lines, or multiple links are quoted as any paste (and a drop
+  likewise);
 - other text, in an AI tab, goes in as a double-click quote does, by the same path (R218): every line becomes a `> `
   line, with a blank line before the quote when text comes before it and two line feeds after, the caret under the
   quote, cut to the room left as a quote is. It goes in at the caret (a double-click quote appends at the draft's end;
@@ -276,7 +282,8 @@ itself, another app) and text dragged and dropped on the window take the same pa
   none;
 - text that is already a quote (its first line, past any leading line feeds, starts with `>`, such as a cut of the
   prompt's own quote) and a blank paste go in as they came, at the caret, cut to the room left;
-- a clipboard image or file, or a file dropped on the window, becomes an attachment, unchanged by R218.
+- a clipboard image or file, or a file dropped on the window, becomes an attachment, unchanged by R218; large pasted
+  images are scaled to fit by the Claude and RPC drivers rather than refused for size.
 
 Other text fields (the find bar, dialog and card fields) take a paste as typed. With `ui_flags.paste_as_quote` off,
 text pastes as typed into the prompt too.
@@ -293,6 +300,7 @@ click on an attachment does nothing (R072).
 | `ui_keys.paste` | `Command+V` (Control+V on a PC with mac mode off) |
 | `ui_keys.remove_attachment` | `Backspace` |
 | `ui_flags.paste_as_quote` | true (false pastes text as typed) |
+| `ui_flags.paste_link_plain` | true (false quotes single-link pastes too; R230) |
 
 ### Drafts are kept
 
@@ -320,14 +328,17 @@ two looks, held and sent (R057).
 session shows that session's held bubble, and this one waits for its return (R216, R224).
 
 **Look.** A dashed outline drawn inside the bubble's edge: `pending_outline_width` wide, in `prompt_style.caret_ink` at
-full light (not pulsing), corners `transcript_style.radius × k` less half the stroke (R031). Dashes are
-`pending_dash_length` stroke widths with `pending_dash_gap` widths between (9 and 6 points). Each Enter adds a line,
-joined by a line feed (fixed). It is balanced as a sent bubble is (5.6).
+full light (not pulsing), corners `transcript_style.radius × k` less half the stroke (R031). Nominal dashes are
+`pending_dash_length` stroke widths with `pending_dash_gap` widths between (9 and 6 points), snapped to an integer
+number of dash+gap cycles around the stroked centerline perimeter `P = 2(w + h) - (8 - 2π)r` (`pendingDashPattern` in
+`src/pending_dash.h`) so the contour seam never spawns a stub dash or pinch gap. Each Enter adds a message separated by
+a blank line (`\n\n`, `kHeldJoin`, fixed; R238), in the bubble and in what is sent, while a message's own line breaks
+stay as typed. It is balanced as a sent bubble is (5.6).
 
 **Motion.** Both stop when animation is off.
 
-- The dashes march clockwise (11.9): one whole pattern (5 stroke widths, 15 points) every `pending_dash_seconds`, in 64
-  steps a cycle, linearly (fixed).
+- The dashes march clockwise (11.9): one snapped period every `pending_dash_seconds`, in 64 steps a cycle, linearly
+  (fixed).
 - The text breathes: its ink gain is `1 - pending_text_pulse × (0.5 - 0.5 cos(2π t / pending_text_seconds))`, a raised
   cosine from full to 90% and back (fixed shape).
 
@@ -341,9 +352,10 @@ joined by a line feed (fixed). It is balanced as a sent bubble is (5.6).
 ### Sending
 
 **When.** From the press that sends until the server's state holds the message. A message with attachments shows
-sending, its images at its top from the first frame, while the upload runs. A server command (`/model`, `/effort` and
-the like, but not `/goal <text>`) shows no sending bubble. A sending bubble belongs to the session it was sent to
-and shows only while its tab shows that session; on Command-N's page it takes the new session once sent (R216).
+sending, its images at its top from the first frame, while the upload runs. A send that never went takes back its
+press's blip. A server command (`/model`, `/effort` and the like, but not `/goal <text>`) shows no sending bubble. A
+sending bubble belongs to the session it was sent to and shows only while its tab shows that session; on Command-N's
+page it takes the new session once sent (R216).
 
 **Look.** The sent look: no outline, no motion. While it shows over the server's idle, the AI shows at work from the
 press, and nothing pressed ever shows grey ahead of the server (06).
@@ -415,8 +427,9 @@ quoted reasons inside three cells are left out here (R054, R055, R056).
 | empty | no | idle | Enter | cosmetic nudge, nothing sent | nudge sound + knight rider |
 | any | yes | working | Command-Enter | THE FULL SEND: the queued bubble (and any draft, last) is sent and the AI is interrupted to read it, one press | nudge sound + knight rider; no send sound |
 | any | yes | idle | Command-Enter | THE FULL SEND, cosmetic: the queued bubble (and any draft) is sent; nothing to interrupt | nudge sound + knight rider; no send sound |
-| text | no | any | Command-Enter | sent normally: no full send, no interrupt | send sound |
-| empty | no | any | Command-Enter | the cosmetic nudge, never a take or an interrupt | nudge sound + knight rider |
+| any | already sent and unread, or in flight | working | Command-Enter | send any draft last and nudge the AI to take the queue on this press | nudge sound + knight rider |
+| text | no | nothing waiting | Command-Enter | sent normally: no full send, no interrupt | send sound |
+| empty | no | nothing waiting | Command-Enter | the cosmetic nudge, never a take or an interrupt | nudge sound + knight rider |
 | any | any | working | Command-Shift-Enter | THE FORCE FULL SEND: the prompt (and any queued bubble) is sent and the AI is interrupted to read it, one press | nudge sound + knight rider; no send sound |
 | any | any | idle | Command-Shift-Enter | THE FORCE FULL SEND, cosmetic: sent; nothing to interrupt | nudge sound + knight rider; no send sound |
 
@@ -436,10 +449,11 @@ Across the table:
 The client policy's `prompt_key` decides; the window carries it out. "Empty" is whitespace only. Ready attachments
 count as held. "Something sent and unread" is the server's queue for the session shown. "Working" is the server's state
 alone, never the pressed look. The policy sees `Enter`, `Command+Enter` and `Command+Shift+Enter` whatever `ui_keys`
-binds (fixed); its "working" is Busy, Working or Credits check (06). A hold joins the draft to the held bubble with a
-line feed; a send takes the held text and ready attachments as one message, shown sending; a nudge clears a whitespace
-draft. In a full send the draft joins the held bubble last, and the take follows the message. Its plan and what reaches
-the AI (06 draws the nudge):
+binds (fixed); its "working" is Busy, Working or Credits check (06). A hold joins the draft to the held bubble with a blank line (`\n\n`, `kHeldJoin`, R238); a send takes the held text
+and ready attachments as one message, shown sending; a nudge clears a whitespace draft. Every slash command runs the
+same on Enter, Command-Enter, and Command-Shift-Enter: `prompt_key` normalizes all three to Enter for any slash command
+(R243). In a full send the draft joins the held bubble last, and the take follows the message; Command-Enter also wakes
+a busy AI when messages are already sent and unread or in flight. Its plan and what reaches the AI (06 draws the nudge):
 
 | press: prompt, held, AI | plan | pokes the AI |
 |---|---|---|
@@ -447,10 +461,10 @@ the AI (06 draws the nudge):
 | Enter: empty, yes, any | send | yes: the send |
 | Enter: empty, none, working, sent and unread | nudge, take | yes: one take (R047) |
 | Enter: empty, none, otherwise | nudge | no (R051) |
-| Command-Enter: text, none, any | send | yes: the send |
-| Command-Enter: empty, none, any | nudge | no (R055) |
-| Command-Enter: any, yes, working | nudge, interrupt, release | yes: the send, then a take (R052) |
-| Command-Enter: any, yes, not working | nudge, release | yes: the send only (R053) |
+| Command-Enter: empty, none, sent and unread / in flight | nudge, take | yes: one take (server checks turn and queue together) |
+| Command-Enter: text, none, nothing waiting | send | yes: the send |
+| Command-Enter: empty, none, nothing waiting | nudge | no (R055) |
+| Command-Enter: any, held or waiting | nudge, interrupt, release | yes: the send, then a take (R052) |
 | Command-Shift-Enter: empty, none, working | nudge, take | yes: one take, nothing sent (R056) |
 | Command-Shift-Enter: empty, none, not working | nudge | no |
 | Command-Shift-Enter: otherwise, working | nudge, interrupt, release | yes: the send, then a take (R056) |
@@ -490,8 +504,10 @@ action, both with the send sound; the nudge rows stay. The help sheet follows it
 
 ### Prompt history
 
-Build this: in an empty prompt, Up and Down step through what was sent in this session, newest first, with no wrap and
-no cue (R079). Up puts the newest in, the caret at its end, then each
+In an empty prompt, Up and Down step through what was sent in this session—including submitted slash commands such as
+`/account` interleaved with queued prompts and transcript messages in submission order, newest first (consecutive
+duplicates collapsed; shortcut-opened pickers and the secret-entry field excluded)—with no wrap and no cue (R079). Up
+puts the newest in, the caret at its end, then each
 older one, stopping at the oldest; Down goes back, past the newest to the empty prompt; held keys step on repeat. The
 list is the window's own: sent and unread messages, then the person's transcript entries, a run of one text once;
 nothing is stored. An edit, a send, a caret moved in a multi-line entry, Escape, or another tab or session ends the

@@ -256,16 +256,21 @@ Shipped declarations:
   `sounds.session_close` (R148, R149, R180). With the session menu open it asks about the lit session (R136). Enter
   archives; Escape cancels. It plays `sounds.modal_open` on show, and Enter plays `sounds.select` alone, its
   `accept_cue`, with no close cue beside it (R217).
-- `logout`: `ui_text.sign_out_title` + " of {account}?". Enter on a draft of `/logout` with a server asks it and clears
-  the draft; without a server the line `ui_text.connect_sign_out` shows. Enter logs the AI out; a failure shows
-  `ui_text.logout_failed` under the transcript.
+- `clear_session`: "Clear {session}?", `{session}` the session's label else `ui_text.session_unnamed` (R241). Command-W
+  on an AI tab whose AI has one live session asks it when the session is dirty (a clean one clears at once without
+  asking); Enter runs what `/clear` does plus the blank slate (R245), Escape cancels. Same cues as `archive_session`:
+  `sounds.modal_open` on show, `sounds.select` on Enter.
+- `logout`: `ui_text.sign_out_title` + " of {account}?". Any send key (Enter, Command-Enter, Command-Shift-Enter; R243)
+  on a draft of `/logout` with a server asks it and clears the draft; without a server the line `ui_text.connect_sign_out`
+  shows. Enter logs the AI out; a failure shows `ui_text.logout_failed` under the transcript.
 
 | key | value |
 |---|---|
-| `modals` | by id, over the shipped two |
+| `modals` | by id, over the shipped three |
 | (defaults) `lines`, `fields` | [] each |
 | (defaults) `own_cue`, `cancel_cue`, `open_cue`, `accept_cue`, `title_align` | False, True, False, "confirm", "center" |
 | `modals.archive_session` | `action` "archive_session", `accept_cue` "select", `open_cue` True |
+| `modals.clear_session` | `action` "clear_session", `accept_cue` "select", `open_cue` True |
 | `ui_flags.archive_clean_session_without_asking` | true |
 
 ## 7.11 Account picker (the `/account` card and the signed-out card); the selection dialog
@@ -300,7 +305,8 @@ The card is `message_card.selector_width_em` × `ui_style.body_size` × k wide, 
 `ui_style.line_pitch` at the sides. Its face reaches `side_extension` percent past each side and `vertical_extension`
 past top and bottom, filled `message_card.fill`, corners `message_card.radius`, carrying the outline. Its height is
 capped at (window height less twice the strip) ÷ (1 + 2 × `vertical_extension`/100) (fixed), so the strip stays clear;
-a taller list scrolls inside the card under its heading, with no scrollbar, keeping the lit row in view (R229). Rows are `message_card.row_height` Body lines tall, stretched across,
+a list taller than `message_card.visible_rows` (shipped `10`) scrolls inside the card under its heading, with no
+scrollbar, keeping the lit row in view (R229). Rows are `message_card.row_height` Body lines tall, stretched across,
 `heading_gap` below the heading else `row_gap` apart, the label centred. The lit row: Strong at `email_weight`, fill
 `selected_fill` at `selected_opacity` with a highlight pulse (08), corners `selected_radius`, ink `selected_ink`;
 it wraps. Unlit rows: Caption at `unselected_weight`, inverse tone, one line, never cut (11.10). No accounts: the
@@ -376,7 +382,7 @@ no sheet, the line under the transcript is `ui_text.help_failed` with `ui_text.h
 
 ```
  ##  +==================================================+  ##   whole window dimmed at help.dim
- ##  || nexus v1.0.23                                 ||  ##   title top left (R127), no close box
+ ##  || nexus v1.0.61                                 ||  ##   title top left (R127), no close box
  ##  || Type to talk to this tab's AI: ...            ||  ##   intro
  ##  || Essentials      Prompt         Conversation   ||  ##   group headings
  ##  || [⌘`] Show nexus [↩] Add ...    [/clear] Clear ||  ##   key pills, then descriptions
@@ -409,8 +415,7 @@ never below `min_scale`; past that the card scrolls. A narrow window or a phone 
 
 **Rows.** Generated from the live bindings: one per command, one per key idea bound now, minus `help.unlisted`, sorted
 into `help.groups` in item order; empty groups dropped; leftovers form a last group `help.more_title`. Keys show as the
-keyboard prints them: Mac symbols on macOS and iPad, PC words joined by "+" on Linux and Windows (R128). No key opens
-the sheet, so Essentials has no "Show help" row and `/help` is unlisted (R228).
+keyboard prints them: Mac symbols on macOS and iPad, PC words joined by "+" on Linux and Windows (R128). No key opens the sheet; Essentials lists `/help` as "Show help" (R228).
 
 **Keys inside.** `ui_keys.dismiss` (Escape) closes. ArrowUp/Down scroll one line (a row line
 plus `row_gap`); PageUp/PageDown and Space/Shift-Space a page (the viewport less a line); Home/End and
@@ -424,7 +429,7 @@ card is Escape. **Closes.** Escape or `/help`. **Sounds.** None on open; `sounds
 | `help.banner` / `help.dim` | False / 0.5 |
 | `help.sections` | [{"id": "all", "title": ""}] |
 | `help.groups` | Essentials, AI, Sound, Prompt, Tabs, Conversation, Model and account |
-| `help.unlisted` | picker, complete, limit_account, limit_model, scroll_page, scroll_top, scroll_bottom, find_open, find_next, find_previous, find_bar_step, find_bar_close, select_edge, word_move, word_delete, line_move, clipboard, remove_attachment, zoom_in, zoom_out, hide_app, select_message, quote_selected, copy_message, /help, /restart, /close, /quit |
+| `help.unlisted` | picker, complete, limit_account, limit_model, scroll_page, find_open, find_next, find_previous, find_bar_step, find_bar_close, select_edge, word_move, word_delete, line_move, clipboard, remove_attachment, zoom_in, zoom_out, hide_app, select_message, quote_selected, copy_message, /restart, /close, /quit |
 | `help.layout.reference_width`, `reference_height`, `min_scale`, `max_scale` | 1728, 1117, 0.8, 1.5 |
 | `help.layout.title_size`, `intro_size`, `section_size`, `heading_size`, `key_size`, `text_size` | 26, 20, 23, 20, 20, 20 |
 | `help.layout.title_weight`, `section_weight`, `heading_weight`, `key_weight`, `text_weight` | 700, 700, 700, 600, 400 |

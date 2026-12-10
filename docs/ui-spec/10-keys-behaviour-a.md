@@ -57,12 +57,12 @@ with no keyboard; with one attached it takes the macOS chords (R017).
 | macOS | Linux/Windows | touch | action | key |
 |---|---|---|---|---|
 | Command-1 ... 9, 0 | Alt-1 ... 0 | tap the tab | `tab_1`..`tab_10`: select the tab at that place in strip order; a number with no tab does nothing; repeats run. Command-1 selects the sprint tab and takes its board home, from any tab (R169) | `window_keys` |
-| Command-Left, Right | Alt-Left, Right | tap the tab | the tab before or after, across groups; stops at the ends; repeats run (R168) | `tab_navigation`, `tab_navigation_wrap` |
+| Command-Left, Right | Alt-Left, Right | tap the tab | the tab before or after, across groups; wraps round the ends (menu open or not, R244); repeats run (R168) | `tab_navigation`, `tab_navigation_wrap` |
 | Command-Shift-PageUp, PageDown | Alt-Shift-PageUp, PageDown | drag the tab | `move_tab` one place, within a group that accepts it | `tab_reorder` |
 | Command-=, Command-Shift-+ | Alt-=, Alt-Shift-= | none | `zoom_in`: every tab's text one step larger (R171) | `window_keys` |
 | Command-- | Alt-- | none | `zoom_out` | `window_keys` |
 | Command-T | Alt-T | iOS strip "+"; phone list "New terminal" | `open_terminal` (R170) | `window_keys` |
-| Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab`: a terminal closes (R170); on an AI tab, archive (10.3) | `window_keys` |
+| Command-W | Alt-W | iOS key row "close" (7.22) | `close_tab`: a terminal closes (R170); on an AI tab, archive or clear last session (10.3, R241) | `window_keys` |
 | Command-N | Alt-N | none | `new_session` (10.3) | `window_keys` |
 | Command-Up, Down | Alt-Up, Down | none | `previous_session`, `next_session`: the session menu (10.3) | `window_keys` |
 | Command-L | Alt-L | type `/load` | `archived_sessions`: Load, on an AI tab only; `/load` is the same (R152, R219; 7.17) | `window_keys` |
@@ -79,7 +79,7 @@ No key opens the help sheet; `/help` does (R228). Command-Shift-/ is unbound, an
 |---|---|
 | `window_keys` | the chords and actions of the rows above marked `window_keys` |
 | `tab_navigation` | {"Command+ArrowLeft": -1, "Command+ArrowRight": 1} |
-| `tab_navigation_wrap` | false |
+| `tab_navigation_wrap` | true (R244) |
 | `tab_reorder` | {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1} |
 | `hide_mode_keys` | ["Command+H"] |
 | `reload_dashboard_keys` | [] |
@@ -99,8 +99,9 @@ line.
 
 **Command-W** on an AI tab whose AI has two live sessions or more archives one: the lit session while the menu is open,
 else the shown one. A new session the server has not made yet closes at once (R151). A clean session (no draft, held
-bubble, or sent and unread) is archived at once; a dirty one asks `archive_session` first (7.10) (R148, R149). With
-fewer than two live sessions it does nothing in vanilla.
+bubble, or sent and unread) is archived at once; a dirty one asks `archive_session` ("Archive {session}?") first (7.10;
+R148, R149, R221). With one live session, Command-W does what `/clear` does plus the blank slate (R241, R245), asking
+`clear_session` ("Clear {session}?") when dirty and clearing at once when clean (the draft kept).
 
 **Command-L**, or `/load` typed, opens Load, the AI's archived sessions, to bring one back (R152, R219; 7.17). A load
 and a Command-N's create of the same tab never cross: one is with the server at a time, and one pressed while the other

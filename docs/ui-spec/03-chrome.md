@@ -54,7 +54,7 @@ After the hotkey the whole screen, menu bar or taskbar included, is nexus; nothi
 
 - `(Sprint)` is the selected tab: a pill behind white bold text; the others have no fill and grey text. Order: the
   dashboards group, then the AIs, then the terminals.
-- Header height: `tab_style.height` × k + `ui_style.strip_border_height` + `ui_style.tab_divider_height` = 83.8.
+- Header height: `tab_style.height` × k + `ui_style.strip_border_height` + `ui_style.tab_divider_height` = 55 (52 + 1 + 2; R233).
 - The panel and the prompt are `prompt_style.width` percent wide, centred (5). The panel stands
   `ui_style.footer_padding` × k under the divider while its content fits; once it overflows, its top meets the
   divider (corners: 3.9).
@@ -229,14 +229,15 @@ one tab; the strip shows which exist and which one shows. It shows while `show_t
 |---|---|
 | `show_tabs`, `reorder_tabs` | `true`, `true` |
 | `tab_style.fill`, `opacity` | `#000000`, `1` (0 to 1) |
-| `tab_style.height` | `80.8` (12 to 256) |
+| `tab_style.height` | `52` (12 to 256; R233) |
 | `tab_style.ink`, `weight` | `#999999`, `400` (100 to 900) |
 | `tab_style.selected_fill`, `selected_opacity` | `#86c5ff`, `0.5` (0 to 1) |
 | `tab_style.selected_ink`, `selected_weight` | `#ffffff`, `700` (100 to 900) |
 | `tab_style.selected_radius` | `8` (0 to 64) |
 | `tab_style.reserve_width` | `true` |
 | `tab_style.divider` | `#686868` (built-in, not shipped) |
-| `tab_style.tab_height`, `gap`, `leading` | `45.5` (10 to 256), `8`, `22.4` (0 to 128 each; built-in, not shipped) |
+| `tab_style.tab_height` | `42` (10 to 256; shipped, R233) |
+| `tab_style.gap`, `leading` | `8`, `22.4` (0 to 128 each; built-in, not shipped) |
 | `ui_style.strip_border_height`, `tab_divider_height` | `1`, `2` (not × k) |
 
 ### 3.7.1 Layout, left to right
@@ -248,7 +249,7 @@ one tab; the strip shows which exist and which one shows. It shows while `show_t
    between; a fork orders and assigns them with `tab_groups`. A group of extension tabs only gets its name before its
    tabs when there is more than one group, in BodySmall, status tone (fixed); vanilla has none.
 4. **Each tab**: its title (3.7.5) on one line, centred vertically; active `kSelectedTabRole` in `selected_ink`,
-   others `kTabRole` in `ink` (3.11). Height: the smaller of `tab_height` and `height`, × k: 45.5 (a tab carrying the
+   others `kTabRole` in `ink` (3.11). Height: the smaller of `tab_height` and `height`, × k: 42 (a tab carrying the
    account caption takes `height`, only with `centered_account_menu` false; vanilla ships it true). Width: with
    `reserve_width`, the title in the wider of the two tab faces plus the toolkit's padding (11.6), so selecting never
    changes a width; else its current face. Left margin: the first tab's `leading` × k (`tablet_edge` on a tablet),
@@ -284,11 +285,11 @@ Every tab action has a key (R019); 10 owns the chords. Command is Alt off macOS.
 | action | key |
 |---|---|
 | Select tab 1 to 10 | `tab_1` ... `tab_10` (Command-1 ... Command-0); the shown dashboard's own number takes it home |
-| Previous, next tab | `tab_navigation` (Command-Left, Command-Right; R168), repeating while held (R166) |
+| Previous, next tab | `tab_navigation` (Command-Left, Command-Right; R168), wrapping round the ends (R244), repeating while held (R166) |
 | Within a focused strip | Left, Right (11.6) |
 | Move the tab | `tab_reorder` (Command-Shift-PageUp, PageDown) |
 | Open a terminal | `open_terminal` (Command-T, R170) |
-| Close | `close_tab` (Command-W): a terminal closes (R170); an AI tab with two live sessions or more asks "Archive session?" (R148) |
+| Close | `close_tab` (Command-W): a terminal closes (R170); an AI tab with two live sessions or more archives (asking "Archive {session}?" if dirty, R148, R221); with one live session it clears (asking "Clear {session}?" if dirty, R241) and runs the blank slate (R245) |
 | New session | `new_session` (Command-N) |
 | Session menu | a click on the selected AI tab (R139), or Command-Up, Command-Down (R167); 7 owns it |
 

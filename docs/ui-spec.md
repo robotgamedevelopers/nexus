@@ -11,12 +11,13 @@ customization keeps.
 ## What it describes: one target
 
 The body describes one build target. Where the owner has ruled, the target is his newest ruling. Where he has not, it
-is the behaviour of the live build, v1.0.23 (tag `v1.0.23`, commit db859191, 2026-12-05). Where the live build falls
-short of a ruling, the body says "Build this:" and the appendix "Where v1.0.23 differs" names what the live build does
-instead. "Not determined:" marks the few points neither a ruling nor the code settles.
+is the behaviour of the live build on `origin/main` (`v1.0.61-23-g2030348e`, commit `2030348e`, 2026-12-10). Where the
+live build falls short of a ruling, the body says "Build this:" and the appendix "Where origin/main differs" names what
+the live build does instead. "Not determined:" marks the few points neither a ruling nor the code settles.
 
-Line numbers in "Where v1.0.23 differs" are v1.0.23 line numbers; the sources and fixed values appendices cite v1.0.19
-(tag `v1.0.19`, commit 8ed00239) except where a block says v1.0.23. The body has none.
+Line numbers in "Where origin/main differs" reflect `origin/main` (`2030348e`) where updated and `v1.0.23` (`db859191`)
+where unchanged; the sources and fixed values appendices cite `v1.0.19` (`8ed00239`), `v1.0.23` (`db859191`), or
+`origin/main` (`2030348e`) as noted. The body has none.
 
 ## How to read it
 
@@ -51,7 +52,7 @@ Line numbers in "Where v1.0.23 differs" are v1.0.23 line numbers; the sources an
 | Appendix | Holds |
 |---|---|
 | [Rulings](ui-spec/appendix-rulings.md) | the owner's words, once each, with dates and IDs; the newest on a point wins |
-| [Where v1.0.23 differs](ui-spec/appendix-differs.md) | one line per place the live build differs from the target, including stale copies of values |
+| [Where origin/main differs](ui-spec/appendix-differs.md) | one line per place the live build differs from the target, including stale copies of values |
 | [Fixed values index](ui-spec/appendix-fixed-values.md) | every value a person cannot yet change: the remaining work toward the goal |
 | [Sources](ui-spec/appendix-sources.md) | the code behind each section |
 | [Conformance](ui-spec/appendix-conformance.md) | how to check each section |
@@ -68,7 +69,8 @@ The LOCKED "Prompts and sending" table in AGENTS.md wins (R043). Its words, exac
 - **The prompt**: "the box at the bottom where the person types. Its text is the draft."
 - **Queued** (the **held** bubble): "A queued bubble (the held bubble): text the person pressed Enter on. It sits
   above the prompt with an orange dashed, marching outline, not sent. Several Enters add lines to it." Queued and held
-  are one thing. It is in the window only, one per session, and is kept on disk (R216, R224).
+  are one thing; successive Enters join with a blank line (`\n\n`, R238). It is in the window only, one per session,
+  and is kept on disk (R216, R224).
 - **Sent**: "given to the server. A sent bubble has no outline. If the AI is working, what was sent waits on the
   server, unread, until the AI reads it or the person interrupts." There are "exactly two looks, queued and sent".
 - **Working**: "the AI's turn is open (the knight rider sweeps)". **Idle**: "it is not". For the keys this is the
@@ -98,7 +100,7 @@ Never write "queued" for the server's queue. The code's `queue` and the `Queue` 
   with `sounds.cancel`. The help sheet, every dialog and every picker are modals. (`kModalKinds`)
 - **Card**: the rounded box a modal or a notice is drawn in, centred on the whole window. A card with no cancel
   (Disconnected, the lock card, sign-in, a load failure) holds its tab, Escape does not close it, and it is not a modal.
-- **Dialog**: a modal with fields or a question to answer: secret, server, account, logout, "Archive session?".
+- **Dialog**: a modal with fields or a question to answer: secret, server, account, logout, "Archive {session}?", "Clear {session}?".
 - **Picker**: a modal list to choose from: model, effort, account. Pressing the model or effort key again steps to the
   next choice.
 - **Sheet**: the help sheet, a modal over the whole window.
@@ -134,8 +136,10 @@ The cursor states:
   limit waits on the person's choice. It draws one steady red cell.
 - **Lost**: the window has lost its server, or no state holds the session. It draws a hollow grey outline, never
   filled.
-- **Credits check**: out of credits, while a turn runs to see if they are back. **Out of credits**: the account has
-  none. Neither draws a cursor; the "Out of credits" bubble is the status.
+- **Out of credits**: the account has none; at rest no cursor is drawn and the "Out of credits" bubble is the status.
+- **Credits check**: out of credits while a prompt is sent or a turn runs to try again; the bubble hides and the blue
+  working strip pulses immediately from the press (R236), returning to the bubble if the limit is hit again or clearing
+  across sibling sessions on that account once credits are back.
 - **Pending**: the window's own look ahead of the server. A prompt just sent, or a new session just asked for, shows
   busy from the press until the server's state holds it. Pending never shows grey.
 

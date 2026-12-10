@@ -216,10 +216,9 @@ action show as problem lines.
 | `ui_text.session_unnamed` | new session |
 | `ui_text.session_new_prompt` | Let's begin |
 | `close_session.confirm` | /close confirm |
-| `close_session.ask` | Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open. |
 | `ui_text.close_needs_ai` | Select an AI conversation connected to its server to close its session. |
-| `window.star:close_words` | Type /close and press Enter: it asks before it closes this session. |
 | `window.star:modals.archive_session.title` | Archive {session}? (`{session}`: the session's label, else `session_unnamed`) |
+| `window.star:modals.clear_session.title` | Clear {session}? (Command-W on the AI's last session when dirty, R241) |
 | (fixed) primary | The primary conversation is one session. |
 | (fixed) none-yet | This tab shows no session to make another of yet. |
 | (fixed) at-most | nexus keeps at most `<16>` sessions open; close one first. |
@@ -228,23 +227,18 @@ action show as problem lines.
 | (fixed) left-new | Left the new session before it was made: what you entered is held, unsent. |
 | (fixed) closed-new | Closed the new session before it was made: what you entered is held, unsent. |
 | (fixed) not-made | The new session was not made: what you entered is held, unsent. |
-| (fixed) load-title | Archived sessions |
-| (fixed) load-row | `<label>` · archived {weekday} {day} {month}, {hour12}:{minute} {ampm} |
-| (fixed) load-asking | Loading archived sessions… |
-| (fixed) load-none | No archived sessions. |
-| (fixed) load-more | Loading more… |
-| (fixed) load-failed | The server sent no archived sessions. (else the server's reason) |
-| (fixed) load-no-server | This window has no server to ask for archived sessions. |
+| `ui_text.load_title` | Load Session |
+| `ui_text.load_empty` | No archived sessions |
 | (fixed) load-primary | The primary conversation is one session: it has no archived sessions. |
 
 A session's label is its newest person prompt's first non-empty line, cut to `kSessionLabelChars` (fixed) characters
-with "…"; with no prompt, `session_unnamed`. `/close` alone puts `close_session.confirm` in the draft and shows
-`close_session.ask` as a notice; Enter on that draft closes. `/close` with other words shows `close_words`. `<16>` is
-the session limit (fixed). A second Command-N while one is being made says nothing. The load lines are Load's (7.17):
-load-title heads it; each row is load-row, its time in local time with `clock.*` names; load-asking shows while the first
-page comes, load-none when the AI has no archived session, load-more under the rows while a later page comes, and
-load-failed or load-no-server when the list cannot come. load-primary is the problem line for Command-L or `/load` on
-the primary conversation's tab.
+with "…"; with no prompt, `session_unnamed`. `/close` closes the shown session at once with no question (or clears on
+the AI's last live session, R241); `/close all` archives every session of the AI and leaves one fresh session (R242);
+`close_session.confirm` (`/close confirm`) still closes directly. `<16>` is the session limit (fixed). A second
+Command-N while one is being made says nothing. Load (7.17) is the standard selection dialog headed `ui_text.load_title`
+("Load Session"), listing each archived session by its name alone (no archived timestamp, no loading/error text in the
+card; server failures go to the log), and showing `ui_text.load_empty` ("No archived sessions") only when the list is
+known to be empty. `load-primary` is the problem line for Command-L or `/load` on the primary conversation's tab.
 
 **Names (R144).** Bare `/name` changes nothing and answers in one bubble with the session's current name, as `/usage`
 answers; `/name <text>` sets the name silently; `/name clear` clears it silently. Not determined: the bubble's words
@@ -281,8 +275,7 @@ Build this: the cut-prompt line everywhere reads the live `ui_text.cut_prompt`.
 
 **Refused settings (R220).** A settings or policy change the window or server refuses draws nothing in the window: no
 problem line, no notice, no transcript entry. Its reason goes to the log and to the tool answer of the AI that asked
-for the change; with no requester, to the log only. `ui_text.policy_refused` ("Settings edit refused: {why}. The last
-good settings stay.") is therefore never shown on screen; its words are log and tool text only.
+for the change; with no requester, to the log only. `ui_text.policy_refused` was removed from `config.json`.
 
 ## 2.8 Attachments
 
@@ -330,6 +323,8 @@ server's ("Switched to <email>", R038); the window recognises it by "Switched to
 | `ui_text.credits_resets_at` | Resets at {weekday} {day} {month}, {hour12}:{minute} {ampm} |
 | `transcript_style.compaction.running` | Compacting… |
 | `transcript_style.compaction.done` | Compacted |
+| `transcript_style.compaction.merging` | Merging |
+| `transcript_style.compaction.closed_all` | Closed all |
 | (fixed) not-shown | `<n>` earlier entry not shown / earlier entries not shown |
 
 `show_details` and `hide_details` are a button under a driver's error notice that shows or hides its technical text. A
@@ -365,7 +360,7 @@ shows a notice with the Details button. They use `{AI}`, where `ui_text` uses `{
 | `driver_messages.model_unavailable` | {AI}'s {harness} doesn't offer that model, so it keeps the one it had. /model lists the choices. |
 | `driver_messages.effort_unavailable` | {AI}'s {harness} doesn't offer that effort level, so it keeps the one it had. /effort lists the choices. |
 | `driver_messages.setting_refused` | {harness} didn't recognise that setting, so {AI} keeps the one it had. |
-| `driver_messages.image_not_seen` | {AI} couldn't see the pasted image as a picture and got its file path instead. Paste a smaller image to have it seen. |
+| `driver_messages.image_not_seen` | {AI} couldn't see a pasted image as a picture and got its file path instead. Details says why. |
 | `driver_messages.extra_usage` | {AI}'s {harness} account is now using paid extra usage. {AI} carries on. |
 
 **Reply images.** An image path in an AI's reply is drawn as the picture. Until it loads, or when it cannot be shown, a
@@ -389,19 +384,22 @@ a fixed reason below or `image_undecodable`.
 An image path in a message not from an AI stays words, as `image_named`. Not determined: whether the transcript draws
 link-url or only the plain (voice) form uses it.
 
-**Usage card.** A harness cost report (a notice starting "Total cost:") is redrawn as a card; the subscription grid (a
-notice starting "**Usage**") gets the heading usage and, when sent, the footer api-rate (part 04).
+**Usage card (LOCKED, R240).** `/usage` answers under the `**Usage**` mark (never drawn as a heading) with exact
+left-aligned lines and nothing more: on every harness except Claude, `Usage <x>% used`; on Claude, `Weekly <x>% used`
+and (only when supplied) `Fable <y>% used`. No title, no lookup failure, no "asking again" wait line (R239), no
+context/tokens/cost, and no "Using API Rate". When no percentage is known, nothing is drawn at all (logged only). A
+harness cost report (a notice starting "Total cost:") still redraws with the session-usage labels below.
 
 | key | words |
 |---|---|
+| (fixed) usage-other | `Usage <x>% used` (every harness except Claude) |
+| (fixed) usage-claude | `Weekly <x>% used`, then `Fable <y>% used` only when supplied |
 | (fixed) session-usage | Session usage |
 | (fixed) usage-by-model | Usage by model |
 | (fixed) api-time | API time (for "Total duration (API)") |
 | (fixed) elapsed | Elapsed time (for "Total duration (wall)") |
 | (fixed) code-changes | Code changes (for "Total code changes") |
 | (fixed) price-sep | `  ·  ` |
-| (fixed) usage | Usage |
-| (fixed) api-rate | Using API Rate |
 
 **`/agents` (R093, R223).** `/agents` answers in one bubble holding one table and no heading line (layout: 4). The
 knight rider bar has no count caption. The table's words are Starlark literals in the server policy:
@@ -663,7 +661,10 @@ for Command-Enter on a draft of exactly "/logout".
 | `window.star:_COMMAND_PROBLEMS[/loud]` | /loud takes nothing after it: it turns sounds back on. |
 | `window.star:_COMMAND_PROBLEMS[/quit]` | /quit takes nothing after it: type /quit alone to quit this window. |
 | `window.star:_COMMAND_PROBLEMS[/load]` | /load takes nothing after it: it opens this AI's archived sessions, as Command-L does. |
-| `window.star:_COMMAND_PROBLEMS[/logout]` | /logout takes nothing after it: it logs out of this conversation's account. |
+| `window.star:_COMMAND_PROBLEMS[/terminal]` | /terminal takes nothing after it: it opens a terminal tab, as Command-T does. |
+| `window.star:_COMMAND_PROBLEMS[/merge]` | /merge takes nothing after it: it merges every session of this AI into one. |
+| `window.star:_COMMAND_PROBLEMS[/close]` | /close takes nothing after it but all: /close all closes every session of this AI. |
+| `window.star:_COMMAND_PROBLEMS[/logout]` | /logout takes nothing after it: it signs out of this conversation's account. |
 | `window.star:_COMMAND_PROBLEMS[/secrets]` | the words of `ui_text.secrets_usage` |
 | `window.star:_command_problem[picker]` | Close the open picker first, then press Enter on `<name>`. (for /account with words while a picker is open) |
 | `window.star:_command_problem[other]` | `<name>` takes nothing after it.( `<usage>`) |
@@ -677,7 +678,7 @@ for Command-Enter on a draft of exactly "/logout".
 
 `/help` opens the help sheet, a card over the whole window listing slash commands and keys in groups (R125, R126;
 layout and key names in part 07); no key opens it (R228). Escape closes it. The shipped config has no `help` key: every `help.*` value is the
-Starlark default. The title is `version_format` with the running version ("nexus v1.0.23"), else `help.title` (R127).
+Starlark default. The title is `version_format` with the running version (for example "nexus v1.0.61"), else `help.title` (R127).
 The intro is `help.intro` when set, else `intro`, whose keys part with `hold_on_enter` true (shipped) is
 `intro_hold`: on macOS "return queues, ⌘ return sends.", on Linux and Windows "Enter queues, Alt+Enter sends.".
 `more_title` heads a last group for rows no group takes (empty in vanilla). The help lists use, not configuration
@@ -697,24 +698,29 @@ The intro is `help.intro` when set, else `intro`, whose keys part with `hold_on_
 | `window.star:intro_send` | `<send>` sends. |
 
 **Command rows.** Each row is the form as typed (drawn as a key) and its text. A fork rewords or adds rows with
-`command_help` (`{"<form>": "<text>"}`). Conversation lists the Load key row, /load, /clear, /compact, /goal, /name, /stop; Model and account
-lists /account first, then /model, /effort, /logout, /usage, /agents, /info. "/goal" (show) is never listed; /help, /restart,
-/close and /quit are left off; /secrets has no row.
+`command_help` (`{"<form>": "<text>"}`). Essentials lists `/help` ("Show help", R228); AI lists `/update`; Tabs lists
+`/new` and `/terminal`; Conversation lists the Load key row, `/load`, `/clear`, `/compact`, `/merge`, `/goal`, `/name`,
+`/stop`; Model and account lists `/account` first, then `/model`, `/effort`, `/logout`, `/usage`, `/agents`, `/info`.
+"/goal" (show) is never listed; `/restart`, `/close` and `/quit` are left off; `/secrets` has no row.
 
 | key | words |
 |---|---|
 | `command_help["/clear"]` | Clear conversation |
 | `command_help["/compact"]` | Compact conversation |
+| `command_help["/merge"]` | Merge sessions |
 | `command_help["/goal <text>"]` | Set goal |
 | `command_help["/goal"]` | Show goal |
 | `command_help["/goal clear"]` | Clear goal |
 | `command_help["/name <words>"]` | Name session |
 | `command_help["/stop"]` | Stop AI |
 | `command_help["/load"]` | Load session |
+| `command_help["/new <name>"]` | New session |
+| `command_help["/terminal"]` | New terminal |
 | `command_help["/model <model> <effort>"]` | Switch model |
 | `command_help["/effort <level>"]` | Set effort |
 | `command_help["/account <email>"]` | Switch account |
 | `command_help["/logout"]` | Log out |
+| `command_help["/update"]` | Update all harnesses |
 | `command_help["/usage"]` | Show usage |
 | `command_help["/agents"]` | Show agents |
 | `command_help["/info"]` | Show info |
@@ -723,6 +729,7 @@ lists /account first, then /model, /effort, /logout, /usage, /agents, /info. "/g
 | `command_help["/loud"]` | Unmute sounds |
 | `command_help["/restart"]` | Restart window |
 | `command_help["/close"]` | Close session |
+| `command_help["/close all"]` | Close all sessions |
 | `command_help["/quit"]` | Quit window |
 
 

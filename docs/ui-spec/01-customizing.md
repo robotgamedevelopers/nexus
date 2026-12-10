@@ -167,13 +167,14 @@ The validator judges the rules' answer, not the layer:
 | `message_card` | "message_card needs #RRGGBB fill, ink and email_ink, text_size from 12 to 72, and radius from 0 to 64" |
 | every key binding | modifiers other than `Command`, `Shift`, `Control`, `Alt`, `Super`; a key not one printable character or a toolkit key name (11.3); an unknown window command |
 
-Most groups give one generic reason (fixed): "invalid UI settings, key chord, tab_style, prompt_style, window flag,
-tab_titles or account_items; check the client window contract in docs/policy.md"; `caret_motion` has its own:
-"prompt_style.caret_motion must be \"ease\" or \"linear\"". Accepted and doing nothing: an unknown field in
-`prompt_style`, `sounds`, `tab_style`, `account_menu` or `message_card`; an unknown action in `window_keys` (the row
-is dropped). A value valid in the three checked cases but not in another state (an open picker) is refused when the
-window meets that state (1.6). `nexus-policy apply` and a hand edit of `ui-layer.json` are
-not validated before the window reads them.
+The validator names the setting and why (fixed): `<key> has a value the window cannot take` (for example,
+`tab_style has a value the window cannot take` or `prompt_style has a value the window cannot take`),
+`<group>.<key> is no setting the window knows` for an unknown key in the seven `ui_*` groups, and
+`prompt_style.caret_motion must be "ease" or "linear"` for a bad caret motion. Accepted and doing nothing: an unknown
+field in `prompt_style`, `sounds`, `tab_style`, `account_menu` or `message_card`; an unknown action in `window_keys`
+(the row is dropped). A value valid in the three checked cases but not in another state (an open picker) is refused when
+the window meets that state (1.6). `nexus-policy apply` and a hand edit of `ui-layer.json` are not validated before the
+window reads them.
 
 ## 1.6 Going live, and refusals
 
@@ -279,8 +280,8 @@ nexus_ui {"action": "undo", "who": "sam"}
 ```
 
 `"value": "blue"` is refused, as the tool's error: `nexus_ui refused on <machine>; the window keeps the last good
-settings: the window refuses it: <the generic reason, 1.5>. Nothing changed; the last good setting stays`. Vanilla:
-edit `fill` in `config.json`.
+settings: the window refuses it: prompt_style has a value the window cannot take. Nothing changed; the last good
+setting stays`. Vanilla: edit `fill` in `config.json`.
 
 **"Command-K should open a terminal."** `window_keys` (part 10) maps chords to `tab_1`..`tab_10`, `zoom_in`,
 `zoom_out`, `open_terminal`, `new_session`, `previous_session`, `next_session`, `close_tab`, `archived_sessions`,
@@ -313,7 +314,7 @@ Tab switches by key, click or Command-number are silent from the next frame; eve
 is unchanged. A cue given as an object replaces the name whole, and its missing fields are the C++ defaults (440 Hz,
 50 ms), not the selection sound's: quieter is the selection sound's fields with a lower gain, `"value":
 "{\"from_hz\":710,\"to_hz\":510,\"duration_ms\":42,\"gain\":0.03}"`. All sounds: `/quiet` and `/loud`, window
-commands, not the layer. `"gain": 2` is refused with the generic reason (which does not name `sounds`); a misspelt
+commands, not the layer. `"gain": 2` is refused naming the setting (`sounds has a value the window cannot take`); a misspelt
 slot (`sounds.tabs`) is accepted and silences nothing. Vanilla: give `tab` its own cue in `config.json`.
 
 ## 1.10 Fixed values

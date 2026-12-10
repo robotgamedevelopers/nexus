@@ -14,7 +14,8 @@ and effort of the session it is made from. `/name`, `/goal`, `/usage`, `/agents`
 or ask about the current session; `/load` opens Load for its AI. None changes nexus's configuration, which is
 done by talking with the person's AI (R213; part 01). This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
 
-The person types a command as plain text (5.7) and presses Enter or Command-Enter. A nexus command never goes to the
+The person types a command as plain text (5.7) and presses any send key—Enter, Command-Enter, or Command-Shift-Enter
+(all three run every slash command identically, R243). A nexus command never goes to the
 AI and runs in every state: out of credits, signed out, mid-turn (R154). A **window command** acts at once in the window;
 a **server command** goes up as the person's text and the server answers it in the transcript (R155). A `/` line that
 is no nexus command goes to the AI as a prompt, with no notice. Words after a window command that make no sense give
@@ -26,17 +27,21 @@ one short line under the transcript, and the draft stays.
 | `/info`, `/usage` | server | the info card, the usage card (4.5) |
 | `/agents` | server | one bubble holding one table, no heading line: the agents at work in the session now (the count the knight rider bar draws, the AI's own turn among them), a row per model, most agents first then by name; an Agents column, centred; a column per effort level present, low to high, each cell that model's agents at that level, blank for none; a bold Total row whose count sits on a working-blue chip. What a harness does not report shows "—"; nothing is looked up. None at work: one line. Words: 02 (R093, R223) |
 | `/account` | window | alone: the account card (7.11); `/account <email or name>` switches, signing in first if needed (R153) |
-| `/logout` | window | exactly `/logout` with Enter asks the `logout` modal (7.10); with another key, a line |
-| `/model`, `/effort` | server | alone with Enter: the picker (10.3); with Command-Enter the server lists them; `/model <model> [<effort>]`, `/effort <effort>` set them, printing nothing (R155) |
+| `/logout` | window | asks the `logout` modal (7.10) |
+| `/update` | server | checks the current harness and its models, refreshes every harness on next use, and expires account model catalogs daily |
+| `/model`, `/effort` | server | alone: the picker (10.3); `/model <model> [<effort>]`, `/effort <effort>` set them, printing nothing (R155); model picker shows harness labels (`fable (1M) → claude-fable-5-2`) and selects by resolved id |
 | `/name` | server | Build this: alone, one bubble with the session's current name, changing nothing; `/name <text>` sets it silently; `/name clear` clears it silently (R144, R143) |
 | `/goal` | server | `/goal <text>` sets the goal and sends its text as a prompt, with the send cue; alone shows it; `/goal clear` clears it |
 | `/compact` | server | the next turn starts from nexus's own handoff; asks the model nothing |
-| `/clear` | server | clears the session's context; signed out, Enter clears the window's copy of the transcript and the draft, and dismisses the sign-in card |
+| `/merge` | window/server | archives every session of this AI (waiting for busy ones, never stopping them), interleaves entries by time into one transcript, runs one summary pass on the AI's own harness at the highest ranked model/effort (`merge` config), and opens one merged session with a "Merging" bubble (R242); never asks |
+| `/clear` | server | clears the session's context; signed out, clears the window's copy of the transcript and the draft, and dismisses the sign-in card |
 | `/quiet`, `/loud` | window | mute, unmute nexus's sounds (`/quiet on`, `/quiet off` too; 9.7) |
 | `/secrets` | window | the vault: `/secrets`, `/secrets NAME`, `/secrets set NAME` (7.8) |
-| `/stop` | window | a stop, as Command-Escape; words after it ignored |
+| `/stop`, `/stop all` | window | `/stop` stops the shown session (keeping its queue), as Command-Escape; `/stop all` runs the blank slate across every session of the AI—ending turns, dropping queued prompts, cancelling self-wakes, dropping ledger declarations, stopping sub-agents/background jobs, going grey, while keeping other AIs' mail (R245) |
 | `/load` | window | opens Load exactly as Command-L does, by the same path (R219; 7.17); the draft clears when it opens; words after it: one line, the draft stays |
-| `/close` | window | asks first: the draft becomes `close_session.confirm` and `close_session.ask` shows; Enter on it asks the server to close the session, which decides (R157) |
+| `/new [name]` | window | Command-N typed: makes a new session of the current AI, optionally naming it as `/name` does (R241) |
+| `/terminal` | window | Command-T typed: opens a terminal tab (R241) |
+| `/close`, `/close all` | window | `/close` closes the shown session at once with no question (on the AI's last live session it becomes `/clear` + blank slate, R241, R245); `close_session.confirm` (`/close confirm`) also closes directly; `/close all` archives every session of this AI (waiting for busy ones) and leaves one fresh session with a "Closed all" bubble (R242) |
 | `/restart` | window | restarts this window only; the server and sessions go on |
 | `/quit` | window | quits this window (10.20) |
 
@@ -55,11 +60,13 @@ Command-W (R149).
 
 ## 10.16 How a typed line is tested
 
-On Enter or Command-Enter the client policy's `prompt_key` tests, in order, and stops at the first match (fixed):
-`/help`; exactly `/restart` (with words: a line); `/quiet`, `/loud`; `/stop`; exactly `/load`; exactly `/quit`; exactly
-`close_session.confirm` with Enter; exactly `/close` (with words: a line); `/clear` signed out; exactly `/logout`; a
-removed command; any other window command with words that did not match (one line saying what is wrong; for
-`/account` it asks to close the open picker first); then the prompting and sending of 5.7. Ahead of the policy the
+On Enter, Command-Enter, or Command-Shift-Enter, the client policy's `prompt_key` first normalizes Command-Enter and
+Command-Shift-Enter to Enter for any slash command (`_slash_command`, R243), then tests in order and stops at the first
+match (fixed): `/help`; exactly `/restart` (with words: a line); `/quiet`, `/loud`; `/stop all`; `/stop`; exactly
+`/load`; exactly `/quit`; `/new [name]`; `/merge` (with words: a line); exactly `/terminal`; exactly `/close`;
+`/close all`; exactly `close_session.confirm`; `/clear` signed out; exactly `/logout`; a removed command; any other
+window command with words that did not match (one line saying what is wrong; for `/account` it asks to close the open
+picker first); then the prompting and sending of 5.7. Ahead of the policy the
 window itself takes `/secrets`, never sends `/logout` as a message, keeps `/restart` its own, and refuses a plan over
 the prompt limit with `ui_text.prompt_failure` (5.3).
 

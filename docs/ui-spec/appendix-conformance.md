@@ -92,7 +92,7 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 | Command-Q (hides the overlay only) | Command-Q | Alt-F4 / window close | | platform_mac.mm:284-293; main.cpp:1212-1218 |
 | Quit nexus | `/quit` (no key) | `/quit` | | main.cpp:1820-1821 |
 | Go to tab 1 to 10 | Command-1 … Command-9, Command-0 | Alt-1 … Alt-0 | | window.star:655; `window_keys`; repeats `repeating_keys` window.star:1086 |
-| Previous / next tab (stops at ends, repeats) | Command-Left / Command-Right | Alt-Left / Alt-Right | | window.star:804-807; `tab_navigation`, `tab_navigation_wrap` |
+| Previous / next tab (wraps round ends, menu open or not, repeats; R244) | Command-Left / Command-Right | Alt-Left / Alt-Right | | window.star; `tab_navigation`, `tab_navigation_wrap` (default true) |
 | Move tab left / right | Command-Shift-PageUp / PageDown | Alt-Shift-PageUp / PageDown | | window.star:808-809; `tab_reorder` |
 | Bigger text | Command-= , Command-Shift-+ | Alt-= (Alt-Shift-+ on Windows only) | | window.star:656-657, 677-680; `window_keys` |
 | Smaller text | Command-- | Alt-- | | window.star:658 |
@@ -107,7 +107,7 @@ the newest ruling; the v1.0.19 column gives v1.0.19's key where it differs. Conf
 | Transcript page up / down | PageUp / PageDown | PageUp / PageDown | | same |
 | Stop the AI | Command-Escape | Alt-Escape | | window.star:664; view.cpp:8039-8041 |
 | Hide mode on/off | Command-H | Alt-H | | window.star:205, 798-799; `hide_mode_keys` |
-| Help sheet open (Escape closes) | Command-Shift-/ (shown ⌘⇧?) | Alt-Shift-/ | | window.star:239, 800-801; `help_keys` |
+| Help sheet open (Escape closes) | `/help` (no key, R228) | `/help` (no key) | | window.star; no `help_keys` |
 | Help sheet scroll | Up, Down, PageUp, PageDown, Space, Shift-Space, Home, End, Command-Up/Down | same (Alt) | | view.cpp:9672-9678 (fixed) |
 | Find: open / next / previous | Command-F / Command-G / Command-Shift-G | Alt-F / Alt-G / Alt-Shift-G | | config.json:26; `find_keys` |
 | Find bar: next / previous / close | Enter / Shift-Enter / Escape | same | | config.json:27; `find_bar_keys` |

@@ -184,12 +184,14 @@ bubble, the latest (R106); a switch the person then works after stays.
 
 ### 4.3.8 Compaction bubble
 
-The harness compacting the AI's context (R107). While it runs, one bubble at the foot reads
-`transcript_style.compaction.running`; when it ends, an entry marked `compaction` stays, reading `.done`. The switch
-bubble's shape and light blue with white text (R036): fill `compaction.fill`, outline `credits_outline_width` in
-`compaction.outline`, one Strong line in `compaction.ink`. Colours accept "oklch(L C H)" or "#rrggbb"; words are 1 to 64
-bytes, one line. A run of compactions is one bubble; when a compaction entry is last and the harness compacts again,
-its words become `running`. Shown in hide mode. nexus's own `/compact` writes nothing into the conversation.
+The harness compacting the AI's context (R107), and the session-gather markers for `/merge` and `/close all` (R242).
+While compaction runs, one bubble at the foot reads `transcript_style.compaction.running`; when it ends, an entry
+marked `compaction` stays, reading `.done`. `/merge` leaves the same light-blue bubble reading `.merging` ("Merging"),
+and `/close all` leaves `.closed_all` ("Closed all"). The switch bubble's shape and light blue with white text (R036):
+fill `compaction.fill`, outline `credits_outline_width` in `compaction.outline`, one Strong line in `compaction.ink`.
+Colours accept "oklch(L C H)" or "#rrggbb"; words are 1 to 64 bytes, one line. A run of compactions is one bubble; when
+a compaction entry is last and the harness compacts again, its words become `running`. Shown in hide mode. nexus's own
+`/compact` writes nothing into the conversation.
 
 ### 4.3.9 Out-of-credits bubble
 
@@ -201,11 +203,13 @@ its words become `running`. Shown in hide mode. nexus's own `/compact` writes no
   '-----------------------------------------'  outline ui_colors.credits_outline
 ```
 
-The session's state while its account is out of credits, never an entry (R102, R103, R105): drawn at the foot in both
-modes, never stacked, gone when credits return or the account changes, surviving `/clear`. Caption geometry, left
-edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
-email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). No state cursor
-draws while out (part 06).
+The session's state while its account is out of credits, never an entry (R102, R103, R105, R236): drawn at the foot in
+both modes, never stacked, gone when credits return (across sibling sessions on the same account too) or the account
+changes, surviving `/clear`. Caption geometry, left edge, outline `credits_outline_width`; lines in
+`ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's email else its name (Body),
+`ui_text.credits_resets_at` in local time with the `clock` names (Body). At rest while out, no state cursor draws; as
+soon as a prompt is sent or a turn runs to try again, the bubble hides and the blue working strip pulses immediately
+from the press (part 06, R236).
 
 Every harness shows this same bubble (R225). Grok is the case that needs reading: when Grok refuses a prompt with a
 generic error, its driver logs the error's code and data (emails and token-like runs redacted) and reads Grok's own
@@ -275,6 +279,11 @@ start that fits and ended with "…" (fixed). Over the bubbles, under popups and
 With `transcript_style.markdown` on, text is parsed with task lists, tables and autolinks; raw HTML is escaped; link
 destinations are the parser's safe set; off, each message is one plain label, as is one that parses to one plain
 paragraph. The person's text, notices and bus messages keep their line feeds; the AI's soft breaks become spaces.
+Standalone ASCII-whitespace-only AI replies are dropped by the server (`Supervisor::flush`). In an AI's drawn prose
+runs (never in code, and never in source runs used for quoting), one-symbol inline LaTeX math (the 16 symbols in
+`latexSymbols`, such as `$\to$` -> `→`, `$\le$` -> `≤`, `$\times$` -> `×`, `$\infty$` -> `∞`) draws as its Unicode
+character. A local-path Markdown image inside a table cell draws as its alt text and `" (path)"` rather than as an
+image paragraph.
 
 Blocks stand one `ui_style.line_pitch` apart, except after a heading or an all-bold paragraph (`heading_gap_lines`
 line pitches) and a plain paragraph leading into a list (`lead_gap_lines`) (R109).
@@ -373,11 +382,18 @@ usage" (Heading). Each "name: value" line is a block: name Strong, a three-space
 block: name Strong, its price after it behind "  ·  ", a line feed, the rest BodySmall. "Prompt cache" lines lay out
 like model lines.
 
-**4.5.2 /usage subscription grid.** Trigger: a notice starting "**Usage**" and a line feed whose every other line is
-"<name> <balance>" ending "% left" or " unavailable"; else plain Markdown. Title "Usage" Strong; two columns
-`caption_padding_x` apart, names start-aligned, balances end-aligned, Body. Footer "Using API Rate" when the text ends
-with it, or when it ends "Credits available" and some balance is "0% left". A notice starting "**Subscription usage**"
-gets the usage box and is drawn as Markdown.
+**4.5.2 /usage card (LOCKED, R240, R239).** `/usage` is answered by the server under the `**Usage**` mark (never drawn
+as a heading), drawn as left-aligned Body lines in a caption bubble with nothing more:
+- Every harness except Claude: one line, `Usage <x>% used` (`x` is the highest used percentage among the provider's
+  reported windows).
+- Claude: `Weekly <x>% used`, followed by `Fable <y>% used` only when the provider supplied a Fable percentage; with no
+  Fable value, the Weekly line alone.
+- Nothing more: no title over the lines, no lookup failure, no "asking again" wait line, no context/tokens/cost, and no
+  "Using API Rate".
+- When no percentage is known (no reading yet, lookup failed, timed out, could not run, or harness has none): nothing is
+  drawn at all (the cause is written to the server log only).
+- `/usage` never answers with a wait (R239): if a reading is held, it answers at once; while a lookup runs, it answers
+  when the lookup ends (or at 20 s) without blocking subsequent prompts or commands.
 
 **4.5.3 /info card.** Trigger: a notice starting "**Session info**" that parses as sections ("**Title**" opens one;
 "- **Label:** value" is a labelled row; any other line or "- value" an unlabelled row; the first section is "Session
@@ -442,10 +458,11 @@ hide mode 1", then "hide" or "show", fixed). Hidden: entries whose kind is in `h
 says: AI text, the person's messages, entries marked `answer`, compactions, switches. The out-of-credits bubble,
 "Compacting…", the problem line, the sign-in caption and the cut line are not entries and show in both modes.
 
-**Peer talk** (`hide_mode.peer_talk` "fold"): entries marked `peer` show nothing: no line, no count, no gap (R099).
-The exception is the AI's text that ends a peer turn with a question (its last non-blank line ends with "?" or a
-full-width question mark, fixed), shown once the turn is over; until that is known, nothing after it is laid out.
-Arriving peer text never draws. "show" draws peer talk as any entry.
+**Peer talk** (`hide_mode.peer_talk`, shipped `"show"`, R235): under `"show"`, peer talk follows `hide_mode.kinds`, so
+incoming bus messages and tool lines hide while the AI's white prose messages (completed and growing) stay visible.
+Setting `peer_talk` to `"fold"` hides peer talk completely—no line, no count, no gap (R099)—except the AI's text that
+ends a peer turn with a question (its last non-blank line ends with "?" or a full-width question mark, fixed), shown
+once the turn is over; until that is known, nothing after it is laid out.
 
 **On toggle** each scrolled-up AI tab keeps the entry at its top, as far into it (if now hidden, the first shown entry
 after it); at the end it stays at the end. No flicker; the find count is recounted.
@@ -533,9 +550,9 @@ Configurable `transcript_style` values (shipped):
 | `transcript_style.heading_gap_lines` / `lead_gap_lines` | 0.3 / 0.5 |
 | `transcript_style.show_notices` / `show_tools` / `markdown` / `conversation_panel` | true |
 | `transcript_style.hidden_tool_prefixes` | ["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"] |
-| `transcript_style.hidden_notice_fragments` | ["'s sign-in was not finished in 10 minutes:", " was signed in in the browser", "Signed in to ", "Signed out of ", "The previous harness session belongs to a different account.", "The previous harness session has no recorded account."] |
-| `transcript_style.hide_mode.kinds` / `notice_fragments` / `peer_talk` | ["tool", "bus"] / [] / "fold" ("fold" or "show") |
-| `transcript_style.compaction.running` / `done` | words: part 02 |
+| `transcript_style.hidden_notice_fragments` | ["'s sign-in was not finished in 10 minutes:", " was signed in in the browser", "Signed in to ", "Signed out of ", "The previous harness session belongs to a different account.", "The previous harness session has no recorded account.", "This reply arrived while your latest message was still awaiting confirmation.", "Reply from background work that began before your message.", "Reply started before delivery of your latest message was confirmed."] |
+| `transcript_style.hide_mode.kinds` / `notice_fragments` / `peer_talk` | ["tool", "bus"] / [] / "show" ("show" or "fold"; R235) |
+| `transcript_style.compaction.running` / `done` / `merging` / `closed_all` | words: part 02 |
 | `transcript_style.compaction.fill` / `outline` / `ink` | "#1479b0" / "#5cb4ef" / "oklch(1 0 0)" |
 | `transcript_style.tool_gap` | 8.4 |
 | `transcript_style.tool_chevron` / `_size` / `_gap` / `_ink` | false / 16 / 8 / "#d8d8d8" |
@@ -569,7 +586,7 @@ Fixed values not stated in the prose above:
 | (fixed) usage cost heading / models block | "Session usage" / "Usage by model" |
 | (fixed) usage relabels | "API time", "Elapsed time", "Code changes" |
 | (fixed) usage price separator / name gap | "  ·  " / three spaces |
-| (fixed) usage grid title / footer / legacy footer | "Usage" / "Using API Rate" / "Credits available" |
+| (fixed) usage card lines (LOCKED, R240) | `Usage <x>% used` (Claude: `Weekly <x>% used`, optional `Fable <y>% used`); no title or footer |
 | (fixed) switch and compaction line role | Strong |
 | (fixed) out-of-credits line roles | Strong, Body, Body |
 | (fixed) bus label role | Meta |

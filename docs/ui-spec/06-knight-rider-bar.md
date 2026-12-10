@@ -30,8 +30,9 @@ does not sweep; it breathes, bright and dim, every one and a half seconds.
 When an agent starts or ends, its lamp appears or goes whole at the right end of the row. Nothing else moves (R082).
 
 When the AI is broken, the cell is a still red block (R033). When the window has lost its server, the cell is a hollow
-grey outline: nexus does not know right now (R034). When the AI's account is out of credits there is no cell at all;
-the red "Out of credits" bubble is the status (R103).
+grey outline: nexus does not know right now (R034). When the AI's account is out of credits and idle there is no cell at
+all—the red "Out of credits" bubble is the status (R103)—and as soon as a prompt is sent or a turn runs to try again,
+the bubble hides and the blue working strip pulses immediately from the press (R236).
 
 The person presses Enter on an empty prompt to nudge. On the press itself the window answers: a chime, and every lamp
 flashes bright at once, fades to dark, rests dark a moment, and the sweep starts again from the left. On a stopped AI
@@ -53,8 +54,12 @@ clock in 6.4). Every cell is the caret's size and shape (05's keys): about 17.3 
 Vertical place is 5.2's: the working row, the grey cell and the Lost outline stand the caret's room above (28.6 points
 shipped) under the last text, or under the panel's top. When the last entry is the person's own bubble, or a sending or
 held bubble shows, the row is pinned to the column's foot, its bottom the caret's room below (24.6), and the person's
-bubbles stand beside it in front until the bar passes `ui_style.scanner_share_percent` (to be added, shipped 50) of the
-row, then on the line above (R076).
+bubbles stand beside it in front while the drawn strip fits in `100 - ui_style.person_bubble_max_percent` (50% on
+desktop) of the row, then move to the line above (R076, R234). The bar itself grows up to `ui_style.scanner_share_percent`
+(`66.666667`, two thirds, matching `transcript_style.reply_width`; R234); whenever more agents work than fit inside that
+share, lamps are clipped so the strip plus a grey `+N` pill on the right stay within that two-thirds budget
+(`scannerFit` in `src/scanner_glow.h`). An Antigravity sub-agent with no step for `server_limits.child_stall_ms`
+(`900000` ms = 15 min) is shown stalled and left out of the live pip count.
 
 The red cell is a separate block `ui_style.cursor_gap` under the last text, not on the state row, so red sits about 14
 points higher than grey; nothing animates between them. It is never pinned: with a person's bubble last it stays in the
@@ -77,7 +82,8 @@ glow is never cut.
 | key | value |
 |---|---|
 | `ui_style.cursor_gap` | 14 (0 to 4096) |
-| `ui_style.scanner_share_percent` | 50 (to be added; 5.2) |
+| `ui_style.scanner_share_percent` | `66.666667` (two thirds, matching `transcript_style.reply_width`; 5.2, R234) |
+| `server_limits.child_stall_ms` | `900000` (15 min; stalled Antigravity sub-agent leaves pip count) |
 | (fixed) glow room factor | 1.5 |
 
 ## 6.3 The states
@@ -92,7 +98,7 @@ window's side: a lost link, a prompt just pressed (and a session just asked for)
 | Idle | stopped, waiting for the person | one solid cell in the prompt's grey |
 | Down | broken: driver crashed or keeps failing to start, no login, the last turn ended in an error, a limit waiting on the person's choice, no driver configured, the AI's place gone | one solid red cell |
 | Lost | not connected, or nothing heard from the server for the Lost silence, or no state holds the session | one hollow cell |
-| Credits check | out of credits, and a turn runs to check | nothing |
+| Credits check | out of credits, and a prompt is sent or a turn runs to try again | the blue working row, bubble hidden immediately from the press (R236) |
 | None | out of credits and idle; no server; not an AI tab | nothing |
 
 ### Working: one blue lamp per active agent
@@ -143,11 +149,13 @@ Lost resets the row: one cell, no spread, nothing carried over. The Disconnected
   [ ]      a thin grey ring, hollow, no glow
 ```
 
-### Out of credits: no cursor
+### Out of credits: no cursor at rest, blue when trying
 
-While the session's account is out of credits, no cursor is drawn, whether the AI is idle or a turn runs to check the
-credits (R103). The "Out of credits" bubble at the foot of the transcript is the status (part 04). Down stays red while
-out of credits when the break is something besides the credits. Lost stays Lost. When credits come back, or the person
+While the session's account is out of credits and idle, no cursor is drawn: the "Out of credits" bubble at the foot of
+the transcript is the status (R103, part 04). As soon as a prompt is sent or a turn runs to try again, the bubble hides
+and the blue working strip pulses immediately from the press (R236), returning to the bubble if the turn hits the limit
+again or clearing across every sibling session on that account once answered or read available. Down stays red while out
+of credits when the break is something besides the credits. Lost stays Lost. When credits come back, or the person
 switches to an account with credits, the bar returns to the server's state: the working row or the grey cell (R156).
 
 The window has a breathing red for a credits check (from the Down colour less the credits-check drops, up to the Down
@@ -481,7 +489,7 @@ stopped, red down (R035).
 | Idle, None | `prompt_style.fill`, the prompt's grey |
 | Out of credits, idle | none: no light (the tab's cursor draws none, 6.3) |
 | Down | `ui_style.cursor_down_*`, about `#ea3d38`, red |
-| Credits check | none: no light (the tab's cursor draws none, 6.3) |
+| Credits check | `ui_style.cursor_busy_bright_*`, light blue (working strip while trying, R236) |
 | Lost | a hollow ring in the prompt's grey (R032) |
 
 The light is drawn at the top of the cursor's breath, so only the bright colour of Busy shows.

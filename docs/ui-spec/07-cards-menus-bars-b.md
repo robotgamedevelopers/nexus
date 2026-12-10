@@ -63,9 +63,9 @@ most 48 characters (fixed), cut with "…", or "new session" (02). The mark on t
 | key | action |
 |---|---|
 | Up / Down, Command-Up / Command-Down | move the light one row; past the last row it goes to the first and back (R227, superseding R131); a held key steps on repeat (R133) |
-| Enter | show the lit session and close |
-| Escape | close, nothing changes; after following, back to the tab it opened on |
-| Command-N, Command-W, tab keys (`session_menu_passes`) | close the menu and act on its tab; Command-W asks about the lit session (7.10) (R136) |
+| Enter, Command-Enter | show the lit session and close (works with Command still held, R232) |
+| Escape, Command-Escape | close, nothing changes; after following, back to the tab it opened on (works with Command still held, R232) |
+| Command-N, Command-W, tab keys (`session_menu_passes`) | close the menu and act on its tab; Command-W asks about the lit session (7.10, R136); Command-Left/Right wrap round the ends (R244) |
 | plain Left / Right, typing, paste, every other key | nothing (R134) |
 
 While Command stays held after the menu was open, a tab key selects its tab as always and the menu opens under the
@@ -94,26 +94,28 @@ Load brings an archived session back (R152). Command-L on an AI tab and `/load` 
 same path and are the same in every way (R219; 10.15). On the primary conversation's tab nothing opens and the problem
 line load-primary shows (02); off an AI tab Command-L is not bound.
 
-Load is the selection dialog (7.11), the model picker's card and keys, for the current AI only (R229): headed load-title
-(02), listing the archived sessions of the AI whose tab it opened on, newest first. Each row is the session's label, as
-the session menu names it (7.16), then load-row's "archived" time in local time. The first row is lit at opening. It is
-not a toolkit dialog: no title bar, no close box, no buttons (R229).
+Load is the selection dialog (7.11), the model picker's card and keys, for the current AI only (R229): headed
+`ui_text.load_title` ("Load Session", 02), listing the archived sessions of the AI whose tab it opened on, newest
+first, one row each by its name alone (no archived timestamp). The first row is lit at opening. It is not a toolkit
+dialog: no title bar, no close box, no buttons (R229).
 
 ```
   .  +==========================================+  .
-  .  ||          Archived sessions             ||  .   heading (Display)
-  .  ||  ( Fix the CI · archived Fri 4 Dec, … ) ||  .   lit row
-  .  ||    Release notes · archived Thu 3 …     ||  .
+  .  ||             Load Session               ||  .   heading (Display, ui_text.load_title)
+  .  ||          ( Fix the CI )                ||  .   lit row
+  .  ||            Release notes               ||  .
   .  +==========================================+  .
 ```
 
-The server sends the list a page at a time: the first as Load opens, the next once the light or the rows shown reach
-the last row held. Until the first page comes the card says load-asking; with no archived session, load-none; while a
-later page comes, load-more under the rows; when the list cannot come, load-failed or load-no-server (02).
+The server sends the list a page at a time: the first as Load opens, the next once the light reaches the last row held.
+Only when the list is known to be empty (`archived_end` and not `archived_failed`) does the card show
+`ui_text.load_empty` ("No archived sessions"); a server that could not answer shows nothing more in the card (the
+window logs it).
 
 **Keys inside.** The selection dialog's (7.11), on the press and never on a repeat: Up / Down move the light one row,
-wrapping past either end of the rows held, and the list scrolls to keep it in view; Command-L again moves it down
-one row, as a picker's own chord does (R229); Enter loads the lit session; Escape
+wrapping at the ends once the whole list is in (`ui_flags.selector_wrap`, shipped `true`; until `archived_end`, Down
+stops at the last row held), and the list scrolls past `message_card.visible_rows` (`10`) to keep the lit row in view;
+Enter loads the lit session; Escape
 backs out with nothing sent (10.11). The wheel scrolls the rows. A click on a row loads it; a press outside the card is
 swallowed. Every other key, typing included, does nothing.
 

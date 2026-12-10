@@ -1470,3 +1470,97 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-05. Source: live, to Rowan's coordinator.
 - Words: "Are there any other dialogs that look like the yuck load dialog. I want these to stop being created. They are gross." / "They do not match the style of nexus." Of Load: "It should just be a standard selection dialog, like with models, and for the current AI only" / "it should scroll and wrap around" / "enter to load, esc cancel. easy."
 - Rule: Every list dialog is the model picker's selection dialog (it scrolls, wraps, Up/Down move, Enter picks, Escape cancels); every question is the one rounded modal; no toolkit dialog (no title bar, no close box, no buttons) is drawn, and a guard test refuses any other. Load is that selection dialog, for the current AI only.
+
+### R230 — A pasted link alone goes in plain
+
+- Date: 2026-12-05. Source: AGENTS.md ("Tabs"); built in `e61514e7`.
+- Words: "OK an exception. When I paste a link, it'd by nice if it weren't quoted...."
+- Rule: Text that is, trimmed of surrounding whitespace, a single link alone on one line goes in plain at the caret without that whitespace (`ui_flags.paste_link_plain`, shipped `true`). A link with words beside it, multiple lines, or multiple links stay quoted.
+
+### R231 — A switch of session is complete in its first frame
+
+- Date: 2026-12-05. Source: AGENTS.md ("Sessions"); built in `e97ae44e`.
+- Words: "sometimes when I switch to another session tab, I see a little bit of a flash as the session updates. It must not do this. The session should be correct right away when I switch to it, the exception being sometimes the session has to load stuff in first, that's OK"
+- Rule: Every way a tab changes session applies the state the window holds at once (`FrameHost::switchSession`), so its first frame shows its transcript, scroll, cursor, bar and bubbles with no empty-page or lost-cursor flash.
+
+### R232 — Session menu Command-Enter and Command-Escape
+
+- Date: 2026-12-05. Source: AGENTS.md ("Sessions"); built in `defaeeef`.
+- Words: "Can you please fix it so that even if i am still holding cmd, enter will select the session from the menu. same for esc"
+- Rule: With the session menu open, Command-Enter picks the lit row exactly as Enter does, and Command-Escape closes the menu exactly as Escape does.
+
+### R233 — Compact top tab strip
+
+- Date: 2026-12-06. Source: commit `fa0780d9`.
+- Words: "Let's try making this more compact vertically. Especially the space above and below the tab names." / "Perrfection."
+- Rule: The shipped tab strip uses `tab_style.height` 52 and `tab_style.tab_height` 42.
+
+### R234 — Knight rider bar capped at two thirds with grey +N overflow pill
+
+- Date: 2026-12-06. Source: AGENTS.md ("Stopping"), `src/scanner_glow.h`; built in `df2dd1a6` and `3e38ba32`.
+- Words: "can you please restrict the knight rider bar to no more than 1/2 width", "bring back the number in the little grey popup to the right", "anytime you have to clip it", then "Please increase the knight rider bar to the 2/3rds matching AI text"
+- Rule: The knight rider bar grows up to two thirds of the row (`ui_style.scanner_share_percent` `66.666667`, matching `transcript_style.reply_width`), clipping lamps with a grey `+N` pill on the right whenever more agents work than fit within that share. While the drawn strip fits beside `ui_style.person_bubble_max_percent` (50% on desktop) it shares its line with the person's bubbles; past half width they stand above it.
+
+### R235 — Peer talk keeps AI prose visible in stock hide mode
+
+- Date: 2026-12-06. Source: AGENTS.md ("AI tabs"); built in `8e89e925`. Words: none verbatim.
+- Rule: Stock `transcript_style.hide_mode.peer_talk` is `"show"`, so incoming bus messages and tool lines hide under `hide_mode.kinds` while the AI's white prose in peer turns stays visible (`"fold"` still hides peer talk completely except a closing question).
+
+### R236 — Out of credits turns blue immediately when trying
+
+- Date: 2026-12-06. Source: AGENTS.md ("AI tabs"); built in `7bbd9d29`. Words: none verbatim.
+- Rule: When a prompt is sent or a turn runs from Out of credits, hide the "Out of credits" bubble and show the blue working cursor immediately from the press; clear sibling sessions on the same account once any turn or lookup proves credits are back.
+
+### R237 — Default per-session max_subagents is 1024
+
+- Date: 2026-12-06. Source: AGENTS.md; built in `d25197c2`.
+- Words: "Please increase all AIs so they can have up to 1024 child agents per-session. OK?"
+- Rule: Every AI defaults to up to 1024 concurrent sub-agents per session (configurable via `ais.json` `max_subagents`, 1 to 1024).
+
+### R238 — Blank line between held messages
+
+- Date: 2026-12-07. Source: AGENTS.md ("Tabs"), `src/model.h`; built in `468d4612`.
+- Words: "I would prefer it if they had a paragraph spacing between them."
+- Rule: Held messages are joined with a blank line (`\n\n`, `kHeldJoin`) in the held bubble and in what is sent, while a message's own line breaks stay as typed.
+
+### R239 — /usage never answers with a wait
+
+- Date: 2026-12-07. Source: AGENTS.md ("Accounts and AIs"); built in `df3a615e`.
+- Words: "that's also not OK" / "as long as it doesn't block me"
+- Rule: `/usage` never prints a wait message; if a reading is held it answers at once, otherwise it answers when the lookup ends (or at 20 s), blocking no subsequent prompt or command.
+
+### R240 — LOCKED: the usage card
+
+- Date: 2026-12-08. Source: AGENTS.md ("AI tabs"); built in `c0691af9` and `6a1a7341`.
+- Words: "It should show only "Usage x% used"" / "Nothing more." / "This usage dialog is *NOT SUBJECT TO CHANGE*" / "The only exception is Claude, where it has Weekly x% and Fable y%" / "and only show fable when fable % is suppled (which is not always)" / "LOCK THIS IN"
+- Rule: `/usage` draws only `Usage x% used` (Claude: `Weekly x% used`, and `Fable y% used` only when supplied), with no title, no failure/wait/context/tokens/cost/API-rate lines, and draws nothing at all when no percentage is known (cause logged only).
+
+### R241 — /new, /terminal, /close, and Command-W on the last session
+
+- Date: 2026-12-08. Source: AGENTS.md ("Sessions"), `policy/rules/client/window.star`; built in `19f67e61` and `885652c2`.
+- Words: "can you please add /new and /terminal as commands in any AI prompt, they simply create a new session in the current AI tab and a terminal tab respectively. /new can take the name as an argument (optionally)." / "please add /close which means close the current AI tab session. When done this way there is no confirm dialog. When you are on the last session for that AI tab, /close becomes /clear OK?" / "Same for if I do cmd-w" / "(but cmd-w always has the confirm, if the session is dirty)"
+- Rule: `/new [name]` creates (and optionally names) a new session; `/terminal` opens a terminal tab; `/close` closes the current session immediately with no confirm, and on the last live session becomes `/clear`. Command-W on the last live session also becomes `/clear`, asking `clear_session` ("Clear {session}?") when dirty and clearing at once when clean.
+
+### R242 — /merge and /close all
+
+- Date: 2026-12-08. Source: AGENTS.md ("Sessions"), `policy/rules/client/window.star`; built in `98c3945c`, `9b0afee5`, `baeaff0d`, `d166f097`.
+- Words: "I am working in lots of tabs, and the work tends to shmear" / "just want to merge them all" / "not n separate summaries, then merged"
+- Rule: `/merge` archives every session of the current AI (waiting for busy ones), interleaves entries by time into one transcript, runs one summary pass on the AI's own harness at the highest ranked model/effort (`merge` config), and opens one merged session with a light-blue "Merging" bubble. `/close all` archives every session and leaves one fresh session with a "Closed all" bubble.
+
+### R243 — Slash commands run on all three send keys
+
+- Date: 2026-12-08. Source: AGENTS.md ("Tabs"), `policy/rules/client/window.star`; built in `bcf3abb4`.
+- Words: "if I go just "/info" and then try to full send cmd-shift-enter, it wont send. please make sure any slash command can do enter, cmd-enter, cmd-shift-enter."
+- Rule: Every slash command runs identically on Enter, Command-Enter, and Command-Shift-Enter (`_slash_command` at the top of `prompt_key`).
+
+### R244 — Tab row Left/Right wrap round the ends
+
+- Date: 2026-12-09. Source: AGENTS.md ("Sessions"), `policy/rules/client/window.star`; built in `b03284ba`.
+- Words: "can you please make it so that the tab menu left/right wraps around selection" / "in all cases, including with menu open"
+- Rule: Command-Left/Right (and plain Left/Right on a focused tab at the strip's end) wrap round the ends of the tab row in all cases, menu open or not (`tab_navigation_wrap` defaults to `true`).
+
+### R245 — The blank slate (/stop all and closing the last session)
+
+- Date: 2026-12-09. Source: AGENTS.md ("Stopping"), `policy/rules/client/window.star`; built in `0cc73abd` and `a4b54248`.
+- Words: "I want to get it back to a blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all tabs are closed."
+- Rule: `/stop all` and closing every session tab of an AI (Command-W or `/close` on the last session) run one server action (`Hub::blankSlate`): every turn ends, queued prompts and ledger declarations are dropped, self-wakes are cancelled, sub-agents and background jobs are stopped, and the cursor goes grey, while other AIs' mail is preserved.
