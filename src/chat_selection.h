@@ -1,5 +1,6 @@
 #pragma once
 
+#include "image_clip.h"
 #include "pr/app_event.h"
 #include "pr/layout_tree.h"
 
@@ -49,8 +50,24 @@ public:
     // cell quotes only itself.
     void quoteAs(PrLayoutNode node, std::string text);
     // What a double-click on a paragraph asked to quote, given once: an AI's block (read by its place) or the text shown.
-    struct Quote { std::optional<Block> block; std::string text; };
+    // A double-click on a reply's image (image) asks for the image itself: the host attaches its original bytes to the
+    // draft, beside what is typed there (issue #1098).
+    struct Quote { std::optional<Block> block; std::string text; std::optional<ClipImage> image; };
     std::optional<Quote> takeQuote();
+    // A reply's image drawn this round (`box`, its picture's frame), in reading order with the paragraphs declared
+    // around it: a double-click (a double tap) on it quotes it, and a selection dragged across it takes it whole
+    // (pieces). True when it is in the selection, to be drawn so.
+    bool image(PrLayoutNode box, ClipImage image);
+    // The image under `point` this round, inside `viewport` (the transcript), if any, and its box.
+    std::optional<ClipImage> imageAt(PrVec2 point, PrLayoutNode viewport, PrLayoutNode* box = nullptr) const;
+    // How an image stands in a plain-text copy (ui_text image_clip_text), set by the view each round.
+    std::string imagePattern = "[Image: {image}]";
+    // The selection in reading order, an image a piece of its own; empty with none.
+    const std::vector<ClipPiece>& pieces() const { return pieces_; }
+    bool spansImage() const;
+    // Set by the host: a copy of a selection that spans an image writes every flavour (image_clip.h) through this,
+    // in place of the text alone. Unset, the text (each image's words in place) is copied as ever.
+    std::function<bool(const std::vector<ClipPiece>&)> copyPieces;
     // C with the copy key (edit_keys.h outputCopyModifiers: Command or Control on a Mac; on a PC keyboard Alt with
     // `macMode`, Control without) copies the selection.
     bool event(const PrAppEvent& event, PrLayoutNode viewport, const std::function<bool(const std::string&)>& copy,
@@ -68,6 +85,11 @@ private:
     std::vector<std::pair<Block, PrLayoutNode>> blocks_;
     std::optional<Block> origin_, tip_;
     std::vector<PrLayoutNode> paragraphs_;
+    // The images this round, each after the paragraphs declared before it (`after` of them).
+    struct Image { PrLayoutNode node; ClipImage image; std::size_t after; };
+    std::vector<Image> images_;
+    std::vector<PrLayoutNode> selectedImages_;   // the image boxes the selection holds
+    std::vector<ClipPiece> pieces_;
     std::vector<std::pair<PrLayoutNode, std::string>> quoteAs_;
     std::vector<Range> ranges_;
     PrLayoutTextPosition anchor_{};

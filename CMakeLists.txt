@@ -661,7 +661,7 @@ target_compile_options(nexus_hitch PRIVATE ${NEXUS_WARNINGS})
 
 # The images a reply names (src/image_check.h, src/reply_images.h): what their bytes are, and the window's record of
 # each one it asked the server for, shown or refused. No OS, no time, no Prax, so the model job builds its trace alone.
-add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp)
+add_library(nexus_reply_images STATIC src/image_check.cpp src/reply_images.cpp src/image_clip.cpp)
 target_include_directories(nexus_reply_images PUBLIC src)
 target_compile_options(nexus_reply_images PRIVATE ${NEXUS_WARNINGS})
 
