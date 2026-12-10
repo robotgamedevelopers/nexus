@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "common/pem_scan.h"
 
 #include <algorithm>
 #include <cctype>
@@ -169,8 +170,17 @@ std::string Redactor::redact(const std::string& input) const {
         out.replace(pos, end - pos, "Bearer [REDACTED]");
         pos += 17;
     }
-    if (out.find("-----BEGIN ") != std::string::npos && out.find("PRIVATE KEY-----") != std::string::npos) {
-        replace_all(out, "PRIVATE KEY-----", "[REDACTED_KEY]-----");
+    pos = 0;
+    constexpr std::string_view kPemRepl = "[REDACTED:PEM_KEY]";
+    while ((pos = out.find("-----BEGIN ", pos)) != std::string::npos) {
+        bool closed = false;
+        const std::size_t n = pem_scan::scan_pem_span(out, pos, closed);
+        if (n > 0) {
+            out.replace(pos, n, kPemRepl);
+            pos += kPemRepl.size();
+        } else {
+            pos += 11;
+        }
     }
     return out;
 }
@@ -179,7 +189,7 @@ bool Redactor::contains_secret_shape(const std::string& input) {
     for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
         if (input.find(pfx) != std::string::npos) return true;
     }
-    if (input.find("PRIVATE KEY-----") != std::string::npos) return true;
+    if (pem_scan::contains_private_key_marker(input)) return true;
     return false;
 }
 
