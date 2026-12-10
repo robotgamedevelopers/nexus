@@ -41,15 +41,41 @@ inline std::size_t next_line_break(std::string_view s, std::size_t from, std::si
     return std::string_view::npos;
 }
 
+// Matches "PRIVATE KEY[ BLOCK]-----" on a single line starting from `from`.
+inline std::size_t find_marker_tail(std::string_view line, std::size_t from = 0) noexcept {
+    std::size_t pos = from;
+    while (pos < line.size()) {
+        const std::size_t pk = line.find("PRIVATE KEY", pos);
+        if (pk == std::string_view::npos) return std::string_view::npos;
+        std::size_t tail = pk + 11;
+        if (line.substr(tail, 6) == " BLOCK") tail += 6;
+        if (line.substr(tail, 5) == "-----") return tail + 5;
+        pos = pk + 11;
+    }
+    return std::string_view::npos;
+}
+
 // Matches "-----BEGIN ... PRIVATE KEY[ BLOCK]-----" or "-----END ... PRIVATE KEY[ BLOCK]-----" on one line.
 inline std::size_t find_marker_end(std::string_view line, std::string_view prefix, bool at_zero = false) noexcept {
     const std::size_t p = at_zero ? (line.substr(0, prefix.size()) == prefix ? 0 : std::string_view::npos) : line.find(prefix);
     if (p == std::string_view::npos) return std::string_view::npos;
-    const std::size_t pk = line.find("PRIVATE KEY", p + prefix.size());
-    if (pk == std::string_view::npos) return std::string_view::npos;
-    std::size_t tail = pk + 11;
-    if (line.substr(tail, 6) == " BLOCK") tail += 6;
-    return (line.substr(tail, 5) == "-----") ? (tail + 5) : std::string_view::npos;
+    return find_marker_tail(line, p + prefix.size());
+}
+
+inline bool contains_private_key_marker(std::string_view s) noexcept {
+    std::size_t p = 0;
+    while (p < s.size()) {
+        std::size_t blen = 0;
+        const std::size_t brk = next_line_break(s, p, blen);
+        const std::string_view line = (brk == std::string_view::npos) ? s.substr(p) : s.substr(p, brk - p);
+        if (find_marker_end(line, "-----BEGIN ") != std::string_view::npos ||
+            find_marker_end(line, "-----END ") != std::string_view::npos ||
+            find_marker_tail(line) != std::string_view::npos) {
+            return true;
+        }
+        p = (brk == std::string_view::npos) ? s.size() : (brk + blen);
+    }
+    return false;
 }
 
 inline bool is_armor_header(std::string_view line) noexcept {
@@ -102,5 +128,90 @@ inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& clos
     }
     return s.size() - pos;
 }
+
+// Streaming PEM/PGP body consumer shared by StreamRedactor (holds up to 16 KiB per line and tracks oversized END lines).
+struct PemStreamState {
+    bool active = false;
+    bool saw_armor = false;
+    bool used_blank = false;
+    bool line_saw_end = false;
+    bool line_oversized = false;
+
+    void enter() noexcept {
+        active = true;
+        saw_armor = false;
+        used_blank = false;
+        line_saw_end = false;
+        line_oversized = false;
+    }
+
+    // Returns true if still inside PEM (caller should wipe `drop_bytes` and wait for more chunks).
+    // Returns false once PEM has exited (caller should wipe `drop_bytes` and continue normal scrubbing).
+    bool consume(std::string_view buf, std::size_t& drop_bytes) noexcept {
+        drop_bytes = 0;
+        while (active) {
+            std::size_t blen = 0;
+            const std::size_t brk = next_line_break(buf, drop_bytes, blen);
+            const std::string_view line = (brk == std::string_view::npos)
+                                              ? buf.substr(drop_bytes)
+                                              : buf.substr(drop_bytes, brk - drop_bytes);
+            const std::size_t eend = line_saw_end ? find_marker_tail(line) : find_marker_end(line, "-----END ");
+            if (eend != std::string_view::npos) {
+                drop_bytes += eend;
+                active = false;
+                line_saw_end = false;
+                line_oversized = false;
+                return false;
+            }
+            if (brk == std::string_view::npos) {
+                if (line.size() > 16384) {
+                    if (line.find("-----END ") != std::string_view::npos) line_saw_end = true;
+                    line_oversized = true;
+                    drop_bytes += (line.size() - 32);
+                }
+                return true;
+            }
+            if (line_oversized) {
+                drop_bytes = brk + blen;
+                line_saw_end = false;
+                line_oversized = false;
+                continue;
+            }
+            if (is_armor_header(line)) {
+                saw_armor = true;
+                used_blank = false;
+                drop_bytes = brk + blen;
+            } else if (line.empty() && saw_armor && !used_blank) {
+                used_blank = true;
+                drop_bytes = brk + blen;
+            } else if (is_base64_line(line)) {
+                saw_armor = false;
+                drop_bytes = brk + blen;
+            } else {
+                active = false;
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // Called at EOF (finish()): sets `drop_bytes` to wipe; returns true if entire buffer was PEM body.
+    bool finish(std::string_view buf, std::size_t& drop_bytes) noexcept {
+        drop_bytes = 0;
+        active = false;
+        const std::size_t eend = line_saw_end ? find_marker_tail(buf) : find_marker_end(buf, "-----END ");
+        line_saw_end = false;
+        line_oversized = false;
+        if (eend != std::string_view::npos) {
+            drop_bytes = eend;
+            return false;
+        }
+        if (line_oversized || is_armor_header(buf) || is_base64_line(buf)) {
+            drop_bytes = buf.size();
+            return true;
+        }
+        return false;
+    }
+};
 
 } // namespace nexus::app::pem_scan

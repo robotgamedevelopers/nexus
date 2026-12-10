@@ -363,42 +363,13 @@ StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {
 StreamRedactor::~StreamRedactor() { wipe_str(buffer_); }
 
 std::string StreamRedactor::feed(std::string_view chunk) {
-    if (in_pem_) {
+    if (pem_.active) {
         buffer_.append(chunk.data(), chunk.size());
         chunk = {};
-        while (in_pem_) {
-            std::size_t blen = 0;
-            const std::size_t brk = pem_scan::next_line_break(buffer_, 0, blen);
-            const std::string_view line = (brk == std::string_view::npos)
-                                              ? std::string_view(buffer_)
-                                              : std::string_view(buffer_.data(), brk);
-            const std::size_t eend = pem_scan::find_marker_end(line, "-----END ");
-            if (eend != std::string_view::npos) {
-                wipe_prefix(buffer_, eend);
-                in_pem_ = false;
-                break;
-            }
-            if (brk == std::string_view::npos) {
-                if (buffer_.size() > 4096) wipe_prefix(buffer_, buffer_.size() - 64);
-                else if (buffer_.size() > 1024 && buffer_.find("-----END ") == std::string::npos) {
-                    wipe_prefix(buffer_, buffer_.size() - 64);
-                }
-                return {};
-            }
-            if (pem_scan::is_armor_header(line)) {
-                pem_saw_armor_ = true;
-                pem_used_blank_ = false;
-                wipe_prefix(buffer_, brk + blen);
-            } else if (line.empty() && pem_saw_armor_ && !pem_used_blank_) {
-                pem_used_blank_ = true;
-                wipe_prefix(buffer_, brk + blen);
-            } else if (pem_scan::is_base64_line(line)) {
-                pem_saw_armor_ = false;
-                wipe_prefix(buffer_, brk + blen);
-            } else {
-                in_pem_ = false;
-            }
-        }
+        std::size_t drop = 0;
+        const bool still_in_pem = pem_.consume(buffer_, drop);
+        wipe_prefix(buffer_, drop);
+        if (still_in_pem) return {};
     }
     if (swallowing_secret_token_) {
         while (!chunk.empty() && is_token_char(static_cast<unsigned char>(chunk.front()))) chunk.remove_prefix(1);
@@ -427,9 +398,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
         pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
     std::string out = redactor_.scrub(slice);
     if (opens_pem) {
-        in_pem_ = true;
-        pem_saw_armor_ = false;
-        pem_used_blank_ = false;
+        pem_.enter();
     } else if (forced && out == slice) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;
@@ -448,15 +417,11 @@ std::string StreamRedactor::feed(std::string_view chunk) {
 
 std::string StreamRedactor::finish() {
     swallowing_secret_token_ = false;
-    if (in_pem_) {
-        in_pem_ = false;
-        const std::size_t eend = pem_scan::find_marker_end(buffer_, "-----END ");
-        if (eend != std::string_view::npos) {
-            wipe_prefix(buffer_, eend);
-        } else if (pem_scan::is_armor_header(buffer_) || pem_scan::is_base64_line(buffer_)) {
-            wipe_str(buffer_);
-            return {};
-        }
+    if (pem_.active) {
+        std::size_t drop = 0;
+        const bool all_pem = pem_.finish(buffer_, drop);
+        wipe_prefix(buffer_, drop);
+        if (all_pem) return {};
     }
     if (buffer_.empty()) return {};
     std::string out = redactor_.scrub(buffer_);

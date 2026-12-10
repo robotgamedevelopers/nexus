@@ -839,7 +839,7 @@ void test_stream_redactor_long_tokens_h14() {
 
     // 15. Line-based END detection where -----END and PRIVATE KEY----- are > 256 bytes apart
     {
-        const std::string huge_label(600, 'X');
+        const std::string huge_label(6144, 'X');
         std::string huge_pem = "h -----BEGIN " + huge_label + " PRIVATE KEY-----\n";
         for (int line = 0; line < 320; ++line) {
             huge_pem.append(64, 'W');
@@ -850,6 +850,8 @@ void test_stream_redactor_long_tokens_h14() {
         CHECK(contains(out, "h "));
         CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
         CHECK(!contains(out, "WWWWWWWWWWWWWWWWWWWW"));
+        CHECK(!contains(out, "PRIVATE KEY-----"));
+        CHECK(!contains(out, "XXXXXXXXXXXXXXXXXXXX"));
         CHECK(contains(out, " after_huge_end"));
     }
 }

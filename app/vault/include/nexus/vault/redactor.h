@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "nexus/vault/types.h"
+#include "common/pem_scan.h"
 
 namespace nexus::app::vault {
 
@@ -81,9 +82,7 @@ private:
     const Redactor& redactor_;
     std::string buffer_;
     bool swallowing_secret_token_ = false;
-    bool in_pem_ = false;
-    bool pem_saw_armor_ = false;
-    bool pem_used_blank_ = false;
+    pem_scan::PemStreamState pem_;
 };
 
 } // namespace nexus::app::vault
