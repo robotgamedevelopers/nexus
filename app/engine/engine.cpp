@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/wall_enforcer.h"
 
 #include "app/starlark/json_lite.h"
 #include "core/crypto/pq_sign.h"
@@ -791,8 +792,15 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     jobs_reserve_store_ = std::make_unique<A2ReserveStore>(*store_);
     ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
     if (Status es = ended_work_->load(); !es.ok()) return es;
+    auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
+    PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
+    wall_enforcer_ = std::move(platform_wall);
+    // Jobs run on the production wall unless a test supplies its own (cfg_.jobs_wall). Note: jobs.network cannot
+    // be granted on the shipped engine yet (cfg_.jobs_caps defaults to nullptr), so allow_network=true fails closed
+    // by default until a production capability policy is wired.
+    jobs::WallEnforcer* job_wall = cfg_.jobs_wall != nullptr ? cfg_.jobs_wall : wall_enforcer_.get();
     job_mgr_ = std::make_unique<jobs::JobManager>(
-        *held_mgr_, *jobs_clock_, *jobs_audit_, jobs_record_store_.get(), nullptr, cfg_.jobs_wall,
+        *held_mgr_, *jobs_clock_, *jobs_audit_, jobs_record_store_.get(), cfg_.jobs_caps, job_wall,
         ended_work_.get(), shared_redactor_.get());
     if (Status js = job_mgr_->adopt_swap(); !js.ok()) return js;
     timer_wheel_ = std::make_unique<jobs::TimerWheel>(*jobs_clock_, *jobs_audit_, jobs_timer_store_.get());
@@ -808,12 +816,23 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     (void)plays_runner_->load();
 
     // A8: Native Drivers Session Manager (persisted in A2 Store)
-    driver_proc_host_ = std::make_unique<drivers::MockProcessHost>();
+    if (cfg_.driver_process_host_override != nullptr) {
+        owned_driver_proc_host_.reset();
+        driver_proc_host_ = cfg_.driver_process_host_override;
+    } else {
+        owned_driver_proc_host_ = drivers::make_os_process_host();
+        driver_proc_host_ = owned_driver_proc_host_.get();
+    }
     const auto drv_st = drivers::DriverSessionManager::open(
         *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_);
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    drivers_->set_wall_wrapper(
+        [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
+                            std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
+        });
     drivers_->set_turn_redactor_factory(
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);
@@ -979,9 +998,13 @@ void UnifiedServerEngine::close() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    if (drivers_) {
+        drivers_->set_wall_wrapper(nullptr);
+    }
     broker_.reset();
     broker_redactor_.reset();
     job_mgr_.reset();
+    wall_enforcer_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
     }

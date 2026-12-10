@@ -76,6 +76,10 @@ public:
     const std::vector<HarnessLaunchSpec>& spawned_specs() const { return spawned_; }
     void inject_crash_all(int sig = 9);
     void enqueue_stdout_all(std::string_view line);
+    // Each live mock driver closes its stdout but keeps running (read_lines then says EOF, poll_exit not exited).
+    void close_stdout_all();
+    // Each live mock driver exits on its own with this status.
+    void exit_all(int code);
 
 private:
     class MockHandle;
