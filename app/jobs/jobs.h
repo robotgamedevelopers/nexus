@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <memory>
 #include <set>
 #include <string>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "held/held.h"
+#include "nexus/vault/redactor.h"
 #include "platform/platform.h"
 
 namespace nexus::app::jobs {
@@ -293,7 +295,9 @@ class JobManager {
 public:
     JobManager(core::held::Manager& held, Clock& clock, AuditLog& audit, JobStore* store = nullptr,
                CapabilityChecker* caps = nullptr, WallEnforcer* wall = nullptr,
-               EndedWorkTracker* ended_work = nullptr);
+               EndedWorkTracker* ended_work = nullptr,
+               const vault::Redactor* redactor = nullptr);
+    ~JobManager();
 
     [[nodiscard]] Status submit(const JobSpec& spec, JobRecord& out);
     [[nodiscard]] Status poll(std::uint64_t job_id, JobRecord& out);
@@ -303,7 +307,7 @@ public:
     [[nodiscard]] Status adopt_swap();
     // Drains all available EOF bytes on lent output handles after exit/cancel or explicit chunk append.
     [[nodiscard]] Status drain_exited_logs(std::uint64_t job_id);
-    Status append_log(std::uint64_t job_id, const std::string& bytes);
+    Status append_log(std::uint64_t job_id, const std::string& bytes, int stream = 0);
     std::string tail_log(std::uint64_t job_id) const;
     std::vector<Handle*> lent_handles(std::uint64_t job_id);
     [[nodiscard]] Status get(std::uint64_t job_id, JobRecord& out) const;
@@ -314,6 +318,7 @@ private:
         JobRecord record;
         LogRing ring;
         std::vector<Handle> lent_handles;  // 0=stdin, 1=stdout, 2=stderr
+        std::array<std::unique_ptr<vault::StreamRedactor>, 3> stream_redactors;
         std::size_t max_drain_bytes = 16u * 1024u * 1024u;
         std::size_t bytes_drained = 0;
     };
@@ -326,12 +331,17 @@ private:
     CapabilityChecker* caps_;
     WallEnforcer* wall_;
     EndedWorkTracker* ended_work_;
+    vault::Redactor default_redactor_;
+    const vault::Redactor* redactor_;
     std::uint64_t next_id_ = 1;
     std::vector<Entry> entries_;
 
     Entry* find(std::uint64_t id);
     const Entry* find(std::uint64_t id) const;
     Status lend_into(Entry& e);
+    const vault::Redactor& active_redactor() const;
+    void write_redacted_bytes(Entry& e, const std::string& bytes, std::size_t stream = 0);
+    void flush_redactor(Entry& e);
     void drain_handles(Entry& e, bool final_drain = true);
     void record_end_line(const Entry& e, EndedOutcome outcome);
 };
