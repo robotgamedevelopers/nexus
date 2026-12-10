@@ -136,8 +136,11 @@ core_tlc(core_tlc_link_epoch_appowned CoreLinkEpoch witnesses/WLinkEpochAppOwned
 core_tlc(core_tlc_link_epoch_store CoreLinkEpoch CoreLinkEpochStore.cfg pass NODEADLOCK)
 core_tlc(core_tlc_link_epoch_oldopen CoreLinkEpoch witnesses/WLinkEpochOldOpen.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
 core_tlc(core_tlc_link_epoch_noadopted CoreLinkEpoch witnesses/WLinkEpochNoAdopted.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
-# The code's residual, held red on purpose: an older copy of a side's own file opens (nothing on disk can tell).
+# The code's residual, held red on purpose: an older copy of a side's own file opens (nothing on disk can tell), so
+# a nonce is sent twice (Stale) and the peer floor goes back, so an old packet is taken in again (StaleFloor).
 core_tlc(core_tlc_link_epoch_stale CoreLinkEpoch witnesses/WLinkEpochStale.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
+core_tlc(core_tlc_link_epoch_stalefloor CoreLinkEpoch witnesses/WLinkEpochStaleFloor.cfg invariant PROPERTY NoReplayAcrossRestart
+         NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_link_epoch_trace_${seed} CoreLinkEpochTrace CoreLinkEpochTrace.cfg pass NODEADLOCK
              WALK core_link_epoch_walk DATA CoreLinkEpochTraceData SEED ${seed} STEPS 200)

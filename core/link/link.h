@@ -205,8 +205,11 @@ public: virtual ~Observer() = default;
 
 // The sequence layout (CoreLinkEpoch.tla models it at a small width with the same arithmetic): below the direction bit,
 // a packet's sequence is its sender's epoch in the high kEpochBits and a counter from 1 in the low kCounterBits.
-// Epochs come from a counter kept on disk that only rises, so no sequence is ever sent twice under one key, by any
-// incarnation of a sender, and a restarted sender's packets are always above everything it sent before (no wrap).
+// Epochs come from a counter kept on disk that only rises, so no sequence is sent twice under one key, by any
+// incarnation of a sender, and a restarted sender's packets are always above everything it sent before (no wrap),
+// except when an older copy of a side's own epoch file is restored: it carries this key's check, so it opens, and that
+// side mints epochs it used again, and its peer floor goes back too, so the peer's old packets can be replayed
+// (CoreLinkEpoch.tla WLinkEpochStale, WLinkEpochStaleFloor; a per-start nonce salt, on the roadmap, answers the first).
 inline constexpr unsigned kEpochBits = 22;
 inline constexpr unsigned kCounterBits = 40;
 inline constexpr std::uint64_t kMaxEpoch = (std::uint64_t{1} << kEpochBits) - 1;
