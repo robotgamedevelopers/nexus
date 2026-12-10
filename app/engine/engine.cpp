@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -112,7 +113,8 @@ bool is_allowed_day1_nova_tool(const std::string& tool) {
 std::string run_day1_nova_cli_bridge(
     const std::string& nova_bin_dir,
     const std::string& tool,
-    const std::vector<std::string>& args) {
+    const std::vector<std::string>& args,
+    std::int64_t deadline_ms) {
     namespace jl = nexus::starlark::detail;
     if (!is_allowed_day1_nova_tool(tool)) {
         return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
@@ -155,19 +157,73 @@ std::string run_day1_nova_cli_bridge(
     if (!sp.ok()) {
         return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
     }
+    const std::int64_t pgid = proc.pid();
 
+    const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
+    constexpr std::size_t kMaxBridgeOutput = 262144u;
     std::string captured;
     char buf[4096];
-    while (captured.size() < 262144u) {
+    bool timed_out = false;
+    bool truncated = false;
+    while (captured.size() < kMaxBridgeOutput) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) {
+            timed_out = true;
+            break;
+        }
+        const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        const int slice_ms = static_cast<int>(std::min<long long>(std::max<long long>(rem, 1), 50));
+        const std::size_t to_read = std::min<std::size_t>(sizeof(buf), kMaxBridgeOutput - captured.size());
         std::size_t got = 0;
-        const Status rs = core::platform::read_some_timeout(out_r, buf, sizeof(buf), 5000, got);
-        if (!rs.ok() || got == 0) break;
+        const Status rs = core::platform::read_some_timeout(out_r, buf, to_read, slice_ms, got);
+        if (rs.code == core::platform::Code::busy) {
+            continue;
+        }
+        if (!rs.ok() || got == 0) {
+            break;
+        }
         captured.append(buf, got);
     }
+    if (captured.size() >= kMaxBridgeOutput) {
+        char probe = 0;
+        std::size_t pgot = 0;
+        const Status ps = core::platform::read_some_timeout(out_r, &probe, 1, 0, pgot);
+        if ((ps.ok() && pgot > 0) || ps.code == core::platform::Code::busy) {
+            truncated = true;
+        }
+    }
     out_r.reset();
+
     core::platform::ExitStatus ex{};
-    (void)proc.wait(ex);
-    return "{\"ok\":" + std::string(ex.code == 0 && !ex.signaled ? "true" : "false") +
+    bool ended = false;
+    while (!ended) {
+        if (!proc.poll(ended, ex).ok() || ended) {
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            timed_out = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    // Always terminate the whole process group on exit — whether the leader exited
+    // (leaving grandchildren in its group), timed out, or poll() errored.
+    if (proc.running()) {
+        (void)proc.kill_group();
+        (void)proc.wait(ex);
+    }
+#if !defined(_WIN32)
+    if (pgid > 0) {
+        (void)::kill(-static_cast<pid_t>(pgid), SIGKILL);
+    }
+#else
+    (void)pgid;
+#endif
+    const bool ok = !timed_out && !ex.signaled && ex.code == 0;
+    return "{\"ok\":" + std::string(ok ? "true" : "false") +
+           ",\"timed_out\":" + std::string(timed_out ? "true" : "false") +
+           ",\"truncated\":" + std::string(truncated ? "true" : "false") +
            ",\"exit_code\":" + std::to_string(ex.code) +
            ",\"bridged_tool\":" + jl::json_escape(tool) +
            ",\"output\":" + jl::json_escape(captured) + "}";
@@ -1038,13 +1094,21 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             return "{\"ok\":false,\"error\":\"day1_bridge_nova_clis disabled\"}";
         }
         const std::string tool = (obj.count("tool") && obj.at("tool").as_string()) ? *obj.at("tool").as_string() : "";
+        if (cfg_.bridge_caps == nullptr || caller_ai.empty() ||
+            !cfg_.bridge_caps->granted(caller_ai, "nova.cli.bridge")) {
+            if (jobs_audit_ != nullptr) {
+                (void)jobs_audit_->record(jobs::AuditKind::capability_refused, caller_ai,
+                                          "nova.cli.bridge", "refused", tool);
+            }
+            return "{\"ok\":false,\"error\":\"nova.cli.bridge requires nova.cli.bridge capability\"}";
+        }
         std::vector<std::string> bargs;
         if (obj.count("args") && obj.at("args").as_array()) {
             for (const auto& av : *obj.at("args").as_array()) {
                 if (av.as_string()) bargs.push_back(*av.as_string());
             }
         }
-        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs);
+        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs, cfg_.bridge_deadline_ms);
     }
     if (op == "starlark.call") {
         (void)reload_starlark_if_changed();
@@ -1410,9 +1474,6 @@ public:
             core::interface::Channel reply = ch;
             return host_.send_channel(conn_, reply);
         }
-        if (ch.name == "nexus.debug.crash") {
-            std::_Exit(137);
-        }
         if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
             const std::string req_str(reinterpret_cast<const char*>(ch.payload.data()), ch.payload.size());
             const std::string resp_str = eng_.handle_rpc("emma", req_str);
@@ -1491,9 +1552,6 @@ public:
         if (ch.name == "echo") {
             core::interface::Channel reply = ch;
             return host_.send_channel(conn_, reply);
-        }
-        if (ch.name == "nexus.debug.crash") {
-            std::_Exit(137);
         }
         if (ch.name == "nexus.window.render") {
             std::vector<std::uint8_t> rgba;
