@@ -67,6 +67,27 @@ if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_test")
     set_tests_properties(app_edges_identity_test PROPERTIES TIMEOUT 60)
 
+    # Differential functional test against real git (POSIX: it spawns git with posix_spawn). Per pull request a
+    # sample; the nightly runs 100k cases.
+    if(NOT WIN32)
+        find_package(Threads REQUIRED)
+        find_program(NEXUS_EDGES_DIFF_GIT git)
+        if(NOT NEXUS_EDGES_DIFF_GIT)
+            set(NEXUS_EDGES_DIFF_GIT "/git-not-found")
+        endif()
+        add_executable(app_edges_identity_diff tests/commit_identity_diff.cpp)
+        target_link_libraries(app_edges_identity_diff PRIVATE nexus_app_edges Threads::Threads)
+        target_compile_options(app_edges_identity_diff PRIVATE ${edges_warnings})
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
+        add_test(NAME app_edges_identity_diff COMMAND app_edges_identity_diff "${NEXUS_EDGES_DIFF_GIT}" 3000 20261210 4
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
+        set_tests_properties(app_edges_identity_diff PROPERTIES TIMEOUT 90 LABELS functional)
+        add_test(NAME app_edges_identity_diff_100k
+                 COMMAND app_edges_identity_diff "${NEXUS_EDGES_DIFF_GIT}" 100000 20261211 8
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
+        set_tests_properties(app_edges_identity_diff_100k PROPERTIES TIMEOUT 3600 LABELS nightly)
+    endif()
+
     add_executable(app_edges_walk tests/edges_walk.cpp)
     target_link_libraries(app_edges_walk PRIVATE nexus_app_edges)
     target_include_directories(app_edges_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")

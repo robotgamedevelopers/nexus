@@ -14,11 +14,14 @@
 //   - The header must hold exactly one author and one committer line, each `Name <email> <seconds> <+|-hhmm>`, no NUL
 //     anywhere, and no `encoding` other than none or UTF-8.
 //   - Co-authored-by lines are returned too, raw and parsed: every line of the message whose key is Co-authored-by (any
-//     case), not only git's last trailer paragraph, since over-matching is safe for a guard; a following line that
-//     starts with SP or HT is joined onto it exactly as git's unfold_value does.
-//   - The guard's rule (names_guarded_address) compares in identity_match_form: ASCII lower case, every whitespace
-//     byte removed. Author and committer emails must differ from each guarded address; a Co-authored-by value must
-//     not contain one anywhere. The same rule is in tools/config/guard.go and nova-fleet's commit guard.
+//     case), not only git's last trailer paragraph, since over-matching is safe for a guard. A following line whose
+//     first byte is a git space (SP, HT or CR: git's sane_ctype; trailer.c:1010 in git 2.53.0) is joined onto it
+//     exactly as git's unfold_value does, so the value is the one git's trailer parser reports.
+//   - The push guard's rule (names_guarded_address) compares in identity_match_form: ASCII lower case, every byte
+//     0x00-0x20 and 0x7f removed. Author and committer emails must differ from each guarded address; a Co-authored-by
+//     value must not contain one anywhere. A GitHub noreply entry (login@users.noreply.github.com, with or without an
+//     "<id>+") stands for the login and matches both forms. This rule is app/edges' own: the fleet's commit guards
+//     (tools/config/guard.go, nova-fleet) are separate code and are being brought level separately.
 //
 // Any departure refuses with Code::invalid; the caller learns nothing it could mistake for a clean read.
 #pragma once
@@ -67,8 +70,8 @@ struct CommitIdentity {
 [[nodiscard]] Status parse_cat_file_batch(const std::vector<std::string>& shas, std::string_view stream,
                                           std::vector<CommitIdentity>& out);
 
-// ASCII lower case with every whitespace byte (SP, HT, LF, VT, FF, CR) removed: the form guarded addresses are matched
-// in, so no fold, blank or case can split an address.
+// ASCII lower case with every byte 0x00-0x20 and 0x7f removed: the form guarded addresses are matched in, so no fold,
+// blank, control byte or case can split an address.
 [[nodiscard]] std::string identity_match_form(std::string_view s);
 
 // True when id names one of guarded: author or committer email equal to it, or any Co-authored-by value containing
@@ -93,9 +96,10 @@ struct CommitIdentityRunner {
 
 // Runs `git --git-dir=<store_dir> <args>` (stdin /dev/null) with its stdout written to a file in store_dir, never the
 // job's log ring, and returns those bytes whole. For any engine read whose output has no size bound (ref listings).
+// stdin_bytes, when not empty, is written to a file in store_dir and given to git as its standard input.
 [[nodiscard]] Status run_git_capture(const CommitIdentityRunner& runner, const std::string& store_dir,
                                      const std::string& op, const std::vector<std::string>& args,
-                                     std::string& out_bytes);
+                                     std::string& out_bytes, const std::string& stdin_bytes = {});
 
 // Reads the identities of exactly these commits from the GIT_DIR store_dir (which must be writable by the job: the
 // request and answer files live there for the duration of the call).
