@@ -1925,6 +1925,27 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
     CHECK(store->close().is_ok());
 }
 
+void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
+    // The AI half of vault/<ai>/<account> takes the AI name rule (app/common/ai_name.h): names Windows would alter or
+    // alias, and ':' (outside the AI name character set), are refused; the account and key keep their own rule.
+    for (const char* bad : {"con", "NUL", "aux.txt", "com1", "lpt0", "emma.", "emma ", "emma~1", "em:ma", "-emma",
+                            ".emma"}) {
+        SecretDialogController dlg;
+        CHECK(!dlg.open_user_prompt(1, bad, "default", "KEY").is_ok());
+        CHECK(!dlg.is_open());
+    }
+    for (const char* good : {"emma", "rowan", "console", "com10", "e.mma", "aux-2"}) {
+        SecretDialogController dlg;
+        CHECK(dlg.open_user_prompt(1, good, "default", "KEY").is_ok());
+        CHECK(dlg.is_open());
+    }
+    {
+        // ':' stays allowed in the account and key segments, which are not AI names.
+        SecretDialogController dlg;
+        CHECK(dlg.open_user_prompt(1, "emma", "acct:1", "KEY:A").is_ok());
+    }
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1935,6 +1956,7 @@ int main() {
     test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner();
     test_window_handover_roundtrip_and_crc_corruption();
     test_r240_r241_secrets_dialog();
+    test_secret_dialog_ai_name_takes_the_shared_ai_name_rule();
     test_r242_ai_opened_named_session();
     test_r243_streaming_command_ordering();
     test_r244_antigravity_usage_reporting();

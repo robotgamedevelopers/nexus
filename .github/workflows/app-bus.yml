@@ -31,6 +31,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/bus
+            app/common
             .github
       - name: Configure and build app/bus
         env:
@@ -56,6 +57,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/bus
+            app/common
             .github
       - name: Configure and build app/bus
         run: |
@@ -85,6 +87,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/bus
+            app/common
             .github
       - name: Configure and build app/bus
         env:

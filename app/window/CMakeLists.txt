@@ -49,6 +49,8 @@ add_library(nexus_app_window STATIC
     window_shell.cpp
 )
 target_include_directories(nexus_app_window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
+target_include_directories(nexus_app_window PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_window PUBLIC nexus_app_sync)
 target_compile_options(nexus_app_window PRIVATE ${app_window_warnings})
 

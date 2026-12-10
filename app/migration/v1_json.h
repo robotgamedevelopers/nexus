@@ -47,7 +47,11 @@ struct JsonValue {
 [[nodiscard]] Status parse_json(std::string_view text, JsonValue& out, bool reject_duplicate_keys = false);
 std::string encode_json_canonical(const JsonValue& v);
 
+// v1's identifier rule, shared by account, instance, sprint stream and card IDs as well as AI names.
 [[nodiscard]] bool is_v1_name(std::string_view name) noexcept;
+// An AI name, which becomes a v2 directory (<state_dir>/work/<ai>, vault/<ai>/...): v1's identifier rule plus the AI
+// name rule the bus, broker and wall spec share (app/common/ai_name.h). On refusal, *why says which rule.
+[[nodiscard]] bool is_v1_ai_name(std::string_view name, std::string* why = nullptr);
 [[nodiscard]] bool is_v1_provider(std::string_view provider) noexcept;
 [[nodiscard]] bool is_v1_machine(std::string_view machine) noexcept;
 [[nodiscard]] bool is_v1_abs_dir(std::string_view dir) noexcept;
