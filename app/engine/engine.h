@@ -48,6 +48,8 @@ struct EngineConfig {
     std::string nova_bin_dir;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
+    // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
+    bus::Clock* clock_override = nullptr;
     float scale = 1.0f;
 };
 
@@ -154,7 +156,8 @@ private:
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
-    std::unique_ptr<bus::ManualClock> bus_clock_;
+    std::unique_ptr<bus::Clock> owned_clock_;
+    bus::Clock* bus_clock_ = nullptr;
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
@@ -168,7 +171,6 @@ private:
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
-    std::int64_t game_now_ms_ = 1796000000000LL;
 };
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).

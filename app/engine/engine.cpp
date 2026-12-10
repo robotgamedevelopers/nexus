@@ -575,7 +575,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
-    bus_clock_ = std::make_unique<bus::ManualClock>(1796000000000ULL);
+    if (cfg_.clock_override != nullptr) {
+        owned_clock_.reset();
+        bus_clock_ = cfg_.clock_override;
+    } else {
+        owned_clock_ = std::make_unique<bus::SystemClock>();
+        bus_clock_ = owned_clock_.get();
+    }
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
@@ -970,8 +976,8 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "jobs_now_ms") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
-        out_json = std::to_string(game_now_ms_ % 1000000000LL);
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        out_json = std::to_string(now % 1000000000ULL);
         return true;
     }
 

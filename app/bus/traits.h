@@ -5,6 +5,7 @@
 #include "types.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -30,6 +31,15 @@ public:
 
 private:
     std::atomic<std::uint64_t> now_;
+};
+
+class SystemClock final : public Clock {
+public:
+    std::uint64_t now_ms() const override {
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        return ms > 0 ? static_cast<std::uint64_t>(ms) : 0ULL;
+    }
 };
 
 struct ScanFinding {
