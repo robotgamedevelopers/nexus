@@ -357,6 +357,19 @@ bool CapabilityHost::validate_key_locked(const std::string& key, std::string& er
 void CapabilityHost::record_audit_locked(
     const std::string& cap, bool allowed, const std::string& summary) {
     ++seq_;
+    if (audits_.size() >= kMaxAuditEntries) {
+        audits_.pop_front();
+        ++dropped_audits_;
+        if (dropped_audits_ == 1 || (dropped_audits_ % kMaxAuditEntries) == 0) {
+            const uint64_t first_seq = audits_.empty() ? seq_ : audits_.front().seq;
+            std::fprintf(stderr,
+                         "nexus starlark: CapabilityHost audit_log evicted oldest entries "
+                         "(dropped=%llu, cap=%zu, first_retained_seq=%llu)\n",
+                         static_cast<unsigned long long>(dropped_audits_),
+                         kMaxAuditEntries,
+                         static_cast<unsigned long long>(first_seq));
+        }
+    }
     audits_.push_back(AuditEntry{seq_, cap, allowed, summary});
 }
 
@@ -671,7 +684,12 @@ bool CapabilityHost::dispatch(
             }
             ++secret_seq_;
             std::string handle = format_handle(secret_seq_, *id);
+            while (secret_handles_.size() >= kMaxSecretHandles && !secret_handle_order_.empty()) {
+                secret_handles_.erase(secret_handle_order_.front());
+                secret_handle_order_.pop_front();
+            }
             secret_handles_[handle] = *id;
+            secret_handle_order_.push_back(handle);
             // Never return sec_it->second.raw_value across the Starlark boundary.
             out = "{\"handle\":" + detail::json_escape(handle) +
                   ",\"scope\":" + detail::json_escape(sec_it->second.scope) + "}";
@@ -701,7 +719,18 @@ bool CapabilityHost::dispatch(
             if (!contains_secret_ref_handles(payload, secret_handles_, bad_handle)) {
                 return fail_cap("job_request rejected unknown SecretRef handle '" + bad_handle + "'");
             }
-            uint64_t job_seq = jobs_.size() + 1;
+            const uint64_t job_seq = ++job_seq_;
+            if (jobs_.size() >= kMaxJobSubmissions) {
+                jobs_.pop_front();
+                ++dropped_jobs_;
+                if (dropped_jobs_ == 1 || (dropped_jobs_ % kMaxJobSubmissions) == 0) {
+                    std::fprintf(stderr,
+                                 "nexus starlark: CapabilityHost jobs evicted oldest entries "
+                                 "(dropped=%llu, cap=%zu)\n",
+                                 static_cast<unsigned long long>(dropped_jobs_),
+                                 kMaxJobSubmissions);
+                }
+            }
             jobs_.push_back(JobSubmission{job_seq, *kind, detail::json_dump(payload)});
             out = "{\"accepted\":true,\"seq\":" + std::to_string(job_seq) +
                   ",\"kind\":" + detail::json_escape(*kind) + "}";
@@ -726,8 +755,19 @@ bool CapabilityHost::dispatch(
             if (!fields.is_object()) {
                 return fail_cap("trace_emit 'fields' must be a dict/object");
             }
-            uint64_t tseq = traces_.size() + 1;
+            const uint64_t tseq = ++trace_seq_;
             emitted = TraceRecord{tseq, *action, detail::json_dump(fields)};
+            if (traces_.size() >= kMaxTraceRecords) {
+                traces_.pop_front();
+                ++dropped_traces_;
+                if (dropped_traces_ == 1 || (dropped_traces_ % kMaxTraceRecords) == 0) {
+                    std::fprintf(stderr,
+                                 "nexus starlark: CapabilityHost traces evicted oldest entries "
+                                 "(dropped=%llu, cap=%zu)\n",
+                                 static_cast<unsigned long long>(dropped_traces_),
+                                 kMaxTraceRecords);
+                }
+            }
             traces_.push_back(emitted);
             sink_copy = trace_sink_;
             emit_sink = static_cast<bool>(sink_copy);
@@ -767,8 +807,14 @@ void CapabilityHost::reset_dry_run_state() {
     }
     seq_ = 0;
     secret_seq_ = 0;
+    job_seq_ = 0;
+    trace_seq_ = 0;
+    dropped_audits_ = 0;
+    dropped_traces_ = 0;
+    dropped_jobs_ = 0;
     kv_.clear();
     secret_handles_.clear();
+    secret_handle_order_.clear();
     jobs_.clear();
     traces_.clear();
     audits_.clear();
@@ -785,14 +831,19 @@ std::unique_ptr<CapabilityHost> CapabilityHost::make_dry_run_sandbox() const {
     return sandbox;
 }
 
-std::vector<AuditEntry> CapabilityHost::audit_log() const {
+std::vector<AuditEntry> CapabilityHost::audit_log(
+    uint64_t* out_dropped, uint64_t* out_first_retained_seq) const {
     std::lock_guard<std::mutex> lock(mu_);
-    return audits_;
+    if (out_dropped) *out_dropped = dropped_audits_;
+    if (out_first_retained_seq) {
+        *out_first_retained_seq = audits_.empty() ? 0u : audits_.front().seq;
+    }
+    return std::vector<AuditEntry>(audits_.begin(), audits_.end());
 }
 
 std::vector<TraceRecord> CapabilityHost::trace_records() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return traces_;
+    return std::vector<TraceRecord>(traces_.begin(), traces_.end());
 }
 
 std::string CapabilityHost::trace_ndjson() const {
@@ -807,12 +858,37 @@ std::string CapabilityHost::trace_ndjson() const {
 
 std::vector<JobSubmission> CapabilityHost::jobs() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return jobs_;
+    return std::vector<JobSubmission>(jobs_.begin(), jobs_.end());
 }
 
 size_t CapabilityHost::audit_count() const {
     std::lock_guard<std::mutex> lock(mu_);
     return audits_.size();
+}
+
+RetentionStats CapabilityHost::retention_stats() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    RetentionStats st{};
+    st.dropped_audits = dropped_audits_;
+    st.dropped_traces = dropped_traces_;
+    st.dropped_jobs = dropped_jobs_;
+    st.audit_first_retained_seq = audits_.empty() ? 0u : audits_.front().seq;
+    return st;
+}
+
+uint64_t CapabilityHost::dropped_audits() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dropped_audits_;
+}
+
+uint64_t CapabilityHost::dropped_traces() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dropped_traces_;
+}
+
+uint64_t CapabilityHost::dropped_jobs() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dropped_jobs_;
 }
 
 // ---------------------------------------------------------------------------
