@@ -147,7 +147,9 @@ int main(int argc, char** argv) {
     dir.broker_agent_socket = "/tmp/nexus-agent.sock";
     {
         std::error_code ec;
-        const auto p = std::filesystem::temp_directory_path(ec) / "nexus-broker-walk-gh-0700";
+        // In the working directory, which tlc.cmake gives each trace test of its own (WORK/walk): a fixed
+        // temp path was shared by every seed and the faulty run, which removed it under one another under ctest -j.
+        const auto p = (std::filesystem::current_path(ec) / "broker_walk_gh_0700").lexically_normal();
         std::filesystem::remove_all(p, ec);
         std::filesystem::create_directories(p, ec);
 #if !defined(_WIN32)

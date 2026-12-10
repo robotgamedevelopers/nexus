@@ -66,6 +66,9 @@ possible in Starlark.
 | (d) Durable ended-work driver job-tree notices (Core L5, A2, A6, A8): track spawned driver job trees (sparing setsid daemons and nexus itself), verify PID start times, and emit durable [nexus: notice ended-work-<n>] lines confirmed at turn ack (EndedWork.tla, 0xAE) | ❌ |
 | (d) Antigravity C++ driver parity (A8): isolated "useG1Credits": true, --gemini-dir <home>/.gemini --cli_dir_name=., accountHasFallbackCredits, and 24h model/effort cache | ❌ |
 | (b) Wall and broker parity through v1.0.35 (A5, A7, S2): wallFloor (SEC-09), codex_socket_root (~/.nexus/git), nexus_ssh automatic nexus_own ledger declare/release, --read-dir/--write-dir/--keep-out/--deny-write across all drivers, Linux --dial-fd, SSH_AUTH_SOCK strip, ssh_stand_ins, primary push guard, GitHub SEC-02 blocks, cairn SEC-01, per-AI TMPDIR, and unbounded timeoutSeconds | ❌ |
+| (b) A walled driver's UDP is name resolution only: today it reaches any host and port over UDP, local and LAN services included, and takes inbound datagrams; resolve over TCP 53 (RES_OPTIONS=use-vc) or through a resolver in a network namespace (A5) (#1270) | ❌ |
+| (b) A walled driver's extra TCP ports (SessionConfig::net_tcp) come only from operator-owned config, never from anything the AI writes, and the ports the nexus server itself listens on (Postgres, the bus) are refused (A5) (#1270) | ❌ |
+| (b) deny_write that hostile names and symlink swaps cannot fool: a safe Linux design replacing the refusal at start being added in #1270 (open), and the macOS rename-an-ancestor gap v1 shares closed or documented (A5) (#1270) | ❌ |
 | (d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json | ❌ |
 | (d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098, #1075, #1076; A10, A11, S3 — exact behaviour follows v1 #1298, which adds a 1 s long press to copy on touch screens and a copy that plays the tab bloop and flashes the image white) (v1 #1298) | ❌ |
 | (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ❌ |
@@ -633,6 +636,7 @@ Nexus fleet management owns the resource inventory, tags, discovery queries, res
 | Design the Nexus fleet management resource model for CI, workers, AI sessions and GPU jobs | ❌ |
 | Find fleet resources matching all requested tags and capacity requirements | ❌ |
 | Build and enforce fleet admission before porting Sprint | ❌ |
+| A GPU lock as a fleet resource: a GPU slot in each host's reservation ledger (nexus_reserve and nova-reserve, app/jobs), not a new mechanism; machine-wide across every login, AI and shell, not per login session; leased through nexus, its holder (AI, session, what it runs, since when) shown in who and fleet status; released crash-safe, when its holder's process ends or its lease runs out. From Patrick's tools/gpulock, robotgamedevelopers/nova-stella PR #45 (https://github.com/robotgamedevelopers/nova-stella/pull/45) | ❌ |
 | Use fleet discovery and reservations directly with no active sprint | ❌ |
 | Show AI activity and fleet capacity as the primary dashboard when no sprint is active | ❌ |
 | Port Sprint from the v3 design branches onto the working resource model | ❌ |

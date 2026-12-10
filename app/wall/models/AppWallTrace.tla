@@ -13,6 +13,7 @@ Step(r) ==
     CASE r.op = "select_seat" -> SelectSeat(r.seat)
       [] r.op = "plan_wall"   -> PlanWall(r.reqR, r.reqW, r.wantNetDeny, r.allow22, r.unwalled)
       [] r.op = "preflight"   -> Preflight(r.walksRoot, r.hasSecret)
+      [] r.op = "request_provider" -> RequestProvider
       [] r.op = "spawn"       -> Spawn
       [] r.op = "child_read"  -> ChildAttemptRead(r.path)
       [] r.op = "child_write" -> ChildAttemptWrite(r.path)
@@ -41,4 +42,5 @@ Matches == LET r == Trace[cursor] IN
     /\ envOrArgvHasSecret = r.envOrArgvHasSecret
     /\ childReadReached = r.childReadReached
     /\ childWriteReached = r.childWriteReached
+    /\ wantsProvider = r.wantsProvider
 =============================================================================

@@ -121,6 +121,7 @@ jobs:
           $caches = "$root\$runner"
           $build = "$caches\build-views-$env:COMPILER"
           $cargoTarget = "$caches\cargo-target-views-$env:COMPILER"
+          & ./.github/msvc-stale-build-dir.ps1 $build
           New-Item -ItemType Directory -Force -Path $build, $cargoTarget | Out-Null
           # Rust and the crates are on the machine already (cache-warm.yml windows-rust); nothing is fetched here.
           & ./.github/windows-rust.ps1 -Mode check

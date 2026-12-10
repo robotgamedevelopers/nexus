@@ -216,14 +216,48 @@ std::string shell_quote_posix(const std::string& arg) {
     return out;
 }
 
+namespace {
+
+// Puts a relative path or PATHS pattern in the form the matcher compares: leading "./" segments dropped.
+// Answers false when the matcher cannot honour what is left, so it matches nothing and the caller refuses
+// it rather than guess what it was meant to name:
+//   - an unsafe path (see is_safe_rel_path);
+//   - one empty or rooted once its "./" are dropped ("", "./", "././", "/", ".//x");
+//   - one with an empty or "." segment inside it ("dir//", "a//b", "a/./b/", "a/."), which no path git
+//     reports can match. A single trailing "/" (a directory pattern, "dir/") is the one empty segment kept.
+bool normalize_rel_for_match(const std::string& raw, std::string& out) {
+    out.clear();
+    if (!is_safe_rel_path(raw)) return false;
+    std::size_t i = 0;
+    while (raw.size() - i >= 2 && raw[i] == '.' && raw[i + 1] == '/') i += 2;
+    if (i == raw.size() || raw[i] == '/') return false;
+    std::size_t seg = i;
+    while (seg < raw.size()) {
+        std::size_t slash = raw.find('/', seg);
+        if (slash == std::string::npos) slash = raw.size();
+        const std::size_t len = slash - seg;
+        if (len == 0 && slash != raw.size()) return false;  // "//" inside
+        if (len == 1 && raw[seg] == '.') return false;       // "/./" inside, or a trailing "/."
+        if (slash == raw.size()) break;
+        seg = slash + 1;
+    }
+    out.assign(raw, i, std::string::npos);
+    return true;
+}
+
+}  // namespace
+
+bool is_usable_allowed_pattern(const std::string& pattern) {
+    std::string norm;
+    return normalize_rel_for_match(pattern, norm);
+}
+
 bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed) {
-    if (!is_safe_rel_path(rel_path)) return false;
-    std::string norm = rel_path;
-    while (norm.size() >= 2 && norm[0] == '.' && norm[1] == '/') norm.erase(0, 2);
+    std::string norm;
+    if (!normalize_rel_for_match(rel_path, norm)) return false;
+    std::string pat;
     for (const std::string& raw : allowed) {
-        if (raw.empty() || !is_safe_rel_path(raw)) continue;
-        std::string pat = raw;
-        while (pat.size() >= 2 && pat[0] == '.' && pat[1] == '/') pat.erase(0, 2);
+        if (!normalize_rel_for_match(raw, pat)) continue;
         if (pat.back() == '/') {
             if (norm.size() >= pat.size() && norm.compare(0, pat.size(), pat) == 0) return true;
         } else if (pat.find('*') != std::string::npos) {
@@ -265,10 +299,12 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
     // Drain stdout and stderr pipes simultaneously inside the deadline loop using non-blocking
     // reads + bounded poll so neither a hanging child nor a large stderr burst can deadlock or
     // overshoot deadline_seconds.
-    auto handles = jobs.lent_handles(rec.id);
-    std::vector<bool> open(handles.size(), false);
-    for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-        open[idx] = (handles[idx] != nullptr && handles[idx]->valid());
+    // Only the job's stdout and stderr, chosen by channel name: never stdin, never the wall plan memfd the walled
+    // child reads with --plan-fd (the engine's copy is closed at lend, and is not among the outputs anyway).
+    const auto outputs = jobs.output_handles(rec.id);
+    std::vector<bool> open(outputs.size(), false);
+    for (std::size_t k = 0; k < outputs.size(); ++k) {
+        open[k] = (outputs[k].handle != nullptr && outputs[k].handle->valid());
     }
 
     const std::int64_t start = clock.now_seconds();
@@ -303,20 +339,20 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         bool any_progress = false;
         for (int round = 0; round < 16; ++round) {
             bool round_progress = false;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (!open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (!open[k]) {
                     continue;
                 }
                 std::size_t got = 0;
-                const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, 0, got);
+                const Status rs = core::platform::read_some_timeout(*outputs[k].handle, buf, sizeof buf, 0, got);
                 if (rs.ok() && got > 0) {
-                    (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
+                    (void)jobs.append_log(rec.id, std::string(buf, got), outputs[k].stream);
                     round_progress = true;
                     any_progress = true;
                 } else if (rs.ok() && got == 0) {
-                    open[idx] = false;
+                    open[k] = false;
                 } else if (rs.code != Code::busy) {
-                    open[idx] = false;
+                    open[k] = false;
                 }
             }
             if (!round_progress || deadline_expired()) {
@@ -350,10 +386,10 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             }
 #if !defined(_WIN32)
             std::vector<struct pollfd> pfds;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (open[k]) {
                     struct pollfd pfd{};
-                    pfd.fd = static_cast<int>(handles[idx]->get());
+                    pfd.fd = static_cast<int>(outputs[k].handle->get());
                     pfd.events = POLLIN;
                     pfds.push_back(pfd);
                 }
@@ -365,16 +401,17 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             }
 #else
             bool waited = false;
-            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-                if (open[idx]) {
+            for (std::size_t k = 0; k < outputs.size(); ++k) {
+                if (open[k]) {
                     std::size_t got = 0;
-                    const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, wait_ms, got);
+                    const Status rs =
+                        core::platform::read_some_timeout(*outputs[k].handle, buf, sizeof buf, wait_ms, got);
                     if (rs.ok() && got > 0) {
-                        (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
+                        (void)jobs.append_log(rec.id, std::string(buf, got), outputs[k].stream);
                     } else if (rs.ok() && got == 0) {
-                        open[idx] = false;
+                        open[k] = false;
                     } else if (rs.code != Code::busy) {
-                        open[idx] = false;
+                        open[k] = false;
                     }
                     waited = true;
                     break;

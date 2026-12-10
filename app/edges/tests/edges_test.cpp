@@ -4,6 +4,7 @@
 // BenchWorker (ReservePool + isolated worktree + wall + PATHS confinement), and pinned PlaysRunner (S5 JSON
 // inventory, PQ SSH args, clean git check, --check mode, runId idempotency, cancel). Zero sleep calls.
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <thread>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include "edges/edges.h"
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -60,6 +62,34 @@ public:
         return Status{};
     }
 };
+
+#if !defined(_WIN32)
+// A wall like PlatformWallEnforcer on Linux: a fourth channel, "wall-plan", at child fd 3, whose held copy and child
+// copy share one open file description (a pipe holding the plan), so a reader of the held copy eats the child's plan.
+class PlanChannelWall final : public WallEnforcer {
+public:
+    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALL=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+        int p[2] = {-1, -1};
+        if (::pipe(p) != 0) return Status{Code::os, errno, "pipe"};
+        const char plan[] = "PLAN-BYTES-42\n";
+        const bool wrote = ::write(p[1], plan, sizeof plan - 1) == static_cast<ssize_t>(sizeof plan - 1);
+        ::close(p[1]);
+        const int held_copy = ::fcntl(p[0], F_DUPFD_CLOEXEC, 3);
+        (void)::fcntl(p[0], F_SETFD, FD_CLOEXEC);
+        if (!wrote || held_copy < 0) {
+            ::close(p[0]);
+            if (held_copy >= 0) ::close(held_copy);
+            return Status{Code::os, errno, "plan pipe"};
+        }
+        req.channels.push_back({{3}, std::string(kWallPlanChannel), nexus::core::platform::Handle(held_copy),
+                                nexus::core::platform::Handle(p[0])});
+        return Status{};
+    }
+};
+#endif
 
 std::string find_pinned(const std::vector<const char*>& candidates) {
     for (const char* p : candidates) {
@@ -161,6 +191,26 @@ int run_builtin_helper(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::seconds(4));
         return 0;
     }
+#if !defined(_WIN32)
+    if (mode == "plan-after-flood") {
+        // Writes 1 MiB to stdout first. The write cannot finish until run_walled_command has drained most of it,
+        // round after round, so the drain has run many times before this child reads its plan from fd 3. Exit 0
+        // only if the plan arrived whole.
+        const std::string chunk(4096, 'F');
+        for (int i = 0; i < 256; ++i) (void)std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+        std::fflush(stdout);
+        std::string plan;
+        char buf[256];
+        for (;;) {
+            const ssize_t n = ::read(3, buf, sizeof buf);
+            if (n <= 0) break;
+            plan.append(buf, static_cast<std::size_t>(n));
+        }
+        std::printf("\nplan-ok=%s\n", plan == "PLAN-BYTES-42\n" ? "yes" : "no");
+        std::fflush(stdout);
+        return plan == "PLAN-BYTES-42\n" ? 0 : 3;
+    }
+#endif
     if (mode == "stderr-flood") {
         // Write 512 KiB to stderr (exceeds POSIX pipe buffer) while stdout remains open,
         // then write a marker to stdout and exit.
@@ -404,6 +454,65 @@ void pq_crypto_and_redactor() {
     CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges/"}));
     CHECK(!path_matches_allowed_patterns("core/held/held.cpp", {"app/edges/"}));
     CHECK(!path_matches_allowed_patterns("../secret.txt", {"app/edges/", "*.txt"}));
+}
+
+void allowed_paths_empty_and_edge_cases() {
+    phase("allowed_paths_empty_and_edge_cases");
+    // libFuzzer input base64 0nUuLw== (bytes d2 75 2e 2f): the fuzz target splits it into path "\xd2u" and
+    // pattern "./", which used to normalize to "" and reach pat.back() on an empty string.
+    const std::string fuzz_in = "\xd2u./";
+    const std::size_t half = fuzz_in.size() / 2;
+    CHECK(!path_matches_allowed_patterns(fuzz_in.substr(0, half), {fuzz_in.substr(half), "app/**"}));
+    CHECK(!path_matches_allowed_patterns(fuzz_in.substr(0, half), {fuzz_in.substr(half)}));
+
+    // An empty pattern, or one that is empty or rooted once "./" is dropped, matches nothing: never "everything".
+    for (const char* pat : {"", "./", "././", "./././", "/", "//", ".//", "././/x", "/app/edges/", "app/edges//",
+                            "app//edges/", "a/./b/", "a/./b", "./a/./b/", "a/.", "a/./", "a//"}) {
+        CHECK(!is_usable_allowed_pattern(pat));
+        CHECK(!path_matches_allowed_patterns("app/edges/git.cpp", {pat}));
+        CHECK(!path_matches_allowed_patterns("x", {pat}));
+    }
+    // An unusable pattern beside a usable one is skipped; the usable one still matches.
+    CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"", "./", "/", "app/edges/"}));
+    CHECK(!path_matches_allowed_patterns("core/held/held.cpp", {"", "./", "/", "app/edges/"}));
+
+    // An empty path, or one that is empty or rooted once "./" is dropped, matches nothing, even "*" and "**".
+    for (const char* path : {"", "./", "././", "/", ".//x", "/app/edges/git.cpp"}) {
+        CHECK(!path_matches_allowed_patterns(path, {"*"}));
+        CHECK(!path_matches_allowed_patterns(path, {"**", "app/", "app/edges"}));
+    }
+    CHECK(!path_matches_allowed_patterns("x", {}));
+
+    // Trailing slashes: "dir/" matches under dir; "dir" matches dir and under it, never a sibling prefix.
+    CHECK(is_usable_allowed_pattern("app/edges/"));
+    CHECK(is_usable_allowed_pattern("./app/edges/"));
+    CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"./app/edges/"}));
+    CHECK(path_matches_allowed_patterns("./app/edges/git.cpp", {"app/edges/"}));
+    CHECK(path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges"}));
+    CHECK(path_matches_allowed_patterns("app/edges", {"app/edges"}));
+    CHECK(path_matches_allowed_patterns("app/edges/", {"app/edges"}));
+    CHECK(!path_matches_allowed_patterns("app/edgesX/git.cpp", {"app/edges"}));
+    CHECK(!path_matches_allowed_patterns("app/edgesX/git.cpp", {"app/edges/"}));
+    CHECK(!path_matches_allowed_patterns("app/edges", {"app/edges/"}));
+    CHECK(!path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges//"}));
+    CHECK(!path_matches_allowed_patterns("a/b/x", {"a/./b/"}));
+    CHECK(!path_matches_allowed_patterns("a//b/x", {"a/"}));
+    CHECK(!path_matches_allowed_patterns("a/./b/x", {"a/"}));
+    CHECK(is_usable_allowed_pattern("a/.b/"));
+    CHECK(is_usable_allowed_pattern("a/..b/c"));
+    CHECK(is_usable_allowed_pattern("a"));
+    CHECK(is_usable_allowed_pattern("*.txt"));
+    CHECK(path_matches_allowed_patterns("a.txt", {"*.txt"}));
+    CHECK(!path_matches_allowed_patterns("../a.txt", {"*.txt"}));
+    CHECK(!is_usable_allowed_pattern("../app/"));
+    CHECK(!is_usable_allowed_pattern(std::string("app\0x", 5)));
+
+    // A long run of "./" normalizes in linear time and still refuses when nothing is left.
+    std::string dots;
+    for (int i = 0; i < 100000; ++i) dots += "./";
+    CHECK(!is_usable_allowed_pattern(dots));
+    CHECK(!path_matches_allowed_patterns(dots, {"*"}));
+    CHECK(path_matches_allowed_patterns(dots + "app/x", {dots + "app/"}));
 }
 
 void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std::string& ssh_bin) {
@@ -1043,6 +1152,24 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     CHECK_REFUSED(worker.run_deal(bad_tls, res), Code::invalid);
     CHECK(res.verdict == Verdict::refused);
 
+    // 1b. An empty or rooted PATHS pattern is refused up front, before any clone or slot, not guessed at.
+    // An empty PATHS list is refused too (fail closed), and so are "//" and "/./" inside a pattern.
+    for (const std::vector<std::string>& bad_paths :
+         {std::vector<std::string>{}, std::vector<std::string>{""}, std::vector<std::string>{"./"},
+          std::vector<std::string>{"/"}, std::vector<std::string>{"app/edges/", ""},
+          std::vector<std::string>{"app/edges//"}, std::vector<std::string>{"app/./edges/"},
+          std::vector<std::string>{"app/edges/", "a//b"}}) {
+        WorkDealRequest bad_pat = bad_tls;
+        bad_pat.deal_id = "d-badpat";
+        bad_pat.channel_tls = pq_tls;
+        bad_pat.allowed_paths = bad_paths;
+        CHECK_REFUSED(worker.run_deal(bad_pat, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+        CHECK(res.reason.find(bad_paths.empty() ? "empty PATHS" : "PATHS pattern") != std::string::npos);
+        CHECK(reserve.active_leases().empty());
+        CHECK(res.touched_files.empty() && res.head_sha.empty());
+    }
+
     // 2. Cross-owner mirror refused for patrick touching mas mirror on robot repo.
     WorkDealRequest bad_mir = bad_tls;
     bad_mir.deal_id = "d-cross";
@@ -1263,6 +1390,23 @@ void runner_deadline_and_stderr_flood() {
         CHECK(elapsed_ms < 4000);
         CHECK(cr.output.find("done-err") != std::string::npos || cr.output.find("done-out") != std::string::npos);
     }
+
+#if !defined(_WIN32)
+    // 3. Four lent handles (stdin, stdout, stderr, wall-plan): run_walled_command drains stdout and stderr only, so
+    //    the child still reads its whole plan after the drain has run, and the plan never reaches the log.
+    {
+        PlanChannelWall plan_wall;
+        JobManager plan_jobs(held, clock, audit, nullptr, &caps, &plan_wall);
+        CommandResult cr;
+        Status s = run_walled_command(plan_jobs, clock, "emma", "plan-after-flood", "s-c12-3",
+                                      {self_exe, "plan-after-flood"}, "", ws, {}, 30, nullptr, cr);
+        CHECK_OK(s);
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(cr.output.find("plan-ok=yes") != std::string::npos);
+        CHECK(cr.output.find("PLAN-BYTES-42") == std::string::npos);
+    }
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -1281,6 +1425,7 @@ int main(int argc, char** argv) {
     CHECK(!ssh_bin.empty());
 
     pq_crypto_and_redactor();
+    allowed_paths_empty_and_edge_cases();
     runner_deadline_and_stderr_flood();
     domain_isolation_caches_and_ssh_keys(git_bin, ssh_bin);
     if (!git_bin.empty() && !ssh_bin.empty()) {

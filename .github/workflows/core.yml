@@ -119,6 +119,7 @@ jobs:
           if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMakeCache.txt" -SimpleMatch $srcSlash -Quiet)) {
             Remove-Item -Recurse -Force $dir
           }
+          & ./.github/msvc-stale-build-dir.ps1 $dir
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S core -B $dir -A x64 @toolset
