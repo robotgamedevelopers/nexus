@@ -1,8 +1,9 @@
 ------------------------- MODULE CoreSupervisorTrace -------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that one run of the real C++ Supervisor    *)
-(* and FileRecordStore (core/supervisor/) is a valid behaviour of          *)
-(* CoreSupervisor.tla (Mode "supervisor").                                 *)
+(* and FileRecordStore (core/supervisor/), run by the real Daemon           *)
+(* (core/supervisor/daemon.h), is a valid behaviour of CoreSupervisor.tla   *)
+(* (Mode "supervisor"): the daemon's good mark is a step of its own.       *)
 (***************************************************************************)
 EXTENDS CoreSupervisor, CoreSupervisorTraceData, TLC
 
@@ -23,6 +24,7 @@ Step(r) ==
       [] r.op = "frame_switch"            -> FrameSwitch
       [] r.op = "probation_advance"       -> ProbationAdvance
       [] r.op = "promote"                 -> Promote
+      [] r.op = "promote_retry"           -> PromoteSaveFails
       [] r.op = "cand_crash_probation"    -> CandCrashProbation
       [] r.op = "cand_hb_stall"           -> CandHbStall
       [] r.op = "probation_hb_timeout"    -> ProbationHbTimeout
@@ -43,14 +45,19 @@ Step(r) ==
                                                                  cand, candCompat, candHello, candSelfCheck, candReady,
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
-                                                                 enospcBricked, recordUnreadable, clobberedUnreadable, crashes>>
+                                                                 enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
+                                                                 daemon, marked, shell>>
       [] r.op = "power_loss"              -> PowerLoss
+      [] r.op = "daemon_mark"             -> DaemonMark
+      [] r.op = "shell_start"             -> ShellStart
+      [] r.op = "shell_end"               -> ShellEnd
       [] OTHER                            -> FALSE
 
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])
+         /\ RescueShownNext
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
@@ -66,4 +73,7 @@ Matches == LET r == Trace[cursor] IN
     /\ lgCrashes = r.lgCrashes
     /\ connUp = r.connUp
     /\ heldAlive = r.heldAlive
+    /\ marked = r.marked
+    /\ shell = r.shell
+    /\ daemon = "up"
 =============================================================================

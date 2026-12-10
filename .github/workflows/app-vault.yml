@@ -1,6 +1,6 @@
 # Engine Layer A3: Post-Quantum C++ Vault (app/vault/) built standalone on Linux, macOS, and Windows in parallel,
-# with warnings as errors, link/shared-library allow-list enforcement (build_unit_vault_inputs), and source line budget
-# check (build_unit_vault_size). TLA+ models run nightly, never on PRs (#966).
+# with warnings as errors and link/shared-library allow-list enforcement (build_unit_vault_inputs).
+# TLA+ models run nightly, never on PRs (#966).
 
 name: app-vault
 

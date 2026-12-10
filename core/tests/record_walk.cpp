@@ -1,7 +1,9 @@
-// Model walk for CoreRecordTrace.tla: drives real core::record disk operations under record.lock
-// in a seeded walk (set_last_good, begin/commit/rollback probation, shun/unshun, upsert/remove held,
-// set/take handover, durable_replace_until crashes before rename, additive minor=1 upgrade via
-// CoreRecordNext, and corrupt/bad-major refusal), writing CoreRecordTraceData.tla for TLC.
+// Model walk for CoreRecordTrace.tla: drives real core::record disk operations under record.lock on the two
+// pre-allocated slots (init_survival_storage first) in a seeded walk (set_last_good, begin/commit/rollback probation,
+// shun/unshun, upsert/remove held, set/take handover, slot writes torn half way as a power loss would, an additive
+// minor=1 upgrade written as a newer core writes it (a whole frame in the next slot), the ballast given up and grown
+// back at a start, and at the end both slots corrupted, refused, and reset by hand), writing CoreRecordTraceData.tla
+// for TLC with both slots' kind and generation, as inspect_storage reads them, in every record.
 // --faulty-dropheld drops held_processes during commit_probation, which CoreRecordTrace.tla must reject.
 #include <cstring>
 #include <filesystem>
@@ -53,6 +55,12 @@ std::string snap(const std::string& root, const std::string& op, int arg, const 
         if (!s.ok()) return "";
         st = info.found ? "ok" : "missing";
     }
+    record::StorageStatus storage;
+    if (!record::inspect_storage(root, storage).ok()) return "";
+    const std::string slots = "akind |-> \"" + storage.slot_kind[0] + "\", agen |-> " +
+                              std::to_string(storage.slot_generation[0]) + ", bkind |-> \"" + storage.slot_kind[1] +
+                              "\", bgen |-> " + std::to_string(storage.slot_generation[1]) + ", ballast |-> " +
+                              walk::boolean(storage.ballast_size > 0) + ", ";
     std::set<int> shun, held;
     for (const auto& s : rec.shun) shun.insert(build_num(s.id));
     for (const auto& h : rec.held_processes) held.insert(held_num(h.id));
@@ -61,7 +69,7 @@ std::string snap(const std::string& root, const std::string& op, int arg, const 
         const int n = build_num(g.id);
         if (n > 0) ring_seq += (ring_seq.empty() ? "" : ", ") + std::to_string(n);
     }
-    return "[op |-> \"" + op + "\", arg |-> " + std::to_string(arg) + ", state |-> \"" + st + "\", minor |-> " +
+    return "[op |-> \"" + op + "\", arg |-> " + std::to_string(arg) + ", " + slots + "state |-> \"" + st + "\", minor |-> " +
            std::to_string(info.minor) + ", lastGood |-> " + std::to_string(build_num(rec.last_good.id)) +
            ", goodRing |-> <<" + ring_seq + ">>, shun |-> " + int_set(shun) +
            ", probActive |-> " + walk::boolean(rec.probation.active) +
@@ -129,7 +137,25 @@ bool write_next_minor(const std::string& root, const record::CoreRecord& rec) {
     next::TableFixedPut32(p + 8, static_cast<std::uint32_t>(n));
     next::TableFixedPut32(p + 12, next::schema_crc32c(p, 12));
     if (next::CoreRecordSave(b, p + 16, n) != n) return false;
-    return platform::durable_replace(root + "/record", buf.data(), buf.size()).ok();
+    // Written as a newer core writes it: a whole slot frame, the next generation, in the slot not holding the record.
+    record::StorageStatus st;
+    if (!record::inspect_storage(root, st).ok()) return false;
+    const bool to_b = st.active_slot == 1 || (st.active_slot == 0 && st.slot_kind[0] == "corrupt");
+    std::string frame(32, '\0');
+    auto* h = reinterpret_cast<std::uint8_t*>(frame.data());
+    std::memcpy(h, "NXRS", 4);
+    next::TableFixedPut32(h + 4, 2);
+    const std::uint64_t gen = st.generation + 1;
+    for (int i = 0; i < 8; ++i) h[8 + i] = static_cast<std::uint8_t>((gen >> (8 * i)) & 0xffu);
+    next::TableFixedPut32(h + 16, static_cast<std::uint32_t>(buf.size()));
+    // Slot frame version 2's check: FNV-1a-64 over the generation, then the payload.
+    std::uint64_t check = 14695981039346656037ull;
+    for (int i = 0; i < 8; ++i) check = (check ^ h[8 + i]) * 1099511628211ull;
+    for (unsigned char c : buf) check = (check ^ c) * 1099511628211ull;
+    for (int i = 0; i < 8; ++i) h[20 + i] = static_cast<std::uint8_t>((check >> (8 * i)) & 0xffu);
+    next::TableFixedPut32(h + 28, next::schema_crc32c(h, 28));
+    frame += buf;
+    return platform::overwrite_file_inplace(root + (to_b ? "/record.slot.b" : "/record.slot.a"), frame.data(), frame.size()).ok();
 }
 
 }  // namespace
@@ -143,6 +169,10 @@ int main(int argc, char** argv) {
     const std::string root = fs::absolute("record-walk").string();
     fs::remove_all(root);
     fs::create_directories(root);
+    record::SurvivalOptions survival;
+    survival.slot_bytes = 64 * 1024;
+    survival.ballast_bytes = 64 * 1024;
+    if (!record::init_survival_storage(root, survival).ok()) return 1;
 
     std::vector<std::string> records;
     std::string init_rec = snap(root, "init", 0);
@@ -172,6 +202,23 @@ int main(int argc, char** argv) {
             records.push_back(after);
             faulted = true;
             break;
+        }
+
+        // Now and then the ballast is given up (an ENOSPC elsewhere spent it), and a start grows it back.
+        if (!dropheld && random.below(25) == 0) {
+            bool released = false;
+            if (!record::release_ballast(root, &released).ok()) return 1;
+            if (released) {
+                std::string rel = snap(root, "release", 0);
+                if (rel.empty()) return 1;
+                records.push_back(rel);
+                continue;
+            }
+            if (!record::init_survival_storage(root, survival).ok()) return 1;
+            std::string started = snap(root, "start", 0);
+            if (started.empty()) return 1;
+            records.push_back(started);
+            continue;
         }
 
         // Occasionally exercise additive minor=1 upgrade on an existing valid minor=0 record.
@@ -223,6 +270,9 @@ int main(int argc, char** argv) {
         std::string before = snap(root, op.name, op.arg);
         if (before.empty()) return 1;
         records.push_back(before);
+        record::StorageStatus before_st;
+        if (!record::inspect_storage(root, before_st).ok()) return 1;
+        const std::uint64_t before_gen = before_st.generation;
 
         clock_ms += 10;
         record::WriteOptions wopts;
@@ -250,23 +300,35 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "record_walk: update %s failed: %s\n", op.name.c_str(), ws.what.c_str());
             return 1;
         }
-        if (stop != 0) ++crashes;
-        std::string after = snap(root, stop == 0 ? "commit" : "crash", 0);
+        // A write torn half way whose old tail already matched the new frame's leaves a whole frame: it landed.
+        bool landed = stop == 0;
+        if (stop != 0) {
+            record::StorageStatus st;
+            landed = record::inspect_storage(root, st).ok() && st.generation > before_gen;
+            if (!landed) ++crashes;
+        }
+        std::string after = snap(root, landed ? "commit" : "crash", 0);
         if (after.empty()) return 1;
         records.push_back(after);
     }
 
     if (!dropheld) {
-        // Probe final disk corruption refusal without clobbering.
-        std::string raw;
-        if (platform::read_file(root + "/record", 1 << 20, raw).ok() && raw.size() > 16) {
-            raw.back() ^= 0x01;
-            if (!platform::durable_replace(root + "/record", raw.data(), raw.size()).ok()) return 1;
+        // Both slots go bad from outside: refused without clobbering, then reset by hand (core reset-record).
+        record::CoreRecord before;
+        record::LoadInfo binfo;
+        if (record::load(root, before, &binfo, true).ok() && binfo.found) {
+            for (const char* slot : {"/record.slot.a", "/record.slot.b"}) {
+                const std::string junk(64, 'Z');
+                if (!platform::overwrite_file_inplace(root + slot, junk.data(), junk.size()).ok()) return 1;
+            }
             record::CoreRecord dummy;
             if (record::load(root, dummy, nullptr, true).code != platform::Code::invalid) return 1;
             if (record::update(root, [](record::CoreRecord&) { return platform::Status{}; }).code != platform::Code::invalid) return 1;
             ++crashes;
             records.push_back(snap(root, "corrupt", 0, "corrupt"));
+            std::vector<std::string> kept;
+            if (!record::reset_storage(root, kept).ok() || kept.size() != 2) return 1;
+            records.push_back(snap(root, "reset", 0));
         }
     }
 

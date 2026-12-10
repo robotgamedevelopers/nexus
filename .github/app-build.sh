@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One app-everywhere build of nexus application A1 (app.yml): app/ alone (app/CMakeLists.txt), in the runner's kept
-# build directory (.github/v2-build-env.sh), for one target, with its compiler. Every build runs build_unit_app_inputs and build_unit_app_size
-# (targets of ALL); native ones also build the tests.
+# build directory (.github/v2-build-env.sh), for one target, with its compiler. Every build runs build_unit_app_inputs
+# (a target of ALL); native ones also build the tests.
 #
 # Usage: app-build.sh TARGET BUILD_DIR, TARGET one of
 #   linux-gcc linux-clang
