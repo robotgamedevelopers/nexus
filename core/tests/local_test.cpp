@@ -165,6 +165,22 @@ void refusals() {
     const std::string long_path = "work/" + std::string(200, 'n');
     CHECK_REFUSED(Listener::listen(long_path, l), Code::too_long);
     CHECK_REFUSED(connect_local(long_path, h), Code::too_long);
+    // Exact sun_path boundary: limit + 1 (104 on macOS, 108 on Linux) must be refused with both path length and limit.
+    {
+        constexpr std::size_t kSunLimit = sizeof(sockaddr_un::sun_path) - 1;
+        const std::string over_limit = "work/" + std::string(kSunLimit + 1 - 5, 'x');
+        CHECK(over_limit.size() == kSunLimit + 1);
+        const std::string want_len = std::to_string(over_limit.size()) + " bytes";
+        const std::string want_lim = std::to_string(kSunLimit) + " bytes";
+        const Status ls = Listener::listen(over_limit, l);
+        CHECK(ls.code == Code::too_long);
+        CHECK(ls.what.find(want_len) != std::string::npos);
+        CHECK(ls.what.find(want_lim) != std::string::npos);
+        const Status cs = connect_local(over_limit, h);
+        CHECK(cs.code == Code::too_long);
+        CHECK(cs.what.find(want_len) != std::string::npos);
+        CHECK(cs.what.find(want_lim) != std::string::npos);
+    }
     CHECK_REFUSED(Listener::listen("work/no/such/directory/socket", l), Code::not_found);
     // A file that is not a socket is not ours to remove.
     std::ofstream("work/plain") << "a plain file";

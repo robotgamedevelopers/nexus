@@ -27,7 +27,7 @@ EXTENDS Naturals
 
 CONSTANTS Slots, Mode, MaxApps, MaxRestarts, MaxLives
 
-ASSUME Mode \in {"held", "killonswap", "leakhandle", "partiallend", "killreaped", "stalepid", "lenddead", "allowheldinstall"}
+ASSUME Mode \in {"held", "killonswap", "leakhandle", "partiallend", "killreaped", "stalepid", "lenddead", "allowheldinstall", "doubleexit"}
 
 VARIABLES
     coreEpoch,        \* current core incarnation (starts at 1, increments on CoreRestart)
@@ -36,7 +36,8 @@ VARIABLES
     restarts,         \* core restarts so far (0..MaxRestarts)
     procState,        \* procState[c]: "none", "alive", "dead_unreaped", "exited", "retired", "stale", "lost"
     exitStatus,       \* exitStatus[c]: "none", "exit", "killed"
-    exitDelivered,    \* exitDelivered[c]: current lent epoch received exitStatus if dead
+    exitDelivered,    \* exitDelivered[c]: current app epoch received exitStatus if dead
+    exitNotices,      \* exitNotices[c]: exited notices sent for slot c in current app epoch (0..2)
     lentWasDead,      \* lentWasDead[c]: current lease was granted when child had already ended
     killed,           \* killed[c]: kill_group fired while child was alive
     reapCount,        \* reapCount[c]: times this life was reaped (at most once)
@@ -55,7 +56,7 @@ VARIABLES
     installViolation  \* witness flag: core install succeeded from inside a held child
 
 metaVars   == <<coreEpoch, appEpoch, appConnected, restarts>>
-procVars   == <<procState, exitStatus, exitDelivered, lentWasDead, killed, reapCount, pidOwner>>
+procVars   == <<procState, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner>>
 handleVars == <<coreHandles, childEndOpen, lentEpoch, lentCopies>>
 recVars    == <<recState, recEpoch, lives>>
 faultVars  == <<killedBySwap, strangerKilled, leakedHandle, staleAdopted, installViolation>>
@@ -69,6 +70,7 @@ Init ==
     /\ procState = [c \in Slots |-> "none"]
     /\ exitStatus = [c \in Slots |-> "none"]
     /\ exitDelivered = [c \in Slots |-> FALSE]
+    /\ exitNotices = [c \in Slots |-> 0]
     /\ lentWasDead = [c \in Slots |-> FALSE]
     /\ killed = [c \in Slots |-> FALSE]
     /\ reapCount = [c \in Slots |-> 0]
@@ -96,6 +98,7 @@ AppBegin ==
     /\ lentEpoch' = [c \in Slots |-> 0]
     /\ lentCopies' = [c \in Slots |-> 0]
     /\ exitDelivered' = [c \in Slots |-> FALSE]
+    /\ exitNotices' = [c \in Slots |-> 0]
     /\ lentWasDead' = [c \in Slots |-> FALSE]
     /\ IF Mode = "killonswap" /\ (\E c \in Slots : procState[c] \in {"alive", "dead_unreaped"})
        THEN /\ killedBySwap' = TRUE
@@ -115,6 +118,7 @@ AppDisconnect ==
     /\ lentEpoch' = [c \in Slots |-> 0]
     /\ lentCopies' = [c \in Slots |-> 0]
     /\ exitDelivered' = [c \in Slots |-> FALSE]
+    /\ exitNotices' = [c \in Slots |-> 0]
     /\ lentWasDead' = [c \in Slots |-> FALSE]
     /\ IF Mode = "killonswap" /\ (\E c \in Slots : procState[c] \in {"alive", "dead_unreaped"})
        THEN /\ killedBySwap' = TRUE
@@ -138,6 +142,7 @@ Spawn(c) ==
     /\ procState' = [procState EXCEPT ![c] = "alive"]
     /\ exitStatus' = [exitStatus EXCEPT ![c] = "none"]
     /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
+    /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
     /\ lentWasDead' = [lentWasDead EXCEPT ![c] = FALSE]
     /\ killed' = [killed EXCEPT ![c] = FALSE]
     /\ reapCount' = [reapCount EXCEPT ![c] = 0]
@@ -155,7 +160,7 @@ Spawn(c) ==
 ChildExit(c) ==
     /\ procState[c] = "alive"
     /\ procState' = [procState EXCEPT ![c] = "dead_unreaped"]
-    /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, faultVars>>
+    /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, faultVars>>
 
 PollAlive(c) ==
     /\ procState[c] = "alive"
@@ -167,7 +172,15 @@ PollExited(c) ==
     /\ exitStatus' = [exitStatus EXCEPT ![c] = IF killed[c] THEN "killed" ELSE "exit"]
     /\ reapCount' = [reapCount EXCEPT ![c] = reapCount[c] + 1]
     /\ recState' = [recState EXCEPT ![c] = "exited"]
-    /\ UNCHANGED <<metaVars, exitDelivered, lentWasDead, killed, pidOwner, handleVars, recEpoch, lives, faultVars>>
+    /\ UNCHANGED <<metaVars, exitDelivered, exitNotices, lentWasDead, killed, pidOwner, handleVars, recEpoch, lives, faultVars>>
+
+DeliverExit(c) ==
+    /\ appConnected = TRUE
+    /\ procState[c] = "exited"
+    /\ ~exitDelivered[c]
+    /\ exitDelivered' = [exitDelivered EXCEPT ![c] = TRUE]
+    /\ exitNotices' = [exitNotices EXCEPT ![c] = IF exitNotices[c] < 2 THEN exitNotices[c] + 1 ELSE 2]
+    /\ UNCHANGED <<metaVars, procState, exitStatus, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, faultVars>>
 
 Lend(c) ==
     /\ appConnected = TRUE
@@ -180,6 +193,7 @@ Lend(c) ==
             /\ lentEpoch' = [lentEpoch EXCEPT ![c] = appEpoch]
             /\ lentCopies' = [lentCopies EXCEPT ![c] = IF (lentEpoch[c] = appEpoch \/ lentCopies[c] > 0) /\ lentCopies[c] < 2 THEN lentCopies[c] + 1 ELSE IF lentCopies[c] >= 2 THEN 2 ELSE 1]
             /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
+            /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
             /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
        ELSE
             /\ lentWasDead' = [lentWasDead EXCEPT ![c] = (procState[c] \in {"dead_unreaped", "exited"})]
@@ -189,7 +203,12 @@ Lend(c) ==
                     /\ reapCount' = [reapCount EXCEPT ![c] = reapCount[c] + 1]
                     /\ recState' = [recState EXCEPT ![c] = "exited"]
                     /\ exitDelivered' = [exitDelivered EXCEPT ![c] = TRUE]
-               ELSE /\ exitDelivered' = [exitDelivered EXCEPT ![c] = (procState[c] = "exited")]
+                    /\ exitNotices' = [exitNotices EXCEPT ![c] = IF exitNotices[c] < 2 THEN exitNotices[c] + 1 ELSE 2]
+               ELSE /\ exitDelivered' = [exitDelivered EXCEPT ![c] = (procState[c] = "exited" \/ exitDelivered[c])]
+                    /\ exitNotices' = [exitNotices EXCEPT ![c] =
+                         IF procState[c] = "exited" /\ (~exitDelivered[c] \/ Mode = "doubleexit")
+                         THEN (IF exitNotices[c] < 2 THEN exitNotices[c] + 1 ELSE 2)
+                         ELSE exitNotices[c]]
                     /\ UNCHANGED <<procState, exitStatus, reapCount, recState>>
             /\ lentEpoch' = [lentEpoch EXCEPT ![c] = appEpoch]
             /\ lentCopies' = [lentCopies EXCEPT ![c] = IF lentEpoch[c] = appEpoch THEN lentCopies[c] + 1 ELSE 1]
@@ -218,6 +237,7 @@ Reclaim(c) ==
     /\ lentEpoch' = [lentEpoch EXCEPT ![c] = 0]
     /\ lentCopies' = [lentCopies EXCEPT ![c] = 0]
     /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
+    /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
     /\ lentWasDead' = [lentWasDead EXCEPT ![c] = FALSE]
     /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
 
@@ -229,7 +249,7 @@ Stop(c) ==
     /\ reapCount' = [reapCount EXCEPT ![c] = reapCount[c] + 1]
     /\ recState' = [recState EXCEPT ![c] = "exited"]
     /\ strangerKilled' = (strangerKilled \/ (pidOwner[c] = "stranger"))
-    /\ UNCHANGED <<metaVars, exitDelivered, lentWasDead, pidOwner, handleVars, recEpoch, lives, killedBySwap, leakedHandle, staleAdopted, installViolation>>
+    /\ UNCHANGED <<metaVars, exitDelivered, exitNotices, lentWasDead, pidOwner, handleVars, recEpoch, lives, killedBySwap, leakedHandle, staleAdopted, installViolation>>
 
 StopRefused(c) ==
     /\ Mode # "killreaped"
@@ -247,12 +267,13 @@ Retire(c) ==
     /\ IF Mode = "leakhandle"
        THEN /\ procState' = [procState EXCEPT ![c] = "retired"]
             /\ leakedHandle' = TRUE
-            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, lentWasDead, killed, reapCount, pidOwner, coreHandles, childEndOpen, lentEpoch, lentCopies, recVars, killedBySwap, strangerKilled, staleAdopted, installViolation>>
+            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, coreHandles, childEndOpen, lentEpoch, lentCopies, recVars, killedBySwap, strangerKilled, staleAdopted, installViolation>>
        ELSE /\ procState' = [procState EXCEPT ![c] = "retired"]
             /\ coreHandles' = [coreHandles EXCEPT ![c] = 0]
             /\ lentEpoch' = [lentEpoch EXCEPT ![c] = 0]
             /\ lentCopies' = [lentCopies EXCEPT ![c] = 0]
             /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
+            /\ exitNotices' = [exitNotices EXCEPT ![c] = 0]
             /\ lentWasDead' = [lentWasDead EXCEPT ![c] = FALSE]
             /\ recState' = [recState EXCEPT ![c] = "retired"]
             /\ UNCHANGED <<metaVars, exitStatus, killed, reapCount, pidOwner, childEndOpen, recEpoch, lives, faultVars>>
@@ -261,7 +282,7 @@ PidReused(c) ==
     /\ procState[c] \in {"exited", "retired", "stale", "lost"}
     /\ pidOwner[c] # "stranger"
     /\ pidOwner' = [pidOwner EXCEPT ![c] = "stranger"]
-    /\ UNCHANGED <<metaVars, procState, exitStatus, exitDelivered, lentWasDead, killed, reapCount, handleVars, recVars, faultVars>>
+    /\ UNCHANGED <<metaVars, procState, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, handleVars, recVars, faultVars>>
 
 ----------------------------------------------------------------------------
 \* Core restart and persisted HeldTable reconciliation.
@@ -282,6 +303,7 @@ CoreRestart ==
     /\ lentEpoch' = [c \in Slots |-> 0]
     /\ lentCopies' = [c \in Slots |-> 0]
     /\ exitDelivered' = [c \in Slots |-> FALSE]
+    /\ exitNotices' = [c \in Slots |-> 0]
     /\ lentWasDead' = [c \in Slots |-> FALSE]
     /\ UNCHANGED <<killed, reapCount, pidOwner, recEpoch, lives, faultVars>>
 
@@ -291,10 +313,10 @@ Reconcile(c) ==
        THEN \* Bug: adopts stale persisted PID from earlier coreEpoch without verifying epoch/token.
             /\ procState' = [procState EXCEPT ![c] = "alive"]
             /\ staleAdopted' = TRUE
-            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, killedBySwap, strangerKilled, leakedHandle, installViolation>>
+            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, handleVars, recVars, killedBySwap, strangerKilled, leakedHandle, installViolation>>
        ELSE /\ procState' = [procState EXCEPT ![c] = "lost"]
             /\ recState' = [recState EXCEPT ![c] = "lost"]
-            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, lentWasDead, killed, reapCount, pidOwner, handleVars, recEpoch, lives, faultVars>>
+            /\ UNCHANGED <<metaVars, exitStatus, exitDelivered, exitNotices, lentWasDead, killed, reapCount, pidOwner, handleVars, recEpoch, lives, faultVars>>
 
 ----------------------------------------------------------------------------
 \* Open Question 4: `core install` origin check.
@@ -312,7 +334,7 @@ Next ==
     \/ AppBegin \/ AppDisconnect \/ CoreRestart \/ CoreInstallOutside
     \/ \E c \in Slots :
         \/ Spawn(c) \/ ChildExit(c) \/ PollAlive(c) \/ PollExited(c)
-        \/ Lend(c) \/ LendRefused(c) \/ PartialLendFail(c) \/ Reclaim(c)
+        \/ DeliverExit(c) \/ Lend(c) \/ LendRefused(c) \/ PartialLendFail(c) \/ Reclaim(c)
         \/ Stop(c) \/ StopRefused(c) \/ KillReaped(c) \/ Retire(c)
         \/ PidReused(c) \/ Reconcile(c) \/ CoreInstallFromHeld(c)
 
@@ -328,6 +350,7 @@ TypeOK ==
     /\ procState \in [Slots -> {"none", "alive", "dead_unreaped", "exited", "retired", "stale", "lost"}]
     /\ exitStatus \in [Slots -> {"none", "exit", "killed"}]
     /\ exitDelivered \in [Slots -> BOOLEAN]
+    /\ exitNotices \in [Slots -> 0..2]
     /\ lentWasDead \in [Slots -> BOOLEAN]
     /\ killed \in [Slots -> BOOLEAN]
     /\ reapCount \in [Slots -> 0..2]
@@ -363,4 +386,6 @@ DeadLentHasStatus ==
 StatusOnce == \A c \in Slots : reapCount[c] <= 1
 
 InstallNeverFromHeld == ~installViolation
+
+AtMostOneExitPerEpoch == \A c \in Slots : exitNotices[c] <= 1
 =============================================================================

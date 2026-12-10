@@ -170,6 +170,7 @@ guess. It tells the AI and the sender that the message may have arrived.
    timers. Timers others set to its identities are refused when they fire, with a notice to whoever set them. Mail to
    its identities is refused, and notices addressed to it are dropped and logged. Sessions record their AI by
    `ai_uid`, which is never reused, so a new AI with the same name inherits nothing.
+5. **`/merge` and `/close all` stop busy sessions immediately and never wait** (Glenn, v1 PR #1293 `74e09c8b`: "when the user says do it, we do it"; "Make `/close all` do the same thing as `/close`."). Neither command waits on or refuses a busy session: any active turn is stopped immediately before archiving the session via 4.1. A `/merge` durably records its `dropped` and `stopped` lists in the store so both survive a server restart.
 
 ## 5. `who` and `/info`
 

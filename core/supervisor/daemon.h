@@ -134,4 +134,7 @@ private:
     bool open_ = false;
 };
 
+// Acquires <root>/supervisor.lock with bounded retry on transient Code::busy probes (H2).
+Status acquire_supervisor_lock(const std::string& root, platform::Lock& out_lock, int wait_ms = 500);
+
 }  // namespace nexus::core::supervisor

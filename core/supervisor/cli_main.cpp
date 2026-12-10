@@ -111,19 +111,8 @@ int run_daemon(int argc, char** argv) {
         return core_fault(s);
     }
     platform::Lock sup_lock;
-    {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-        platform::Status ls;
-        for (;;) {
-            ls = platform::Lock::try_acquire(root + "/supervisor.lock", sup_lock);
-            if (ls.code != platform::Code::busy || std::chrono::steady_clock::now() >= deadline) {
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        if (!ls.ok()) {
-            return core_fault(ls);
-        }
+    if (auto ls = supervisor::acquire_supervisor_lock(root, sup_lock, 500); !ls.ok()) {
+        return core_fault(ls);
     }
     supervisor::FileRecordStore store(root);
     if (auto s = store.init_survival(); !s.ok()) {
@@ -159,6 +148,8 @@ int run_daemon(int argc, char** argv) {
     supervisor::ManagerHeldHost held_host(held_mgr);
     supervisor::ProcessPeer peer(root, runtime.presenter(), boot::system_clock(),
                                  std::max<std::int64_t>(50, config.heartbeat_timeout_ms / 5));
+    peer.set_held(&held_mgr);
+    held_host.set_pair_lender([&](supervisor::PairId pair, held::HeldId id) { return peer.lend_held_to(pair, id); });
     supervisor::Options sopts{};
     sopts.headless = headless;
     sopts.probation_ms = config.probation_ms;

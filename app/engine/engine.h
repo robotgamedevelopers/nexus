@@ -9,6 +9,7 @@
 #include "app/bus/bus.h"
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
+#include "app/engine/jobs_store.h"
 #include "app/jobs/jobs.h"
 #include "app/migration/handover.h"
 #include "app/runtime/abi.h"
@@ -49,6 +50,7 @@ struct EngineConfig {
     std::string nova_bin_dir;
     std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
+    jobs::WallEnforcer* jobs_wall = nullptr;
     std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
@@ -112,15 +114,22 @@ public:
     [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
         return vault_ && vault_->is_seat_unusable(seat);
     }
-    [[nodiscard]] const jobs::MemoryAuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
+    [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::JobManager& job_manager() noexcept { return *job_mgr_; }
+    jobs::EndedWorkTracker& ended_work() noexcept { return *ended_work_; }
+    jobs::TimerWheel& timer_wheel() noexcept { return *timer_wheel_; }
     jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
+    jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
+    jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
+    std::size_t deliver_pending_ended_work_notices();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
+    drivers::MockProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
@@ -161,10 +170,18 @@ private:
 
     std::unique_ptr<core::held::Manager> held_mgr_;
     std::unique_ptr<jobs::Clock> jobs_clock_;
-    std::unique_ptr<jobs::MemoryAuditSink> jobs_audit_sink_;
+    std::unique_ptr<jobs::FileAuditSink> jobs_audit_sink_;
     std::unique_ptr<jobs::AuditLog> jobs_audit_;
+    std::unique_ptr<A2EndedWorkStore> jobs_ended_store_;
+    std::unique_ptr<A2JobStore> jobs_record_store_;
+    std::unique_ptr<A2TimerStore> jobs_timer_store_;
+    std::unique_ptr<A2OwnedStore> jobs_owned_store_;
+    std::unique_ptr<A2ReserveStore> jobs_reserve_store_;
+    std::unique_ptr<jobs::EndedWorkTracker> ended_work_;
     std::unique_ptr<jobs::JobManager> job_mgr_;
+    std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<jobs::ReservePool> reserve_pool_;
     std::unique_ptr<edges::GitEngine> git_engine_;
     std::unique_ptr<edges::PlaysRunner> plays_runner_;
 

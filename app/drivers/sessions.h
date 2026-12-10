@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -70,7 +71,12 @@ struct SessionSnapshot {
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
-    std::deque<std::string> queue;
+    struct QueuedPrompt {
+        std::string text;
+        bool is_peer = false;
+        bool is_wake = false;
+    };
+    std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -115,9 +121,29 @@ struct SessionSnapshot {
 enum class SessionActivity { Working, Busy, Idle, Down };
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
+class TurnStreamRedactor {
+public:
+    virtual ~TurnStreamRedactor() = default;
+    virtual std::string feed(std::string_view chunk) = 0;
+    virtual std::string finish() = 0;
+};
+
+using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
+
+struct CorruptSessionRecord {
+    std::string key;
+    std::string error;
+    std::string quarantined_key;
+    std::uint64_t quarantined_at_ms = 0;
+};
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
+    static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
+
+    ~DriverSessionManager();
+    void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
@@ -137,6 +163,7 @@ public:
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
@@ -148,7 +175,7 @@ public:
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false);
+                         bool is_peer = false, std::uint64_t now_ms = 0);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -215,6 +242,7 @@ private:
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
+        std::unique_ptr<TurnStreamRedactor> turn_redactor;
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -231,9 +259,13 @@ private:
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
+    Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     void sync_steer_tracking(Runtime& rt);
+    std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
+    std::string scrub_text(std::string_view in) const;
+    void flush_turn_redactor(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
@@ -241,10 +273,13 @@ private:
     store::Store& store_;
     ProcessHost& host_;
     std::string server_guid_;
+    std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
+    std::vector<CorruptSessionRecord> corrupt_sessions_;
 };
 
 } // namespace nexus::app::drivers

@@ -957,7 +957,9 @@ Status address(const std::string& call, const std::string& name, sockaddr_un& ou
     if (name.empty() || has_nul(name)) return refuse(Code::invalid, 0, call + ": not a socket path");
     std::memset(&out, 0, sizeof out);
     if (name.size() >= sizeof out.sun_path) {
-        return refuse(Code::too_long, 0, call + ": longer than the " + std::to_string(sizeof out.sun_path - 1) + " bytes a socket path can hold");
+        return refuse(Code::too_long, 0,
+                      call + ": path is " + std::to_string(name.size()) + " bytes, longer than the " +
+                          std::to_string(sizeof out.sun_path - 1) + " bytes a socket path can hold");
     }
     out.sun_family = AF_UNIX;
     std::memcpy(out.sun_path, name.data(), name.size());
