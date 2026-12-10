@@ -5,6 +5,7 @@
 //  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
 #include "app/engine/engine.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -161,17 +162,19 @@ void test_all_seats_and_live_observer() {
     fs::remove_all(base, ec);
 }
 
-void test_corrupt_seat_key_refuses_open() {
+void test_corrupt_seat_marks_unusable_without_bricking_open() {
     const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2";
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     vault::PqIdentity emma_id;
+    vault::PqIdentity rowan_id;
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
         CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("rowan", "rowan", vault::Owner::glenn, rowan_id, true, true).ok());
     }
     // Corrupt emma's local key file so open() cannot load emma's secrets.
     {
@@ -182,10 +185,41 @@ void test_corrupt_seat_key_refuses_open() {
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
     engine::UnifiedServerEngine eng(cfg);
+    // open() MUST succeed (never brick the server on one bad seat), marking emma unusable.
     const auto st = eng.open();
-    CHECK(!st.ok());
+    CHECK(st.ok());
+    CHECK(eng.is_seat_unusable("emma"));
+    CHECK(!eng.is_seat_unusable("rowan"));
+    const std::string bad_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    CHECK(bad_rep.find("unusable") != std::string::npos);
+    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    CHECK(ok_rep.find("\"ok\":true") != std::string::npos);
+    eng.close();
 
     fs::remove_all(base, ec);
+}
+
+void test_concurrent_redactor_add_and_scrub() {
+    vault::Redactor red;
+    red.add_secret("INIT", to_secret("mk_concurrent_init_secret_123456"));
+    std::atomic<bool> stop{false};
+    std::thread writer([&]() {
+        for (int i = 0; i < 200; ++i) {
+            const std::string val = "mk_concurrent_secret_" + std::to_string(i) + "_padding";
+            red.add_secret("K" + std::to_string(i), to_secret(val));
+        }
+        stop.store(true, std::memory_order_release);
+    });
+    std::thread reader([&]() {
+        int iters = 0;
+        while (!stop.load(std::memory_order_acquire) || iters < 200) {
+            const std::string out = red.scrub("hello mk_concurrent_init_secret_123456 world");
+            CHECK(out.find("mk_concurrent_init_secret_123456") == std::string::npos);
+            ++iters;
+        }
+    });
+    writer.join();
+    reader.join();
 }
 
 }  // namespace
@@ -198,6 +232,7 @@ void test_rpc_and_mcp_exit_redaction() {
     fs::create_directories(base, ec);
 
     const std::string rpc_secret = "mk_rpc_registered_secret_554433";
+    const std::string quote_slash_secret = "mk_quote\"slash\\secret_887766";
     const std::string fake_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.fakesig_rpc_99887766";
     const std::string fake_pem_body = "MIIFAKEKEYBODYLINE998877665544332211";
     const std::string fake_pem =
@@ -209,6 +244,7 @@ void test_rpc_and_mcp_exit_redaction() {
         CHECK(pre.load().ok());
         CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
         CHECK(pre.accept_secret("emma", "RPC_TOKEN", to_secret(rpc_secret), emma_id).ok());
+        CHECK(pre.accept_secret("emma", "QUOTE_SLASH_TOKEN", to_secret(quote_slash_secret), emma_id).ok());
     }
 
     engine::EngineConfig cfg;
@@ -216,7 +252,7 @@ void test_rpc_and_mcp_exit_redaction() {
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
 
-    // 1. Direct handle_rpc (store.put -> store.get) returning registered VaultStore secret + structural JWT & PEM.
+    // 1. Direct handle_rpc (store.put -> store.get) returning registered secret + structural JWT & PEM.
     const std::string put_req =
         "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
         " Authorization: Bearer " + fake_jwt + " " + fake_pem + "\"}";
@@ -229,8 +265,17 @@ void test_rpc_and_mcp_exit_redaction() {
     CHECK(get_rep.find("fakesig_rpc_99887766") == std::string::npos);
     CHECK(get_rep.find(fake_pem_body) == std::string::npos);
 
-    // 2. McpServer (direct broker() call, not relying on outer handle_rpc scrub):
-    //    MCP error response + broker audit record must scrub registered VaultStore secret & structural PEM!
+    // 1b. Secret containing quotes and backslashes must be scrubbed BEFORE json_escape!
+    const std::string put_qs_req =
+        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"qs\",\"value\":\"val=mk_quote\\\"slash\\\\secret_887766 end\"}";
+    CHECK(eng.handle_rpc("emma", put_qs_req).find("\"ok\":true") != std::string::npos);
+    const std::string get_qs_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"qs\"}");
+    CHECK(get_qs_rep.find("\"found\":true") != std::string::npos);
+    CHECK(get_qs_rep.find("mk_quote") == std::string::npos);
+    CHECK(get_qs_rep.find("secret_887766") == std::string::npos);
+    CHECK(get_qs_rep.find("end") != std::string::npos);
+
+    // 2. McpServer (direct broker() call): error response + broker audit record scrub VaultStore secret & PEM.
     nexus::app::broker::CallerContext caller;
     caller.ai_name = "emma";
     caller.owner = "glenn";
@@ -265,13 +310,47 @@ void test_rpc_and_mcp_exit_redaction() {
     CHECK(mcp_health_rep.find(rpc_secret) == std::string::npos);
     CHECK(mcp_health_rep.find(fake_pem_body) == std::string::npos);
 
+    // 4. McpServer::serve_stream oversize frame carrying a secret routes through make_error_response (redacted).
+    {
+        nexus::core::platform::Handle srv_h, cli_h;
+        CHECK(nexus::core::platform::local_pair(srv_h, cli_h).ok());
+        nexus::core::platform::Status srv_st;
+        std::thread srv_thr([&]() {
+            srv_st = eng.broker().serve_stream(srv_h, caller);
+            srv_h.reset();
+        });
+        std::string huge = "{\"jsonrpc\":\"2.0\",\"id\":9,\"secret\":\"" + rpc_secret + "\",\"pad\":\"";
+        huge.append(1050u * 1024u, 'A');
+        huge += "\"}\n";
+        std::size_t off = 0;
+        while (off < huge.size()) {
+            const std::size_t n = std::min<std::size_t>(4096, huge.size() - off);
+            if (!nexus::core::platform::write_all(cli_h, huge.data() + off, n).ok()) break;
+            off += n;
+        }
+        std::string resp_buf;
+        char rchunk[1024];
+        while (true) {
+            std::size_t got = 0;
+            auto rs = nexus::core::platform::read_some(cli_h, rchunk, sizeof rchunk, got);
+            if (!rs.ok() || got == 0) break;
+            resp_buf.append(rchunk, got);
+        }
+        cli_h.reset();
+        srv_thr.join();
+        CHECK(!srv_st.ok() && srv_st.code == nexus::core::platform::Code::too_long);
+        CHECK(resp_buf.find("exceeds 1 MiB") != std::string::npos);
+        CHECK(resp_buf.find(rpc_secret) == std::string::npos);
+    }
+
     eng.close();
     fs::remove_all(base, ec);
 }
 
 int main() {
     test_all_seats_and_live_observer();
-    test_corrupt_seat_key_refuses_open();
+    test_corrupt_seat_marks_unusable_without_bricking_open();
+    test_concurrent_redactor_add_and_scrub();
     test_rpc_and_mcp_exit_redaction();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
