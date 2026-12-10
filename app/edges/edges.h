@@ -91,6 +91,7 @@ struct CommandResult {
     int exit_code = -1;
     bool signaled = false;
     bool timed_out = false;
+    bool truncated = false;
     std::string output;
 };
 
