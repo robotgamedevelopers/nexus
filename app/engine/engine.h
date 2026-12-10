@@ -61,6 +61,9 @@ public:
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
+    [[nodiscard]] bool supports_keyed() const override { return true; }
+    [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
 
 private:
     store::Store& store_;

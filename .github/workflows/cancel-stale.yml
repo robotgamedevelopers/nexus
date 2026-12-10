@@ -1,0 +1,41 @@
+# Cancels CI runs nobody will merge, so the three macOS runners serve current heads (.github/cancel-stale.py says how).
+# On a v2 pull request closing (merged or not): that PR's queued and in-progress runs. On a push to v2: queued push runs
+# on older v2 commits, which the new merge supersedes. Never main, never a run on the pushed commit, never a run in
+# progress on v2. Linux fleet runner, stdlib Python, the run's own token with actions: write and nothing else.
+
+name: cancel-stale
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [v2]
+  push:
+    branches: [v2]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel:
+    name: cancel-stale
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Cancel the closed pull request's runs
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: python3 .github/cancel-stale.py closed "$BRANCH" "$HEAD_REPO"
+      - name: Cancel queued push runs on older v2 commits
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/cancel-stale.py push "$GITHUB_SHA"
