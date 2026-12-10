@@ -233,12 +233,18 @@ func main() {
 		fmt.Print(schemaSQL)
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "pre-push" {
+	if len(os.Args) >= 3 && len(os.Args) <= 5 && os.Args[1] == "pre-push" {
 		if os.Args[2] == "--help" {
-			fmt.Println("nexus-config pre-push RULES < git-updates")
+			fmt.Println("nexus-config pre-push RULES REMOTE [URL] < git-updates")
+			fmt.Println("RULES, one a line: person <address>, marker <text>, trailer <key>, ai-only, seat <address>")
+			fmt.Println("What the push sends is each tip less what the remote's git ls-remote lists; never refs/remotes.")
 			return
 		}
-		if err := checkPush(os.Args[2], os.Stdin); err != nil {
+		remote := ""
+		if len(os.Args) > 3 {
+			remote = os.Args[len(os.Args)-1] // the hook's URL, else its remote
+		}
+		if err := checkPush(os.Args[2], remote, os.Stdin); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

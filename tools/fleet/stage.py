@@ -41,6 +41,8 @@ def bind_nexus_helpers(plays):
 
     # The target calls the guard shipped in its Nexus installation. Keep the
     # upstream role's hook chaining, ownership checks and installation rules.
+    # The hook's remote and URL go through: the guard asks that remote what it
+    # has (git ls-remote) and never trusts the login's refs/remotes.
     role = plays / "roles/push-guard"
     defaults = role / "defaults/main.yml"
     with defaults.open("a") as stream:
@@ -54,7 +56,7 @@ def bind_nexus_helpers(plays):
                 "set nexus_guard_binary to the installed nexus release's bin/nexus-config")
     replace_pinned(role / "templates/pre-push.j2",
                 "{{ (nova_bin_dir ~ '/nova-fleet') | quote }} commit-guard --rules {{ nova_push_guard_rules | quote }} --pre-push \"$@\"",
-                "{{ nexus_guard_binary | quote }} pre-push {{ nova_push_guard_rules | quote }}")
+                "{{ nexus_guard_binary | quote }} pre-push {{ nova_push_guard_rules | quote }} \"$@\"")
 
 
 def check_uv(uv):
