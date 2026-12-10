@@ -141,9 +141,11 @@ std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai,
 // its neighbour, the next older session of its AI the state holds, else the AI's first (sync/mirror.cpp). `archive` (Command-W, confirmed): a stop of the session first,
 // then the close, which says "archive" and which the server carries out while the AI works in the session too.
 // `session`, when not 0: that session of the tab's AI in place of the one shown (Command-W from the open session menu
-// archives the session lit there).
+// archives the session lit there). The archive's stop says kArchiveClose, the session's turn alone (closing one tab of
+// several stops no AI), unless `capabilities` (the server's Hello) is known and lacks kCapStopBlank: then it is a plain
+// stop, as such a server takes it.
 inline constexpr std::string_view kArchiveClose = "archive";
 std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive = false,
-                                 SessionId session = 0);
+                                 SessionId session = 0, const std::optional<std::string>& capabilities = std::nullopt);
 
 } // namespace nexus::sync

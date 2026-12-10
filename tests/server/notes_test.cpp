@@ -2527,10 +2527,11 @@ void nudgeAfterStopTakesNothing() {
         CHECK(g.hub->apply(take, &refused, "window"));
         g.serve();
     };
-    // While the stopped turn still ends, and after its done: nothing to take, each time.
+    // While the stopped turn still ends: nothing to take; the empty Enter is the person's own act and ends the stop.
     nudge();
+    CHECK(!g.hub->stopped("ada"));
     blank::stoppedDone(g, "ada", turn);
-    CHECK(g.hub->stopped("ada"));
+    // After its done, again: nothing to take, nothing sent.
     const std::size_t before = g.toDriver("ada").size();
     nudge();
     for (int pass = 0; pass < 3; ++pass) g.serve();

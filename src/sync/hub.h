@@ -1293,15 +1293,6 @@ private:
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
     std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake or ledger own (pending)
     std::set<SessionId> running_;            // sessions with a file job running (live)
-    // The person's last stop from each window (client) as the hub took it: its action number, its session, and whether
-    // the AI was stopped before it. An archive sends a stop and then its close (sync::closeActions): a close that
-    // leaves the AI another session puts the stop back as it was, since closing one tab of several stops no AI.
-    struct LastStop {
-        std::uint64_t num = 0;
-        SessionId session = 0;
-        bool wasStopped = false;
-    };
-    std::map<std::string, LastStop> lastStop_;
     std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
     bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure

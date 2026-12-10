@@ -1788,9 +1788,10 @@ void hub_stop_reaches_the_responder_once() {
     CHECK(r.sentTo.back() == "1 committed");
     CHECK(store.applied("w") == 5);
     CHECK(store.find(sid("ada"))->transcript.size() == entries);
-    // the same number again is the store's to refuse: the Applier never gives it twice
+    // the same number again is the store's to refuse, before the blank slate (Hub::apply) does anything: the Applier
+    // never gives it twice
     CHECK(!hub.apply(Action{5, ActionKind::Stop, sid("ada"), "", "", {}}, &why, "w"));
-    CHECK(r.stopped.size() == 1 && r.sentTo.back() == "1 not committed");
+    CHECK(r.stopped.size() == 1 && r.sentTo.back() == "1 committed");
 }
 
 void hub_stop_without_responder_changes_nothing() {

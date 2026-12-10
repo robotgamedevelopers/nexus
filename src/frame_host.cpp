@@ -1084,7 +1084,8 @@ void FrameHost::newPagesAfterApply() {
         if (!session || !link) continue;
         for (std::size_t i = 0; i < model->tab_count(); ++i) {
             if (model->tab(i).kind != TabKind::AI || model->tab(i).name != session->info.aiName) continue;
-            for (auto action : sync::closeActions(*model, i, mirror, true, id)) link->send(std::move(action));
+            for (auto action : sync::closeActions(*model, i, mirror, true, id, serverCapabilities_))
+                link->send(std::move(action));
             break;
         }
     }
@@ -1737,7 +1738,8 @@ void FrameHost::wire() {
         if (!live && view->sessionList)
             for (const auto& row : view->sessionList()) live = live || row.id == id;
         if (!live) return;   // the tab moved on while it asked, or the session went
-        const auto actions = sync::closeActions(*model, model->active(), mirror, true, shown ? 0 : id);
+        const auto actions = sync::closeActions(*model, model->active(), mirror, true, shown ? 0 : id,
+                                                serverCapabilities_);
         if (actions.empty()) {
             view->problem = "This tab shows no session that can be archived.";
             return;
