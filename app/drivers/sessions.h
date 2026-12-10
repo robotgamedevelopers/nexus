@@ -67,17 +67,20 @@ struct SessionSnapshot {
     bool sign_in_held = false;
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
+    std::uint32_t expected_child_count = 0; // driver-tracked expected live subagents
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
     std::deque<std::string> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
+    bool unacked_crash = false;    // live turn/driver cut not yet acknowledged by confirmed RETURNED
     std::uint32_t return_sent_count = 0;
     std::string last_return_notice;
     std::string instructions_commit_sha;
     std::string instructions_sha256;
     bool loaded_from_dirty_tree = false;
+    std::uint32_t loaded_instructions_rev = 1; // 1 = committed HEAD, 2 = dirty uncommitted tree
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
     bool turn_errored = false;
@@ -100,6 +103,7 @@ struct SessionSnapshot {
     std::vector<std::uint64_t> delivered_steers;
     std::vector<std::uint64_t> refused_steers;
     bool concurrent_steer_sent = false;
+    std::uint32_t active_prompts = 0; // live prompt count dispatched on open turn
     struct TranscriptItem {
         enum class Kind { UserPrompt, AiText, Notice };
         Kind kind = Kind::Notice;

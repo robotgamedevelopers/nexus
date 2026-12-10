@@ -199,10 +199,10 @@ int main(int argc, char** argv) {
         ts.return_owed = snap->return_owed;
         ts.cli_active = cli_active;
         ts.loaded_from_dirty = snap->loaded_from_dirty_tree;
-        ts.unacked_crash = (snap->return_owed > 0);
-        ts.expected_children = children_shadow;
-        ts.active_prompts = snap->concurrent_steer_sent ? 2u : ts.open_turns;
-        ts.loaded_rev = snap->loaded_from_dirty_tree ? 2u : 1u;
+        ts.unacked_crash = snap->unacked_crash;
+        ts.expected_children = snap->expected_child_count;
+        ts.active_prompts = snap->active_prompts;
+        ts.loaded_rev = snap->loaded_instructions_rev;
         return ts;
     };
 

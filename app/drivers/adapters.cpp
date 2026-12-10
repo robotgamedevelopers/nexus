@@ -2496,6 +2496,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                     invoke_to_conv_.clear();
                                     killed_conv_ids_.clear();
                                     if (changed) events_out.push_back(make_child_agents_msg());
+                                } else if (op.action == "kill" && ignore_manage_subagents_kill_) {
+                                    ignored_kills_ += static_cast<std::uint32_t>(op.conversation_ids.empty() ? 1u : op.conversation_ids.size());
                                 } else if (op.action == "kill" && !ignore_manage_subagents_kill_) {
                                     bool changed = false;
                                     for (const auto& cid : op.conversation_ids) {

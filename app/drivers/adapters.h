@@ -119,6 +119,7 @@ public:
     bool queues_steers() const { return harness_ == Harness::Antigravity; }
     void set_has_pending_steers(bool v) { has_pending_steers_ = v; }
     void set_ignore_manage_subagents_kill(bool v) { ignore_manage_subagents_kill_ = v; }
+    std::uint32_t take_ignored_kills() { std::uint32_t n = ignored_kills_; ignored_kills_ = 0; return n; }
     void set_unbounded_queue_steers(bool v) { unbounded_queue_steers_ = v; }
 
     void advance_clock(std::uint64_t now_ms);
@@ -227,6 +228,7 @@ private:
     std::set<std::uint64_t> refused_steers_;
     std::set<std::uint64_t> person_steers_;
     bool ignore_manage_subagents_kill_ = false;
+    std::uint32_t ignored_kills_ = 0;
     bool unbounded_queue_steers_ = false;
     bool concurrent_steer_sent_ = false;
 
