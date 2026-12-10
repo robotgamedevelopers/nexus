@@ -47,7 +47,10 @@ struct ClipContent {
     std::string html;                           // empty: no image in the copy, so the text says it all
     std::shared_ptr<const std::string> image;   // Copy Image: the original bytes
     ImageFacts facts;                           // the image's kind and full extent
-    bool operator==(const ClipContent&) const = default;
+    bool operator==(const ClipContent& o) const {
+        return text == o.text && html == o.html && image == o.image && facts.kind == o.facts.kind &&
+            facts.width == o.facts.width && facts.height == o.facts.height;
+    }
 };
 
 // An image's words in a plain-text copy: `pattern` (ui_text image_clip_text) with {image} its alt and path as the

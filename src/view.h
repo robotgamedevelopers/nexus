@@ -45,6 +45,8 @@
 #include "help_sheet.h"
 #include "credits_bubble.h"
 #include "reply_images.h"
+#include "image_clip.h"
+#include "image_copy.h"
 #include "cursor.h"
 #include "device_facts.h"
 #include "finger_scroll.h"
@@ -628,6 +630,26 @@ struct View {
     // The images AI replies name by path (reply_images.h): asked of the server by the host (frame_host.cpp), drawn here.
     ReplyImages images;
     std::uint64_t imageFrame = 0;               // the host counts its frames for images.trim
+    // Writes a copy's every flavour (image_clip.h ClipContent) to the clipboard, true when it did: the platform's own
+    // (main.cpp, main_ios.cpp, main_android.cpp). It plays nothing, as `copy` does. Unset: only the text is copied.
+    std::function<bool(const ClipContent&)> copyClip;
+    // The image menu (image_copy.h ImageMenuGesture): its one row, Copy Image, at the pointer of a right press on a
+    // reply's image (routeImageMenu), drawn in the selector layer as the session menu is.
+    struct ImageMenuView {
+        ImageMenuGesture gesture;
+        ClipImage image;                         // the image it copies
+        std::size_t tab = ~std::size_t(0);       // the Tab::id it opened on
+        float x = 0, y = 0;                      // the press that opened it
+        AccountMenuLayout layout;                // as the last round laid it out
+        PrLayoutNode node = kPrLayoutNodeNone;
+    } imageMenu;
+    // A finger held still on a reply's image (touch screens): it copies at ui_style image_long_press_ms.
+    ImageLongPress longPress;
+    ClipImage longPressImage;
+    // The last copy of an image: its path and the frame time it was copied at, for its flash (ui_style
+    // image_copy_flash_*), drawn over that image's frame alone.
+    std::string flashPath;
+    double flashStart = -1e9;
     // The session an AI tab shows, for its images; unset or 0: none yet, and the place says so.
     std::function<std::uint64_t(const Tab&)> sessionOf;
     // Every picture's load (PictureLoads), shared by the stamps, the sent bubbles and the replies' images.
@@ -1304,6 +1326,22 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event);
 // Command-Up/Down chord moves the light as Up and Down do, any other key is taken and does nothing, and nothing typed,
 // pasted or composed reaches the prompt. On a touch screen it takes the keys alone, and a press anywhere closes it.
 bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// The image menu's gesture (image_copy.h), ahead of the selection: true when the event is the menu's. A right press on
+// a reply's image in an AI tab's transcript opens it at the pointer (ui_flags image_copy); a lift or click on its row,
+// or Enter with the row lit, copies the image (copyImage); Escape, a press off it or a scroll closes it with nothing
+// done. While it shows it is modal for keys.
+bool routeImageMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// A finger held still on a reply's image copies it (touch screens; ui_style image_long_press_ms): fed every pointer
+// event (never taking one: a tap, a double tap and a scroll go on as ever) and ticked each frame with the frame's time.
+void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event);
+void tickImageLongPress(View& view, PrUi* ui, double now);
+// Copies a reply's image: its original bytes, as the server read them, through copyClip (or its words through copy
+// where there is no copyClip), and on the copy the copy cue once and the image's flash. True when it was written.
+bool copyImage(View& view, const ClipImage& image);
+// A double-click on a reply's image (ui_flags image_quote): its original bytes become an attachment of the AI tab's
+// draft, as a pasted image does, the draft's text and the clipboard untouched; the prompt takes the focus.
+void quoteImageIntoPrompt(View& view, PrUi* ui, const ClipImage& image,
+                          const std::function<bool(std::string, std::string)>& stage);
 // Command-Up (`step` -1) or Command-Down (1), the window's binding: a closed session menu opens under the selected AI's
 // tab, as `tree`'s last layout placed the tab, with the shown session lit and nothing picked, one session or many; an
 // open one moves its light one row, wrapping. True when the menu took it. (Glenn, 2026-12-04: "OK cmd-up/down should

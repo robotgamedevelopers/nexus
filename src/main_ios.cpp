@@ -51,6 +51,7 @@
 #include <string_view>
 #include <vector>
 
+#include "clip_write.h"
 #include "pr/app_select.h"
 #include "pr/app_device.h"
 #include "pr/draw_select.h"
@@ -369,6 +370,8 @@ bool open(void* context, PrStudioWindow* window) {
         return a.window && prAppDataWriteText(prStudioWindowApp(a.window), kPrAppDataSourceClipboard,
             {text.data(), text.size()}) == PrStatus_Ok;
     };
+    // A copy of a reply's image, or of a selection across one, in every flavour the platform takes (clip_write.h).
+    a.view.copyClip = [&a](const ClipContent& clip) { return a.window && writeClip(prStudioWindowApp(a.window), clip); };
     // The sprint tab's page, the board at the address the server sends (board.h offer): this build looks none up.
     if (a.linked) {
         PraxBoard::Desc board;
@@ -395,6 +398,7 @@ bool open(void* context, PrStudioWindow* window) {
 }
 
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
+    stopClipWrites();     // no copy's pixels reach the window once it goes (clip_write.h)
     App& a = appOf(context);
     a.homeKept.keepNow(a.host);
     a.frameTrace.flush();

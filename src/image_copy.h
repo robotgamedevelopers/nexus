@@ -76,6 +76,9 @@ public:
         if (secondary && onImage) {
             phase_ = Phase::Held;
             fresh_ = true;
+            moved_ = false;
+            ox_ = x;
+            oy_ = y;
             lit_.reset();
             s.opened = s.consumed = true;
             if (fault == Fault::OpenCopies) s.chosen = 0;
@@ -98,19 +101,21 @@ public:
     Step move(float x, float y, const AccountMenuLayout& layout) {
         Step s;
         if (phase_ == Phase::Closed) return s;
+        if (phase_ == Phase::Held && fresh_ && std::hypot(x - ox_, y - oy_) > kStill) moved_ = true;
         const auto row = layout.rowAt(x, y);
         if (row || phase_ == Phase::Held || !keyed_) lit_ = row;
         s.consumed = phase_ == Phase::Held || layout.menu.contains(x, y);
         return s;
     }
 
-    // The press lifted. On the row: picked, and the menu closes. Off it: the press that opened the menu leaves it
-    // open, for a click; a press that began on the row closes it with nothing picked.
+    // The press lifted. On the row: picked, and the menu closes, unless it is the press that opened the menu and it
+    // never moved (a click: the menu opens under the pointer). Otherwise the press that opened the menu leaves it open,
+    // for a click; a press that began on the row closes it with nothing picked.
     Step up(float x, float y, const AccountMenuLayout& layout) {
         Step s;
         if (phase_ != Phase::Held) return s;
         s.consumed = true;
-        if (const auto row = layout.rowAt(x, y)) {
+        if (const auto row = layout.rowAt(x, y); row && (!fresh_ || moved_)) {
             s.chosen = row;
             return close(s);
         }
@@ -157,7 +162,7 @@ private:
     Step close(Step s) {
         phase_ = Phase::Closed;
         lit_.reset();
-        keyed_ = fresh_ = false;
+        keyed_ = fresh_ = moved_ = false;
         s.closed = s.consumed = true;
         return s;
     }
@@ -165,7 +170,10 @@ private:
     Phase phase_ = Phase::Closed;
     std::optional<std::size_t> lit_;
     bool fresh_ = false;
+    bool moved_ = false;
     bool keyed_ = false;
+    float ox_ = 0, oy_ = 0;
+    static constexpr float kStill = 3;      // points a click may move and still be one
 };
 
 // A finger held on an image (touch screens only). Times are seconds, the same clock for press and tick.

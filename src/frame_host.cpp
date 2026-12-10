@@ -2521,6 +2521,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         keepComposers();
     }
     view->time = time;
+    tickImageLongPress(*view, ui, time);
     {
         HitchScope scope(hitch, Phase::SyncApply);
         pollBackground();
@@ -3096,6 +3097,10 @@ bool FrameHost::route(const PrAppEvent& e) {
     // desktop, the account menu on a touch screen.
     if (routeSessionMenu(*view, ui, e)) return true;
     if (routeAccountMenu(*view, ui, e)) return true;
+    // The image menu (a right press on a reply's image) takes its gesture; a finger held on an image is watched for
+    // its long press, taking nothing (view.cpp routeImageMenu, routeImageLongPress; issue #1098).
+    if (routeImageMenu(*view, ui, e)) return true;
+    routeImageLongPress(*view, ui, e);
     if (!view->accountPicker && view->choiceKind.empty() &&
             (!view->windowApp.surface.items || view->windowApp.surface.items->empty())) {
         // A copy of the selection sounds once, on the press (View::copy writes the clipboard only).
@@ -3105,12 +3110,31 @@ bool FrameHost::route(const PrAppEvent& e) {
             view->chirp(view->windowApp.surface.copyChirp);
             return true;
         };
+        // A selection across a reply's image copies every flavour (image_clip.h): the text with the image's words in
+        // place, and HTML with the image itself (ui_flags image_copy_rich).
+        view->selection.copyPieces = nullptr;
+        if (view->copyClip && view->windowApp.surface.flags.image_copy_rich)
+            view->selection.copyPieces = [this](const std::vector<ClipPiece>& pieces) {
+                if (!view->copyClip(clipOfPieces(pieces, view->windowApp.surface.words.image_clip_text))) return false;
+                view->chirp(view->windowApp.surface.copyChirp);
+                return true;
+            };
         const bool output = view->selection.event(e, view->transcript, copy, view->openLink,
             view->windowApp.surface.flags.mac_mode);
         // A double-clicked paragraph goes to the end of the draft as a quote, the caret on the line under it and the
         // prompt focused, ready for the reply; nothing is sent, and the transcript stays where it is (Glenn,
         // 2026-11-29; AGENTS.md, AI tabs).
         if (auto quote = view->selection.takeQuote()) {
+            // A double-clicked image is the image itself, attached to the draft (ui_flags image_quote; issue #1098).
+            if (quote->image) {
+                if (view->windowApp.surface.flags.image_quote)
+                    quoteImageIntoPrompt(*view, ui, *quote->image, [this](std::string name, std::string bytes) {
+                        return stageFile(std::move(name), std::move(bytes));
+                    });
+                tapping_ = false;
+                if (ui) prUiRequestFrame(ui);
+                return true;
+            }
             std::string text = std::move(quote->text);
             if (quote->block) {
                 const auto parts = selectedReplyParts(*view, quote->block->entry);
