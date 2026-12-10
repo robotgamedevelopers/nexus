@@ -249,6 +249,7 @@ struct HttpRequest {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
+    PqTlsPolicy tls_policy;
 };
 
 struct HttpResponse {
@@ -260,6 +261,8 @@ struct HttpResponse {
 class PqHttpsClient {
 public:
     virtual ~PqHttpsClient() = default;
+    // Pre-request TLS handshake probe: verified BEFORE auth tokens or mutations are sent.
+    virtual Status probe_tls(const std::string& url, const PqTlsPolicy& policy, TlsHandshakeInfo& out_tls) = 0;
     virtual Status request(const HttpRequest& req, HttpResponse& resp) = 0;
 };
 

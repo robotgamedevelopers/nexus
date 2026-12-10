@@ -40,6 +40,11 @@ public:
     bool ci_green = true;
     bool inject_corrupt_json = false;
 
+    Status probe_tls(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls) override {
+        out_tls = tls;
+        return Status{};
+    }
+
     Status request(const HttpRequest& req, HttpResponse& resp) override {
         resp.status_code = status_code;
         resp.tls = tls;

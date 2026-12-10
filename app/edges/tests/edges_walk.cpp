@@ -70,6 +70,11 @@ public:
         return "0000000000000000000000000000000000000000";
     }
 
+    Status probe_tls(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls) override {
+        out_tls = {"TLSv1.3", tls_pq ? "X25519MLKEM768" : "X25519", "TLS_AES_256_GCM_SHA384", true};
+        return Status{};
+    }
+
     Status request(const HttpRequest& req, HttpResponse& resp) override {
         resp = HttpResponse{};
         resp.tls = {"TLSv1.3", tls_pq ? "X25519MLKEM768" : "X25519", "TLS_AES_256_GCM_SHA384", true};

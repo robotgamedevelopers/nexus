@@ -219,6 +219,32 @@ PullRequestInfo pr_from_json(const JsonVal& j) {
     return info;
 }
 
+bool is_valid_https_base_url(const std::string& url, std::string& why) {
+    if (url.size() <= 8) {
+        why = "api_base_url must use https:// with a non-empty host";
+        return false;
+    }
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7f) {
+            why = "api_base_url contains whitespace or control characters";
+            return false;
+        }
+    }
+    std::string scheme = url.substr(0, 8);
+    for (char& ch : scheme) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (scheme != "https://") {
+        why = "non-HTTPS api_base_url refused before sending credentials";
+        return false;
+    }
+    if (url[8] == '/' || url[8] == '?' || url[8] == '#') {
+        why = "api_base_url missing host";
+        return false;
+    }
+    return true;
+}
+
 const char* merge_method_name(MergeMethod m) {
     switch (m) {
         case MergeMethod::merge: return "merge";
@@ -242,6 +268,23 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
         return Status{Code::invalid, 0, why};
     }
 
+    if (!is_valid_https_base_url(cfg_.api_base_url, why)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:tls", "refused", why);
+        return Status{Code::invalid, 0, "forge tls: " + why};
+    }
+
+    const std::string full_url = cfg_.api_base_url + path;
+    TlsHandshakeInfo pre_tls;
+    Status ps = http_.probe_tls(full_url, cfg_.tls_policy, pre_tls);
+    if (!ps.ok()) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:pq-tls", "refused", ps.what);
+        return Status{Code::invalid, 0, "forge pq-tls probe failed: " + ps.what};
+    }
+    if (!validate_pq_tls_handshake(pre_tls, cfg_.tls_policy, why)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:pq-tls", "refused", why);
+        return Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"};
+    }
+
     std::string token;
     Status cs = creds_.token_for(caller, repo, token);
     if (!cs.ok() || token.empty()) {
@@ -255,7 +298,8 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
 
     HttpRequest req;
     req.method = method;
-    req.url = cfg_.api_base_url + path;
+    req.url = full_url;
+    req.tls_policy = cfg_.tls_policy;
     req.headers.push_back({"Accept", "application/vnd.github+json"});
     req.headers.push_back({"Authorization", "Bearer " + token});
     req.headers.push_back({"Content-Type", "application/json"});

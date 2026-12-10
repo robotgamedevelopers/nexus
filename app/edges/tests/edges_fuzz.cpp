@@ -17,6 +17,11 @@ namespace {
 class FuzzHttp final : public PqHttpsClient {
 public:
     std::string body;
+    Status probe_tls(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls) override {
+        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        return Status{};
+    }
+
     Status request(const HttpRequest&, HttpResponse& resp) override {
         resp.status_code = 200;
         resp.body = body;
