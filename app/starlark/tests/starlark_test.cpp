@@ -717,6 +717,86 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+
+void test_custom_dispatcher_enforces_capability_policy_h2() {
+    CapabilityHost host;
+    int custom_calls = 0;
+    host.set_custom_dispatcher([&](const std::string& cap, const std::string&, std::string& out, bool& handled) {
+        ++custom_calls;
+        handled = true;
+        out = "{\"ok\":true,\"cap\":\"" + cap + "\"}";
+        return true;
+    });
+
+    // 1. store_get = false must block BOTH store_get and sprint_store_get / host_store_get BEFORE custom_dispatcher_ runs
+    {
+        CapabilitySet pol;
+        pol.store_get = false;
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("store_get", "{\"key\":\"cards/1\"}", out));
+        CHECK(!host.dispatch("sprint_store_get", "{\"key\":\"sprint/cards/1\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"key\":\"fleet/nodes/1\"}", out));
+        CHECK(custom_calls == 0);
+    }
+
+    // 2. denied_key_prefixes must block __internal/ and system/ on custom store capabilities
+    {
+        CapabilitySet pol;
+        pol.denied_key_prefixes = {"__internal/", "system/"};
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("sprint_store_get", "{\"key\":\"__internal/secret\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"prefix\":\"system/\"}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"key\":\"system/cfg\",\"op\":\"set\",\"value\":1}]}", out));
+        CHECK(!host.dispatch("sprint_store_get", "{\"key\":\"cards/../secret\"}", out));
+        CHECK(custom_calls == 0);
+    }
+
+    // 3. store_txn = false must block sprint_store_cas_tx and host_store_commit
+    {
+        CapabilitySet pol;
+        pol.store_txn = false;
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"ops\":[]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[]}", out));
+        CHECK(custom_calls == 0);
+    }
+
+    // 4. job_request policy and allowed_job_kinds must block disallowed custom job_request calls
+    {
+        CapabilitySet pol;
+        pol.allowed_job_kinds = {"build"};
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("job_request", "{\"kind\":\"deploy\",\"payload\":{}}", out));
+        CHECK(custom_calls == 0);
+        // Permitted job kind passes through to custom_dispatcher_
+        CHECK(host.dispatch("job_request", "{\"kind\":\"build\",\"payload\":{}}", out));
+        CHECK(custom_calls == 1);
+    }
+
+    // 5. Permitted custom capability (e.g. sprint_store_get on allowed key, bus_who) runs custom_dispatcher_ cleanly
+    {
+        CapabilitySet pol;
+        host.set_policy(pol);
+        std::string out;
+        CHECK(host.dispatch("sprint_store_get", "{\"key\":\"sprint/cards/42\"}", out));
+        CHECK(host.dispatch("bus_who", "{}", out));
+        CHECK(custom_calls == 3);
+    }
+
+    // Audit log recorded the policy refusals with allowed == false
+    const auto audits = host.audit_log();
+    int refused = 0;
+    for (const auto& a : audits) {
+        if (!a.allowed) ++refused;
+    }
+    CHECK(refused >= 10);
+    std::printf("[PASS] test_custom_dispatcher_enforces_capability_policy_h2\n");
+}
+
 } // namespace
 
 int main() {
@@ -724,6 +804,7 @@ int main() {
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
     test_capability_isolation_and_secret_ref_safety();
+    test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
     test_reload_benchmark_under_100ms();
