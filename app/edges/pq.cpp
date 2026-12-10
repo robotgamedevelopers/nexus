@@ -347,7 +347,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
                 std::size_t got = 0;
                 const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, 0, got);
                 if (rs.ok() && got > 0) {
-                    (void)jobs.append_log(rec.id, std::string(buf, got));
+                    (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
                     round_progress = true;
                     any_progress = true;
                 } else if (rs.ok() && got == 0) {
@@ -407,7 +407,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
                     std::size_t got = 0;
                     const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, wait_ms, got);
                     if (rs.ok() && got > 0) {
-                        (void)jobs.append_log(rec.id, std::string(buf, got));
+                        (void)jobs.append_log(rec.id, std::string(buf, got), static_cast<int>(idx));
                     } else if (rs.ok() && got == 0) {
                         open[idx] = false;
                     } else if (rs.code != Code::busy) {
