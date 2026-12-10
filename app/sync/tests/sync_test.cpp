@@ -1755,7 +1755,9 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     CHECK(store_ns::Store::open(fs, "r3-handler-abort", store_ns::OpenOptions{}, store).is_ok());
-    store->set_max_payload_for_test(256);
+    // The cap is on a whole transaction's journal payload: room for the command and its dedup
+    // record, not for the 8 KiB put the handler makes while `fail` is set.
+    store->set_max_payload_for_test(4096);
 
     sync_ns::MemoryChannelPair channels;
     bool fail = true;
@@ -1767,7 +1769,7 @@ void test_handler_failure_rolls_back_and_consumes_seq_with_definite_failed() {
             auto s1 = tx.put("cmds", "partial-" + std::to_string(cmd.cmd_seq), bytes_of("should-rollback"));
             if (!s1.is_ok()) return s1;
             // ...the second exceeds max_payload_for_test while `fail` is set: the whole tx aborts.
-            store_ns::Bytes second = fail ? store_ns::Bytes(512, static_cast<std::uint8_t>('x')) : bytes_of("ok");
+            store_ns::Bytes second = fail ? store_ns::Bytes(8192, static_cast<std::uint8_t>('x')) : bytes_of("ok");
             auto s2 = tx.put("cmds", "second-" + std::to_string(cmd.cmd_seq), second);
             if (!s2.is_ok()) return s2;
             r.accepted = true;
