@@ -901,6 +901,24 @@ int main(int argc, char** argv) {
             CHECK(pl.darwin.profile_text.find("(allow default)") == std::string::npos);
         }
 
+        // 4. Unsafe characters in deny_sockets must also be refused with bad_path and cleared profile.
+        {
+            WallPolicySpec sp;
+            sp.role = SeatRole::ai;
+            sp.seat_name = "emma";
+            sp.login_home = sb_root;
+            sp.ai_home = sb_home;
+            sp.tmp_dir = sb_tmp;
+            sp.cwd = sb_home;
+            sp.deny_sockets = {"/var/run/x\")(allow default)\n"};
+            sp.argv = {"/bin/sh", "-c", "true"};
+            const WallPlan pl = build_plan(sp, mac_host);
+            CHECK(!pl.ok());
+            CHECK(has_code(pl, "bad_path"));
+            CHECK(pl.darwin.profile_text.empty());
+            CHECK(pl.darwin.params.empty());
+        }
+
         fs::remove_all(sb_root);
     }
     return wall_check::finish("app_wall_test");

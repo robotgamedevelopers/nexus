@@ -1427,9 +1427,14 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.refusals.push_back({"bad_deny_sockets", "deny_sockets / is invalid"});
             continue;
         }
+        const std::string bp = bad_path_chars(host.os, clean);
+        if (!bp.empty()) {
+            plan.refusals.push_back({"bad_path", "deny_sockets " + bp});
+            continue;
+        }
         push_unique(plan.deny_sockets, clean);
         const std::string real = real_if_exists(clean);
-        if (!real.empty()) push_unique(plan.deny_sockets, real);
+        if (!real.empty() && bad_path_chars(host.os, real).empty()) push_unique(plan.deny_sockets, real);
     }
 
     for (int dfd : spec.dial_fds) {
@@ -1777,12 +1782,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             sb << "(allow network-outbound (remote ip \"localhost:" << port << "\"))\n";
         }
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
-            sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
-            plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
+                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
+                plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            }
         }
         for (std::size_t i = 0; i < plan.deny_sockets.size(); ++i) {
-            sb << "(deny network-outbound (subpath (param \"NOSOCK" << i << "\")))\n";
-            plan.darwin.params.push_back("NOSOCK" + std::to_string(i) + "=" + plan.deny_sockets[i]);
+            if (sbpl_path_ok(plan.deny_sockets[i], "deny socket")) {
+                sb << "(deny network-outbound (subpath (param \"NOSOCK" << i << "\")))\n";
+                plan.darwin.params.push_back("NOSOCK" + std::to_string(i) + "=" + plan.deny_sockets[i]);
+            }
         }
         if (plan.no_ssh) {
             sb << "(deny network-outbound (remote ip \"*:22\"))\n"
