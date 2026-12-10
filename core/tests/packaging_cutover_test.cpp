@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -40,9 +41,44 @@ std::string trim_line(std::string s) {
     return s;
 }
 
+bool file_nonempty(const std::string& path) {
+    std::uint64_t sz = 0;
+    return platform::file_size(path, sz).ok() && sz > 0;
+}
+
+// Chunked read with no 4 MiB cap (so >4 MiB RelWithDebInfo DWARF binaries never false-negative).
 bool file_has(const std::string& path, std::string& out) {
     out.clear();
-    return platform::read_file(path, std::size_t(4) << 20, out).ok();
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+    char chunk[65536];
+    while (in.good()) {
+        in.read(chunk, sizeof chunk);
+        const std::streamsize got = in.gcount();
+        if (got > 0) out.append(chunk, static_cast<std::size_t>(got));
+    }
+    return !in.bad();
+}
+
+// Bounded streaming substring search carrying (needle.size() - 1) overlap across 64 KiB chunks.
+[[maybe_unused]] bool file_contains(const std::string& path, const std::string& needle) {
+    if (needle.empty()) return true;
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+    const std::size_t overlap = needle.size() - 1;
+    std::string window;
+    char chunk[65536];
+    while (in.good()) {
+        in.read(chunk, sizeof chunk);
+        const std::streamsize got = in.gcount();
+        if (got <= 0) break;
+        window.append(chunk, static_cast<std::size_t>(got));
+        if (window.find(needle) != std::string::npos) return true;
+        if (window.size() > overlap) {
+            window.erase(0, window.size() - overlap);
+        }
+    }
+    return false;
 }
 
 std::vector<std::string> make_isolated_env(const std::string& temp_home, const std::string& core_home,
@@ -122,18 +158,46 @@ bool stop_boot_graceful(platform::Process& boot_proc, const std::string& core_ho
     if (!boot_proc.running()) return true;
 #if defined(_WIN32)
     (void)boot_proc.kill_group();
-    if (!boot_proc.wait(bex).ok()) return false;
-    return wait_until_ms(5000, [&]() {
+    const platform::Status ws = boot_proc.wait(bex);
+    if (!ws.ok()) {
+        std::fprintf(stderr, "stop_boot_graceful: wait failed (code=%d os_error=%d what='%s')\n",
+                     static_cast<int>(ws.code), ws.os_error, ws.what.c_str());
+        return false;
+    }
+    const bool drained = wait_until_ms(5000, [&]() {
         for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock"}) {
             bool held = false; std::int64_t pid = 0;
             if (!platform::read_lock_holder_pid(core_home + lk, held, pid).ok() || held) return false;
         }
         return true;
     });
+    if (!drained) {
+        std::fprintf(stderr, "stop_boot_graceful: locks still held after 5000ms on Windows\n");
+    }
+    return drained;
 #else
     (void)core_home;
-    if (!boot_proc.soft_terminate().ok()) return false;
-    return boot_proc.wait(bex).ok() && !bex.signaled && bex.code == 0;
+    const platform::Status ts = boot_proc.soft_terminate();
+    if (!ts.ok()) {
+        std::fprintf(stderr, "stop_boot_graceful: soft_terminate failed (code=%d os_error=%d what='%s')\n",
+                     static_cast<int>(ts.code), ts.os_error, ts.what.c_str());
+        (void)boot_proc.kill_group();
+        (void)boot_proc.wait(bex);
+        return false;
+    }
+    const platform::Status ws = boot_proc.wait(bex);
+    if (!ws.ok() || bex.signaled || bex.code != 0) {
+        std::fprintf(stderr,
+                     "stop_boot_graceful: wait failed or non-zero exit (ws_ok=%d ws_code=%d os_error=%d what='%s' signaled=%d exit_code=%d)\n",
+                     ws.ok() ? 1 : 0, static_cast<int>(ws.code), ws.os_error, ws.what.c_str(),
+                     bex.signaled ? 1 : 0, bex.code);
+        if (boot_proc.running()) {
+            (void)boot_proc.kill_group();
+            (void)boot_proc.wait(bex);
+        }
+        return false;
+    }
+    return true;
 #endif
 }
 
@@ -153,9 +217,9 @@ int main() {
     std::string v200_exe = cli_bin;
 
     std::string tmp_bytes;
-    CHECK(file_has(cli_bin, tmp_bytes) && !tmp_bytes.empty());
-    CHECK(file_has(app_mod, tmp_bytes) && !tmp_bytes.empty());
-    CHECK(file_has(bad_v201, tmp_bytes) && !tmp_bytes.empty());
+    CHECK(file_nonempty(cli_bin));
+    CHECK(file_nonempty(app_mod));
+    CHECK(file_nonempty(bad_v201));
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     phase("0. macOS Nexus.app bundle layout, zero-Prax linkage & codesign --verify --deep --strict");
@@ -171,7 +235,7 @@ int main() {
     CHECK(plist_text.find("<string>nexus</string>") != std::string::npos);
     CHECK(plist_text.find("<string>APPL</string>") != std::string::npos);
     CHECK(file_has(icns_path, icns_bytes) && icns_bytes.size() > 1024);
-    CHECK(file_has(bundle_exe, tmp_bytes) && !tmp_bytes.empty());
+    CHECK(file_nonempty(bundle_exe));
 
     const auto base_env = make_isolated_env(temp_home, core_home);
     CmdResult cs = run_cmd({"/usr/bin/codesign", "--verify", "--deep", "--strict", bundle_dir}, base_env);
@@ -214,7 +278,7 @@ int main() {
 #else
     const std::string boot_exe = core_home + "/boot";
 #endif
-    CHECK(file_has(boot_exe, tmp_bytes) && !tmp_bytes.empty());
+    CHECK(file_nonempty(boot_exe));
 
     std::string cur_text;
     CHECK(file_has(core_home + "/current", cur_text));
@@ -236,7 +300,7 @@ int main() {
     CHECK(manifest_text.find("NXAPP1\n") == 0);
     CHECK(manifest_text.find("hash " + app_hash + "\n") != std::string::npos);
     CHECK(manifest_text.find("signature NXSIG1 cutover-root ") != std::string::npos);
-    CHECK(file_has(core_home + "/apps/" + app_hash + "/" + supervisor::application_library_name(), tmp_bytes));
+    CHECK(file_nonempty(core_home + "/apps/" + app_hash + "/" + supervisor::application_library_name()));
 
     // Verify service descriptor points strictly at <core_home>/boot, NEVER inside apps/ or cores/!
     std::string bad_svc;

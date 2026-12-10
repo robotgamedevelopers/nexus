@@ -55,7 +55,7 @@ pub struct NexusA13EvalLimits {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct NexusA13EvalStats {
     pub steps: u64,
     pub duration_us: u64,
@@ -937,6 +937,227 @@ fn parse_and_guard_mul(
     Ok(ast)
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
+fn check_json_depth(s: &str, max_depth: usize) -> anyhow::Result<()> {
+    let b = s.as_bytes();
+    let mut i: usize = 0;
+    let mut depth: usize = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => in_str = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > max_depth {
+                    anyhow::bail!("json.decode: maximum nesting depth ({}) exceeded", max_depth);
+                }
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn starlark_to_json_strict<'v>(value: Value<'v>, heap: starlark::values::Heap<'v>, depth: usize) -> anyhow::Result<JsonValue> {
+    if depth > MAX_JSON_DEPTH {
+        anyhow::bail!("json.encode: maximum nesting depth ({}) exceeded", MAX_JSON_DEPTH);
+    }
+    if value.is_none() {
+        return Ok(JsonValue::Null);
+    }
+    if let Some(b) = value.unpack_bool() {
+        return Ok(JsonValue::Bool(b));
+    }
+    if let Some(i) = value.unpack_i32() {
+        return Ok(JsonValue::Number(serde_json::Number::from(i)));
+    }
+    if value.get_type() == "int" {
+        let s = value.to_str();
+        if let Ok(n) = s.parse::<i64>() {
+            return Ok(JsonValue::Number(serde_json::Number::from(n)));
+        }
+        if let Ok(u) = s.parse::<u64>() {
+            return Ok(JsonValue::Number(serde_json::Number::from(u)));
+        }
+        // Arbitrary-precision ints past 64 bits are refused explicitly because IEEE-754 JSON
+        // numbers / serde_json without arbitrary_precision cannot round-trip them losslessly.
+        anyhow::bail!("json.encode: integer out of JSON 64-bit range (arbitrary-precision ints refused)");
+    }
+    if let Some(f) = starlark::values::ValueLike::downcast_ref::<starlark::values::float::StarlarkFloat>(value) {
+        let num = serde_json::Number::from_f64(f.0)
+            .ok_or_else(|| anyhow::anyhow!("json.encode: non-finite float cannot be serialized"))?;
+        return Ok(JsonValue::Number(num));
+    }
+    if let Some(s) = value.unpack_str() {
+        return Ok(JsonValue::String(s.to_owned()));
+    }
+    if starlark::values::ValueLike::downcast_ref::<SecretRef>(value).is_some() {
+        anyhow::bail!("json.encode: cannot serialize SecretRef");
+    }
+    if let Some(list) = starlark::values::list::ListRef::from_value(value) {
+        let mut out = Vec::with_capacity(list.len());
+        for item in list.iter() {
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(value) {
+        let mut out = Vec::with_capacity(tuple.len());
+        for item in tuple.iter() {
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    if let Some(dict) = starlark::values::dict::DictRef::from_value(value) {
+        let mut out = serde_json::Map::new();
+        for (k, v) in dict.iter() {
+            let key = k.unpack_str().ok_or_else(|| {
+                anyhow::anyhow!("json.encode: dict keys must be strings, got {}", k.get_type())
+            })?;
+            out.insert(key.to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if let Some(st) = starlark::values::structs::StructRef::from_value(value) {
+        let mut out = serde_json::Map::new();
+        for (k, v) in st.iter() {
+            out.insert(k.as_str().to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if let Some(rec) = starlark::values::record::Record::from_value(value) {
+        let mut out = serde_json::Map::new();
+        for (k, v) in rec.iter() {
+            out.insert(k.to_owned(), starlark_to_json_strict(v, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if value.get_type() == "enum" {
+        if let Ok(Some(inner)) = value.get_attr("value", heap) {
+            return starlark_to_json_strict(inner, heap, depth + 1);
+        }
+    }
+    if value.get_type() == "set" {
+        let iter = value.iterate(heap).map_err(|e| anyhow::anyhow!("json.encode: set iterate failed: {}", e))?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(starlark_to_json_strict(item, heap, depth + 1)?);
+        }
+        return Ok(JsonValue::Array(out));
+    }
+    if value.get_type() == "namespace" {
+        let mut out = serde_json::Map::new();
+        for k in value.dir_attr() {
+            if let Ok(Some(v)) = value.get_attr(&k, heap) {
+                out.insert(k, starlark_to_json_strict(v, heap, depth + 1)?);
+            }
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    anyhow::bail!("json.encode: cannot serialize type '{}'", value.get_type())
+}
+
+const MAX_VALUE_REPR_DEPTH: usize = 64;
+
+/// Iterative (zero-recursion) depth check protecting `str()` and `repr()` from overflowing
+/// small thread stacks (e.g. 1 MB) on deeply nested containers (e.g. 200,000-deep list).
+fn check_value_depth<'v>(root: Value<'v>, heap: starlark::values::Heap<'v>, max_depth: usize) -> anyhow::Result<()> {
+    let mut stack: Vec<(Value<'v>, usize)> = vec![(root, 0)];
+    while let Some((val, depth)) = stack.pop() {
+        if depth > max_depth {
+            anyhow::bail!("str/repr: maximum nesting depth ({}) exceeded", max_depth);
+        }
+        if let Some(list) = starlark::values::list::ListRef::from_value(val) {
+            for item in list.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(tuple) = starlark::values::tuple::TupleRef::from_value(val) {
+            for item in tuple.iter() {
+                stack.push((item, depth + 1));
+            }
+        } else if let Some(dict) = starlark::values::dict::DictRef::from_value(val) {
+            for (k, v) in dict.iter() {
+                stack.push((k, depth + 1));
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(st) = starlark::values::structs::StructRef::from_value(val) {
+            for (_, v) in st.iter() {
+                stack.push((v, depth + 1));
+            }
+        } else if let Some(rec) = starlark::values::record::Record::from_value(val) {
+            for (_, v) in rec.iter() {
+                stack.push((v, depth + 1));
+            }
+        } else if val.get_type() == "set" {
+            if let Ok(iter) = val.iterate(heap) {
+                for item in iter {
+                    stack.push((item, depth + 1));
+                }
+            }
+        } else if val.get_type() == "enum" {
+            if let Ok(Some(inner)) = val.get_attr("value", heap) {
+                stack.push((inner, depth + 1));
+            }
+        } else if val.get_type() == "namespace" {
+            for k in val.dir_attr() {
+                if let Ok(Some(v)) = val.get_attr(&k, heap) {
+                    stack.push((v, depth + 1));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[starlark_module]
+fn register_safe_str_repr(globals: &mut GlobalsBuilder) {
+    fn str<'v>(#[starlark(require = pos)] a: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        if let Some(s) = a.unpack_str() {
+            return Ok(s.to_owned());
+        }
+        check_value_depth(a, eval.heap(), MAX_VALUE_REPR_DEPTH).map_err(starlark::Error::new_other)?;
+        Ok(a.to_str())
+    }
+
+    fn repr<'v>(#[starlark(require = pos)] a: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        check_value_depth(a, eval.heap(), MAX_VALUE_REPR_DEPTH).map_err(starlark::Error::new_other)?;
+        Ok(a.to_repr())
+    }
+}
+
+#[starlark_module]
+fn register_json_ns(globals: &mut GlobalsBuilder) {
+    fn encode<'v>(x: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<String> {
+        let jv = starlark_to_json_strict(x, eval.heap(), 0).map_err(starlark::Error::new_other)?;
+        serde_json::to_string(&jv)
+            .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.encode failed: {}", e)))
+    }
+
+    fn decode<'v>(x: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        check_json_depth(x, MAX_JSON_DEPTH).map_err(starlark::Error::new_other)?;
+        let jv: JsonValue = serde_json::from_str(x)
+            .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.decode failed: {}", e)))?;
+        json_to_starlark(&jv, eval.heap(), 0).map_err(starlark::Error::new_other)
+    }
+}
+
 fn shared_globals() -> &'static Globals {
     static GLOBALS: OnceLock<Globals> = OnceLock::new();
     GLOBALS.get_or_init(|| {
@@ -948,7 +1169,6 @@ fn shared_globals() -> &'static Globals {
             LibraryExtension::Map,
             LibraryExtension::Filter,
             LibraryExtension::Partial,
-            LibraryExtension::Json,
             LibraryExtension::SetType,
             LibraryExtension::Print,
         ];
@@ -957,13 +1177,216 @@ fn shared_globals() -> &'static Globals {
         game_builtins::register_game_builtins(&mut builder);
         register_capabilities(&mut builder);
         register_mul_guard(&mut builder);
+        register_safe_str_repr(&mut builder);
         builder.namespace("store", register_store_ns);
         builder.namespace("vault", register_vault_ns);
         builder.namespace("job", register_job_ns);
         builder.namespace("trace", register_trace_ns);
         builder.namespace("config", register_config_ns);
+        builder.namespace("json", register_json_ns);
         builder.build()
     })
+}
+
+
+const MAX_SOURCE_BRACKET_DEPTH: usize = 64;
+const MAX_SOURCE_EXPR_OPS: usize = 512;
+
+/// Linear-time pre-parse guard preventing starlark-rust's recursive-descent parser and AST
+/// compiler from overflowing the host stack on deeply nested brackets or long operator chains
+/// (game.md C1: e.g. 8000 nested parens or 5000 chained `+` terms).
+fn is_fstring_quote(b: &[u8], quote_idx: usize) -> bool {
+    if quote_idx == 0 {
+        return false;
+    }
+    let p1 = b[quote_idx - 1];
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    if matches!(p1, b'f' | b'F') {
+        if quote_idx == 1 || !is_ident(b[quote_idx - 2]) {
+            return true;
+        }
+        if quote_idx >= 2 && matches!(b[quote_idx - 2], b'r' | b'R')
+            && (quote_idx == 2 || !is_ident(b[quote_idx - 3]))
+        {
+            return true;
+        }
+    } else if matches!(p1, b'r' | b'R') && quote_idx >= 2 && matches!(b[quote_idx - 2], b'f' | b'F')
+        && (quote_idx == 2 || !is_ident(b[quote_idx - 3]))
+    {
+        return true;
+    }
+    false
+}
+
+fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
+    check_source_stack_safety_at(name, src, 1, 0)
+}
+
+fn check_source_stack_safety_at(
+    name: &str,
+    src: &str,
+    start_line: usize,
+    base_depth: usize,
+) -> Result<(), String> {
+    if base_depth > MAX_SOURCE_BRACKET_DEPTH {
+        return Err(format!(
+            "{}:{}:1: nesting depth exceeds limit ({})",
+            name, start_line, MAX_SOURCE_BRACKET_DEPTH
+        ));
+    }
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut i: usize = 0;
+    let mut line: usize = start_line;
+    let mut bracket_depth: usize = base_depth;
+    let mut expr_ops = [0usize; MAX_SOURCE_BRACKET_DEPTH + 1];
+
+    while i < n {
+        let c = b[i];
+        if c == b'\\' {
+            // Backslash line continuation continues the same logical line without resetting expr_ops.
+            if i + 1 < n && b[i + 1] == b'\n' {
+                line += 1;
+                i += 2;
+                continue;
+            }
+            if i + 2 < n && b[i + 1] == b'\r' && b[i + 2] == b'\n' {
+                line += 1;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'\n' {
+            line += 1;
+            if bracket_depth == 0 {
+                expr_ops[0] = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'#' {
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            let is_fstr = is_fstring_quote(b, i);
+            let q = c;
+            let triple = i + 2 < n && b[i + 1] == q && b[i + 2] == q;
+            i += if triple { 3 } else { 1 };
+            while i < n {
+                if b[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if is_fstr && b[i] == b'{' {
+                    if i + 1 < n && b[i + 1] == b'{' {
+                        i += 2;
+                        continue;
+                    }
+                    // Scan the `{...}` f-string expression up to its matching `}`.
+                    let expr_start = i + 1;
+                    let expr_line = line;
+                    i += 1;
+                    let mut brace_lvl: usize = 1;
+                    while i < n && brace_lvl > 0 {
+                        if b[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if b[i] == b'\n' {
+                            line += 1;
+                        } else if b[i] == b'{' {
+                            brace_lvl += 1;
+                        } else if b[i] == b'}' {
+                            brace_lvl -= 1;
+                            if brace_lvl == 0 {
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    let expr_end = i;
+                    if expr_end > expr_start {
+                        check_source_stack_safety_at(
+                            name,
+                            &src[expr_start..expr_end],
+                            expr_line,
+                            bracket_depth + 1,
+                        )?;
+                    }
+                    if i < n && b[i] == b'}' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if is_fstr && b[i] == b'}' && i + 1 < n && b[i + 1] == b'}' {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == b'\n' {
+                    line += 1;
+                    if !triple {
+                        i += 1;
+                        break;
+                    }
+                }
+                if triple {
+                    if i + 2 < n && b[i] == q && b[i + 1] == q && b[i + 2] == q {
+                        i += 3;
+                        break;
+                    }
+                } else if b[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match c {
+            b'(' | b'[' | b'{' => {
+                bracket_depth += 1;
+                if bracket_depth > MAX_SOURCE_BRACKET_DEPTH {
+                    return Err(format!(
+                        "{}:{}:1: nesting depth exceeds limit ({})",
+                        name, line, MAX_SOURCE_BRACKET_DEPTH
+                    ));
+                }
+                expr_ops[bracket_depth] = 0;
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b';' | b',' | b':' => {
+                expr_ops[bracket_depth] = 0;
+                i += 1;
+            }
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^' | b'<' | b'>' | b'~' => {
+                expr_ops[bracket_depth] += 1;
+                if expr_ops[bracket_depth] > MAX_SOURCE_EXPR_OPS {
+                    return Err(format!(
+                        "{}:{}:1: expression operator chain exceeds limit ({})",
+                        name, line, MAX_SOURCE_EXPR_OPS
+                    ));
+                }
+                if i + 1 < n && matches!(b[i + 1], b'=' | b'/' | b'*' | b'<' | b'>') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn a13_dialect() -> Dialect {
@@ -1399,7 +1822,197 @@ fn configure_evaluator<'v, 'a, 'e>(
 // Bundle Compilation & Verification
 // ---------------------------------------------------------------------------
 
+/// Minimum heap bytes consumed per nesting level in starlark-rust 0.14.3, measured empirically on
+/// amd-1 (x86_64, --release):
+///   - 1-element tuple `(x,)`: 260,608 B / 10,000 = 26.06 B/level (densest)
+///   - 1-element list  `[x]` : 522,688 B / 10,000 = 52.27 B/level
+/// Using 24 B/level as a conservative floor so `max_possible_depth = max_heap_bytes / 24` upper-bounds
+/// the deepest nested value that can ever fit in `max_heap_bytes`.
+const MIN_HEAP_BYTES_PER_LEVEL: usize = 24;
+
+/// Worst-case stack bytes per recursion frame during implicit recursive walks (`to_repr`,
+/// `"%s" % (x,)`, `"{}".format(x)`, `f"{x}"`, `print(x)`), measured empirically on amd-1
+/// (x86_64, --release):
+///   - 10,000-deep `(x,)` overflows at 2,500 KiB and survives at 2,700 KiB (~270 B/frame)
+///   - 10,000-deep `[x]`  overflows at 1,536 KiB and survives at 2,048 KiB (~200 B/frame)
+/// Using 512 B/frame (~1.9x safety margin covering arm64/Windows/debug frame layouts).
+const STACK_BYTES_PER_FRAME: usize = 512;
+
+/// Fixed non-recursive call overhead + floor/ceiling for the dedicated Starlark eval thread stack.
+/// Note: OS thread stacks are demand-paged virtual memory (unaccessed pages consume 0 physical RSS).
+const EVAL_STACK_BASE_OVERHEAD: usize = 2 * 1024 * 1024;
+const EVAL_STACK_MIN_BYTES: usize = 8 * 1024 * 1024;
+const EVAL_STACK_MAX_BYTES: usize = 512 * 1024 * 1024;
+
+fn eval_stack_size_for_heap(max_heap_bytes: usize) -> usize {
+    let max_possible_depth = max_heap_bytes / MIN_HEAP_BYTES_PER_LEVEL;
+    let needed = EVAL_STACK_BASE_OVERHEAD
+        .saturating_add(max_possible_depth.saturating_mul(STACK_BYTES_PER_FRAME));
+    needed.clamp(EVAL_STACK_MIN_BYTES, EVAL_STACK_MAX_BYTES)
+}
+
+struct EvalTask {
+    run: unsafe fn(*mut c_void),
+    data: *mut c_void,
+}
+
+unsafe impl Send for EvalTask {}
+
+struct EvalWorkerState {
+    task: Option<EvalTask>,
+    done: bool,
+    shutdown: bool,
+}
+
+struct EvalWorker {
+    stack_size: usize,
+    shared: Arc<(std::sync::Mutex<EvalWorkerState>, std::sync::Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EvalWorker {
+    fn spawn(stack_size: usize) -> std::io::Result<Self> {
+        let shared = Arc::new((
+            std::sync::Mutex::new(EvalWorkerState {
+                task: None,
+                done: false,
+                shutdown: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("nexus-starlark-eval".to_owned())
+            .stack_size(stack_size)
+            .spawn(move || {
+                IN_EVAL_WORKER_STACK.with(|c| c.set(stack_size));
+                let (mu, cv) = &*worker_shared;
+                loop {
+                    let task = {
+                        let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+                        while guard.task.is_none() && !guard.shutdown {
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if guard.shutdown && guard.task.is_none() {
+                            break;
+                        }
+                        guard.task.take()
+                    };
+                    if let Some(t) = task {
+                        unsafe { (t.run)(t.data) };
+                        let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.done = true;
+                        cv.notify_one();
+                    }
+                }
+            })?;
+        Ok(Self {
+            stack_size,
+            shared,
+            handle: Some(handle),
+        })
+    }
+
+    fn execute<R, F: FnOnce() -> R>(&self, f: F) -> R {
+        struct Frame<R, F> {
+            func: Option<F>,
+            result: Option<std::thread::Result<R>>,
+        }
+        unsafe fn trampoline<R, F: FnOnce() -> R>(ptr: *mut c_void) {
+            let frame = &mut *(ptr as *mut Frame<R, F>);
+            let func = frame.func.take().expect("EvalTask invoked twice");
+            frame.result = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(func)));
+        }
+
+        let mut frame = Frame {
+            func: Some(f),
+            result: None,
+        };
+        let task = EvalTask {
+            run: trampoline::<R, F>,
+            data: (&mut frame as *mut Frame<R, F>) as *mut c_void,
+        };
+        let (mu, cv) = &*self.shared;
+        {
+            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+            guard.done = false;
+            guard.task = Some(task);
+            cv.notify_one();
+            while !guard.done {
+                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        match frame.result.expect("EvalTask completed without result") {
+            Ok(val) => val,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+}
+
+impl Drop for EvalWorker {
+    fn drop(&mut self) {
+        let (mu, cv) = &*self.shared;
+        {
+            let mut guard = mu.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            cv.notify_one();
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+thread_local! {
+    static IN_EVAL_WORKER_STACK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EVAL_WORKER: RefCell<Option<EvalWorker>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` synchronously on a dedicated per-thread eval worker whose OS stack is sized to survive
+/// the deepest nested Starlark value that can fit in `max_heap_bytes` (even when the caller is on
+/// a 1 MiB stack thread). Zero heap allocations per call.
+const EVAL_WORKER_UNAVAILABLE_ERR: &str = "eval worker unavailable";
+
+fn run_on_eval_stack<R, F: FnOnce() -> R>(stack_size: usize, f: F) -> Result<R, &'static str> {
+    let already_enough = IN_EVAL_WORKER_STACK.with(|c| c.get() >= stack_size);
+    if already_enough {
+        return Ok(f());
+    }
+    EVAL_WORKER.with(|slot| {
+        let Ok(mut borrow) = slot.try_borrow_mut() else {
+            return Err(EVAL_WORKER_UNAVAILABLE_ERR);
+        };
+        let needs_spawn = match borrow.as_ref() {
+            Some(w) => w.stack_size < stack_size,
+            None => true,
+        };
+        if needs_spawn {
+            match EvalWorker::spawn(stack_size) {
+                Ok(w) => *borrow = Some(w),
+                Err(_) => return Err(EVAL_WORKER_UNAVAILABLE_ERR),
+            }
+        }
+        Ok(borrow.as_ref().unwrap().execute(f))
+    })
+}
+
 fn compile_bundle_impl(
+    modules_in: &[(&str, &str)],
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    prev_schemas_raw: Option<&str>,
+    prev_pins_raw: Option<&str>,
+) -> Result<(NexusA13Bundle, usize, String, String), String> {
+    let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
+    match run_on_eval_stack(stack_size, || {
+        compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
+    }) {
+        Ok(r) => r,
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn compile_bundle_impl_inner(
     modules_in: &[(&str, &str)],
     limits_raw: NexusA13EvalLimits,
     callbacks: NexusA13HostCallbacks,
@@ -1421,6 +2034,7 @@ fn compile_bundle_impl(
         if !seen_names.insert(name.to_owned()) {
             return Err(format!("{}:1:1: duplicate module name '{}'", name, name));
         }
+        check_source_stack_safety(name, src)?;
         let ast = parse_and_guard_mul(name, src, &dialect)?;
         names.push(name.to_owned());
         sources.insert(name.to_owned(), src.to_owned());
@@ -1607,6 +2221,23 @@ fn bundle_call_impl(
     limits_raw: NexusA13EvalLimits,
     callbacks: NexusA13HostCallbacks,
 ) -> (Result<String, String>, NexusA13EvalStats) {
+    let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
+    match run_on_eval_stack(stack_size, || {
+        bundle_call_impl_inner(bundle, module_name, fn_name, args_json_str, limits_raw, callbacks)
+    }) {
+        Ok(r) => r,
+        Err(e) => (Err(e.to_string()), NexusA13EvalStats::default()),
+    }
+}
+
+fn bundle_call_impl_inner(
+    bundle: &NexusA13Bundle,
+    module_name: &str,
+    fn_name: &str,
+    args_json_str: Option<&str>,
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+) -> (Result<String, String>, NexusA13EvalStats) {
     let resolved_limits = ResolvedLimits::from_ffi(&limits_raw);
     let limiter = Arc::new(EvalLimiter::new(resolved_limits));
 
@@ -1674,6 +2305,34 @@ thread_local! {
 }
 
 fn bundle_eval_ui_impl(
+    bundle: &NexusA13Bundle,
+    module_name: &str,
+    fn_name: &str,
+    ctx_json_str: Option<&str>,
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    bytes_sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    sink_ctx: *mut c_void,
+) -> (Result<(), (String, String, u32, u32)>, NexusA13EvalStats) {
+    let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
+    match run_on_eval_stack(stack_size, || {
+        bundle_eval_ui_impl_inner(
+            bundle,
+            module_name,
+            fn_name,
+            ctx_json_str,
+            limits_raw,
+            callbacks,
+            bytes_sink,
+            sink_ctx,
+        )
+    }) {
+        Ok(r) => r,
+        Err(e) => (Err((e.to_string(), module_name.to_string(), 0, 0)), NexusA13EvalStats::default()),
+    }
+}
+
+fn bundle_eval_ui_impl_inner(
     bundle: &NexusA13Bundle,
     module_name: &str,
     fn_name: &str,
@@ -2381,5 +3040,107 @@ def broken(ctx):
         assert!(msg.contains("zero"), "got {}", msg);
         assert_eq!(emod, "ui_mod.star");
         assert_eq!(line, 19);
+    }
+
+    #[test]
+    fn json_encode_enum_set_namespace_and_bigint_refusal() {
+        let src = r#"
+Color = enum("red", "blue")
+def enc_enum():
+    return json.encode(Color("red"))
+def enc_set():
+    return json.encode(set([1, 2]))
+def enc_ns():
+    return json.encode(namespace(a = 1, b = Color("blue")))
+def enc_bigint():
+    return json.encode(1 << 100)
+"#;
+        let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+        let (bundle, _, _, _) = compile_bundle_impl(&[("m.star", src)], default_limits(), cbs, None, None).expect("bundle should build");
+        let (r1, _) = bundle_call_impl(&bundle, "m.star", "enc_enum", Some("[]"), default_limits(), cbs);
+        assert_eq!(r1.expect("enum encode"), r#""\"red\"""#);
+        let (r2, _) = bundle_call_impl(&bundle, "m.star", "enc_set", Some("[]"), default_limits(), cbs);
+        let s2 = r2.expect("set encode");
+        assert!(s2.contains("1") && s2.contains("2"), "got {}", s2);
+        let (r3, _) = bundle_call_impl(&bundle, "m.star", "enc_ns", Some("[]"), default_limits(), cbs);
+        let s3 = r3.expect("ns encode");
+        assert!(s3.contains(r#"\"a\":1"#) && s3.contains(r#"\"b\":\"blue\""#), "got {}", s3);
+        let (r4, _) = bundle_call_impl(&bundle, "m.star", "enc_bigint", Some("[]"), default_limits(), cbs);
+        let err4 = r4.expect_err("bigint >64-bit must be refused");
+        assert!(err4.contains("64-bit"), "got {}", err4);
+    }
+
+    #[test]
+    fn fstring_5000_plus_chain_refused_before_parser() {
+        let mut expr = String::from("f\"{1");
+        for _ in 0..5000 {
+            expr.push_str(" + 1");
+        }
+        expr.push_str("}\"");
+        let src = format!("def f():\n    return {}\n", expr);
+        let err = check_source_stack_safety("fstr.star", &src)
+            .expect_err("5000-term + chain inside f-string must be refused");
+        assert!(err.contains("operator chain exceeds limit"), "got {}", err);
+    }
+
+    #[test]
+    fn deep_list_200k_str_and_repr_safe_on_1mb_stack() {
+        let handle = std::thread::Builder::new()
+            .name("starlark-1mb-stack".to_string())
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let src = r#"
+def deep_str():
+    x = []
+    for _ in range(200000):
+        x = [x]
+    return str(x)
+
+def deep_repr():
+    x = []
+    for _ in range(200000):
+        x = [x]
+    return repr(x)
+"#;
+                let cbs = NexusA13HostCallbacks { host_ctx: std::ptr::null_mut(), host_invoke: None, test_reset: None };
+                let (bundle, _, _, _) = compile_bundle_impl(&[("deep.star", src)], default_limits(), cbs, None, None).expect("bundle");
+                let mut lim = default_limits();
+                lim.max_steps = 5_000_000;
+                lim.max_duration_ms = 10_000;
+                let (rs, _) = bundle_call_impl(&bundle, "deep.star", "deep_str", Some("[]"), lim, cbs);
+                let es = rs.expect_err("str() on 200k-deep list must fail cleanly");
+                assert!(es.contains("nesting depth"), "got {}", es);
+                let (rr, _) = bundle_call_impl(&bundle, "deep.star", "deep_repr", Some("[]"), lim, cbs);
+                let er = rr.expect_err("repr() on 200k-deep list must fail cleanly");
+                assert!(er.contains("nesting depth"), "got {}", er);
+            })
+            .expect("spawn 1MB thread");
+        handle.join().expect("1MB stack thread must not overflow");
+    }
+
+    #[test]
+    fn eval_worker_fails_closed_when_reentrant_borrow_busy() {
+        let mut ran = false;
+        let res = EVAL_WORKER.with(|slot| {
+            let _held = slot.borrow_mut();
+            run_on_eval_stack(8 * 1024 * 1024, || {
+                ran = true;
+                42
+            })
+        });
+        assert_eq!(res, Err("eval worker unavailable"));
+        assert!(!ran, "closure must never fall back to caller stack");
+    }
+
+    #[test]
+    fn eval_worker_fails_closed_when_spawn_fails() {
+        let mut ran = false;
+        // Requesting usize::MAX stack bytes forces thread::Builder::spawn to fail on every OS.
+        let res = run_on_eval_stack(usize::MAX, || {
+            ran = true;
+            42
+        });
+        assert_eq!(res, Err("eval worker unavailable"));
+        assert!(!ran, "closure must never fall back to caller stack when spawn fails");
     }
 }

@@ -507,6 +507,10 @@ void bench_link(bool quick, std::uint64_t cap_pkts) {
     BenchClock clock;
 
     link::SessionOptions c_opt, s_opt;
+    link::MemoryEpochStore c_opt_epochs;
+    c_opt.epochs = &c_opt_epochs;
+    link::MemoryEpochStore s_opt_epochs;
+    s_opt.epochs = &s_opt_epochs;
     c_opt.role = link::Role::client;
     c_opt.peer = s_ep;
     c_opt.max_fragment_payload = 1200;
@@ -1021,6 +1025,10 @@ int main(int argc, char** argv) {
         BenchPort lp_c(lq_c2s, lq_s2c, lep_c), lp_s(lq_s2c, lq_c2s, lep_s);
         BenchClock lclk;
         link::SessionOptions lo_c, lo_s;
+        link::MemoryEpochStore lo_c_epochs;
+        lo_c.epochs = &lo_c_epochs;
+        link::MemoryEpochStore lo_s_epochs;
+        lo_s.epochs = &lo_s_epochs;
         lo_c.role = link::Role::client; lo_c.peer = lep_s; lo_c.pacing_ms = 1;
         lo_s.role = link::Role::server; lo_s.peer = lep_c; lo_s.pacing_ms = 1;
         link::Session lsc(lo_c, lc, lp_c, lclk), lss(lo_s, ls, lp_s, lclk);

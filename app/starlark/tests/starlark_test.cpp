@@ -8,6 +8,9 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -864,6 +867,433 @@ def math_and_syntax():
     std::printf("[PASS] test_heap_limit_no_overshoot_or_oom_abort\n");
 }
 
+void test_capability_host_bounded_retention_h4() {
+    CapabilityHost host;
+    host.register_secret("k1", "net", "super-secret-value");
+    std::string out;
+
+    // 1. Audits must stay bounded (<= 4096) under continuous live dispatch (e.g. 60fps window renders).
+    for (int i = 0; i < 6000; ++i) {
+        CHECK(host.dispatch("store_get", "{\"key\":\"k\"}", out));
+    }
+    if (host.audit_count() > 4096u) {
+        std::fprintf(stderr, "H4 FAIL: audit_count grew without bound (%zu > 4096)\n", host.audit_count());
+    }
+    CHECK(host.audit_count() <= 4096u);
+    {
+        uint64_t dropped = 0;
+        uint64_t first_seq = 0;
+        const auto log = host.audit_log(&dropped, &first_seq);
+        CHECK(log.size() == 4096u);
+        CHECK(dropped == 6000u - 4096u);
+        CHECK(host.dropped_audits() == 6000u - 4096u);
+        CHECK(first_seq == 6000u - 4096u + 1u);
+        CHECK(log.front().seq == first_seq);
+        CHECK(log.back().seq == 6000u);
+    }
+
+    // 2. Traces must stay bounded (<= 4096) with strictly monotonic seq.
+    for (int i = 0; i < 5000; ++i) {
+        CHECK(host.dispatch("trace_emit", "{\"action\":\"tick\",\"fields\":{}}", out));
+    }
+    CHECK(host.trace_records().size() <= 4096u);
+    CHECK(host.trace_records().back().seq == 5000u);
+    CHECK(host.trace_records().front().seq == 5000u - 4096u + 1u);
+    CHECK(host.dropped_traces() == 5000u - 4096u);
+
+    // 3. Jobs must stay bounded (<= 4096) with strictly monotonic seq.
+    for (int i = 0; i < 5000; ++i) {
+        CHECK(host.dispatch("job_request", "{\"kind\":\"noop\",\"payload\":{}}", out));
+    }
+    CHECK(host.jobs().size() <= 4096u);
+    CHECK(host.jobs().back().seq == 5000u);
+    CHECK(host.jobs().front().seq == 5000u - 4096u + 1u);
+    CHECK(host.dropped_jobs() == 5000u - 4096u);
+
+    {
+        const auto rs = host.retention_stats();
+        CHECK(rs.dropped_audits == (6000u + 5000u + 5000u) - 4096u);
+        CHECK(rs.dropped_traces == 5000u - 4096u);
+        CHECK(rs.dropped_jobs == 5000u - 4096u);
+        CHECK(rs.audit_first_retained_seq == host.audit_log().front().seq);
+    }
+
+    // 4. Secret handles must stay bounded (<= 1024), evicting oldest handles while keeping newest valid.
+    std::string first_handle;
+    std::string last_handle;
+    for (int i = 0; i < 2000; ++i) {
+        CHECK(host.dispatch("vault_secret_ref", "{\"secret_id\":\"k1\"}", out));
+        const auto pos = out.find("\"handle\":\"");
+        CHECK(pos != std::string::npos);
+        const auto hstart = pos + 10;
+        const auto hend = out.find('\"', hstart);
+        CHECK(hend != std::string::npos);
+        std::string h = out.substr(hstart, hend - hstart);
+        if (i == 0) first_handle = h;
+        last_handle = std::move(h);
+    }
+    CHECK(!host.resolve_secret_for_host_only(first_handle).has_value());
+    const auto resolved = host.resolve_secret_for_host_only(last_handle);
+    CHECK(resolved.has_value() && *resolved == "super-secret-value");
+
+    std::printf("[PASS] test_capability_host_bounded_retention_h4\n");
+}
+
+
+void test_c1_stack_overflow_guards() {
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+
+    // 1. Compile-time vector A: 5000 chained `+` terms (e5000.star from game.md C1) must return a clean error, never abort.
+    std::string e5000 = "def f():\n    x = 1";
+    for (int i = 0; i < 5000; ++i) e5000 += " + 1";
+    e5000 += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000.star", e5000}});
+        CHECK(!rep.ok);
+        CHECK(!rep.error.empty());
+    }
+
+    // 2. Compile-time vector B: 8000 nested parentheses must return a clean error, never abort.
+    std::string parens = "def g():\n    return " + std::string(8000, '(') + "1" + std::string(8000, ')') + "\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"parens8000.star", parens}});
+        CHECK(!rep.ok);
+        CHECK(!rep.error.empty());
+    }
+
+    // 3. Runtime vector A: json.encode on 300-deep nested dict (d300.star from game.md C1) must return a clean error, never abort.
+    const std::string d300 =
+        "def h_dict():\n"
+        "    a = {}\n"
+        "    for i in range(300):\n"
+        "        a = {\"k\": a}\n"
+        "    return json.encode(a)\n"
+        "def h_list():\n"
+        "    a = []\n"
+        "    for i in range(300):\n"
+        "        a = [a]\n"
+        "    return json.encode(a)\n"
+        "def h_ok():\n"
+        "    return json.decode(json.encode({\"a\": [1, 2, True, None]}))\n"
+        "def h_rec(n):\n"
+        "    return h_rec(n + 1)\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"d300.star", d300}});
+        CHECK(rep.ok);
+        const auto r_ok = host.call("d300.star", "h_ok", "[]");
+        CHECK(r_ok.ok);
+        const auto r_dict = host.call("d300.star", "h_dict", "[]");
+        CHECK(!r_dict.ok && !r_dict.error.empty());
+        const auto r_list = host.call("d300.star", "h_list", "[]");
+        CHECK(!r_list.ok && !r_list.error.empty());
+        const auto r_rec = host.call("d300.star", "h_rec", "[0]");
+        CHECK(!r_rec.ok && !r_rec.error.empty());
+    }
+
+    // 4. Compile-time vector C: 5000 backslash-continued `+ 1` lines & parenthesized chain must not bypass op limit.
+    std::string e5000_bs = "def f_bs():\n    x = 1";
+    for (int i = 0; i < 5000; ++i) e5000_bs += " \\\n + 1";
+    e5000_bs += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000_bs.star", e5000_bs}});
+        CHECK(!rep.ok && !rep.error.empty());
+    }
+    std::string e5000_paren = "def f_p():\n    x = (1)";
+    for (int i = 0; i < 5000; ++i) e5000_paren += " + (1)";
+    e5000_paren += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000_paren.star", e5000_paren}});
+        CHECK(!rep.ok && !rep.error.empty());
+    }
+
+    // 5. Runtime vector B: json.decode on 10,000-deep JSON must fail cleanly BEFORE serde_json overflows.
+    // 6. Runtime vector C: json.encode on 100-deep nested struct must NOT bypass depth limit via to_json().
+    // 7. Runtime vector D: 10,000-deep nested list with str(), repr(), and == must never overflow the stack.
+    const std::string deep_rt =
+        "def h_decode_deep():\n"
+        "    s = \"[\" * 10000 + \"]\" * 10000\n"
+        "    return json.decode(s)\n"
+        "def h_struct_deep():\n"
+        "    a = struct(v=1)\n"
+        "    for i in range(100):\n"
+        "        a = struct(k=a)\n"
+        "    return json.encode(a)\n"
+        "def h_deep_str():\n"
+        "    x = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "    return len(str(x))\n"
+        "def h_deep_repr():\n"
+        "    x = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "    return len(repr(x))\n"
+        "def h_deep_eq():\n"
+        "    x = []\n"
+        "    y = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "        y = [y]\n"
+        "    return x == y\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"deep_rt.star", deep_rt}});
+        CHECK(rep.ok);
+        const auto r_dec = host.call("deep_rt.star", "h_decode_deep", "[]");
+        CHECK(!r_dec.ok && r_dec.error.find("depth") != std::string::npos);
+        const auto r_st = host.call("deep_rt.star", "h_struct_deep", "[]");
+        CHECK(!r_st.ok && r_st.error.find("depth") != std::string::npos);
+        // str, repr, == on 10,000-deep list must fail cleanly (bounded depth, never abort on 1MB stack):
+        const auto r_str = host.call("deep_rt.star", "h_deep_str", "[]");
+        CHECK(!r_str.ok && r_str.error.find("depth") != std::string::npos);
+        const auto r_repr = host.call("deep_rt.star", "h_deep_repr", "[]");
+        CHECK(!r_repr.ok && r_repr.error.find("depth") != std::string::npos);
+        const auto r_eq = host.call("deep_rt.star", "h_deep_eq", "[]");
+        CHECK(!r_eq.ok && r_eq.error.find("recursion") != std::string::npos);
+    }
+
+    // 7. f-string `{...}` 5,000-term `+` chain must be refused before parser:
+    {
+        std::string fstr_src = "def h_fstr():\n    return f\"{1";
+        for (int i = 0; i < 5000; ++i) fstr_src += " + 1";
+        fstr_src += "}\"\n";
+        const auto rep = host.load_modules({ModuleSource{"fstr_chain.star", fstr_src}});
+        CHECK(!rep.ok && rep.error.find("operator chain exceeds limit") != std::string::npos);
+    }
+
+    // 8. json.encode supports enum, set, namespace and explicitly refuses >64-bit ints:
+    {
+        const std::string enc_src =
+            "Color = enum(\"red\", \"blue\")\n"
+            "def h_enum():\n"
+            "    return json.encode(Color(\"red\"))\n"
+            "def h_set():\n"
+            "    return json.encode(set([1, 2]))\n"
+            "def h_ns():\n"
+            "    return json.encode(namespace(a = 1, b = Color(\"blue\")))\n"
+            "def h_big():\n"
+            "    return json.encode(1 << 100)\n";
+        const auto rep = host.load_modules({ModuleSource{"json_types.star", enc_src}});
+        CHECK(rep.ok);
+        const auto re = host.call("json_types.star", "h_enum", "[]");
+        CHECK(re.ok && re.result_json.find("red") != std::string::npos);
+        const auto rs = host.call("json_types.star", "h_set", "[]");
+        CHECK(rs.ok && rs.result_json.find("1") != std::string::npos && rs.result_json.find("2") != std::string::npos);
+        const auto rn = host.call("json_types.star", "h_ns", "[]");
+        CHECK(rn.ok && rn.result_json.find("blue") != std::string::npos);
+        const auto rb = host.call("json_types.star", "h_big", "[]");
+        CHECK(!rb.ok && rb.error.find("64-bit") != std::string::npos);
+    }
+
+    // 8. Sound-bound test (Johnny PR #1250 review):
+    //    Build the deepest 1-element tuple `(x,)` (~35,000 levels, ~912 KiB) & list `[x]` (~15,000 levels)
+    //    that fit inside `max_heap_bytes = 1 MiB` on a caller thread with only a 1 MiB OS stack,
+    //    and pass them through ALL FOUR implicit recursive walks: `"%s" % (x,)`, `"{}".format(x)`,
+    //    `f"{x}"`, and `print(x)` — NONE may crash!
+    const std::string implicit_src =
+        "def make_deep_tuple(n):\n"
+        "    x = ()\n"
+        "    for _ in range(n):\n"
+        "        x = (x,)\n"
+        "    return x\n"
+        "def make_deep_list(n):\n"
+        "    x = []\n"
+        "    for _ in range(n):\n"
+        "        x = [x]\n"
+        "    return x\n"
+        "def fmt_pct(n):\n"
+        "    return len(\"%s\" % (make_deep_tuple(n),))\n"
+        "def fmt_format(n):\n"
+        "    return len(\"{}\".format(make_deep_tuple(n)))\n"
+        "def fmt_fstr(n):\n"
+        "    x = make_deep_tuple(n)\n"
+        "    return len(f\"{x}\")\n"
+        "def fmt_print(n):\n"
+        "    print(make_deep_list(n))\n"
+        "    return True\n";
+    {
+        EvalLimits tight{};
+        tight.max_steps = 500000;
+        tight.max_heap_bytes = 1024u * 1024u; // 1 MiB heap -> ~35k tuple / ~15k list
+        const auto rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight);
+        CHECK(rep.ok);
+
+        auto run_all_four = [&]() {
+            const auto r_pct = host.call("implicit_c1.star", "fmt_pct", "[35000]", tight);
+            CHECK(r_pct.ok);
+            const auto r_fmt = host.call("implicit_c1.star", "fmt_format", "[35000]", tight);
+            CHECK(r_fmt.ok);
+            const auto r_fstr = host.call("implicit_c1.star", "fmt_fstr", "[35000]", tight);
+            CHECK(r_fstr.ok);
+            const auto r_prt = host.call("implicit_c1.star", "fmt_print", "[15000]", tight);
+            CHECK(r_prt.ok);
+        };
+
+#if !defined(_WIN32)
+        struct Ctx { decltype(run_all_four)* fn; };
+        Ctx ctx{&run_all_four};
+        pthread_attr_t attr;
+        CHECK(pthread_attr_init(&attr) == 0);
+        CHECK(pthread_attr_setstacksize(&attr, 1024u * 1024u) == 0); // 1 MiB caller stack!
+        pthread_t tid{};
+        auto entry = [](void* arg) -> void* {
+            (*static_cast<Ctx*>(arg)->fn)();
+            return nullptr;
+        };
+        CHECK(pthread_create(&tid, &attr, entry, &ctx) == 0);
+        CHECK(pthread_join(tid, nullptr) == 0);
+        pthread_attr_destroy(&attr);
+#else
+        run_all_four();
+#endif
+    }
+
+    std::printf("[PASS] test_c1_stack_overflow_guards\n");
+}
+
+void test_game_tree_dotfiles_and_live_reload_c3() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "nexus_a13_c3_live_reload";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "game" / "tools", ec);
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v1\"\n";
+    }
+    {
+        // AppleDouble dotfile with invalid UTF-8 and broken syntax: must be skipped!
+        std::ofstream f(tmp / "game" / "tools" / "._sample.star", std::ios::binary);
+        f << "\x80\xFF def broken(:\n";
+    }
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    const auto rep1 = host.load_game_tree(tmp.string());
+    CHECK(rep1.ok);
+    const auto c1 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c1.ok && c1.result_json == "\"v1\"");
+    const uint64_t g1 = rep1.generation;
+
+    // Unchanged tree must be a no-op (changed == false, same generation).
+    bool changed = true;
+    const auto rep_noop = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep_noop.ok && !changed && rep_noop.generation == g1);
+
+    // Live edit v1 -> v2 must reload and bump generation.
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v2-live\"\n";
+    }
+    const auto rep2 = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep2.ok && changed && rep2.generation > g1);
+    const auto c2 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c2.ok && c2.result_json == "\"v2-live\"");
+
+    // Broken live edit must fail cleanly and keep last-good v2 serving!
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet(: broken\n";
+    }
+    const auto rep_bad = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rep_bad.ok && !changed && rep_bad.generation == rep2.generation);
+    const auto c_still_v2 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c_still_v2.ok && c_still_v2.result_json == "\"v2-live\"");
+
+    // Unchanged broken edit must not recompile on repeated ticks.
+    const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
+
+    // Fixing the script live recovers cleanly to v3!
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v3\"\n";
+    }
+    const auto rep3 = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep3.ok && changed && rep3.generation > rep2.generation);
+    const auto c3 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c3.ok && c3.result_json == "\"v3\"");
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_game_tree_dotfiles_and_live_reload_c3\n");
+}
+
+void test_c3_empty_dir_sentinel_and_concurrent_reload() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "nexus_c3_empty_concurrent";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "game" / "tools", ec);
+
+    // 1. Empty game directory MUST produce a real sentinel digest and short-circuit on second tick!
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    const auto rep0 = host.load_game_tree(tmp.string());
+    CHECK(!rep0.ok && !rep0.error.empty());
+    bool changed = true;
+    const auto rep0_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    if (changed || rep0_again.compile_duration_us != 0u || rep0_again.error != rep0.error) {
+        std::fprintf(stderr, "C3 FAIL: empty game dir did not short-circuit (changed=%d us=%llu)\n",
+                     changed ? 1 : 0, (unsigned long long)rep0_again.compile_duration_us);
+    }
+    CHECK(!rep0_again.ok && !changed && rep0_again.compile_duration_us == 0u && rep0_again.error == rep0.error);
+
+    // 2. Two threads racing reload_game_tree_if_changed while scripts edit/break/fix must be race-free.
+    {
+        std::ofstream f(tmp / "game" / "tools" / "race.star", std::ios::binary);
+        f << "def val():\n    return 1\n";
+    }
+    CHECK(host.reload_game_tree_if_changed(tmp.string()).ok);
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> reloads_a{0};
+    std::atomic<int> reloads_b{0};
+    auto worker = [&](std::atomic<int>& counter) {
+        while (!stop.load(std::memory_order_relaxed)) {
+            bool ch = false;
+            auto r = host.reload_game_tree_if_changed(tmp.string(), &ch);
+            (void)r;
+            (void)host.last_error();
+            counter.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    std::thread t1(worker, std::ref(reloads_a));
+    std::thread t2(worker, std::ref(reloads_b));
+    for (int i = 2; i <= 12; ++i) {
+        const fs::path dst = tmp / "game" / "tools" / "race.star";
+        const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
+        {
+            std::ofstream f(staging, std::ios::binary);
+            if (i % 3 == 0) {
+                f << "def val(: broken_" << i << "\n";
+            } else {
+                f << "def val():\n    return " << i << "\n";
+            }
+        }
+        fs::rename(staging, dst, ec);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    stop.store(true, std::memory_order_relaxed);
+    t1.join();
+    t2.join();
+    CHECK(reloads_a.load() > 0 && reloads_b.load() > 0);
+    // Final edit is i=12 (broken), so fix to i=13 and verify clean recovery:
+    {
+        const fs::path dst = tmp / "game" / "tools" / "race.star";
+        const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
+        {
+            std::ofstream f(staging, std::ios::binary);
+            f << "def val():\n    return 13\n";
+        }
+        fs::rename(staging, dst, ec);
+    }
+    const auto rep_final = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep_final.ok && host.last_error().empty());
+    const auto c_final = host.call("game/tools/race.star", "val", "[]");
+    CHECK(c_final.ok && c_final.result_json == "13");
+
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
+}
+
 } // namespace
 
 int main() {
@@ -877,6 +1307,10 @@ int main() {
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
     test_heap_limit_no_overshoot_or_oom_abort();
+    test_capability_host_bounded_retention_h4();
+    test_c1_stack_overflow_guards();
+    test_game_tree_dotfiles_and_live_reload_c3();
+    test_c3_empty_dir_sentinel_and_concurrent_reload();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }
