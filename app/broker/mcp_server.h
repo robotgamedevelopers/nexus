@@ -52,6 +52,8 @@ public:
     OwnedWorkLedger& ledger() { return ledger_; }
     const MemoryAuditSink& default_audit() const { return default_audit_; }
     const SecretRedactor& redactor() const;
+    // The directory this server was built with (read-only): what its tools check callers against.
+    const BrokerDirectory& directory() const { return config_.directory; }
 
     // Handles one raw JSON-RPC 2.0 request bound strictly to server-verified `caller`.
     // Returns serialized JSON-RPC 2.0 response string (empty only for notifications without an id).
