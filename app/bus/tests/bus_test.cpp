@@ -773,10 +773,127 @@ void test_dynamic_redactor_hook_refuses_send_wake_board() {
     }
 }
 
+
+void test_bus_read_delivery_and_attachment_redaction() {
+    const std::string pre_secret = "mk_pre_hook_secret_334455";
+    auto scrub_pre = [pre_secret](std::string_view in) -> std::string {
+        std::string out(in);
+        std::size_t pos = 0;
+        while ((pos = out.find(pre_secret, pos)) != std::string::npos) {
+            out.replace(pos, pre_secret.size(), "<PRE_SECRET>");
+            pos += 12;
+        }
+        return out;
+    };
+
+    // 1. Store message, board note (with attachment name & content_id), and wake while redactor_ is NULL,
+    //    then attach redactor_ and verify read + delivery paths scrub them!
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusOptions opts;
+        opts.auto_dispatch = false;
+        BusEngine bus(store, clock, scanner, sink, opts);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "prehook: init_home");
+        check(bus.add_ai("emma").ok, "prehook: add emma");
+        check(bus.add_ai("rowan").ok, "prehook: add rowan");
+        std::uint64_t e1 = 0, r1 = 0;
+        check(bus.open_session("emma", e1).ok, "prehook: open e1");
+        check(bus.open_session("rowan", r1).ok, "prehook: open r1");
+
+        // Write while redactor_ is null.
+        check(bus.send(SendRequest{e1, {}, "rowan", "subj " + pre_secret, "body " + pre_secret, {}, {}}).status.ok,
+              "prehook: send stored before hook");
+        const BoardPostReceipt bp = bus.board_post(BoardPostRequest{
+            "emma", "rowan", "board " + pre_secret,
+            {NoteAttachment{"file-" + pre_secret + ".txt", "cid-" + pre_secret, 12, "abcd"}}});
+        check(bp.status.ok, "prehook: board_post stored before hook");
+        check(bus.schedule(ScheduleRequest{e1, "emma", "rowan", "wake " + pre_secret, "wbody " + pre_secret,
+                                           "", "1m", "", ""}).status.ok,
+              "prehook: wake stored before hook");
+
+        // Now install redactor_.
+        bus.set_redactor(scrub_pre);
+
+        // Read messages_for_session -> scrubbed
+        const auto msgs = bus.messages_for_session(r1);
+        check(msgs.size() == 1, "prehook: 1 message for r1");
+        if (!msgs.empty()) {
+            check(msgs[0].subject.find(pre_secret) == std::string::npos, "prehook: msg subject scrubbed on read");
+            check(msgs[0].body.find(pre_secret) == std::string::npos, "prehook: msg body scrubbed on read");
+            check(msgs[0].prompt.find(pre_secret) == std::string::npos, "prehook: msg prompt scrubbed on read");
+        }
+
+        // Read board() listing -> scrubbed
+        const std::string board_txt = bus.board("rowan", true);
+        check(board_txt.find(pre_secret) == std::string::npos, "prehook: board() scrubbed on read");
+
+        // Read board_read() -> note text, attachment name/content_id, formatted_out scrubbed
+        BoardNote bn;
+        std::string fmt;
+        check(bus.board_read("rowan", bp.id, bn, fmt).ok, "prehook: board_read ok");
+        check(bn.text.find(pre_secret) == std::string::npos, "prehook: board_read text scrubbed");
+        check(!bn.files.empty() && bn.files[0].name.find(pre_secret) == std::string::npos,
+              "prehook: board_read attachment name scrubbed");
+        check(!bn.files.empty() && bn.files[0].content_id.find(pre_secret) == std::string::npos,
+              "prehook: board_read attachment content_id scrubbed");
+        check(fmt.find(pre_secret) == std::string::npos, "prehook: board_read formatted scrubbed");
+
+        // board_take() -> returned note scrubbed
+        const BoardTakeReceipt bt = bus.board_take("rowan", bp.id);
+        check(bt.status.ok, "prehook: board_take ok");
+        check(bt.note.text.find(pre_secret) == std::string::npos, "prehook: board_take text scrubbed");
+        check(!bt.note.files.empty() && bt.note.files[0].name.find(pre_secret) == std::string::npos,
+              "prehook: board_take attachment name scrubbed");
+
+        // Advance clock & tick() -> due wake delivery & delivered prompt scrubbed
+        clock.advance(65000);
+        check(bus.tick() == 1, "prehook: tick fired 1 wake");
+        (void)bus.dispatch_all();
+        check(!sink.delivered.empty(), "prehook: sink received deliveries");
+        for (const auto& d : sink.delivered) {
+            check(d.prompt.find(pre_secret) == std::string::npos, "prehook: delivered wake prompt scrubbed");
+        }
+        const auto after_msgs = bus.messages_for_session(r1);
+        for (const auto& m : after_msgs) {
+            check(m.subject.find(pre_secret) == std::string::npos, "prehook: tick msg subject scrubbed");
+            check(m.body.find(pre_secret) == std::string::npos, "prehook: tick msg body scrubbed");
+            check(m.prompt.find(pre_secret) == std::string::npos, "prehook: tick msg prompt scrubbed");
+        }
+    }
+
+    // 2. Write-time scan on board_post attachment name and content_id (Refuse policy).
+    {
+        MemoryStoreBackend store;
+        ManualClock clock;
+        BuiltinSecretScanner scanner;
+        TestWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "att-scan: init_home");
+        check(bus.add_ai("emma").ok, "att-scan: add emma");
+        bus.set_redactor(scrub_pre);
+
+        const BoardPostReceipt bad_name = bus.board_post(BoardPostRequest{
+            "emma", {}, "clean text", {NoteAttachment{"leak-" + pre_secret + ".bin", "cid-ok", 4, "abcd"}}});
+        check(!bad_name.status.ok && bad_name.status.code == "secret_detected",
+              "att-scan: attachment name secret refused");
+
+        const BoardPostReceipt bad_cid = bus.board_post(BoardPostRequest{
+            "emma", {}, "clean text", {NoteAttachment{"clean.bin", "cid-" + pre_secret, 4, "abcd"}}});
+        check(!bad_cid.status.ok && bad_cid.status.code == "secret_detected",
+              "att-scan: attachment content_id secret refused");
+
+        check(bus.snapshot().board.empty(), "att-scan: no refused board notes stored");
+    }
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
     test_dynamic_redactor_hook_refuses_send_wake_board();
+    test_bus_read_delivery_and_attachment_redaction();
     test_duty_availability_and_friend_notes();
     test_reconcile_and_wake_failures();
     test_scheduled_and_repeating();
