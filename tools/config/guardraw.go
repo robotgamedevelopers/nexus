@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -80,11 +81,13 @@ func parseRules(text string) (guardRules, error) {
 	return r, nil
 }
 
-// normalAddress is an address, a marker or a message line as the guard compares it: lower case, with no whitespace
-// anywhere (SP, HT, LF, VT, FF, CR and every other Unicode space).
+// normalAddress is an address, a marker, a trailer key or a message line as the guard compares it: lower case, with
+// no whitespace anywhere (SP, HT, LF, VT, FF, CR and every other Unicode space) and no invisible format character
+// (Unicode category Cf: zero-width space, joiner and non-joiner, word joiner, BOM, soft hyphen and the like), so a
+// line that renders as a marker or an address compares as one.
 func normalAddress(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return unicode.ToLower(r)
@@ -96,12 +99,13 @@ type guardCommit struct {
 	sha, tree, parents, authorName, authorMail, committerName, committerMail, body string
 	// credits are the values of the trailers that credit a person (creditKeys), unfolded and normalAddress'd.
 	credits []string
-	// mailmap says the commit adds, changes or removes a .mailmap path against any parent (mailmapPathspec). The
-	// object does not say it; the reader asks git and sets it.
+	// mailmap says the commit adds, changes or removes a .mailmap path (mailmapPathspec) against its parent, or, a
+	// merge, against every parent: one that takes a parent's .mailmap as it is brings in another's change, judged in
+	// its own commit. The object does not say it; the reader asks git and sets it.
 	mailmap bool
 	// mailmapKind says the commit's tree holds a .mailmap path (any depth, any case) that is not a regular file: a
 	// symlink, whose target's changes the mailmap rule would not see, a submodule or a directory. The reader asks git
-	// (mailmapTreesArgs, oddMailmapTrees) for the commits needsTree names and sets it.
+	// (diffTreeArgs, oddMailmap) for the commits needsTree names and sets it.
 	mailmapKind bool
 }
 
@@ -118,50 +122,185 @@ func emptyTree(tree string) string {
 	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 }
 
-// mailmapTreesArgs are git's arguments and stdin that list each tree's .mailmap paths and their parent directories
-// with their modes: diff-tree from the empty tree to each, over mailmapPathspec (ls-tree takes no glob or icase).
-func mailmapTreesArgs(trees []string) (args []string, stdin string) {
+// isObjectName says s is a full SHA-1 or SHA-256 object name in lower case.
+func isObjectName(s string) bool {
+	return (len(s) == 40 || len(s) == 64) && strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// parentTreesArgs are git's arguments and stdin that name each parent's tree: cat-file --batch-check, one
+// "<parent>^{tree}" a line.
+func parentTreesArgs(parents []string) (args []string, stdin string) {
 	var b strings.Builder
-	for _, t := range trees {
-		b.WriteString(emptyTree(t) + " " + t + "\n")
+	for _, p := range parents {
+		b.WriteString(p + "^{tree}\n")
+	}
+	return []string{"cat-file", "--batch-check=%(objectname)"}, b.String()
+}
+
+// readParentTrees reads git's output for parentTreesArgs(parents): one tree name a line, in order. A parent git
+// cannot name a tree for (a shallow or partial clone) is an error, so the read fails closed.
+func readParentTrees(out string, parents []string) (map[string]string, error) {
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != len(parents) {
+		return nil, fmt.Errorf("git cat-file named %d trees for %d parents", len(lines), len(parents))
+	}
+	trees := map[string]string{}
+	for i, p := range parents {
+		if !isObjectName(lines[i]) {
+			return nil, fmt.Errorf("git cat-file did not name the tree of parent %s", p)
+		}
+		trees[p] = lines[i]
+	}
+	return trees, nil
+}
+
+// diffPair is one line git diff-tree --stdin reads: two trees, from and to.
+type diffPair struct{ from, to string }
+
+// diffEntry is one path a diffPair's diff lists, with its mode in the to tree (000000 when the path is gone).
+type diffEntry struct{ mode, path string }
+
+// diffTreeArgs are git's arguments and stdin that list, for each pair, the .mailmap paths and their parent
+// directories that differ between its trees, with their modes: diff-tree over mailmapPathspec (ls-tree takes no glob
+// or icase). A pair from the empty tree (emptyTree) lists every one a tree holds.
+func diffTreeArgs(pairs []diffPair) (args []string, stdin string) {
+	var b strings.Builder
+	for _, p := range pairs {
+		b.WriteString(p.from + " " + p.to + "\n")
 	}
 	return []string{"diff-tree", "--stdin", "-r", "-t", "-z", "--no-renames", "--", mailmapPathspec}, b.String()
 }
 
-// oddMailmapTrees reads git diff-tree's output for mailmapTreesArgs(trees): for each tree in order, the line
-// "<empty> <tree>" then each entry as ":<mode> <mode> <oid> <oid> A" NUL <path> NUL. It returns the trees with a path
-// whose last part is .mailmap, in any case, and whose mode is not a regular file's (100644 or 100755). Output that is
-// not exactly that, for exactly those trees, is an error.
-func oddMailmapTrees(out string, trees []string) (map[string]bool, error) {
-	odd := map[string]bool{}
-	for _, tree := range trees {
-		head := emptyTree(tree) + " " + tree + "\n"
+// readDiffTree reads git diff-tree's output for diffTreeArgs(pairs): for each pair in order, the line "<from> <to>"
+// then each entry as ":<mode> <mode> <oid> <oid> <A|D|M|T>" NUL <path> NUL. Output that is not exactly that, for
+// exactly those pairs, is an error.
+func readDiffTree(out string, pairs []diffPair) ([][]diffEntry, error) {
+	entries := make([][]diffEntry, len(pairs))
+	for i, p := range pairs {
+		head := p.from + " " + p.to + "\n"
 		if !strings.HasPrefix(out, head) {
-			return nil, fmt.Errorf("git diff-tree did not print tree %s", tree)
+			return nil, fmt.Errorf("git diff-tree did not print %s", head[:len(head)-1])
 		}
 		out = out[len(head):]
 		for strings.HasPrefix(out, ":") {
 			meta, rest, ok1 := strings.Cut(out, "\x00")
 			path, rest, ok2 := strings.Cut(rest, "\x00")
 			f := strings.Fields(meta)
-			if !ok1 || !ok2 || len(f) != 5 || f[4] != "A" {
-				return nil, fmt.Errorf("git diff-tree printed an entry the guard does not read for tree %s", tree)
+			if !ok1 || !ok2 || len(f) != 5 || len(f[4]) != 1 || !strings.Contains("ADMT", f[4]) {
+				return nil, fmt.Errorf("git diff-tree printed an entry the guard does not read for %s %s", p.from, p.to)
 			}
 			out = rest
-			if strings.EqualFold(path[strings.LastIndexByte(path, '/')+1:], ".mailmap") && f[1] != "100644" && f[1] != "100755" {
-				odd[tree] = true
-			}
+			entries[i] = append(entries[i], diffEntry{f[1], path})
 		}
 	}
 	if out != "" {
 		return nil, errors.New("git diff-tree printed more than the trees asked for")
 	}
-	return odd, nil
+	return entries, nil
+}
+
+// oddMailmap says entries (a tree's, diffed from the empty tree) hold a path whose last part is .mailmap, in any
+// case, and whose mode is not a regular file's (100644 or 100755): a symlink, a submodule or a directory.
+func oddMailmap(entries []diffEntry) bool {
+	for _, e := range entries {
+		if strings.EqualFold(e.path[strings.LastIndexByte(e.path, '/')+1:], ".mailmap") && e.mode != "100644" && e.mode != "100755" {
+			return true
+		}
+	}
+	return false
+}
+
+// settleTrees sets mailmapKind on each pending commit, and keeps mailmap on a merge only when its .mailmap paths
+// differ from every parent's, asking git through run (its arguments and stdin, to its output): one cat-file for the
+// merges' parent trees, when there are any, then one diff-tree for every tree and merge pair.
+func settleTrees(pending []guardCommit, run func(args []string, stdin string) (string, error)) error {
+	merge := func(c guardCommit) []string {
+		if ps := strings.Fields(c.parents); c.mailmap && len(ps) > 1 {
+			return ps
+		}
+		return nil
+	}
+	var parents []string
+	for _, c := range pending {
+		for _, p := range merge(c) {
+			if !slices.Contains(parents, p) {
+				parents = append(parents, p)
+			}
+		}
+	}
+	ptree := map[string]string{}
+	if len(parents) > 0 {
+		args, in := parentTreesArgs(parents)
+		out, err := run(args, in)
+		if err != nil {
+			return err
+		}
+		if ptree, err = readParentTrees(out, parents); err != nil {
+			return err
+		}
+	}
+	var pairs []diffPair
+	index := map[diffPair]int{}
+	add := func(p diffPair) int {
+		if i, ok := index[p]; ok {
+			return i
+		}
+		index[p] = len(pairs)
+		pairs = append(pairs, p)
+		return len(pairs) - 1
+	}
+	for _, c := range pending {
+		add(diffPair{emptyTree(c.tree), c.tree})
+		for _, p := range merge(c) {
+			add(diffPair{ptree[p], c.tree})
+		}
+	}
+	args, in := diffTreeArgs(pairs)
+	out, err := run(args, in)
+	if err != nil {
+		return err
+	}
+	entries, err := readDiffTree(out, pairs)
+	if err != nil {
+		return err
+	}
+	for i, c := range pending {
+		pending[i].mailmapKind = oddMailmap(entries[add(diffPair{emptyTree(c.tree), c.tree})])
+		for _, p := range merge(c) {
+			if len(entries[add(diffPair{ptree[p], c.tree})]) == 0 {
+				pending[i].mailmap = false // its .mailmap paths are this parent's as they are
+			}
+		}
+	}
+	return nil
+}
+
+// remoteHas reads git ls-remote's output, "<oid> TAB <ref>" a line: the objects the remote says it has, the only
+// history a push guard may leave out (never the login's own refs/remotes, which it can write). A line that is not
+// of that form is an error.
+func remoteHas(out string) ([]string, error) {
+	var have []string
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(out, "\n") {
+		if line == "" {
+			continue
+		}
+		oid, ref, ok := strings.Cut(line, "\t")
+		if !ok || ref == "" || !isObjectName(oid) {
+			return nil, fmt.Errorf("git ls-remote printed %q, not \"<oid> TAB <ref>\"", line)
+		}
+		if !seen[oid] {
+			seen[oid] = true
+			have = append(have, oid)
+		}
+	}
+	return have, nil
 }
 
 // mailmapPathspec is every .mailmap path, at any depth and in any case, as git rev-list --full-history <range> --
-// <pathspec> takes it: the commits it lists differ from a parent there, a merge from any one parent. A .mailmap maps
-// one address to another, so a commit that changes it can show an AI's commits as a guarded person's in git log.
+// <pathspec> takes it: the commits it lists differ from a parent there (settleTrees narrows a merge to one that
+// differs from every parent). A .mailmap maps one address to another, so a commit that changes it can show an AI's
+// commits as a guarded person's in git log.
 const mailmapPathspec = ":(glob,icase)**/.mailmap"
 
 // creditKeys are the trailers that put a person's identity on a commit: GitHub credits a co-author
@@ -291,7 +430,7 @@ func parseRawCommit(sha string, raw []byte) (guardCommit, error) {
 		var err error
 		switch key {
 		case "tree":
-			if len(value) != 40 && len(value) != 64 || strings.Trim(value, "0123456789abcdef") != "" {
+			if !isObjectName(value) {
 				err = fmt.Errorf("tree %q is not an object name", value)
 			}
 			c.tree = value
@@ -324,17 +463,17 @@ func parseRawCommit(sha string, raw []byte) (guardCommit, error) {
 }
 
 // creditTrailers are the values of every creditKeys line of a message, wherever it sits (not only in the last
-// paragraph, as git's trailer parser would take it), its key without case and with any space before the colon, each
+// paragraph, as git's trailer parser would take it), its key compared as normalAddress makes it, each
 // joined with the lines after it that fold onto it (foldsOnto, as git's unfold joins them), then normalAddress'd.
 func creditTrailers(body string) []string {
 	lines := strings.Split(body, "\n")
 	var credits []string
 	for i, line := range lines {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
-		key = strings.ToLower(strings.TrimSpace(key))
+		key = normalAddress(key)
 		credited := false
 		for _, k := range creditKeys {
 			credited = credited || key == k

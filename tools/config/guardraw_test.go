@@ -75,6 +75,16 @@ var rawCases = []struct {
 	{"marker folded inside its text", rawCaseObject(rawGlenn, "change\n\nGenerated with [Claude\n Code](https://claude.com/claude-code)\n"), "refuse", ""},
 	{"marker folded with a CR", rawCaseObject(rawGlenn, "change\n\nCo-Authored-By:\n\rClaude\n"), "refuse", ""},
 	{"marker in capitals, vertical tab and form feed", rawCaseObject(rawGlenn, "change\n\nCO-AUTHORED-BY:\v\fCLAUDE\n"), "refuse", ""},
+	// Invisible format characters (Unicode Cf) are dropped as spaces are.
+	{"marker with a zero-width space", rawCaseObject(rawGlenn, "change\n\nCo-Authored-By: Cl\u200baude\n"), "refuse", ""},
+	{"marker with a zero-width joiner and non-joiner", rawCaseObject(rawGlenn, "change\n\nCo-Authored\u200d-By: Cla\u200cude\n"), "refuse", ""},
+	{"marker with a soft hyphen and a word joiner", rawCaseObject(rawGlenn, "change\n\nCo-Auth\u00adored-By:\u2060 Claude\n"), "refuse", ""},
+	{"key behind a BOM", rawCaseObject(rawGlenn, "change\n\n\ufeffBy: Codex\n"), "refuse", ""},
+	{"co-author with a zero-width space in the address", rawCaseObject(rawBot, rawMarked+"Co-authored-by: G <glenn@exam\u200bple.com>\n"), "trailer", ""},
+	{"co-author with a soft hyphen in the address", rawCaseObject(rawBot, rawMarked+"Co-authored-by: G <glenn@exam\u00adple.com>\n"), "trailer", ""},
+	{"co-author key with a BOM", rawCaseObject(rawBot, rawMarked+"\ufeffCo-authored-by: G <glenn@example.com>\n"), "trailer", ""},
+	{"author mail with a word joiner", rawCaseObject("author Glenn <glenn@exam\u2060ple.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n", rawMarked), "refuse", ""},
+
 	// Marker keys: a line that begins with the key and a colon.
 	{"By: key", rawCaseObject(rawGlenn, "change\n\nBy: Codex gpt-6-luna in Codex desktop\n"), "refuse", ""},
 	{"Model: key", rawCaseObject(rawGlenn, "change\n\nBy: Emma\nModel: gemini-2.5-pro\nHarness: antigravity\n"), "refuse", ""},
@@ -177,45 +187,48 @@ func TestGuardRawMailmap(t *testing.T) {
 	}
 }
 
-// oddMailmapTrees names each tree whose .mailmap, at any depth and in any case, is a symlink, a submodule or a
-// directory, never one whose .mailmap is a regular file or whose parent directory alone is listed; it refuses output
-// that is short, out of order, mis-formed or longer than the trees asked for. judge refuses a commit so named when it
-// is marked, or under ai-only, and needsTree asks for the tree in just those cases.
+// readDiffTree reads each pair's entries and oddMailmap names a tree whose .mailmap, at any depth and in any case, is
+// a symlink, a submodule or a directory, never one whose .mailmap is a regular file or whose parent directory alone
+// is listed; output that is short, out of order, mis-formed or longer than the pairs asked for is refused. judge
+// refuses a commit so named when it is marked, or under ai-only, and needsTree asks for the tree in just those cases.
 func TestGuardRawMailmapKind(t *testing.T) {
 	sha1, sha256 := strings.Repeat("a", 40), strings.Repeat("b", 64)
 	entry := func(mode, path string) string {
 		return ":000000 " + mode + " " + strings.Repeat("0", 40) + " " + strings.Repeat("e", 40) + " A\x00" + path + "\x00"
 	}
-	head := func(tree string) string { return emptyTree(tree) + " " + tree + "\n" }
-	trees := []string{"1" + sha1[1:], "2" + sha1[1:], "3" + sha1[1:], "4" + sha1[1:], "5" + sha1[1:], sha256}
-	out := head(trees[0]) + entry("120000", ".mailmap") +
-		head(trees[1]) + entry("040000", "docs") + entry("100644", "docs/.mailmap") + entry("100755", "x/.MailMap") +
-		head(trees[2]) + entry("160000", "f/.MAILMAP") +
-		head(trees[3]) + entry("040000", "d") + entry("040000", "d/.MailMap") +
-		head(trees[4]) + entry("120000", "not.mailmap") + entry("120000", ".mailmap.d") +
-		head(trees[5]) + entry("120000", "deep/er/.mailmap")
-	odd, err := oddMailmapTrees(out, trees)
+	var pairs []diffPair
+	for _, t := range []string{"1" + sha1[1:], "2" + sha1[1:], "3" + sha1[1:], "4" + sha1[1:], "5" + sha1[1:], sha256} {
+		pairs = append(pairs, diffPair{emptyTree(t), t})
+	}
+	head := func(p diffPair) string { return p.from + " " + p.to + "\n" }
+	out := head(pairs[0]) + entry("120000", ".mailmap") +
+		head(pairs[1]) + entry("040000", "docs") + entry("100644", "docs/.mailmap") + entry("100755", "x/.MailMap") +
+		head(pairs[2]) + entry("160000", "f/.MAILMAP") +
+		head(pairs[3]) + entry("040000", "d") + entry("040000", "d/.MailMap") +
+		head(pairs[4]) + entry("120000", "not.mailmap") + entry("120000", ".mailmap.d") +
+		head(pairs[5]) + entry("120000", "deep/er/.mailmap")
+	entries, err := readDiffTree(out, pairs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []bool{true, false, true, true, false, true} {
-		if odd[trees[i]] != want {
-			t.Errorf("tree %d: odd %v, want %v", i, odd[trees[i]], want)
+		if oddMailmap(entries[i]) != want {
+			t.Errorf("tree %d: odd %v, want %v", i, oddMailmap(entries[i]), want)
 		}
 	}
-	if args, stdin := mailmapTreesArgs([]string{sha1, sha256}); stdin != head(sha1)+head(sha256) || args[len(args)-1] != mailmapPathspec {
-		t.Errorf("mailmapTreesArgs: %q %q", args, stdin)
+	if args, stdin := diffTreeArgs(pairs[:1]); stdin != head(pairs[0]) || args[len(args)-1] != mailmapPathspec {
+		t.Errorf("diffTreeArgs: %q %q", args, stdin)
 	}
 	for name, bad := range map[string]string{
-		"a tree missing":       head(trees[0]),
-		"out of order":         head(trees[1]) + head(trees[0]),
-		"an entry cut short":   head(trees[0]) + ":000000 120000 0 e A\x00.mailmap",
-		"an entry not an add":  head(trees[0]) + ":100644 120000 0 e M\x00.mailmap\x00" + head(trees[1]),
-		"more than asked for":  head(trees[0]) + head(trees[1]) + "x",
-		"another tree's lines": head(sha1) + head(trees[1]),
+		"a pair missing":       head(pairs[0]),
+		"out of order":         head(pairs[1]) + head(pairs[0]),
+		"an entry cut short":   head(pairs[0]) + ":000000 120000 0 e A\x00.mailmap",
+		"a status not read":    head(pairs[0]) + ":100644 120000 0 e R100\x00.mailmap\x00" + head(pairs[1]),
+		"more than asked for":  head(pairs[0]) + head(pairs[1]) + "x",
+		"another tree's lines": sha1 + " " + sha1 + "\n" + head(pairs[1]),
 	} {
-		if _, err := oddMailmapTrees(bad, trees[:2]); err == nil {
-			t.Errorf("%s: oddMailmapTrees took it", name)
+		if _, err := readDiffTree(bad, pairs[:2]); err == nil {
+			t.Errorf("%s: readDiffTree took it", name)
 		}
 	}
 
@@ -247,6 +260,74 @@ func TestGuardRawMailmapKind(t *testing.T) {
 	}
 	if _, err := parseRawCommit(sha1, []byte("tree ../../x\n"+rawBot+"\nchange\n")); err == nil {
 		t.Error("a tree that is not an object name parsed")
+	}
+}
+
+// settleTrees asks git once for the merges' parent trees and once for every diff, sets mailmapKind from each tree,
+// and keeps mailmap on a merge only when its .mailmap differs from every parent's; a git error or an unreadable
+// answer is returned.
+func TestGuardRawSettleTrees(t *testing.T) {
+	tree := func(c byte) string { return strings.Repeat(string(c), 40) }
+	link := ":000000 120000 " + tree('0') + " " + tree('e') + " A\x00.mailmap\x00"
+	changed := ":100644 100644 " + tree('d') + " " + tree('e') + " M\x00.mailmap\x00"
+	// Merge m1 takes parent p1's .mailmap as it is (a person's change brought in); merge m2's differs from both.
+	pending := []guardCommit{
+		{sha: tree('1'), tree: tree('a'), parents: tree('8'), mailmap: true},
+		{sha: tree('2'), tree: tree('b'), parents: tree('8') + " " + tree('9'), mailmap: true},
+		{sha: tree('3'), tree: tree('c'), parents: tree('8') + " " + tree('9'), mailmap: true},
+		{sha: tree('4'), tree: tree('c'), parents: tree('8') + " " + tree('9')},
+	}
+	var calls []string
+	run := func(args []string, in string) (string, error) {
+		calls = append(calls, args[0])
+		var out strings.Builder
+		for line := range strings.Lines(in) {
+			if args[0] == "cat-file" {
+				out.WriteString(map[string]string{tree('8') + "^{tree}\n": tree('6'), tree('9') + "^{tree}\n": tree('7')}[line] + "\n")
+				continue
+			}
+			out.WriteString(line)
+			switch line {
+			case emptyTree(tree('a')) + " " + tree('a') + "\n":
+				out.WriteString(link)
+			case tree('7') + " " + tree('b') + "\n", tree('6') + " " + tree('c') + "\n", tree('7') + " " + tree('c') + "\n":
+				out.WriteString(changed)
+			}
+		}
+		return out.String(), nil
+	}
+	if err := settleTrees(pending, run); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(calls, " ") != "cat-file diff-tree" {
+		t.Errorf("git calls: %q", calls)
+	}
+	for i, want := range []struct{ kind, mailmap bool }{{true, true}, {false, false}, {false, true}, {false, false}} {
+		if pending[i].mailmapKind != want.kind || pending[i].mailmap != want.mailmap {
+			t.Errorf("commit %d: kind %v mailmap %v, want %v %v", i, pending[i].mailmapKind, pending[i].mailmap, want.kind, want.mailmap)
+		}
+	}
+	if err := settleTrees(pending[:1], func([]string, string) (string, error) { return "", errors.New("no git") }); err == nil {
+		t.Error("a git error passed")
+	}
+	if err := settleTrees(pending[1:2], func(args []string, in string) (string, error) {
+		return tree('6') + "\n" + tree('9') + " missing\n", nil
+	}); err == nil {
+		t.Error("a parent with no tree passed")
+	}
+}
+
+// remoteHas reads ls-remote's lines, once each object, and refuses a line that is not "<oid> TAB <ref>".
+func TestGuardRawRemoteHas(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	have, err := remoteHas(a + "\tHEAD\n" + a + "\trefs/heads/main\n" + b + "\trefs/tags/v1^{}\n")
+	if err != nil || strings.Join(have, " ") != a+" "+b {
+		t.Errorf("remoteHas: %q %v", have, err)
+	}
+	for _, bad := range []string{"x\trefs/heads/main\n", a + " refs/heads/main\n", a + "\t\n", strings.ToUpper(a) + "\tHEAD\n"} {
+		if _, err := remoteHas(bad); err == nil {
+			t.Errorf("remoteHas took %q", bad)
+		}
 	}
 }
 

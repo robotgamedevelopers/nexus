@@ -41,7 +41,7 @@ func checkCommits(dir, project, rev string, out io.Writer) error {
 		revisions = []string{"-1", rev}
 	}
 	flagged := []string{}
-	checked, err := readGuardLog(project, revisions, rules, func(c guardCommit) error {
+	checked, err := readGuardLog(project, revisions, "", rules, func(c guardCommit) error {
 		if rules.judge(c).refused() {
 			flagged = append(flagged, c.sha)
 		}
@@ -60,7 +60,7 @@ func readGuardRules(name string) (guardRules, error) {
 	}
 	defer rulesFile.Close()
 	info, err := rulesFile.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 || info.Mode().Perm()&0022 != 0 || !rulesOwner(info.Sys().(*syscall.Stat_t).Uid, uint32(os.Geteuid())) {
 		return guardRules{}, errors.New("invalid commit-guard rules file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(rulesFile, 65537))
@@ -70,6 +70,10 @@ func readGuardRules(name string) (guardRules, error) {
 	return parseRules(string(raw))
 }
 
+// rulesOwner says a rules file owned by uid may be read by a guard running as euid: root's (the push-guard play
+// writes it so, where a login cannot change it), or the login's own where no root is to be had.
+func rulesOwner(uid, euid uint32) bool { return uid == 0 || uid == euid }
+
 // guardGitCmd is git in project with nothing from this machine's config.
 func guardGitCmd(ctx context.Context, project string, args ...string) *exec.Cmd {
 	argv := append([]string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false"}, args...)
@@ -78,11 +82,11 @@ func guardGitCmd(ctx context.Context, project string, args ...string) *exec.Cmd 
 	return cmd
 }
 
-// guardGit runs git in project to its end, its output bounded by guardLog.
-func guardGit(ctx context.Context, project string, args ...string) (string, error) {
+// guardGit runs git in project to its end with stdin, its output bounded by guardLog.
+func guardGit(ctx context.Context, project, stdin string, args ...string) (string, error) {
 	cmd := guardGitCmd(ctx, project, args...)
 	buf := new(guardLog)
-	cmd.Stdout = buf
+	cmd.Stdin, cmd.Stdout = strings.NewReader(stdin), buf
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("read commits in the bound project: %w", err)
 	}
@@ -97,20 +101,20 @@ const guardTimeout = 60 * time.Second
 // and parses its headers itself (readBatch, parseRawCommit): no git formatting, so no re-encoding, sits between the
 // object and the rule, and no cap but maxGuardObject on one commit bounds a range. A commit that does not parse
 // refuses the range; so do commits read that are not as many as rev-list --count says. Each commit read goes to each;
-// those whose tree the rules need (needsTree) wait until one git diff-tree over their trees has set mailmapKind. It
-// returns how many were read.
-func readGuardLog(project string, revisions []string, rules guardRules, each func(guardCommit) error) (int, error) {
+// those whose tree the rules need (needsTree) wait until git has read their trees (settleTrees). revIn is rev-list's
+// stdin, for revisions that hold --stdin. It returns how many were read.
+func readGuardLog(project string, revisions []string, revIn string, rules guardRules, each func(guardCommit) error) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
 	defer cancel()
-	list, err := guardGit(ctx, project, append(append([]string{"rev-list"}, revisions...), "--")...)
+	list, err := guardGit(ctx, project, revIn, append(append([]string{"rev-list"}, revisions...), "--")...)
 	if err != nil {
 		return 0, err
 	}
-	counted, err := guardGit(ctx, project, append(append([]string{"rev-list", "--count"}, revisions...), "--")...)
+	counted, err := guardGit(ctx, project, revIn, append(append([]string{"rev-list", "--count"}, revisions...), "--")...)
 	if err != nil {
 		return 0, err
 	}
-	mailmaps, err := guardGit(ctx, project, append(append([]string{"rev-list", "--full-history"}, revisions...), "--", mailmapPathspec)...)
+	mailmaps, err := guardGit(ctx, project, revIn, append(append([]string{"rev-list", "--full-history"}, revisions...), "--", mailmapPathspec)...)
 	if err != nil {
 		return 0, err
 	}
@@ -162,27 +166,12 @@ func readGuardLog(project string, revisions []string, rules guardRules, each fun
 	if len(pending) == 0 {
 		return n, nil
 	}
-	var trees []string
-	seen := map[string]bool{}
-	for _, c := range pending {
-		if !seen[c.tree] {
-			seen[c.tree] = true
-			trees = append(trees, c.tree)
-		}
-	}
-	args, stdin := mailmapTreesArgs(trees)
-	cmd := guardGitCmd(ctx, project, args...)
-	buf := new(guardLog)
-	cmd.Stdin, cmd.Stdout = strings.NewReader(stdin), buf
-	if err := cmd.Run(); err != nil {
-		return n, fmt.Errorf("read trees in the bound project: %w", err)
-	}
-	odd, err := oddMailmapTrees(buf.data.String(), trees)
-	if err != nil {
+	if err := settleTrees(pending, func(args []string, in string) (string, error) {
+		return guardGit(ctx, project, in, args...)
+	}); err != nil {
 		return n, err
 	}
 	for _, c := range pending {
-		c.mailmapKind = odd[c.tree]
 		if err := each(c); err != nil {
 			return n, err
 		}
@@ -190,10 +179,31 @@ func readGuardLog(project string, revisions []string, rules guardRules, each fun
 	return n, nil
 }
 
+// lsRemote is what the remote at url says it has (remoteHas), asked with the hook's own environment, as the push
+// itself reaches the remote; an answer that cannot be had or read refuses the push.
+func lsRemote(url string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", "ls-remote", "--", url)
+	buf := new(guardLog)
+	cmd.Stdout = buf
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ask the remote what it has (git ls-remote %s): %w", url, err)
+	}
+	return remoteHas(buf.data.String())
+}
+
 // A git pre-push hook receives one proposed update per line on stdin.
 var gitObjectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-func checkPush(rulesPath string, updates io.Reader) error {
+// checkPush is the pre-push hook: it refuses the push when a commit it sends is refused. What it sends is each pushed
+// tip less what the remote itself says it has: each update's old object, and every object git ls-remote of remote (the
+// hook's URL) lists. The login's own refs/remotes are never trusted: it can write them (git update-ref), and a fetch
+// from a sibling clone fills them with commits no remote has.
+func checkPush(rulesPath, remote string, updates io.Reader) error {
+	if remote == "" {
+		return errors.New("nexus pre-push needs the hook's remote (pre-push RULES REMOTE [URL]); run the push-guard play again")
+	}
 	rules, err := readGuardRules(rulesPath)
 	if err != nil {
 		return err
@@ -216,15 +226,21 @@ func checkPush(rulesPath string, updates io.Reader) error {
 		}
 		tips = append(tips, fields[1])
 		if strings.Trim(fields[3], "0") != "" {
-			exclusions = append(exclusions, "^"+fields[3])
+			exclusions = append(exclusions, fields[3])
 		}
 	}
 	if len(tips) == 0 {
 		return nil
 	}
-	revs := append([]string{"--ignore-missing"}, tips...)
-	revs = append(revs, exclusions...)
-	_, err = readGuardLog(".", append(revs, "--not", "--remotes"), rules, func(c guardCommit) error {
+	have, err := lsRemote(remote)
+	if err != nil {
+		return err
+	}
+	var in strings.Builder
+	for _, sha := range append(exclusions, have...) {
+		in.WriteString("^" + sha + "\n")
+	}
+	_, err = readGuardLog(".", append([]string{"--ignore-missing", "--stdin"}, tips...), in.String(), rules, func(c guardCommit) error {
 		switch g := rules.judge(c); g.rule {
 		case "":
 		case "seat":

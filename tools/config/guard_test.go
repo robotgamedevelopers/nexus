@@ -60,6 +60,14 @@ func testObject(t *testing.T, repo, raw string) string {
 	return sha
 }
 
+// testRemote is an empty bare repository, a remote the guard can ask (git ls-remote) what it has.
+func testRemote(t *testing.T) string {
+	t.Helper()
+	remote := t.TempDir()
+	testGit(t, remote, "", "init", "-q", "--bare")
+	return remote
+}
+
 type guardVerdict struct {
 	OK      bool     `json:"ok"`
 	Checked int      `json:"checked"`
@@ -187,14 +195,14 @@ func TestGuardReadsLongRanges(t *testing.T) {
 // plain commit is refused, another address passes.
 func TestGuardPrePushModes(t *testing.T) {
 	repo, config, _ := testRepo(t)
-	rules := filepath.Join(config, "commit-guard")
+	rules, remote := filepath.Join(config, "commit-guard"), testRemote(t)
 	t.Chdir(repo)
 	push := func(text, sha string) error {
 		t.Helper()
 		if err := os.WriteFile(rules, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return checkPush(rules, strings.NewReader("refs/heads/main "+sha+" refs/heads/main "+strings.Repeat("0", len(sha))+"\n"))
+		return checkPush(rules, remote, strings.NewReader("refs/heads/main "+sha+" refs/heads/main "+strings.Repeat("0", len(sha))+"\n"))
 	}
 	seat, aiOnly := "person glenn@example.com\nseat bot@example.com\n", "person glenn@example.com\nai-only\n"
 	own := testCommit(t, repo, "Bot", "bot@example.com", "change\n")
@@ -340,11 +348,144 @@ func TestGuardRefusesMailmapKinds(t *testing.T) {
 			}
 			if marked && kind != "regular" {
 				t.Chdir(repo)
-				err := checkPush(filepath.Join(config, "commit-guard"), strings.NewReader("refs/heads/main "+sha+" refs/heads/main "+setup+"\n"))
+				err := checkPush(filepath.Join(config, "commit-guard"), testRemote(t), strings.NewReader("refs/heads/main "+sha+" refs/heads/main "+setup+"\n"))
 				if err == nil || !strings.Contains(err.Error(), sha+": its tree holds a .mailmap that is not a regular file (mailmap-kind rule)") {
 					t.Errorf("%s at the push: %v", kind, err)
 				}
 			}
+		}
+	}
+}
+
+// The rules file may be root's, which the login cannot change, or the login's own; no one else's.
+func TestGuardRulesOwner(t *testing.T) {
+	if !rulesOwner(0, 501) || !rulesOwner(501, 501) || rulesOwner(502, 501) {
+		t.Error("rulesOwner")
+	}
+}
+
+// pushThrough pushes main from repo to remote with git push, the guard as the pre-push hook (nexus-config pre-push
+// rules, the hook's remote and URL), and returns git's output and whether the push went through.
+func pushThrough(t *testing.T, repo, remote, rules string, refspec string) (string, bool) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := t.TempDir()
+	hook := "#!/bin/sh\nNEXUS_GUARD_TEST_PRE_PUSH=1 exec " + exe + " -test.run='^TestGuardHookMain$' -- " + rules + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(hooks, "pre-push"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/usr/bin/git", "-c", "core.hooksPath="+hooks, "push", remote, refspec)
+	cmd.Dir = repo
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + repo, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	out, err := cmd.CombinedOutput()
+	return string(out), err == nil
+}
+
+// TestGuardHookMain is the pre-push hook pushThrough installs: this test binary run as nexus-config pre-push.
+func TestGuardHookMain(t *testing.T) {
+	if os.Getenv("NEXUS_GUARD_TEST_PRE_PUSH") != "1" {
+		t.Skip("run as a pre-push hook by pushThrough")
+	}
+	args := flagArgs()
+	if err := checkPush(args[0], args[len(args)-1], os.Stdin); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// flagArgs are the test binary's arguments after "--".
+func flagArgs() []string {
+	for i, a := range os.Args {
+		if a == "--" {
+			return os.Args[i+1:]
+		}
+	}
+	return nil
+}
+
+// Reversed witnesses: a commit the guard refuses is pushed through anyway when a ref under the login's own
+// refs/remotes reaches it, written with git update-ref or fetched from a sibling clone that no remote has. The guard
+// leaves out only what the remote says it has (ls-remote, the hook's old objects), so both are refused.
+func TestGuardIgnoresLocalRemoteRefs(t *testing.T) {
+	for _, how := range []string{"update-ref", "fetch from a sibling clone"} {
+		repo, config, _ := testRepo(t)
+		rules := filepath.Join(config, "commit-guard")
+		remote := testRemote(t)
+		testGit(t, repo, "", "push", "-q", remote, "main")
+		var marked string
+		if how == "update-ref" {
+			marked = testCommit(t, repo, "Glenn", "glenn@example.com", testMarked)
+			testGit(t, repo, "", "update-ref", "refs/remotes/scratch/hide", "HEAD")
+		} else {
+			sibling := t.TempDir()
+			testGit(t, sibling, "", "clone", "-q", repo, ".")
+			marked = testCommit(t, sibling, "Glenn", "glenn@example.com", testMarked)
+			testGit(t, repo, "", "remote", "add", "sib", sibling)
+			testGit(t, repo, "", "fetch", "-q", "sib")
+			testGit(t, repo, "", "merge", "-q", "--ff-only", "sib/main")
+		}
+		if got := testGit(t, repo, "", "for-each-ref", "--contains", marked, "refs/remotes"); got == "" {
+			t.Fatalf("%s: no refs/remotes ref reaches the commit, so this witnesses nothing", how)
+		}
+		before := testGit(t, remote, "", "rev-parse", "main")
+		out, ok := pushThrough(t, repo, remote, rules, "main")
+		if ok || !strings.Contains(out, "nexus refused commit "+marked) {
+			t.Errorf("%s: the push went through (%v):\n%s", how, ok, out)
+		}
+		if after := testGit(t, remote, "", "rev-parse", "main"); after != before {
+			t.Errorf("%s: the remote moved to %s", how, after)
+		}
+	}
+}
+
+// A marked merge that brings in a person's .mailmap change, already on the remote, takes that parent's .mailmap as
+// it is and passes; a marked merge whose own resolution writes a new .mailmap differs from every parent and is
+// refused; so, under ai-only, is that merge unmarked.
+func TestGuardMergesAndMailmap(t *testing.T) {
+	for _, c := range []struct {
+		name, rules           string
+		evil, marked, refused bool
+	}{
+		{"a person's change merged in, marked", testGuardRules, false, true, false},
+		{"a person's change merged in, ai-only", "person glenn@example.com\nai-only\n", false, false, false},
+		{"a new .mailmap in the merge, marked", testGuardRules, true, true, true},
+		{"a new .mailmap in the merge, ai-only", "person glenn@example.com\nai-only\n", true, false, true},
+	} {
+		repo, config, _ := testRepo(t)
+		rules := filepath.Join(config, "commit-guard")
+		if err := os.WriteFile(rules, []byte(c.rules), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		remote := testRemote(t)
+		testGit(t, repo, "", "checkout", "-q", "-b", "feat")
+		testCommit(t, repo, "Bot", "bot@example.com", "feature\n")
+		testGit(t, repo, "", "checkout", "-q", "main")
+		if err := os.WriteFile(filepath.Join(repo, ".mailmap"), []byte("Glenn <glenn@example.com>\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		testGit(t, repo, "", "add", ".mailmap")
+		testCommit(t, repo, "Glenn", "glenn@example.com", "people\n")
+		testGit(t, repo, "", "push", "-q", remote, "main", "feat")
+		testGit(t, repo, "", "checkout", "-q", "feat")
+		msg := "merge main\n"
+		if c.marked {
+			msg = "merge main\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
+		}
+		testGit(t, repo, "", "-c", "user.name=Bot", "-c", "user.email=bot@example.com", "merge", "-q", "--no-ff", "--no-commit", "main")
+		if c.evil {
+			if err := os.WriteFile(filepath.Join(repo, ".mailmap"), []byte("Glenn <glenn@example.com> <bot@example.com>\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, repo, "", "add", ".mailmap")
+		}
+		merge := testCommit(t, repo, "Bot", "bot@example.com", msg)
+		out, ok := pushThrough(t, repo, remote, rules, "feat")
+		if c.refused == ok || (c.refused && !strings.Contains(out, "nexus refused commit "+merge+": it adds, changes or removes a .mailmap (mailmap rule)")) {
+			t.Errorf("%s: pushed %v:\n%s", c.name, ok, out)
 		}
 	}
 }
