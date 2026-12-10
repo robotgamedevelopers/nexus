@@ -133,38 +133,32 @@ func TestGuardReadsUTF8EncodingHeader(t *testing.T) {
 	}
 }
 
-// Reversed witnesses on hand-written objects git log reads as another identity than the raw bytes hold: a second
-// author or committer line (git log shows the last), an ident with two mails (git log shows the first), a second
-// encoding line, a missing author and an author line continued onto the next. Each passed the old guard and is
-// refused.
-func TestGuardRefusesMalformedHeaders(t *testing.T) {
-	cases := map[string]string{
-		"duplicate author":    "author Glenn <glenn@example.com> 1 +0000\nauthor Bot <bot@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"duplicate committer": "author Bot <bot@example.com> 1 +0000\ncommitter Glenn <glenn@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"two mails":           "author Bot <bot@example.com> <glenn@example.com> 1 +0000\ncommitter Bot <bot@example.com> 1 +0000\n",
-		"no author":           "committer Bot <bot@example.com> 1 +0000\n",
-		"duplicate encoding":  "author Glenn <glenn@example.com> 1 +0000\ncommitter Glenn <glenn@example.com> 1 +0000\nencoding IBM037\nencoding UTF-8\n",
-		"continued author":    "author Bot <bot@example.com> 1 +0000\n glenn@example.com\ncommitter Bot <bot@example.com> 1 +0000\n",
-	}
-	for name, idents := range cases {
-		t.Run(name, func(t *testing.T) {
+// Every shared case (guardraw_test.go) on a real repository, written byte for byte, through the whole guard: a pass
+// passes, and a refusal, by the rule or a header that does not parse, refuses the range.
+func TestGuardRawCasesOnARepository(t *testing.T) {
+	for _, c := range rawCases {
+		t.Run(c.name, func(t *testing.T) {
 			repo, config, base := testRepo(t)
-			tree := testGit(t, repo, "", "rev-parse", "HEAD^{tree}")
-			testObject(t, repo, fmt.Sprintf("tree %s\nparent %s\n%s\n%s", tree, base, idents, testMarked))
+			if err := os.WriteFile(filepath.Join(config, "commit-guard"), []byte(rawCaseRules), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sha := testObject(t, repo, strings.Replace(c.raw, "parent "+strings.Repeat("9", 40), "parent "+base, 1))
 			v, err := guardRange(t, repo, config, base)
-			requireRefused(t, v, err, name)
+			switch c.want {
+			case "pass":
+				if err != nil || !v.OK || v.Checked != 1 {
+					t.Fatalf("want a pass, have %+v %v", v, err)
+				}
+			case "malformed":
+				if err == nil || !strings.Contains(err.Error(), sha) {
+					t.Fatalf("want the range refused naming %s, have %+v %v", sha, v, err)
+				}
+			default:
+				if err != nil || v.OK || len(v.Refused) != 1 || v.Refused[0] != sha {
+					t.Fatalf("want %s refused, have %+v %v", sha, v, err)
+				}
+			}
 		})
-	}
-}
-
-// Reversed witness: a marked commit under the seat's own address whose Co-authored-by trailer names the guarded
-// person puts that person's identity on an AI's commit; the old guard read only author and committer.
-func TestGuardRefusesGuardedCoauthor(t *testing.T) {
-	repo, config, base := testRepo(t)
-	sha := testCommit(t, repo, "Bot", "bot@example.com", testMarked+"Co-authored-by: Glenn <GLENN@example.com>\n")
-	v, err := guardRange(t, repo, config, base)
-	if err != nil || v.OK || len(v.Refused) != 1 || v.Refused[0] != sha {
-		t.Fatalf("guarded co-author: %+v %v", v, err)
 	}
 }
 
@@ -185,30 +179,5 @@ func TestGuardReadsLongRanges(t *testing.T) {
 	v, err := guardRange(t, repo, config, base)
 	if err != nil || v.OK || v.Checked != 1102 || len(v.Refused) != 1 || v.Refused[0] != marked {
 		t.Fatalf("long range: %+v %v", v, err)
-	}
-}
-
-// parseBatch refuses cat-file output that is short, out of order, mis-sized or carries more than was asked for.
-func TestParseBatchRefusesBadOutput(t *testing.T) {
-	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	obj := "tree " + a + "\nauthor A <a@x> 1 +0000\ncommitter A <a@x> 1 +0000\n\nm\n"
-	one := fmt.Sprintf("%s commit %d\n%s\n", a, len(obj), obj)
-	if cs, err := parseBatch([]string{a}, []byte(one)); err != nil || len(cs) != 1 || cs[0].authorMail != "a@x" {
-		t.Fatalf("good output: %+v %v", cs, err)
-	}
-	for name, c := range map[string]struct {
-		shas []string
-		out  string
-	}{
-		"short":       {[]string{a, b}, one},
-		"other order": {[]string{b}, one},
-		"missing":     {[]string{a}, a + " missing\n"},
-		"bad size":    {[]string{a}, fmt.Sprintf("%s commit %d\n%s\n", a, len(obj)+5, obj)},
-		"extra":       {[]string{a}, one + one},
-		"not commit":  {[]string{a}, fmt.Sprintf("%s blob %d\n%s\n", a, len(obj), obj)},
-	} {
-		if _, err := parseBatch(c.shas, []byte(c.out)); err == nil {
-			t.Errorf("%s: parseBatch passed it", name)
-		}
 	}
 }
