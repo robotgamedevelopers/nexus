@@ -84,6 +84,9 @@ private:
 [[nodiscard]] bool is_safe_git_ref(const std::string& ref);
 [[nodiscard]] bool is_safe_rel_path(const std::string& path);
 std::string shell_quote_posix(const std::string& arg);
+// A PATHS pattern the matcher can use: a safe relative path that is neither empty nor rooted once its leading
+// "./" are dropped. An empty path or pattern ("", "./", "/") matches nothing.
+[[nodiscard]] bool is_usable_allowed_pattern(const std::string& pattern);
 [[nodiscard]] bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed);
 
 struct CommandResult {

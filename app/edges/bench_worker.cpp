@@ -60,6 +60,16 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         return Status{Code::invalid, 0, out.reason};
     }
 
+    // An empty, rooted or unsafe PATHS pattern names nothing; refuse the deal rather than guess what it meant
+    // (matching it against nothing would fail every touched file as an escape).
+    for (const std::string& pat : req.allowed_paths) {
+        if (!is_usable_allowed_pattern(pat)) {
+            out.verdict = Verdict::refused;
+            out.reason = "bench: unusable PATHS pattern (empty, rooted or unsafe)";
+            return Status{Code::invalid, 0, out.reason};
+        }
+    }
+
     // 1. Channel MUST negotiate post-quantum TLS.
     std::string tls_why;
     if (!validate_pq_tls_handshake(req.channel_tls, cfg_.channel_tls_policy, tls_why)) {
