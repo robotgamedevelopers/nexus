@@ -1,6 +1,7 @@
 #![deny(warnings)]
 
 mod game_builtins;
+mod mul_guard;
 mod ui_arena;
 mod value;
 
@@ -391,10 +392,18 @@ impl<'e> BeforeStmtFuncDyn<'e> for StepGuard {
         &mut self,
         _span: FileSpanRef,
         continued: bool,
-        _eval: &mut Evaluator<'v, '_, 'e>,
+        eval: &mut Evaluator<'v, '_, 'e>,
     ) -> starlark::Result<()> {
         if continued {
             return Ok(());
+        }
+        let alloc = eval.heap().allocated_bytes();
+        if alloc > self.limiter.limits.max_heap_bytes {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "heap limit exceeded ({} > {} bytes)",
+                alloc,
+                self.limiter.limits.max_heap_bytes
+            )));
         }
         self.limiter
             .on_step()
@@ -756,6 +765,56 @@ fn register_config_ns(globals: &mut GlobalsBuilder) {
     fn pin<'v>(name: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         invoke_capability(eval, "config_pin", serde_json::json!({ "name": name }))
     }
+
+}
+
+#[starlark_module]
+fn register_mul_guard(globals: &mut GlobalsBuilder) {
+    fn nexus_checked_mul<'v>(
+        a: Value<'v>,
+        b: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        let repeat_bytes = |seq: Value<'v>, cnt: Value<'v>| -> Option<usize> {
+            let n_i64 = cnt.unpack_i32().map(|v| v as i64).or_else(|| {
+                if cnt.get_type() == "int" {
+                    cnt.to_str().parse::<i64>().ok().or(Some(i64::MAX))
+                } else {
+                    None
+                }
+            })?;
+            if n_i64 <= 0 {
+                return Some(0);
+            }
+            let n = n_i64 as usize;
+            if let Some(st) = seq.unpack_str() {
+                return Some(st.len().saturating_mul(n));
+            }
+            if let Some(list) = starlark::values::list::ListRef::from_value(seq) {
+                return Some(list.len().saturating_mul(n).saturating_mul(16));
+            }
+            if let Some(tup) = starlark::values::tuple::TupleRef::from_value(seq) {
+                return Some(tup.len().saturating_mul(n).saturating_mul(16));
+            }
+            None
+        };
+
+        if let Some(needed) = repeat_bytes(a, b).or_else(|| repeat_bytes(b, a)) {
+            let max_heap = EvalContext::from_eval(eval)
+                .map(|c| c.limiter.limits.max_heap_bytes)
+                .unwrap_or(16 * 1024 * 1024);
+            let used = eval.heap().allocated_bytes();
+            if needed > max_heap || used.saturating_add(needed) > max_heap {
+                return Err(starlark::Error::new_other(anyhow::anyhow!(
+                    "heap limit exceeded: repeat allocation (~{} bytes) exceeds max_heap_bytes ({} bytes, used {})",
+                    needed,
+                    max_heap,
+                    used
+                )));
+            }
+        }
+        a.mul(b, eval.heap())
+    }
 }
 
 fn shared_globals() -> &'static Globals {
@@ -777,6 +836,7 @@ fn shared_globals() -> &'static Globals {
         register_secret_ref_type(&mut builder);
         game_builtins::register_game_builtins(&mut builder);
         register_capabilities(&mut builder);
+        register_mul_guard(&mut builder);
         builder.namespace("store", register_store_ns);
         builder.namespace("vault", register_vault_ns);
         builder.namespace("job", register_job_ns);
@@ -1241,7 +1301,8 @@ fn compile_bundle_impl(
         if !seen_names.insert(name.to_owned()) {
             return Err(format!("{}:1:1: duplicate module name '{}'", name, name));
         }
-        let ast = AstModule::parse(name, src.to_owned(), &dialect)
+        let guarded_src = mul_guard::rewrite_checked_mul(src);
+        let ast = AstModule::parse(name, guarded_src, &dialect)
             .map_err(|e| format_starlark_error(&e, name))?;
         names.push(name.to_owned());
         sources.insert(name.to_owned(), src.to_owned());

@@ -717,6 +717,81 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+void test_heap_limit_no_overshoot_or_oom_abort() {
+    // 1. Compile-time constant-fold guard (strrep.star): compiling an uncalled def with
+    //    "x" * 400000000 must NOT allocate 400 MB at compile time, and calling it must fail closed.
+    const std::string c2_src = R"STAR(
+def huge_oom():
+    s = "x" * 1000000
+    return len(s * 2000000000)
+
+def huge_list():
+    return len([0] * 50000000)
+
+def huge_str_fold():
+    return len("x" * 400000000)
+
+def huge_imul():
+    s = "x" * 1000
+    s *= 1000000
+    return len(s)
+
+def math_and_syntax():
+    def helper(a, *args, k=2, **kw):
+        return a + len(args) * k + len(kw)
+    x = 2 + 3 * 4
+    y = (2 + 3) * 4
+    z = -2 * 3
+    w = 2 * 3
+    w *= 5
+    s = "a * b"
+    return [x, y, z, w, helper(1, 10, 20, k=3, m=9), s]
+)STAR";
+
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    EvalLimits lim;
+    lim.max_heap_bytes = 16u * 1024u * 1024u;
+    lim.max_steps = 200000u;
+    lim.max_duration_ms = 5000u;
+
+    ReloadResult rep = host.load_modules({ModuleSource{"c2.star", c2_src}}, lim);
+    if (!rep.ok) {
+        std::fprintf(stderr, "c2 load_modules error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+
+    // Normal math, precedence, *=, *args/**kwargs, and "*" inside string literals must be preserved.
+    auto ok_res = host.call("c2.star", "math_and_syntax", "[]", lim);
+    if (!ok_res.ok) {
+        std::fprintf(stderr, "c2 math_and_syntax error: %s\n", ok_res.error.c_str());
+    }
+    CHECK(ok_res.ok);
+    CHECK(ok_res.result_json == "[14,20,-6,30,8,\"a * b\"]");
+
+    // Runtime huge list multiply: must return clean Starlark error without 50x overshoot.
+    auto lr = host.call("c2.star", "huge_list", "[]", lim);
+    CHECK(!lr.ok);
+    CHECK(lr.error.find("heap limit") != std::string::npos);
+
+    // Compile-time constant-fold string multiply called at runtime: must fail closed cleanly.
+    auto sr = host.call("c2.star", "huge_str_fold", "[]", lim);
+    CHECK(!sr.ok);
+    CHECK(sr.error.find("heap limit") != std::string::npos);
+
+    // Augmented *= multiply: must fail closed cleanly.
+    auto im = host.call("c2.star", "huge_imul", "[]", lim);
+    CHECK(!im.ok);
+    CHECK(im.error.find("heap limit") != std::string::npos);
+
+    // OOM multiply (2 PB String::with_capacity in unfixed starlark-rust): must return clean error, NOT abort!
+    auto oom = host.call("c2.star", "huge_oom", "[]", lim);
+    CHECK(!oom.ok);
+    CHECK(oom.error.find("heap limit") != std::string::npos);
+
+    std::printf("[PASS] test_heap_limit_no_overshoot_or_oom_abort\n");
+}
+
 } // namespace
 
 int main() {
@@ -729,6 +804,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_heap_limit_no_overshoot_or_oom_abort();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }
