@@ -636,6 +636,7 @@ Nexus fleet management owns the resource inventory, tags, discovery queries, res
 | Design the Nexus fleet management resource model for CI, workers, AI sessions and GPU jobs | ❌ |
 | Find fleet resources matching all requested tags and capacity requirements | ❌ |
 | Build and enforce fleet admission before porting Sprint | ❌ |
+| A GPU lock as a fleet resource: a GPU slot in each host's reservation ledger (nexus_reserve and nova-reserve, app/jobs), not a new mechanism; machine-wide across every login, AI and shell, not per login session; leased through nexus, its holder (AI, session, what it runs, since when) shown in who and fleet status; released crash-safe, when its holder's process ends or its lease runs out. From Patrick's tools/gpulock, robotgamedevelopers/nova-stella PR #45 (https://github.com/robotgamedevelopers/nova-stella/pull/45) | ❌ |
 | Use fleet discovery and reservations directly with no active sprint | ❌ |
 | Show AI activity and fleet capacity as the primary dashboard when no sprint is active | ❌ |
 | Port Sprint from the v3 design branches onto the working resource model | ❌ |
