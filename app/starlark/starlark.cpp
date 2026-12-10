@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sys/stat.h>
 #include <sstream>
 
 #include "json_lite.h"
@@ -356,6 +357,19 @@ bool CapabilityHost::validate_key_locked(const std::string& key, std::string& er
 void CapabilityHost::record_audit_locked(
     const std::string& cap, bool allowed, const std::string& summary) {
     ++seq_;
+    if (audits_.size() >= kMaxAuditEntries) {
+        audits_.pop_front();
+        ++dropped_audits_;
+        if (dropped_audits_ == 1 || (dropped_audits_ % kMaxAuditEntries) == 0) {
+            const uint64_t first_seq = audits_.empty() ? seq_ : audits_.front().seq;
+            std::fprintf(stderr,
+                         "nexus starlark: CapabilityHost audit_log evicted oldest entries "
+                         "(dropped=%llu, cap=%zu, first_retained_seq=%llu)\n",
+                         static_cast<unsigned long long>(dropped_audits_),
+                         kMaxAuditEntries,
+                         static_cast<unsigned long long>(first_seq));
+        }
+    }
     audits_.push_back(AuditEntry{seq_, cap, allowed, summary});
 }
 
@@ -537,7 +551,12 @@ bool CapabilityHost::dispatch(
             }
             ++secret_seq_;
             std::string handle = format_handle(secret_seq_, *id);
+            while (secret_handles_.size() >= kMaxSecretHandles && !secret_handle_order_.empty()) {
+                secret_handles_.erase(secret_handle_order_.front());
+                secret_handle_order_.pop_front();
+            }
             secret_handles_[handle] = *id;
+            secret_handle_order_.push_back(handle);
             // Never return sec_it->second.raw_value across the Starlark boundary.
             out = "{\"handle\":" + detail::json_escape(handle) +
                   ",\"scope\":" + detail::json_escape(sec_it->second.scope) + "}";
@@ -567,7 +586,18 @@ bool CapabilityHost::dispatch(
             if (!contains_secret_ref_handles(payload, secret_handles_, bad_handle)) {
                 return fail_cap("job_request rejected unknown SecretRef handle '" + bad_handle + "'");
             }
-            uint64_t job_seq = jobs_.size() + 1;
+            const uint64_t job_seq = ++job_seq_;
+            if (jobs_.size() >= kMaxJobSubmissions) {
+                jobs_.pop_front();
+                ++dropped_jobs_;
+                if (dropped_jobs_ == 1 || (dropped_jobs_ % kMaxJobSubmissions) == 0) {
+                    std::fprintf(stderr,
+                                 "nexus starlark: CapabilityHost jobs evicted oldest entries "
+                                 "(dropped=%llu, cap=%zu)\n",
+                                 static_cast<unsigned long long>(dropped_jobs_),
+                                 kMaxJobSubmissions);
+                }
+            }
             jobs_.push_back(JobSubmission{job_seq, *kind, detail::json_dump(payload)});
             out = "{\"accepted\":true,\"seq\":" + std::to_string(job_seq) +
                   ",\"kind\":" + detail::json_escape(*kind) + "}";
@@ -592,8 +622,19 @@ bool CapabilityHost::dispatch(
             if (!fields.is_object()) {
                 return fail_cap("trace_emit 'fields' must be a dict/object");
             }
-            uint64_t tseq = traces_.size() + 1;
+            const uint64_t tseq = ++trace_seq_;
             emitted = TraceRecord{tseq, *action, detail::json_dump(fields)};
+            if (traces_.size() >= kMaxTraceRecords) {
+                traces_.pop_front();
+                ++dropped_traces_;
+                if (dropped_traces_ == 1 || (dropped_traces_ % kMaxTraceRecords) == 0) {
+                    std::fprintf(stderr,
+                                 "nexus starlark: CapabilityHost traces evicted oldest entries "
+                                 "(dropped=%llu, cap=%zu)\n",
+                                 static_cast<unsigned long long>(dropped_traces_),
+                                 kMaxTraceRecords);
+                }
+            }
             traces_.push_back(emitted);
             sink_copy = trace_sink_;
             emit_sink = static_cast<bool>(sink_copy);
@@ -633,8 +674,14 @@ void CapabilityHost::reset_dry_run_state() {
     }
     seq_ = 0;
     secret_seq_ = 0;
+    job_seq_ = 0;
+    trace_seq_ = 0;
+    dropped_audits_ = 0;
+    dropped_traces_ = 0;
+    dropped_jobs_ = 0;
     kv_.clear();
     secret_handles_.clear();
+    secret_handle_order_.clear();
     jobs_.clear();
     traces_.clear();
     audits_.clear();
@@ -651,14 +698,19 @@ std::unique_ptr<CapabilityHost> CapabilityHost::make_dry_run_sandbox() const {
     return sandbox;
 }
 
-std::vector<AuditEntry> CapabilityHost::audit_log() const {
+std::vector<AuditEntry> CapabilityHost::audit_log(
+    uint64_t* out_dropped, uint64_t* out_first_retained_seq) const {
     std::lock_guard<std::mutex> lock(mu_);
-    return audits_;
+    if (out_dropped) *out_dropped = dropped_audits_;
+    if (out_first_retained_seq) {
+        *out_first_retained_seq = audits_.empty() ? 0u : audits_.front().seq;
+    }
+    return std::vector<AuditEntry>(audits_.begin(), audits_.end());
 }
 
 std::vector<TraceRecord> CapabilityHost::trace_records() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return traces_;
+    return std::vector<TraceRecord>(traces_.begin(), traces_.end());
 }
 
 std::string CapabilityHost::trace_ndjson() const {
@@ -673,12 +725,37 @@ std::string CapabilityHost::trace_ndjson() const {
 
 std::vector<JobSubmission> CapabilityHost::jobs() const {
     std::lock_guard<std::mutex> lock(mu_);
-    return jobs_;
+    return std::vector<JobSubmission>(jobs_.begin(), jobs_.end());
 }
 
 size_t CapabilityHost::audit_count() const {
     std::lock_guard<std::mutex> lock(mu_);
     return audits_.size();
+}
+
+RetentionStats CapabilityHost::retention_stats() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    RetentionStats st{};
+    st.dropped_audits = dropped_audits_;
+    st.dropped_traces = dropped_traces_;
+    st.dropped_jobs = dropped_jobs_;
+    st.audit_first_retained_seq = audits_.empty() ? 0u : audits_.front().seq;
+    return st;
+}
+
+uint64_t CapabilityHost::dropped_audits() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dropped_audits_;
+}
+
+uint64_t CapabilityHost::dropped_traces() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dropped_traces_;
+}
+
+uint64_t CapabilityHost::dropped_jobs() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dropped_jobs_;
 }
 
 // ---------------------------------------------------------------------------
@@ -720,6 +797,11 @@ StarlarkHost::StarlarkHost(CapabilityHost& host, EvalLimits default_limits)
 ReloadResult StarlarkHost::load_modules(
     const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     std::lock_guard<std::mutex> lock(reload_mu_);
+    return load_modules_locked(modules, compile_limits);
+}
+
+ReloadResult StarlarkHost::load_modules_locked(
+    const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
     auto start = std::chrono::steady_clock::now();
 
     std::shared_ptr<const CompiledBundle> prev = live_bundle();
@@ -739,11 +821,15 @@ ReloadResult StarlarkHost::load_modules(
     inputs.reserve(modules.size());
     for (const auto& m : modules) {
         if (m.name.empty() || m.name.find('\0') != std::string::npos) {
-            last_error_ = "invalid module name (empty or embedded NUL)";
+            const std::string err = "invalid module name (empty or embedded NUL)";
+            {
+                std::lock_guard<std::mutex> live_lock(live_mu_);
+                last_error_ = err;
+            }
             ReloadResult out{};
             out.ok = false;
             out.generation = prev_gen;
-            out.error = last_error_;
+            out.error = err;
             return out;
         }
         NexusA13ModuleInput item{};
@@ -772,7 +858,10 @@ ReloadResult StarlarkHost::load_modules(
     std::string err_str = take_owned_str(res.error);
 
     if (!res.bundle) {
-        last_error_ = err_str;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err_str;
+        }
         ReloadResult out{};
         out.ok = false;
         out.generation = prev_gen;
@@ -789,8 +878,8 @@ ReloadResult StarlarkHost::load_modules(
     {
         std::lock_guard<std::mutex> live_lock(live_mu_);
         live_ = next_bundle;
+        last_error_.clear();
     }
-    last_error_.clear();
 
     ReloadResult out{};
     out.ok = true;
@@ -801,74 +890,289 @@ ReloadResult StarlarkHost::load_modules(
     return out;
 }
 
-ReloadResult StarlarkHost::load_game_tree(
+namespace {
+
+bool stat_file_meta(const std::filesystem::path& p, std::string& out_stamp) {
+#if defined(_WIN32)
+    struct _stat64 st {};
+    if (_wstat64(p.c_str(), &st) != 0) return false;
+    out_stamp += std::to_string(static_cast<long long>(st.st_dev));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ino));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_size));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtime));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctime));
+    return true;
+#else
+    struct stat st {};
+    if (::stat(p.c_str(), &st) != 0) return false;
+    out_stamp += std::to_string(static_cast<long long>(st.st_dev));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<unsigned long long>(st.st_ino));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_size));
+    out_stamp.push_back(':');
+#if defined(__APPLE__)
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtimespec.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtimespec.tv_nsec));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctimespec.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctimespec.tv_nsec));
+#else
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtim.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_mtim.tv_nsec));
+    out_stamp.push_back(':');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctim.tv_sec));
+    out_stamp.push_back('.');
+    out_stamp += std::to_string(static_cast<long long>(st.st_ctim.tv_nsec));
+#endif
+    return true;
+#endif
+}
+
+bool collect_game_tree_stat_stamp(
     const std::string& repo_root,
-    std::optional<EvalLimits> compile_limits) {
+    std::vector<std::filesystem::path>& out_files,
+    std::string& out_stamp,
+    std::string& out_error) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path game_dir = fs::path(repo_root) / "game";
     if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        ReloadResult rep{};
-        rep.ok = false;
-        rep.generation = live_generation();
-        rep.error = "game directory does not exist: " + game_dir.string();
-        return rep;
+        out_error = "game directory does not exist: " + game_dir.string();
+        return false;
     }
 
     static const char* kSubdirs[] = {"prelude", "policy", "tools", "fleet", "sprint", "views"};
-    std::vector<fs::path> star_files;
+    out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
         if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
         for (const auto& entry : fs::directory_iterator(d, ec)) {
             if (ec) break;
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".star") {
-                star_files.push_back(entry.path());
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.empty() || fname[0] == '.') continue;
+            if (entry.path().extension() == ".star") {
+                out_files.push_back(entry.path());
             }
         }
     }
-    std::sort(star_files.begin(), star_files.end());
+    std::sort(out_files.begin(), out_files.end());
 
-    std::vector<ModuleSource> modules;
-    modules.reserve(star_files.size());
+    // Prefix with a non-empty version tag so even an empty directory has a distinct sentinel stamp.
+    out_stamp = "v1:";
+    out_stamp.reserve(3 + out_files.size() * 64);
+    for (const auto& p : out_files) {
+        out_stamp += p.generic_string();
+        out_stamp.push_back('=');
+        if (!stat_file_meta(p, out_stamp)) {
+            out_error = "failed to stat Starlark file: " + p.string();
+            return false;
+        }
+        out_stamp.push_back('\n');
+    }
+    return true;
+}
+
+bool read_game_tree_modules(
+    const std::string& repo_root,
+    const std::vector<std::filesystem::path>& star_files,
+    std::vector<ModuleSource>& out_modules,
+    std::string& out_digest,
+    std::string& out_error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    out_modules.clear();
+    out_modules.reserve(star_files.size());
+    std::string digest_acc = "v1:";
     for (const auto& p : star_files) {
         std::ifstream ifs(p, std::ios::binary);
         if (!ifs) {
-            ReloadResult rep{};
-            rep.ok = false;
-            rep.generation = live_generation();
-            rep.error = "failed to read Starlark file: " + p.string();
-            return rep;
+            out_error = "failed to read Starlark file: " + p.string();
+            return false;
         }
         std::string content(
             (std::istreambuf_iterator<char>(ifs)),
             std::istreambuf_iterator<char>());
         const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
-        modules.push_back(ModuleSource{rel.generic_string(), std::move(content)});
+        const std::string rel_s = rel.generic_string();
+        digest_acc += rel_s;
+        digest_acc.push_back('\0');
+        digest_acc += content;
+        digest_acc.push_back('\0');
+        out_modules.push_back(ModuleSource{rel_s, std::move(content)});
+    }
+    out_digest = std::move(digest_acc);
+    return true;
+}
+
+} // namespace
+
+ReloadResult StarlarkHost::load_game_tree(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    std::vector<std::filesystem::path> star_files;
+    std::string stamp;
+    std::string err;
+    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = err;
+        return rep;
+    }
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = err;
+        return rep;
     }
     EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
-    return load_modules(modules, eff);
+    ReloadResult res = load_modules_locked(modules, eff);
+    last_attempted_stat_stamp_ = stamp;
+    last_attempted_digest_ = digest;
+    if (res.ok) {
+        last_loaded_stat_stamp_ = std::move(stamp);
+        last_loaded_digest_ = std::move(digest);
+    }
+    return res;
+}
+
+ReloadResult StarlarkHost::reload_game_tree_if_changed(
+    const std::string& repo_root,
+    bool* out_changed,
+    std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    std::vector<std::filesystem::path> star_files;
+    std::string stamp;
+    std::string err;
+    if (!collect_game_tree_stat_stamp(repo_root, star_files, stamp, err)) {
+        if (out_changed) *out_changed = false;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = err;
+        return rep;
+    }
+
+    auto cur = live_bundle();
+    if (cur && last_loaded_stat_stamp_.has_value() && stamp == *last_loaded_stat_stamp_) {
+        if (out_changed) *out_changed = false;
+        ReloadResult out{};
+        out.ok = true;
+        out.generation = cur->generation();
+        out.module_count = cur->module_count();
+        out.test_count = cur->test_count();
+        return out;
+    }
+    if (last_attempted_stat_stamp_.has_value() && stamp == *last_attempted_stat_stamp_) {
+        const std::string prev_err = last_error();
+        if (!prev_err.empty()) {
+            if (out_changed) *out_changed = false;
+            ReloadResult out{};
+            out.ok = false;
+            out.generation = cur ? cur->generation() : 0;
+            out.error = prev_err;
+            return out;
+        }
+    }
+
+    // Metadata changed (or first load): read file contents and check content digest before compiling.
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    if (!read_game_tree_modules(repo_root, star_files, modules, digest, err)) {
+        if (out_changed) *out_changed = false;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = cur ? cur->generation() : 0;
+        rep.error = err;
+        return rep;
+    }
+
+    if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
+        last_loaded_stat_stamp_ = std::move(stamp);
+        if (out_changed) *out_changed = false;
+        ReloadResult out{};
+        out.ok = true;
+        out.generation = cur->generation();
+        out.module_count = cur->module_count();
+        out.test_count = cur->test_count();
+        return out;
+    }
+    if (last_attempted_digest_.has_value() && digest == *last_attempted_digest_) {
+        const std::string prev_err = last_error();
+        if (!prev_err.empty()) {
+            last_attempted_stat_stamp_ = std::move(stamp);
+            if (out_changed) *out_changed = false;
+            ReloadResult out{};
+            out.ok = false;
+            out.generation = cur ? cur->generation() : 0;
+            out.error = prev_err;
+            return out;
+        }
+    }
+
+    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    ReloadResult res = load_modules_locked(modules, eff);
+    last_attempted_stat_stamp_ = stamp;
+    last_attempted_digest_ = digest;
+    if (res.ok) {
+        last_loaded_stat_stamp_ = std::move(stamp);
+        last_loaded_digest_ = std::move(digest);
+    }
+    if (out_changed) *out_changed = res.ok;
+    return res;
 }
 
 ReloadResult StarlarkHost::load_from_directory(
     const std::string& dir_path,
     const std::vector<std::string>& prelude_dirs,
     std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
     std::vector<ModuleSource> modules;
     std::string digest;
     std::string err;
     if (!collect_modules_from_dirs(dir_path, prelude_dirs, modules, digest, err)) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_error_ = err;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
         ReloadResult out{};
         out.ok = false;
         out.generation = live_generation();
         out.error = err;
         return out;
     }
-    ReloadResult res = load_modules(modules, compile_limits);
+    ReloadResult res = load_modules_locked(modules, compile_limits);
+    last_attempted_digest_ = digest;
     if (res.ok) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
         last_loaded_digest_ = std::move(digest);
     }
     return res;
@@ -879,13 +1183,16 @@ ReloadResult StarlarkHost::reload_if_changed(
     const std::vector<std::string>& prelude_dirs,
     bool* out_changed,
     std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
     std::vector<ModuleSource> modules;
     std::string digest;
     std::string err;
     if (!collect_modules_from_dirs(dir_path, prelude_dirs, modules, digest, err)) {
         if (out_changed) *out_changed = false;
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        last_error_ = err;
+        {
+            std::lock_guard<std::mutex> live_lock(live_mu_);
+            last_error_ = err;
+        }
         ReloadResult out{};
         out.ok = false;
         out.generation = live_generation();
@@ -893,24 +1200,21 @@ ReloadResult StarlarkHost::reload_if_changed(
         return out;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(reload_mu_);
-        auto cur = live_bundle();
-        if (cur && !last_loaded_digest_.empty() && digest == last_loaded_digest_) {
-            if (out_changed) *out_changed = false;
-            ReloadResult out{};
-            out.ok = true;
-            out.generation = cur->generation();
-            out.module_count = cur->module_count();
-            out.test_count = cur->test_count();
-            return out;
-        }
+    auto cur = live_bundle();
+    if (cur && last_loaded_digest_.has_value() && digest == *last_loaded_digest_) {
+        if (out_changed) *out_changed = false;
+        ReloadResult out{};
+        out.ok = true;
+        out.generation = cur->generation();
+        out.module_count = cur->module_count();
+        out.test_count = cur->test_count();
+        return out;
     }
 
     if (out_changed) *out_changed = true;
-    ReloadResult res = load_modules(modules, compile_limits);
+    ReloadResult res = load_modules_locked(modules, compile_limits);
+    last_attempted_digest_ = digest;
     if (res.ok) {
-        std::lock_guard<std::mutex> lock(reload_mu_);
         last_loaded_digest_ = std::move(digest);
     }
     return res;
@@ -1096,7 +1400,7 @@ uint64_t StarlarkHost::live_generation() const {
 }
 
 std::string StarlarkHost::last_error() const {
-    std::lock_guard<std::mutex> lock(reload_mu_);
+    std::lock_guard<std::mutex> lock(live_mu_);
     return last_error_;
 }
 

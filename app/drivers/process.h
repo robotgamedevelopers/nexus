@@ -36,6 +36,7 @@ public:
     virtual ProcessExit poll_exit() = 0;
     virtual Status terminate(bool force = false) = 0;
     virtual std::int64_t pid() const = 0;
+    virtual std::size_t take_dropped_oversized_lines() { return 0; }
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
         return Status::refused("detach_for_handover unsupported on this ProcessHandle");
@@ -55,7 +56,7 @@ public:
     }
 };
 
-// Real OS subprocess host (POSIX fork/execvp; Win32 CreateProcessW + pipes).
+// Real OS subprocess host (POSIX fork/execve (absolute binary only, explicit scrubbed env); Win32 CreateProcessW + pipes).
 std::unique_ptr<ProcessHost> make_os_process_host();
 std::unique_ptr<ProcessHost> make_posix_process_host();
 

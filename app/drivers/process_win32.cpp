@@ -1,3 +1,4 @@
+#include <cstdio>
 #if defined(_WIN32)
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -81,6 +82,11 @@ std::vector<wchar_t> build_env_block(const std::map<std::string, std::string>& e
     bool has_sysroot = false;
     bool has_windir = false;
     for (const auto& [k, v] : env) {
+        const std::string kl = to_ascii_lower(k);
+        if (kl == "ssh_auth_sock" || kl == "ssh_agent_pid" ||
+            kl.rfind("ld_", 0) == 0 || kl.rfind("dyld_", 0) == 0) {
+            continue;
+        }
         if (ascii_ieq(k, "SystemRoot")) has_sysroot = true;
         if (ascii_ieq(k, "windir")) has_windir = true;
         items.emplace_back(k, v);
@@ -199,9 +205,12 @@ public:
                     any_read = true;
                     std::vector<std::string> chunk_lines;
                     Status fs = reader_.feed(std::string_view(buf, static_cast<std::size_t>(nr)), chunk_lines);
-                    if (!fs.is_ok()) return fs;
                     lines_out.insert(lines_out.end(), std::make_move_iterator(chunk_lines.begin()),
                                      std::make_move_iterator(chunk_lines.end()));
+                    if (!fs.is_ok()) {
+                        std::fprintf(stderr, "nexus drivers: discarded oversized stdout line (%s)\n",
+                                     fs.message().c_str());
+                    }
                 }
                 continue;
             }
@@ -235,6 +244,12 @@ public:
     }
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
+    std::size_t take_dropped_oversized_lines() override {
+        const std::size_t total = reader_.dropped_oversized_lines();
+        const std::size_t delta = total - reported_dropped_;
+        reported_dropped_ = total;
+        return delta;
+    }
 
 private:
     HANDLE proc_ = INVALID_HANDLE_VALUE;
@@ -244,6 +259,7 @@ private:
     bool reaped_ = false;
     std::optional<int> exit_status_;
     proto::LineReader reader_;
+    std::size_t reported_dropped_ = 0;
 };
 
 class Win32ProcessHost final : public ProcessHost {
@@ -253,6 +269,13 @@ public:
         (void)preserve_fds;
         out.reset();
         if (spec.argv.empty()) return Status::refused("empty launch argv");
+        const std::string& exe = spec.argv[0];
+        const bool is_drive_abs = exe.size() >= 3 && std::isalpha(static_cast<unsigned char>(exe[0])) != 0 &&
+                                  exe[1] == ':' && (exe[2] == '\\' || exe[2] == '/');
+        const bool is_unc_abs = exe.size() >= 2 && exe[0] == '\\' && exe[1] == '\\';
+        if (!is_drive_abs && !is_unc_abs) {
+            return Status::refused("executable path must be absolute: " + exe);
+        }
 
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(sa);
@@ -300,9 +323,10 @@ public:
         si.hStdOutput = out_wr;
         si.hStdError = err_handle;
 
+        const std::wstring wexe = widen_utf8(exe);
         PROCESS_INFORMATION pi{};
         const BOOL ok = ::CreateProcessW(
-            nullptr, cmd_mut.data(), nullptr, nullptr, TRUE,
+            wexe.c_str(), cmd_mut.data(), nullptr, nullptr, TRUE,
             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env_block.data(), cwd_ptr, &si, &pi);
 
         ::CloseHandle(in_rd);

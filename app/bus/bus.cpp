@@ -411,29 +411,6 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
     });
 }
 
-Status BusEngine::load_session(std::uint64_t session_id) {
-    const std::uint64_t now_ms = clock_.now_ms();
-    std::lock_guard<std::mutex> lock(mu_);
-    return mutate_writable([&](BusState& st) {
-        auto* sess = find_session_mut(st, session_id);
-        if (!sess) return Status::Refused("unknown_session", "session not found", "check session id");
-        const auto* ai = find_ai(st, sess->ai_name);
-        if (!ai || ai->removed) {
-            return Status::Refused("removed_ai", "cannot load session of removed AI", "restore AI or use another");
-        }
-        if (!sess->archived) return Status::Ok();
-        const std::string slug_addr = session_short_slug_address(*sess);
-        if (!slug_addr.empty() && short_address_taken(st, slug_addr, sess->id)) {
-            sess->slug.clear();
-        }
-        sess->archived = false;
-        const std::uint64_t cont = ensure_continuing_session(st, sess->ai_uid);
-        claim_homeless_held(st, ai->name, cont, now_ms);
-        release_held_if_ready_locked(st, now_ms);
-        return Status::Ok();
-    });
-}
-
 void BusEngine::requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const {
     if (opts_.pending_lease_ms == 0) return;
     for (auto& m : st.messages) {

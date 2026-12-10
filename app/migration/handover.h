@@ -215,6 +215,10 @@ public:
     // Non-destructive dry-run verifier in MemFs: zero files created or modified on disk.
     [[nodiscard]] HandoverReport dry_run(const HandoverOptions& opts);
 
+    // True only in a build configured with -DNEXUS_ENABLE_CUTOVER=ON. Otherwise execute_cutover and
+    // recover_interrupted refuse before any side effect (the review findings C1-C5, H1-H3 are open).
+    [[nodiscard]] static bool cutover_enabled_in_build() noexcept;
+
     // Atomic 2-phase v1 -> v2 cutover + L7 health & store-equivalence gate + post-probe
     // v1_byte_identical check BEFORE live unit swap + automatic fail-safe rollback.
     [[nodiscard]] HandoverReport execute_cutover(const HandoverOptions& opts,

@@ -50,6 +50,9 @@ app_sync_tlc(app_sync_cursor_tlc_owngrey AppSyncCursor witnesses/WAppSyncCursorO
 app_sync_tlc(app_sync_cursor_tlc_sshgrey AppSyncCursor witnesses/WAppSyncCursorSshGrey.cfg invariant PROPERTY WaitingNeverGrey)
 app_sync_tlc(app_sync_cursor_tlc_goalgrey AppSyncCursor witnesses/WAppSyncCursorGoalGrey.cfg invariant PROPERTY WaitingNeverGrey)
 app_sync_tlc(app_sync_cursor_tlc_passiveout AppSyncCursor witnesses/WAppSyncCursorPassiveOutStaysBlue.cfg invariant PROPERTY PassiveWaitYieldsToOutOfCredits)
+app_sync_tlc(app_sync_cursor_tlc_latereopen AppSyncCursor witnesses/WAppSyncCursorLateReopen.cfg invariant PROPERTY ClosedStaysClosed)
+app_sync_tlc(app_sync_cursor_tlc_staleprimary AppSyncCursor witnesses/WAppSyncCursorStalePrimary.cfg invariant PROPERTY PrimaryIsOpen)
+app_sync_tlc(app_sync_cursor_tlc_splitclose AppSyncCursor witnesses/WAppSyncCursorSplitClose.cfg invariant PROPERTY MemoryMatchesDisk)
 
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
