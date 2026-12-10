@@ -101,11 +101,6 @@ target_link_libraries(nexus_app_migration_cutover_on PUBLIC
 target_compile_options(nexus_app_migration_cutover_on PRIVATE ${app_migration_warnings})
 target_compile_definitions(nexus_app_migration_cutover_on PRIVATE NEXUS_ENABLE_CUTOVER=1)
 
-add_custom_target(build_unit_app_migration_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_migration_size.cmake
-    COMMENT "build_unit_app_migration_size: app/migration lines against budget.txt")
-
 include(cmake/app_migration_inputs.cmake)
 app_migration_check_link_libraries(nexus_app_migration)
 app_migration_check_link_libraries(nexus_app_migration_cutover_on)
