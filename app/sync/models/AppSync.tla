@@ -19,8 +19,8 @@
    - Zero-drop Engine swap handover preserving replica + unacked commands
    - Major/min_reader version gate refusing incompatible sync peers
 
-   Abstractions: the per-channel order of sync.cmd is FIFO (the server takes the lowest seq on the
-   wire); drained marks come from hellos (the code's CommandWatermark frame is the same update);
+   Abstractions: sync.cmd is FIFO both ways (the server takes the lowest seq on the wire, the
+   window the lowest ack); drained marks come from hellos (the code's CommandWatermark frame is the same update);
    the hello's ServerHello reply and the stream it starts are the store half below.
 
    Bug # "none" activates one reversed witness each (witnesses/), verified by TLC. *)
@@ -237,8 +237,11 @@ WindowFlush ==
                    storeVars, streamVars, badVars, ctlVars>>
 
 \* The window drops a pending command on any ack, whatever its outcome (handle_command_ack).
+\* sync.cmd is one ordered stream and the server answers in seq order, so acks arrive lowest
+\* first and a link drop loses only a suffix: the pending seqs are always the top of the range.
 WindowRecvAck ==
     /\ \E a \in ackWire:
+        /\ \A b \in ackWire : a.c <= b.c
         /\ ackWire' = ackWire \ {a}
         /\ winPendingCmds' = winPendingCmds \ {a.c}
         /\ winUnsent' = winUnsent \ {a.c}
