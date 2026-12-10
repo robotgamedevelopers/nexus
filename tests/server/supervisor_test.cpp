@@ -3625,6 +3625,11 @@ void testStopDropsWakes() {
         const Output stopOut = blank ? kept->blankSlate(kStart + 2) : kept->stop(kStart + 2);
         CHECK(written(stopOut) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
         CHECK(!kept->wakeHeld());
+        // The blank slate also ends the harness at once, idle as it is (blank_slate_ends_the_harness).
+        if (blank) {
+            CHECK(ended(*kept, stopOut));
+            kept->exited("exited with status 0", kStart + 2);
+        }
         wall = 1796090500ull * 1000;
         kept->message(Busy{false}, kStart + 3);
         const Output tick = kept->tick(kStart + 4);
@@ -3632,7 +3637,11 @@ void testStopDropsWakes() {
         CHECK(kept->state().openTurn == 0 && !kept->wakeHeld());
         CHECK(kept->shownActivity() == sync::Activity::Idle);
         stopped = false;
-        const Output back = kept->prompt("back", kStart + 5);
+        Output back = kept->prompt("back", kStart + 5);
+        if (blank) {
+            CHECK(kinds(back) == std::vector<Kind>{Kind::Start});
+            back = kept->message(Hello{1, "h"}, kStart + 6);
+        }
         CHECK(kept->state().openTurn == 2);
         std::vector<std::string> prompts;
         for (const ServerMessage& m : written(back))
@@ -3767,10 +3776,15 @@ void testBlankSlateDropsGivenBackSteers() {
     }));
     CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
     CHECK(s.queue().empty());
+    // The harness is ended at the stopped turn's done (blank_slate_ends_the_harness).
+    CHECK(ended(s, o));
+    s.exited("exited with status 0", kStart + 5);
     CHECK(s.shownActivity() == sync::Activity::Idle);
-    // The person types again: their words alone open the turn; bo's message follows it.
+    // The person types again: their words alone open the turn, in a fresh harness; bo's message follows it.
     stopped = false;
     o = s.prompt("fresh", kStart + 6);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    o = s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 7);
     std::vector<std::string> prompts;
     for (const ServerMessage& m : written(o))
         if (const auto* send = std::get_if<driver::Send>(&m)) prompts.push_back(send->prompt);
@@ -3844,7 +3858,6 @@ void testBlankSlateEndsTheHarness() {
         CHECK(s.phase() == Phase::Stopping);
         stopped = false;
         s.prompt("after", kStart + 4);
-        s.message(Settled{1, false}, kStart + 5);
         o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
         CHECK(ended(s, o) && s.retiring());
         CHECK(written(o).empty());                       // nothing written to the old harness

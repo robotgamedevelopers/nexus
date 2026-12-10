@@ -1102,6 +1102,15 @@ Output Supervisor::blankSlate(Millis now) {
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
     }
+    // The harness's own later work (Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for
+    // the session being stopped, they are cleared on /stop"; "It means stop everything. The only thing not done is
+    // clearing the context."): what a harness schedules or keeps running in its process (Claude Code's session crons,
+    // its /loop wakeups and background tasks; the rpc harnesses' own) ends with that process. So the driver is ended
+    // at its first idle point (now, or the stopped turn's done: retire), its leftover process groups with it
+    // (Drivers::endTree), and the next prompt starts a fresh one with --resume: the conversation's context is kept.
+    // No driver running, nothing to end. A harness that cannot resume never gets here: every driver takes --resume.
+    endAfterStop_ = phase_ != Phase::None && phase_ != Phase::Ending;
+    retire(now);
     return finish();
 }
 
@@ -2137,6 +2146,7 @@ void Supervisor::startDriver(Millis now) {
     childModels_.clear();
     childEfforts_.clear();
     harnessBusy_ = false;
+    endAfterStop_ = false;      // a fresh harness: nothing of the stopped one's is left in it
     ending_.clear();
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner
     // cannot be attributed after an earlier account switch. Seed a fresh session from the Nexus transcript.
@@ -2507,6 +2517,12 @@ void Supervisor::take() {
 // AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
 // reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
+    if (phase_ == Phase::Idle && std::exchange(endAfterStop_, false)) {
+        retiring_ = true;
+        ending_ = "ended after the person's stop, to clear its harness's own tasks and timers";
+        endQuietly(now);
+        return;
+    }
     const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());

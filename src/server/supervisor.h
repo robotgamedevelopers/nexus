@@ -883,6 +883,7 @@ private:
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;
     std::uint64_t blankTurn_ = 0;       // the turn a blank slate stopped: its done stops what outlives it (blankSlate)
+    bool endAfterStop_ = false;         // a blank slate's harness, ended at its first idle point (blankSlate, retire)
     bool finished_ = false;
     int failed_ = 0;
     bool held_ = false;
