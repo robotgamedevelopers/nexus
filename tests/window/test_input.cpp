@@ -11293,9 +11293,10 @@ struct ImageFixture {
         event(keyEvent(PrAppEventKind_KeyDown, k, code, modifiers));
         event(keyEvent(PrAppEventKind_KeyUp, k, code, modifiers));
     }
-    // The copy cues played: the window's own copy cue (sounds.copy, built in), which a copy of an image plays too.
+    // The bloops played: the generic selection sound (sounds.select, the tab's), which a copy of an image plays, never
+    // Command-C's sounds.copy (Glenn, 2026-12-10: "i like bloop").
     int copies() const {
-        const Chirp& s = h.view.windowApp.surface.copyChirp;
+        const Chirp& s = h.view.windowApp.surface.selectChirp;
         return int(std::count_if(cues.begin(), cues.end(), [&](const Chirp& c) {
             return c.startHz == s.startHz && c.endHz == s.endHz && c.durationMs == s.durationMs && c.gain == s.gain;
         }));
@@ -11398,7 +11399,7 @@ void imageDoubleClickQuotesTheImage() {
 }
 
 // A right press on the image opens the one-row menu at the pointer; a click on Copy Image copies the original bytes
-// (the very bytes the server sent), plays the copy cue once, and flashes the image white, subtly, inside its
+// (the very bytes the server sent), plays the selection bloop once (never sounds.copy), and flashes the image white, subtly, inside its
 // frame alone; nothing outside the image changes and nothing moves. Escape closes the menu with nothing done, and the
 // arrows and Enter copy as the click does. The menu stands still while it shows.
 void imageMenuCopiesTheOriginal() {
@@ -11449,6 +11450,12 @@ void imageMenuCopiesTheOriginal() {
     CHECK(f.clips[0].text == "[Image: chart (/ai/alex/chart.png)]");
     CHECK(f.clips[0].html.find("<img src=\"data:image/png;base64," + base64(f.png) + "\"") != std::string::npos);
     CHECK(f.copies() == 1 && f.cues.size() == 1);
+    {
+        const Chirp& copy = f.h.view.windowApp.surface.copyChirp;
+        CHECK(std::none_of(f.cues.begin(), f.cues.end(), [&](const Chirp& c) {
+            return c.startHz == copy.startHz && c.endHz == copy.endHz && c.durationMs == copy.durationMs;
+        }));
+    }
     // The flash: on the copy's frame already, rising to its peak, gone by ui_style image_copy_flash_ms; inside the
     // image's frame alone (the window outside it is the frame before the menu opened).
     const auto& ui = f.h.look.ui;
@@ -11525,7 +11532,7 @@ void selectionAcrossTheImageCopiesEveryFlavour() {
 }
 
 // On a touch screen a finger held still on the image for ui_style image_long_press_ms (1000) copies it, as Copy Image
-// does, with the same copy cue and flash; 999 ms copies nothing, and a finger that moves past the slop (a scroll)
+// does, with the same bloop and flash; 999 ms copies nothing, and a finger that moves past the slop (a scroll)
 // copies nothing however long it stays. Time is the argument: the frame's time handed to the tick.
 void imageLongPressCopiesOnTouch() {
     ImageFixture f;

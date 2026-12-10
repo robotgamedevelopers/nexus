@@ -1336,7 +1336,7 @@ bool routeImageMenu(View& view, PrUi* ui, const PrAppEvent& event);
 void routeImageLongPress(View& view, PrUi* ui, const PrAppEvent& event);
 void tickImageLongPress(View& view, PrUi* ui, double now);
 // Copies a reply's image: its original bytes, as the server read them, through copyClip (or its words through copy
-// where there is no copyClip), and on the copy the copy cue once and the image's flash. True when it was written.
+// where there is no copyClip), and on the copy the selection bloop (sounds.select) once and the image's flash. True when it was written.
 bool copyImage(View& view, const ClipImage& image);
 // A double-click on a reply's image (ui_flags image_quote): its original bytes become an attachment of the AI tab's
 // draft, as a pasted image does, the draft's text and the clipboard untouched; the prompt takes the focus.
