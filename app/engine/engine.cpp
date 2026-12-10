@@ -828,6 +828,14 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    // Admin is the vault seat registry's answer (SeatRecord::is_admin, seeded from ais.json's "admin" on migration),
+    // asked by ai_name at every driver start; never the session's config or stored record. The server's own seat
+    // ("server") is not an AI and never makes a driver admin.
+    drivers_->set_admin_authority([v = vault_.get()](const std::string& ai_name) {
+        if (ai_name == "server") return false;
+        const vault::SeatRecord* rec = v->find_seat(ai_name);
+        return rec != nullptr && rec->ai_name == ai_name && rec->is_admin;
+    });
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
                             std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
@@ -992,6 +1000,8 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
     return delivered;
 }
 
+// Callers must not run close() alongside start_driver (or anything that starts a driver: a prompt, a wake): the
+// session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
     if (!open_) return;
     if (server_sync_) {
@@ -1000,6 +1010,7 @@ void UnifiedServerEngine::close() {
     }
     if (drivers_) {
         drivers_->set_wall_wrapper(nullptr);
+        drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
     }
     broker_.reset();
     broker_redactor_.reset();

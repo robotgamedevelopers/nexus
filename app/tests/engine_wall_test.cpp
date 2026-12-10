@@ -374,7 +374,6 @@ void test_walled_job_and_driver_enforcement() {
         scfg.account_home = home_dir.string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
-        scfg.admin = false;
         CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
         const auto st = eng.drivers().start_driver("drv-real-wall");
         CHECK(st.is_ok());
@@ -416,7 +415,6 @@ void test_walled_job_and_driver_enforcement() {
         scfg.account_home = home_dir.string();
         scfg.project_dir = allowed_dir.string();
         scfg.include_project_tools = false;
-        scfg.admin = false;
         CHECK(meng.drivers().create_or_update_session(scfg).is_ok());
         CHECK(meng.drivers().start_driver("drv-wall-1").is_ok());
         const auto spawned = mock_host.spawned_specs();
@@ -727,7 +725,6 @@ void test_walled_job_and_driver_enforcement() {
         ncfg.account_home = home_dir.string();
         ncfg.project_dir = allowed_dir.string();
         ncfg.include_project_tools = false;
-        ncfg.admin = false;
         ncfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
         ncfg.net_tcp = std::vector<std::string>{std::to_string(ok_port)};  // the session's own net_tcp
         CHECK(eng.drivers().create_or_update_session(ncfg).is_ok());

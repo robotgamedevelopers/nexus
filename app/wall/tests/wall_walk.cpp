@@ -84,15 +84,30 @@ std::optional<std::uint32_t> run_seccomp(const std::vector<BpfInsn>& prog, const
     return std::nullopt;
 }
 
+// Whether the kernel can run a syscall the filter answered with this value (SECCOMP_RET_ACTION_FULL, the top 16
+// bits; kernel/seccomp.c __seccomp_filter). Only four actions never run it: KILL_PROCESS, KILL_THREAD, TRAP (SIGSYS)
+// and ERRNO. LOG runs it. TRACE fails it with ENOSYS when no tracer has PTRACE_O_TRACESECCOMP, but a tracer lets it
+// run, and the filter cannot rule one out. USER_NOTIF leaves it to a supervisor. Anything else counts as runnable.
+bool seccomp_action_may_run(std::uint32_t ret) {
+    switch (ret & 0xffff0000u) {
+        case 0x80000000u:  // SECCOMP_RET_KILL_PROCESS
+        case 0x00000000u:  // SECCOMP_RET_KILL_THREAD
+        case 0x00030000u:  // SECCOMP_RET_TRAP
+        case 0x00050000u:  // SECCOMP_RET_ERRNO
+            return false;
+        default:  // SECCOMP_RET_ALLOW, _LOG, _TRACE, _USER_NOTIF, and any value the kernel might add
+            return true;
+    }
+}
+
 // Whether the program lets the process make an inet UDP datagram socket (the resolver's), in any of the spellings
 // a libc uses: AF_INET or AF_INET6, SOCK_DGRAM with or without SOCK_CLOEXEC/SOCK_NONBLOCK, protocol 0 or IPPROTO_UDP.
-// No program admits everything; an answer the evaluator cannot give counts as admitted.
+// No program admits everything; an answer the evaluator cannot give, or an action that may run the syscall, counts
+// as admitted.
 bool seccomp_admits_udp(const std::vector<BpfInsn>& prog, CpuArch arch) {
     if (prog.empty()) return true;
     const std::uint32_t audit_arch = arch == CpuArch::arm64 ? 0xc00000b7u : 0xc000003eu;  // AUDIT_ARCH_*
     const std::uint32_t nr_socket = arch == CpuArch::arm64 ? 198u : 41u;                    // __NR_socket
-    constexpr std::uint32_t kSeccompRetActionFull = 0xffff0000u;
-    constexpr std::uint32_t kSeccompRetAllow = 0x7fff0000u;
     for (std::uint64_t family : {2ull, 10ull}) {                                  // AF_INET, AF_INET6
         for (std::uint64_t type : {2ull, 2ull | 0x80000ull, 2ull | 0x800ull}) {  // SOCK_DGRAM | CLOEXEC | NONBLOCK
             for (std::uint64_t proto : {0ull, 17ull}) {                           // 0, IPPROTO_UDP
@@ -101,7 +116,7 @@ bool seccomp_admits_udp(const std::vector<BpfInsn>& prog, CpuArch arch) {
                 d.arch = audit_arch;
                 d.args = {family, type, proto, 0, 0, 0};
                 const std::optional<std::uint32_t> ret = run_seccomp(prog, d);
-                if (!ret.has_value() || (*ret & kSeccompRetActionFull) == kSeccompRetAllow) return true;
+                if (!ret.has_value() || seccomp_action_may_run(*ret)) return true;
             }
         }
     }

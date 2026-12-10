@@ -28,7 +28,6 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["memory_dir"] = s.config.memory_dir;
     o["model"] = s.config.model;
     o["effort"] = s.config.effort;
-    o["admin"] = s.config.admin;
     o["limited"] = s.config.limited;
     o["include_project_tools"] = s.config.include_project_tools;
     o["native_bus_sender"] = s.config.native_bus_sender;
@@ -133,7 +132,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.memory_dir = doc.get_str("memory_dir").value_or("");
     out.config.model = doc.get_str("model").value_or("");
     out.config.effort = doc.get_str("effort").value_or("");
-    out.config.admin = doc.get_bool("admin").value_or(false);
+    // A stored "admin" (records written before this field was dropped) is ignored: admin is the authority's answer.
     out.config.limited = doc.get_bool("limited").value_or(true);
     out.config.include_project_tools = doc.get_bool("include_project_tools").value_or(true);
     out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(false);
@@ -371,10 +370,13 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            std::string server_home,
                                            const std::map<std::string, HandoverProcessState>& live_handovers,
                                            std::unique_ptr<DriverSessionManager>& out,
-                                           DriverFaultToggles faults, std::uint64_t now_ms) {
+                                           DriverFaultToggles faults, std::uint64_t now_ms,
+                                           AdminAuthority admin_authority) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
+    // Adoption checks each driver's launch decision against the authority's answer now, so it is set first.
+    mgr->set_admin_authority(std::move(admin_authority));
     Status rs = mgr->recover_from_store(&live_handovers, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
@@ -451,9 +453,16 @@ Status DriverSessionManager::recover_from_store(
             auto hit = live_handovers->find(s.config.session_id);
             if (hit != live_handovers->end()) {
                 if (host_.adopt(hit->second, adopted_proc).is_ok() && adopted_proc != nullptr) {
-                    s.driver_alive = true;
-                    s.durable_live = true;
-                    s.driver_down = false;
+                    if (hit->second.launch_key.empty() || hit->second.launch_key != launch_key(s.config)) {
+                        // Started under another decision (an admin since demoted, a changed wall input) or none
+                        // handed over: stop it rather than keep it; recovery below owes the RETURNED notice.
+                        (void)adopted_proc->terminate(true);
+                        adopted_proc.reset();
+                    } else {
+                        s.driver_alive = true;
+                        s.durable_live = true;
+                        s.driver_down = false;
+                    }
                 } else {
                     adopted_proc.reset();
                 }
@@ -492,6 +501,7 @@ Status DriverSessionManager::recover_from_store(
             updater_.use(std::string(harness_name(s.config.harness)), s.config.binary);
         }
         Runtime rt;
+        if (adopted_proc) rt.started_key = live_handovers->at(s.config.session_id).launch_key;
         rt.snap = std::move(s);
         rt.proc = std::move(adopted_proc);
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
@@ -508,7 +518,9 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
     Status ds = rt.proc->detach_for_handover(out);
     if (!ds.is_ok()) return ds;
+    out.launch_key = rt.started_key;
     rt.proc.reset();
+    rt.started_key.clear();
     return persist_session(rt.snap);
 }
 
@@ -520,6 +532,13 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     std::unique_ptr<ProcessHandle> adopted;
     Status as = host_.adopt(state, adopted);
     if (!as.is_ok()) return as;
+    if (state.launch_key.empty() || state.launch_key != launch_key(rt.snap.config)) {
+        // Started under another decision, or none handed over: stop it; the next start decides again.
+        (void)adopted->terminate(true);
+        return Status::refused("held driver for session " + session_id +
+                               " was started under a different wall decision; stopped, not adopted");
+    }
+    rt.started_key = state.launch_key;
     rt.proc = std::move(adopted);
     rt.eof_since_ms.reset();
     rt.eof_polls = 0;
@@ -556,6 +575,15 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         sessions_.emplace(cfg.session_id, std::move(rt));
         return Status::ok();
     }
+    Runtime& live = it->second;
+    const bool restart = live.snap.driver_alive && live.proc != nullptr && launch_key(cfg) != live.started_key;
+    if (restart && live.snap.open_turn != 0) {
+        // A wall input changed under a running turn: restarting would cut it, so the update waits for the turn.
+        return Status::conflict("session " + cfg.session_id +
+                                " has an open turn: a change to what its wall depends on is refused until it ends");
+    }
+    // Stop the old driver first, under its old config (reset_dead_driver rebuilds the adapter from it).
+    if (restart) stop_for_wall_change(live);
     if (it->second.snap.config.account != cfg.account) {
         it->second.snap.credits.account_changed();
     }
@@ -567,7 +595,11 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
     }
-    return persist_session(it->second.snap);
+    Status ps = persist_session(it->second.snap);
+    if (!ps.is_ok()) return ps;
+    // The driver that ran under the old decision is gone; its replacement starts through the gates, or not at all.
+    if (restart) return start_driver(cfg.session_id);
+    return Status::ok();
 }
 
 const SessionSnapshot* DriverSessionManager::session(const std::string& session_id) const {
@@ -633,20 +665,25 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
-    if (rt.snap.driver_alive && rt.proc != nullptr) return Status::ok();
+    const bool admin = seat_is_admin(rt.snap.config.ai_name);
+    if (rt.snap.driver_alive && rt.proc != nullptr) {
+        if (launch_key(rt.snap.config) == rt.started_key) return Status::ok();
+        // Running under a decision that no longer holds (the authority demoted its AI, say): stop it, start again.
+        stop_for_wall_change(rt);
+    }
 
     // A Mock driver is never walled (it speaks the driver protocol itself, with no vendor CLI to wrap), and the host
     // may be the real OS host, so a non-admin Mock session would exec config.binary with the seat's full reach.
     // The admin seat is unwalled anyway; anyone else gets Mock only in a test build of this library, decided by a
     // compile flag the test targets choose, never by anything the session's config or store record carries.
-    if (rt.snap.config.harness == Harness::Mock && !rt.snap.config.admin && !mock_harness_allowed_in_build()) {
+    if (rt.snap.config.harness == Harness::Mock && !admin && !mock_harness_allowed_in_build()) {
         return Status::refused("mock harness refused for non-admin session " + session_id +
                                ": a Mock driver runs unwalled, so outside a test build only the admin seat may start one");
     }
     // Fail closed: a non-admin driver runs walled or not at all. With no wall wrapper set (the engine sets it at open
     // and clears it first thing in close()), refuse before anything is written or spawned. The admin seat runs as
     // the human by design and needs none.
-    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && !wall_wrapper_) {
+    if (!admin && rt.snap.config.harness != Harness::Mock && !wall_wrapper_) {
         return Status::refused("driver refused for non-admin session " + session_id +
                                ": no wall is set (the engine is not open, or is closing), and a non-admin driver "
                                "never runs unwalled");
@@ -661,7 +698,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
     lopts.max_subagents = rt.snap.config.max_subagents;
-    lopts.wall.admin = rt.snap.config.admin;
+    lopts.wall.admin = admin;
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
     lopts.wall.memory_dir = rt.snap.config.memory_dir;
@@ -702,7 +739,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 
     // A non-admin Mock session reaches here only in a test build (refused above otherwise); any other non-admin
     // session has a wall wrapper (refused above otherwise).
-    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock) {
+    if (!admin && rt.snap.config.harness != Harness::Mock) {
         Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
     }
@@ -721,6 +758,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     }
 
     rt.proc = std::move(proc);
+    rt.started_key = launch_key(rt.snap.config);
     rt.eof_since_ms.reset();
     rt.eof_polls = 0;
     rt.snap.driver_alive = true;
@@ -754,7 +792,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.driver_down || rt.snap.sign_in_held) {
         return Status::refused("cannot open turn while driver is down or held for sign-in");
     }
-    if (!rt.snap.driver_alive || rt.proc == nullptr) {
+    // start_driver also re-decides a live driver: one started under a decision that no longer holds is restarted.
+    if (!rt.snap.driver_alive || rt.proc == nullptr || launch_key(rt.snap.config) != rt.started_key) {
         Status ss = start_driver(rt.snap.config.session_id);
         if (!ss.is_ok()) return ss;
     }
@@ -1450,6 +1489,54 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         return persist_session(rt.snap);
     }
     return Status::ok();
+}
+
+std::string DriverSessionManager::launch_key(const SessionConfig& c) const {
+    // Length-prefixed fields, so no value can imitate a boundary.
+    std::string k;
+    auto add = [&](std::string_view v) {
+        k += std::to_string(v.size());
+        k += ':';
+        k.append(v.data(), v.size());
+    };
+    auto add_list = [&](const std::vector<std::string>& vs) {
+        add(std::to_string(vs.size()));
+        for (const auto& v : vs) add(v);
+    };
+    add(seat_is_admin(c.ai_name) ? "admin" : "walled");
+    add(c.ai_name);
+    add(harness_name(c.harness));
+    add(c.binary);
+    add(c.account_home);
+    add(c.project_dir);
+    add(c.memory_dir);
+    add(c.limited ? "1" : "0");
+    add(c.include_project_tools ? "1" : "0");
+    add_list(c.read_dirs);
+    add_list(c.keep_out);
+    add_list(c.deny_write);
+    add(c.net_tcp.has_value() ? "net_tcp" : "default");
+    if (c.net_tcp.has_value()) add_list(*c.net_tcp);
+    return k;
+}
+
+void DriverSessionManager::stop_for_wall_change(Runtime& rt) {
+    if (rt.proc) {
+        (void)rt.proc->terminate(true);
+        rt.proc.reset();
+    }
+    rt.started_key.clear();
+    const bool had_open = (rt.snap.open_turn != 0);
+    const bool had_work = had_open || rt.snap.child_count > 0;
+    reset_dead_driver(rt);
+    rt.snap.durable_live = false;
+    rt.snap.driver_down = false;
+    rt.snap.return_carried = false;
+    if (had_work && !faults_.drop_turn_return_on_crash) {
+        if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
+        rt.snap.last_return_notice = "RETURNED: your driver was restarted because what its wall depends on changed.";
+    }
+    (void)persist_session(rt.snap);
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {

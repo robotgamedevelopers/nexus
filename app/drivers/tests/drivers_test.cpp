@@ -95,9 +95,9 @@ Status open_test_mgr(st::Store& store, ProcessHost& host, std::string guid, std:
 Status open_swap_test_mgr(st::Store& store, ProcessHost& host, std::string guid, std::string home,
                           const std::map<std::string, HandoverProcessState>& live,
                           std::unique_ptr<DriverSessionManager>& out, DriverFaultToggles faults = {},
-                          std::uint64_t now_ms = 0) {
+                          std::uint64_t now_ms = 0, DriverSessionManager::AdminAuthority authority = {}) {
     Status s = DriverSessionManager::open_for_swap(store, host, std::move(guid), std::move(home), live, out, faults,
-                                                   now_ms);
+                                                   now_ms, std::move(authority));
     if (s.is_ok() && out) out->set_wall_wrapper(test_pass_through_wall);
     return s;
 }
@@ -3048,7 +3048,12 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
         std::unique_ptr<DriverSessionManager> reatt;
         CHECK(open_test_mgr(*store, host, "g-swap", "/srv", reatt, {}, 5001000ULL).is_ok());
         CHECK(!reatt->session("s-cred")->credits.out()); // expired at 5001s
-        CHECK(reatt->reattach_held_driver("s-cred", HandoverProcessState{4242, 0, 1, 2}, 1000000ULL).is_ok());
+        // A held driver is reattached only with the launch decision it was started under (#1334), so the state comes
+        // from a real start and detach rather than being built by hand.
+        CHECK(reatt->start_driver("s-cred").is_ok());
+        HandoverProcessState held_state;
+        CHECK(reatt->detach_session_for_handover("s-cred", held_state).is_ok());
+        CHECK(reatt->reattach_held_driver("s-cred", held_state, 1000000ULL).is_ok());
         CHECK(reatt->session("s-cred")->credits.out());
         CHECK(reatt->session("s-cred")->credits.reset_at() == 5000ULL);
     }
@@ -3932,13 +3937,13 @@ void test_mock_harness_gate(bool expect_allowed) {
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(open_test_mgr(*store, host, "srv1", "/srv", mgr).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
 
     SessionConfig cfg;
     cfg.session_id = "mock-seat";
     cfg.ai_name = "walled-ai";
     cfg.harness = Harness::Mock;
     cfg.binary = "/bin/mock";
-    cfg.admin = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     const Status started = mgr->start_driver("mock-seat");
@@ -3963,7 +3968,6 @@ void test_mock_harness_gate(bool expect_allowed) {
     SessionConfig admin_cfg = cfg;
     admin_cfg.session_id = "mock-admin";
     admin_cfg.ai_name = "admin-ai";
-    admin_cfg.admin = true;
     CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
     CHECK(mgr->start_driver("mock-admin").is_ok());
     CHECK(host.spawned_specs().size() == before + 1);
@@ -3982,13 +3986,13 @@ void test_fail_closed_without_a_wall() {
     MockProcessHost host;
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());  // no wall wrapper
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
 
     SessionConfig cfg;
     cfg.session_id = "walled-seat";
     cfg.ai_name = "walled-ai";
     cfg.harness = Harness::Claude;
     cfg.binary = "/bin/claude";
-    cfg.admin = false;
     CHECK(mgr->create_or_update_session(cfg).is_ok());
 
     const Status started = mgr->start_driver("walled-seat");
@@ -4025,12 +4029,215 @@ void test_fail_closed_without_a_wall() {
     SessionConfig admin_cfg = cfg;
     admin_cfg.session_id = "admin-seat";
     admin_cfg.ai_name = "admin-ai";
-    admin_cfg.admin = true;
     CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
     CHECK(mgr->start_driver("admin-seat").is_ok());
     CHECK(host.spawned_specs().size() == 2);
 
     std::printf("  PASS test_fail_closed_without_a_wall\n");
+}
+
+// #1334 cold read, finding 1: admin is the authority's answer, never the stored record's. A record rewritten to say
+// "admin":true (a store write, a restore, a migration bug) for a non-admin AI starts walled; with "harness":"mock"
+// too it is refused in the shipped library. With no authority at all, every AI is non-admin.
+void test_admin_from_authority_not_record() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "rec", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s1";
+        cfg.ai_name = "walled-ai";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        cfg.session_id = "s1-mock";
+        cfg.harness = Harness::Mock;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+    // The tamper: "admin":true written into each record (the record carries no admin field of its own any more).
+    for (const char* id : {"s1", "s1-mock"}) {
+        auto rec = store->get(std::string(DriverSessionManager::kSessionKind), id);
+        CHECK(rec.has_value());
+        if (!rec.has_value()) continue;
+        std::string text(rec->value.begin(), rec->value.end());
+        CHECK(text.find("\"admin\"") == std::string::npos);
+        const std::string anchor_text = "\"ai_name\":\"walled-ai\"";
+        const std::size_t at = text.find(anchor_text);
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) continue;
+        text.insert(at + anchor_text.size(), ",\"admin\":true");
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), id, st::Bytes(text.begin(), text.end()),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+    }
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "admin-ai"; });
+    int wall_calls = 0;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions& lo, std::vector<std::string>&,
+                              std::vector<int>&) {
+        ++wall_calls;
+        CHECK(!lo.wall.admin);
+        return Status::ok();
+    });
+    CHECK(!mgr->seat_is_admin("walled-ai"));
+    CHECK(mgr->start_driver("s1").is_ok());
+    CHECK(wall_calls == 1);  // walled, whatever the record says
+    CHECK(host.spawned_specs().size() == 1);
+    if (!DriverSessionManager::mock_harness_allowed_in_build()) {
+        const Status m = mgr->start_driver("s1-mock");
+        CHECK(m.code() == st::Status::Code::Refused);
+        CHECK(m.message().find("mock harness refused") != std::string::npos);
+        CHECK(host.spawned_specs().size() == 1);
+    }
+    // No authority: nobody is admin. Reversed witness: the authority naming this AI is what makes it admin.
+    mgr->set_admin_authority(nullptr);
+    CHECK(!mgr->seat_is_admin("admin-ai"));
+    mgr->set_admin_authority([](const std::string& ai) { return ai == "walled-ai"; });
+    CHECK(mgr->seat_is_admin("walled-ai"));
+    std::printf("  PASS test_admin_from_authority_not_record\n");
+}
+
+// #1334 cold read, finding 2: a live driver keeps the decision it was started under only while that decision holds.
+// Demoting its AI (the authority's answer changes) restarts it walled at the next start or prompt; changing a wall
+// input through create_or_update_session restarts it at once, or is refused while a turn is open.
+void test_live_driver_restarts_when_its_wall_changes() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "demote", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g", "/srv", mgr).is_ok());
+    bool is_admin = true;
+    mgr->set_admin_authority([&](const std::string& ai) { return ai == "was-admin" && is_admin; });
+    int wall_calls = 0;
+    mgr->set_wall_wrapper([&](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>&,
+                              std::vector<int>&) {
+        ++wall_calls;
+        return Status::ok();
+    });
+    SessionConfig cfg;
+    cfg.session_id = "s2";
+    cfg.ai_name = "was-admin";
+    cfg.harness = Harness::Claude;
+    cfg.binary = "/bin/claude";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("s2").is_ok());
+    CHECK(wall_calls == 0);  // admin: unwalled, by design
+    const std::int64_t admin_pid = mgr->driver_pid("s2");
+
+    // The reader's repro: demoted, then start_driver. The unwalled driver is stopped and a walled one started.
+    is_admin = false;
+    CHECK(mgr->start_driver("s2").is_ok());
+    CHECK(wall_calls == 1);
+    CHECK(host.spawned_specs().size() == 2);
+    CHECK(mgr->driver_pid("s2") != admin_pid);
+    CHECK(mgr->session("s2")->driver_alive);
+
+    // Promoted and demoted again, now reached through a prompt (no explicit start).
+    is_admin = true;
+    CHECK(mgr->start_driver("s2").is_ok());  // restarted unwalled
+    CHECK(wall_calls == 1 && host.spawned_specs().size() == 3);
+    is_admin = false;
+    CHECK(mgr->submit_prompt("s2", "hello", nullptr, false).is_ok());
+    CHECK(wall_calls == 2 && host.spawned_specs().size() == 4);
+    CHECK(mgr->session("s2")->open_turn != 0);
+
+    // A wall input changed while that turn is open: refused, config kept, driver untouched.
+    SessionConfig moved = cfg;
+    moved.project_dir = "/srv/elsewhere";
+    const Status refused = mgr->create_or_update_session(moved);
+    CHECK(refused.code() == st::Status::Code::Conflict);
+    CHECK(mgr->session("s2")->config.project_dir.empty());
+    CHECK(host.spawned_specs().size() == 4);
+    CHECK(mgr->driver_pid("s2") != -1);
+
+    // Idle (another session, no turn): the same kind of update restarts it at once, walled, under the new input.
+    // A change that is not a wall input (the model) leaves the driver as it is.
+    SessionConfig idle = cfg;
+    idle.session_id = "s3";
+    CHECK(mgr->create_or_update_session(idle).is_ok());
+    CHECK(mgr->start_driver("s3").is_ok());
+    CHECK(wall_calls == 3 && host.spawned_specs().size() == 5);
+    const std::int64_t idle_pid = mgr->driver_pid("s3");
+    SessionConfig idle_moved = idle;
+    idle_moved.project_dir = "/srv/elsewhere";
+    CHECK(mgr->create_or_update_session(idle_moved).is_ok());
+    CHECK(wall_calls == 4 && host.spawned_specs().size() == 6);
+    CHECK(mgr->driver_pid("s3") != idle_pid && mgr->session("s3")->driver_alive);
+    CHECK(mgr->session("s3")->config.project_dir == "/srv/elsewhere");
+    SessionConfig remodel = idle_moved;
+    remodel.model = "other-model";
+    CHECK(mgr->create_or_update_session(remodel).is_ok());
+    CHECK(host.spawned_specs().size() == 6);
+    std::printf("  PASS test_live_driver_restarts_when_its_wall_changes\n");
+}
+
+// #1334 cold read, finding 2, handover: a held driver is adopted only under the decision it was started under, carried
+// in memory in HandoverProcessState; demoted in between, or handed no decision, it is stopped, not kept.
+void test_handover_keeps_only_a_matching_decision() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "swapwall", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    bool is_admin = true;
+    auto authority = [&](const std::string& ai) { return ai == "was-admin" && is_admin; };
+    std::map<std::string, HandoverProcessState> held;
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "g", "/srv", mgr).is_ok());
+        mgr->set_admin_authority(authority);
+        SessionConfig cfg;
+        cfg.session_id = "h1";
+        cfg.ai_name = "was-admin";
+        cfg.harness = Harness::Claude;
+        cfg.binary = "/bin/claude";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        cfg.session_id = "h2";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->start_driver("h1").is_ok());
+        CHECK(mgr->start_driver("h2").is_ok());
+        CHECK(mgr->detach_session_for_handover("h1", held["h1"]).is_ok());
+        CHECK(mgr->detach_session_for_handover("h2", held["h2"]).is_ok());
+        CHECK(!held["h1"].launch_key.empty());
+    }
+    // Witness: the decision still holds, so the swap adopts h1.
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        std::map<std::string, HandoverProcessState> one{{"h1", held["h1"]}};
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", one, mgr, {}, 0, authority).is_ok());
+        CHECK(mgr->session("h1")->driver_alive);
+        CHECK(mgr->driver_pid("h1") == held["h1"].pid);
+        CHECK(mgr->detach_session_for_handover("h1", held["h1"]).is_ok());
+    }
+    // Demoted between detach and adopt: neither the swap nor reattach keeps the unwalled process.
+    is_admin = false;
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", held, mgr, {}, 0, authority).is_ok());
+        CHECK(!mgr->session("h1")->driver_alive);
+        CHECK(mgr->driver_pid("h1") == -1);
+        CHECK(!mgr->session("h2")->driver_alive);
+        // reattach_held_driver, the other door, refuses too (and stops what it would have adopted).
+        const Status rs = mgr->reattach_held_driver("h2", held["h2"], 0);
+        CHECK(rs.code() == st::Status::Code::Refused);
+        CHECK(mgr->driver_pid("h2") == -1);
+    }
+    // No decision handed over at all (an older manager, a hand-built state): stopped as well, even as admin.
+    is_admin = true;
+    {
+        HandoverProcessState bare = held["h1"];
+        bare.launch_key.clear();
+        std::unique_ptr<DriverSessionManager> mgr;
+        std::map<std::string, HandoverProcessState> one{{"h1", bare}};
+        CHECK(open_swap_test_mgr(*store, host, "g", "/srv", one, mgr, {}, 0, authority).is_ok());
+        CHECK(!mgr->session("h1")->driver_alive);
+    }
+    std::printf("  PASS test_handover_keeps_only_a_matching_decision\n");
 }
 
 int main(int argc, char** argv) {
@@ -4044,6 +4251,9 @@ int main(int argc, char** argv) {
             std::printf("Running app_drivers mock-harness gate (shipped library):\n");
             test_mock_harness_gate(false);
             test_fail_closed_without_a_wall();
+            test_admin_from_authority_not_record();
+            test_live_driver_restarts_when_its_wall_changes();
+            test_handover_keeps_only_a_matching_decision();
             CHECK(g_checks.load() > 0);
             std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
             return 0;
@@ -4081,6 +4291,9 @@ int main(int argc, char** argv) {
         test_h20_corrupt_session_quarantined_without_bricking_open();
         test_mock_harness_gate(true);
         test_fail_closed_without_a_wall();
+        test_admin_from_authority_not_record();
+        test_live_driver_restarts_when_its_wall_changes();
+        test_handover_keeps_only_a_matching_decision();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

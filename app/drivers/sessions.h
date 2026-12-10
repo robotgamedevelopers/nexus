@@ -46,7 +46,8 @@ struct SessionConfig {
     std::string memory_dir;
     std::string model;
     std::string effort;
-    bool admin = false;
+    // No admin field: whether a session's AI is admin (unwalled, and allowed Mock) is never taken from the config or
+    // its stored record, only from the server's seat registry through set_admin_authority at each start.
     bool limited = true;
     bool include_project_tools = true;
     bool native_bus_sender = false;
@@ -158,6 +159,12 @@ public:
     // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
     static bool mock_harness_allowed_in_build() noexcept;
 
+    // Whether an AI is admin: the server's authority, asked by ai_name at every start (the engine answers from the
+    // vault's seat registry, SeatRecord::is_admin). With none set, every AI is non-admin, so walled or refused.
+    using AdminAuthority = std::function<bool(const std::string& ai_name)>;
+    void set_admin_authority(AdminAuthority fn) { admin_authority_ = std::move(fn); }
+    bool seat_is_admin(const std::string& ai_name) const { return admin_authority_ && admin_authority_(ai_name); }
+
     ~DriverSessionManager();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 
@@ -170,7 +177,8 @@ public:
                                 std::string server_home,
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
-                                DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
+                                DriverFaultToggles faults = {}, std::uint64_t now_ms = 0,
+                                AdminAuthority admin_authority = {});
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
     Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
                                 std::uint64_t now_ms = 0);
@@ -268,6 +276,8 @@ private:
         // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
         std::optional<std::uint64_t> eof_since_ms;
         std::uint32_t eof_polls = 0;
+        // The launch decision the running driver was started (or adopted) under; empty with no driver.
+        std::string started_key;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -290,6 +300,11 @@ private:
     void flush_turn_redactor(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
+    // Everything the wall decision for a start depends on, admin from the authority included, as one string.
+    std::string launch_key(const SessionConfig& cfg) const;
+    // A live driver whose launch key no longer matches is stopped (a cut turn owes a RETURNED notice), not marked
+    // down, so the next start decides again through the gates.
+    void stop_for_wall_change(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
 
     store::Store& store_;
@@ -300,6 +315,7 @@ private:
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
     WallWrapper wall_wrapper_;
+    AdminAuthority admin_authority_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
