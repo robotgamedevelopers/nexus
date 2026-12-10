@@ -648,6 +648,9 @@ public:
     // nothing that waits (Supervisor::Config::stopped); no goal reminder goes; and only what runs shows at work.
     bool stopped(const std::string& ai) const;
     // Stop AI `ai`, or end its stop (`on` false), as `why` (for the log). Changes nothing when it already is so.
+    // The hub holds it from that moment, the store's record or not: a failed write is logged as an error and written
+    // again on each of the server's passes (deliverHeld), so a stop never drops held work and the person's prompt is
+    // never left behind a stop the store kept.
     void setStopped(const std::string& ai, bool on, const std::string& why);
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
@@ -1297,6 +1300,10 @@ private:
         bool wasStopped = false;
     };
     std::map<std::string, LastStop> lastStop_;
+    std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
+    std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
+    bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure
+    void writeStops();                           // each one unwritten, again
     std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)
     std::set<SessionId> driverRestarted_;    // sessions whose driver restarted, awaiting returnSummary availability restore
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,

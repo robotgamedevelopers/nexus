@@ -2042,6 +2042,7 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
 }
 
 bool Hub::deliverHeld() {
+    writeStops();       // a stop's record the store refused, written again each pass (writeStop)
     readHeld();
     if (!responder_) return false;
     bool any = false;
@@ -5790,17 +5791,44 @@ std::string stoppedKey(const std::string& ai) { return "nexus:stopped:" + ai; }
 } // namespace
 
 bool Hub::stopped(const std::string& ai) const {
-    return !ai.empty() && store_.applied(stoppedKey(ai)) % 2 == 1;
+    if (ai.empty()) return false;
+    // What the hub holds in this run, the store's record or not (setStopped); else the store's, as a start finds it.
+    if (const auto it = stopIntent_.find(ai); it != stopIntent_.end()) return it->second;
+    return store_.applied(stoppedKey(ai)) % 2 == 1;
+}
+
+bool Hub::writeStop(const std::string& ai) {
+    const auto it = stopIntent_.find(ai);
+    if (it == stopIntent_.end()) return true;
+    const std::string key = stoppedKey(ai);
+    if ((store_.applied(key) % 2 == 1) == it->second) {
+        stopUnwritten_.erase(ai);
+        return true;
+    }
+    std::string failed;
+    if (!storeCommit(0, {}, key, store_.applied(key) + 1, &failed)) {
+        // Never silent: the stop holds in this run all the same, and its record is written again (writeStops).
+        if (stopUnwritten_.insert(ai).second && quietLog_)
+            quietLog_("ERROR: " + ai + ": " + (it->second ? "its stop" : "the end of its stop") + " was not written to "
+                      "the store (" + failed + "); it holds in this run, and nexus writes it again until the store "
+                      "takes it; a server that starts again before then finds " + ai +
+                      (it->second ? " not stopped" : " stopped"));
+        return false;
+    }
+    stopUnwritten_.erase(ai);
+    return true;
+}
+
+void Hub::writeStops() {
+    for (const std::string& ai : std::vector<std::string>(stopUnwritten_.begin(), stopUnwritten_.end())) writeStop(ai);
 }
 
 void Hub::setStopped(const std::string& ai, bool on, const std::string& why) {
     if (ai.empty() || stopped(ai) == on) return;
-    const std::string key = stoppedKey(ai);
-    std::string failed;
-    if (!storeCommit(0, {}, key, store_.applied(key) + 1, &failed)) {
-        if (quietLog_) quietLog_(ai + ": " + (on ? "the stop" : "the end of its stop") + " was not kept: " + failed);
-        return;
-    }
+    // The hub's state first, so that neither a stop nor the person's prompt depends on the record's write: a stop
+    // whose record failed still holds what it holds, and the person's prompt still ends it (Johnny's walk of #1272).
+    stopIntent_[ai] = on;
+    writeStop(ai);
     if (quietLog_)
         quietLog_(ai + (on ? ": stopped (" + why + "): nothing but the person's prompt opens a turn of it; its wakes and "
                              "other AIs' messages are held"

@@ -103,7 +103,10 @@ the person's prompt taking the place of the limit's "go on" (`Supervisor::stop`;
 only the blank slate cancels the AI's own wakes. A "go on" the server owes for work a restart or failure cut while the
 AI was stopped is held too, and the person's prompt takes its place: the AI is never told to go on with work the person
 stopped (models/ResumeInterrupted.tla `PersonStopNotResumed`; before this, a restart after a person's stop told it to go
-on). A sender is told: its send receipt and `nexus_bus_status
+on). The person's prompt supersedes them only once the stop has really ended; one that finds the AI still stopped still
+opens its turn, ahead of what is held, and drops nothing (`supervisor_unit_person_prompt_while_stopped`). The hub holds
+a stop, and its end, from the moment it is made, whether or not the store takes the record: a failed write is logged as
+an ERROR and written again on each pass (`sync_unit` `stop_holds_when_its_record_fails`). A sender is told: its send receipt and `nexus_bus_status
 delivery` say `QUEUED ... nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is
 no need to send it again.` A message on the message bus stays in its inbox as for an AI off duty. The pip is grey
 unless something actually runs: a turn (the stopped one until its done), a sub-agent or background program its harness

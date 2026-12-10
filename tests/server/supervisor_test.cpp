@@ -3666,6 +3666,27 @@ void testStopKeepsWakesHeld() {
     }
 }
 
+// The person's prompt is never stranded (Johnny's walk of #1272): one that finds the AI still stopped (the hub could not
+// end the stop) still opens its turn; nothing held is dropped for it, the limit's wake and a held "go on" kept until the
+// stop has really ended, then superseded together.
+void testPersonPromptWhileStopped() {
+    bool stopped = true;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    sync::DriverState was;
+    was.nextTurn = 5;
+    was.working = true;          // a "go on" owed since the restart, held while stopped
+    Output o;
+    Supervisor s(c, was, kStart, &o);
+    CHECK(o.commands.empty() && s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    o = s.prompt("hello", kStart + 1);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    s.message(Hello{1, "h"}, kStart + 2);
+    CHECK(s.state().openTurn == 5);
+    // The person's words opened it; the "go on" still waits, kept while the stop holds.
+    CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+}
+
 void testCreditsSwitch() {
     std::uint64_t wall = 1796090000ull * 1000;
     // Pinned: out with a reset time ahead, then the person selects another account.
@@ -4925,6 +4946,7 @@ const Group kGroups[] = {
     {"account_switched", testAccountSwitched},
     {"credits_cursor", testCreditsCursor},
     {"stop_keeps_wakes_held", testStopKeepsWakesHeld},
+    {"person_prompt_while_stopped", testPersonPromptWhileStopped},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

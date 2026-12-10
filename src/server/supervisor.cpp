@@ -891,6 +891,10 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             at = static_cast<std::size_t>(bus - state_.waiting.begin());
             lastStopped_ = false;
         }
+        // The person's prompt is never left behind a stop that still holds (the hub could not end it): it goes first,
+        // and opens its turn (deliverable, personNext_); what is held stays held behind it, nothing dropped.
+        const bool stillStopped = person && stoppedNow();
+        if (stillStopped && state_.openTurn == 0) at = 0;
         for (auto& pos : state_.waitingGoals)
             if (pos >= at) ++pos;
         if (goalCommand) {
@@ -904,6 +908,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
         state_.waiting.insert(state_.waiting.begin() + static_cast<std::ptrdiff_t>(at), text);
+        if (stillStopped && at == 0) personNext_ = true;
         out_.durable = true;
         if (held_) {
             held_ = false;
@@ -911,7 +916,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             signInHeld_ = false;
             failed_ = 0;
         }
-        if (person) {
+        // The person's prompt takes the limit's wake's place, as it takes a held "go on"'s above: both together, and
+        // only once the stop has really ended (Johnny's walk of #1272).
+        if (person && !stoppedNow()) {
             limitWake_ = false;
             limitInterrupted_ = false;
         }

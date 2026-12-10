@@ -4006,6 +4006,55 @@ void mirror_forgets_a_removed_tab() {
 // the shown session; the server stops every session of the AI and clears the rest. To a server known to lack it, a
 // plain stop of every live session of the tab's AI, the shown one first, each once; none of another AI's. To a server
 // whose capabilities are not known, both: the plain stops, then the blank slate's (an older server refuses it, counted).
+// Stay stopped when the stop's own record fails (Johnny's walk of #1272): a stop and the person's prompt each change the
+// AI's stop in the hub at once, whether or not the store keeps the record ("nexus:stopped:<ai>"), so a failed write
+// never lets a stop drop held work nor strands the person's prompt; the failure is logged as an error, and the record
+// is written again (Hub::deliverHeld) until it holds what the hub holds.
+struct StopRecordFails : MemoryStore {
+    bool fail = true;
+    bool commit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client, std::uint64_t num,
+                std::string* why) override {
+        if (fail && client.starts_with("nexus:stopped:")) {
+            if (why) *why = "the disk is full";
+            return false;
+        }
+        return MemoryStore::commit(id, changes, client, num, why);
+    }
+};
+
+void stop_holds_when_its_record_fails() {
+    StopRecordFails store;
+    Hub hub(store);
+    std::vector<std::string> logged;
+    hub.quietLogWith([&](const std::string& line) { logged.push_back(line); });
+    nexus::accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}};
+    registry.ais = {{"ada", {"one"}, "one"}};
+    hub.useAccounts(registry, nullptr);
+    hub.reportSignedIn("one", true);
+    withSessions(hub, {"ada"});
+    const SessionId ada = 1;
+    std::uint64_t num = 1;
+    std::string why;
+    CHECK(hub.apply(numbered(num++, act(ActionKind::Stop, ada, "")), &why, "window"));
+    CHECK(hub.stopped("ada"));          // the stop holds in this run, the record or not
+    CHECK(store.applied("nexus:stopped:ada") == 0);
+    CHECK(std::any_of(logged.begin(), logged.end(), [](const std::string& l) {
+        return l.find("ERROR") != std::string::npos && l.find("the disk is full") != std::string::npos;
+    }));
+    // The person's prompt ends it, the record failing still.
+    CHECK(hub.apply(numbered(num++, act(ActionKind::Send, ada, "hello")), &why, "window"));
+    CHECK(!hub.stopped("ada"));
+    // The store takes writes again: a stop's record is written, and one that failed is written again.
+    CHECK(hub.apply(numbered(num++, act(ActionKind::Stop, ada, "")), &why, "window"));
+    store.fail = false;
+    hub.deliverHeld();
+    CHECK(store.applied("nexus:stopped:ada") % 2 == 1 && hub.stopped("ada"));
+    // A hub started again reads it from the store.
+    Hub again(store);
+    CHECK(again.stopped("ada"));
+}
+
 void stop_all_stops_every_session_of_the_ai() {
     auto view = [](SessionId id, const std::string& name) {
         return std::make_shared<const SessionView>(tailOf(id, infoOf(name), {}, {}, Tail{}));
@@ -4673,6 +4722,7 @@ const Case kCases[] = {
     {"hub_keeps_one_ais_list", hub_keeps_one_ais_list},
     {"hub_primary_requires_an_installer_binding", hub_primary_requires_an_installer_binding},
     {"hub_primary_session", hub_primary_session},
+    {"stop_holds_when_its_record_fails", stop_holds_when_its_record_fails},
     {"ais_within_the_caps", ais_within_the_caps},
     {"ais_of_a_state", ais_of_a_state},
     {"apply_ais_follows_the_list", apply_ais_follows_the_list},
