@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            app/common/pem_scan.h
+            app/common
             app/vault
             .github
       - name: Build app/vault (${{ matrix.target }})
@@ -61,7 +61,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            app/common/pem_scan.h
+            app/common
             app/vault
             .github
       - name: Build app/vault (macos universal arm64;x86_64)
@@ -95,7 +95,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            app/common/pem_scan.h
+            app/common
             app/vault
             .github
       - name: Build app/vault (windows-${{ matrix.compiler }})

@@ -87,7 +87,7 @@ inline bool is_armor_header(std::string_view line) noexcept {
 
 inline bool is_base64_line(std::string_view line) noexcept {
     if (line.empty()) return false;
-    for (unsigned char c : line) {
+    for (char c : line) {
         const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
                         c == '+' || c == '/' || c == '=';
         if (!ok) return false;
@@ -200,13 +200,14 @@ struct PemStreamState {
         drop_bytes = 0;
         active = false;
         const std::size_t eend = line_saw_end ? find_marker_tail(buf) : find_marker_end(buf, "-----END ");
+        const bool was_oversized = line_oversized;
         line_saw_end = false;
         line_oversized = false;
         if (eend != std::string_view::npos) {
             drop_bytes = eend;
             return false;
         }
-        if (line_oversized || is_armor_header(buf) || is_base64_line(buf)) {
+        if (was_oversized || is_armor_header(buf) || is_base64_line(buf)) {
             drop_bytes = buf.size();
             return true;
         }
