@@ -88,7 +88,7 @@ public:
     using SecretObserver = std::function<void(std::string_view, const SecretBytes&)>;
     void set_secret_observer(SecretObserver cb) { secret_observer_ = std::move(cb); }
     void mark_seat_unusable(std::string_view seat, std::string reason);
-    bool is_seat_unusable(std::string_view seat) const noexcept;
+    bool is_seat_unusable(std::string_view seat) const noexcept { return unusable_seats_.find(seat) != unusable_seats_.end(); }
 
     // One-chance secret persistence (ReceivedNeverDropped): accepts secret bytes and attempts durable write to
     // <root_dir>/seats/<seat>.nv2. On disk failure, holds value in pending_ and returns held_pending_durability

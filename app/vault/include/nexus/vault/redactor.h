@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "nexus/vault/types.h"
+#include "common/pem_scan.h"
 
 namespace nexus::app::vault {
 
@@ -45,7 +46,6 @@ struct RedactorConfig {
 class Redactor {
 public:
     explicit Redactor(RedactorConfig cfg = {});
-    Redactor(const Redactor& o) : cfg_(o.cfg_), table_(o.snapshot()) {}
     ~Redactor();
 
     void add_secret(std::string_view name, const SecretBytes& value);
@@ -89,6 +89,8 @@ public:
 private:
     const Redactor& redactor_;
     std::string buffer_;
+    bool swallowing_secret_token_ = false;
+    pem_scan::PemStreamState pem_;
 };
 
 } // namespace nexus::app::vault

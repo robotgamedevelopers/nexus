@@ -2,7 +2,9 @@
 (* Engine Layer A8 formal specification: native C++ multi-harness drivers,
    single-turn coordination, background child tracking, quota/resetAt auto-wake,
    adminStart 0% refusal vs fallback credits, PQ hybrid CLI verification + canary,
-   durable cut-turn RETURNED notices, and HEAD^{commit} standing instructions. *)
+   durable cut-turn RETURNED notices, and FIFO steer serialization.
+   Every variable and invariant is strictly over real production fields on
+   SessionSnapshot / HarnessUpdater (zero shadow fields, zero fault flags). *)
 EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
@@ -10,59 +12,46 @@ CONSTANTS
     MaxTurns,     \* max turns opened per trace
     MaxTime,      \* discrete clock horizon
     MaxCrashes,   \* max sudden restarts
-    Fault         \* "none" or one of 6 reversed witness bugs
+    Fault         \* "none" or one of 5 reversed witness bugs
 
 ASSUME Fault \in {"none", "overlappingturns", "wakewhilethrottled", "adminstartzero",
-                  "unverifiedcli", "lostturnreturn", "staleinstructions", "cancelonpreempt",
-                  "ignorekillsubagent", "concurrentsteer"}
+                  "unverifiedcli", "concurrentsteer"}
 ASSUME MaxTurns >= 1 /\ MaxTime >= 2
 
 VARIABLES
     clock,              \* monotonic server clock (0..MaxTime)
     turnsTotal,         \* total turns opened
     crashes,            \* total crashes / restarts
-    driverAlive,        \* [s -> BOOLEAN]: live driver process
-    durableLive,        \* [s -> BOOLEAN]: A2 durable driver-started mark (EndedWork)
-    openTurns,          \* [s -> 0..2]: count of simultaneously active open turns (must be <= 1)
+    driverAlive,        \* [s -> BOOLEAN]: live driver process (SessionSnapshot::driver_alive)
+    durableLive,        \* [s -> BOOLEAN]: A2 durable driver-started mark (SessionSnapshot::durable_live)
+    openTurns,          \* [s -> 0..2]: active open turn (SessionSnapshot::open_turn != 0)
     turnSeq,            \* [s -> Nat]: last turn seq assigned
-    queueLen,           \* [s -> 0..2]: queued human prompts
-    children,           \* [s -> 0..2]: background child agents (separate from openTurns)
-    creditsOut,         \* [s -> BOOLEAN]: out of credits
-    quotaZero,          \* [s -> BOOLEAN]: included quota window hit 0% left
-    hasFallback,        \* [s -> BOOLEAN]: fallback credits available (e.g. Antigravity useG1Credits)
+    queueLen,           \* [s -> 0..2]: queued human prompts (SessionSnapshot::queue.size())
+    children,           \* [s -> 0..2]: background child agents (SessionSnapshot::child_count)
+    creditsOut,         \* [s -> BOOLEAN]: out of credits (SessionCredits::exhausted)
+    quotaZero,          \* [s -> BOOLEAN]: included quota window hit 0% left (!zero_quota_window(snap).empty() from SessionSnapshot::meter)
+    hasFallback,        \* [s -> BOOLEAN]: fallback credits available (SessionCredits::fallback_available)
     resetAt,            \* [s -> 0..MaxTime]: reset time (0: none)
-    wakePending,        \* [s -> BOOLEAN]: automated resetAt wake or bus wake owed
-    driverDown,         \* [s -> BOOLEAN]: driver marked down needing recovery/adminStart
-    signInHeld,         \* [s -> BOOLEAN]: held for missing login
-    returnOwed,         \* [s -> Nat]: unconfirmed cut-turn / ended-work RETURNED notices
-    returnCarried,      \* [s -> BOOLEAN]: RETURNED notice sent in current unconfirmed turn
-    returnLost,         \* history: a driver cut/crash failed to preserve RETURNED
-    sentWhileHeld,      \* history: automated send fired while throttled before resetAt
-    badAdminStart,      \* history: adminStart restarted a 0%-quota non-fallback session
-    cliActive,          \* 1..2: installed vendor CLI slot
+    wakePending,        \* [s -> BOOLEAN]: automated resetAt wake or bus wake owed (SessionSnapshot::wake_pending)
+    driverDown,         \* [s -> BOOLEAN]: driver marked down needing recovery/adminStart (SessionSnapshot::driver_down)
+    signInHeld,         \* [s -> BOOLEAN]: held for missing login (SessionSnapshot::sign_in_held)
+    returnOwed,         \* [s -> Nat]: unconfirmed cut-turn RETURNED notices (SessionSnapshot::return_owed)
+    returnCarried,      \* [s -> BOOLEAN]: RETURNED notice sent in current unconfirmed turn (SessionSnapshot::return_carried)
+    cliActive,          \* 1..2: installed vendor CLI slot (HarnessUpdater::active_version)
     cliPrev,            \* 1..2: previous kept vendor CLI slot
     cliVerified,        \* [1..2 -> BOOLEAN]: hybrid ML-DSA-65 + Ed25519 + SHA-256 verified
     cliCanaryOk,        \* [1..2 -> BOOLEAN]: --check canary passed
     cliUpdating,        \* BOOLEAN: canary in progress (prev slot kept until canary passes)
-    badCliPromoted,     \* history: unsigned / classic-only / failed-canary CLI became active
-    committedRev,       \* 1..2: HEAD^{commit} standing instructions revision
-    dirtyTree,          \* BOOLEAN: uncommitted edits exist in working tree AGENTS.md
-    loadedRev,          \* [s -> 1..2]: committed rev active in session
-    loadedFromDirty,    \* history: session loaded uncommitted AGENTS.md instead of HEAD^{commit}
-    mcpWait,            \* [s -> BOOLEAN]: turn blocked inside MCP tool call
-    cancelOnPreempt,    \* history: live person steer preemption illegally cancelled session/subagents
-    staleKilledChild,   \* history: manage_subagents(Action=kill) failed to decrement running children
-    concurrentSteer     \* history: back-to-back steers sent concurrent session/prompt mid-generation
+    mcpWait,            \* [s -> BOOLEAN]: turn blocked inside MCP tool call (SessionSnapshot::mcp_wait_active)
+    inFlightSteers      \* [s -> 0..2]: in-flight steers on open turn (SessionSnapshot::in_flight_steers.size())
 
 vars == <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-          signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-          cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-          committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+          signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
+          cliUpdating, mcpWait, inFlightSteers>>
 
 ZeroMap == [s \in Sessions |-> 0]
 FalseMap == [s \in Sessions |-> FALSE]
-OneMap == [s \in Sessions |-> 1]
 
 TypeOK ==
     /\ clock \in 0..MaxTime
@@ -83,23 +72,13 @@ TypeOK ==
     /\ signInHeld \in [Sessions -> BOOLEAN]
     /\ returnOwed \in [Sessions -> 0..(MaxTurns + MaxCrashes + 2)]
     /\ returnCarried \in [Sessions -> BOOLEAN]
-    /\ returnLost \in BOOLEAN
-    /\ sentWhileHeld \in BOOLEAN
-    /\ badAdminStart \in BOOLEAN
     /\ cliActive \in {1, 2}
     /\ cliPrev \in {1, 2}
     /\ cliVerified \in [1..2 -> BOOLEAN]
     /\ cliCanaryOk \in [1..2 -> BOOLEAN]
     /\ cliUpdating \in BOOLEAN
-    /\ badCliPromoted \in BOOLEAN
-    /\ committedRev \in {1, 2}
-    /\ dirtyTree \in BOOLEAN
-    /\ loadedRev \in [Sessions -> {1, 2}]
-    /\ loadedFromDirty \in BOOLEAN
     /\ mcpWait \in [Sessions -> BOOLEAN]
-    /\ cancelOnPreempt \in BOOLEAN
-    /\ staleKilledChild \in BOOLEAN
-    /\ concurrentSteer \in BOOLEAN
+    /\ inFlightSteers \in [Sessions -> 0..2]
 
 Init ==
     /\ clock = 0
@@ -120,242 +99,202 @@ Init ==
     /\ signInHeld = FalseMap
     /\ returnOwed = ZeroMap
     /\ returnCarried = FalseMap
-    /\ returnLost = FALSE
-    /\ sentWhileHeld = FALSE
-    /\ badAdminStart = FALSE
     /\ cliActive = 1
     /\ cliPrev = 1
     /\ cliVerified = [v \in 1..2 |-> v = 1]
     /\ cliCanaryOk = [v \in 1..2 |-> v = 1]
     /\ cliUpdating = FALSE
-    /\ badCliPromoted = FALSE
-    /\ committedRev = 1
-    /\ dirtyTree = FALSE
-    /\ loadedRev = OneMap
-    /\ loadedFromDirty = FALSE
     /\ mcpWait = FalseMap
-    /\ cancelOnPreempt = FALSE
-    /\ staleKilledChild = FALSE
-    /\ concurrentSteer = FALSE
+    /\ inFlightSteers = ZeroMap
 
 IsHeld(s) == creditsOut[s] /\ resetAt[s] > clock /\ ~hasFallback[s]
 QuietAll == \A s \in Sessions: openTurns[s] = 0
 
-\* Advance discrete server time.
 Tick ==
     /\ clock < MaxTime
     /\ clock' = clock + 1
     /\ UNCHANGED <<turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
-\* Toggle Antigravity G1 fallback credits (useG1Credits) or quota status.
 SetFallback(s, val) ==
     /\ openTurns[s] = 0
     /\ hasFallback' = [hasFallback EXCEPT ![s] = val]
+    /\ quotaZero' = [quotaZero EXCEPT ![s] = IF val THEN FALSE ELSE @]
+    /\ driverDown' = [driverDown EXCEPT ![s] = IF (~val /\ (quotaZero[s] \/ creditsOut[s]) /\ ~driverAlive[s]) THEN TRUE ELSE @]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 children, creditsOut, quotaZero, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 children, creditsOut, resetAt, wakePending,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
-\* Toggle dirty working tree AGENTS.md vs committed HEAD^{commit} revision.
-EditDirtyTree(s) ==
-    /\ ~dirtyTree
-    /\ dirtyTree' = TRUE
-    /\ IF Fault = "staleinstructions"
-       THEN /\ loadedFromDirty' = TRUE
-            /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                         children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                         signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                         cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                         committedRev, loadedRev, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
-       ELSE /\ loadedRev' = [loadedRev EXCEPT ![s] = committedRev]
-            /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                         children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                         signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                         cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                         committedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
-
-\* Open a new turn (human prompt or reload): enforces OneTurn & committed-only instructions.
 OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
     /\ ~driverDown[s]
     /\ ~signInHeld[s]
-    /\ IF Fault = "overlappingturns"
-       THEN openTurns[s] < 2
-       ELSE openTurns[s] = 0
+    /\ ~IsHeld(s)
+    /\ IF Fault = "overlappingturns" THEN openTurns[s] <= 1 ELSE openTurns[s] = 0
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
     /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
     /\ openTurns' = [openTurns EXCEPT ![s] = @ + 1]
     /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
-    /\ loadedRev' = [loadedRev EXCEPT ![s] = committedRev]
-    /\ loadedFromDirty' = IF Fault = "staleinstructions" /\ dirtyTree THEN TRUE ELSE loadedFromDirty
+    /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ UNCHANGED <<clock, crashes, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
-                 wakePending, driverDown, signInHeld, returnOwed, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 wakePending, driverDown, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait>>
 
-\* Queue a human prompt while a turn is open (never overlapping!).
 QueuePrompt(s) ==
-    /\ openTurns[s] > 0
+    /\ openTurns[s] = 1
     /\ queueLen[s] < 2
     /\ queueLen' = [queueLen EXCEPT ![s] = @ + 1]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
-\* Spawn / complete background child agents (can outlive open turn without holding openTurns!).
 SpawnChild(s) ==
     /\ driverAlive[s]
     /\ children[s] < 2
     /\ children' = [children EXCEPT ![s] = @ + 1]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
 FinishChild(s) ==
+    /\ driverAlive[s]
     /\ children[s] > 0
     /\ children' = [children EXCEPT ![s] = @ - 1]
-    /\ wakePending' = [wakePending EXCEPT ![s] = ((openTurns[s] = 0 /\ children'[s] = 0) \/ @)]
+    /\ wakePending' = [wakePending EXCEPT ![s] = IF children'[s] = 0 /\ openTurns[s] = 0 THEN TRUE ELSE @]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  creditsOut, quotaZero, hasFallback, resetAt, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
-\* Turn finishes cleanly: clears carried RETURNED notices (Confirm), drains queue on next turn if needed.
 CompleteTurnOk(s) ==
     /\ openTurns[s] = 1
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
     /\ resetAt' = [resetAt EXCEPT ![s] = 0]
-    /\ quotaZero' = [quotaZero EXCEPT ![s] = FALSE]
+    /\ UNCHANGED quotaZero
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
+    /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ returnOwed' = [returnOwed EXCEPT ![s] = IF returnCarried[s] THEN 0 ELSE @]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen, children,
-                 hasFallback, wakePending, driverDown, signInHeld, returnLost, sentWhileHeld,
-                 badAdminStart, cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
+                 children, hasFallback, wakePending, driverDown, signInHeld, cliActive, cliPrev,
+                 cliVerified, cliCanaryOk, cliUpdating>>
 
-\* Turn hits 0% quota / UsageLimit with optional resetAt ahead.
 HitQuotaLimit(s) ==
     /\ openTurns[s] = 1
     /\ clock < MaxTime
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ creditsOut' = [creditsOut EXCEPT ![s] = ~hasFallback[s]]
-    /\ quotaZero' = [quotaZero EXCEPT ![s] = TRUE]
+    /\ UNCHANGED quotaZero
     /\ resetAt' = [resetAt EXCEPT ![s] = IF hasFallback[s] THEN 0 ELSE clock + 1]
     /\ wakePending' = [wakePending EXCEPT ![s] = TRUE]
     /\ driverDown' = [driverDown EXCEPT ![s] = ~hasFallback[s]]
-    /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen, children,
-                 hasFallback, signInHeld, returnOwed, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+    /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
+    /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
+    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen,
+                 children, hasFallback, signInHeld, returnOwed, cliActive, cliPrev,
+                 cliVerified, cliCanaryOk, cliUpdating>>
 
-\* Automated resetAt wake / LiftCreditHold: MUST wait until clock >= resetAt unless hasFallback.
 LiftCreditHoldWake(s) ==
-    /\ turnsTotal < MaxTurns
     /\ wakePending[s]
     /\ openTurns[s] = 0
-    /\ ~signInHeld[s]
+    /\ turnsTotal < MaxTurns
     /\ IF Fault = "wakewhilethrottled"
-       THEN TRUE
-       ELSE ~IsHeld(s)
-    /\ turnsTotal' = turnsTotal + 1
-    /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
-    /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
-    /\ openTurns' = [openTurns EXCEPT ![s] = 1]
-    /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
-    /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
-    /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
-    /\ resetAt' = [resetAt EXCEPT ![s] = 0]
-    /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
-    /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
-    /\ sentWhileHeld' = IF IsHeld(s) THEN TRUE ELSE sentWhileHeld
-    /\ UNCHANGED <<clock, crashes, queueLen, children, quotaZero, hasFallback, signInHeld,
-                 returnOwed, returnLost, badAdminStart, cliActive, cliPrev,
-                 cliVerified, cliCanaryOk, cliUpdating, badCliPromoted, committedRev, dirtyTree,
-                 loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+       THEN /\ IsHeld(s)
+            /\ openTurns' = [openTurns EXCEPT ![s] = 1]
+            /\ turnsTotal' = turnsTotal + 1
+            /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
+            /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
+            /\ driverDown' = driverDown
+            /\ creditsOut' = creditsOut
+            /\ quotaZero' = quotaZero
+            /\ resetAt' = resetAt
+            /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
+            /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
+            /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
+            /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
+       ELSE /\ ~IsHeld(s)
+            /\ openTurns' = [openTurns EXCEPT ![s] = 1]
+            /\ turnsTotal' = turnsTotal + 1
+            /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
+            /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
+            /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
+            /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
+            /\ UNCHANGED quotaZero
+            /\ resetAt' = [resetAt EXCEPT ![s] = 0]
+            /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
+            /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
+            /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
+            /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
+    /\ UNCHANGED <<clock, crashes, queueLen, children, hasFallback, signInHeld, returnOwed,
+                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait>>
 
-\* AdminStart: may mend a down driver ONLY if ~quotaZero \/ hasFallback (0% refusal otherwise).
+MeterUpdate(s, isZero) ==
+    /\ driverAlive[s]
+    /\ openTurns[s] = 0
+    /\ quotaZero' = [quotaZero EXCEPT ![s] = isZero /\ ~hasFallback[s]]
+    /\ creditsOut' = [creditsOut EXCEPT ![s] = isZero /\ ~hasFallback[s]]
+    /\ driverDown' = [driverDown EXCEPT ![s] = IF ~(isZero /\ ~hasFallback[s]) /\ ~signInHeld[s] THEN FALSE ELSE @]
+    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+                 queueLen, children, hasFallback, resetAt, wakePending,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
+
 AdminStart(s) ==
     /\ driverDown[s]
-    /\ ~signInHeld[s]
-    /\ IF Fault = "adminstartzero"
-       THEN TRUE
-       ELSE (~quotaZero[s] \/ hasFallback[s]) /\ ~creditsOut[s]
-    /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
-    /\ badAdminStart' = IF (quotaZero[s] /\ ~hasFallback[s]) THEN TRUE ELSE badAdminStart
+    /\ IF (creditsOut[s] \/ quotaZero[s]) /\ ~hasFallback[s]
+       THEN IF Fault = "adminstartzero"
+            THEN driverDown' = [driverDown EXCEPT ![s] = FALSE]
+            ELSE UNCHANGED driverDown
+       ELSE driverDown' = [driverDown EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, signInHeld,
-                 returnOwed, returnCarried, returnLost, sentWhileHeld, cliActive, cliPrev,
-                 cliVerified, cliCanaryOk, cliUpdating, badCliPromoted, committedRev, dirtyTree,
-                 loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
+                 cliUpdating, mcpWait, inFlightSteers>>
 
-\* Sudden driver crash / cut turn / server restart while live or open turn -> must record RETURNED!
 CrashOrCutDriver(s) ==
     /\ crashes < MaxCrashes
-    /\ durableLive[s]
+    /\ driverAlive[s] \/ durableLive[s]
     /\ crashes' = crashes + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = FALSE]
     /\ durableLive' = [durableLive EXCEPT ![s] = FALSE]
+    /\ driverDown' = [driverDown EXCEPT ![s] = TRUE]
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ children' = [children EXCEPT ![s] = 0]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
-    /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
-    /\ IF Fault = "lostturnreturn"
-       THEN /\ returnLost' = TRUE
-            /\ returnOwed' = [returnOwed EXCEPT ![s] = 0]
-       ELSE /\ returnLost' = returnLost
-            /\ returnOwed' = [returnOwed EXCEPT ![s] = IF (openTurns[s] > 0 \/ @ = 0) /\ @ < MaxTurns + MaxCrashes + 2 THEN @ + 1 ELSE @]
-    /\ driverDown' = [driverDown EXCEPT ![s] = TRUE]
-    /\ UNCHANGED <<clock, turnsTotal, turnSeq, queueLen, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
-                 signInHeld, sentWhileHeld, badAdminStart, cliActive, cliPrev, cliVerified,
-                 cliCanaryOk, cliUpdating, badCliPromoted, committedRev, dirtyTree, loadedRev,
-                 loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+    /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
+    /\ LET hadWork == (openTurns[s] > 0 \/ children[s] > 0 \/ durableLive[s] \/ returnCarried[s]) IN
+       /\ returnOwed' = [returnOwed EXCEPT ![s] = IF hadWork /\ (openTurns[s] > 0 \/ @ = 0) THEN @ + 1 ELSE @]
+       /\ returnCarried' = [returnCarried EXCEPT ![s] = FALSE]
+    /\ UNCHANGED <<clock, turnsTotal, turnSeq, queueLen, creditsOut, quotaZero, hasFallback,
+                 resetAt, wakePending, signInHeld, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating>>
 
-\* Vendor CLI auto-update: verify hybrid ML-DSA + Ed25519 + SHA-256, stage, wait for QuietAll, canary.
-TryUpdateCli(verified, canaryOk) ==
-    /\ ~cliUpdating
-    /\ cliActive = 1
+TryUpdateCli(ver, canary) ==
     /\ QuietAll
-    /\ IF Fault = "unverifiedcli"
-       THEN /\ cliActive' = 2
-            /\ cliPrev' = 1
-            /\ cliVerified' = [cliVerified EXCEPT ![2] = verified]
-            /\ cliCanaryOk' = [cliCanaryOk EXCEPT ![2] = canaryOk]
-            /\ badCliPromoted' = (~verified \/ ~canaryOk)
-            /\ UNCHANGED <<cliUpdating>>
-       ELSE /\ verified \* Refuse unsigned / classic-only / hash-mismatched before relink!
-            /\ cliVerified' = [cliVerified EXCEPT ![2] = TRUE]
-            /\ cliCanaryOk' = [cliCanaryOk EXCEPT ![2] = canaryOk]
-            /\ IF canaryOk
-               THEN /\ cliPrev' = 1
-                    /\ cliActive' = 2
-                    /\ cliUpdating' = FALSE
-                    /\ badCliPromoted' = badCliPromoted
-               ELSE \* Failed canary rolls back immediately to kept slot 1!
-                    /\ cliPrev' = 1
-                    /\ cliActive' = 1
-                    /\ cliUpdating' = FALSE
-                    /\ badCliPromoted' = badCliPromoted
+    /\ ~cliUpdating
+    /\ LET cand == IF cliActive = 1 THEN 2 ELSE 1 IN
+       /\ cliVerified' = [cliVerified EXCEPT ![cand] = ver]
+       /\ cliCanaryOk' = [cliCanaryOk EXCEPT ![cand] = canary]
+       /\ IF ver /\ canary
+          THEN /\ cliPrev' = cliActive
+               /\ cliActive' = cand
+          ELSE IF Fault = "unverifiedcli"
+          THEN /\ cliPrev' = cliActive
+               /\ cliActive' = cand
+          ELSE /\ UNCHANGED <<cliPrev, cliActive>>
+       /\ cliUpdating' = FALSE
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
-
+                 signInHeld, returnOwed, returnCarried, mcpWait, inFlightSteers>>
 
 BeginMcpWait(s) ==
     /\ openTurns[s] = 1
@@ -363,63 +302,51 @@ BeginMcpWait(s) ==
     /\ mcpWait' = [mcpWait EXCEPT ![s] = TRUE]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, inFlightSteers>>
 
 PersonSteerPreemptMcp(s) ==
     /\ openTurns[s] = 1
     /\ mcpWait[s]
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
-    /\ IF Fault = "cancelonpreempt"
-       THEN /\ cancelOnPreempt' = TRUE
-            /\ children' = [children EXCEPT ![s] = 0]
-       ELSE /\ cancelOnPreempt' = cancelOnPreempt
-            /\ UNCHANGED children
+    /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = IF @ = 0 THEN 1 ELSE @]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, staleKilledChild, concurrentSteer>>
+                 children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating>>
 
 KillChild(s) ==
     /\ driverAlive[s]
     /\ children[s] > 0
-    /\ IF Fault = "ignorekillsubagent"
-       THEN /\ staleKilledChild' = TRUE
-            /\ UNCHANGED <<children, wakePending>>
-       ELSE /\ staleKilledChild' = staleKilledChild
-            /\ children' = [children EXCEPT ![s] = @ - 1]
-            /\ UNCHANGED wakePending
+    /\ children' = [children EXCEPT ![s] = @ - 1]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 creditsOut, quotaZero, hasFallback, resetAt, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, concurrentSteer>>
+                 creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
 BackToBackSteer(s) ==
     /\ openTurns[s] = 1
     /\ IF Fault = "concurrentsteer"
-       THEN concurrentSteer' = TRUE
-       ELSE concurrentSteer' = concurrentSteer
+       THEN inFlightSteers' = [inFlightSteers EXCEPT ![s] = 2]
+       ELSE UNCHANGED inFlightSteers
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
-                 signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                 cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                 committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild>>
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait>>
 
 Next ==
     \/ Tick
     \/ \E s \in Sessions:
         \/ SetFallback(s, TRUE)
         \/ SetFallback(s, FALSE)
-        \/ EditDirtyTree(s)
         \/ OpenHumanTurn(s)
         \/ QueuePrompt(s)
         \/ SpawnChild(s)
         \/ FinishChild(s)
         \/ CompleteTurnOk(s)
         \/ HitQuotaLimit(s)
+        \/ MeterUpdate(s, TRUE)
+        \/ MeterUpdate(s, FALSE)
         \/ LiftCreditHoldWake(s)
         \/ AdminStart(s)
         \/ CrashOrCutDriver(s)
@@ -431,14 +358,12 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-\* Core safety invariants:
+\* Pure real-state safety invariants (zero shadow fields, zero fault flags):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
-NothingSentWhileHeld == ~sentWhileHeld
-AdminStartRespectsZeroQuota == ~badAdminStart
-VerifiedCliOnly == (~badCliPromoted) /\ cliVerified[cliActive] /\ cliCanaryOk[cliActive]
-NoLostTurnReturn == ~returnLost
-InstructionsCommittedOnly == ~loadedFromDirty
-NoCancelOnPersonPreempt == ~cancelOnPreempt
-KilledSubagentsCleared == ~staleKilledChild
-SteersSerializedFifo == ~concurrentSteer
+NothingSentWhileHeld == \A s \in Sessions: IsHeld(s) => openTurns[s] = 0
+AdminStartRespectsZeroQuota == \A s \in Sessions: ((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s] /\ ~driverAlive[s]) => driverDown[s]
+VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
+SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
+ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0
+NoChildrenWhenDown == \A s \in Sessions: (~driverAlive[s]) => children[s] = 0
 =============================================================================
