@@ -145,7 +145,8 @@ std::pair<SessionId, std::vector<std::string>> stopOf(std::string_view key, Sess
     key.remove_prefix(stopPrefix(made).size());
     key.remove_prefix(key.find(':') + 1);
     const auto colon = key.find(':');
-    std::pair<SessionId, std::vector<std::string>> out{std::strtoull(std::string(key.substr(0, colon)).c_str(), nullptr, 10), {}};
+    std::pair<SessionId, std::vector<std::string>> out;
+    out.first = std::strtoull(std::string(key.substr(0, colon)).c_str(), nullptr, 10);
     for (std::string_view list = key.substr(colon + 1); !list.empty();) {
         const auto dot = list.find('.');
         out.second.push_back(unhex(list.substr(0, dot)));
@@ -1070,7 +1071,8 @@ void Hub::resumeMerges() {
         if (merges_.contains(parsed->ai)) continue;
         const bool cleared = store_.applied(freshKey(parsed->ai, parsed->made)) != 0;
         const bool fresh = parsed->closeAll || cleared;
-        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, key, 0, {}, {}, {}, false, {}, {}};
+        MergeState state{merge::Run(parsed->sources, fresh), parsed->made, 0, 0, {}, {}, key, 0, {}, {}, {}, false, {},
+                         {}};
         for (const auto& [stop, n] : store_.appliedFrom(stopPrefix(parsed->made)))
             state.stopped.insert(stopOf(stop, parsed->made).first);
         for (const SessionId id : parsed->sources) state.labels.push_back(merge::label(parsed->ai, id));
