@@ -10,6 +10,10 @@
 namespace nexus::app::bus {
 
 bool valid_ai_name(std::string_view name, std::string* why = nullptr);
+// One log line for each stored (not removed) AI whose name valid_ai_name now refuses, naming the AI and why. Such an AI
+// keeps its bus endpoint (stored state is not re-validated), but add_ai refuses it again and the broker refuses it as
+// a caller, so the server says so at startup instead of failing quietly.
+std::vector<std::string> refused_stored_ai_names(const BusState& state);
 const AiEndpoint* find_ai(const BusState& state, std::string_view name);
 AiEndpoint* find_ai_mut(BusState& state, std::string_view name);
 const SessionEndpoint* find_session(const BusState& state, std::uint64_t id);
