@@ -97,7 +97,10 @@ session's opening): nothing else ends it, not another AI, not a wake, not a rest
 `nexus:stopped:<ai>`). Closing one session tab of several stops no AI. While an AI is stopped no turn of it opens but by
 the person: its own wakes and timers are held, not fired; other AIs' messages and their wakes for it are held, never
 lost, and given in the turn the person's prompt opens or the ones after it, the person's words first; no goal
-reminder, recovery, limit's wake or harness's own wake opens a turn. A sender is told: its send receipt and `nexus_bus_status
+reminder, recovery, limit's wake or harness's own wake opens a turn. A plain stop drops no wake: a wake kept through a
+credits hold and a limit's wake are held with the rest, the held wake given in the turn the person's prompt opens and
+the person's prompt taking the place of the limit's "go on" (`Supervisor::stop`; `supervisor_unit_stop_keeps_wakes_held`);
+only the blank slate cancels the AI's own wakes. A sender is told: its send receipt and `nexus_bus_status
 delivery` say `QUEUED ... nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is
 no need to send it again.` A message on the message bus stays in its inbox as for an AI off duty. The pip is grey
 unless something actually runs: a turn (the stopped one until its done), a sub-agent or background program its harness

@@ -870,13 +870,13 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     } else {
         effect(Effect::What::Prompt, text);
         // The person's prompt that ended the AI's stop (lastStopped_, as the last step saw it) opens the turn: it goes
-        // ahead of other AIs' messages and wakes held here while it was stopped, which follow it (models/StopGrey.tla
-        // Prompt, MailGiven).
+        // ahead of other AIs' messages, wakes and the server's own "go on" held here while it was stopped, which
+        // follow it (models/StopGrey.tla Prompt, MailGiven).
         std::size_t at = state_.waiting.size();
         if (person && lastStopped_ && !stoppedNow() && state_.openTurn == 0) {
-            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(),
-                                          [](const std::string& p) { return sync::busPrompt(p); });
-            at = static_cast<std::size_t>(bus - state_.waiting.begin());
+            const auto held = std::find_if(state_.waiting.begin(), state_.waiting.end(),
+                                           [](const std::string& p) { return sync::busPrompt(p) || isServerPrompt(p); });
+            at = static_cast<std::size_t>(held - state_.waiting.begin());
         }
         for (auto& pos : state_.waitingGoals)
             if (pos >= at) ++pos;
@@ -1014,12 +1014,18 @@ Output Supervisor::stop(Millis now) {
         // (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
-        // A wake kept through a credits hold named results the stop ends with the host that held them: it goes no
-        // more, or it would open a turn whose driver holds nothing, and with notes ready it would say nothing of them.
-        heldWake_.reset();
-        if (std::exchange(limitWake_, false)) out_.durable = true;
-        limitInterrupted_ = false;
-    } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_)) {
+        // Stay stopped (Config::stopped; Glenn, 2026-12-09: "stay stopped."): the person's plain stop drops no wake.
+        // A wake kept through a credits hold, and a limit's wake, are held while the AI is stopped and go once the
+        // person's prompt has ended the stop; /stop all and the last tab closed cancel them (blankSlate). Without a
+        // stop of the AI (no hub), as before: a wake kept through a credits hold named results the stop ends with the
+        // host that held them, so it goes no more.
+        if (!stoppedNow()) {
+            heldWake_.reset();
+            if (std::exchange(limitWake_, false)) out_.durable = true;
+            limitInterrupted_ = false;
+        }
+    } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_) && !stoppedNow()) {
+        // Stopped, a limit's wake is held as above, and the person's prompt then takes its place (prompt()).
         if (std::exchange(limitWake_, false)) out_.durable = true;
         limitInterrupted_ = false;
     }
