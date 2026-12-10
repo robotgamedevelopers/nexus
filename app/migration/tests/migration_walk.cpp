@@ -1,7 +1,14 @@
 // Seeded C++17 trace walker binding nexus::app::migration::HandoverEngine to V1ToV2HandoverTrace.tla.
 #include "../handover.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -134,7 +141,19 @@ int main(int argc, char** argv) {
     init_rec.service_owner = "v1";
     all_records.push_back(init_rec);
 
-    const std::string work = (fs::current_path() / "walk_single").string();
+    static std::atomic<std::uint64_t> walk_seq{0};
+#if defined(_WIN32)
+    const unsigned long wpid = static_cast<unsigned long>(_getpid());
+#else
+    const unsigned long wpid = static_cast<unsigned long>(::getpid());
+#endif
+    const auto wtick = static_cast<std::uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const fs::path work_path = fs::current_path() /
+        ("walk_single_" + std::to_string(wpid) + "_" + std::to_string(wtick) + "_" +
+         std::to_string(walk_seq.fetch_add(1, std::memory_order_relaxed)));
+    struct WalkCleanup { fs::path p; ~WalkCleanup() { std::error_code ec; fs::remove_all(p, ec); } } work_guard{work_path};
+    const std::string work = work_path.string();
     std::error_code ec;
     fs::remove_all(work, ec);
     HandoverOptions opts;
