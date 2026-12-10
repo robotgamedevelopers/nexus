@@ -148,8 +148,6 @@ public:
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
                                       const GitRunner& git = nullptr, const RealpathFn& realpath_fn = nullptr);
 
-    // Fault-mode dirty instructions loader (rejected in normal production mode).
-    Status test_load_dirty_instructions(const std::string& session_id, std::string_view dirty_text);
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});

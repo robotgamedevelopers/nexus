@@ -51,6 +51,8 @@ struct EngineConfig {
     drivers::ProcessHost* driver_process_host_override = nullptr;
     // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
     jobs::CapabilityChecker* jobs_caps = nullptr;
+    jobs::CapabilityChecker* bridge_caps = nullptr;
+    std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
     float scale = 1.0f;

@@ -266,6 +266,12 @@ if(NEXUS_UNIFIED_ENGINE)
                 --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+
+        add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
+        target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_bridge_test COMMAND app_engine_bridge_test)
+        set_tests_properties(app_engine_bridge_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
         # The link key: random, made once, kept 0600, never on a command line; no wildcard bind (security C1, M2).
         add_executable(app_engine_link_key_test tests/engine_link_key_test.cpp)
         target_link_libraries(app_engine_link_key_test PRIVATE nexus_app_engine)
@@ -289,6 +295,18 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_wall_test COMMAND app_engine_wall_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_wall_test)
         set_tests_properties(app_engine_wall_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
+        if(NOT WIN32)
+            add_executable(app_engine_no_debug_crash_test tests/engine_no_debug_crash_test.cpp)
+            target_link_libraries(app_engine_no_debug_crash_test PRIVATE nexus_core_interface nexus_core_platform)
+            target_include_directories(app_engine_no_debug_crash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+            target_compile_definitions(app_engine_no_debug_crash_test PRIVATE
+                NEXUS_NDC_ENGINE_BIN="$<TARGET_FILE:nexus-engine>")
+            target_compile_options(app_engine_no_debug_crash_test PRIVATE ${app_warnings})
+            add_dependencies(app_engine_no_debug_crash_test nexus-engine)
+            add_test(NAME app_engine_no_debug_crash_test COMMAND app_engine_no_debug_crash_test)
+            set_tests_properties(app_engine_no_debug_crash_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        endif()
     endif()
 endif()
 

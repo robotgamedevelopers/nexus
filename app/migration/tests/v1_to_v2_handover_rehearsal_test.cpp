@@ -6,6 +6,8 @@
 #include "../v1_json.h"
 #include "../v1_parsers.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +27,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(_WIN32)
+#include <process.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace nexus::app::migration;
@@ -38,6 +43,43 @@ using namespace nexus::app::migration;
     } while (0)
 
 namespace {
+
+struct ScopedTempDir {
+    fs::path path;
+    explicit ScopedTempDir(const std::string& prefix) {
+        static std::atomic<std::uint64_t> seq{0};
+#if defined(_WIN32)
+        const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+        const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+        const auto tick = static_cast<std::uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const auto base = fs::current_path();
+        for (int attempt = 0; attempt < 128; ++attempt) {
+            const auto n = seq.fetch_add(1, std::memory_order_relaxed);
+            fs::path cand = base / (prefix + "_" + std::to_string(pid) + "_" +
+                                    std::to_string(tick) + "_" + std::to_string(n));
+            std::error_code ec;
+            if (fs::create_directory(cand, ec)) {
+                path = std::move(cand);
+                return;
+            }
+        }
+        std::fprintf(stderr, "ScopedTempDir: failed to create unique dir for %s\n", prefix.c_str());
+        std::abort();
+    }
+    ~ScopedTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    }
+    ScopedTempDir(const ScopedTempDir&) = delete;
+    ScopedTempDir& operator=(const ScopedTempDir&) = delete;
+    std::string str() const { return path.string(); }
+};
+
 
 void write_file_mode(const std::string& path, std::string_view content, unsigned mode = 0600) {
     const fs::path p(path);
@@ -494,9 +536,11 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
 }
 
 void run_unit_tests() {
-    check_rollback_refused_without_cutover((fs::current_path() / "unit_rollback_fixture").string(), HostKind::MacOs);
+    ScopedTempDir rb_dir("unit_rollback_fixture");
+    check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
-    const std::string base = (fs::current_path() / "unit_fixture").string();
+    ScopedTempDir base_dir("unit_fixture");
+    const std::string base = base_dir.str();
     auto fx = build_realistic_v1039_tree(base, HostKind::MacOs);
 
     V1World world;
@@ -651,7 +695,8 @@ void run_unit_tests() {
 
 void run_functional_rehearsal_for_host(HostKind host) {
     const char* host_label = (host == HostKind::MacOs) ? "macos" : "linux";
-    const std::string root = (fs::current_path() / (std::string("rehearsal_") + host_label)).string();
+    ScopedTempDir root_dir(std::string("rehearsal_") + host_label);
+    const std::string root = root_dir.str();
     auto fx = build_realistic_v1039_tree(root, host);
 
     V1World baseline_world;
@@ -1033,7 +1078,8 @@ void assert_tla_invariants(const HandoverEngine& eng) {
 }
 
 void run_dst_torture(std::size_t seeds) {
-    const std::string work = (fs::current_path() / "dst_work").string();
+    ScopedTempDir work_dir("dst_work");
+    const std::string work = work_dir.str();
     std::size_t committed_count = 0;
     std::size_t rolled_back_count = 0;
     std::size_t rescue_count = 0;
@@ -1126,7 +1172,8 @@ void run_dst_torture(std::size_t seeds) {
 void run_refused_tests() {
     CHECK(!HandoverEngine::cutover_enabled_in_build());
     for (const HostKind host : {HostKind::MacOs, HostKind::Linux}) {
-        const std::string root = (fs::current_path() / (host == HostKind::MacOs ? "refused_macos" : "refused_linux")).string();
+        ScopedTempDir root_dir(host == HostKind::MacOs ? "refused_macos" : "refused_linux");
+        const std::string root = root_dir.str();
         auto fx = build_realistic_v1039_tree(root, host);
         DryRunServiceController ctrl;
         fx.opts.service_controller = &ctrl;
