@@ -55,7 +55,7 @@ pub struct NexusA13EvalLimits {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct NexusA13EvalStats {
     pub steps: u64,
     pub duration_us: u64,
@@ -1791,14 +1791,16 @@ thread_local! {
 /// Runs `f` synchronously on a dedicated per-thread eval worker whose OS stack is sized to survive
 /// the deepest nested Starlark value that can fit in `max_heap_bytes` (even when the caller is on
 /// a 1 MiB stack thread). Zero heap allocations per call.
-fn run_on_eval_stack<R, F: FnOnce() -> R>(stack_size: usize, f: F) -> R {
+const EVAL_WORKER_UNAVAILABLE_ERR: &str = "eval worker unavailable";
+
+fn run_on_eval_stack<R, F: FnOnce() -> R>(stack_size: usize, f: F) -> Result<R, &'static str> {
     let already_enough = IN_EVAL_WORKER_STACK.with(|c| c.get() >= stack_size);
     if already_enough {
-        return f();
+        return Ok(f());
     }
     EVAL_WORKER.with(|slot| {
         let Ok(mut borrow) = slot.try_borrow_mut() else {
-            return f();
+            return Err(EVAL_WORKER_UNAVAILABLE_ERR);
         };
         let needs_spawn = match borrow.as_ref() {
             Some(w) => w.stack_size < stack_size,
@@ -1807,10 +1809,10 @@ fn run_on_eval_stack<R, F: FnOnce() -> R>(stack_size: usize, f: F) -> R {
         if needs_spawn {
             match EvalWorker::spawn(stack_size) {
                 Ok(w) => *borrow = Some(w),
-                Err(_) => return f(),
+                Err(_) => return Err(EVAL_WORKER_UNAVAILABLE_ERR),
             }
         }
-        borrow.as_ref().unwrap().execute(f)
+        Ok(borrow.as_ref().unwrap().execute(f))
     })
 }
 
@@ -1822,9 +1824,12 @@ fn compile_bundle_impl(
     prev_pins_raw: Option<&str>,
 ) -> Result<(NexusA13Bundle, usize, String, String), String> {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    run_on_eval_stack(stack_size, || {
+    match run_on_eval_stack(stack_size, || {
         compile_bundle_impl_inner(modules_in, limits_raw, callbacks, prev_schemas_raw, prev_pins_raw)
-    })
+    }) {
+        Ok(r) => r,
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn compile_bundle_impl_inner(
@@ -2038,9 +2043,12 @@ fn bundle_call_impl(
     callbacks: NexusA13HostCallbacks,
 ) -> (Result<String, String>, NexusA13EvalStats) {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    run_on_eval_stack(stack_size, || {
+    match run_on_eval_stack(stack_size, || {
         bundle_call_impl_inner(bundle, module_name, fn_name, args_json_str, limits_raw, callbacks)
-    })
+    }) {
+        Ok(r) => r,
+        Err(e) => (Err(e.to_string()), NexusA13EvalStats::default()),
+    }
 }
 
 fn bundle_call_impl_inner(
@@ -2128,7 +2136,7 @@ fn bundle_eval_ui_impl(
     sink_ctx: *mut c_void,
 ) -> (Result<(), (String, String, u32, u32)>, NexusA13EvalStats) {
     let stack_size = eval_stack_size_for_heap(ResolvedLimits::from_ffi(&limits_raw).max_heap_bytes);
-    run_on_eval_stack(stack_size, || {
+    match run_on_eval_stack(stack_size, || {
         bundle_eval_ui_impl_inner(
             bundle,
             module_name,
@@ -2139,7 +2147,10 @@ fn bundle_eval_ui_impl(
             bytes_sink,
             sink_ctx,
         )
-    })
+    }) {
+        Ok(r) => r,
+        Err(e) => (Err((e.to_string(), module_name.to_string(), 0, 0)), NexusA13EvalStats::default()),
+    }
 }
 
 fn bundle_eval_ui_impl_inner(
@@ -2926,5 +2937,31 @@ def deep_repr():
             })
             .expect("spawn 1MB thread");
         handle.join().expect("1MB stack thread must not overflow");
+    }
+
+    #[test]
+    fn eval_worker_fails_closed_when_reentrant_borrow_busy() {
+        let mut ran = false;
+        let res = EVAL_WORKER.with(|slot| {
+            let _held = slot.borrow_mut();
+            run_on_eval_stack(8 * 1024 * 1024, || {
+                ran = true;
+                42
+            })
+        });
+        assert_eq!(res, Err("eval worker unavailable"));
+        assert!(!ran, "closure must never fall back to caller stack");
+    }
+
+    #[test]
+    fn eval_worker_fails_closed_when_spawn_fails() {
+        let mut ran = false;
+        // Requesting usize::MAX stack bytes forces thread::Builder::spawn to fail on every OS.
+        let res = run_on_eval_stack(usize::MAX, || {
+            ran = true;
+            42
+        });
+        assert_eq!(res, Err("eval worker unavailable"));
+        assert!(!ran, "closure must never fall back to caller stack when spawn fails");
     }
 }
