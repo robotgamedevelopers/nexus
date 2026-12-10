@@ -93,6 +93,13 @@ std::string read_line_h(const Handle& h) {
 int run_jobs_helper(int argc, char** argv) {
     if (argc < 2) return -1;
     const std::string mode = argv[1];
+    if (mode == "job-secret-leak") {
+        std::printf("auth=Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.fakesig1234567890\n");
+        std::printf("-----BEGIN PRIVATE KEY-----\nMIIFAKEKEYBODYLINE1234567890\n-----END PRIVATE KEY-----\n");
+        std::printf("clean-trailer-flushed");
+        std::fflush(stdout);
+        return 0;
+    }
     if (mode == "wall-wrap" && argc >= 3) {
         nexus::core::platform::SpawnOptions so;
         for (int i = 2; i < argc; ++i) so.argv.push_back(argv[i]);
@@ -657,6 +664,62 @@ void housekeeping_safe_posix_and_bug10() {
 
 }  // namespace
 
+
+void exit_redaction_before_log_ring_and_disk() {
+    phase("exit_redaction_before_log_ring_and_disk (Choke Point 2b)");
+    ManualClock clock(1700090000);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    TagWallEnforcer wall;
+    MemoryJobStore job_store;
+
+    nexus::app::vault::Redactor red;
+    red.add_secret_view("FAKE_DEPLOY_KEY", "mk_fake_vault_literal_secret_99887766");
+
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+
+    const std::string log_path = "work/redacted_job.log";
+    fs::remove(log_path);
+    {
+        JobManager mgr(held, clock, audit, &job_store, &caps, &wall, nullptr, &red);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "secret-leak-job";
+        sp.argv = {self, "job-secret-leak"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 65536;
+        sp.log_file_path = log_path;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+
+        // Also test split-chunk literal secret via append_log!
+        CHECK_OK(mgr.append_log(rec.id, "prefix mk_fake_vault_"));
+        CHECK_OK(mgr.append_log(rec.id, "literal_secret_99887766 suffix_ok\n"));
+
+        while (rec.state == JobState::running) {
+            CHECK_OK(mgr.poll(rec.id, rec));
+        }
+        CHECK(rec.state == JobState::exited);
+
+        const std::string ring_tail = mgr.tail_log(rec.id);
+        std::string disk_bytes;
+        CHECK_OK(nexus::core::platform::read_file(log_path, 65536, disk_bytes));
+
+        for (const std::string& surface : {ring_tail, disk_bytes}) {
+            CHECK(surface.find("fakesig1234567890") == std::string::npos);
+            CHECK(surface.find("MIIFAKEKEYBODYLINE1234567890") == std::string::npos);
+            CHECK(surface.find("mk_fake_vault_literal_secret_99887766") == std::string::npos);
+            CHECK(surface.find("suffix_ok") != std::string::npos);
+            CHECK(surface.find("clean-trailer-flushed") != std::string::npos);
+        }
+    }
+    red.clear();
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -671,6 +734,7 @@ int main(int argc, char** argv) {
 #endif
     audit_append_and_file_persistence();
     walled_job_runner_and_swap_adoption();
+    exit_redaction_before_log_ring_and_disk();
     ended_work_three_step_and_updates();
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
