@@ -202,7 +202,7 @@ if(NEXUS_CORE_MODELS)
     if(oldopen_at EQUAL -1)
         message(FATAL_ERROR "core_link_mut_oldopen: session.cpp no longer has '${oldopen_from}'; plant the old open again")
     endif()
-    string(REPLACE "${oldopen_from}" "return true ? out.save(0, 0)" oldopen_src "${oldopen_src}")
+    string(REPLACE "${oldopen_from}" "return (key_is_new || true) ? out.save(0, 0)" oldopen_src "${oldopen_src}")
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mut_oldopen/session.cpp "${oldopen_src}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/link/session.cpp)
     add_library(core_link_mut_oldopen STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
