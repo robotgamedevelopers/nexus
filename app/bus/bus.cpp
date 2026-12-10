@@ -1106,23 +1106,27 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScr
         // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
         if (fault_ == BusFault::None) {
             if (store_.supports_keyed()) {
-                KeyedSnapshot snap;
-                const Status ls = store_.load_keyed(snap);
-                if (!ls.ok) {
-                    rep.status = ls;
-                    return rep;
-                }
-                const std::string& cache_key = snap.has_meta ? snap.meta_bytes : snap.legacy_bytes;
-                if (!scratch.cached_valid || scratch.cached_version != snap.meta_version ||
-                    scratch.cached_bytes != cache_key) {
-                    const Status ds = decode_keyed_snapshot(snap, scratch.st);
-                    if (!ds.ok) {
-                        rep.status = ds;
+                std::uint64_t peek_ver = 0;
+                if (!scratch.cached_valid || !store_.peek_keyed_version(peek_ver) ||
+                    peek_ver != scratch.cached_version) {
+                    KeyedSnapshot snap;
+                    const Status ls = store_.load_keyed(snap);
+                    if (!ls.ok) {
+                        rep.status = ls;
                         return rep;
                     }
-                    scratch.cached_valid = true;
-                    scratch.cached_version = snap.meta_version;
-                    scratch.cached_bytes.assign(cache_key.data(), cache_key.size());
+                    const std::string& cache_key = snap.has_meta ? snap.meta_bytes : snap.legacy_bytes;
+                    if (!scratch.cached_valid || scratch.cached_version != snap.meta_version ||
+                        scratch.cached_bytes != cache_key) {
+                        const Status ds = decode_keyed_snapshot(snap, scratch.st);
+                        if (!ds.ok) {
+                            rep.status = ds;
+                            return rep;
+                        }
+                        scratch.cached_valid = true;
+                        scratch.cached_version = snap.meta_version;
+                        scratch.cached_bytes.assign(cache_key.data(), cache_key.size());
+                    }
                 }
             } else {
                 const Status ls = store_.load(scratch.raw);

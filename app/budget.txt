@@ -9,16 +9,16 @@
 # Measured baseline on origin/v2 (8213fa89): 67,513 lines in 183 files across 19 directories.
 application 2435
 broker 4029
-bus 4580
+bus 4591
 common 195
 cutover 2114
-drivers 11725
+drivers 11820
 edges 2297
-engine 3298
+engine 3366
 jobs 2677
 migration 5581
 runtime 1245
-starlark 1946
+starlark 2041
 store 3405
 sync 3387
 ui_kit 2658

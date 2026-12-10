@@ -110,6 +110,7 @@ public:
 
     // Optional keyed per-record transactional interface (bus.meta, bus.msg, bus.wake, bus.board).
     virtual bool supports_keyed() const { return false; }
+    virtual bool peek_keyed_version(std::uint64_t& /*out_version*/) const { return false; }
     virtual Status load_keyed(KeyedSnapshot& /*out*/) {
         return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
     }
@@ -150,6 +151,13 @@ public:
     bool supports_keyed() const override {
         std::lock_guard<std::mutex> lock(mu_);
         return !legacy_mode_;
+    }
+
+    bool peek_keyed_version(std::uint64_t& out_version) const override {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (legacy_mode_ || !has_meta_) return false;
+        out_version = meta_version_;
+        return true;
     }
 
     Status load_keyed(KeyedSnapshot& out) override {
