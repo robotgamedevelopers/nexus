@@ -836,11 +836,24 @@ struct Rig {
             CHECK(ids[name] != 0);
         }
     }
+    // Every driver process each session has had, in order: the person's stop ends a session's driver at its first idle
+    // point (the blank slate: Supervisor::retire), and the next prompt starts a fresh one (toDriver reads them all).
+    std::map<sync::SessionId, std::vector<pid_t>> pids;
+    void notePids() {
+        for (const auto& v : hub->state().sessions()) {
+            const pid_t pid = drivers->pid(v->id);
+            auto& seen = pids[v->id];
+            if (pid > 0 && std::find(seen.begin(), seen.end(), pid) == seen.end()) seen.push_back(pid);
+        }
+    }
     void serve() {
         bool changed = false;
+        notePids();
         CHECK(drivers->serve(kNow, &changed));
+        notePids();
         // As the server's pass does after its drivers (server.cpp): what nexus holds goes once it can.
         if (hub->deliverHeld()) CHECK(drivers->serve(kNow, &changed));
+        notePids();
     }
     void runHeld() {
         std::vector<std::function<void()>> work;
@@ -849,6 +862,7 @@ struct Rig {
         serve();
     }
     Host::Proc* proc(const std::string& ai) {
+        notePids();
         const pid_t pid = drivers->pid(ids[ai]);
         return pid > 0 && host.procs.contains(pid) ? &host.procs[pid] : nullptr;
     }
@@ -945,8 +959,11 @@ struct Rig {
     }
     sync::Activity shown(const std::string& ai) { return hub->state().find(ids[ai])->activity; }
     std::string toDriver(const std::string& ai) {
-        Host::Proc* p = proc(ai);
-        return p == nullptr ? std::string() : p->toDriver;
+        notePids();
+        std::string all;
+        for (const pid_t pid : pids[ids[ai]])
+            if (host.procs.contains(pid)) all += host.procs[pid].toDriver;
+        return all;
     }
 };
 
@@ -2788,13 +2805,19 @@ void stopKeepsLiveWorkBlue() {
     CHECK(has(g.askLedger("ada", "declare", "bench on vision", {}, {}, "ssh vision pkill bench"), "Declared own-"));
     std::string why;
     CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
-    blank::stoppedDone(g, "ada", turn);
-    // The harness still reports a background program after the stopped turn: live, at work.
+    // The harness reports a background program while the stopped turn ends: live, at work.
     g.says("ada", driver::ChildAgents{1});
     CHECK(g.hub->stopped("ada"));
     CHECK(g.shown("ada") == sync::Activity::Working);
-    // It ends: grey, and no declaration is left on the ledger.
-    g.says("ada", driver::ChildAgents{0});
+    // The turn's done: what outlives it is stopped, and the driver is ended with its process groups (the harness's own
+    // tasks and timers with it; Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for the
+    // session being stopped, they are cleared on /stop"). Grey once it is gone; no declaration is left on the ledger.
+    const pid_t before = g.drivers->pid(g.ids["ada"]);
+    blank::stoppedDone(g, "ada", turn);
+    CHECK(count(g.toDriver("ada"), blank::stopLine(turn)) == 2);
+    g.serve();
+    g.serve();
+    CHECK(g.drivers->pid(g.ids["ada"]) != before);
     CHECK(g.shown("ada") == sync::Activity::Idle);
     CHECK(g.hub->ownedBy("ada").empty());
     fs::remove_all(root);
