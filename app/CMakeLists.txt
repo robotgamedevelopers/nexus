@@ -231,6 +231,18 @@ if(NEXUS_UNIFIED_ENGINE)
     endif()
 
     if(NEXUS_APP_TESTS)
+        # Two starts under core's own `core app server` share one durable store; no state dir is refused.
+        add_executable(engine_state_dir_test engine/state_dir_test.cpp)
+        target_link_libraries(engine_state_dir_test PRIVATE nexus_core_interface nexus_core_platform)
+        target_compile_options(engine_state_dir_test PRIVATE ${app_warnings})
+        target_compile_definitions(engine_state_dir_test PRIVATE
+            NEXUS_SD_CORE_BIN="$<TARGET_FILE:nexus_core>"
+            NEXUS_SD_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
+            NEXUS_SD_APP_LIB="$<TARGET_FILE:application>")
+        add_dependencies(engine_state_dir_test nexus_core nexus-engine application)
+        add_test(NAME engine_state_dir_test COMMAND engine_state_dir_test)
+        set_tests_properties(engine_state_dir_test PROPERTIES LABELS "unit;functional" TIMEOUT 120)
+
         add_test(NAME nexus_engine_self_check
             COMMAND $<TARGET_FILE:nexus-engine> self-check --ephemeral-state
                 --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
