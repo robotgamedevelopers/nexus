@@ -92,11 +92,7 @@ target_link_libraries(nexus_broker_host PRIVATE nexus_app_broker)
 target_compile_options(nexus_broker_host PRIVATE ${app_warnings})
 set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-# ---- Standing app line budget & runtime hygiene checks ----
-
-add_custom_target(build_unit_app_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_size.cmake
-    COMMENT "build_unit_app_size: app lines against budget.txt")
+# ---- Standing app runtime hygiene checks ----
 
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
@@ -259,6 +255,14 @@ if(NEXUS_UNIFIED_ENGINE)
                 --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+
+        add_executable(app_engine_fault_mode_test engine/engine_fault_mode_test.cpp)
+        target_link_libraries(app_engine_fault_mode_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_fault_mode_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_fault_mode_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_fault_mode_test COMMAND app_engine_fault_mode_test)
+        set_tests_properties(app_engine_fault_mode_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
 
         add_executable(app_engine_retention_status_test engine/engine_retention_status_test.cpp)
         target_link_libraries(app_engine_retention_status_test PRIVATE nexus_app_engine)

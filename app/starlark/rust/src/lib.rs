@@ -456,9 +456,6 @@ impl EvalContext {
         }
         let text = String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
-            if text.starts_with("unknown host capability ") {
-                return Ok(None);
-            }
             anyhow::bail!("{}", text);
         }
         if text.is_empty() {
@@ -549,13 +546,18 @@ fn invoke_vault_secret_ref<'v>(
     Ok(SecretRef::new(handle.to_owned(), scope.to_owned()))
 }
 
+fn path_has_dir(path: &str, dir: &str) -> bool {
+    path.rsplit_once("/")
+        .is_some_and(|(parent, _)| parent.split("/").any(|seg| seg == dir))
+}
+
 #[starlark_module]
 fn register_capabilities(globals: &mut GlobalsBuilder) {
     fn store_get<'v>(key: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         let is_sprint_or_views = {
             let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
-            ctx.current_module.contains("sprint/")
-                || ctx.current_module.contains("views/")
+            path_has_dir(&ctx.current_module, "sprint")
+                || path_has_dir(&ctx.current_module, "views")
                 || key.starts_with("sprint/")
                 || key.starts_with("fleet/")
                 || key.starts_with("mail/")
@@ -567,12 +569,15 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
             let v = {
                 let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
                 if !ctx.is_test_mode {
-                    if let Some(res) = ctx
+                    let res = ctx
                         .try_invoke_custom_host("sprint_store_get", &serde_json::json!({ "key": key }))
                         .map_err(starlark::Error::new_other)?
-                    {
-                        return json_to_starlark(&res, eval.heap(), 0).map_err(starlark::Error::new_other);
-                    }
+                        .ok_or_else(|| {
+                            starlark::Error::new_other(anyhow::anyhow!(
+                                "unknown host capability 'sprint_store_get' (live host has no silent mock fallback)"
+                            ))
+                        })?;
+                    return json_to_starlark(&res, eval.heap(), 0).map_err(starlark::Error::new_other);
                 }
                 match ctx.game_state.sprint_records.get(key) {
                     Some((ver, val)) => serde_json::json!({"exists": true, "version": *ver, "value": val}),

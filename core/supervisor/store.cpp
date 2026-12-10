@@ -280,7 +280,7 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
         if (!is.ok()) return is;
         if (!st.slots_present && !(is = init_survival()).ok()) return is;
     }
-    record::WriteOptions opts; opts.fd_reserve = fd_reserve_;
+    record::WriteOptions opts;
     std::set<std::string> committed_shuns;
     Status s = record::update(root_, [&](record::CoreRecord& cur) {
         record::CoreRecord next = to_core_record(root_, record, &cur);
@@ -324,7 +324,6 @@ Status gc_apps_dir_all(const std::string& root, const std::vector<SupervisorReco
 }
 }  // namespace
 
-Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra) { return gc_apps_dir_all(root, {rec}, keep_extra); }
 
 Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id, bool single_lib) {
     if (single_lib && pkg.server_bytes != pkg.window_bytes) return refuse(Code::invalid, "place application: server and window bytes must match unified library");

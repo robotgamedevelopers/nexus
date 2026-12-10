@@ -489,7 +489,8 @@ Status file_size(const std::string& path, std::uint64_t& size_out) {
     ULARGE_INTEGER sz{}; sz.LowPart = data.nFileSizeLow; sz.HighPart = data.nFileSizeHigh; size_out = sz.QuadPart; return Status{};
 }
 
-Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+namespace internal {
+Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std::uint64_t fail_after_chunks) {
     const std::string call = "preallocate_file " + path;
     auto open_reg = [&](const std::string& p, DWORD acc, DWORD disp, LPSECURITY_ATTRIBUTES sa, Handle& out_h, std::wstring& wp) -> Status {
         if (Status s = file_path(call, p, wp); !s.ok()) return s;
@@ -511,20 +512,32 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
         pos.QuadPart = static_cast<LONGLONG>(off);
         if (!SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN)) return from_last(call + ": seek");
         static constexpr char kZeros[16384]{};
+        std::uint64_t chunks = 0;
         while (off < bytes) {
             const DWORD chunk = static_cast<DWORD>(std::min<std::uint64_t>(bytes - off, sizeof kZeros));
             DWORD wrote = 0;
-            if (!WriteFile(as_handle(file.get()), kZeros, chunk, &wrote, nullptr) || wrote == 0) {
+            const bool injected = fail_after_chunks > 0 && chunks >= fail_after_chunks;
+            if (injected) SetLastError(ERROR_DISK_FULL);
+            if (injected || !WriteFile(as_handle(file.get()), kZeros, chunk, &wrote, nullptr) || wrote == 0) {
                 Status r = from_last(call + ": WriteFile");
+                if (existed && SetFilePointerEx(as_handle(file.get()), cur, nullptr, FILE_BEGIN)) {
+                    (void)SetEndOfFile(as_handle(file.get()));
+                }
                 file.reset();
                 if (!existed) DeleteFileW(wpath.c_str());
                 return r;
             }
             off += wrote;
+            ++chunks;
         }
     }
     if (!FlushFileBuffers(as_handle(file.get()))) return from_last(call + ": FlushFileBuffers");
     return internal::flush_parent(call, wpath);
+}
+}  // namespace internal
+
+Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+    return internal::preallocate_file_until(path, bytes, 0);
 }
 
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
@@ -757,6 +770,7 @@ bool absolute(const std::string& p) {
 Status Process::spawn(const SpawnOptions& options, Process& out) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (!absolute(options.argv[0])) return refuse(Code::invalid, 0, call + ": the program is not an absolute path");
+    if (options.terminal) return refuse(Code::invalid, 0, call + ": a terminal is not wired on Windows yet");
     std::wstring program, line, directory, wide;
     for (const auto& a : options.argv) {
         if (has_nul(a) || !widen(a, wide)) return refuse(Code::invalid, 0, call + ": an argument is not text");
@@ -929,6 +943,8 @@ Status self_path(std::string& out) {
         path.resize(path.size() * 2);
     }
 }
+
+bool is_lifeline_handle(native_handle h) { return h != invalid_handle && GetFileType(as_handle(h)) == FILE_TYPE_PIPE; }
 
 native_handle standard_handle(int which) {
     static const DWORD ids[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
@@ -1116,6 +1132,11 @@ Status Listener::accept(Handle& out) {
     out = std::move(handle_);
     handle_ = std::move(spare_);
     return Status{};
+}
+
+Status Listener::accept_ready(Handle&, bool& got) {
+    got = false;
+    return Status{Code::os, 0, "accept_ready: a waiting accept on a named pipe is not wired into core yet"};
 }
 
 void Listener::close() {
@@ -1398,5 +1419,32 @@ Status DynamicLibrary::symbol(const char* name, void*& out) const {
 }
 
 void DynamicLibrary::close() noexcept { if (h_ != nullptr) { FreeLibrary(static_cast<HMODULE>(h_)); h_ = nullptr; } }
+
+
+Status free_space(const std::string& path, std::uint64_t& bytes) {
+    std::wstring wide;
+    if (!widen(path, wide)) {
+        return refuse(Code::invalid, 0, "free_space " + path + ": not text");
+    }
+    ULARGE_INTEGER avail{};
+    if (!GetDiskFreeSpaceExW(wide.c_str(), &avail, nullptr, nullptr)) {
+        return from_last("free_space " + path);
+    }
+    bytes = static_cast<std::uint64_t>(avail.QuadPart);
+    return Status{};
+}
+
+Status open_terminal(Handle&, Handle&, std::uint16_t, std::uint16_t) {
+    return Status{Code::os, 0, "open_terminal: the Windows pseudoconsole is not wired into core yet"};
+}
+
+Status resize_terminal(const Handle&, std::uint16_t, std::uint16_t) {
+    return Status{Code::os, 0, "resize_terminal: the Windows pseudoconsole is not wired into core yet"};
+}
+
+Status read_terminal(const Handle&, void*, std::size_t, std::size_t& got) {
+    got = 0;
+    return Status{Code::os, 0, "read_terminal: the Windows pseudoconsole is not wired into core yet"};
+}
 
 }  // namespace nexus::core::platform
