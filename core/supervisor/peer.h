@@ -12,11 +12,13 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "boot/boot.h"
+#include "held/held.h"
 #include "interface/interface.h"
 #include "supervisor/supervisor.h"
 #include "window/window.h"
@@ -41,6 +43,8 @@ public:
     void poll_events(std::vector<AppEvent>& out) override;
     bool pair_alive(PairId pair) const override;
     void send_input(PairId pair, const interface::Message& message) override;
+    void set_held(held::Manager* mgr) { held_ = mgr; }
+    Status lend_held_to(PairId pair, held::HeldId id);
 
 private:
     struct Side {
@@ -68,6 +72,9 @@ private:
     void ended(PairId pair, Side& side, int r, const std::string& why, const platform::ExitStatus* known = nullptr);
     void push(PairId pair, int r, AppEvent::Kind kind);
     static void stop(Pair& p);
+    void handle_process_request(PairId pair, Side& side, const interface::ProcessRequest& req);
+    void send_process_notice(PairId pair, Side& side, const interface::ProcessNotice& notice, platform::native_handle h = platform::invalid_handle);
+    void poll_held();
 
     std::string root_;
     window::Presenter& presenter_;
@@ -75,6 +82,9 @@ private:
     std::int64_t beat_every_ms_;
     std::map<PairId, Pair> pairs_;
     std::vector<AppEvent> events_;
+    held::Manager* held_ = nullptr;
+    PairId active_held_pair_ = 0;
+    std::set<std::pair<held::Epoch, held::HeldId>> notified_exits_;
 };
 
 }  // namespace nexus::core::supervisor
