@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -108,7 +110,17 @@ BrokerDirectory sample_directory() {
     d.owner = "glenn";
     d.known_hosts_path = "/var/nexus/known_hosts";
     d.broker_agent_socket = "/var/nexus/agent.sock";
-    d.github_config_dir = "/var/nexus/gh-empty";
+    static const std::string gh_dir = []() {
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::temp_directory_path(ec) / "nexus-broker-test-gh-0700";
+        std::filesystem::remove_all(p, ec);
+        std::filesystem::create_directories(p, ec);
+#if !defined(_WIN32)
+        ::chmod(p.c_str(), 0700);
+#endif
+        return p.string();
+    }();
+    d.github_config_dir = gh_dir;
     d.github_secret_name = "GH_CENTRAL_TOKEN";
     d.known_secret_names = {"API_KEY_DEMO", "BSKY_EMMA", "MOX_EMMA", "DISCORD_EMMA"};
     d.ssh_hosts["vision"] = {"vision", "100.64.0.10", "vision", "", AccessDomain::robotgamedevelopers};
@@ -1281,11 +1293,98 @@ void test_github_floor_h10_all_six_bypasses() {
         CHECK(empty_cfg_runner.specs.empty());
     }
 
-    // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly!
+    // 11. Require -R/--repo for EVERY non-api command (reads included) and refuse --header/-H!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","list"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/pulls","--header","Authorization: Bearer evil"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/pulls","-H","X-Custom: 1"]})"),
+                       is_err);
+    CHECK(is_err);
+    CHECK(runner.specs.empty());
+
+    // 12. GH_CONFIG_DIR privacy (0700, non-symlink) + aliases.yml / extensions refusal!
+    {
+        std::error_code ec;
+        const std::filesystem::path tmp_base = std::filesystem::temp_directory_path(ec) / "nexus-broker-h10-cfg";
+        std::filesystem::remove_all(tmp_base, ec);
+        std::filesystem::create_directories(tmp_base, ec);
+
+        auto run_with_cfg = [&](const std::filesystem::path& cfg_path, RecordingProcessRunner& rr) -> std::string {
+            BrokerConfig c;
+            c.directory = sample_directory();
+            c.directory.github_config_dir = cfg_path.string();
+            c.process_runner = &rr;
+            McpServer s(std::move(c));
+            return extract_text(call_tool_json(s, non_admin, 1, "nexus_github",
+                                               R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+                                is_err);
+        };
+
+#if !defined(_WIN32)
+        // Mode 0755 dir refused
+        const auto loose_dir = tmp_base / "loose";
+        std::filesystem::create_directories(loose_dir, ec);
+        ::chmod(loose_dir.c_str(), 0755);
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(loose_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+        // Symlink dir refused
+        const auto real_dir = tmp_base / "real0700";
+        std::filesystem::create_directories(real_dir, ec);
+        ::chmod(real_dir.c_str(), 0700);
+        const auto link_dir = tmp_base / "link";
+        std::filesystem::create_directory_symlink(real_dir, link_dir, ec);
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(link_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+#endif
+        // aliases.yml with an alias refused
+        const auto alias_dir = tmp_base / "with-alias";
+        std::filesystem::create_directories(alias_dir, ec);
+#if !defined(_WIN32)
+        ::chmod(alias_dir.c_str(), 0700);
+#endif
+        {
+            std::ofstream f(alias_dir / "aliases.yml");
+            f << "pv: pr view\n";
+        }
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(alias_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+
+        // extensions/gh-evil refused
+        const auto ext_dir = tmp_base / "with-ext";
+        std::filesystem::create_directories(ext_dir / "extensions" / "gh-evil", ec);
+#if !defined(_WIN32)
+        ::chmod(ext_dir.c_str(), 0700);
+#endif
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(ext_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+        std::filesystem::remove_all(tmp_base, ec);
+    }
+
+    // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
+    // and gh runs with private 0700 cwd!
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
                                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
                        is_err);
     CHECK(!is_err && runner.specs.size() == 1);
+    CHECK(runner.specs[0].cwd == sample_directory().github_config_dir);
     (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
                                       R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
                        is_err);

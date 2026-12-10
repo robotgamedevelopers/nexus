@@ -674,7 +674,7 @@ bool find_gh_flag(std::string_view cmd0, std::string_view long_flag, char short_
 
     if (cmd0 == "api") {
         static constexpr GhFlagSpec kApiFlags[] = {
-            {"--method", 'X', true}, {"--raw-field", 'f', true}, {"--header", 'H', true},
+            {"--method", 'X', true}, {"--raw-field", 'f', true},
             {"--jq", 'q', true}, {"--template", 't', true}, {"--include", 'i', false},
             {"--paginate", 0, false}, {"--slurp", 0, false}, {"--silent", 0, false}, {"--verbose", 0, false},
         };
@@ -980,6 +980,9 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
         if (!url_repo.empty()) {
             if (!record_repo_target(url_repo, out_repo, repo_err)) return repo_err;
         }
+    }
+    if (out_repo.empty()) {
+        return "SEC-02 REFUSED: -R/--repo (<owner>/<repo>) is required for gh " + cmd0 + " " + cmd1;
     }
     return {};
 }
