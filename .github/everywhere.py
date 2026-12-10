@@ -19,7 +19,8 @@ run again, and it is never read as red and never as passed. The causes:
 The title marker, stable and machine-readable (a merge tool refuses a check whose name has " (not verified: "):
   app-ui-kit-everywhere (not verified: 1 timed out at 2m, 2 did not run)
 A leg the workflow names in OPTIONAL does not decide the verdict, red or not verified: it is listed as optional with its
-result and named in a warning.
+result and named in a warning. To excuse a leg, name its needed job's id in OPTIONAL too: a needed job that did not
+pass is shown only by a required leg, never by an optional one.
 
 Two jobs carry it, since a job's title is fixed before it runs: X-everywhere-legs runs this script and gives its
 state, marker, verdict and summary as outputs (and is red only when the verdict is red); X-everywhere, the check merge
@@ -210,15 +211,19 @@ def judge(own, limit, needs, legs, optional):
         # job id, so it still counts.
         # A needed job whose result is not verified (cancelled, skipped) is already shown by a leg that did not pass,
         # red or not verified: a cancelled job whose step finished red is a red leg, and the marker must not name it
-        # a second time as not verified.
-        legs_kinds = {r["kind"] for r in rows}
+        # a second time as not verified. A required needed job is shown only by a required leg: an optional leg
+        # decides nothing, so it never stands in for one.
+        required_kinds = {r["kind"] for r in rows if not r["optional"]}
+        all_kinds = {r["kind"] for r in rows}
         for nid, need in sorted(needs.items()):
             cls = classify_need((need or {}).get("result"))
-            if cls[1] == PASSED or cls[1] in legs_kinds:
+            opt = is_optional(nid, optional)
+            kinds = all_kinds if opt else required_kinds
+            if cls[1] == PASSED or cls[1] in kinds:
                 continue
-            if cls[1] == UNVERIFIED and RED in legs_kinds:
+            if cls[1] == UNVERIFIED and RED in kinds:
                 continue
-            row(f"{nid} (needed job; no leg of it listed)", cls, is_optional(nid, optional))
+            row(f"{nid} (needed job; no leg of it listed)", cls, opt)
     if not needs:
         row("(no needed job)", ("missing", UNVERIFIED, "missing"), False)
     for p in optional:
