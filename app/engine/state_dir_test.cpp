@@ -125,7 +125,7 @@ std::string start_once(const std::string& home, const std::string& root, const s
 
 void two_starts_share_one_store(const std::string& base) {
     const std::string home = base + "/home", root = home + "/.nexus/core";
-    fs::create_directories(home);
+    fs::create_directories(home + "/.nexus");
     const std::string id = place_app(home, root);
 
     const std::string put = start_once(home, root, id,

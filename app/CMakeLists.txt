@@ -233,7 +233,7 @@ if(NEXUS_UNIFIED_ENGINE)
     if(NEXUS_APP_TESTS)
         # Two starts under core's own `core app server` share one durable store; no state dir is refused.
         add_executable(engine_state_dir_test engine/state_dir_test.cpp)
-        target_link_libraries(engine_state_dir_test PRIVATE nexus_core_interface nexus_core_platform)
+        target_link_libraries(engine_state_dir_test PRIVATE nexus_app_runtime)
         target_compile_options(engine_state_dir_test PRIVATE ${app_warnings})
         target_compile_definitions(engine_state_dir_test PRIVATE
             NEXUS_SD_CORE_BIN="$<TARGET_FILE:nexus_core>"
