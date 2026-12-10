@@ -74,6 +74,8 @@ add_library(nexus_app_migration STATIC
     handover.cpp
 )
 target_include_directories(nexus_app_migration PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
+target_include_directories(nexus_app_migration PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_migration PUBLIC
     nexus_core_supervisor
     nexus_core_crypto
@@ -90,6 +92,8 @@ endif()
 # The same sources with the cutover built in, for the tests that rehearse it, whatever the option says.
 add_library(nexus_app_migration_cutover_on STATIC EXCLUDE_FROM_ALL v1_json.cpp v1_parsers.cpp handover.cpp)
 target_include_directories(nexus_app_migration_cutover_on PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# app/common: header-only helpers shared with the bus, broker and drivers (the AI name rule).
+target_include_directories(nexus_app_migration_cutover_on PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_migration_cutover_on PUBLIC
     nexus_core_supervisor
     nexus_core_crypto
