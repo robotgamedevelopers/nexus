@@ -149,7 +149,6 @@ std::string Redactor::redact(const std::string& input) const {
     }
     structural_scan::StructuralOptions opts;
     opts.pem_label = "[REDACTED:PEM_KEY]";
-    opts.strict_min_len = false;
     return structural_scan::scrub_structural(out, opts);
 }
 

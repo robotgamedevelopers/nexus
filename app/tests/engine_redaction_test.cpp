@@ -526,6 +526,16 @@ int main() {
     test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
     test_driver_turn_stream_redaction();
     test_driver_prompts_metadata_notices_and_cut_seal();
+    // Parity check: vault::Redactor, edges::Redactor, and drivers' structural fallback must agree on borderline ghp_!
+    {
+        const std::string sample = "token=ghp_abc123XYZ end";
+        vault::Redactor vr;
+        const std::string v_out = vr.scrub(sample);
+        CHECK(v_out.find("ghp_abc123XYZ") == std::string::npos);
+        nexus::app::edges::Redactor er;
+        const std::string e_out = er.redact(sample);
+        CHECK(e_out.find("ghp_abc123XYZ") == std::string::npos);
+    }
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }

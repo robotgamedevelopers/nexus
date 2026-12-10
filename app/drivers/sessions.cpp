@@ -181,7 +181,6 @@ private:
     std::string drain(bool final_flush) {
         if (buf_.empty()) return {};
         structural_scan::StructuralOptions opts;
-        opts.strict_min_len = false;
         if (!final_flush) {
             const std::size_t bp = buf_.rfind("-----BEGIN ");
             if (bp != std::string::npos) {
@@ -193,7 +192,10 @@ private:
             }
             std::size_t emit_len = buf_.size();
             std::size_t tail_start = emit_len;
-            while (tail_start > 0 && !is_ws(buf_[tail_start - 1])) --tail_start;
+            auto is_delim = [](char c) noexcept {
+                return is_ws(c) || c == '=' || c == '"' || c == '\'' || c == '(' || c == '[' || c == ',';
+            };
+            while (tail_start > 0 && !is_delim(buf_[tail_start - 1])) --tail_start;
             const std::string_view tail_word(buf_.data() + tail_start, emit_len - tail_start);
             const bool hold_tail = structural_scan::could_be_secret_word(tail_word);
             std::size_t prev_end = tail_start;

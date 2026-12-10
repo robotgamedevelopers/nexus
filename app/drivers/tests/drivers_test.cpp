@@ -966,6 +966,33 @@ void test_no_factory_fallback_scrubs_structural_secrets() {
         CHECK(saw_clean_after_cr);
     }
 
+    // Red-first: Discord token split after its 1st byte ("M" + rest) must NOT leak in streaming fallback!
+    {
+        const std::string disc_tail = "TIzNDU2Nzg5MDEyMzQ1Njc4OTA.abcdef.123456789012345678901234567890";
+        CHECK(mgr->submit_prompt("s-nf", "discord-split").is_ok());
+        proto::Text d1;
+        d1.turn = 3;
+        d1.delta = "tok=M";
+        proto::Text d2;
+        d2.turn = 3;
+        d2.delta = disc_tail + " after_disc_ok";
+        proto::Done dn3;
+        dn3.turn = 3;
+        host.enqueue_stdout_all(proto::encode_driver_message(d1));
+        CHECK(mgr->poll_session("s-nf", 0, 3000ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        host.enqueue_stdout_all(proto::encode_driver_message(dn3));
+        CHECK(mgr->poll_session("s-nf", 0, 3001ULL).is_ok());
+        const auto* snap3 = mgr->session("s-nf");
+        CHECK(snap3 != nullptr);
+        bool saw_after = false;
+        for (const auto& ti : snap3->transcript) {
+            CHECK(ti.text.find(disc_tail) == std::string::npos);
+            if (ti.text.find("after_disc_ok") != std::string::npos) saw_after = true;
+        }
+        CHECK(saw_after);
+    }
+
     std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
 }
 
