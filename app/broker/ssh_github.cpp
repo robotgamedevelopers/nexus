@@ -201,10 +201,17 @@ std::vector<std::string> minimal_safe_env(const std::vector<std::string>& inheri
 
 std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited, const std::string& agent_sock,
                                        const std::vector<std::string>& key_names) {
-    std::vector<std::string> env = minimal_safe_env(inherited);
-    env.push_back("SSH_AUTH_SOCK=" + agent_sock);
-    env.push_back("NEXUS_SSH_VAULT_KEYS=" + join_strings(key_names, ","));
-    return env;
+    std::string path = find_env_val(inherited, "PATH");
+    std::string lang = find_env_val(inherited, "LANG");
+    if (path.empty()) path = "/usr/local/bin:/usr/bin:/bin";
+    if (lang.empty()) lang = "C.UTF-8";
+    return {
+        "PATH=" + path,
+        "HOME=/nonexistent",
+        "LANG=" + lang,
+        "SSH_AUTH_SOCK=" + agent_sock,
+        "NEXUS_SSH_VAULT_KEYS=" + join_strings(key_names, ","),
+    };
 }
 
 std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir) {
@@ -482,7 +489,7 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     spec.argv.push_back(spec.program);
     if (is_scp) spec.argv.emplace_back("-q");
     const std::vector<std::pair<const char*, std::string>> opts = {
-        {"IdentitiesOnly=", "yes"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
+        {"IdentitiesOnly=", "yes"}, {"IdentityFile=", "none"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},

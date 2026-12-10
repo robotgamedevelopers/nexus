@@ -16,8 +16,7 @@ namespace nexus::app::broker {
 
 inline constexpr const char* kPqSshKex = "mlkem768x25519-sha256,sntrup761x25519-sha512";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
-inline constexpr const char* kPqSshHostKeys =
-    "ssh-mldsa44-ed25519,ssh-mldsa65-ed25519,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+inline constexpr const char* kPqSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
 
 struct SshHostEntry {
     std::string host;

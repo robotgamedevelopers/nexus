@@ -1142,6 +1142,96 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 #endif
 }
 
+
+void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "HOME=/Users/fictional-server-user",
+        "SSH_AUTH_SOCK=/tmp/fictional-server-user-agent.sock",
+        "LANG=C.UTF-8",
+    };
+    McpServer srv(std::move(cfg));
+
+    CallerContext caller;
+    caller.ai_name = "emma";
+    caller.owner = "glenn";
+    caller.workspace_org = "robotgamedevelopers";
+    caller.session_id = "sess-h8";
+
+    bool is_err = false;
+    (void)extract_text(call_tool_json(srv, caller, 1, "nexus_ssh",
+                                      R"({"action":"run","host":"vision","command":"true"})"),
+                       is_err);
+    CHECK(!is_err);
+    (void)extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
+                                      R"({"action":"copy_to","host":"vision","path":"/tmp/fictional.txt","remote":"/tmp/out.txt"})"),
+                       is_err);
+    CHECK(!is_err);
+    CHECK(runner.specs.size() == 2);
+
+    // Both ssh and scp must scrub HOME to /nonexistent and pass IdentityFile=none + IdentitiesOnly=yes.
+    for (std::size_t idx = 0; idx < 2; ++idx) {
+        const CommandSpec& sp = runner.specs[idx];
+        bool saw_home_nonexistent = false, saw_server_home = false, saw_identity_none = false;
+        for (const auto& e : sp.env) {
+            if (e == "HOME=/nonexistent") saw_home_nonexistent = true;
+            if (e.find("fictional-server-user") != std::string::npos) saw_server_home = true;
+        }
+        for (const auto& a : sp.argv) {
+            if (a == "IdentityFile=none") saw_identity_none = true;
+        }
+        CHECK(saw_home_nonexistent);
+        CHECK(!saw_server_home);
+        CHECK(saw_identity_none);
+    }
+
+    // verify_pq_ssh_argv must reject argv missing IdentityFile=none.
+    {
+        std::vector<std::string> no_id_none;
+        for (const auto& a : runner.specs[0].argv) {
+            if (a != "IdentityFile=none") no_id_none.push_back(a);
+        }
+        std::string why;
+        CHECK(!verify_pq_ssh_argv(no_id_none, why));
+    }
+
+#if !defined(_WIN32)
+    // Feed the exact generated ssh option list to real /usr/bin/ssh -G to prove OpenSSH accepts
+    // every flag and resolves zero default ~/.ssh/id_* keys.
+    if (::access("/usr/bin/ssh", X_OK) == 0) {
+        CommandSpec check_spec;
+        check_spec.program = "/usr/bin/ssh";
+        check_spec.argv.push_back("/usr/bin/ssh");
+        check_spec.argv.push_back("-G");
+        for (std::size_t i = 1; i < runner.specs[0].argv.size(); ++i) {
+            if (runner.specs[0].argv[i] == "--") break;
+            check_spec.argv.push_back(runner.specs[0].argv[i]);
+        }
+        check_spec.argv.push_back("--");
+        check_spec.argv.push_back("localhost");
+        check_spec.env = runner.specs[0].env;
+
+        HostProcessRunner real_runner;
+        const CommandOutput out = real_runner.run(check_spec, 10, {});
+        CHECK(out.spawn_error.empty());
+        CHECK(out.exit_code == 0);
+        CHECK(out.stdout_text.find("identitiesonly yes\n") != std::string::npos);
+        CHECK(out.stdout_text.find("identityfile none\n") != std::string::npos);
+        CHECK(out.stdout_text.find("identityagent /var/nexus/agent.sock\n") != std::string::npos);
+        CHECK(out.stdout_text.find("/.ssh/id_") == std::string::npos);
+    }
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -1158,5 +1248,6 @@ int main() {
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
+    test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     return check::finish("app_broker_test");
 }

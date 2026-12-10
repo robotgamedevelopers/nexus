@@ -535,8 +535,9 @@ bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
     if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
-        !has_option(argv, "BatchMode=yes") || !has_option(argv, "StrictHostKeyChecking=yes") ||
-        !has_option(argv, "ForwardAgent=no") || !has_option(argv, "ClearAllForwardings=yes")) {
+        !has_option(argv, "IdentityFile=none") || !has_option(argv, "BatchMode=yes") ||
+        !has_option(argv, "StrictHostKeyChecking=yes") || !has_option(argv, "ForwardAgent=no") ||
+        !has_option(argv, "ClearAllForwardings=yes")) {
         why = "PQ-SSH refused: missing mandatory SSH isolation options";
         return false;
     }
@@ -546,6 +547,11 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) 
     }
     if (!has_option(argv, std::string("Ciphers=") + kPqSshCiphers)) {
         why = "PQ-SSH refused: missing 256-bit AEAD SSH Ciphers";
+        return false;
+    }
+    if (!has_option(argv, std::string("HostKeyAlgorithms=") + kPqSshHostKeys) ||
+        !has_option(argv, std::string("PubkeyAcceptedAlgorithms=") + kPqSshHostKeys)) {
+        why = "PQ-SSH refused: missing validated SSH key algorithm constraints";
         return false;
     }
     return true;
