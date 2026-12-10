@@ -398,6 +398,139 @@ bool CapabilityHost::dispatch(
     CustomDispatcher custom_copy;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        // Strict default-deny CapabilitySet allowlist enforced BEFORE custom_dispatcher_ runs:
+        // every permitted capability maps to a policy flag, real engine payload fields are validated,
+        // and test-only mutation hooks or unlisted names are refused and audited (game.md H2).
+        auto deny = [&](std::string msg) -> bool {
+            out = std::move(msg);
+            record_audit_locked(capability, false, out);
+            return false;
+        };
+        auto check_key_str = [&](const std::string& val, bool allow_empty) -> bool {
+            if (allow_empty && val.empty()) return true;
+            std::string kerr;
+            if (!validate_key_locked(val, kerr)) {
+                out = std::move(kerr);
+                record_audit_locked(capability, false, out);
+                return false;
+            }
+            return true;
+        };
+        auto check_key_field = [&](const detail::JsonObject& obj, const char* field, bool allow_empty) -> bool {
+            auto it = obj.find(field);
+            if (it == obj.end()) return true;
+            const std::string* val = it->second.as_string();
+            return val ? check_key_str(*val, allow_empty) : true;
+        };
+        auto check_kind_name = [&](const detail::JsonObject& obj, bool require_name) -> bool {
+            auto kit = obj.find("kind");
+            auto nit = obj.find("name");
+            const std::string* kind = (kit != obj.end()) ? kit->second.as_string() : nullptr;
+            const std::string* name = (nit != obj.end()) ? nit->second.as_string() : nullptr;
+            if (!kind) {
+                return deny(capability + " requires string 'kind'");
+            }
+            if (!check_key_str(*kind, false)) return false;
+            if (!check_key_str(*kind + "/", false)) return false;
+            if (require_name) {
+                if (!name) {
+                    return deny(capability + " requires string 'name'");
+                }
+                if (!check_key_str(*name, false)) return false;
+                if (!check_key_str(*kind + "/" + *name, false)) return false;
+            } else if (nit != obj.end()) {
+                if (!name) {
+                    return deny(capability + " 'name' must be a string");
+                }
+                if (!check_key_str(*name, true)) return false;
+                if (!name->empty() && !check_key_str(*kind + "/" + *name, false)) return false;
+            }
+            return true;
+        };
+
+        if (capability == "store_get" || capability == "sprint_store_get") {
+            if (!policy_.store_get) return deny("capability '" + capability + "' is disabled");
+            if (!check_key_field(*args_obj, "key", false)) return false;
+        } else if (capability == "sprint_store_prefix") {
+            if (!policy_.store_get) return deny("capability 'sprint_store_prefix' is disabled");
+            if (!check_key_field(*args_obj, "prefix", true)) return false;
+        } else if (capability == "host_store_get") {
+            if (!policy_.store_get) return deny("capability 'host_store_get' is disabled");
+            if (!check_key_field(*args_obj, "key", false)) return false;
+            if (!check_kind_name(*args_obj, true)) return false;
+        } else if (capability == "host_store_list") {
+            if (!policy_.store_get) return deny("capability 'host_store_list' is disabled");
+            if (!check_key_field(*args_obj, "prefix", true)) return false;
+            if (!check_kind_name(*args_obj, false)) return false;
+        } else if (capability == "host_store_history") {
+            if (!policy_.store_get) return deny("capability 'host_store_history' is disabled");
+            auto kit = args_obj->find("kind");
+            auto nit = args_obj->find("name");
+            const std::string* kind = (kit != args_obj->end()) ? kit->second.as_string() : nullptr;
+            const std::string* name = (nit != args_obj->end()) ? nit->second.as_string() : nullptr;
+            if (kit != args_obj->end() && !kind) return deny("host_store_history 'kind' must be a string");
+            if (nit != args_obj->end() && !name) return deny("host_store_history 'name' must be a string");
+            if (kind && !kind->empty()) {
+                if (!check_key_str(*kind, false)) return false;
+                if (!check_key_str(*kind + "/", false)) return false;
+            }
+            if (name && !name->empty()) {
+                if (!check_key_str(*name, false)) return false;
+                if (kind && !kind->empty() && !check_key_str(*kind + "/" + *name, false)) return false;
+            }
+        } else if (capability == "store_txn") {
+            if (!policy_.store_txn) return deny("capability 'store_txn' is disabled");
+            if (!check_key_field(*args_obj, "key", false)) return false;
+        } else if (capability == "host_store_commit") {
+            if (!policy_.store_txn) return deny("capability 'host_store_commit' is disabled");
+            auto oit = args_obj->find("ops");
+            const detail::JsonArray* ops = (oit != args_obj->end()) ? oit->second.as_array() : nullptr;
+            if (!ops) return deny("host_store_commit requires array 'ops'");
+            for (const auto& item : *ops) {
+                const auto* io = item.as_object();
+                if (!io) return deny("host_store_commit 'ops' items must be objects");
+                if (!check_kind_name(*io, true)) return false;
+            }
+        } else if (capability == "sprint_store_cas_tx") {
+            if (!policy_.store_txn) return deny("capability 'sprint_store_cas_tx' is disabled");
+            for (const char* map_name : {"expected", "writes"}) {
+                auto mit = args_obj->find(map_name);
+                const detail::JsonObject* mp = (mit != args_obj->end()) ? mit->second.as_object() : nullptr;
+                if (mp) {
+                    for (const auto& kv : *mp) {
+                        if (!check_key_str(kv.first, false)) return false;
+                    }
+                }
+            }
+        } else if (capability == "vault_secret_ref") {
+            if (!policy_.vault_secret_ref) return deny("capability 'vault_secret_ref' is disabled");
+        } else if (capability == "job_request") {
+            if (!policy_.job_request) return deny("capability 'job_request' is disabled");
+            if (!policy_.allowed_job_kinds.empty()) {
+                auto kit = args_obj->find("kind");
+                const std::string* kind = (kit != args_obj->end()) ? kit->second.as_string() : nullptr;
+                if (!kind || kind->empty()) return deny("job_request requires non-empty string 'kind'");
+                if (std::find(policy_.allowed_job_kinds.begin(), policy_.allowed_job_kinds.end(), *kind) ==
+                    policy_.allowed_job_kinds.end()) {
+                    return deny("job kind '" + *kind + "' is not in allowed_job_kinds");
+                }
+            }
+        } else if (capability == "jobs_reserve_claim" || capability == "jobs_reserve_release" ||
+                   capability == "jobs_active_reserves" || capability == "jobs_now_ms" ||
+                   capability == "host_clock_now") {
+            if (!policy_.job_request) return deny("capability '" + capability + "' is disabled");
+        } else if (capability == "bus_send" || capability == "bus_who") {
+            if (!policy_.bus_access) return deny("capability '" + capability + "' is disabled");
+        } else if (capability == "host_has_grant") {
+            if (!policy_.host_grants) return deny("capability 'host_has_grant' is disabled");
+        } else if (capability == "trace_emit") {
+            if (!policy_.trace_emit) return deny("capability 'trace_emit' is disabled");
+        } else if (capability == "config_pin" || capability == "host_fault_mode") {
+            if (!policy_.config_pin) return deny("capability '" + capability + "' is disabled");
+        } else {
+            return deny("capability '" + capability + "' is not permitted by host policy");
+        }
+
         if (!dry_run_) {
             custom_copy = custom_dispatcher_;
         }

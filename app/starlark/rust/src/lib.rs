@@ -391,10 +391,18 @@ impl<'e> BeforeStmtFuncDyn<'e> for StepGuard {
         &mut self,
         _span: FileSpanRef,
         continued: bool,
-        _eval: &mut Evaluator<'v, '_, 'e>,
+        eval: &mut Evaluator<'v, '_, 'e>,
     ) -> starlark::Result<()> {
         if continued {
             return Ok(());
+        }
+        let alloc = eval.heap().allocated_bytes();
+        if alloc > self.limiter.limits.max_heap_bytes {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "heap limit exceeded ({} > {} bytes)",
+                alloc,
+                self.limiter.limits.max_heap_bytes
+            )));
         }
         self.limiter
             .on_step()
@@ -761,6 +769,177 @@ fn register_config_ns(globals: &mut GlobalsBuilder) {
     fn pin<'v>(name: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
         invoke_capability(eval, "config_pin", serde_json::json!({ "name": name }))
     }
+
+}
+
+fn checked_mul_impl<'v>(
+    a: Value<'v>,
+    b: Value<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+) -> starlark::Result<Value<'v>> {
+    let repeat_bytes = |seq: Value<'v>, cnt: Value<'v>| -> Option<usize> {
+        let n_i64 = cnt.unpack_i32().map(|v| v as i64).or_else(|| {
+            if cnt.get_type() == "int" {
+                cnt.to_str().parse::<i64>().ok().or(Some(i64::MAX))
+            } else {
+                None
+            }
+        })?;
+        if n_i64 <= 0 {
+            return Some(0);
+        }
+        let n = n_i64 as usize;
+        if let Some(st) = seq.unpack_str() {
+            return Some(st.len().saturating_mul(n));
+        }
+        if let Some(list) = starlark::values::list::ListRef::from_value(seq) {
+            return Some(list.len().saturating_mul(n).saturating_mul(16));
+        }
+        if let Some(tup) = starlark::values::tuple::TupleRef::from_value(seq) {
+            return Some(tup.len().saturating_mul(n).saturating_mul(16));
+        }
+        None
+    };
+
+    if let Some(needed) = repeat_bytes(a, b).or_else(|| repeat_bytes(b, a)) {
+        let max_heap = EvalContext::from_eval(eval)
+            .map(|c| c.limiter.limits.max_heap_bytes)
+            .unwrap_or(16 * 1024 * 1024);
+        let used = eval.heap().allocated_bytes();
+        if needed > max_heap || used.saturating_add(needed) > max_heap {
+            return Err(starlark::Error::new_other(anyhow::anyhow!(
+                "heap limit exceeded: repeat allocation (~{} bytes) exceeds max_heap_bytes ({} bytes, used {})",
+                needed,
+                max_heap,
+                used
+            )));
+        }
+    }
+    a.mul(b, eval.heap())
+}
+
+#[starlark_module]
+fn register_mul_guard(globals: &mut GlobalsBuilder) {
+    fn nexus_checked_mul<'v>(
+        a: Value<'v>,
+        b: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<Value<'v>> {
+        checked_mul_impl(a, b, eval)
+    }
+
+    fn nexus_checked_imul_index<'v>(
+        container: Value<'v>,
+        key: Value<'v>,
+        rhs: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<NoneType> {
+        let old = container.at(key, eval.heap())?;
+        let next = checked_mul_impl(old, rhs, eval)?;
+        container.set_at(key, next)?;
+        Ok(NoneType)
+    }
+
+    fn nexus_checked_imul_attr<'v>(
+        obj: Value<'v>,
+        field: &str,
+        rhs: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<NoneType> {
+        let old = obj.get_attr_error(field, eval.heap())?;
+        let next = checked_mul_impl(old, rhs, eval)?;
+        obj.set_attr(field, next)?;
+        Ok(NoneType)
+    }
+}
+
+fn collect_imul_edits(
+    stmt: &starlark::syntax::ast::AstStmt,
+    src: &str,
+    edits: &mut Vec<(usize, usize, String)>,
+) {
+    use starlark::syntax::ast::{AssignOp, AssignTargetP, StmtP};
+    if let StmtP::AssignModify(lhs, AssignOp::Multiply, rhs) = &stmt.node {
+        let start = stmt.span.begin().get() as usize;
+        let end = stmt.span.end().get() as usize;
+        let rstart = rhs.span.begin().get() as usize;
+        let rend = rhs.span.end().get() as usize;
+        if end <= src.len() && rend <= src.len() {
+            let rhs_src = &src[rstart..rend];
+            match &lhs.node {
+                AssignTargetP::Identifier(id) => {
+                    let ident = id.node.ident.as_str();
+                    edits.push((
+                        start,
+                        end,
+                        format!("{} = nexus_checked_mul({}, ({}))", ident, ident, rhs_src),
+                    ));
+                }
+                AssignTargetP::Index(box_pair) => {
+                    let (arr, idx) = box_pair.as_ref();
+                    let as_ = arr.span.begin().get() as usize;
+                    let ae = arr.span.end().get() as usize;
+                    let is_ = idx.span.begin().get() as usize;
+                    let ie = idx.span.end().get() as usize;
+                    if ae <= src.len() && ie <= src.len() {
+                        edits.push((
+                            start,
+                            end,
+                            format!(
+                                "nexus_checked_imul_index({}, {}, ({}))",
+                                &src[as_..ae],
+                                &src[is_..ie],
+                                rhs_src
+                            ),
+                        ));
+                    }
+                }
+                AssignTargetP::Dot(obj, field) => {
+                    let os_ = obj.span.begin().get() as usize;
+                    let oe = obj.span.end().get() as usize;
+                    if oe <= src.len() {
+                        edits.push((
+                            start,
+                            end,
+                            format!(
+                                "nexus_checked_imul_attr({}, {:?}, ({}))",
+                                &src[os_..oe],
+                                field.node.as_str(),
+                                rhs_src
+                            ),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    stmt.visit_stmt(|child| collect_imul_edits(child, src, edits));
+}
+
+fn parse_and_guard_mul(
+    name: &str,
+    src: &str,
+    dialect: &Dialect,
+) -> Result<AstModule, String> {
+    let mut ast = AstModule::parse(name, src.to_owned(), dialect)
+        .map_err(|e| format_starlark_error(&e, name))?;
+    let mut edits = Vec::new();
+    collect_imul_edits(ast.statement(), src, &mut edits);
+    if !edits.is_empty() {
+        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut rewritten = src.to_owned();
+        for (start, end, rep) in edits {
+            rewritten.replace_range(start..end, &rep);
+        }
+        ast = AstModule::parse(name, rewritten, dialect)
+            .map_err(|e| format_starlark_error(&e, name))?;
+    }
+    let mut ops = HashMap::new();
+    ops.insert("*".to_owned(), "nexus_checked_mul".to_owned());
+    ast.replace_binary_operators(&ops);
+    Ok(ast)
 }
 
 const MAX_JSON_DEPTH: usize = 64;
@@ -1002,6 +1181,7 @@ fn shared_globals() -> &'static Globals {
         register_secret_ref_type(&mut builder);
         game_builtins::register_game_builtins(&mut builder);
         register_capabilities(&mut builder);
+        register_mul_guard(&mut builder);
         register_safe_str_repr(&mut builder);
         builder.namespace("store", register_store_ns);
         builder.namespace("vault", register_vault_ns);
@@ -1860,8 +2040,7 @@ fn compile_bundle_impl_inner(
             return Err(format!("{}:1:1: duplicate module name '{}'", name, name));
         }
         check_source_stack_safety(name, src)?;
-        let ast = AstModule::parse(name, src.to_owned(), &dialect)
-            .map_err(|e| format_starlark_error(&e, name))?;
+        let ast = parse_and_guard_mul(name, src, &dialect)?;
         names.push(name.to_owned());
         sources.insert(name.to_owned(), src.to_owned());
         parsed.insert(name.to_owned(), ast);
