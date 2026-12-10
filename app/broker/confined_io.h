@@ -1,0 +1,33 @@
+// nexus application, layer A7: file I/O confined beneath a held workspace root, for nexus_ssh copy_to/copy_from.
+//
+// A path check followed by an open by path is a race: any directory below the root can be swapped for a symlink in
+// between (scp may run for many minutes), and O_NOFOLLOW guards only the last name. These calls never open a
+// workspace file by its full path. They open the root, then reach the file from that handle:
+//   Linux        openat2(root_fd, rel, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS); where the
+//                kernel or a seccomp filter refuses openat2, the walk below
+//   POSIX        one component at a time, openat(dir_fd, name, O_DIRECTORY | O_NOFOLLOW) for each directory and
+//                openat(dir_fd, name, O_NOFOLLOW) for the file
+//   Windows      one component at a time from the root, each directory opened as itself (FILE_FLAG_OPEN_REPARSE_POINT,
+//                refused if a reparse point) and held without FILE_SHARE_DELETE, so it cannot be renamed or replaced
+//                until the copy is done
+// The file reached must be a regular file with one link (a hard link could alias a file outside the root). scp
+// itself only ever sees a broker-private staging file; these calls move bytes between it and the workspace.
+#pragma once
+
+#include <string>
+
+namespace nexus::app::broker {
+
+// Copies the regular file at <root>/<rel> into staged_path (created new, 0600). rel is '/'-separated, relative,
+// without '.', '..' or empty components; root is the canonical root the path check matched.
+bool confined_stage_copy_to(const std::string& root, const std::string& rel, const std::string& staged_path,
+                            std::string& why);
+
+// Writes the bytes of staged_path into <root>/<rel>, creating it (0600) or truncating a regular one-link file.
+bool confined_commit_copy_from(const std::string& staged_path, const std::string& root, const std::string& rel,
+                               std::string& why);
+
+// Tests only: skip openat2 on Linux so the component walk is exercised there too.
+void confined_io_force_walk_for_tests(bool on);
+
+}  // namespace nexus::app::broker

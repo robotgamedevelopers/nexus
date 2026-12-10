@@ -379,11 +379,117 @@ bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& 
 #endif
 }
 
+namespace {
+
+// A copy root must be a concrete project or work dir: never a filesystem root, a home dir or the dir of homes, a
+// system tree, a credential dir or .nexus itself (an AI's work dir below .nexus is fine).
+bool ssh_copy_root_too_broad(std::string_view canon) {
+    std::string low = to_lower(canon);
+    while (low.size() > 1 && low.back() == '/') low.pop_back();
+    if (low.empty() || low == "/") return true;
+    if (low.size() <= 3 && low.size() >= 2 && low[1] == ':') return true;  // "c:" or "c:/"
+    for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".git"}) {
+        if (has_path_component(low, comp)) return true;
+    }
+    const std::size_t last = low.find_last_of('/');
+    const std::string_view leaf = std::string_view(low).substr(last == std::string::npos ? 0 : last + 1);
+    if (leaf == ".nexus" || leaf == "vault") return true;
+    for (const char* t : {"/etc", "/private/etc", "/usr", "/bin", "/sbin", "/system", "/library", "/root", "/proc",
+                          "/sys", "/dev", "/boot"}) {
+        if (under_dir_prefix(low, t)) return true;
+    }
+    for (const char* t : {"/users", "/home", "/var", "/private", "/private/var", "/tmp", "/private/tmp", "/volumes"}) {
+        if (low == t) return true;
+    }
+    // A bare home dir (/Users/<x>, /home/<x>, C:/Users/<x>), or a Windows system tree.
+    std::string_view rest = low;
+    if (rest.size() >= 2 && rest[1] == ':') rest.remove_prefix(2);
+    for (std::string_view prefix : {std::string_view("/users/"), std::string_view("/home/")}) {
+        if (rest.rfind(prefix, 0) == 0) {
+            const std::string_view tail = rest.substr(prefix.size());
+            if (tail.empty() || tail.find('/') == std::string_view::npos) return true;
+        }
+    }
+    if (rest == "/users" || under_dir_prefix(rest, "/windows") || under_dir_prefix(rest, "/programdata")) return true;
+    return false;
+}
+
+// The deny floor below a copy root, every component (not just the first match), compared without case.
+bool ssh_copy_rel_forbidden(std::string_view rel) {
+    std::vector<std::string> comps;
+    std::size_t pos = 0;
+    while (pos <= rel.size()) {
+        const std::size_t sep = rel.find_first_of("/\\", pos);
+        comps.push_back(to_lower(rel.substr(pos, sep == std::string_view::npos ? std::string_view::npos : sep - pos)));
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1;
+    }
+    for (std::size_t i = 0; i < comps.size(); ++i) {
+        const std::string& c = comps[i];
+        if (c.empty() || c == "." || c == "..") return true;
+        if (c == ".git" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" || c == ".nexus" ||
+            c == "vault") {
+            return true;
+        }
+        if (c == ".config" && i + 1 < comps.size() && (comps[i + 1] == "nova-bus" || comps[i + 1] == "nova-secrets")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Picks the most specific canonical root holding canon_target and fills out; refuses the root itself as a target.
+bool ssh_copy_place(const std::string& canon_target, const std::vector<std::string>& canon_roots, bool fold_case,
+                    SshCopyLocalTarget& out, std::string& why) {
+    const std::string cmp_target = fold_case ? to_lower(canon_target) : canon_target;
+    const std::string* best = nullptr;
+    for (const std::string& cr : canon_roots) {
+        const std::string cmp_root = fold_case ? to_lower(cr) : cr;
+        if (under_dir_prefix(cmp_target, cmp_root) && (best == nullptr || cr.size() > best->size())) best = &cr;
+    }
+    if (best == nullptr) {
+        why = "SEC REFUSED: nexus_ssh copy local path escapes allowed_workspace_roots";
+        return false;
+    }
+    std::string root = *best;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    if (canon_target.size() <= root.size() + 1) {
+        why = "SEC REFUSED: nexus_ssh copy local path must name a file below its workspace root";
+        return false;
+    }
+    std::string rel = canon_target.substr(root.size() + 1);
+    for (char& c : rel) if (c == '\\') c = '/';
+    if (ssh_copy_rel_forbidden(rel)) {
+        why = "SEC REFUSED: nexus_ssh copy path violates workspace confinement floor";
+        return false;
+    }
+    out.root = std::move(root);
+    out.rel = std::move(rel);
+    out.resolved = canon_target;
+    return true;
+}
+
+}  // namespace
+
+std::vector<std::string> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller) {
+    std::vector<std::string> roots;
+    if (!dir.ai_work_root_base.empty() && valid_ai_token(caller.ai_name) && caller.ai_name != "." &&
+        caller.ai_name.find("..") == std::string::npos) {
+        std::string base = dir.ai_work_root_base;
+        while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+        roots.push_back(base + "/" + caller.ai_name);
+    }
+    for (const std::string& r : dir.allowed_workspace_roots) {
+        if (!r.empty()) roots.push_back(r);
+    }
+    return roots;
+}
+
 bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
-                                  const std::vector<std::string>& allowed_roots,
-                                  std::string& out_resolved_path, std::string& why) {
+                                  const std::vector<std::string>& allowed_roots, SshCopyLocalTarget& out,
+                                  std::string& why) {
     why.clear();
-    out_resolved_path.clear();
+    out = SshCopyLocalTarget{};
     if (allowed_roots.empty()) {
         why = "SEC REFUSED: nexus_ssh copy_to/copy_from requires configured allowed_workspace_roots";
         return false;
@@ -403,30 +509,30 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
         return false;
     }
 
-    auto has_forbidden_segment = [&](const std::string& p) -> bool {
-        if (is_forbidden_cwd_tree(p) || has_path_component(p, ".git") || has_path_component(p, ".ssh")) return true;
-        auto has_sub = [&](const std::string& seg) {
-            const std::size_t pos = p.find(seg);
-            if (pos == std::string::npos) return false;
-            const std::size_t end = pos + seg.size();
-            return end == p.size() || p[end] == '/';
-        };
-        return has_sub("/.config/nova-bus") || has_sub("/.config/nova-secrets") || has_sub("/vault");
-    };
-
 #if !defined(_WIN32)
+    // Roots keep their order (the caller's own first) and stay aligned with allowed_roots: a relative path lands in
+    // the first configured root or is refused, never in whichever root happens to exist.
     std::vector<std::string> canon_roots;
-    for (const std::string& r : allowed_roots) {
+    std::string first_root;
+    for (std::size_t i = 0; i < allowed_roots.size(); ++i) {
+        const std::string& r = allowed_roots[i];
         if (r.empty()) continue;
         char rbuf[PATH_MAX];
-        if (::realpath(r.c_str(), rbuf) != nullptr) canon_roots.emplace_back(rbuf);
+        if (::realpath(r.c_str(), rbuf) == nullptr) continue;
+        struct stat rst {};
+        if (::stat(rbuf, &rst) != 0 || !S_ISDIR(rst.st_mode) || ssh_copy_root_too_broad(rbuf)) continue;
+        if (i == 0) first_root = rbuf;
+        canon_roots.emplace_back(rbuf);
     }
     if (canon_roots.empty()) {
         why = "SEC REFUSED: no valid canonical allowed_workspace_roots for nexus_ssh copy";
         return false;
     }
-    const std::string candidate =
-        (raw_path.front() == '/') ? raw_path : (canon_roots.front() + "/" + raw_path);
+    if (raw_path.front() != '/' && first_root.empty()) {
+        why = "SEC REFUSED: relative nexus_ssh copy path but the caller's own workspace root is unavailable";
+        return false;
+    }
+    const std::string candidate = (raw_path.front() == '/') ? raw_path : (first_root + "/" + raw_path);
 
     std::string canon_target;
     if (is_copy_to) {
@@ -465,24 +571,7 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
         }
         canon_target = std::string(pbuf) + "/" + fname;
     }
-
-    if (has_forbidden_segment(canon_target)) {
-        why = "SEC REFUSED: nexus_ssh copy path violates workspace confinement floor";
-        return false;
-    }
-    bool inside = false;
-    for (const std::string& cr : canon_roots) {
-        if (under_dir_prefix(canon_target, cr)) {
-            inside = true;
-            break;
-        }
-    }
-    if (!inside) {
-        why = "SEC REFUSED: nexus_ssh copy local path escapes allowed_workspace_roots";
-        return false;
-    }
-    out_resolved_path = std::move(canon_target);
-    return true;
+    return ssh_copy_place(canon_target, canon_roots, false, out, why);
 #else
     auto norm_win = [](std::string p) -> std::string {
         for (char& c : p) if (c == '\\') c = '/';
@@ -527,9 +616,13 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
     };
 
     std::vector<std::string> canon_roots;
-    for (const std::string& r : allowed_roots) {
+    std::string first_root;
+    for (std::size_t i = 0; i < allowed_roots.size(); ++i) {
+        const std::string& r = allowed_roots[i];
         std::string cr;
-        if (!r.empty() && canon_existing(r, true, cr)) canon_roots.push_back(std::move(cr));
+        if (r.empty() || !canon_existing(r, true, cr) || ssh_copy_root_too_broad(cr)) continue;
+        if (i == 0) first_root = cr;
+        canon_roots.push_back(std::move(cr));
     }
     if (canon_roots.empty()) {
         why = "SEC REFUSED: no valid canonical allowed_workspace_roots for nexus_ssh copy";
@@ -537,7 +630,11 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
     }
     const std::string norm_raw = norm_win(raw_path);
     const bool is_abs = (norm_raw.size() >= 2 && norm_raw[1] == ':') || norm_raw.rfind("//", 0) == 0;
-    const std::string candidate = is_abs ? norm_raw : (canon_roots.front() + "/" + norm_raw);
+    if (!is_abs && first_root.empty()) {
+        why = "SEC REFUSED: relative nexus_ssh copy path but the caller's own workspace root is unavailable";
+        return false;
+    }
+    const std::string candidate = is_abs ? norm_raw : (first_root + "/" + norm_raw);
 
     std::string canon_target;
     if (is_copy_to) {
@@ -559,7 +656,8 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
         }
         const std::string parent = candidate.substr(0, slash);
         const std::string fname = candidate.substr(slash + 1);
-        if (fname.empty() || fname == "." || fname == ".." || fname == ".git") {
+        if (fname.empty() || fname == "." || fname == ".." || fname == ".git" ||
+            fname.find(':') != std::string::npos) {
             why = "SEC REFUSED: invalid copy_from destination filename";
             return false;
         }
@@ -570,25 +668,7 @@ bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
         }
         canon_target = canon_parent + "/" + fname;
     }
-
-    if (has_forbidden_segment(canon_target)) {
-        why = "SEC REFUSED: nexus_ssh copy path violates workspace confinement floor";
-        return false;
-    }
-    const std::string low_target = to_lower(canon_target);
-    bool inside = false;
-    for (const std::string& cr : canon_roots) {
-        if (under_dir_prefix(low_target, to_lower(cr))) {
-            inside = true;
-            break;
-        }
-    }
-    if (!inside) {
-        why = "SEC REFUSED: nexus_ssh copy local path escapes allowed_workspace_roots";
-        return false;
-    }
-    out_resolved_path = std::move(canon_target);
-    return true;
+    return ssh_copy_place(canon_target, canon_roots, true, out, why);
 #endif
 }
 

@@ -873,7 +873,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
     if (!cfg_.repo_root.empty()) bcfg.directory.allowed_workspace_roots.push_back(cfg_.repo_root);
-    if (!cfg_.state_dir.empty()) bcfg.directory.allowed_workspace_roots.push_back(cfg_.state_dir + "/work");
+    // nexus_ssh copy: each AI's own root is <state_dir>/work/<ai> (the broker appends the caller's name), never the
+    // shared work/ that holds every AI's dir; repo_root stays a shared root.
+    bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
     bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
