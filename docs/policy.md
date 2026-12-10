@@ -1188,9 +1188,29 @@ person's runs after a stop until the person types again; the window's held (unse
 stop never clears, compacts or resets the conversation's context. Another AI's messages and wakes stay held, not dropped
 (`sync::keptByStop` and `kStopHoldsPeerMail` in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
 stop (Command-W) says `archive` to a server whose Hello names `stop-blank` and stops that session's turn alone, so
-closing one tab of several still stops no AI. Models: `BlankSlateEmpty` and `BlankSlateGoesGrey` in models/StopGrey.tla
-and `StopClearsQueue` in models/TurnStop.tla, with a reversed witness for each thing the blank slate clears and for the
-plain stop as it was.
+closing one tab of several still stops no AI. The harness's own tasks and timers go too (Glenn, 2026-12-10: "If the AI
+has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop"): what a
+harness keeps in its own process (Claude Code's session crons, `/loop` wakeups, background Bash and Monitor tasks and
+sub-agents; Codex's, Grok's, Muse's and Antigravity's own) ends with that process, so the stop ends the session's driver
+at its first idle point (`Supervisor::retire`, `endAfterStop_`: at once when idle, else at the stopped turn's done), its
+leftover process groups with it, and the next prompt starts a fresh one with `--resume` of the same harness session, so
+the context survives (`supervisor_unit_blank_slate_ends_the_harness`, `ais_functional_stop`; models/StopGrey.tla
+`htimer`, witness `WStopGreyHarnessTimerFires`). The restart keeps nexus's transcript and the harness's session id
+(`--resume`); whether each harness reloads its full history or a compacted one, and what happens when the id is lost (a
+new session, which the driver reports), is per harness and is checked only through fakes (Johnny's review of #1301).
+What would outlive the process is refused before it is made: Claude Code's durable crons (`CronCreate` with `durable:
+true`, kept in the project's `.claude/scheduled_tasks.json`) and `RemoteTrigger` (run on Anthropic's side), by the
+Claude driver's hook (`drivers/claude/src/later-work.ts`); a session cron or nexus's own timers do the same work and the
+stop clears them. A goal is stopped too (Glenn, 2026-12-10: "It means stop everything. The only thing not done is
+clearing the context."): it is standing work that keeps the AI going. Nexus shows no goal and sends no reminder, and a
+native one is cleared in the harness by its own `/goal clear` (Codex's marked as a goal command, Claude's and Grok's as
+the typed prompt), recorded by the stop and sent right before the person's next prompt, as its own command, once the AI
+is no longer stopped: never while it is stopped (no turn opens for it, and the pip goes grey), never ahead of another
+AI's message or a wake; what the harness says of it is no reply, and a restart keeps it pending (`kPendingGoalClear`;
+the coordinator, 2026-12-10). The transcript keeps the record that a goal was set; the person can set it again
+(`Hub::blankSlate`, `Supervisor::blankSlate`; `supervisor_unit_blank_slate_clears_the_goal`, `server_unit_notes`
+`stopClearsTheGoal`). Models: `BlankSlateEmpty` and `BlankSlateGoesGrey` in models/StopGrey.tla and `StopClearsQueue` in
+models/TurnStop.tla, with a reversed witness for each thing the blank slate clears and for the plain stop as it was.
 
 Stay stopped. Glenn, 2026-12-09 evening ET: "When I go /stop I want everything to end. No timers. Don't wake up unless I talk to
 you. Also, I don't want other AIs to wake up that AI on messaging. I want to be able to say -- stop this AI now." /

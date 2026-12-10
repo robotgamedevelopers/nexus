@@ -3625,6 +3625,11 @@ void testStopDropsWakes() {
         const Output stopOut = blank ? kept->blankSlate(kStart + 2) : kept->stop(kStart + 2);
         CHECK(written(stopOut) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
         CHECK(!kept->wakeHeld());
+        // The blank slate also ends the harness at once, idle as it is (blank_slate_ends_the_harness).
+        if (blank) {
+            CHECK(ended(*kept, stopOut));
+            kept->exited("exited with status 0", kStart + 2);
+        }
         wall = 1796090500ull * 1000;
         kept->message(Busy{false}, kStart + 3);
         const Output tick = kept->tick(kStart + 4);
@@ -3632,7 +3637,11 @@ void testStopDropsWakes() {
         CHECK(kept->state().openTurn == 0 && !kept->wakeHeld());
         CHECK(kept->shownActivity() == sync::Activity::Idle);
         stopped = false;
-        const Output back = kept->prompt("back", kStart + 5);
+        Output back = kept->prompt("back", kStart + 5);
+        if (blank) {
+            CHECK(kinds(back) == std::vector<Kind>{Kind::Start});
+            back = kept->message(Hello{1, "h"}, kStart + 6);
+        }
         CHECK(kept->state().openTurn == 2);
         std::vector<std::string> prompts;
         for (const ServerMessage& m : written(back))
@@ -3767,10 +3776,15 @@ void testBlankSlateDropsGivenBackSteers() {
     }));
     CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
     CHECK(s.queue().empty());
+    // The harness is ended at the stopped turn's done (blank_slate_ends_the_harness).
+    CHECK(ended(s, o));
+    s.exited("exited with status 0", kStart + 5);
     CHECK(s.shownActivity() == sync::Activity::Idle);
-    // The person types again: their words alone open the turn; bo's message follows it.
+    // The person types again: their words alone open the turn, in a fresh harness; bo's message follows it.
     stopped = false;
     o = s.prompt("fresh", kStart + 6);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    o = s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 7);
     std::vector<std::string> prompts;
     for (const ServerMessage& m : written(o))
         if (const auto* send = std::get_if<driver::Send>(&m)) prompts.push_back(send->prompt);
@@ -3795,6 +3809,80 @@ void testBlankSlateKeepsPeerMessagesWhole() {
     stopped = true;
     s.blankSlate(kStart + 3);
     CHECK(s.state().waiting == std::vector<std::string>{note});
+}
+
+// The harness's own later work (Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for the
+// session being stopped, they are cleared on /stop"; "It means stop everything. The only thing not done is clearing
+// the context."): what a harness schedules or keeps running in its own process (Claude Code's session crons, /loop
+// wakeups, background tasks; the rpc harnesses' own) ends with that process. So the blank slate ends the driver at its
+// first idle point, quietly (no failed start, no notice), and the next prompt starts a fresh one with --resume of the
+// same harness session: the context survives. Idle at the stop: ended at once. Working: ended at the stopped turn's
+// done. A prompt the person typed after the stop goes to the fresh driver, never the old one. Nothing to end with no
+// driver running.
+void testBlankSlateEndsTheHarness() {
+    bool stopped = false;
+    Config c = config();
+    c.stopped = [&stopped] { return stopped; };
+    const auto session = [&](Supervisor& s) {
+        s.prompt("one", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Session{"s-1"}, kStart + 2);
+    };
+    // Idle.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        session(s);
+        s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(s.phase() == Phase::Idle);
+        stopped = true;
+        o = s.blankSlate(kStart + 4);
+        CHECK(ended(s, o) && s.retiring() && o.effects.empty());
+        o = s.exited("exited with status 0", kStart + 5);
+        CHECK(s.phase() == Phase::None && s.failedStarts() == 0 && o.commands.empty());
+        stopped = false;
+        o = s.prompt("two", kStart + 6);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        CHECK(hasArgs(o, {"--resume", "s-1"}));
+        o = s.message(Hello{1, "h"}, kStart + 7);
+        CHECK(sends(o, 2, "two"));
+    }
+    // Working: the stopped turn's done ends it; the person's prompt typed meanwhile waits for the fresh driver.
+    {
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        session(s);
+        stopped = true;
+        o = s.blankSlate(kStart + 3);
+        CHECK(written(o) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
+        CHECK(s.phase() == Phase::Stopping);
+        stopped = false;
+        s.prompt("after", kStart + 4);
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        CHECK(ended(s, o) && s.retiring());
+        CHECK(written(o).empty());                       // nothing written to the old harness
+        o = s.exited("exited with status 0", kStart + 6);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        CHECK(hasArgs(o, {"--resume", "s-1"}));
+        o = s.message(Hello{1, "h"}, kStart + 7);
+        CHECK(sends(o, 2, "after"));
+    }
+    // No driver: nothing to end; the next start is as ever.
+    {
+        sync::DriverState known;
+        known.session = "s-1";
+        known.sessionAccount = "";
+        Output o;
+        Supervisor s(c, known, kStart, &o);
+        stopped = true;
+        o = s.blankSlate(kStart + 1);
+        CHECK(o.commands.empty() && s.phase() == Phase::None);
+        stopped = false;
+        o = s.prompt("x", kStart + 2);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start} && hasArgs(o, {"--resume", "s-1"}));
+        o = s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(sends(o, 1, "x"));                         // a fresh harness is never ended for an old stop
+    }
 }
 
 // The person's prompt leads after a stop (#1272: "Their prompt goes first and the held messages and wakes come after
@@ -3823,6 +3911,10 @@ void testPersonLeadsAfterStop() {
         stopped = false;
         s.prompt("me first", kStart + 4);
         o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        // The stop ends the driver at the done (blank_slate_ends_the_harness); the fresh one takes the person's first.
+        CHECK(ended(s, o));
+        s.exited("exited with status 0", kStart + 5);
+        o = s.message(Hello{1, "h"}, kStart + 6);
         CHECK(sentPrompt(o) == "me first");
         CHECK(s.state().waiting == std::vector<std::string>{note});
     }
@@ -3836,15 +3928,125 @@ void testPersonLeadsAfterStop() {
         s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
         stopped = true;
         s.blankSlate(kStart + 2);
+        s.exited("exited with status 0", kStart + 2);   // ended at once, idle (blank_slate_ends_the_harness)
         s.bus(note, kStart + 3);                // held: the AI is stopped
         CHECK(s.state().waiting == std::vector<std::string>{note});
         stopped = false;
         // The hub ended the stop; the person's prompt is still on its way, and the drivers' sync of the slot comes first.
         o = s.configure(c.command, c.cwd, c.configured, kStart + 4);
         CHECK(sentPrompt(o).empty());
+        // A fresh driver started for what waits says hello: it is given nothing until the person's prompt.
+        if (s.phase() == Phase::Starting) o = s.message(Hello{1, "h"}, kStart + 4);
+        CHECK(sentPrompt(o).empty());
         o = s.prompt("me first", kStart + 5);
+        if (s.phase() == Phase::Starting) o = s.message(Hello{1, "h"}, kStart + 6);
         CHECK(sentPrompt(o) == "me first");
     }
+}
+
+// The stop clears a native goal in the harness, and opens no turn for it (the coordinator's ruling of 2026-12-10,
+// against Glenn's "It means stop everything." and stay-stopped): the stop only records the clear, first in what waits,
+// where it survives a restart. It goes to the harness right before the person's next prompt, as its own command, with
+// nothing put before it (marked as a goal command for Codex, the typed /goal clear for Claude and Grok), and what the
+// harness says of it is not a reply. It never goes while the AI is stopped, nor ahead of another AI's message or a wake.
+void testBlankSlateClearsTheGoal() {
+    bool stopped = false;
+    Config c = config();
+    c.maxEntryBytes = 100;
+    c.stopped = [&stopped] { return stopped; };
+    const auto sent = [](const Output& o) {
+        std::vector<std::pair<std::string, bool>> out;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) out.emplace_back(send->prompt, send->goalCommand);
+        return out;
+    };
+    const auto replies = [](const Output& o) {
+        std::size_t n = 0;
+        for (const Effect& e : o.effects) n += e.what == What::Reply ? 1 : 0;
+        return n;
+    };
+    const std::string note = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    for (const bool codex : {false, true}) {
+        // A turn open at the stop: no turn opens for the clear, the driver ends at idle, the pip goes grey.
+        stopped = false;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        stopped = true;
+        o = s.blankSlate(kStart + 2, "/goal clear", codex);
+        CHECK(sent(o).empty());
+        o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(sent(o).empty() && ended(s, o));
+        s.exited("exited with status 0", kStart + 4);
+        o = s.tick(kStart + 5);
+        CHECK(o.commands.empty() && s.state().openTurn == 0);
+        CHECK(s.shownActivity() == sync::Activity::Idle);
+        // Another AI's message after the stop, once the stop has ended elsewhere: it goes, the clear does not.
+        s.bus(note, kStart + 6);
+        stopped = false;
+        o = s.stoppedSeen(kStart + 7);
+        if (s.phase() == Phase::Starting) o = s.message(Hello{1, "h"}, kStart + 8);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{note, false}}));
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 9);
+        CHECK(sent(o).empty());
+        // The person's next prompt: the clear first, its words not a reply, then the prompt.
+        o = s.prompt("next", kStart + 10);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", codex}}));
+        o = s.message(Text{3, "Goal cleared."}, kStart + 11);
+        o = s.message(TextEnd{3}, kStart + 11);
+        CHECK(replies(o) == 0);
+        o = s.message(Done{3, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 12);
+        CHECK(replies(o) == 0);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"next", false}}));
+        o = s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 13);
+        CHECK(sent(o).empty());                                     // exactly one clear
+    }
+    // A restart between the stop and the prompt: the pending clear is in the stored state, and still goes first.
+    {
+        stopped = true;
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.blankSlate(kStart + 1, "/goal clear", false);
+        const sync::DriverState stored = s.state();
+        Supervisor again(c, stored, kStart + 2, &o);
+        o = again.tick(kStart + 3);
+        CHECK(o.commands.empty());
+        stopped = false;
+        o = again.prompt("hello", kStart + 4);
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+        o = again.message(Hello{1, "h"}, kStart + 5);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", false}}));
+        o = again.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"hello", false}}));
+    }
+}
+
+// The person's prompt is never stranded (#1272), a pending goal clear notwithstanding: the stop flag still on when it
+// comes (the hub could not end the stop: a failed store write), the person's prompt makes the clear and then itself
+// deliverable at once, in that order. It is what ends the stop.
+void testPersonPromptWhileStoppedWithGoalClear() {
+    Config c = config();
+    c.maxEntryBytes = 100;
+    c.stopped = [] { return true; };            // forced on: the store did not take the stop's end
+    const auto sent = [](const Output& o) {
+        std::vector<std::string> out;
+        for (const ServerMessage& m : written(o))
+            if (const auto* send = std::get_if<driver::Send>(&m)) out.push_back(send->prompt);
+        return out;
+    };
+    sync::DriverState pending;
+    pending.waiting = {std::string(kPendingGoalClear) + "/goal clear"};
+    Output o;
+    Supervisor s(c, pending, kStart, &o);
+    CHECK(o.commands.empty());
+    o = s.prompt("hello", kStart + 1);
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    o = s.message(Hello{1, "h"}, kStart + 2);
+    CHECK((sent(o) == std::vector<std::string>{"/goal clear"}));
+    o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+    CHECK((sent(o) == std::vector<std::string>{"hello"}));
+    CHECK(s.state().waiting.empty());
 }
 
 void testCreditsSwitch() {
@@ -5111,6 +5313,9 @@ const Group kGroups[] = {
     {"blank_slate_drops_given_back_steers", testBlankSlateDropsGivenBackSteers},
     {"blank_slate_keeps_peer_messages_whole", testBlankSlateKeepsPeerMessagesWhole},
     {"person_leads_after_stop", testPersonLeadsAfterStop},
+    {"blank_slate_ends_the_harness", testBlankSlateEndsTheHarness},
+    {"blank_slate_clears_the_goal", testBlankSlateClearsTheGoal},
+    {"person_prompt_while_stopped_with_goal_clear", testPersonPromptWhileStoppedWithGoalClear},
     {"settings", testSettings},
     {"account", testAccount},
     {"place", testPlace},

@@ -111,9 +111,10 @@ public:
         return {SessionChange{nullptr, {}, d}};
     }
     const MemoryStore* store = nullptr;
-    std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state) override {
+    std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state,
+                                          const std::string& clearGoal) override {
         if (faulty_) return {};
-        return Responder::blankSlate(id, queued, state);
+        return Responder::blankSlate(id, queued, state, clearGoal);
     }
     std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) override {
         why.clear();

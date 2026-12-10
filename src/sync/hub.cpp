@@ -54,7 +54,8 @@ DriverState blankDriverState(const DriverState& state) {
     return out;
 }
 
-std::vector<SessionChange> Responder::blankSlate(SessionId id, std::size_t queued, const DriverState& state) {
+std::vector<SessionChange> Responder::blankSlate(SessionId id, std::size_t queued, const DriverState& state,
+                                                const std::string&) {
     auto changes = stop(id);
     changes.insert(changes.end(), queued, takeQueued());
     if (DriverState after = blankDriverState(state); !(after == state)) changes.push_back({nullptr, {}, std::move(after)});
@@ -5857,13 +5858,30 @@ void Hub::markFresh(SessionId id) {
         logQuiet(id, std::string(), "its fresh start was not kept: " + failed);
 }
 
-std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::string& record) {
+std::size_t Hub::blankSession(SessionId id, const std::string& ai, const std::string& record, bool stopGoal) {
     const StoredSession* s = store_.find(id);
     if (s == nullptr) return 0;
     const std::size_t queued = s->queue.size();
     std::vector<SessionChange> changes;
+    // The goal, stopped too by the person's stop (`stopGoal`; the coordinator's ruling of 2026-12-10, against Glenn's "It
+    // means stop everything. The only thing not done is clearing the context."): standing work that keeps the AI going.
+    // Nexus shows none and sends no reminder; a native one, which the harness holds (goalNextMs 0), is cleared in the
+    // harness by its own command. The transcript keeps the record that it was set; the person can set it again.
+    std::string clearGoal;
+    if (stopGoal && !s->info.goal.empty()) {
+        if (s->info.goalNextMs == 0 && responder_ != nullptr) {
+            const std::string native = responder_->nativeGoal(id, s->info);
+            if (!native.empty()) clearGoal = native + " clear";
+        }
+        auto info = s->info;
+        logGoal("stopped by the person's stop", id, ai, info.goal.size());
+        info.goal.clear();
+        info.goalNextMs = 0;
+        changes.push_back(infoChange(std::move(info)));
+    }
     if (responder_ != nullptr) {
-        changes = responder_->blankSlate(id, queued, s->driver);
+        auto more = responder_->blankSlate(id, queued, s->driver, clearGoal);
+        changes.insert(changes.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
     } else {
         changes.insert(changes.end(), queued, takeQueued());
         if (DriverState after = blankDriverState(s->driver); !(after == s->driver))
@@ -5888,7 +5906,7 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
         if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai && !mergePass(id))
             sessions.push_back(id);
     std::size_t queued = 0;
-    for (const SessionId id : sessions) queued += blankSession(id, ai);
+    for (const SessionId id : sessions) queued += blankSession(id, ai, {}, true);
     // Its declarations, every one: released as the AI's own release does (counter 2).
     std::vector<std::string> held;
     for (const auto& [key, count] : store_.appliedFrom(ownPrefix(ai)))

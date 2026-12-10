@@ -337,6 +337,34 @@ void test('a stop mid-turn interrupts the query; its result closes the turn as s
     assert.deepEqual(host.harness.calls, ['interrupt']);
 });
 
+// Context survives a stop (Glenn, 2026-12-10: "It means stop everything. The only thing not done is clearing the
+// context."): the server ends the stopped driver (Supervisor::retire after the blank slate) and starts a fresh one with
+// --resume of the session the stopped one reported. The fresh harness resumes that session, and the first prompt after
+// the stop goes to it. The fake keeps no transcript of its own: that the resumed session holds the earlier turn is the
+// SDK's resume, which the fake cannot show; what it shows is the same session id, and the prompt reaching it.
+void test('context survives a stop: the fresh driver resumes the stopped one\'s session, and the next prompt goes there', async () => {
+    const { host, driver } = await started();
+    driver.feed(line({ kind: 'send', turn: 2, prompt: 'Remember the word ochre.' }));
+    await settle();
+    host.harness.emit(...openText(S, 'm1', 'Noted'));
+    driver.feed(line({ kind: 'stop', turn: 2 }));
+    await settle();
+    host.harness.emit(blockStop(S), result(S, { subtype: 'error_during_execution' }));
+    await settle();
+    assert.ok(host.take().some((m) => m.kind === 'done' && m.outcome === 'stopped'));
+    assert.ok(host.harness.prompts.some((p) => p.includes('Remember the word ochre.')));
+    // The fresh driver, as the server starts it for the next prompt.
+    const fresh = new TestHost();
+    const next = new Driver(fresh, { account: 'main', cwd: '/work', resume: S, settingSources: [] });
+    next.start();
+    await settle();
+    assert.equal(fresh.harness.start.resume, S);
+    assert.ok(fresh.take().some((m) => m.kind === 'session' && m.id === S));
+    next.feed(line({ kind: 'send', turn: 3, prompt: 'Which word was it?' }));
+    await settle();
+    assert.ok(fresh.harness.prompts.some((p) => p.includes('Which word was it?')));
+});
+
 void test('the next prompt waits for the interrupt to answer, so it never lands in the next turn', async () => {
     const { host, driver } = await started();
     let answer: () => void = () => undefined;

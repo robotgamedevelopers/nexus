@@ -834,6 +834,10 @@ bool Supervisor::mailHeld() const {
     return config_.presence && config_.presence() == sync::Duty::Off;
 }
 
+bool Supervisor::pendingClear() const {
+    return !state_.waiting.empty() && state_.waiting.front().starts_with(kPendingGoalClear);
+}
+
 bool Supervisor::stoppedNow() const {
     return config_.stopped && !sync::opensByItself(config_.stopped());
 }
@@ -843,8 +847,10 @@ bool Supervisor::deliverable() const {
     // the stopped turn (take), goes; a continuation, a wake, another AI's message and the server's own prompt wait.
     if (stoppedNow()) return personNext_ && !state_.waiting.empty() && state_.continuationPrompt.empty();
     if (!state_.continuationPrompt.empty()) return true;
-    if (!mailHeld()) return !state_.waiting.empty();
-    return std::any_of(state_.waiting.begin(), state_.waiting.end(),
+    // The blank slate's goal clear goes only with the person's prompt behind it: alone, it is nothing to deliver.
+    const bool clearWaits = pendingClear() && !clearWithPerson_;
+    if (!mailHeld()) return state_.waiting.size() > (clearWaits ? 1u : 0u);
+    return std::any_of(state_.waiting.begin() + (clearWaits ? 1 : 0), state_.waiting.end(),
                        [](const std::string& p) { return !sync::busPrompt(p); });
 }
 
@@ -894,9 +900,15 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             lastStopped_ = false;
         }
         // The person's prompt is never left behind a stop that still holds (the hub could not end it): it goes first,
-        // and opens its turn (deliverable, personNext_); what is held stays held behind it, nothing dropped.
+        // and opens its turn (deliverable, personNext_); what is held stays held behind it, nothing dropped. A pending
+        // goal clear (kPendingGoalClear) goes right before it: theirs stands right behind the clear and lets it go, the
+        // clear and then their prompt deliverable at once, the stop flag on or not (writeNext passes personNext_ on).
         const bool stillStopped = person && stoppedNow();
         if (stillStopped && state_.openTurn == 0) at = 0;
+        if (person && pendingClear()) {
+            at = 1;
+            clearWithPerson_ = true;
+        }
         for (auto& pos : state_.waitingGoals)
             if (pos >= at) ++pos;
         if (goalCommand) {
@@ -910,7 +922,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
             if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
         state_.waiting.insert(state_.waiting.begin() + static_cast<std::ptrdiff_t>(at), text);
-        if (stillStopped && at == 0) personNext_ = true;
+        if (stillStopped && (at == 0 || (at == 1 && clearWithPerson_))) personNext_ = true;
         out_.durable = true;
         if (held_) {
             held_ = false;
@@ -1049,7 +1061,7 @@ Output Supervisor::stop(Millis now) {
     return finish();
 }
 
-Output Supervisor::blankSlate(Millis now) {
+Output Supervisor::blankSlate(Millis now, const std::string& clearGoal, bool markGoal) {
     lastNow_ = now;
     // The person's queue, every prompt of it: a take each, so the store's queue empties in the same step.
     if (const std::size_t queued = queue_.size(); queued != 0) {
@@ -1067,7 +1079,7 @@ Output Supervisor::blankSlate(Millis now) {
             // Another AI's: a bus message, or a command another AI sent (admitted raw, peerWaiting_).
             const bool peer = sync::busPrompt(state_.waiting[i]) ||
                 std::find(peerWaiting_.begin(), peerWaiting_.end(), state_.waiting[i]) != peerWaiting_.end();
-            if (!sync::keptByStop(peer)) continue;
+            if (!sync::keptByStop(peer) && !state_.waiting[i].starts_with(kPendingGoalClear)) continue;
             if (std::find(state_.waitingGoals.begin(), state_.waitingGoals.end(), i) != state_.waitingGoals.end())
                 goals.push_back(kept.size());
             // A copy: when every prompt is kept, the waiting list stays as it is, and must still hold them (a move here
@@ -1102,6 +1114,24 @@ Output Supervisor::blankSlate(Millis now) {
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
     }
+    // The harness's own later work (Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for
+    // the session being stopped, they are cleared on /stop"; "It means stop everything. The only thing not done is
+    // clearing the context."): what a harness schedules or keeps running in its process (Claude Code's session crons,
+    // its /loop wakeups and background tasks; the rpc harnesses' own) ends with that process. So the driver is ended
+    // at its first idle point (now, or the stopped turn's done: retire), its leftover process groups with it
+    // (Drivers::endTree), and the next prompt starts a fresh one with --resume: the conversation's context is kept.
+    // No driver running, nothing to end. A harness that cannot resume never gets here: every driver takes --resume.
+    endAfterStop_ = phase_ != Phase::None && phase_ != Phase::Ending;
+    // The harness's native goal, cleared in the harness: its clear command waits first, a goal command of its own.
+    // Recorded only: no turn opens for it while the AI is stopped; it goes before the person's next prompt (writeNext).
+    if (!clearGoal.empty() && !pendingClear()) {
+        for (auto& pos : state_.waitingGoals) ++pos;
+        if (markGoal) state_.waitingGoals.insert(state_.waitingGoals.begin(), 0);
+        state_.waiting.insert(state_.waiting.begin(), std::string(kPendingGoalClear) + clearGoal);
+        clearWithPerson_ = false;
+        out_.durable = true;
+    }
+    retire(now);
     return finish();
 }
 
@@ -1471,6 +1501,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
     } else if (open == 0 || turnOf(message) != open) {
         end(brokeProtocol("wrote " + kindOf(message) + " for turn " + std::to_string(turnOf(message)) + (open == 0
             ? std::string(" with no turn open") : " while turn " + std::to_string(open) + " is open")), now);
+    } else if (open == silentTurn_ && (std::holds_alternative<Text>(message) || std::holds_alternative<TextEnd>(message) ||
+                                       std::holds_alternative<Tool>(message))) {
+        // What the harness says of the blank slate's goal clear ("Goal cleared.") is no reply of the AI's.
     } else if (const Text* t = std::get_if<Text>(&message)) {
         const bool hasNonSpace = std::any_of(t->delta.begin(), t->delta.end(), [](char c) {
             return c != ' ' && c != '\t' && c != '\n' && c != '\r';
@@ -2137,6 +2170,7 @@ void Supervisor::startDriver(Millis now) {
     childModels_.clear();
     childEfforts_.clear();
     harnessBusy_ = false;
+    endAfterStop_ = false;      // a fresh harness: nothing of the stopped one's is left in it
     ending_.clear();
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner
     // cannot be attributed after an earlier account switch. Seed a fresh session from the Nexus transcript.
@@ -2271,6 +2305,20 @@ void Supervisor::writeNext() {
     if (lastStopped_ && !stoppedNow()) {
         return;
     }
+    // The blank slate's goal clear, with no person's prompt behind it: what else waits goes past it (another AI's
+    // message, a wake), and the clear stays first, for the person's next prompt.
+    if (pendingClear() && !clearWithPerson_) {
+        const std::string clear = std::move(state_.waiting.front());
+        state_.waiting.erase(state_.waiting.begin());
+        const bool marked = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
+        if (marked) state_.waitingGoals.erase(state_.waitingGoals.begin());
+        for (auto& pos : state_.waitingGoals) --pos;
+        writeNext();
+        for (auto& pos : state_.waitingGoals) ++pos;
+        if (marked) state_.waitingGoals.insert(state_.waitingGoals.begin(), 0);
+        state_.waiting.insert(state_.waiting.begin(), clear);
+        return;
+    }
     // Off duty: other AIs' messages wait here; the oldest prompt that is not one (the person's, a system prompt) goes
     // ahead of them (models/Ledger.tla NoneWhileOff, PersonAlwaysGoes).
     if (state_.continuationPrompt.empty() && mailHeld() && sync::busPrompt(state_.waiting.front())) {
@@ -2283,6 +2331,8 @@ void Supervisor::writeNext() {
     }
     const std::uint64_t turn = state_.nextTurn;
     bool wake = false;
+    bool clearTurn = false;
+    bool clearMarked = false;
     // The session's model and effort, where the driver's differ: it applies them from this send on. retire() has
     // ended a driver whose field the session has put back to the harness's default, which this line cannot say, so
     // each field written is one the session has. The hub keeps a setting short and printable, so the line encodes.
@@ -2309,11 +2359,22 @@ void Supervisor::writeNext() {
         peerTurn_ = false;
     } else {
         state_.goalTurn = !state_.waitingGoals.empty() && state_.waitingGoals.front() == 0;
+        // The blank slate's goal clear, before the person's prompt: as the person's typed /goal goes, nothing put
+        // before it; marked as a goal command where it was so recorded (Codex's).
+        clearTurn = pendingClear();
+        clearMarked = state_.goalTurn;
+        if (clearTurn) state_.goalTurn = true;
         if (!state_.goalTurn && state_.summary && config_.summarize) {
             prefix = config_.summarize(state_.waiting.front());
         }
         openPrompt_ = std::move(state_.waiting.front());
         popWaiting();
+        if (clearTurn) {
+            openPrompt_.erase(0, kPendingGoalClear.size());
+            // The person's prompt it went with is first now: it goes next, stopped or not (deliverable).
+            personNext_ = std::exchange(clearWithPerson_, false);
+            silentTurn_ = turn;
+        }
         // A turn another AI's message opens is peer talk; any other (the person's, a goal's, a wake, a recovery's) is
         // not (models/PeerTalk.tla Open).
         const auto peer = std::find(peerWaiting_.begin(), peerWaiting_.end(), openPrompt_);
@@ -2365,7 +2426,7 @@ void Supervisor::writeNext() {
     driver::Send send =
         notesOnly ? sendOf(turn, notes.substr(notesStart)) : sendOf(turn, prefix + openPrompt_ + notes);
     send.wake = wake && prefix.empty() && notes.empty() && !state_.goalTurn;
-    send.goalCommand = state_.goalTurn;
+    send.goalCommand = state_.goalTurn && (!clearTurn || clearMarked);
     // Peer talk, as the server decided it (PeerTalk.tla Open): the driver need not read it from the prompt's words, which
     // a return summary or a notice before them hides (rough edge 27, 2026-12-08: Antigravity's silent peer turns).
     send.peer = peerTurn_ && !send.wake && !send.goalCommand;
@@ -2507,6 +2568,12 @@ void Supervisor::take() {
 // AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
 // reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
+    if (phase_ == Phase::Idle && std::exchange(endAfterStop_, false)) {
+        retiring_ = true;
+        ending_ = "ended after the person's stop, to clear its harness's own tasks and timers";
+        endQuietly(now);
+        return;
+    }
     const bool changedIdentity = driverEmail_ != expectedEmail(config_.command);
     const bool cleared = (!driverModel_.empty() && config_.model.empty()) ||
         (!driverEffort_.empty() && config_.effort.empty());

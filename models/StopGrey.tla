@@ -38,7 +38,13 @@
 (* taken in (Supervisor::written_): given back at the turn's end they     *)
 (* open the next one (Finish), but the blank slate drops them with the    *)
 (* queue (Supervisor::giveBack of the blank slate's turn; dropped here at *)
-(* the stop, which the person's acting alone can follow).                 *)
+(* the stop, which the person's acting alone can follow). `htimer` is a   *)
+(* timer or task the harness keeps in its own process (Glenn, 2026-12-10: *)
+(* "If the AI has any tasks or timers set in their own harness for the    *)
+(* session being stopped, they are cleared on /stop"): it fires a turn by *)
+(* itself, whatever nexus holds (HarnessFires), so the blank slate ends   *)
+(* the harness's process (Supervisor::retire), and with it the timer; the *)
+(* next prompt resumes the session (its context is not modelled here).    *)
 (*                                                                         *)
 (* Fault, one bug each, for its reversed witness (witnesses/WStopGrey...):   *)
 (*   "oldHoldsBlue"     the code before this change: a declaration of a   *)
@@ -74,6 +80,10 @@
 (*   "blankKeepsAgents" sub-agents of a session at rest left: BlankSlateEmpty *)
 (*   "blankKeepsSteer"  the person's words written into the stopped turn  *)
 (*                      kept, given back as the next turn: BlankSlateEmpty *)
+(*   "blankKeepsHarnessTimer" the harness's own timer (a Claude Code cron, *)
+(*                      a /loop wakeup) kept through the stop, which      *)
+(*                      fires a turn of the harness's own while the AI is *)
+(*                      stopped: NoTurnWhileStopped, BlankSlateEmpty      *)
 (*   "plainStopKeepsQueue" the plain stop before 2026-12-10: the session   *)
 (*                      on screen only, its queue kept, which opened the   *)
 (*                      next turn while the AI was stopped:                *)
@@ -138,19 +148,19 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS S, Fault, MaxMail
+CONSTANTS S, Fault, MaxMail, HarnessTimers
 
 ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
-                  "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue",
+                  "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue", "blankKeepsHarnessTimer",
                   "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
                   "peerGivenBackOpens"} /\
-       S # {} /\ MaxMail \in Nat
+       S # {} /\ MaxMail \in Nat /\ HarnessTimers \in BOOLEAN
 
 VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-          psteer
+          psteer, htimer
 
 vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-          psteer>>
+          psteer, htimer>>
 
 \* The messages waiting in each session of `f`, summed over T.
 RECURSIVE Sum(_, _)
@@ -171,6 +181,7 @@ TypeOK ==
     /\ queue \in [S -> BOOLEAN] /\ blank \in BOOLEAN
     /\ mail \in [S -> 0..MaxMail] /\ pending \in 0..MaxMail
     /\ stoppedAI \in BOOLEAN /\ out \in BOOLEAN /\ steered \in [S -> BOOLEAN] /\ psteer \in [S -> BOOLEAN]
+    /\ htimer \in [S -> BOOLEAN]
 
 Init ==
     /\ turn = [s \in S |-> "none"] /\ agents = [s \in S |-> FALSE] /\ wake = [s \in S |-> FALSE]
@@ -180,6 +191,7 @@ Init ==
     /\ queue = [s \in S |-> FALSE] /\ blank = FALSE
     /\ mail = [s \in S |-> 0] /\ pending = 0
     /\ stoppedAI = FALSE /\ out = FALSE /\ steered = [s \in S |-> FALSE] /\ psteer = [s \in S |-> FALSE]
+    /\ htimer = [s \in S |-> FALSE]
 
 \* Work that runs in session s: its turn (open, or being stopped), its sub-agents or background programs. Always shown.
 LiveRun(s) == turn[s] # "none" \/ agents[s]
@@ -253,7 +265,7 @@ Sweep(s) ==
     /\ cur' = [cur EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-                   psteer>>
+                   psteer, htimer>>
 
 \* Only the AI's release takes a declaration off the ledger (docs/coming-back.md), besides the blank slate.
 Release(s) ==
@@ -282,7 +294,7 @@ Finish(s) ==
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ psteer' = [psteer EXCEPT ![s] = FALSE]
     /\ GiveBack(s)
-    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank, pending>>
+    /\ UNCHANGED <<agents, wake, cur, old, stopped, stopAllAsked, blank, pending, htimer>>
 
 AgentEnds(s) ==
     /\ agents[s]
@@ -327,7 +339,7 @@ StopDone(s) ==
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ psteer' = [psteer EXCEPT ![s] = FALSE]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
-    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank, stoppedAI, out>>
+    /\ UNCHANGED <<wake, cur, old, job, stopAllAsked, blank, stoppedAI, out, htimer>>
 
 \* The blank slate's own part, one server action for every caller (Hub::blankSlate): the AI's queued prompts and the
 \* person's words written into its turns dropped, its self-wakes cancelled, its declarations dropped, of every
@@ -335,6 +347,8 @@ StopDone(s) ==
 BlankSlate ==
     /\ queue' = IF Fault = "blankKeepsQueue" THEN queue ELSE [s \in S |-> FALSE]
     /\ psteer' = IF Fault = "blankKeepsSteer" THEN psteer ELSE [s \in S |-> FALSE]
+    \* The harness's process ended at its first idle point (Supervisor::retire), and its own timers with it.
+    /\ htimer' = IF Fault = "blankKeepsHarnessTimer" THEN htimer ELSE [s \in S |-> FALSE]
     \* "selfWakeFires" and "declHoldsBlue" keep theirs too, as the plain stop did before 2026-12-10: else nothing is left
     \* for their bug to fire or to show.
     /\ wake' = IF Fault \in {"blankKeepsWake", "selfWakeFires"} THEN wake ELSE [s \in S |-> FALSE]
@@ -360,7 +374,7 @@ Stop(shown) ==
     IF Fault = "plainStopKeepsQueue"
     THEN /\ StopOne(shown)
          /\ stoppedAI' = TRUE
-         /\ UNCHANGED <<queue, wake, cur, old, stopAllAsked, blank, psteer>>
+         /\ UNCHANGED <<queue, wake, cur, old, stopAllAsked, blank, psteer, htimer>>
     ELSE StopEvery(shown)
 
 \* The person closed every session tab of the AI (Command-W or /close on each, the last one leaving the AI none
@@ -389,6 +403,7 @@ Clear(s) ==
     /\ stopped' = [stopped EXCEPT ![s] = TRUE]
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ psteer' = [psteer EXCEPT ![s] = FALSE]
+    /\ htimer' = [htimer EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<wake, stopAllAsked, blank>>
 
 \* Another AI's message: it waits for the session's next turn (the AI available), or, while the AI is stopped, is held
@@ -398,7 +413,7 @@ MailSent(s) ==
     /\ mail' = [mail EXCEPT ![s] = mail[s] + 1]
     /\ pending' = pending + 1
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
-    /\ UNCHANGED psteer
+    /\ UNCHANGED <<psteer, htimer>>
 
 \* What waits opens the session's next turn and is given: never while the AI is stopped.
 MailOpens(s) ==
@@ -411,7 +426,7 @@ MailOpens(s) ==
     /\ stopAllAsked' = FALSE
     /\ blank' = FALSE
     /\ UNCHANGED <<agents, wake, cur, old, job, queue, stoppedAI, out, steered>>
-    /\ UNCHANGED psteer
+    /\ UNCHANGED <<psteer, htimer>>
 
 \* What waits is given into a turn that runs (or the one after it): once the person's prompt has ended the stop.
 MailGiven(s) ==
@@ -419,7 +434,7 @@ MailGiven(s) ==
     /\ mail' = [mail EXCEPT ![s] = 0]
     /\ pending' = pending - mail[s]
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
-    /\ UNCHANGED psteer
+    /\ UNCHANGED <<psteer, htimer>>
 
 \* Another AI's message written into the turn that runs (Supervisor::bus, steered): not yet taken in.
 MailSteer(s) ==
@@ -427,7 +442,7 @@ MailSteer(s) ==
     /\ mail' = [mail EXCEPT ![s] = mail[s] - 1]
     /\ steered' = [steered EXCEPT ![s] = TRUE]
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, pending, stoppedAI, out>>
-    /\ UNCHANGED psteer
+    /\ UNCHANGED <<psteer, htimer>>
 
 \* The harness takes it in at a tool boundary: given.
 TakeIn(s) ==
@@ -435,7 +450,7 @@ TakeIn(s) ==
     /\ steered' = [steered EXCEPT ![s] = FALSE]
     /\ pending' = pending - 1
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, stoppedAI, out>>
-    /\ UNCHANGED psteer
+    /\ UNCHANGED <<psteer, htimer>>
 
 \* The person writes into the turn that runs (Supervisor::steer): their words, not yet taken in. The person acting, as a
 \* prompt is.
@@ -454,6 +469,24 @@ PersonTakeIn(s) ==
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out,
                    steered>>
 
+\* The AI sets a timer or task in its harness's own process (CronCreate, a /loop wakeup) during a turn. Only where the
+\* cfg says HarnessTimers (StopGrey.cfg and its witness): the liveness and mail cfgs, which check the rest, stay in the
+\* 60 s cap without it.
+SetHarnessTimer(s) ==
+    /\ HarnessTimers /\ turn[s] = "open" /\ ~htimer[s]
+    /\ htimer' = [htimer EXCEPT ![s] = TRUE]
+    /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out,
+                   steered, psteer>>
+
+\* It fires: the harness begins a turn of its own, which nexus's hold does not reach (the harness does not know it).
+HarnessFires(s) ==
+    /\ htimer[s] /\ turn[s] = "none"
+    /\ turn' = [turn EXCEPT ![s] = "open"]
+    /\ htimer' = [htimer EXCEPT ![s] = FALSE]
+    /\ stopped' = [stopped EXCEPT ![s] = FALSE]
+    /\ stopAllAsked' = FALSE
+    /\ UNCHANGED <<agents, wake, cur, old, job, queue, blank, mail, pending, stoppedAI, out, steered, psteer>>
+
 \* The account runs out of credits, or has them again. Out of credits opens and holds no turn here: it only changes
 \* what the pip shows of what is pending (OutOfCredits.tla has the rest).
 Credits ==
@@ -463,17 +496,19 @@ Credits ==
 Next ==
     \/ \E s \in S:
         \/ /\ \/ Prompt(s) \/ Queue(s) \/ WakeFires(s)
-           /\ UNCHANGED <<job, mail, pending, out, steered, psteer>>
+           /\ UNCHANGED <<job, mail, pending, out, steered, psteer, htimer>>
         \/ Stop(s) /\ UNCHANGED <<job, mail, pending, out, steered>>
-        \/ /\ \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ AgentEnds(s) \/ Clear(s)
-           /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered>>
+        \/ /\ \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ AgentEnds(s)
+           /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered, htimer>>
+        \/ Clear(s) /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered>>
         \/ /\ \/ Finish(s) \/ StopDone(s)
            /\ UNCHANGED <<job, out, stoppedAI>>
-        \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending, out, stoppedAI, steered, psteer>>
+        \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending, out, stoppedAI, steered, psteer, htimer>>
         \/ MailSent(s) \/ MailOpens(s) \/ MailGiven(s) \/ MailSteer(s) \/ TakeIn(s)
-        \/ PersonSteer(s) \/ PersonTakeIn(s)
+        \/ (PersonSteer(s) \/ PersonTakeIn(s)) /\ UNCHANGED htimer
+        \/ SetHarnessTimer(s) \/ HarnessFires(s)
     \/ CloseEvery /\ UNCHANGED <<job, out>>
-    \/ Credits /\ UNCHANGED psteer
+    \/ Credits /\ UNCHANGED <<psteer, htimer>>
 
 Spec == Init /\ [][Next]_vars
 
@@ -504,7 +539,7 @@ StopAllEndsEvery == stopAllAsked => \A s \in S: turn[s] # "open"
 \* queued prompts"), so this is also what StopKeepsQueue was, turned around.
 BlankSlateEmpty ==
     blank => \A s \in S:
-        /\ ~queue[s] /\ ~psteer[s] /\ ~wake[s] /\ ~cur[s] /\ ~old[s]
+        /\ ~queue[s] /\ ~psteer[s] /\ ~htimer[s] /\ ~wake[s] /\ ~cur[s] /\ ~old[s]
         /\ turn[s] # "open"
         /\ turn[s] = "none" => (~agents[s] /\ ~Blue(s))
 

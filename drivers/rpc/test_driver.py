@@ -1758,6 +1758,38 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(event["outcome"], "stopped")
                 self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
 
+    def test_context_survives_a_stop(self):
+        # Glenn, 2026-12-10: "It means stop everything. The only thing not done is clearing the context." The server ends
+        # the stopped driver (Supervisor::retire after the blank slate) and starts a fresh one with --resume of the
+        # session the stopped one reported. Each harness's fresh process reopens that session by its own resume
+        # (Codex thread/resume, Grok and Antigravity session/load, Muse session/resume), the history it gives back holds
+        # the earlier turn, and the first prompt after the stop is answered there.
+        reopen = {"codex": "thread/resume", "grok": "session/load", "antigravity": "session/load", "muse": "session/resume"}
+        for h in HARNESSES:
+            with self.subTest(h=h), tempfile.TemporaryDirectory() as root:
+                with self.driver(h, root=root) as (p, home):
+                    self.send(p, "send", turn=1, prompt="hold")
+                    while (event := self.read(p))["kind"] != "session":
+                        self.assertNotIn(event["kind"], {"done", "error"}, event)
+                    session = event["id"]
+                    deadline = time.monotonic() + 10      # the harness has taken the prompt in: the turn is under way
+                    while not (home / "sent").exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue((home / "sent").exists())
+                    self.send(p, "stop", turn=1)
+                    while (event := self.read(p))["kind"] != "done":
+                        pass
+                    self.assertEqual(event["outcome"], "stopped")
+                with self.driver(h, "--resume", session, root=root) as (p, home):
+                    self.assertEqual(self.reply(p, 2)[-1]["outcome"], "ok")
+                    resumes = [json.loads(line) for line in (home / "resumes.jsonl").read_text().splitlines()]
+                    reopened = [r for r in resumes if r["id"] == session]
+                    self.assertTrue(reopened, resumes)
+                    self.assertEqual(reopened[-1]["method"], reopen[h])
+                    self.assertIn("hold", reopened[-1]["history"])
+                    prompts = [json.loads(line)["prompt"] for line in (home / "transcript.jsonl").read_text().splitlines()]
+                    self.assertEqual(prompts[-1], "Example?")
+
     def test_stop_ends_a_tool_command_in_its_own_group(self):
         # The failure this guards: a stop ended the turn, but a shell command the harness ran in a process group of
         # its own (as Codex runs one) went on after the harness was killed.

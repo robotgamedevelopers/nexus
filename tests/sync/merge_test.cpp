@@ -306,9 +306,10 @@ public:
     void sent(SessionId, bool) override {}
     void configured(SessionId, const SessionInfo&) override {}
     void closed(SessionId id) override { closedIds.push_back(id); }
-    std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state) override {
+    std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state,
+                                          const std::string& clearGoal) override {
         blanked.push_back(id);
-        return Responder::blankSlate(id, queued, state);
+        return Responder::blankSlate(id, queued, state, clearGoal);
     }
     std::vector<std::pair<SessionId, std::string>> sends, queues;
     std::vector<SessionId> closedIds, blanked, stops;

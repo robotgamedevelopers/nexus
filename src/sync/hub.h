@@ -318,7 +318,9 @@ public:
     // `queued` prompts (the store's queue) dropped, and what waits for its driver dropped but another AI's message
     // (blankDriverState), committed the same way. Responder::stop() alone keeps the queue (an archive's own stop of
     // its session's turn, kArchiveClose); the person's Stop never comes to it bare, but goes through Hub::blankSlate.
-    virtual std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state);
+    // `clearGoal`: the harness's own command that clears its native goal, when it holds one (nativeGoal + " clear").
+    virtual std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state,
+                                                  const std::string& clearGoal = {});
     // The blank slate's wakes: every wake AI `ai` set for itself, one-shot or repeating, cancelled (sync::
     // cancelSelfWakes); how many. None for a responder that keeps no wakes.
     virtual std::size_t cancelSelfWakes(const std::string& ai) {
@@ -635,8 +637,9 @@ public:
     // turn, its child agents, its background work), its queue dropped, what waits for its driver dropped but another
     // AI's message; how many queued prompts it dropped (none when its step was not stored). blankSlate runs it on each open session of the AI; /merge on
     // each busy session it archives (docs/merge.md; Glenn, 2026-12-10: "Yes it should stop."), `record` (its stop
-    // record, hub_merge.cpp) kept in the same step.
-    std::size_t blankSession(SessionId id, const std::string& ai, const std::string& record = {});
+    // record, hub_merge.cpp) kept in the same step. `stopGoal`: the person's stop (blankSlate) stops the session's goal
+    // too, in nexus and in the harness.
+    std::size_t blankSession(SessionId id, const std::string& ai, const std::string& record = {}, bool stopGoal = false);
     // Stay stopped (sync/stop_rule.h; models/StopGrey.tla stoppedAI; Glenn, 2026-12-09 evening ET: "When I go /stop I
     // want everything to end. No timers. Don't wake up unless I talk to you. Also, I don't want other AIs to wake up
     // that AI on messaging." / "stay stopped."). Whether AI `ai` is stopped: from the person's stop (Command-Escape,
