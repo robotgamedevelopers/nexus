@@ -5,7 +5,11 @@
 #include "tests/walk.h"
 
 #include <sstream>
+#include <filesystem>
 #include <string>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include <vector>
 
 namespace {
@@ -141,7 +145,16 @@ int main(int argc, char** argv) {
     dir.owner = "glenn";
     dir.known_hosts_path = "/tmp/nexus-known-hosts";
     dir.broker_agent_socket = "/tmp/nexus-agent.sock";
-    dir.github_config_dir = "/tmp/nexus-gh";
+    {
+        std::error_code ec;
+        const auto p = std::filesystem::temp_directory_path(ec) / "nexus-broker-walk-gh-0700";
+        std::filesystem::remove_all(p, ec);
+        std::filesystem::create_directories(p, ec);
+#if !defined(_WIN32)
+        ::chmod(p.c_str(), 0700);
+#endif
+        dir.github_config_dir = p.string();
+    }
     dir.known_secret_names = {"SECRET_WALK"};
     dir.github_write_repos["emma"].insert("robotgamedevelopers/docs");
     dir.ssh_hosts["vision"] = {"vision", "10.0.0.2", "vision", "", AccessDomain::robotgamedevelopers};
