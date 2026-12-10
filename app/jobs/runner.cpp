@@ -1,6 +1,24 @@
 #include "jobs/jobs.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
+#endif
 #include <fstream>
 #include <sstream>
 
@@ -17,12 +35,148 @@ const char* ended_outcome_name(EndedOutcome outcome) {
     return "unknown";
 }
 
+bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept {
+    out = 0;
+    if (pid <= 1) return false;
+#if defined(_WIN32)
+    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) return false;
+    FILETIME ct{}, et{}, kt{}, ut{};
+    const BOOL ok = ::GetProcessTimes(h, &ct, &et, &kt, &ut);
+    ::CloseHandle(h);
+    if (!ok) return false;
+    out = (static_cast<std::uint64_t>(ct.dwHighDateTime) << 32) | static_cast<std::uint64_t>(ct.dwLowDateTime);
+    return out != 0;
+#elif defined(__APPLE__)
+    struct proc_bsdinfo info{};
+    const int n = ::proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0, &info, static_cast<int>(sizeof(info)));
+    if (n != static_cast<int>(sizeof(info))) return false;
+    out = static_cast<std::uint64_t>(info.pbi_start_tvsec) * 1000000ULL +
+          static_cast<std::uint64_t>(info.pbi_start_tvusec);
+    return out != 0;
+#elif defined(__linux__)
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    if (!in) return false;
+    std::string line;
+    std::getline(in, line);
+    const std::size_t rparen = line.rfind(')');
+    if (rparen == std::string::npos || rparen + 2 >= line.size()) return false;
+    std::istringstream iss(line.substr(rparen + 2));
+    std::string tok;
+    // After ") ", token 0 is field 3 (state); field 22 (starttime) is token 19.
+    for (int i = 0; i <= 19; ++i) {
+        if (!(iss >> tok)) return false;
+    }
+    char* end = nullptr;
+    const unsigned long long val = std::strtoull(tok.c_str(), &end, 10);
+    if (end == tok.c_str() || *end != '\0' || val == 0) return false;
+    out = static_cast<std::uint64_t>(val);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept {
+    out = 0;
+    if (pid <= 1) return false;
+#if defined(_WIN32)
+    return false;
+#else
+    const pid_t p = ::getpgid(static_cast<pid_t>(pid));
+    if (p <= 0) return false;
+    out = static_cast<std::int64_t>(p);
+    return true;
+#endif
+}
+
+namespace {
+
+#if defined(__linux__)
+bool linux_proc_has_held_token(std::int64_t pid, const std::string& token) noexcept {
+    if (pid <= 1 || token.empty()) return false;
+    std::ifstream in("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
+    if (!in) return false;
+    const std::string needle = "NEXUS_CORE_HELD=" + token;
+    std::string entry;
+    while (std::getline(in, entry, '\0')) {
+        if (entry == needle) return true;
+    }
+    return false;
+}
+#endif
+
+// Verified termination of an unadopted job child on restart recovery.
+// Never signals a bare PID: requires recorded start time match (+ NEXUS_CORE_HELD token on Linux)
+// and only signals a process group when the child is verified to be its own group leader.
+void terminate_orphan_job(const JobRecord& rec) noexcept {
+    if (rec.pid <= 1) return;
+    if (rec.proc_start_time == 0) {
+        std::fprintf(stderr, "nexus jobs: no process start time recorded, skipping kill (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+    std::uint64_t live_start = 0;
+    if (!read_process_start_time(rec.pid, live_start) || live_start != rec.proc_start_time) {
+        std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+#if defined(__linux__)
+    if (!linux_proc_has_held_token(rec.pid, rec.held_token)) {
+        std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+#endif
+#if defined(_WIN32)
+    if (static_cast<DWORD>(rec.pid) == ::GetCurrentProcessId()) return;
+    HANDLE h = ::OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                             static_cast<DWORD>(rec.pid));
+    if (h != nullptr) {
+        FILETIME ct{}, et{}, kt{}, ut{};
+        if (::GetProcessTimes(h, &ct, &et, &kt, &ut)) {
+            const std::uint64_t hstart = (static_cast<std::uint64_t>(ct.dwHighDateTime) << 32) |
+                                         static_cast<std::uint64_t>(ct.dwLowDateTime);
+            if (hstart == rec.proc_start_time) {
+                (void)::TerminateProcess(h, 1);
+            }
+        }
+        ::CloseHandle(h);
+    }
+#else
+    const pid_t target = static_cast<pid_t>(rec.pid);
+    if (target == ::getpid()) return;
+    const bool verified_group_leader =
+        (rec.pgid > 1 && rec.pgid == rec.pid && ::getpgid(target) == static_cast<pid_t>(rec.pgid));
+    const pid_t sig_target = verified_group_leader ? -target : target;
+    (void)::kill(sig_target, SIGTERM);
+    for (int i = 0; i < 25; ++i) {
+        (void)::waitpid(target, nullptr, WNOHANG);
+        if (::kill(target, 0) != 0 && errno == ESRCH) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::uint64_t recheck_start = 0;
+    bool still_ours = read_process_start_time(rec.pid, recheck_start) && recheck_start == rec.proc_start_time;
+#if defined(__linux__)
+    if (still_ours) still_ours = linux_proc_has_held_token(rec.pid, rec.held_token);
+#endif
+    if (still_ours) {
+        (void)::kill(sig_target, SIGKILL);
+    }
+    (void)::waitpid(target, nullptr, WNOHANG);
+#endif
+}
+
+}  // namespace
+
 const char* job_state_name(JobState state) {
     switch (state) {
         case JobState::running: return "running";
         case JobState::exited: return "exited";
         case JobState::cancelled: return "cancelled";
         case JobState::lost: return "lost";
+        case JobState::starting: return "starting";
     }
     return "unknown";
 }
@@ -328,6 +482,75 @@ JobManager::~JobManager() {
     }
 }
 
+std::vector<OutputChannel> output_channels(const std::vector<std::string>& channel_names) {
+    std::vector<OutputChannel> out;
+    for (std::size_t i = 0; i < channel_names.size(); ++i) {
+        if (channel_names[i] == kStdoutChannel) {
+            out.push_back({i, 1});
+        } else if (channel_names[i] == kStderrChannel) {
+            out.push_back({i, 2});
+        }
+    }
+    return out;
+}
+
+bool engine_keeps_channel(std::string_view channel_name) {
+    return channel_name != kWallPlanChannel;
+}
+
+bool drain_outputs(const std::vector<OutputChannel>& outputs, bool final_drain, const DrainBudget& budget,
+                   std::size_t& bytes_drained, const DrainRead& read, const DrainSink& sink) {
+    std::vector<bool> open(outputs.size(), true);
+    char buf[4096];
+    std::size_t call_read = 0;
+    bool truncated = false;
+    bool progressed = true;
+    while (progressed && call_read < budget.call_limit) {
+        progressed = false;
+        for (std::size_t k = 0; k < outputs.size(); ++k) {
+            if (!open[k] || call_read >= budget.call_limit) {
+                continue;
+            }
+            const std::size_t to_read = std::min<std::size_t>(sizeof buf, budget.call_limit - call_read);
+            std::size_t got = 0;
+            const Status s = read(outputs[k].index, buf, to_read, got);
+            if (s.ok() && got > 0) {
+                call_read += got;
+                progressed = true;
+                const std::size_t keep = bytes_drained < budget.max_bytes
+                                             ? std::min<std::size_t>(got, budget.max_bytes - bytes_drained)
+                                             : 0;
+                if (keep > 0) {
+                    bytes_drained += keep;
+                    sink(outputs[k].stream, buf, keep);
+                }
+                if (keep < got) {
+                    truncated = true;
+                }
+            } else if (s.ok() && got == 0) {
+                open[k] = false;
+            } else if (s.code != Code::busy) {
+                open[k] = false;
+            }
+        }
+    }
+    if (final_drain && !truncated) {
+        for (std::size_t k = 0; k < outputs.size(); ++k) {
+            if (!open[k]) {
+                continue;
+            }
+            char probe = 0;
+            std::size_t pgot = 0;
+            const Status ps = read(outputs[k].index, &probe, 1, pgot);
+            if ((ps.ok() && pgot > 0) || ps.code == Code::busy) {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    return truncated;
+}
+
 const vault::Redactor& JobManager::active_redactor() const {
     return redactor_ != nullptr ? *redactor_ : default_redactor_;
 }
@@ -377,11 +600,19 @@ Status JobManager::lend_into(Entry& e) {
     core::held::LendResult lr;
     if (!(s = held_.lend(e.record.held_id, a, lr)).ok()) return s;
     e.lent_handles.clear();
+    e.lent_names.clear();
+    e.outputs.clear();
     for (std::size_t i = 0; i < lr.handles_sent; ++i) {
         Handle rec;
         if (!(s = core::platform::recv_handle(b, rec)).ok()) return s;
+        std::string name = i < lr.info.channels.size() ? lr.info.channels[i].name : std::string();
+        if (!engine_keeps_channel(name)) {
+            rec = Handle{};  // the child shares this open file description: the engine's copy is never read
+        }
         e.lent_handles.push_back(std::move(rec));
+        e.lent_names.push_back(std::move(name));
     }
+    e.outputs = output_channels(e.lent_names);
     if (lr.info.record.state == core::held::State::exited && e.record.state == JobState::running) {
         e.record.state = JobState::exited;
         e.record.has_exit_status = lr.info.record.has_exit_status;
@@ -392,64 +623,26 @@ Status JobManager::lend_into(Entry& e) {
 }
 
 void JobManager::drain_handles(Entry& e, bool final_drain) {
-    // Only drain stdout (1) and stderr (2); index 0 is child's stdin write end.
-    // Use non-blocking round-robin reads so neither an open pipe (e.g. inherited by a
-    // grandchild) nor a full pipe buffer (>16 KiB on macOS / >64 KiB on Linux) can deadlock
-    // the child or hang the engine. Bytes past max_drain_bytes are discarded while marking
-    // log_truncated explicitly so the child can finish without blocking on write().
+    // Only the outputs chosen by channel name (stdout, stderr) are read: never stdin, never the wall plan (whose
+    // engine copy lend_into closed), never a channel by its position. Non-blocking round-robin reads so neither an
+    // open pipe (e.g. inherited by a grandchild) nor a full pipe buffer can deadlock the child or hang the engine.
+    // Bytes past max_drain_bytes are discarded while marking log_truncated so the child can finish its write().
     const std::size_t max_bytes = e.max_drain_bytes > 0 ? e.max_drain_bytes : (16u * 1024u * 1024u);
-    const std::size_t call_limit = final_drain ? max_bytes : (64u * 1024u);
-    std::size_t call_read = 0;
-    std::vector<bool> open(e.lent_handles.size(), false);
-    for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-        open[idx] = e.lent_handles[idx].valid();
-    }
-    char buf[4096];
-    bool truncated = false;
-    bool progressed = true;
-    while (progressed && call_read < call_limit) {
-        progressed = false;
-        for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-            if (!open[idx] || call_read >= call_limit) {
-                continue;
+    DrainBudget budget;
+    budget.max_bytes = max_bytes;
+    budget.call_limit = final_drain ? max_bytes : (64u * 1024u);
+    const bool truncated = drain_outputs(
+        e.outputs, final_drain, budget, e.bytes_drained,
+        [&e](std::size_t index, char* buf, std::size_t cap, std::size_t& got) -> Status {
+            got = 0;
+            if (index >= e.lent_handles.size() || !e.lent_handles[index].valid()) {
+                return Status{Code::closed, 0, "job drain: output not lent"};
             }
-            const std::size_t to_read = std::min<std::size_t>(sizeof buf, call_limit - call_read);
-            std::size_t got = 0;
-            const Status s = core::platform::read_some_timeout(e.lent_handles[idx], buf, to_read, 0, got);
-            if (s.ok() && got > 0) {
-                call_read += got;
-                progressed = true;
-                const std::size_t keep = (e.bytes_drained < max_bytes)
-                                             ? std::min<std::size_t>(got, max_bytes - e.bytes_drained)
-                                             : 0;
-                if (keep > 0) {
-                    e.bytes_drained += keep;
-                    write_redacted_bytes(e, std::string(buf, keep), idx);
-                }
-                if (keep < got) {
-                    truncated = true;
-                }
-            } else if (s.ok() && got == 0) {
-                open[idx] = false;
-            } else if (s.code != Code::busy) {
-                open[idx] = false;
-            }
-        }
-    }
-    if (final_drain && !truncated) {
-        for (std::size_t idx = 1; idx < e.lent_handles.size(); ++idx) {
-            if (!open[idx]) {
-                continue;
-            }
-            char probe = 0;
-            std::size_t pgot = 0;
-            const Status ps = core::platform::read_some_timeout(e.lent_handles[idx], &probe, 1, 0, pgot);
-            if ((ps.ok() && pgot > 0) || ps.code == Code::busy) {
-                truncated = true;
-                break;
-            }
-        }
-    }
+            return core::platform::read_some_timeout(e.lent_handles[index], buf, cap, 0, got);
+        },
+        [this, &e](std::size_t stream, const char* bytes, std::size_t n) {
+            write_redacted_bytes(e, std::string(bytes, n), stream);
+        });
     if (truncated && !e.record.log_truncated) {
         e.record.log_truncated = true;
         const std::string marker = "\n[nexus: log truncated]\n";
@@ -493,6 +686,12 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
             return Status{Code::invalid, 0, "job submit: non-admin job requires a WallEnforcer"};
         }
     }
+    if (spec.wall.allow_network) {
+        if (caps_ == nullptr || spec.principal.empty() || !caps_->granted(spec.principal, "jobs.network")) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "jobs.network", "refused", spec.name);
+            return Status{Code::invalid, 0, "job submit: allow_network requires jobs.network capability"};
+        }
+    }
 
     core::held::SpawnRequest req;
     req.kind = spec.name.empty() ? "job" : spec.name;
@@ -500,9 +699,9 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     req.inherit_environment = spec.inherit_environment;
     req.environment = spec.environment;
     req.directory = spec.directory;
-    req.channels.push_back({{0}, "stdin", {}, {}});
-    req.channels.push_back({{1}, "stdout", {}, {}});
-    req.channels.push_back({{2}, "stderr", {}, {}});
+    req.channels.push_back({{0}, std::string(kStdinChannel), {}, {}});
+    req.channels.push_back({{1}, std::string(kStdoutChannel), {}, {}});
+    req.channels.push_back({{2}, std::string(kStderrChannel), {}, {}});
     if (!spec.wall.admin_unwalled) {
         const std::vector<std::string> orig_argv = req.argv;
         Status ws = wall_->wrap(spec.wall, req);
@@ -520,38 +719,60 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         }
     }
 
-    core::held::HeldInfo hinfo;
-    Status hs = held_.spawn(req, hinfo);
-    if (!hs.ok()) return hs;
-
+    // Write-row-first: allocate id and persist a durable `starting` row BEFORE spawning
+    // so a crash between spawn and post-spawn update never leaves an unrecorded orphan.
     const std::uint64_t job_id = next_id_++;
     Status ss = store_->save_next_id(next_id_);
-    if (!ss.ok()) {
-        ExitStatus ignored;
-        (void)held_.stop(hinfo.record.id, ignored);
-        (void)held_.retire(hinfo.record.id);
-        return ss;
-    }
+    if (!ss.ok()) return ss;
 
     Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, {},
-                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0};
+                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0, {}, {}};
     entry.record.id = job_id;
-    entry.record.held_id = hinfo.record.id;
-    entry.record.held_token = hinfo.record.token;
-    entry.record.pid = hinfo.record.pid;
     entry.record.started_unix = clock_.now_seconds();
     entry.record.principal = spec.principal;
     entry.record.name = req.kind;
     entry.record.session_id = spec.session_id;
     entry.record.wall = spec.wall;
-    entry.record.state = JobState::running;
+    entry.record.state = JobState::starting;
     entry.record.log_file_path = spec.log_file_path;
+    if (!(ss = store_->upsert(entry.record)).ok()) return ss;
+
+    core::held::HeldInfo hinfo;
+    Status hs = held_.spawn(req, hinfo);
+    if (!hs.ok()) {
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
+        return hs;
+    }
+
+    // Persist OS pid + held_id onto the durable `starting` row immediately after spawn so any crash
+    // before transitioning to `running` can still locate and terminate or adopt the spawned child.
+    entry.record.held_id = hinfo.record.id;
+    entry.record.held_token = hinfo.record.token;
+    entry.record.pid = hinfo.record.pid;
+    (void)read_process_start_time(entry.record.pid, entry.record.proc_start_time);
+    (void)read_process_pgid(entry.record.pid, entry.record.pgid);
+    if (!(ss = store_->upsert(entry.record)).ok()) {
+        ExitStatus ignored;
+        (void)held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
+        return ss;
+    }
+
+    entry.record.state = JobState::running;
 
     Status ls = lend_into(entry);
     if (!ls.ok()) {
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
         (void)held_.retire(hinfo.record.id);
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
         return ls;
     }
     if (entry.record.state == JobState::exited) {
@@ -649,12 +870,16 @@ Status JobManager::adopt_swap() {
     std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
         Entry e{rec, LogRing(65536), {}, {},
-                16u * 1024u * 1024u, 0};
-        if (e.record.state == JobState::running) {
+                16u * 1024u * 1024u, 0, {}, {}};
+        if (e.record.state == JobState::running || e.record.state == JobState::starting) {
+            const bool was_starting = (e.record.state == JobState::starting);
             core::held::HeldInfo hi;
-            Status as = held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi);
+            Status as = (e.record.held_id != 0)
+                            ? held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi)
+                            : Status{Code::not_found, 0, "starting job has no live held handle"};
             if (!as.ok()) {
-                // Prior core restarted or process gone: mark lost, NEVER restart unasked.
+                // Prior core restarted or process gone: terminate any surviving orphan child, mark lost, NEVER auto-restart.
+                if (e.record.pid > 1) terminate_orphan_job(e.record);
                 e.record.state = JobState::lost;
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);
@@ -674,6 +899,11 @@ Status JobManager::adopt_swap() {
                     (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
                     (void)record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
+                    if (was_starting) {
+                        e.record.state = JobState::running;
+                        Status ps = store_->upsert(e.record);
+                        if (!ps.ok()) return ps;
+                    }
                     if (!e.record.session_id.empty()) {
                         live_sessions.insert(e.record.session_id);
                     }
@@ -709,6 +939,18 @@ Status JobManager::append_log(std::uint64_t job_id, const std::string& bytes, in
 std::string JobManager::tail_log(std::uint64_t job_id) const {
     const Entry* e = find(job_id);
     return e == nullptr ? std::string() : e->ring.snapshot();
+}
+
+std::vector<JobManager::OutputHandle> JobManager::output_handles(std::uint64_t job_id) {
+    std::vector<OutputHandle> out;
+    Entry* e = find(job_id);
+    if (e == nullptr) return out;
+    for (const OutputChannel& oc : e->outputs) {
+        if (oc.index < e->lent_handles.size() && e->lent_handles[oc.index].valid()) {
+            out.push_back({&e->lent_handles[oc.index], static_cast<int>(oc.stream)});
+        }
+    }
+    return out;
 }
 
 std::vector<Handle*> JobManager::lent_handles(std::uint64_t job_id) {

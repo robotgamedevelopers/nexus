@@ -37,6 +37,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            app/common
             app/drivers
             .github
       - name: Build app/drivers (${{ matrix.name }})
@@ -66,6 +67,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            app/common
             app/drivers
             .github
       - name: Build app/drivers (macos)
@@ -102,6 +104,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            app/common
             app/drivers
             .github
       - name: Build app/drivers (windows-${{ matrix.compiler }})

@@ -169,6 +169,7 @@ core_tlc(core_tlc_held_killreaped CoreHeld witnesses/WHeldKillReaped.cfg invaria
 core_tlc(core_tlc_held_stalepid CoreHeld witnesses/WHeldStalePid.cfg invariant PROPERTY NoStaleAdopt NODEADLOCK)
 core_tlc(core_tlc_held_lenddead CoreHeld witnesses/WHeldLendDead.cfg invariant PROPERTY DeadLentHasStatus NODEADLOCK)
 core_tlc(core_tlc_held_allowheldinstall CoreHeld witnesses/WHeldAllowHeldInstall.cfg invariant PROPERTY InstallNeverFromHeld NODEADLOCK)
+core_tlc(core_tlc_held_doubleexit CoreHeld witnesses/WHeldDoubleExit.cfg invariant PROPERTY AtMostOneExitPerEpoch NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_held_trace_${seed} CoreHeldTrace CoreHeldTrace.cfg pass
              WALK core_held_walk DATA CoreHeldTraceData SEED ${seed} STEPS 300)

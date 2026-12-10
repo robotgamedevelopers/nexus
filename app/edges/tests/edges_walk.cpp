@@ -96,7 +96,17 @@ public:
         return "0000000000000000000000000000000000000000";
     }
 
-    Status request(const HttpRequest& req, HttpResponse& resp) override {
+    struct WalkSession final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        out_tls = {"TLSv1.3", tls_pq ? "X25519MLKEM768" : "X25519", "TLS_AES_256_GCM_SHA384", true};
+        out_session = std::make_unique<WalkSession>();
+        return Status{};
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
         resp = HttpResponse{};
         resp.tls = {"TLSv1.3", tls_pq ? "X25519MLKEM768" : "X25519", "TLS_AES_256_GCM_SHA384", true};
         resp.status_code = 200;

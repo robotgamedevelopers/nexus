@@ -1,0 +1,473 @@
+#include "app/engine/wall_enforcer.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+
+#if defined(__linux__)
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace nexus::app::engine {
+
+using core::platform::Code;
+using core::platform::Status;
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string canonical_clean(const std::string& raw) {
+    if (raw.empty()) return {};
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::path(raw), ec);
+    if (ec) p = fs::path(raw).lexically_normal();
+    std::string s = p.generic_string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+bool is_same_or_under(const std::string& path, const std::string& base) {
+    if (path.empty() || base.empty()) return false;
+    if (path == base) return true;
+    if (base == "/") return !path.empty() && path[0] == '/';
+    return path.size() > base.size() &&
+           path.compare(0, base.size(), base) == 0 &&
+           path[base.size()] == '/';
+}
+
+bool overlaps_forbidden(const std::string& path, const std::string& forbidden) {
+    // Refuse if `path` is equal to, inside, or an ancestor of `forbidden` (granting a parent of vault/store
+    // would grant access to vault/store itself!).
+    return is_same_or_under(path, forbidden) || is_same_or_under(forbidden, path);
+}
+
+bool is_valid_single_segment(const std::string& s) {
+    if (s.empty() || s == "." || s == "..") return false;
+    for (unsigned char c : s) {
+        if (c == '/' || c == '\\' || c == '\0' || c < 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
+bool has_sensitive_cred_segment(const std::string& path) {
+    const std::string c = canonical_clean(path);
+    auto has_suffix_or_infix = [&](const std::string& seg) -> bool {
+        const std::size_t pos = c.find(seg);
+        if (pos == std::string::npos) return false;
+        const std::size_t end = pos + seg.size();
+        return end == c.size() || c[end] == '/';
+    };
+    return has_suffix_or_infix("/.ssh") ||
+           has_suffix_or_infix("/.config/nova-bus") ||
+           has_suffix_or_infix("/.config/nova-secrets");
+}
+
+#if defined(__linux__)
+bool is_trusted_helper(const std::string& path, std::string* reason) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    const fs::path resolved = fs::canonical(fs::path(path), ec);
+    if (ec) {
+        if (reason) *reason = "helper binary not found or unresolvable: " + path;
+        return false;
+    }
+    const uid_t my_uid = ::geteuid();
+    struct stat st{};
+    if (::stat(resolved.c_str(), &st) != 0) {
+        if (reason) *reason = "stat failed on helper binary";
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        if (reason) *reason = "helper binary is not a regular file";
+        return false;
+    }
+    if (::access(resolved.c_str(), X_OK) != 0) {
+        if (reason) *reason = "helper binary is not executable";
+        return false;
+    }
+    if (st.st_uid != 0 && st.st_uid != my_uid) {
+        if (reason) *reason = "helper binary is not owned by root or engine uid";
+        return false;
+    }
+    if ((st.st_mode & 0022) != 0) {
+        if (reason) *reason = "helper binary is group- or other-writable";
+        return false;
+    }
+
+    // Walk every ancestor directory up to "/": every ancestor must be owned by root or my_uid and
+    // non-group/other-writable, EXCEPT a root-owned sticky directory (e.g. /tmp 01777) is allowed
+    // only when its immediate child along the path is owned by root or my_uid and not group/other-writable.
+    fs::path cur = resolved.parent_path();
+    uid_t child_uid = st.st_uid;
+    mode_t child_mode = st.st_mode;
+    while (!cur.empty()) {
+        struct stat dst{};
+        if (::stat(cur.c_str(), &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+            if (reason) *reason = "helper parent directory stat failed: " + cur.string();
+            return false;
+        }
+        if (dst.st_uid != 0 && dst.st_uid != my_uid) {
+            if (reason) *reason = "helper parent directory not owned by root or engine uid: " + cur.string();
+            return false;
+        }
+        if ((dst.st_mode & 0022) != 0) {
+            const bool safe_sticky_root =
+                (dst.st_uid == 0) && ((dst.st_mode & S_ISVTX) != 0) &&
+                (child_uid == 0 || child_uid == my_uid) && ((child_mode & 0022) == 0);
+            if (!safe_sticky_root) {
+                if (reason) *reason = "helper parent directory is writable without root sticky protection: " + cur.string();
+                return false;
+            }
+        }
+        child_uid = dst.st_uid;
+        child_mode = dst.st_mode;
+        const fs::path parent = cur.parent_path();
+        if (parent == cur) break;
+        cur = parent;
+    }
+    return true;
+}
+
+int make_plan_memfd(const std::string& encoded) {
+    const int mfd = ::memfd_create("nxwall-plan", MFD_CLOEXEC);
+    if (mfd < 0) return -1;
+    std::size_t off = 0;
+    while (off < encoded.size()) {
+        const ssize_t n = ::write(mfd, encoded.data() + off, encoded.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(mfd);
+            return -1;
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    if (::lseek(mfd, 0, SEEK_SET) != 0) {
+        ::close(mfd);
+        return -1;
+    }
+    return mfd;
+}
+
+int pick_free_target_fd(const std::vector<core::held::ChannelSpec>& channels) {
+    for (int cand = 3; cand < 1024; ++cand) {
+        bool used = false;
+        for (const auto& c : channels) {
+            if (std::find(c.target_fds.begin(), c.target_fds.end(), cand) != c.target_fds.end()) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) return cand;
+    }
+    return -1;
+}
+#endif
+
+// A whole decimal TCP port, 1-65535: no sign, no spaces, no names ("ephemeral" has no v2 wall form yet).
+bool parse_tcp_port(const std::string& tok, std::uint16_t& out) {
+    if (tok.empty() || tok.size() > 5) return false;
+    unsigned v = 0;
+    for (char c : tok) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10u + static_cast<unsigned>(c - '0');
+    }
+    if (v == 0 || v > 65535u) return false;
+    out = static_cast<std::uint16_t>(v);
+    return true;
+}
+
+}  // namespace
+
+PlatformWallEnforcer::PlatformWallEnforcer(std::string state_dir, std::string wall_exec_bin)
+    : state_dir_(std::move(state_dir)), wall_exec_bin_(std::move(wall_exec_bin)) {
+    std::error_code ec;
+    if (!state_dir_.empty()) {
+        fs::create_directories(fs::path(state_dir_) / "tmp", ec);
+        fs::create_directories(fs::path(state_dir_) / "work", ec);
+    }
+}
+
+std::string PlatformWallEnforcer::resolve_wall_exec_bin(std::string* refusal_reason) const {
+#if defined(__linux__)
+    if (!wall_exec_bin_.empty()) {
+        if (is_trusted_helper(wall_exec_bin_, refusal_reason)) return wall_exec_bin_;
+        // Explicit override failed trust check: refuse immediately without falling back!
+        return {};
+    }
+    char exe_buf[PATH_MAX];
+    const ssize_t n = ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (n > 0) {
+        exe_buf[n] = '\0';
+        const fs::path exe_dir = fs::path(exe_buf).parent_path();
+        const fs::path cand1 = exe_dir / "nexus-wall-exec";
+        if (is_trusted_helper(cand1.string(), refusal_reason)) return cand1.string();
+        const fs::path cand2 = exe_dir.parent_path() / "nexus-wall-exec";
+        if (is_trusted_helper(cand2.string(), refusal_reason)) return cand2.string();
+    }
+#if defined(NEXUS_WALL_EXEC_BIN)
+    if (is_trusted_helper(NEXUS_WALL_EXEC_BIN, refusal_reason)) return NEXUS_WALL_EXEC_BIN;
+#endif
+#else
+    (void)refusal_reason;
+#endif
+    return {};
+}
+
+Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& pspec,
+                                                   const std::string& account_home) const {
+    const std::string c_state = canonical_clean(state_dir_);
+    const std::string c_home = canonical_clean(account_home);
+
+    std::vector<std::string> forbidden_state;
+    if (!c_state.empty()) {
+        forbidden_state.push_back(c_state + "/vault");
+        forbidden_state.push_back(c_state + "/store");
+        forbidden_state.push_back(c_state + "/audit");
+        forbidden_state.push_back(c_state + "/link");
+        forbidden_state.push_back(c_state + "/bus");
+    }
+
+    auto check_path = [&](const std::string& raw, bool is_write) -> Status {
+        if (raw.empty()) return Status{};
+        const std::string c = canonical_clean(raw);
+        if (!c_state.empty()) {
+            if (c == c_state) {
+                return Status{Code::invalid, 0, "wall refused: cannot grant server state_dir root: " + raw};
+            }
+            for (const std::string& forb : forbidden_state) {
+                if (overlaps_forbidden(c, forb)) {
+                    return Status{Code::invalid, 0,
+                                  "wall refused: path touches forbidden server state floor: " + raw};
+                }
+            }
+        }
+        if (is_write) {
+            if (!c_home.empty() && c == c_home) {
+                return Status{Code::invalid, 0, "wall refused: cannot grant account_home root as write path"};
+            }
+            if (has_sensitive_cred_segment(c)) {
+                return Status{Code::invalid, 0,
+                              "wall refused: sensitive credential directory cannot be writable: " + raw};
+            }
+        }
+        return Status{};
+    };
+
+    if (Status s = check_path(pspec.ai_home, true); !s.ok()) return s;
+    if (Status s = check_path(pspec.cwd, false); !s.ok()) return s;
+    for (const std::string& w : pspec.extra_write_dirs) {
+        if (Status s = check_path(w, true); !s.ok()) return s;
+    }
+    for (const std::string& r : pspec.extra_read_dirs) {
+        if (Status s = check_path(r, false); !s.ok()) return s;
+    }
+    return Status{};
+}
+
+Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
+                                            std::vector<std::string>& argv,
+                                            core::held::SpawnRequest* held_req,
+                                            std::vector<int>* driver_preserve_fds) const {
+    if (argv.empty()) {
+        return Status{Code::invalid, 0, "wall refused: empty command argv"};
+    }
+    const wall::HostCapabilities host = wall::probe_host_wall();
+    const wall::WallPlan plan = wall::build_plan(pspec, host);
+    if (!plan.ok()) {
+        const std::string reason =
+            plan.refusals.empty() ? "plan rejected" : (plan.refusals[0].code + ": " + plan.refusals[0].detail);
+        return Status{Code::invalid, 0, "wall refused: " + reason};
+    }
+    if (plan.unwalled) {
+        return Status{Code::invalid, 0, "wall refused: non-admin process cannot run unwalled"};
+    }
+
+#if defined(__APPLE__)
+    (void)held_req;
+    (void)driver_preserve_fds;
+    if (plan.os == wall::TargetOS::macos) {
+        std::vector<std::string> wrapped;
+        wrapped.push_back("/usr/bin/sandbox-exec");
+        wrapped.push_back("-p");
+        wrapped.push_back(plan.darwin.profile_text);
+        for (const std::string& kv : plan.darwin.params) {
+            wrapped.push_back("-D");
+            wrapped.push_back(kv);
+        }
+        wrapped.push_back("--");
+        wrapped.push_back(plan.resolved_command);
+        for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
+        argv = std::move(wrapped);
+        return Status{};
+    }
+#elif defined(__linux__)
+    if (plan.os == wall::TargetOS::linux_os) {
+        std::string trust_reason;
+        const std::string helper = resolve_wall_exec_bin(&trust_reason);
+        if (helper.empty()) {
+            return Status{Code::invalid, 0,
+                          "wall refused: untrusted or missing nexus-wall-exec helper: " + trust_reason};
+        }
+        // Preserve caller-requested fds >= 3 (dial_fds / held channels) across nexus-wall-exec close-all;
+        // the wall plan memfd itself is added AFTER this so it is always closed before execve.
+        wall::LinuxWallPlan linux_plan = plan.linux_plan;
+        if (held_req != nullptr) {
+            for (const auto& ch : held_req->channels) {
+                for (int tfd : ch.target_fds) {
+                    if (tfd >= 3) linux_plan.keep_fds.push_back(tfd);
+                }
+            }
+        } else if (driver_preserve_fds != nullptr) {
+            for (int pfd : *driver_preserve_fds) {
+                if (pfd >= 3) linux_plan.keep_fds.push_back(pfd);
+            }
+        }
+        std::string encoded;
+        std::string ser_err;
+        if (!wall::serialize_linux_plan(linux_plan, encoded, &ser_err)) {
+            return Status{Code::invalid, 0, "wall refused: " + ser_err};
+        }
+        const int mfd = make_plan_memfd(encoded);
+        if (mfd < 0) {
+            return Status{Code::os, errno, "wall refused: failed to create plan memfd"};
+        }
+        int child_plan_fd = -1;
+        if (held_req != nullptr) {
+            child_plan_fd = pick_free_target_fd(held_req->channels);
+            if (child_plan_fd < 0) {
+                ::close(mfd);
+                return Status{Code::invalid, 0, "wall refused: no free target fd for --plan-fd"};
+            }
+            const int dup_fd = ::fcntl(mfd, F_DUPFD_CLOEXEC, 3);
+            if (dup_fd < 0) {
+                ::close(mfd);
+                return Status{Code::os, errno, "wall refused: dup plan memfd failed"};
+            }
+            held_req->channels.push_back({{child_plan_fd}, std::string(jobs::kWallPlanChannel),
+                                          core::platform::Handle(mfd),
+                                          core::platform::Handle(dup_fd)});
+        } else if (driver_preserve_fds != nullptr) {
+            child_plan_fd = mfd;
+            driver_preserve_fds->push_back(mfd);
+        } else {
+            ::close(mfd);
+            return Status{Code::invalid, 0, "wall refused: no fd carrier for --plan-fd"};
+        }
+
+        std::vector<std::string> wrapped;
+        wrapped.push_back(helper);
+        wrapped.push_back("--plan-fd");
+        wrapped.push_back(std::to_string(child_plan_fd));
+        wrapped.push_back("--");
+        wrapped.push_back(plan.resolved_command);
+        for (std::size_t i = 1; i < argv.size(); ++i) wrapped.push_back(argv[i]);
+        argv = std::move(wrapped);
+        return Status{};
+    }
+#else
+    (void)held_req;
+    (void)driver_preserve_fds;
+#endif
+    return Status{Code::invalid, 0, "wall refused: unsupported host OS"};
+}
+
+Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnRequest& request) {
+    wall::WallPolicySpec pspec;
+    pspec.role = wall::SeatRole::ai;
+    pspec.admin_unwalled = false;
+    pspec.seat_name = spec.profile_id.empty() ? "job" : spec.profile_id;
+    if (!is_valid_single_segment(pspec.seat_name)) return Status{Code::invalid, 0, "wall refused: invalid seat_name/profile_id"};
+    pspec.login_home = state_dir_;
+    pspec.ai_home = !spec.rw_paths.empty()
+                        ? spec.rw_paths[0]
+                        : (!request.directory.empty() ? request.directory : (state_dir_ + "/work"));
+    pspec.tmp_dir = state_dir_ + "/tmp";
+    pspec.cwd = !request.directory.empty() ? request.directory : pspec.ai_home;
+    pspec.extra_read_dirs = spec.ro_paths;
+    for (const std::string& rw : spec.rw_paths) {
+        if (rw != pspec.ai_home) pspec.extra_write_dirs.push_back(rw);
+    }
+    pspec.net_deny = !spec.allow_network;
+    pspec.preflight_command = true;
+    pspec.argv = request.argv;
+    if (Status vs = validate_policy_paths(pspec, {}); !vs.ok()) return vs;
+    return wrap_with_plan(pspec, request.argv, &request, nullptr);
+}
+
+drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& scfg,
+                                                  const drivers::HarnessLaunchOptions& lopts,
+                                                  std::vector<std::string>& argv,
+                                                  std::vector<int>& preserve_fds) const {
+    wall::WallPolicySpec pspec;
+    pspec.role = wall::SeatRole::ai;
+    pspec.admin_unwalled = false;
+    pspec.seat_name = !scfg.ai_name.empty() ? scfg.ai_name : scfg.session_id;
+    if (!is_valid_single_segment(pspec.seat_name)) return drivers::Status::refused("wall refused: invalid seat_name");
+    pspec.login_home = !scfg.account_home.empty() ? scfg.account_home : state_dir_;
+    // Never grant account_home root as a write root: grant project_dir (or state_dir/work/<ai>) + memory_dir.
+    if (!scfg.project_dir.empty()) {
+        pspec.ai_home = scfg.project_dir;
+    } else {
+        const fs::path work_ai = fs::path(state_dir_) / "work" / pspec.seat_name;
+        std::error_code ec;
+        fs::create_directories(work_ai, ec);
+        pspec.ai_home = work_ai.string();
+    }
+    pspec.tmp_dir = state_dir_ + "/tmp";
+    pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
+    pspec.extra_read_dirs = scfg.read_dirs;
+    if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
+        pspec.extra_write_dirs.push_back(scfg.memory_dir);
+    }
+    pspec.deny_dirs = scfg.keep_out;
+    if (!scfg.account_home.empty()) {
+        const std::string c_home = canonical_clean(scfg.account_home);
+        pspec.deny_dirs.push_back(c_home + "/.ssh");
+        pspec.deny_dirs.push_back(c_home + "/.config/nova-bus");
+        pspec.deny_dirs.push_back(c_home + "/.config/nova-secrets");
+    }
+    // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
+    // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
+    // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write (macOS only).
+    pspec.net_deny = true;
+    for (const std::string& tok : lopts.wall.net_tcp) {
+        std::uint16_t port = 0;
+        if (!parse_tcp_port(tok, port)) {
+            return drivers::Status::refused("wall refused: driver net_tcp entry is not a TCP port (1-65535): " + tok);
+        }
+        pspec.net_egress_tcp.push_back(port);
+    }
+    if (lopts.wall.dial_fd.has_value()) {
+        const int dfd = *lopts.wall.dial_fd;
+        if (dfd < 3) return drivers::Status::refused("wall refused: dial fd must be >= 3");
+        if (std::find(preserve_fds.begin(), preserve_fds.end(), dfd) == preserve_fds.end()) {
+            return drivers::Status::refused("wall refused: the MCP bridge dial fd is not among the driver's kept fds");
+        }
+        pspec.dial_fds.push_back(dfd);
+    }
+#if defined(__linux__)
+    // The Linux wall cannot hold a read-only hole inside a write grant without putting directory entries the AI
+    // named into the plan (PR #1270, third read), so a driver whose session sets deny_write does not start.
+    if (!lopts.wall.deny_write.empty()) {
+        return drivers::Status::refused(
+            "wall refused: deny_write is not enforced by the Linux wall yet; the driver is not started without it");
+    }
+#endif
+    pspec.deny_write = lopts.wall.deny_write;
+    pspec.preflight_command = false;
+    pspec.argv = argv;
+
+    if (Status vs = validate_policy_paths(pspec, scfg.account_home); !vs.ok()) {
+        return drivers::Status::refused(vs.what);
+    }
+    const Status st = wrap_with_plan(pspec, argv, nullptr, &preserve_fds);
+    if (!st.ok()) return drivers::Status::refused(st.what);
+    return drivers::Status::ok();
+}
+
+}  // namespace nexus::app::engine

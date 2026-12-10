@@ -204,19 +204,20 @@ SetFallback(s, val) ==
 OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
     /\ OpenFailures => (queueLen[s] = 0 \/ Fault = "submitskips")
-    /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~IsHeld(s)
+    /\ ~((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s])
     /\ IF Fault = "overlappingturns" THEN openTurns[s] <= 1 ELSE openTurns[s] = 0
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
+    /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
     /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
     /\ openTurns' = [openTurns EXCEPT ![s] = @ + 1]
     /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ UNCHANGED <<clock, crashes, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
-                 wakePending, driverDown, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 wakePending, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ OpenClearsSteers(s)
     /\ UNCHANGED <<queuedTotal, fromQueue>>
@@ -442,7 +443,7 @@ BackToBackSteer(s) ==
                  cliCanaryOk, cliUpdating, mcpWait>>
     /\ UNCHANGED steerVars
 
-\* Done, or an admin start, opens a turn with the queue's oldest prompt (open_queued_turn).
+\* Done, or an admin start, opens a turn with the queue's oldest prompt (drain_queue_internal).
 TakeQueued(s) ==
     /\ openTurns[s] = 0
     /\ queueLen[s] > 0
@@ -469,7 +470,7 @@ TakeQueued(s) ==
                  cliCanaryOk, cliUpdating, mcpWait, queuedTotal>>
 
 \* A turn that fails to open: its line is over the harness's cap, or its write fails. The open rolls back,
-\* so nothing changes (open_turn_internal's restore_in_memory; open_queued_turn puts the prompt back).
+\* so nothing changes (open_turn_internal's restore_in_memory; drain_queue_internal puts the prompt back).
 OpenFails(s) ==
     /\ openTurns[s] = 0
     /\ IF Fault = "losequeued" /\ queueLen[s] > 0
@@ -528,7 +529,7 @@ HeadGrows(s) ==
                  steerKeptHist, ackAwait, steerLive, nextId, openedId, tooLargeKept, noticed>>
 
 \* The open of a queued prompt whose line is over the cap is refused: it can never be sent, so it leaves the
-\* queue with a notice the person sees (open_queued_turn), and is never tried again.
+\* queue with a notice the person sees (drain_queue_internal), and is never tried again.
 OpenTooLarge(s) ==
     /\ openTurns[s] = 0
     /\ queueLen[s] > 0

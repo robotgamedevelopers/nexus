@@ -38,7 +38,7 @@ public:
             lines_out.push_back(std::move(pending_lines_.front()));
             pending_lines_.pop_front();
         }
-        eof_out = exited_ && pending_lines_.empty();
+        eof_out = (exited_ || stdout_closed_) && pending_lines_.empty();
         return Status::ok();
     }
 
@@ -71,6 +71,13 @@ public:
     }
 
     void enqueue(std::string line) { pending_lines_.push_back(std::move(line)); }
+    void close_stdout() { stdout_closed_ = true; }
+    void exit_with(int code) {
+        if (!exited_) {
+            exited_ = true;
+            exit_status_ = code;
+        }
+    }
 
 private:
     MockProcessHost& host_;
@@ -78,6 +85,7 @@ private:
     MockReplyFn on_write_;
     std::deque<std::string> pending_lines_;
     bool stdin_closed_ = false;
+    bool stdout_closed_ = false;
     bool exited_ = false;
     std::optional<int> exit_status_;
     std::optional<int> exit_signal_;
@@ -107,6 +115,14 @@ void MockProcessHost::inject_crash_all(int sig) {
 
 void MockProcessHost::enqueue_stdout_all(std::string_view line) {
     for (auto* h : handles_) h->enqueue(std::string(line));
+}
+
+void MockProcessHost::close_stdout_all() {
+    for (auto* h : handles_) h->close_stdout();
+}
+
+void MockProcessHost::exit_all(int code) {
+    for (auto* h : handles_) h->exit_with(code);
 }
 
 } // namespace nexus::app::drivers

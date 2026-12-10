@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,6 +54,8 @@ struct SessionConfig {
     std::vector<std::string> read_dirs;
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
+    // Outbound TCP ports the walled driver may reach on any host; unset keeps WallOptions' default ({"443"}).
+    std::optional<std::vector<std::string>> net_tcp;
 };
 
 struct SessionSnapshot {
@@ -64,13 +67,19 @@ struct SessionSnapshot {
     bool driver_alive = false;
     bool durable_live = false; // A2 persisted EndedWork mark
     bool driver_down = false;
+    std::optional<int> last_exit_status;
     bool sign_in_held = false;
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
-    std::deque<std::string> queue;
+    struct QueuedPrompt {
+        std::string text;
+        bool is_peer = false;
+        bool is_wake = false;
+    };
+    std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -115,6 +124,15 @@ struct SessionSnapshot {
 enum class SessionActivity { Working, Busy, Idle, Down };
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
+class TurnStreamRedactor {
+public:
+    virtual ~TurnStreamRedactor() = default;
+    virtual std::string feed(std::string_view chunk) = 0;
+    virtual std::string finish() = 0;
+};
+
+using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
+
 struct CorruptSessionRecord {
     std::string key;
     std::string error;
@@ -126,6 +144,17 @@ class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
     static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
+    // How long, in the caller's now_ms, a driver whose stdout closed may take to exit before it is reset anyway,
+    // and the most polls it may take (a bound that holds even if a caller's clock stands still).
+    static inline constexpr std::uint64_t kEofReapGraceMs = 250;
+    static inline constexpr std::uint32_t kEofReapMaxPolls = 1000;
+
+    using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
+                                             std::vector<std::string>&, std::vector<int>&)>;
+    void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
+
+    ~DriverSessionManager();
+    void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
@@ -154,11 +183,13 @@ public:
 
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
-    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
+    // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
+    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
+                        std::optional<int> dial_fd = std::nullopt);
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
-                         bool is_peer = false);
+                         bool is_peer = false, std::uint64_t now_ms = 0);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -225,9 +256,14 @@ private:
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
+        std::unique_ptr<TurnStreamRedactor> turn_redactor;
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
+        // Driver stdout reached EOF before its exit was seen: the first poll's now_ms, and polls since. The
+        // driver is reaped on a later poll (exit seen, or the grace below spent), never by sleeping in one.
+        std::optional<std::uint64_t> eof_since_ms;
+        std::uint32_t eof_polls = 0;
     };
 
     DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -241,15 +277,18 @@ private:
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
+    Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
-    Status open_queued_turn(Runtime& rt, std::uint64_t now_ms);
     std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
     std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
                           std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
     bool queued_prompt_fits(const Runtime& rt, std::string_view prompt) const;
     static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
     void sync_steer_tracking(Runtime& rt);
+    std::unique_ptr<TurnStreamRedactor> make_turn_redactor() const;
+    std::string scrub_text(std::string_view in) const;
+    void flush_turn_redactor(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
@@ -257,9 +296,12 @@ private:
     store::Store& store_;
     ProcessHost& host_;
     std::string server_guid_;
+    std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    WallWrapper wall_wrapper_;
+    TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
     std::vector<CorruptSessionRecord> corrupt_sessions_;
 };

@@ -84,6 +84,10 @@ private:
 [[nodiscard]] bool is_safe_git_ref(const std::string& ref);
 [[nodiscard]] bool is_safe_rel_path(const std::string& path);
 std::string shell_quote_posix(const std::string& arg);
+// A PATHS pattern the matcher can honour: a safe relative path that is neither empty nor rooted once its
+// leading "./" are dropped, with no empty or "." segment inside ("dir//", "a/./b/"); one trailing "/" is a
+// directory pattern. A path or pattern that fails this ("", "./", "/") matches nothing.
+[[nodiscard]] bool is_usable_allowed_pattern(const std::string& pattern);
 [[nodiscard]] bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed);
 
 struct CommandResult {
@@ -250,6 +254,7 @@ struct HttpRequest {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
+    PqTlsPolicy tls_policy;
 };
 
 struct HttpResponse {
@@ -260,8 +265,47 @@ struct HttpResponse {
 
 class PqHttpsClient {
 public:
+    struct Session {
+        virtual ~Session() = default;
+    };
+
     virtual ~PqHttpsClient() = default;
-    virtual Status request(const HttpRequest& req, HttpResponse& resp) = 0;
+
+    // Non-virtual single-connection PQ TLS gate (fable-whole.md H15):
+    // Checks https://, completes ONE TLS handshake on a single session, validates PQ TLS
+    // against policy BEFORE writing any HTTP request bytes or credentials, and sends on that
+    // exact same TLS session.
+    Status request(const HttpRequest& req, HttpResponse& resp);
+
+    // Same single-connection gate, deferring request/token construction until AFTER the
+    // connection's TLS handshake has passed PQ validation.
+    template <typename BuildReqFn>
+    Status request_after_tls(const std::string& url, const PqTlsPolicy& policy,
+                             BuildReqFn&& build_req, HttpResponse& resp) {
+        TlsHandshakeInfo tls;
+        std::unique_ptr<Session> session;
+        Status os = open_verified_session(url, policy, tls, session);
+        if (!os.ok()) return os;
+        HttpRequest req;
+        Status bs = build_req(req);
+        if (!bs.ok()) return bs;
+        req.url = url;
+        req.tls_policy = policy;
+        return finish_on_verified_session(*session, tls, req, resp);
+    }
+
+protected:
+    virtual Status connect_and_handshake(const std::string& url, const PqTlsPolicy& policy,
+                                         TlsHandshakeInfo& out_tls,
+                                         std::unique_ptr<Session>& out_session) = 0;
+    virtual Status send_on_session(Session& session, const HttpRequest& req, HttpResponse& resp) = 0;
+
+private:
+    Status open_verified_session(const std::string& url, const PqTlsPolicy& policy,
+                                 TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session);
+    Status finish_on_verified_session(Session& session, const TlsHandshakeInfo& handshake_tls,
+                                      const HttpRequest& req, HttpResponse& resp);
 };
 
 class ForgeCredentialProvider {

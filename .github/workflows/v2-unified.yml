@@ -62,9 +62,13 @@ jobs:
             nexus_core nexus-engine application nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
-            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test
+            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test \
+            app_engine_wall_test
+          # app_engine_wall_test: the production wall end to end (nexus-wall-exec, Landlock + seccomp, the plan
+          # memfd at --plan-fd, walled jobs, edges' run_walled_command and a walled driver). Linux only: app.yml
+          # builds app/ alone, where NEXUS_UNIFIED_ENGINE is off, so this leg is the one that builds the engine.
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|app_engine_wall_test)$"
 
   macos:
     name: v2-unified (macos-arm64)
