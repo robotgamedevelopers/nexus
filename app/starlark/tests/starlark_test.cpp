@@ -720,6 +720,153 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+void test_heap_limit_no_overshoot_or_oom_abort() {
+    // 1. Compile-time constant-fold guard (strrep.star): compiling an uncalled def with
+    //    "x" * 400000000 must NOT allocate 400 MB at compile time, and calling it must fail closed.
+    const std::string c2_src = R"STAR(
+def huge_oom():
+    s = "x" * 1000000
+    return len(s * 2000000000)
+
+def huge_list():
+    return len([0] * 50000000)
+
+def huge_str_fold():
+    return len("x" * 400000000)
+
+def huge_imul():
+    s = "x" * 1000
+    s *= 1000000
+    return len(s)
+
+def math_and_syntax():
+    def helper(a, *args, k=2, **kw):
+        return a + len(args) * k + len(kw)
+    x = 2 + 3 * 4
+    y = (2 + 3) * 4
+    z = -2 * 3
+    w = 2 * 3
+    w *= 5
+    s = "a * b"
+    return [x, y, z, w, helper(1, 10, 20, k=3, m=9), s]
+)STAR";
+
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    EvalLimits lim;
+    lim.max_heap_bytes = 16u * 1024u * 1024u;
+    lim.max_steps = 200000u;
+    lim.max_duration_ms = 5000u;
+
+    ReloadResult rep = host.load_modules({ModuleSource{"c2.star", c2_src}}, lim);
+    if (!rep.ok) {
+        std::fprintf(stderr, "c2 load_modules error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+
+    // Normal math, precedence, *=, *args/**kwargs, and "*" inside string literals must be preserved.
+    auto ok_res = host.call("c2.star", "math_and_syntax", "[]", lim);
+    if (!ok_res.ok) {
+        std::fprintf(stderr, "c2 math_and_syntax error: %s\n", ok_res.error.c_str());
+    }
+    CHECK(ok_res.ok);
+    CHECK(ok_res.result_json == "[14,20,-6,30,8,\"a * b\"]");
+
+    // Runtime huge list multiply: must return clean Starlark error without 50x overshoot.
+    auto lr = host.call("c2.star", "huge_list", "[]", lim);
+    CHECK(!lr.ok);
+    CHECK(lr.error.find("heap limit") != std::string::npos);
+
+    // Compile-time constant-fold string multiply called at runtime: must fail closed cleanly.
+    auto sr = host.call("c2.star", "huge_str_fold", "[]", lim);
+    CHECK(!sr.ok);
+    CHECK(sr.error.find("heap limit") != std::string::npos);
+
+    // Augmented *= multiply: must fail closed cleanly.
+    auto im = host.call("c2.star", "huge_imul", "[]", lim);
+    CHECK(!im.ok);
+    CHECK(im.error.find("heap limit") != std::string::npos);
+
+    // OOM multiply (2 PB String::with_capacity in unfixed starlark-rust): must return clean error, NOT abort!
+    auto oom = host.call("c2.star", "huge_oom", "[]", lim);
+    CHECK(!oom.ok);
+    CHECK(oom.error.find("heap limit") != std::string::npos);
+
+    // Semantic preservation tests (Johnny PR #1251 review):
+    //   (a) operator precedence: unary/subscript/additive vs `*`
+    //   (b) `x[f()] *= 2` evaluates `f()` EXACTLY ONCE
+    //   (c) single-line `if True: x *= 2` and `if True: x[f()] *= 2` parse and run cleanly
+    //   (d) `f"{'a' * 100_000_000}"` is caught by the AST-level heap guard!
+    const std::string sem_src =
+        "def check_semantics():\n"
+        "    # (a) precedence\n"
+        "    assert_true(2 * -3 == -6)\n"
+        "    assert_true(2 * ~3 == -8)\n"
+        "    assert_true(2 + 3 * 4 == 14)\n"
+        "    assert_true((2 + 3) * 4 == 20)\n"
+        "    arr = [5, 7]\n"
+        "    assert_true(2 * arr[1] == 14)\n"
+        "    # (b) x[f()] *= 2 evaluates f() exactly once\n"
+        "    calls = [0]\n"
+        "    def idx():\n"
+        "        calls[0] = calls[0] + 1\n"
+        "        return 0\n"
+        "    xs = [3, 9]\n"
+        "    xs[idx()] *= 4\n"
+        "    assert_true(calls[0] == 1)\n"
+        "    assert_true(xs[0] == 12)\n"
+        "    # (c) single-line if with *= and indexed *=\n"
+        "    v = 5\n"
+        "    if True: v *= 3\n"
+        "    assert_true(v == 15)\n"
+        "    if True: xs[idx()] *= 2\n"
+        "    assert_true(calls[0] == 2)\n"
+        "    assert_true(xs[0] == 24)\n"
+        "    return True\n"
+        "def fstring_bomb():\n"
+        "    return f\"{'a' * 100000000}\"\n"
+        "def dot_imul_bomb():\n"
+        "    calls = [0]\n"
+        "    def get_obj():\n"
+        "        calls[0] = calls[0] + 1\n"
+        "        return struct(f = \"x\")\n"
+        "    if True: get_obj().f *= 100000000\n"
+        "    return calls[0]\n"
+        "def dot_imul_eval_once():\n"
+        "    def get_obj():\n"
+        "        trace_emit(\"dot_call\", {})\n"
+        "        return struct(f = 3)\n"
+        "    get_obj().f *= 3\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"sem_c2.star", sem_src}}, lim);
+        if (!rep.ok) {
+            std::fprintf(stderr, "C2 semantic load failed: %s\n", rep.error.c_str());
+        }
+        CHECK(rep.ok);
+        const auto ok_res = host.call("sem_c2.star", "check_semantics", "[]", lim);
+        if (!ok_res.ok) {
+            std::fprintf(stderr, "C2 semantic check failed: %s\n", ok_res.error.c_str());
+        }
+        CHECK(ok_res.ok && ok_res.result_json == "true");
+        const auto fs_res = host.call("sem_c2.star", "fstring_bomb", "[]", lim);
+        if (fs_res.ok) {
+            std::fprintf(stderr, "C2 FAIL: fstring_bomb escaped heap guard!\n");
+        }
+        CHECK(!fs_res.ok && fs_res.error.find("heap limit") != std::string::npos);
+        const auto dot_bomb = host.call("sem_c2.star", "dot_imul_bomb", "[]", lim);
+        if (dot_bomb.ok) {
+            std::fprintf(stderr, "C2 FAIL: dot_imul_bomb escaped heap guard!\n");
+        }
+        CHECK(!dot_bomb.ok && dot_bomb.error.find("heap limit") != std::string::npos);
+        const size_t before_traces = caps.trace_records().size();
+        const auto dot_once = host.call("sem_c2.star", "dot_imul_eval_once", "[]", lim);
+        CHECK(!dot_once.ok);
+        CHECK(caps.trace_records().size() == before_traces + 1u);
+    }
+
+    std::printf("[PASS] test_heap_limit_no_overshoot_or_oom_abort\n");
+}
+
 void test_capability_host_bounded_retention_h4() {
     CapabilityHost host;
     host.register_secret("k1", "net", "super-secret-value");
@@ -1159,6 +1306,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_heap_limit_no_overshoot_or_oom_abort();
     test_capability_host_bounded_retention_h4();
     test_c1_stack_overflow_guards();
     test_game_tree_dotfiles_and_live_reload_c3();
