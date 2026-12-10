@@ -9,8 +9,8 @@ The cases:
               busy one stopped and archived at once (never waited for), the one summary pass as a turn of the fake
               harness, the opening in the new session, the held message given there after it, the sources archived,
               the name the AI gives lowercase
-    closeall  /close all with a background job running in one session: the job lives on, it is on the AI's ledger,
-              one fresh session stands
+    closeall  /close all with a background job running in one session: the job ends with its session (stopped and
+              archived at once, as a single /close archives), nothing on the AI's ledger, one fresh session stands
     restart   the server killed while the summary pass runs (the busy session stopped and archived before it), and
               started again: the merge completes, its pass run again once, its opening once
     failure   the summary pass ends in an error: the sessions come back and the failure is said
@@ -264,6 +264,14 @@ def closeall_case(n):
     n.send(x, "start-job")
     n.idle(x)
     pid = int(n.until(lambda: read(n.home / "job.pid").strip(), "the job's pid"))
+
+    def alive():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
     try:
         time.sleep(2.5)     # the server's look at the driver's tree (kJobRefreshMs) sees the job
         n.send(y, "/close all")
@@ -271,11 +279,12 @@ def closeall_case(n):
         n.until(lambda: [s["id"] for s in n.sessions("ada")] == [fresh["id"]], "only the fresh session open")
         assert fresh["name"] == "", fresh
         assert "[nexus: /merge]" not in n.turns() and "You are ada." not in n.turns()
-        time.sleep(1.0)
-        os.kill(pid, 0)     # alive: nothing was killed
+        # Ended with its session (Glenn, 2026-12-10: "Make /close all do the same thing as /close."), never carried to
+        # the ledger.
+        n.until(lambda: not alive(), "the job ended with its session")
         n.send(fresh["id"], "list-ledger")
-        n.until(lambda: f"sleep (pid {pid}" in read(n.home / "server-output"), "the job on the AI's ledger")
-        os.kill(pid, 0)
+        time.sleep(1.0)
+        assert f"sleep (pid {pid}" not in read(n.home / "server-output"), "the job was carried to the ledger"
     finally:
         try:
             os.killpg(pid, signal.SIGKILL)

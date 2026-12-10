@@ -72,7 +72,7 @@ TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 TypeOK == Q!TypeOK
 StoppedBeforeArchived == Q!StoppedBeforeArchived
 \* The hub's pass leaves no session at work in the merge: as Merge.tla BusyNeverWaited, over the trace's steps.
-BusyNeverWaited == [][(Q!Start \/ Q!Tick) /\ ~fresh => busy' \ back' \subseteq heldIn']_traceVars
+BusyNeverWaited == [][(Q!Start \/ Q!Tick) => busy' \ back' \subseteq heldIn']_traceVars
 CompactAfterAll == Q!CompactAfterAll
 OnePass == Q!OnePass
 NoPassForCloseAll == Q!NoPassForCloseAll

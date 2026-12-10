@@ -6,15 +6,14 @@
 (* and kept in the store, so a restart takes it up again.                 *)
 (*                                                                         *)
 (*   waiting     the new session is made with its bubble; every session   *)
-(*               is archived. /merge stops a busy one first (its turn,    *)
-(*               child agents and background work: the blank slate's      *)
-(*               stop), never waiting for it (Glenn, 2026-12-09: "you     *)
-(*               have to first actualyl stop the sessions and anything    *)
-(*               they're running ... you can' tjust wait"; 2026-12-10:    *)
-(*               "Yes it should stop."; "when the user says do it, we do  *)
-(*               it."). /close all waits for a busy one, never stopping   *)
-(*               it (Glenn, 2026-12-09: "/close all is unchanged (it      *)
-(*               still waits for busy sessions)"). A merge waits only     *)
+(*               is archived, a busy one stopped first (its turn, child   *)
+(*               agents and background work: the blank slate's stop),     *)
+(*               never waited for (Glenn, 2026-12-09: "you have to first  *)
+(*               actualyl stop the sessions and anything they're running  *)
+(*               ... you can' tjust wait"; 2026-12-10: "Yes it should     *)
+(*               stop."; "when the user says do it, we do it."; and, of   *)
+(*               /close all: "Make /close all do the same thing as        *)
+(*               /close. Close is a disruptive option."). It waits only   *)
 (*               while the person keeps the new session archived and a    *)
 (*               session's held messages must move to it.                 *)
 (*   compacting  every session is archived: the ONE summary pass runs     *)
@@ -37,10 +36,12 @@
 (* message held twice. A merge whose every session was loaded back fails.*)
 (*                                                                         *)
 (* Fault names a planted bug for a reversed witness (none for the spec):  *)
-(*   nostop     a merge's tick archives a busy session without stopping   *)
-(*              it (StoppedBeforeArchived)                                 *)
-(*   wait       a merge's tick waits for a busy session, as the 12-08     *)
-(*              design did (BusyNeverWaited; WaitingEnds, under fairness)  *)
+(*   nostop     a tick archives a busy session without stopping it        *)
+(*              (StoppedBeforeArchived)                                    *)
+(*   wait       a tick waits for a busy session, as the 12-08 design did  *)
+(*              (BusyNeverWaited; WaitingEnds, under fairness)             *)
+(*   closewait  /close all's tick waits for a busy session, as it did     *)
+(*              until 2026-12-10 (BusyNeverWaited)                         *)
 (*   early      the pass starts before every session is archived (a busy   *)
 (*              one left to its turn)  (CompactAfterAll)                   *)
 (*   norestore  a failure leaves the archived sessions archived            *)
@@ -99,19 +100,20 @@ Init == /\ fresh \in BOOLEAN /\ phase = "none" /\ busy \in SUBSET Sources /\ arc
         /\ movedFrom = {} /\ crashed = FALSE /\ madeArchived = FALSE /\ pending = FALSE /\ cleared = FALSE
         /\ passArchived = FALSE /\ begins = 0 /\ restarts = 0 /\ merges = 1
 
-\* The hub's pass (Run::tick): every session is archived; a merge stops a busy one first (Hub::blankSession, the blank
-\* slate's stop: its turn, its child agents, its background work, its queue), and /close all waits for it. Once all
-\* are, the one summary pass starts, or a /close all is done. A session holding messages waits while the new session is
+\* The hub's pass (Run::tick): every session is archived, a busy one stopped first (Hub::blankSession, the blank slate's
+\* stop: its turn, its child agents, its background work, its queue), /merge and /close all alike. Once all are, the
+\* one summary pass starts, or a /close all is done. A session holding messages waits while the new session is
 \* archived: they move to it, which takes none archived.
 TickBody ==
     LET held == IF madeArchived THEN heldIn ELSE {}
-        waits == IF fresh \/ Fault \in {"wait", "early"} THEN busy ELSE {}
+        oldWait == Fault \in {"wait", "early"} \/ (Fault = "closewait" /\ fresh)
+        waits == IF oldWait THEN busy ELSE {}
         next == IF Fault = "rearchive" THEN archived \cup (Sources \ waits)
                 ELSE archived \cup (((Sources \ waits) \ back) \ held)
         done == next \cup back = Sources
     IN /\ archived' = next
-       \* the stop: what ran in a session archived now has ended (none for /close all, which archived none at work)
-       /\ busy' = IF Fault \in {"wait", "nostop", "early"} THEN busy ELSE busy \ next
+       \* the stop: what ran in a session archived now has ended
+       /\ busy' = IF oldWait \/ Fault = "nostop" THEN busy ELSE busy \ next
        /\ back' = back
        \* the messages held for the sessions archived now move to the new session; a merge that fails here (every
        \* session loaded back) gives back what moved before, as Fail does
@@ -225,10 +227,9 @@ Fail == /\ phase \in {"waiting", "compacting"}
         /\ UNCHANGED <<fresh, busy, passes, opened, early, begins, restarts, merges, back, mails, crashed>> /\ UNCHANGED newVars
 
 \* The server stops between the two steps of moving the first session's held message, in the tick that archives it
-\* (the command's own first tick, or a later one): the session was stopped first (a merge's), the copy is in the new session, the
+\* (the command's own first tick, or a later one): the session was stopped first, the copy is in the new session, the
 \* mark that it moved is not, and the source is not archived yet; the merge's record says it waits.
 CrashMove == /\ phase \in {"none", "waiting"} /\ 1 \in heldIn /\ 1 \notin archived /\ 1 \notin back
-             /\ (fresh => 1 \notin busy)       \* /close all archives no session at work
              /\ ~madeArchived                  \* else its messages, and it, wait for the new session
              /\ restarts < MaxRestarts
              /\ phase' = "waiting" /\ busy' = busy \ {1} /\ heldMade' = TRUE /\ crashed' = TRUE
@@ -267,20 +268,20 @@ FairSpec == Spec /\ WF_vars(Tick)
 TypeOK == /\ fresh \in BOOLEAN /\ phase \in Phases /\ busy \subseteq Sources /\ archived \subseteq Sources
           /\ passes \in Nat /\ opened \in BOOLEAN /\ early \in BOOLEAN
 
-\* No archived session's work runs on: a merge stopped it first (its turn, child agents and background work; Glenn,
-\* 2026-12-09: "stop the sessions and anything they're running"), and /close all archived it once its turn had ended.
+\* No archived session's work runs on: it was stopped first (its turn, child agents and background work; Glenn,
+\* 2026-12-09: "stop the sessions and anything they're running").
 StoppedBeforeArchived == archived \cap busy = {}
 
-\* Busy tabs never block a merge (Glenn, 2026-12-09: "you can' tjust wait"): the server's pass (the command's first, and
-\* each after) leaves no session at work in it; one still open after it is loaded back, or holds messages that wait
-\* for the archived new session to be loaded back (the person's own doing). An action property: between passes the
-\* person may start a turn in a session a restart found open, and the next pass stops it. /close all waits (fresh).
-BusyNeverWaited == [][(Start \/ Tick) /\ ~fresh => busy' \ back' \subseteq heldIn']_vars
+\* Busy tabs never block /merge or /close all (Glenn, 2026-12-09: "you can' tjust wait"; 2026-12-10: "Make /close all
+\* do the same thing as /close."): the server's pass (the command's first, and each after) leaves no session at work
+\* in it; one still open after it is loaded back, or holds messages that wait for the archived new session to be
+\* loaded back (the person's own doing). An action property: between passes the person may start a turn in a session
+\* a restart found open, and the next pass stops it.
+BusyNeverWaited == [][(Start \/ Tick) => busy' \ back' \subseteq heldIn']_vars
 
-\* A merge never waits forever on its sessions' work: under the server's pass, Waiting ends, unless the person keeps
-\* the new session archived (its opening, and the messages moving to it, wait for it to be loaded back), or it is
-\* /close all, which waits for busy sessions as long as their work runs.
-WaitingEnds == (phase = "waiting" /\ ~fresh) ~> (phase # "waiting" \/ madeArchived \/ fresh)
+\* A merge or /close all never waits forever on its sessions' work: under the server's pass, Waiting ends, unless the
+\* person keeps the new session archived (its opening, and the messages moving to it, wait for it to be loaded back).
+WaitingEnds == phase = "waiting" ~> (phase # "waiting" \/ madeArchived)
 
 \* The one summary pass reads every session: it starts only once every one is archived, and they stay so when done.
 CompactAfterAll == phase \in {"compacting", "done"} => archived \cup back = Sources

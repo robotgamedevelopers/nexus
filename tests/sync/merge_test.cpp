@@ -291,21 +291,13 @@ public:
     }
     void sent(SessionId, bool) override {}
     void configured(SessionId, const SessionInfo&) override {}
-    std::vector<SparedJob> spareJobs(SessionId id) override {
-        spared.push_back(id);
-        if (id != jobIn) return {};
-        return {{"zsh (pid 77, process group 77), a background program of ada." + std::to_string(id) + ", merged",
-                 "kill -TERM -- -77"}};
-    }
-    void unspare(SessionId id) override { unspared.push_back(id); }
     void closed(SessionId id) override { closedIds.push_back(id); }
     std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state) override {
         blanked.push_back(id);
         return Responder::blankSlate(id, queued, state);
     }
     std::vector<std::pair<SessionId, std::string>> sends, queues;
-    std::vector<SessionId> spared, closedIds, unspared, blanked;
-    SessionId jobIn = 0;
+    std::vector<SessionId> closedIds, blanked;
     bool admit = true;
 };
 
@@ -429,11 +421,11 @@ void hub_merges_after_the_live_turn() {
 }
 
 // A busy source is stopped, never waited for (Glenn, 2026-12-09: "you have to first actualyl stop the sessions and
-// anything they're running... you can' tjust wait"; 2026-12-10: "Yes it should stop."): three sessions, the third at
-// work with a running turn, a child agent and a background job, a prompt queued behind it. The command's own pass stops
-// it with the blank slate's stop (its turn, child and job; its queue dropped), archives it (its driver ended, and with
-// it what it ran), and goes straight to the summary pass: the merge is never in Waiting. /close all, the same machine,
-// still waits for it (Glenn, 2026-12-09: "/close all is unchanged (it still waits for busy sessions)").
+// anything they're running... you can' tjust wait"; 2026-12-10: "Yes it should stop."), by /merge and by /close all
+// alike (2026-12-10: "Make /close all do the same thing as /close. Close is a disruptive option."): three sessions,
+// the third at work with a running turn, a child agent and a background job, a prompt queued behind it. The command's
+// own pass stops it with the blank slate's stop (its turn, child and job; its queue dropped), archives it (its driver
+// ended, and with it what it ran), and goes straight on: the merge is never in Waiting.
 void hub_stops_a_busy_source() {
     for (const bool closeAll : {false, true}) {
         Fixture f;
@@ -452,18 +444,17 @@ void hub_stops_a_busy_source() {
         CHECK(!f.store.find(three)->driver.waiting.empty() && f.store.find(three)->queue.size() == 1);
         f.prompt(two, closeAll ? "/close all" : "/merge");
         const auto* m = f.hub.mergeOf("ada");
-        if (closeAll) {
-            CHECK(f.ai.blanked.empty() && f.store.find(three) != nullptr);          // waited for, never stopped
-            CHECK(m && m->run.phase() == merge::Phase::Waiting);
-            continue;
-        }
         // Stopped by the blank slate's stop, only the busy one, then archived: its driver ended.
         CHECK((f.ai.blanked == std::vector<SessionId>{three}));
         CHECK(f.store.archived(one) && f.store.archived(two) && f.store.archived(three));
         CHECK(std::find(f.ai.closedIds.begin(), f.ai.closedIds.end(), three) != f.ai.closedIds.end());
-        CHECK(f.ai.spared.empty());                                // nothing it ran is spared: ended with its driver
         const auto kept = f.store.archivedSession(three);
         CHECK(kept && kept->queue.empty() && kept->driver.waiting.empty());    // nothing left to start by itself
+        if (closeAll) {
+            CHECK(m == nullptr && f.hub.mergePhase("ada") == "done");          // done at once, no summary
+            CHECK(f.hub.ledgerView(f.store.ids().back()).owned.empty());       // nothing carried to the ledger
+            continue;
+        }
         CHECK(m && m->run.phase() == merge::Phase::Compacting && m->summary != 0);   // never Waiting
         if (!m) continue;
         const SessionId made = m->made;
@@ -539,34 +530,28 @@ void hub_refuses_an_unranked_harness() {
 
 // /close all: every session of this AI archived (a busy one waited for), one fresh session left with the "Closed all"
 // bubble, the AI's current model and effort (never the highest), the default name, no summary pass, nothing sent;
-// another AI's sessions untouched; background work carried to the ledger.
+// another AI's sessions untouched; a busy one stopped first and archived at once, never waited for, its background
+// work ended with it (Glenn, 2026-12-10: "Make /close all do the same thing as /close. Close is a disruptive option.").
 void hub_close_all() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
     set(f.hub, one, "sonnet", "low");
     set(f.hub, two, "opus", "max");
     f.prompt(two, "working");                 // two's turn runs on
-    f.ai.jobIn = two;
     const std::size_t sends = f.ai.sends.size();
     f.prompt(one, "/close all");
-    const auto* m = f.hub.mergeOf("ada");
-    CHECK(m && m->run.fresh() && m->run.phase() == merge::Phase::Waiting);
-    if (!m) return;
-    const SessionId made = m->made;
+    CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");      // done at once
+    const SessionId made = f.store.ids().back();
     const auto& info = f.store.find(made)->info;
     CHECK(info.model == "sonnet" && info.effort == "low" && info.name.empty());   // the tab's own, not the highest
     bool closedAll = false;
     CHECK(merge::bubbleLabels(f.store.find(made)->transcript[0]->text, &closedAll).size() == 2 && closedAll);
     CHECK(f.store.find(made)->transcript[0]->text.starts_with("Closed all: "));
-    CHECK(f.store.archived(one) && f.store.find(two) != nullptr);
-    answer(f.hub, two, "done");
-    CHECK(f.hub.serveMerges());
-    CHECK(!f.hub.mergeOf("ada") && f.store.archived(two) && f.store.find(made) != nullptr);
+    CHECK(f.store.archived(one) && f.store.archived(two) && (f.ai.blanked == std::vector<SessionId>{two}));
     CHECK(f.ai.sends.size() == sends);        // no pass, no opening
     CHECK(f.store.find(made)->driver.nextTurn == 1 && f.store.find(made)->driver.waiting.empty());
-    CHECK(f.store.find(made)->transcript[1]->text.find("waits for ada." + std::to_string(two) + ": its turn is running") !=
-          std::string::npos);
-    CHECK(f.hub.ledgerView(made).owned.size() == 1);
+    CHECK(f.store.find(made)->transcript.size() == 1);                     // the bubble alone: no wait said
+    CHECK(f.hub.ledgerView(made).owned.empty());                            // nothing carried: it was stopped
     // /close all with words after it is not /close all; /merge with words is refused in words.
     (void)f.tryPrompt(made, "/merge now");
     CHECK(f.store.find(made)->transcript.back()->text.find("Use /merge on its own") != std::string::npos);
@@ -730,9 +715,9 @@ void hub_merge_stops_queued_and_background_work() {
     CHECK(f.hub.ledgerView(m->made).owned.empty());
 }
 
-// What /close all waits for (a /merge stops it instead): queued prompts and background work too; said in the new
-// session, which session and why. Background programs go on the ledger when their session is archived, before it ends.
-void hub_waits_and_carries_close_all() {
+// /close all, as /merge: queued prompts and background work are work too, stopped (the queue dropped, the background
+// work ended with its driver) and archived at once, never waited for; no wait said, nothing on the ledger.
+void hub_close_all_stops_queued_and_background_work() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
     Action q;
@@ -740,20 +725,13 @@ void hub_waits_and_carries_close_all() {
     q.session = two;
     q.text = "later";
     CHECK(f.hub.apply(q));
-    f.ai.jobIn = one;
+    CHECK(f.hub.setWaiting(one, false, true));                           // a file job runs in one
     f.prompt(one, "/close all");
-    const auto* m = f.hub.mergeOf("ada");
-    CHECK(m && f.store.archived(one) && f.store.find(two) != nullptr);
-    if (!m) return;
-    const SessionId made = m->made;
-    CHECK(f.store.find(made)->transcript.back()->text.find("prompts are queued in it") != std::string::npos);
-    CHECK(f.hub.ledgerView(made).owned.size() == 1);                     // on the ledger already
-    CHECK(f.hub.setWaiting(two, true));
-    CHECK(f.hub.commit(two, {takeQueued()}));
-    (void)f.hub.serveMerges();
-    CHECK(f.store.find(two) != nullptr);                                 // its background work still runs
-    CHECK(f.store.find(made)->transcript.back()->text.find("background work") != std::string::npos);
-    CHECK(f.hub.setWaiting(two, false) && f.hub.serveMerges() && f.store.archived(two));
+    CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
+    CHECK(f.store.archived(one) && f.store.archived(two) && (f.ai.blanked == std::vector<SessionId>{one, two}));
+    CHECK(f.store.archivedSession(two) && f.store.archivedSession(two)->queue.empty());
+    const SessionId made = f.store.ids().back();
+    CHECK(f.store.find(made)->transcript.size() == 1 && f.hub.ledgerView(made).owned.empty());
 }
 
 // A session loaded back mid-merge is left out of the summary, and the opening says so; the model is never written empty.
@@ -988,9 +966,9 @@ void hub_merge_stops_work_to_resume() {
     CHECK(f.store.archivedSession(two) && f.store.archivedSession(two)->driver.continuationPrompt.empty());
 }
 
-// /close all: a session down, or out of credits, with work to resume is waited for (its continuation would be lost),
-// and said; archived by the person, /close all goes on.
-void hub_waits_for_work_to_resume_close_all() {
+// /close all, as /merge: a session down, or out of credits, with work to resume is stopped (its continuation dropped)
+// and archived at once, never waited for.
+void hub_close_all_stops_work_to_resume() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
     DriverState pending;
@@ -998,15 +976,9 @@ void hub_waits_for_work_to_resume_close_all() {
     CHECK(f.hub.commit(two, {SessionChange{nullptr, {}, pending}}));
     CHECK(f.hub.setActivity(two, Activity::Down));
     f.prompt(one, "/close all");
-    CHECK(f.store.find(two) != nullptr && f.hub.mergeOf("ada")->run.phase() == merge::Phase::Waiting);
-    const SessionId made = f.hub.mergeOf("ada")->made;
-    CHECK(f.store.find(made)->transcript.back()->text.find("waits to resume while it is down") != std::string::npos);
-    Action close;
-    close.kind = ActionKind::Close;
-    close.session = two;
-    close.text = "archive";
-    CHECK(f.hub.apply(close));
-    CHECK(f.hub.serveMerges() && !f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
+    CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
+    CHECK(f.store.archived(two) && (f.ai.blanked == std::vector<SessionId>{two}));
+    CHECK(f.store.archivedSession(two) && f.store.archivedSession(two)->driver.continuationPrompt.empty());
 }
 
 // The catalog's values decide what a model runs as (fable runs with its 1M context), and with no "default" of its own
@@ -1254,9 +1226,8 @@ void hub_merge_stops_a_model_limited_session() {
     CHECK(f.store.find(f.hub.mergeOf("ada")->made)->transcript.size() == 1);    // the bubble alone
 }
 
-// /close all: a model-limited session is not running: it is waited for only with work to resume, said as its choice
-// of model; every wait says the person may archive it to merge it as it stands.
-void hub_model_limit_wait_is_said_close_all() {
+// /close all, as /merge: a model-limited session with work to resume is stopped and archived at once, no wait said.
+void hub_close_all_stops_a_model_limited_session() {
     Fixture f;
     const SessionId one = f.session(), two = f.session();
     DriverState held;
@@ -1264,11 +1235,10 @@ void hub_model_limit_wait_is_said_close_all() {
     held.modelLimitPending = true;
     CHECK(f.hub.commit(two, {SessionChange{nullptr, {}, held}}));
     f.prompt(one, "/close all");
-    const SessionId made = f.hub.mergeOf("ada")->made;
-    const auto& said = f.store.find(made)->transcript.back()->text;
-    CHECK(said.find("waits for a choice of model at its usage limit") != std::string::npos);
-    CHECK(said.find("archive it to merge it as it stands") != std::string::npos);
-    CHECK(said.find("its turn is running") == std::string::npos);
+    CHECK(!f.hub.mergeOf("ada") && f.hub.mergePhase("ada") == "done");
+    CHECK(f.store.archived(two) && (f.ai.blanked == std::vector<SessionId>{two}));
+    CHECK(f.store.archivedSession(two) && f.store.archivedSession(two)->driver.continuationPrompt.empty());
+    CHECK(f.store.find(f.store.ids().back())->transcript.size() == 1);    // the bubble alone
 }
 
 // /compact waits in a session being merged; a session loaded back while the summary is written is named so in the
@@ -1381,8 +1351,8 @@ int main() {
     hub_failures_restore_everything();
     std::fprintf(stderr, "- hub_merge_stops_queued_and_background_work\n");
     hub_merge_stops_queued_and_background_work();
-    std::fprintf(stderr, "- hub_waits_and_carries_close_all\n");
-    hub_waits_and_carries_close_all();
+    std::fprintf(stderr, "- hub_close_all_stops_queued_and_background_work\n");
+    hub_close_all_stops_queued_and_background_work();
     std::fprintf(stderr, "- hub_left_out_and_never_empty\n");
     hub_left_out_and_never_empty();
     std::fprintf(stderr, "- hub_moves_held_mail\n");
@@ -1395,8 +1365,8 @@ int main() {
     hub_loaded_back_survives_a_restart();
     std::fprintf(stderr, "- hub_merge_stops_work_to_resume\n");
     hub_merge_stops_work_to_resume();
-    std::fprintf(stderr, "- hub_waits_for_work_to_resume_close_all\n");
-    hub_waits_for_work_to_resume_close_all();
+    std::fprintf(stderr, "- hub_close_all_stops_work_to_resume\n");
+    hub_close_all_stops_work_to_resume();
     std::fprintf(stderr, "- hub_ranks_by_the_catalog\n");
     hub_ranks_by_the_catalog();
     std::fprintf(stderr, "- setting_words_resolve_what_the_catalog_says\n");
@@ -1409,8 +1379,8 @@ int main() {
     hub_moved_mail_goes_back();
     std::fprintf(stderr, "- hub_merge_stops_a_model_limited_session\n");
     hub_merge_stops_a_model_limited_session();
-    std::fprintf(stderr, "- hub_model_limit_wait_is_said_close_all\n");
-    hub_model_limit_wait_is_said_close_all();
+    std::fprintf(stderr, "- hub_close_all_stops_a_model_limited_session\n");
+    hub_close_all_stops_a_model_limited_session();
     std::fprintf(stderr, "- hub_clear_late_back_and_all_back\n");
     hub_clear_late_back_and_all_back();
     std::fprintf(stderr, "- hub_clear_ends_as_close_all\n");

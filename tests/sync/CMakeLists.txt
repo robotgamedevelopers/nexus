@@ -567,7 +567,8 @@ endforeach()
 # /merge and /close all (models/Merge.tla; docs/merge.md): the spec on three sessions, turns begun again and two server
 # restarts, every invariant and BusyNeverWaited; under the server's pass, a merge never waits forever (MergeLive.cfg,
 # WaitingEnds); a reversed witness per bug class (a busy session archived without its stop: StoppedBeforeArchived; a
-# busy session waited for, the 12-08 design: BusyNeverWaited, and WaitingEnds under fairness; the pass before every
+# busy session waited for, the 12-08 design: BusyNeverWaited, and WaitingEnds under fairness; /close all waiting, as
+# it did until 2026-12-10: BusyNeverWaited; the pass before every
 # session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass: OnePass; a
 # summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening; the pass's session
 # archived by the person bringing archived sessions back: PassArchivedRevivesNothing); the hub's walks (merge_walk)
@@ -584,8 +585,9 @@ foreach(witness NoStop:StoppedBeforeArchived Early:CompactAfterAll NoRestore:Fai
     tlc_test(tlc_merge_witness_${lower} Merge witnesses/WMerge${name}.cfg invariant PROPERTY ${property})
 endforeach()
 tlc_test(tlc_merge_witness_wait Merge witnesses/WMergeWait.cfg action PROPERTY BusyNeverWaited)
+tlc_test(tlc_merge_witness_close_wait Merge witnesses/WMergeCloseWait.cfg action PROPERTY BusyNeverWaited)
 tlc_test(tlc_merge_witness_wait_live Merge witnesses/WMergeWaitLive.cfg liveness)
-foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 3 to 7, 12 and 39 walk a crash mid-move
+foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 2 to 7, 11, 12 and 39 walk a crash mid-move
     tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
              DATA MergeTraceData SEED ${seed} STEPS 400)
 endforeach()
