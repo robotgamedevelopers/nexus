@@ -622,12 +622,27 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     return persist_session(rt.snap);
 }
 
+#if !defined(NEXUS_DRIVERS_MOCK_HARNESS)
+#define NEXUS_DRIVERS_MOCK_HARNESS 0
+#endif
+
+bool DriverSessionManager::mock_harness_allowed_in_build() noexcept { return NEXUS_DRIVERS_MOCK_HARNESS != 0; }
+
 Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds,
                                           std::optional<int> dial_fd) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     if (rt.snap.driver_alive && rt.proc != nullptr) return Status::ok();
+
+    // A Mock driver is never walled (it speaks the driver protocol itself, with no vendor CLI to wrap), and the host
+    // may be the real OS host, so a non-admin Mock session would exec config.binary with the seat's full reach.
+    // The admin seat is unwalled anyway; anyone else gets Mock only in a test build of this library, decided by a
+    // compile flag the test targets choose, never by anything the session's config or store record carries.
+    if (rt.snap.config.harness == Harness::Mock && !rt.snap.config.admin && !mock_harness_allowed_in_build()) {
+        return Status::refused("mock harness refused for non-admin session " + session_id +
+                               ": a Mock driver runs unwalled, so outside a test build only the admin seat may start one");
+    }
 
     HarnessLaunchOptions lopts;
     lopts.harness = rt.snap.config.harness;
@@ -677,6 +692,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
         }
     } wall_fd_closer{preserve_fds, wall_fd_start};
 
+    // A non-admin Mock session reaches here only in a test build (refused above otherwise).
     if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && wall_wrapper_) {
         Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;

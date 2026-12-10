@@ -555,6 +555,9 @@ void test_driver_turn_stream_redaction() {
     scfg.ai_name = "emma";
     scfg.harness = drv::Harness::Mock;
     scfg.binary = "/bin/mock";
+    // The engine links the library as shipped, which starts a Mock driver (never walled) only for the admin seat.
+    // Redaction does not depend on the seat, so this session is admin.
+    scfg.admin = true;
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
 
     // Turn 1: stream chunk-split registered + live + Bearer JWT + PEM secrets, then normal Done.
@@ -673,6 +676,9 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
     scfg.ai_name = "emma";
     scfg.harness = drv::Harness::Mock;
     scfg.binary = "/bin/mock";
+    // The engine links the library as shipped, which starts a Mock driver (never walled) only for the admin seat.
+    // Redaction does not depend on the seat, so this session is admin.
+    scfg.admin = true;
     CHECK(eng.drivers().create_or_update_session(scfg).is_ok());
 
     // 1. UserPrompt + queued prompt must be scrubbed before persisting

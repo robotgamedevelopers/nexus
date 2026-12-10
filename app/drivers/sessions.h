@@ -153,6 +153,11 @@ public:
                                              std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
 
+    // Whether this build of the library may start a Mock-harness driver for a non-admin session. Only the test
+    // variant (nexus_app_drivers_mock_on, compiled with NEXUS_DRIVERS_MOCK_HARNESS=1) answers true: a Mock driver
+    // never goes through the wall, so in every other build a non-admin Mock session is refused at start.
+    static bool mock_harness_allowed_in_build() noexcept;
+
     ~DriverSessionManager();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
 

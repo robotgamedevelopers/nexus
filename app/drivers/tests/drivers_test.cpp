@@ -3893,12 +3893,73 @@ void test_h20_corrupt_session_quarantined_without_bricking_open() {
     std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
 }
 
+// PR #1270 clearing review, note 1: a Mock driver is never walled, so starting one for a non-admin session is
+// refused unless this library was built with NEXUS_DRIVERS_MOCK_HARNESS (the test variant, nexus_app_drivers_mock_on).
+// app_drivers_mock_refused runs this against the library as shipped (expect_allowed false); app_drivers_unit runs it
+// against the test variant (expect_allowed true), the reversed witness that the compile flag, and nothing in the
+// session, is what decides. In both builds the admin seat may start Mock.
+void test_mock_harness_gate(bool expect_allowed) {
+    CHECK(DriverSessionManager::mock_harness_allowed_in_build() == expect_allowed);
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "mockgate", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "mock-seat";
+    cfg.ai_name = "walled-ai";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    cfg.admin = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const Status started = mgr->start_driver("mock-seat");
+    if (expect_allowed) {
+        CHECK(started.is_ok());
+        CHECK(host.spawned_specs().size() == 1);
+        CHECK(mgr->session("mock-seat")->driver_alive);
+    } else {
+        CHECK(started.code() == st::Status::Code::Refused);
+        CHECK(started.message().find("mock harness refused") != std::string::npos);
+        CHECK(host.spawned_specs().empty());
+        CHECK(!mgr->session("mock-seat")->driver_alive);
+        CHECK(!mgr->session("mock-seat")->durable_live);
+        // Every way to a start goes through the same gate: a prompt is refused too, and still nothing is spawned.
+        CHECK(!mgr->submit_prompt("mock-seat", "hello", nullptr, false).is_ok());
+        CHECK(host.spawned_specs().empty());
+        CHECK(!mgr->session("mock-seat")->durable_live);
+    }
+
+    // The admin seat is unwalled anyway: its Mock session starts in either build.
+    const std::size_t before = host.spawned_specs().size();
+    SessionConfig admin_cfg = cfg;
+    admin_cfg.session_id = "mock-admin";
+    admin_cfg.ai_name = "admin-ai";
+    admin_cfg.admin = true;
+    CHECK(mgr->create_or_update_session(admin_cfg).is_ok());
+    CHECK(mgr->start_driver("mock-admin").is_ok());
+    CHECK(host.spawned_specs().size() == before + 1);
+    CHECK(mgr->session("mock-admin")->driver_alive);
+
+    std::printf("  PASS test_mock_harness_gate (%s build)\n", expect_allowed ? "test" : "shipped");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
     if (argc > 1) {
         if (std::strcmp(argv[1], "--unit") == 0) run_func = false;
         else if (std::strcmp(argv[1], "--functional") == 0) run_unit = false;
+        else if (std::strcmp(argv[1], "--mock-refused") == 0) {
+            // Built against nexus_app_drivers, the library as shipped: only the gate runs, expecting refusal.
+            std::printf("Running app_drivers mock-harness gate (shipped library):\n");
+            test_mock_harness_gate(false);
+            CHECK(g_checks.load() > 0);
+            std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
+            return 0;
+        }
     }
 
     if (run_unit) {
@@ -3930,6 +3991,7 @@ int main(int argc, char** argv) {
         test_dead_pipe_start_and_preempt_propagate_failed();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
         test_h20_corrupt_session_quarantined_without_bricking_open();
+        test_mock_harness_gate(true);
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
