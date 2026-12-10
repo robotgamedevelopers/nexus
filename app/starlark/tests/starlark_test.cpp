@@ -789,6 +789,57 @@ def math_and_syntax():
     CHECK(!oom.ok);
     CHECK(oom.error.find("heap limit") != std::string::npos);
 
+    // Semantic preservation tests (Johnny PR #1251 review):
+    //   (a) operator precedence: unary/subscript/additive vs `*`
+    //   (b) `x[f()] *= 2` evaluates `f()` EXACTLY ONCE
+    //   (c) single-line `if True: x *= 2` and `if True: x[f()] *= 2` parse and run cleanly
+    //   (d) `f"{'a' * 100_000_000}"` is caught by the AST-level heap guard!
+    const std::string sem_src =
+        "def check_semantics():\n"
+        "    # (a) precedence\n"
+        "    assert_true(2 * -3 == -6)\n"
+        "    assert_true(2 * ~3 == -8)\n"
+        "    assert_true(2 + 3 * 4 == 14)\n"
+        "    assert_true((2 + 3) * 4 == 20)\n"
+        "    arr = [5, 7]\n"
+        "    assert_true(2 * arr[1] == 14)\n"
+        "    # (b) x[f()] *= 2 evaluates f() exactly once\n"
+        "    calls = [0]\n"
+        "    def idx():\n"
+        "        calls[0] = calls[0] + 1\n"
+        "        return 0\n"
+        "    xs = [3, 9]\n"
+        "    xs[idx()] *= 4\n"
+        "    assert_true(calls[0] == 1)\n"
+        "    assert_true(xs[0] == 12)\n"
+        "    # (c) single-line if with *= and indexed *=\n"
+        "    v = 5\n"
+        "    if True: v *= 3\n"
+        "    assert_true(v == 15)\n"
+        "    if True: xs[idx()] *= 2\n"
+        "    assert_true(calls[0] == 2)\n"
+        "    assert_true(xs[0] == 24)\n"
+        "    return True\n"
+        "def fstring_bomb():\n"
+        "    return f\"{'a' * 100000000}\"\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"sem_c2.star", sem_src}}, lim);
+        if (!rep.ok) {
+            std::fprintf(stderr, "C2 semantic load failed: %s\n", rep.error.c_str());
+        }
+        CHECK(rep.ok);
+        const auto ok_res = host.call("sem_c2.star", "check_semantics", "[]", lim);
+        if (!ok_res.ok) {
+            std::fprintf(stderr, "C2 semantic check failed: %s\n", ok_res.error.c_str());
+        }
+        CHECK(ok_res.ok && ok_res.result_json == "true");
+        const auto fs_res = host.call("sem_c2.star", "fstring_bomb", "[]", lim);
+        if (fs_res.ok) {
+            std::fprintf(stderr, "C2 FAIL: fstring_bomb escaped heap guard!\n");
+        }
+        CHECK(!fs_res.ok && fs_res.error.find("heap limit") != std::string::npos);
+    }
+
     std::printf("[PASS] test_heap_limit_no_overshoot_or_oom_abort\n");
 }
 
