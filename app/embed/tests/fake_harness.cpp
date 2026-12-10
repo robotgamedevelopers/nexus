@@ -4,7 +4,7 @@
 // 0700 directory), and that no token byte is in its argv or environment. It reaches the game's MCP server over real
 // HTTP with the bearer from its config file.
 //
-// FAKE_MODE (set by the test's launch hook): ok, extra_tool (reports Bash), speak_first (answers before its init),
+// FAKE_MODE (set by the test's launch hook): ok, extra_tool (reports Bash), extra_agent (offers a subagent), speak_first (answers before its init),
 // provider_tool (uses a server-side tool), wrong_bearer (presents a bad bearer: its calls must be refused).
 // FAKE_DECIDE: a decide tool to call on each turn, with arguments FAKE_DECIDE_ARGS.
 
@@ -199,6 +199,13 @@ int run_claude(int argc, char** argv) {
             o["skills"] = JsonValue::array();
             o["plugins"] = JsonValue::array();
             o["slash_commands"] = JsonValue::array();
+            // As claude 2.1.341 does: its built-in subagents are listed unless the SDK switch turns them off.
+            JsonValue::Array agents;
+            if (env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS") != "1") {
+                for (const char* a : {"claude", "Explore", "general-purpose", "Plan", "statusline-setup"}) agents.emplace_back(a);
+            }
+            if (g_mode == "extra_agent") agents.emplace_back("Explore");
+            o["agents"] = JsonValue(std::move(agents));
             emit(JsonValue(std::move(o)));
         }
         if (g_mode == "provider_tool") {

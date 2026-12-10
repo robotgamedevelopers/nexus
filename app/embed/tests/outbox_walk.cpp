@@ -5,6 +5,8 @@
 //
 // KIND (overfill, lifo, postafterclose, frameback) sets the matching Outbox::Fault: the un-faulted model must reject
 // the run (a step it does not allow, or Matches violated), which is the reversed witness bound to the code.
+// KIND corrupt leaves the code alone and rewrites one recorded post, halfway, into a frame step the spec cannot take
+// (frame -1): the run must go red, which shows a step the spec cannot take is never passed over.
 // One thread, no clock: the sequence is the seed's alone.
 
 #include "outbox.h"
@@ -51,7 +53,8 @@ int main(int argc, char** argv) {
     else if (faulty == "lifo") ob.set_fault_for_walk(Outbox::Fault::Lifo);
     else if (faulty == "postafterclose") ob.set_fault_for_walk(Outbox::Fault::PostAfterClose);
     else if (faulty == "frameback") ob.set_fault_for_walk(Outbox::Fault::FrameBack);
-    else if (!faulty.empty()) {
+    else if (faulty == "corrupt") {
+    } else if (!faulty.empty()) {
         std::fprintf(stderr, "unknown fault %s\n", faulty.c_str());
         return 2;
     }
@@ -117,8 +120,18 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (faulty == "corrupt") {
+        for (std::size_t i = trace.size() / 2; i < trace.size(); ++i) {
+            const std::string post = "[op |-> \"post\", arg |-> 0,";
+            if (trace[i].rfind(post, 0) == 0) {
+                trace[i] = "[op |-> \"frame\", arg |-> -1," + trace[i].substr(post.size());
+                break;
+            }
+        }
+    }
+
     std::ofstream f(argv[3]);
-    f << "---- MODULE EmbedOutboxTraceData ----\nEXTENDS Sequences\nTrace == <<\n";
+    f << "---- MODULE EmbedOutboxTraceData ----\nEXTENDS Integers, Sequences\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) f << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     f << ">>\n====\n";
     f.close();

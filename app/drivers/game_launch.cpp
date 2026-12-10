@@ -234,6 +234,9 @@ Status build_game_launch_plan(const GameLaunchOptions& o, GameLaunchPlan& out) {
             if (!o.system_prompt.empty()) push_flag(argv, "--append-system-prompt", o.system_prompt);
             if (!o.resume_session.empty()) push_flag(argv, "--resume", o.resume_session);
             out.spec.env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+            // claude 2.1.341: empties system/init "agents" (claude, Explore, general-purpose, Plan, statusline-setup).
+            // Not with CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS: the two together bring all five back.
+            out.spec.env["CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS"] = "1";
             out.spec.env["DISABLE_AUTOUPDATER"] = "1";
             if (!o.claude_token_fd.has_value()) {
                 return Status::refused("game launch: claude takes its token on a descriptor; none was given");
@@ -362,6 +365,7 @@ bool parse_claude_init_tools(const JsonValue& line, GameToolReport& out) {
             if (status && *status != "connected") out.extras.push_back("mcp server " + *name + " is " + *status);
         }
     }
+    names_of(line.get("agents"), out.agents, "name");
     std::vector<std::string> extra;
     names_of(line.get("skills"), extra, "name");
     names_of(line.get("plugins"), extra, "name");
@@ -423,6 +427,7 @@ Status check_game_tools(Harness harness, const GameToolReport& report, const std
         if (s != kGameMcpServer) why += (why.empty() ? "" : "; ") + ("unexpected MCP server " + s);
     }
     for (const auto& e : report.extras) why += (why.empty() ? "" : "; ") + ("unexpected " + e);
+    for (const auto& a : report.agents) why += (why.empty() ? "" : "; ") + ("unexpected agent " + a);
     if (!why.empty()) return Status::refused("game tools check: " + who + ": " + why);
     return Status::ok();
 }

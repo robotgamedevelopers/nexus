@@ -39,11 +39,17 @@ nexus_embed_tlc(embed_tlc_outbox_post_after_close EmbedOutbox witnesses/WEmbedOu
                 PROPERTY NoPostAfterClose)
 nexus_embed_tlc(embed_tlc_outbox_frameback EmbedOutbox witnesses/WEmbedOutboxFrameBack.cfg invariant PROPERTY InOrder)
 
-# The code bound to the model: seeded walks of the real Outbox, each step a model step.
+# The code bound to the model: seeded walks of the real Outbox, each step a model step. Never with -deadlock: a step
+# the spec cannot take leaves TLC no successor, which must fail the run; the trace's end stutters (UNCHANGED), so a
+# trace consumed to its end is no deadlock.
 foreach(seed 1 2 3)
-    nexus_embed_tlc(embed_tlc_outbox_trace_${seed} EmbedOutboxTrace EmbedOutboxTrace.cfg pass NODEADLOCK
+    nexus_embed_tlc(embed_tlc_outbox_trace_${seed} EmbedOutboxTrace EmbedOutboxTrace.cfg pass
                     WALK embed_outbox_walk DATA EmbedOutboxTraceData SEED ${seed} STEPS 400)
 endforeach()
+
+# The binding is not vacuous: a real walk with one record rewritten into a step the spec cannot take must go red.
+nexus_embed_tlc(embed_tlc_outbox_trace_corrupt EmbedOutboxTrace EmbedOutboxTrace.cfg deadlock
+                WALK embed_outbox_walk DATA EmbedOutboxTraceData SEED 1 STEPS 400 FAULTY corrupt)
 
 # Reversed trace witnesses: the real Outbox with a fault set must be rejected by the un-faulted model.
 nexus_embed_tlc(embed_tlc_outbox_trace_overfill EmbedOutboxTrace EmbedOutboxTrace.cfg deadlock

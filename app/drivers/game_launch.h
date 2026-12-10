@@ -10,6 +10,10 @@
 // (CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR), codex and agy from the 0600 file token_file names, which the caller
 // writes from its wiped buffer and removes, with the whole directory, at stop.
 //
+// What the check cannot see: codex reports no list of its built-in tools (only its MCP servers' tools and its skills),
+// so for codex the guarantee that no built-in tool is reachable rests on the disabled features and, above all, on the
+// OS wall; the start-up check holds only the MCP and skill part for codex.
+//
 // Verified against claude 2.1.341 (`claude --help`, and a system/init with `--tools ""` reporting tools []),
 // codex-cli 0.153.4 (`codex features list`, `codex app-server generate-json-schema`: mcpServerStatus/list,
 // skills/list) and agy 1.5.27 (`agy acp --help`). Marked "verify" where only the binary's strings were read.
@@ -72,7 +76,9 @@ struct GameToolReport {
     std::vector<std::string> tools;        // claude: system/init tools; codex: MCP tools of every server; agy: the
                                            // tools its session reported (verify)
     std::vector<std::string> mcp_servers;  // server names reported
-    std::vector<std::string> extras;       // skills, plugins, slash commands, agents: anything beyond tools
+    std::vector<std::string> extras;       // skills, plugins, slash commands: anything beyond tools
+    std::vector<std::string> agents;       // subagents the harness offers (claude: system/init "agents"). A game AI is
+                                           // allowed none: any agent refuses the session.
 };
 
 // claude: parse a stream-json `system`/`init` line. Returns false when the line is not one.

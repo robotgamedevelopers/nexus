@@ -88,6 +88,8 @@ void test_claude_plan() {
     CHECK(p.spec.env.at("HOME") == "/var/stella/sessions/s1/home");
     CHECK(p.spec.env.at("CLAUDE_CONFIG_DIR") == "/var/stella/sessions/s1/home/.claude");
     CHECK(p.spec.env.at("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1");
+    CHECK(p.spec.env.at("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS") == "1");
+    CHECK(p.spec.env.count("CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS") == 0);
     CHECK(secret_free(p));
     CHECK(p.token_file.empty()); // claude's token goes by descriptor only
     CHECK(p.files.size() == 2);
@@ -198,8 +200,17 @@ void test_claude_check() {
     GameToolReport r;
     CHECK(parse_claude_init_tools(parse(R"({"type":"system","subtype":"init","tools":["mcp__game__get_unit",
         "mcp__game__list_zones"],"mcp_servers":[{"name":"game","status":"connected"}],"skills":[],"plugins":[],
-        "slash_commands":[],"agents":["claude","Explore"]})"), r));
+        "slash_commands":[],"agents":[]})"), r));
     CHECK(check_game_tools(Harness::Claude, r, want).is_ok());
+
+    // claude's built-in subagents (2.1.341 lists these unless CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS=1): refused.
+    GameToolReport agents;
+    CHECK(parse_claude_init_tools(parse(R"({"type":"system","subtype":"init","tools":["mcp__game__get_unit",
+        "mcp__game__list_zones"],"mcp_servers":[{"name":"game","status":"connected"}],"agents":["claude","Explore"]})"),
+        agents));
+    const Status as = check_game_tools(Harness::Claude, agents, want);
+    CHECK(!as.is_ok() && as.message().find("unexpected agent Explore") != std::string::npos);
+    CHECK(as.message().find("unexpected agent claude") != std::string::npos);
 
     GameToolReport bash;
     CHECK(parse_claude_init_tools(parse(R"({"type":"system","subtype":"init","tools":["Bash",

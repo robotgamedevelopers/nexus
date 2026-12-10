@@ -506,6 +506,7 @@ int main() {
     run_cli_session(NXE_HARNESS_CLAUDE, "commander");
     run_cli_session(NXE_HARNESS_CODEX, "tactical");
     expect_refused_start(NXE_HARNESS_CLAUDE, "extra_tool", NXE_TOOLS_UNEXPECTED, "unexpected tool Bash");
+    expect_refused_start(NXE_HARNESS_CLAUDE, "extra_agent", NXE_TOOLS_UNEXPECTED, "unexpected agent Explore");
     expect_refused_start(NXE_HARNESS_CLAUDE, "speak_first", NXE_TOOLS_UNEXPECTED, "answered before reporting");
     expect_refused_start(NXE_HARNESS_CLAUDE, "wrong_bearer", NXE_TOOLS_UNEXPECTED, "missing game tool");
     expect_refused_start(NXE_HARNESS_CODEX, "extra_tool", NXE_TOOLS_UNEXPECTED, "unexpected tool shell");
