@@ -332,6 +332,8 @@ _MODAL_DEFAULTS = {
     "accept_cue": "confirm",
     # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
     "title_align": "center",
+    # The title in the message card's large type; "body" is the other.
+    "title_size": "large",
 }
 
 def _modals(config):
@@ -356,6 +358,25 @@ def _modals(config):
         "clear_session": {"title": "Clear {session}?", "action": "clear_session", "accept_cue": "select", "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
+        # The window's own dialogs, drawn by the same modal (no title bar, no close box, no buttons: Glenn, 2026-12-05,
+        # of the toolkit dialogs they were: "They do not match the style of nexus."); only the window opens them.
+        # The server dialog (iOS, where nothing names the server): what to type, and the field for it, an example in
+        # it while it is empty; the reason the last Enter was not taken goes under it. Enter keeps a good address.
+        "server": {
+            "title": text.get("server_description", "Your login and the server's name, as user@host."),
+            "fields": [{"kind": "address", "placeholder": text.get("server_placeholder", "you@your-mac.your-tailnet.ts.net")}],
+            "action": "server",
+            # A sentence saying what to type, in the body type, so it stays two lines on an iPhone.
+            "title_size": "body",
+        },
+        # The secret dialog (docs/secrets.md): one line saying what to paste ({ask}) and the masked field; Enter or a paste
+        # gives it (Glenn, 2026-12-03: "It could be just a simple wide rounded box with one text and a big entry dialog.").
+        "secret": {"title": "{ask}", "fields": [{"kind": "secret"}], "action": "secret"},
+        # The vault's pages: which entry ({account}: {what}) and a word about it ({why}: "No secrets yet.", why it could
+        # not be read; a line that comes out empty is not drawn). Its list of names is the selection dialog under this
+        # title; a stored entry is vault_entry, its value masked and shown only while a press holds it.
+        "vault": {"title": "{account}: {what}", "lines": ["{why}"], "action": "vault"},
+        "vault_entry": {"title": "{account}: {what}", "fields": [{"kind": "held"}], "action": "vault"},
     }
     for name, change in config.get("modals", {}).items():
         merged = dict(declared.get(name, {}))
@@ -453,21 +474,24 @@ _HELP_SECTIONS = [
 # and Tabs; Conversation and Model and account. The rows a fork may list back (help.unlisted) keep a place in the group
 # they belong to. With the help key gone (2026-12-05), Essentials' "show help" is /help's row, which keeps the owner's
 # "hotkey and ESC and show help" and the three columns' balance (help_overlay_unit popupOverADimmedWindow).
+# quote_click sits with hide_mode (Glenn, 2026-12-02: double-click and Command-H are the output window).
+# The Reopen terminal row left the Tabs column more than two rows taller than the first otherwise.
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "/help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "quote_click",
+               "account_switch", "account_shortcut",
                "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
                "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
-     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
+     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "select_edge", "word_move",
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
-               "/terminal", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
+               "/terminal", "tab_close", "terminal_reopen", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
@@ -645,6 +669,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
     # fucking terminal", "cmd-w".
     row("tab_close", window_keys.get("close_tab", []), "Close terminal")
+    row("terminal_reopen", window_keys.get("reopen_terminal", []), "Reopen terminal")
     row("session_archive", window_keys.get("close_tab", []), "Archive session")
     row("session_load", window_keys.get("archived_sessions", []), "Load session")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
@@ -814,6 +839,10 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+Shift++", "zoom_in"),
     ("Command+-", "zoom_out"),
     ("Command+T", "open_terminal"),
+    # Undo close (Glenn, 2026-12-05: "Let's learn what we can from rex and incorporate its good ideas"; Rex binds Undo
+    # Close to the same chord): the newest terminal Command-W closed comes back in its place, its shell and scrollback as
+    # they were, while terminal_undo_close_seconds have not passed (src/terminal_undo.h). Nothing was bound to it before.
+    ("Command+Shift+T", "reopen_terminal"),
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
@@ -852,6 +881,7 @@ def _window_command(action):
     if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
         return ["select_tab", int(action[4:]) - 1]
     return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
+            "reopen_terminal": ["reopen_terminal"],
             "new_session": ["new_session"],
             "previous_session": ["step_session", -1], "next_session": ["step_session", 1],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
@@ -1310,6 +1340,11 @@ def handle(event, state, config):
         # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
         window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
+        # How long a terminal Command-W closed keeps its shell, for Command-Shift-T to bring it back; 0 ends it at once,
+        # as before (src/terminal_undo.h; Rex holds a closed block for at most 600 s, its undoable_for_secs).
+        window["terminal_undo_close_seconds"] = config.get("terminal_undo_close_seconds", 600)
+        # How many of those are kept at once; a close past it ends the oldest kept shell. 0 keeps none.
+        window["terminal_undo_close_kept"] = config.get("terminal_undo_close_kept", 16)
         return window
     if event == "prompt_key":
         # A slash command runs the same on every send key: Command-Enter and Command-Shift-Enter on one are Enter

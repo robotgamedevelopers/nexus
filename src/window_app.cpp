@@ -70,6 +70,7 @@ bool accountAction(std::string_view action) {
 // A window command that takes no argument, by its name.
 bool plainCommand(std::string_view op, WindowCommand& out) {
     if (op == "open_terminal") out = WindowCommand::OpenTerminal;
+    else if (op == "reopen_terminal") out = WindowCommand::ReopenTerminal;
     else if (op == "close_terminal") out = WindowCommand::CloseTerminal;
     else if (op == "close_tab") out = WindowCommand::CloseTab;
     else if (op == "invoke_service") out = WindowCommand::InvokeService;
@@ -202,7 +203,8 @@ bool readMenuRowsIn(const PrJson* d, std::vector<MenuRow>& rows, std::string& wh
         }
         if (!plainCommand(name, out.command.command)) {
             why = "menu_rows[" + std::to_string(i) + "].command \"" + std::string(name).substr(0, 64) +
-                  "\" is not a window command that takes no argument (open_terminal, close_terminal, close_tab, "
+                  "\" is not a window command that takes no argument (open_terminal, reopen_terminal, close_terminal, "
+                  "close_tab, "
                   "invoke_service, clear_composer, stop, copy_message, hide_mode, reload_dashboard, help)";
             return false;
         }
@@ -216,8 +218,8 @@ bool oneLine(std::string_view text, std::size_t most) {
         std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
 }
 
-// The answer's modals (window_app.h ModalSpec; window.star _modals): each a title, lines, buttons and the action its yes
-// runs. Anything the window could not draw as it is declared is refused here, so a modal never shows half made.
+// The answer's modals (window_app.h ModalSpec; window.star _modals): each a title, lines, at most one field and the action
+// its yes runs. Anything the window could not draw as it is declared is refused here, so a modal never shows half made.
 bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std::string& why) {
     modals.clear();
     const auto all = prJsonMember(d, 0, {"modals", 6});
@@ -245,9 +247,25 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
             if (line.empty() || line.size() > 1024) return refuse("each line is 1 to 1024 bytes");
             spec.lines.emplace_back(line);
         }
+        // At most one field, of a kind the window draws (kModalFieldKinds), under the title and lines.
         const auto fields = prJsonMember(d, row, {"fields", 6});
-        if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
-            return refuse("fields must be an empty list: the window draws no field in a modal yet");
+        if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) > 1))
+            return refuse("fields must be a list of at most one field");
+        if (fields != kPrJsonMissing && prJsonCount(d, fields) == 1) {
+            const auto field = prJsonElement(d, fields, 0);
+            if (prJsonKind(d, field) != PrJsonKind_Object) return refuse("a field is an object with a kind");
+            ModalField f;
+            f.kind = std::string(stringAt(d, prJsonMember(d, field, {"kind", 4})));
+            if (std::none_of(std::begin(kModalFieldKinds), std::end(kModalFieldKinds),
+                    [&](const char* known) { return f.kind == known; }))
+                return refuse("a field's kind must be \"address\", \"secret\" or \"held\"");
+            const auto hint = prJsonMember(d, field, {"placeholder", 11});
+            if (hint != kPrJsonMissing) {
+                f.placeholder = std::string(stringAt(d, hint));
+                if (!oneLine(f.placeholder, 256)) return refuse("a field's placeholder is 1 to 256 bytes of one line");
+            }
+            spec.field = std::move(f);
+        }
         // No buttons: Enter answers a modal and Escape backs out of it, and nothing on its card confirms (Glenn,
         // 2026-12-05: "There is not any YES or NO buttons.").
         if (prJsonMember(d, row, {"buttons", 7}) != kPrJsonMissing)
@@ -277,10 +295,21 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
             if (where != "center" && where != "left") return refuse("title_align must be \"center\" or \"left\"");
             spec.titleCentred = where == "center";
         }
+        const auto size = prJsonMember(d, row, {"title_size", 10});
+        if (size != kPrJsonMissing) {
+            const std::string_view how = stringAt(d, size);
+            if (how != "large" && how != "body") return refuse("title_size must be \"large\" or \"body\"");
+            spec.titleLarge = how == "large";
+        }
         spec.action = std::string(stringAt(d, prJsonMember(d, row, {"action", 6})));
         if (std::none_of(std::begin(kModalActions), std::end(kModalActions),
                 [&](const char* known) { return spec.action == known; }))
-            return refuse("action \"" + spec.action.substr(0, 64) + "\" is not one the window knows (archive_session, logout)");
+            return refuse("action \"" + spec.action.substr(0, 64) +
+                          "\" is not one the window knows (archive_session, logout, server, secret, vault)");
+        // A field is typed into or held by the window's own dialogs alone: a confirm has none.
+        const bool windows = std::any_of(std::begin(kWindowModalActions), std::end(kWindowModalActions),
+                                         [&](const char* own) { return spec.action == own; });
+        if (spec.field && !windows) return refuse("only the server, secret and vault modals have a field");
         modals.emplace(id, std::move(spec));
     }
     return true;
@@ -1186,6 +1215,24 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     if (!readSurface(d, surface, &why)) return false;
     if (!readMenuRowsIn(d, surface.menuRows, why)) return false;
     if (!readModalsIn(d, surface.modals, why)) return false;
+    surface.terminalUndoCloseSeconds = 0;
+    if (const auto undo = prJsonMember(d, 0, {"terminal_undo_close_seconds", 27}); undo != kPrJsonMissing) {
+        const double seconds = prJsonNumber(d, undo, -1);
+        if (prJsonKind(d, undo) != PrJsonKind_Number || !std::isfinite(seconds) || seconds < 0 || seconds > 86400) {
+            why = "terminal_undo_close_seconds must be a number of seconds from 0 to 86400";
+            return false;
+        }
+        surface.terminalUndoCloseSeconds = seconds;
+    }
+    surface.terminalUndoCloseKept = 0;
+    if (const auto kept = prJsonMember(d, 0, {"terminal_undo_close_kept", 24}); kept != kPrJsonMissing) {
+        const double n = prJsonNumber(d, kept, -1);
+        if (prJsonKind(d, kept) != PrJsonKind_Number || !std::isfinite(n) || n < 0 || n > 1024 || n != std::floor(n)) {
+            why = "terminal_undo_close_kept must be a whole number from 0 to 1024";
+            return false;
+        }
+        surface.terminalUndoCloseKept = static_cast<std::size_t>(n);
+    }
     centered = signInOnSelect = false;
     if (!readFlag(d, 0, {"centered_account_menu", 21}, centered) ||
         !readFlag(d, 0, {"sign_in_on_select", 17}, signInOnSelect)) {

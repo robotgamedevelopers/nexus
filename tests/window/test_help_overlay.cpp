@@ -1115,12 +1115,12 @@ void shippedEssentialsAndNoReload() {
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "/help"}},
-        {"AI", {"model", "effort", "/update", "stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
+        {"AI", {"model", "effort", "/update", "stop", "prompt_history", "hide_mode", "quote_click", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
-        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
+        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft"}},
         // /new and /terminal after the keys they type (Glenn, 2026-12-08).
         {"Tabs", {"tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
-                  "/terminal", "tab_close", "tab_move"}},
+                  "/terminal", "tab_close", "terminal_reopen", "tab_move"}},
         // /merge after /compact (docs/merge.md; Glenn, 2026-12-08).
         {"Conversation", {"session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/goal", "/name", "/stop"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"}},
@@ -1153,6 +1153,11 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* closeTerminal = rowOf(sheet, "tab_close");
     CHECK(closeTerminal && closeTerminal->text == "Close terminal" &&
           closeTerminal->chords == std::vector<std::string>{"Command+W"});
+    // Command-Shift-T brings back the terminal Command-W closed (src/terminal_undo.h; Glenn, 2026-12-05: "Let's learn
+    // what we can from rex and incorporate its good ideas"). Plant: the row unbound.
+    const HelpRow* reopenTerminal = rowOf(sheet, "terminal_reopen");
+    CHECK(reopenTerminal && reopenTerminal->text == "Reopen terminal" &&
+          reopenTerminal->chords == std::vector<std::string>{"Command+Shift+T"});
     // Command-N makes a new session of the AI in front (AGENTS.md "Sessions"). Plant: the row unbound.
     const HelpRow* newSession = rowOf(sheet, "session_new");
     CHECK(newSession && newSession->text == "New session with this AI" &&

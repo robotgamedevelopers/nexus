@@ -23,6 +23,17 @@ foreach(plant test_platform_priority.mm client_reload_mac.py)
     set_tests_properties(window_unit_display_guard_planted_${plantName} PROPERTIES LABELS unit)
 endforeach()
 
+# No toolkit dialogs (dialog_guard_scan.cmake): in src/ nothing names Prax's titled dialog, its command palette or the
+# old dialogCard, and prKitModal is called once, inside modalLayer. The planted copy (a prKitDialog and a second
+# prKitModal at the end of a file) must be found.
+add_test(NAME window_unit_dialog_guard COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dialog_guard_scan.cmake)
+set_tests_properties(window_unit_dialog_guard PROPERTIES LABELS unit)
+add_test(NAME window_unit_dialog_guard_planted COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
+    -DPLANT=src/frame_host.cpp -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dialog_guard_planted
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/dialog_guard_scan.cmake)
+set_tests_properties(window_unit_dialog_guard_planted PROPERTIES LABELS unit)
+
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
@@ -287,6 +298,14 @@ if(NEXUS_SERVER_PARTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(window_functional_hotkey_portal PROPERTIES LABELS functional TIMEOUT 60)
     endif()
 endif()
+
+# Undo close for terminal tabs (src/terminal_undo.h): which closed terminal Command-Shift-T brings back, and when a
+# kept shell ends, with time as an argument. Pure logic, on every platform.
+add_executable(nexus_terminal_undo_tests test_terminal_undo.cpp)
+target_compile_options(nexus_terminal_undo_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_terminal_undo_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME terminal_undo_unit COMMAND nexus_terminal_undo_tests)
+set_tests_properties(terminal_undo_unit PROPERTIES LABELS unit)
 
 # What a terminal tab's shell is (src/terminal_launch.h): the login shell, or on Windows a WSL2 bash, and what the probe
 # of WSL2 means, from made-up results. Pure logic, on every platform.
@@ -596,6 +615,14 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_prompt_follow PROPERTIES LABELS functional TIMEOUT 30)
     set_tests_properties(window_input_slow PROPERTIES LABELS functional TIMEOUT 60)
 
+    # Undo close's rekey on the real desktop terminals (test_terminal_rekey.cpp): every map keyed by the tab's id moves,
+    # the start thread's too. No shell starts; a probe fills the maps. No clock, no socket.
+    add_executable(nexus_terminal_rekey_tests test_terminal_rekey.cpp)
+    target_compile_options(nexus_terminal_rekey_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_terminal_rekey_tests PRIVATE nexus_terminals)
+    add_test(NAME terminal_rekey_unit COMMAND nexus_terminal_rekey_tests)
+    set_tests_properties(terminal_rekey_unit PROPERTIES LABELS unit TIMEOUT 30)
+
     # A terminal tab with a real shell on a pseudoterminal: a functional test (a process, real time). Its working directory
     # is its own, under the build tree.
     # A stand-in ssh, named ssh in a directory of its own, connects nowhere (fake_ssh.cpp): the test puts it first on the
@@ -725,6 +752,13 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_popups_tests PRIVATE nexus_frame)
     add_test(NAME popups_unit COMMAND nexus_popups_tests)
     set_tests_properties(popups_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # `nexus_popups_shot DIR` draws every dialog to a PNG (offscreen.h), to look at: run by hand and by no test.
+    add_executable(nexus_popups_shot EXCLUDE_FROM_ALL test_popups.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
+    target_compile_options(nexus_popups_shot PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_popups_shot PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_popups_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
+        prax::image_select prax::compress_select)
+    target_compile_definitions(nexus_popups_shot PRIVATE NEXUS_POPUPS_SHOT)
 
     # Escape out of every modal (view.h kModalKinds, dismissModal): it closes, and plays sounds.cancel once, on the key
     # event. Over the real frame code as the desktop app builds it, a kit with no window and a fake link; made-up time.
