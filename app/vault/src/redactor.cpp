@@ -8,25 +8,47 @@
 namespace nexus::app::vault {
 namespace {
 
-bool is_token_char(unsigned char c) noexcept {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-           c == '-' || c == '_' || c == '.' || c == '+' || c == '/' || c == '=' || c == '~';
-}
-
-bool is_word_token_char(unsigned char c) noexcept {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-}
-
-bool is_b64url_char(unsigned char c) noexcept {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-}
-
 bool is_alnum(unsigned char c) noexcept {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
 }
 
 bool is_upper_alnum(unsigned char c) noexcept {
     return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+bool is_word_token_char(unsigned char c) noexcept {
+    return is_alnum(c) || c == '-' || c == '_';
+}
+
+bool is_token_char(unsigned char c) noexcept {
+    return is_word_token_char(c) || c == '.' || c == '+' || c == '/' || c == '=' || c == '~';
+}
+
+std::string json_escape_needle(std::string_view s, bool hex_ctrl) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    static constexpr std::string_view kCtrl = "\b\f\n\r\t";
+    static constexpr std::string_view kEsc = "bfnrt";
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+            out.push_back(static_cast<char>(c));
+        } else if (c < 0x20u) {
+            const std::size_t ci = hex_ctrl ? std::string_view::npos : kCtrl.find(static_cast<char>(c));
+            if (ci != std::string_view::npos) {
+                out.push_back('\\');
+                out.push_back(kEsc[ci]);
+            } else {
+                out.append("\\u00");
+                out.push_back(kHex[(c >> 4) & 0xFu]);
+                out.push_back(kHex[c & 0xFu]);
+            }
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
 }
 
 std::string url_encode(std::string_view s, bool upper) {
@@ -69,12 +91,11 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
         const std::size_t nl = s.find('\n', pos + kPemBegin.size());
         if (line_end != std::string_view::npos && (nl == std::string_view::npos || line_end < nl)) {
             const std::size_t end_hdr = s.find("-----END ", line_end);
-            if (end_hdr != std::string_view::npos) {
-                const std::size_t end_tail = s.find("PRIVATE KEY-----", end_hdr);
-                if (end_tail != std::string_view::npos) {
-                    repl.assign("[REDACTED:PRIVATE_KEY]");
-                    return (end_tail + 16) - pos;
-                }
+            const std::size_t end_tail =
+                (end_hdr != std::string_view::npos) ? s.find("PRIVATE KEY-----", end_hdr) : std::string_view::npos;
+            if (end_tail != std::string_view::npos) {
+                repl.assign("[REDACTED:PRIVATE_KEY]");
+                return (end_tail + 16) - pos;
             }
             // Unclosed PEM private key in input buffer still scrubs to end
             repl.assign("[REDACTED:PRIVATE_KEY]");
@@ -82,103 +103,61 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
         }
     }
 
-    // 2. age / NXKEY secret keys (case-insensitive for Bech32 age secret keys)
-    for (std::string_view pfx : {"age-secret-key-pq-1", "age-secret-key-1", "nxkey-secret-v2-"}) {
-        if (ci_match(s, pos, pfx)) {
-            std::size_t end = pos + pfx.size();
-            while (end < s.size() && is_token_char(static_cast<unsigned char>(s[end]))) ++end;
-            if (end - (pos + pfx.size()) >= 16) {
-                repl.assign("[REDACTED:PRIVATE_KEY]");
-                return end - pos;
+    // 2-5. Prefixed secret keys & tokens (age/NXKEY, Anthropic/OpenAI/Stripe, GitHub, Slack)
+    auto try_prefixes = [&](std::initializer_list<std::string_view> pfxs, bool (*pred)(unsigned char) noexcept,
+                            std::size_t min_len, bool ci, const char* label) -> std::size_t {
+        for (std::string_view pfx : pfxs) {
+            const bool hit = ci ? ci_match(s, pos, pfx)
+                                : (at_boundary(s, pos) && pos + pfx.size() <= s.size() && s.substr(pos, pfx.size()) == pfx);
+            if (hit) {
+                std::size_t end = pos + pfx.size();
+                while (end < s.size() && pred(static_cast<unsigned char>(s[end]))) ++end;
+                if (end - (pos + pfx.size()) >= min_len) {
+                    repl.assign(label);
+                    return end - pos;
+                }
             }
         }
-    }
-
-    // 3. Anthropic, OpenAI, Stripe keys
-    for (std::string_view pfx : {"sk-ant-", "sk-proj-", "sk-live-", "sk_test_", "rk_live_"}) {
-        if (at_boundary(s, pos) && pos + pfx.size() <= s.size() && s.substr(pos, pfx.size()) == pfx) {
-            std::size_t end = pos + pfx.size();
-            while (end < s.size() && is_word_token_char(static_cast<unsigned char>(s[end]))) ++end;
-            if (end - (pos + pfx.size()) >= 10) {
-                repl.assign("[REDACTED:API_KEY]");
-                return end - pos;
-            }
-        }
-    }
-
-    // 4. GitHub tokens
-    if (at_boundary(s, pos) && pos + 11 <= s.size() && s.substr(pos, 11) == "github_pat_") {
-        std::size_t end = pos + 11;
-        while (end < s.size() && is_word_token_char(static_cast<unsigned char>(s[end]))) ++end;
-        if (end - (pos + 11) >= 20) {
-            repl.assign("[REDACTED:GITHUB_TOKEN]");
-            return end - pos;
-        }
-    }
-    for (std::string_view pfx : {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"}) {
-        if (at_boundary(s, pos) && pos + pfx.size() <= s.size() && s.substr(pos, pfx.size()) == pfx) {
-            std::size_t end = pos + pfx.size();
-            while (end < s.size() && is_alnum(static_cast<unsigned char>(s[end]))) ++end;
-            if (end - (pos + pfx.size()) >= 16) {
-                repl.assign("[REDACTED:GITHUB_TOKEN]");
-                return end - pos;
-            }
-        }
-    }
-
-    // 5. Slack tokens
-    for (std::string_view pfx : {"xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"}) {
-        if (at_boundary(s, pos) && pos + pfx.size() <= s.size() && s.substr(pos, pfx.size()) == pfx) {
-            std::size_t end = pos + pfx.size();
-            while (end < s.size() && is_word_token_char(static_cast<unsigned char>(s[end]))) ++end;
-            if (end - (pos + pfx.size()) >= 10) {
-                repl.assign("[REDACTED:SLACK_TOKEN]");
-                return end - pos;
-            }
-        }
-    }
+        return 0;
+    };
+    if (std::size_t n = try_prefixes({"age-secret-key-pq-1", "age-secret-key-1", "nxkey-secret-v2-"},
+                                     is_token_char, 16, true, "[REDACTED:PRIVATE_KEY]")) return n;
+    if (std::size_t n = try_prefixes({"sk-ant-", "sk-proj-", "sk-live-", "sk_test_", "rk_live_"},
+                                     is_word_token_char, 10, false, "[REDACTED:API_KEY]")) return n;
+    if (std::size_t n = try_prefixes({"github_pat_"}, is_word_token_char, 20, false, "[REDACTED:GITHUB_TOKEN]")) return n;
+    if (std::size_t n = try_prefixes({"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
+                                     is_alnum, 16, false, "[REDACTED:GITHUB_TOKEN]")) return n;
+    if (std::size_t n = try_prefixes({"xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-"},
+                                     is_word_token_char, 10, false, "[REDACTED:SLACK_TOKEN]")) return n;
 
     // 6. AWS Access Keys (AKIA / ASIA + 16 upper-alnum)
     if (at_boundary(s, pos) && pos + 20 <= s.size() &&
-        (s.substr(pos, 4) == "AKIA" || s.substr(pos, 4) == "ASIA")) {
-        bool ok = true;
-        for (std::size_t k = 4; k < 20; ++k) {
-            if (!is_upper_alnum(static_cast<unsigned char>(s[pos + k]))) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok && (pos + 20 == s.size() || !is_word_token_char(static_cast<unsigned char>(s[pos + 20])))) {
-            repl.assign("[REDACTED:AWS_ACCESS_KEY]");
-            return 20;
-        }
+        (s.substr(pos, 4) == "AKIA" || s.substr(pos, 4) == "ASIA") &&
+        std::all_of(s.begin() + pos + 4, s.begin() + pos + 20,
+                    [](char c) { return is_upper_alnum(static_cast<unsigned char>(c)); }) &&
+        (pos + 20 == s.size() || !is_word_token_char(static_cast<unsigned char>(s[pos + 20])))) {
+        repl.assign("[REDACTED:AWS_ACCESS_KEY]");
+        return 20;
     }
 
     // 7. Google API key (AIza + 35)
-    if (at_boundary(s, pos) && pos + 39 <= s.size() && s.substr(pos, 4) == "AIza") {
-        bool ok = true;
-        for (std::size_t k = 4; k < 39; ++k) {
-            if (!is_word_token_char(static_cast<unsigned char>(s[pos + k]))) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) {
-            repl.assign("[REDACTED:GOOGLE_API_KEY]");
-            return 39;
-        }
+    if (at_boundary(s, pos) && pos + 39 <= s.size() && s.substr(pos, 4) == "AIza" &&
+        std::all_of(s.begin() + pos + 4, s.begin() + pos + 39,
+                    [](char c) { return is_word_token_char(static_cast<unsigned char>(c)); })) {
+        repl.assign("[REDACTED:GOOGLE_API_KEY]");
+        return 39;
     }
 
     // 8. JWTs (eyJ...\.eyJ...\....)
     if (at_boundary(s, pos) && pos + 24 <= s.size() && s.substr(pos, 3) == "eyJ") {
         std::size_t p1 = pos + 3;
-        while (p1 < s.size() && is_b64url_char(static_cast<unsigned char>(s[p1]))) ++p1;
+        while (p1 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p1]))) ++p1;
         if (p1 - pos >= 11 && p1 + 5 < s.size() && s.substr(p1, 4) == ".eyJ") {
             std::size_t p2 = p1 + 4;
-            while (p2 < s.size() && is_b64url_char(static_cast<unsigned char>(s[p2]))) ++p2;
+            while (p2 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p2]))) ++p2;
             if (p2 - p1 >= 12 && p2 + 1 < s.size() && s[p2] == '.') {
                 std::size_t p3 = p2 + 1;
-                while (p3 < s.size() && is_b64url_char(static_cast<unsigned char>(s[p3]))) ++p3;
+                while (p3 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p3]))) ++p3;
                 if (p3 - (p2 + 1) >= 6) {
                     repl.assign("[REDACTED:JWT]");
                     return p3 - pos;
@@ -225,24 +204,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
 }
 
 bool might_start_structural(char c) noexcept {
-    switch (c) {
-    case '-':
-    case 'a':
-    case 'A':
-    case 'b':
-    case 'B':
-    case 'e':
-    case 'g':
-    case 'M':
-    case 'n':
-    case 'N':
-    case 'r':
-    case 's':
-    case 'x':
-        return true;
-    default:
-        return false;
-    }
+    return std::string_view("-aAbBegMnNrsx").find(c) != std::string_view::npos;
 }
 
 void replace_exact_all_into(std::string_view text, std::string_view needle, std::string_view repl, std::string& out) {
@@ -260,7 +222,19 @@ void replace_exact_all_into(std::string_view text, std::string_view needle, std:
 
 } // namespace
 
-Redactor::Redactor(RedactorConfig cfg) : cfg_(cfg) {}
+Redactor::NeedleTable::~NeedleTable() {
+    for (auto& r : rules)
+        if (!r.needle.empty()) wipe_memory(r.needle.data(), r.needle.size());
+}
+
+Redactor::Redactor(RedactorConfig cfg) : cfg_(cfg), table_(std::make_shared<NeedleTable>()) {}
+
+Redactor::~Redactor() { clear(); }
+
+std::shared_ptr<const Redactor::NeedleTable> Redactor::snapshot() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return table_;
+}
 
 void Redactor::add_secret(std::string_view name, const SecretBytes& value) {
     add_secret_view(name, value.view_utf8());
@@ -268,24 +242,27 @@ void Redactor::add_secret(std::string_view name, const SecretBytes& value) {
 
 void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
-    std::unique_lock<std::shared_mutex> lk(mu_);
     const std::string tag = "<" + std::string(name) + ">";
+    std::vector<Candidate> added;
     auto add_cand = [&](std::string n, bool keep = true) {
         if (keep && (n.size() >= cfg_.min_secret_len || n == value)) {
-            rules_.push_back({std::move(n), tag, false});
+            added.push_back({std::move(n), tag});
         } else if (!n.empty()) {
             wipe_memory(n.data(), n.size());
         }
     };
     add_cand(std::string(value));
+    std::string j1 = json_escape_needle(value, false);
+    std::string j2 = json_escape_needle(value, true);
+    const bool j1_diff = (j1 != value);
+    const bool j2_diff = (j2 != value && j2 != j1);
+    add_cand(std::move(j1), j1_diff);
+    add_cand(std::move(j2), j2_diff);
     if (cfg_.expand_base64) {
         std::string b64_pad = crypto::base64_encode(value.data(), value.size(), true);
         std::string b64_raw = crypto::base64_encode(value.data(), value.size(), false);
         std::string b64u = b64_raw;
-        for (char& c : b64u) {
-            if (c == '+') c = '-';
-            else if (c == '/') c = '_';
-        }
+        for (char& c : b64u) c = (c == '+') ? '-' : (c == '/' ? '_' : c);
         const bool raw_diff = (b64_raw != b64_pad);
         const bool u_diff = (b64u != b64_raw);
         add_cand(std::move(b64_pad));
@@ -301,7 +278,18 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
         add_cand(std::move(u_up), up_diff);
         add_cand(std::move(u_lo), lo_diff);
     }
-    rebuild_order();
+    std::lock_guard<std::mutex> lk(mu_);
+    auto next = std::make_shared<NeedleTable>();
+    next->rules = table_->rules;
+    for (auto& c : added) next->rules.push_back(std::move(c));
+    std::sort(next->rules.begin(), next->rules.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
+        return a.needle < b.needle;
+    });
+    next->rules.erase(std::unique(next->rules.begin(), next->rules.end(),
+                                  [](const Candidate& a, const Candidate& b) { return a.needle == b.needle; }),
+                      next->rules.end());
+    table_ = std::move(next);
 }
 
 RedactScratch::~RedactScratch() {
@@ -310,34 +298,15 @@ RedactScratch::~RedactScratch() {
     if (!repl.empty()) wipe_memory(repl.data(), repl.size());
 }
 
-Redactor::~Redactor() { clear(); }
-
 void Redactor::clear() {
-    std::unique_lock<std::shared_mutex> lk(mu_);
-    for (auto& r : rules_) {
-        if (!r.needle.empty()) wipe_memory(r.needle.data(), r.needle.size());
-        r.needle.clear();
-    }
-    rules_.clear();
-    max_literal_len_ = 0;
+    std::lock_guard<std::mutex> lk(mu_);
+    table_ = std::make_shared<NeedleTable>();
 }
 
-void Redactor::rebuild_order() {
-    std::sort(rules_.begin(), rules_.end(), [](const Candidate& a, const Candidate& b) {
-        if (a.needle.size() != b.needle.size()) return a.needle.size() > b.needle.size();
-        return a.needle < b.needle;
-    });
-    rules_.erase(std::unique(rules_.begin(), rules_.end(),
-                             [](const Candidate& a, const Candidate& b) { return a.needle == b.needle; }),
-                 rules_.end());
-    max_literal_len_ = rules_.empty() ? 0 : rules_.front().needle.size();
-}
-
-void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const {
-    std::shared_lock<std::shared_mutex> lk(mu_);
+void Redactor::scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
+                               std::string& out) const {
     std::string_view cur = input;
-    // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
-    for (const auto& rule : rules_) {
+    for (const auto& rule : tbl.rules) {
         if (!rule.needle.empty() && cur.find(rule.needle) != std::string_view::npos) {
             replace_exact_all_into(cur, rule.needle, rule.replacement, scratch.tmp);
             scratch.work.swap(scratch.tmp);
@@ -348,8 +317,6 @@ void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::s
         out.assign(cur.data(), cur.size());
         return;
     }
-
-    // Pass 2: linear-time structural key & token scanner (no backtracking regex, zero-copy when clean).
     std::size_t i = 0;
     std::size_t copied = 0;
     bool any_hit = false;
@@ -370,11 +337,13 @@ void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::s
         }
         ++i;
     }
-    if (!any_hit) {
-        out.assign(cur.data(), cur.size());
-    } else {
-        out.append(cur.data() + copied, cur.size() - copied);
-    }
+    if (!any_hit) out.assign(cur.data(), cur.size());
+    else out.append(cur.data() + copied, cur.size() - copied);
+}
+
+void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const {
+    const auto tbl = snapshot();
+    scrub_into_with(*tbl, input, scratch, out);
 }
 
 std::string Redactor::scrub(std::string_view input) const {
@@ -384,11 +353,9 @@ std::string Redactor::scrub(std::string_view input) const {
     return out;
 }
 
-std::size_t Redactor::max_holdback_len(std::string_view tail) const {
-    std::shared_lock<std::shared_mutex> lk(mu_);
+std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const {
     std::size_t hold = 0;
-    // Exact literal prefix holdback (matches tools/secrets/store_exec.go partialValueAtEnd semantics)
-    for (const auto& rule : rules_) {
+    for (const auto& rule : tbl.rules) {
         const std::size_t max_k = std::min(rule.needle.size() - 1, tail.size());
         for (std::size_t k = max_k; k > hold; --k) {
             if (tail.substr(tail.size() - k) == std::string_view(rule.needle).substr(0, k)) {
@@ -398,8 +365,6 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
         }
     }
     if (!cfg_.scrub_structural_keys) return hold;
-
-    // Unclosed PEM block holdback
     const std::size_t begin_pos = tail.rfind("-----BEGIN ");
     if (begin_pos != std::string_view::npos) {
         const std::size_t end_pos = tail.find("-----END ", begin_pos);
@@ -407,8 +372,6 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
             hold = std::max(hold, tail.size() - begin_pos);
         }
     }
-
-    // Partial "-----BEGIN " prefix or trailing token/bearer run
     static constexpr std::string_view kPemStart = "-----BEGIN ";
     for (std::size_t k = std::min(kPemStart.size() - 1, tail.size()); k > hold; --k) {
         if (tail.substr(tail.size() - k) == kPemStart.substr(0, k)) {
@@ -416,11 +379,8 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
             break;
         }
     }
-
-    // Hold back trailing active structural token characters so split tokens/JWTs/Discord/Bearer aren't sliced
     std::size_t tok_tail = tail.size();
     while (tok_tail > 0 && is_token_char(static_cast<unsigned char>(tail[tok_tail - 1]))) --tok_tail;
-    // Include preceding "Bearer " / "Basic " if tail ends mid-token after header scheme
     if (tok_tail > 0 && tok_tail < tail.size() && tail[tok_tail - 1] == ' ') {
         for (std::string_view scheme : {"bearer", "basic"}) {
             if (tok_tail >= scheme.size() + 1 && ci_match(tail, tok_tail - 1 - scheme.size(), scheme)) {
@@ -443,12 +403,15 @@ StreamRedactor::~StreamRedactor() {
 
 std::string StreamRedactor::feed(std::string_view chunk) {
     buffer_.append(chunk.data(), chunk.size());
+    const auto tbl = redactor_.snapshot();
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), 16384);
     const std::string_view tail_view(buffer_.data() + (buffer_.size() - tail_scan_len), tail_scan_len);
-    const std::size_t hold = redactor_.max_holdback_len(tail_view);
+    const std::size_t hold = redactor_.max_holdback_len_with(*tbl, tail_view);
     const std::size_t emit_len = buffer_.size() - hold;
     if (emit_len == 0) return {};
-    std::string out = redactor_.scrub(std::string_view(buffer_.data(), emit_len));
+    RedactScratch scratch;
+    std::string out;
+    redactor_.scrub_into_with(*tbl, std::string_view(buffer_.data(), emit_len), scratch, out);
     wipe_memory(buffer_.data(), emit_len);
     buffer_.erase(0, emit_len);
     return out;
