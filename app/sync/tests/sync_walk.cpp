@@ -323,6 +323,12 @@ int main(int argc, char** argv) {
 
     sync_ns::WindowOptions win_opt;
     win_opt.client_id = "w-walk";
+    auto win_opt_other = [&](int s) {
+        sync_ns::WindowOptions o;
+        o.client_id = win_opt.client_id;
+        o.client_epoch = 0x5000u + static_cast<std::uint64_t>(s);
+        return o;
+    };
     auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side(), win_opt);
 
     std::uint64_t ver_refused = 0;
@@ -352,6 +358,11 @@ int main(int argc, char** argv) {
                           ", failedCmds |-> " + std::to_string(failed_acks) +
                           ", ooAcks |-> " + std::to_string(oo_acks + fake_oo) +
                           ", phantomAcks |-> " + std::to_string(phantom_acks) +
+                          // The model's command state, read off the code: srvLastCmd, the window's
+                          // watermark (Min(winPendingCmds) - 1, or winNextCmd) and |winPendingCmds|.
+                          ", srvLastCmd |-> " + std::to_string(server->client_last_cmd_seq(win_opt.client_id)) +
+                          ", wm |-> " + std::to_string(win->acked_command_watermark()) +
+                          ", pending |-> " + std::to_string(win->pending_command_count()) +
                           ", clientEpoch |-> \"" + std::to_string(win->client_epoch()) + "\"]");
     };
 
@@ -390,6 +401,32 @@ int main(int argc, char** argv) {
         return true;
     };
 
+    // Another window takes this client_id with a new epoch (a relaunch while this one reconnects):
+    // its command supersedes this window's drained record. This window then reconnects and its
+    // next command reaches the server before its hello (sync.state held), with no record to judge
+    // it by: the server holds it until the hello's watermark, then runs it.
+    auto takeover_then_cmd_first = [&](int s) -> bool {
+        if (!pump_sync()) return false;
+        {
+            sync_ns::WindowSync other(channels.window_side(), win_opt_other(s));
+            for (int i = 0; i < 6; ++i) {
+                if (!other.tick().is_ok() || !server->tick().is_ok() || !other.tick().is_ok()) return false;
+            }
+            if (!other.send_command("cmd", bytes_of("other-" + std::to_string(s)), nullptr).is_ok()) return false;
+            for (int i = 0; i < 6; ++i) {
+                if (!other.tick().is_ok() || !server->tick().is_ok() || !other.tick().is_ok()) return false;
+            }
+        }
+        win->on_link_reconnected();
+        if (!win->send_command("cmd", bytes_of("first-" + std::to_string(s)), nullptr).is_ok()) return false;
+        channels.hold_window_to_server(sync_ns::kChannelState, true);
+        if (!win->tick().is_ok()) return false;
+        if (!server->tick().is_ok()) return false;
+        if (!win->tick().is_ok()) return false;
+        channels.hold_window_to_server(sync_ns::kChannelState, false);
+        return pump_sync();
+    };
+
     emit("start");
     if (!pump_sync()) return 1;
     emit("sync");
@@ -414,6 +451,11 @@ int main(int argc, char** argv) {
             if (!pump_sync()) return 1;
             if (!restart_server()) return 1;
             emit("restart");
+            continue;
+        }
+        if (!faulty_dup && s % 35 == 26) {
+            if (!takeover_then_cmd_first(s)) return 1;
+            emit("takeover");
             continue;
         }
         if (!faulty_dup && s % 35 == 17) {

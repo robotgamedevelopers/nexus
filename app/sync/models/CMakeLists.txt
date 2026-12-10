@@ -34,12 +34,12 @@ function(app_sync_tlc name module cfg expect)
     set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
+# Per PR: one key, two transactions, no swap (the command properties do not depend on the store's
+# dimensions). The full store configuration runs in the nightly, which has no time limit.
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
-# The full model, with per-epoch outcomes and the failed-transaction path, explores about 140 s
-# on a shared fleet bench: give it room past the 120 s default.
-if(NOT APP_SYNC_TLC_UNCAPPED)
-    set_tests_properties(app_sync_tlc_model PROPERTIES TIMEOUT 600)
-endif()
+app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
+set_property(TEST app_sync_tlc_model_full APPEND PROPERTY LABELS nightly)
+set_tests_properties(app_sync_tlc_model_full PROPERTIES TIMEOUT 0)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)
@@ -51,6 +51,8 @@ app_sync_tlc(app_sync_tlc_accept_foreign_hello AppSync witnesses/WAppSyncAcceptF
 app_sync_tlc(app_sync_tlc_split_commit AppSync witnesses/WAppSyncSplitCommit.cfg invariant PROPERTY CmdAtMostOnce)
 app_sync_tlc(app_sync_tlc_hello_claims_pending AppSync witnesses/WAppSyncHelloClaimsPending.cfg invariant PROPERTY AckHasOutcome)
 app_sync_tlc(app_sync_tlc_failed_keeps_seq AppSync witnesses/WAppSyncFailedKeepsSeq.cfg invariant PROPERTY NoCmdWedge)
+app_sync_tlc(app_sync_tlc_cmd_before_hello AppSync witnesses/WAppSyncCmdBeforeHello.cfg invariant PROPERTY AckHasOutcome)
+app_sync_tlc(app_sync_tlc_erase_undrained AppSync witnesses/WAppSyncEraseUndrained.cfg invariant PROPERTY CmdAtMostOnce)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
