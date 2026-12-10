@@ -100,6 +100,7 @@ if(NOT NEXUS_V1_LEGACY)
     return()
 endif()
 
+message(STATUS "configuring the v1 tree: NEXUS_V1_LEGACY=ON")
 
 # Prax runs on macOS 26 or newer; set before project(), which reads it.
 set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "Oldest macOS the build runs on")
