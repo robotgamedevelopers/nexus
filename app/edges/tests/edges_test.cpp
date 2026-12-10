@@ -192,7 +192,22 @@ public:
     std::string ci_conclusion = "success";
     std::vector<HttpRequest> seen;
 
-    Status request(const HttpRequest& req, HttpResponse& resp) override {
+    struct MockSession final : public Session {
+        TlsHandshakeInfo tls;
+        explicit MockSession(TlsHandshakeInfo t) : tls(std::move(t)) {}
+    };
+    int connects = 0;
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        ++connects;
+        out_tls = next_tls;
+        out_session = std::make_unique<MockSession>(next_tls);
+        return Status{};
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
         seen.push_back(req);
         resp = HttpResponse{};
         resp.tls = next_tls;
@@ -256,7 +271,9 @@ public:
 class StaticCreds final : public ForgeCredentialProvider {
 public:
     std::string token = "ghp_superSecretTokenValue123456";
+    mutable int token_calls = 0;
     Status token_for(const CallerIdentity&, const RepoRef&, std::string& out_token) const override {
+        ++token_calls;
         out_token = token;
         return Status{};
     }
@@ -958,13 +975,59 @@ void native_forge_pq_tls_ci_and_merge_gate() {
     CHECK_OK(forge.create_pr(emma, cpr, pr));
     CHECK(pr.number == 42 && pr.head_sha == http.pr_head_sha);
 
-    // 3. Classical TLS (X25519 or AES-128) is IMMEDIATELY REFUSED!
+    // 3. Classical TLS (X25519 or AES-128) is IMMEDIATELY REFUSED BEFORE any HTTP request/token/mutation!
+    const std::size_t seen_before_cls = http.seen.size();
+    const int tokens_before_cls = creds.token_calls;
     http.next_tls.kex_group = "X25519";
-    CHECK_REFUSED(forge.view_pr(emma, mas_repo, 42, pr), Code::invalid);
+    CHECK_REFUSED(forge.create_pr(emma, cpr, pr), Code::invalid);
+    CHECK(http.seen.size() == seen_before_cls);
+    CHECK(creds.token_calls == tokens_before_cls);
     http.next_tls.kex_group = "X25519MLKEM768";
     http.next_tls.cipher_suite = "TLS_AES_128_GCM_SHA256";
     CHECK_REFUSED(forge.view_pr(emma, mas_repo, 42, pr), Code::invalid);
+    CHECK(http.seen.size() == seen_before_cls);
+    CHECK(creds.token_calls == tokens_before_cls);
     http.next_tls.cipher_suite = "TLS_AES_256_GCM_SHA384";
+
+    // 3b. Plaintext http:// endpoint is refused BEFORE any HTTP call or token attachment!
+    {
+        MockForgeHttp http_plain;
+        StaticCreds plain_creds;
+        ForgeConfig plain_cfg;
+        plain_cfg.api_base_url = "http://api.github.com";
+        ForgeClient forge_plain(http_plain, plain_creds, audit, plain_cfg);
+        CHECK_REFUSED(forge_plain.create_pr(emma, cpr, pr), Code::invalid);
+        CHECK(http_plain.seen.empty());
+        CHECK(plain_creds.token_calls == 0);
+    }
+
+    // 3c. Single-connection guarantee: each request opens ONE TLS session (no probe/request TOCTOU),
+    // and downgrading that session to classical TLS writes 0 bytes / fetches 0 tokens!
+    {
+        struct SingleConnDowngradeHttp final : public PqHttpsClient {
+            struct Sess final : public Session {};
+            int connects = 0;
+            int writes = 0;
+        protected:
+            Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                         std::unique_ptr<Session>& out_session) override {
+                ++connects;
+                out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+                out_session = std::make_unique<Sess>();
+                return Status{};
+            }
+            Status send_on_session(Session&, const HttpRequest&, HttpResponse&) override {
+                ++writes;
+                return Status{};
+            }
+        } dg_http;
+        StaticCreds dg_creds;
+        ForgeClient forge_dg(dg_http, dg_creds, audit);
+        CHECK_REFUSED(forge_dg.create_pr(emma, cpr, pr), Code::invalid);
+        CHECK(dg_http.connects == 1);
+        CHECK(dg_http.writes == 0);
+        CHECK(dg_creds.token_calls == 0);
+    }
 
     // 4. Token redaction check on HTTP 500 response echoing auth header.
     http.force_error_status = 500;
