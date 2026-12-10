@@ -1,0 +1,163 @@
+# v2 built at the upstream Prax pin (cmake/prax.cmake, NEXUS_PRAX_PIN=upstream: the fork's nexus-v2-upstream, cut at
+# upstream pdoane/prax main), for the port of v2 onto upstream Prax (working/prax-latest/V2-PORT-PLAN.md, section 5).
+#
+# Not required: v2 does not build at this pin until the port's slices are in, so this is red until then, and a red
+# here holds no merge. Each slice merges green on the fork pin (ci.yml, the required build) and turns its own targets
+# green here. The flip (the plan's N8) makes the upstream pin the default and this the required build.
+#
+# Each job configures at the upstream pin and builds every nexus target with Ninja keeping going past each failure
+# (-k 0), then .github/prax-upstream-report.py gives each target one status (built, compile failed, link failed, or
+# blocked by a dependency) in a table in the job's summary: the port's shared progress board. The job fails while any
+# target does not build.
+#
+# Linux runners only, amd-1 and amd-2 (one configuration each, sent there by the label with the runner's own name, as
+# cache-warm.yml does, so each keeps its build directory warm): the fleet's macOS runners are CI's bottleneck, so
+# nothing here runs on them. The configurations: linux-window (the server, the link and the Linux window over Wayland,
+# as ci.yml's linux-window builds it) and android (the client's libraries for arm64-v8a, as ci.yml's android builds them).
+#
+# No time limit (7200 minutes, the most GitHub gives a self-hosted job): a cold build of Prax at a new pin is long, and
+# a timeout here says nothing about the code. The build runs niced, and Ninja starts no new compile while the machine's
+# load is above its cores (-l), so the per-commit jobs that share amd-1 and amd-2 keep their 2 minutes.
+
+name: prax-upstream
+
+on:
+  pull_request:
+    branches: [v2]
+  push:
+    branches: [v2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request's run is superseded by a newer push to it; each commit to v2 has a run of its own.
+concurrency:
+  group: prax-upstream-${{ github.event_name }}-${{ github.ref == 'refs/heads/v2' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/v2' }}
+
+jobs:
+  prax-upstream:
+    name: prax-upstream (${{ matrix.config }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64, "${{ matrix.runner }}"]
+    timeout-minutes: 7200
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: linux-window
+            runner: amd-1-1
+          - config: android
+            runner: amd-2-1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: The runner it names
+        env:
+          WANT: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_NAME" != "$WANT" ]; then echo "::error::ran on $RUNNER_NAME, not $WANT"; exit 1; fi
+      # The report's planted cases (no build, no Ninja): a report that misreads Ninja's output is caught here.
+      - name: The report, as planted
+        run: python3 -I .github/prax-upstream-report.py --selftest
+      # Upstream Prax's configure needs Python 3 (its generators, Prax's cmake/generate.cmake) and CMake 3.28 or newer;
+      # the window's configuration needs the packages ci.yml's linux-window names. This job installs nothing.
+      - name: The machine
+        shell: bash
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          set -euo pipefail
+          python3 --version
+          cmake --version | head -n 1
+          version=$(cmake --version | sed -n '1s/^cmake version //p')
+          if [ "$(printf '%s\n' 3.28 "$version" | sort -V | head -n 1)" != 3.28 ]; then
+            echo "::error::$(hostname -s)'s cmake is $version, older than the 3.28 upstream Prax needs"
+            exit 1
+          fi
+          if [ "$CONFIG" = linux-window ]; then
+            need=()
+            for package in libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev libfontconfig-dev pkg-config \
+                fonts-dejavu-core zlib1g-dev libssl-dev lld clang; do
+              dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || need+=("$package")
+            done
+            if [ ${#need[@]} -gt 0 ]; then
+              echo "::error::$(hostname -s) lacks ${need[*]}: they are fleet runner packages; run nova-fleet runner-packages -- -l $(hostname -s)"
+              exit 1
+            fi
+          fi
+      # A build directory of its own (prax-upstream-<config>), never one of ci.yml's, which stay at the fork pin.
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: prax-upstream-${{ matrix.config }}
+      # No time limit here, so the NDK is fetched when the machine's cache lacks it (android-ndk.sh).
+      - name: The NDK and Rust's Android target
+        if: matrix.config == 'android'
+        run: |
+          set -euo pipefail
+          echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
+          bash .github/android-rust.sh "$NEXUS_CACHES"
+      # As nexus-build configures linux-window and android, at the upstream pin. The file API's query, written first,
+      # gives the report nexus's targets.
+      - name: Configure at the upstream pin
+        shell: bash
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          set -euo pipefail
+          python3 -I .github/prax-upstream-report.py query "$NEXUS_BUILD"
+          generator=()
+          if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
+          common=(-DNEXUS_PRAX_PIN=upstream -DCMAKE_BUILD_TYPE=Release -DNEXUS_LTO=OFF -DNEXUS_V1_LEGACY=ON
+                  -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+          rc=0
+          case "$CONFIG" in
+            linux-window)
+              CC=clang CXX=clang++ cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} "${common[@]}" \
+                -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=ON -DNEXUS_SANDBOX_TOOLS=OFF \
+                -DCMAKE_LINKER_TYPE=LLD 2>&1 | tee "$RUNNER_TEMP/configure.log" || rc=$? ;;
+            android)
+              cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} "${common[@]}" \
+                "-DCMAKE_TOOLCHAIN_FILE=$NEXUS_ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 2>&1 | tee "$RUNNER_TEMP/configure.log" || rc=$? ;;
+            *) echo "::error::unknown configuration $CONFIG"; exit 1 ;;
+          esac
+          if [ "$rc" != 0 ]; then
+            {
+              echo "### Prax upstream pin, $CONFIG: the configure failed (exit $rc)"
+              echo
+              echo '```'
+              grep -A8 'CMake Error' "$RUNNER_TEMP/configure.log" | head -n 80
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$rc"
+          fi
+      # Every nexus target, keeping going past each failure; its result is the report's, below.
+      - name: Build every nexus target, keeping going
+        shell: bash
+        run: |
+          set -uo pipefail
+          mapfile -t targets < <(python3 -I .github/prax-upstream-report.py targets "$NEXUS_BUILD")
+          echo "${#targets[@]} nexus targets"
+          start=$(date +%s)
+          nice -n 10 cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target "${targets[@]}" -- -k 0 -l "$JOBS" \
+            > "$RUNNER_TEMP/build.log" 2>&1
+          echo "the build exited $? in $(( $(date +%s) - start )) s"
+          grep -E '^(FAILED: |ninja: )' "$RUNNER_TEMP/build.log" | head -n 400 || true
+          ccache --show-log-stats || true
+      - name: Which targets build
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG"
+      - name: The build's log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: prax-upstream-${{ matrix.config }}-build-log
+          path: |
+            ${{ runner.temp }}/configure.log
+            ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
