@@ -2848,7 +2848,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     mcfg.harness = Harness::Mock;
     mcfg.binary = "/bin/mock";
     CHECK(mgr->create_or_update_session(mcfg).is_ok());
-    CHECK(mgr->submit_prompt("s-h6-mock", "turn 1").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 1);
 
     proto::LineReader reader(128);
@@ -2861,7 +2861,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     CHECK(reader.buffered_bytes() == 0);
 
     // Split-chunk oversized line: chunk A overflows without newline, chunk B finishes it + has Done.
-    CHECK(mgr->submit_prompt("s-h6-mock", "turn 2").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 2", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 2);
     proto::Done d2;
     d2.turn = 2;
@@ -2873,7 +2873,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     CHECK(mgr->session("s-h6-mock")->open_turn == 0);
 
     // 2a. Unparseable line followed by Done in poll_session (Mock / nexus protocol).
-    CHECK(mgr->submit_prompt("s-h6-mock", "turn 3").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-mock", "turn 3", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-mock")->open_turn == 3);
     proto::Done d3;
     d3.turn = 3;
@@ -2890,7 +2890,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
     ccfg.harness = Harness::Claude;
     ccfg.binary = "/bin/claude";
     CHECK(mgr->create_or_update_session(ccfg).is_ok());
-    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 1", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 1);
 
     proto::LineReader claude_reader(4096);
@@ -2902,7 +2902,7 @@ void test_stdout_framing_oversized_and_unparseable_preserves_done() {
 
     // 3. [RED-FIRST Item 1] Oversized Claude `result` line (>1 MiB) during an open turn with NO trailing Done
     //    MUST close open_turn with an explicit error Notice (never wedge open_turn forever!).
-    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)").is_ok());
+    CHECK(mgr->submit_prompt("s-h6-claude", "claude turn 2 (huge result)", nullptr, false).is_ok());
     CHECK(mgr->session("s-h6-claude")->open_turn == 2);
     {
         proto::LineReader big_reader(proto::kMaxLineBytes);
