@@ -110,6 +110,24 @@ public:
                             std::uint64_t now_ms = 0);
 
     // R249 / R250: Turn & foreground-generation lifecycle for Antigravity ACP turns and steers.
+    struct TurnContextSnapshot {
+        bool turn_active = false;
+        std::uint64_t p0_req_id = 0;
+        bool ahead = false;
+        bool turn_is_wake_or_peer = false;
+        bool tools_used = false;
+        bool had_person_steer = false;
+        bool has_pending_steers = false;
+        bool prompt_generating = false;
+        bool saw_prompt_reply = false;
+        std::uint64_t last_reply_ms = 0;
+    };
+
+    TurnContextSnapshot snapshot_turn_context() const;
+    void restore_turn_context(const TurnContextSnapshot& snap);
+    bool turn_active() const { return turn_active_; }
+    std::uint64_t p0_req_id() const { return p0_req_id_; }
+
     void begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
                             bool is_wake, bool is_peer, std::uint64_t now_ms);
     void set_turn_active(bool v);
@@ -234,5 +252,11 @@ private:
     CodexImageScope image_scope_;
     CodexTurnImages codex_images_;
 };
+
+// Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);
+// vendor harnesses allow up to 16 MiB for base64-encoded pasted images.
+inline constexpr std::size_t max_write_line_bytes(Harness h) noexcept {
+    return (h == Harness::Mock) ? proto::kMaxLineBytes : proto::kMaxWriteLineBytes;
+}
 
 } // namespace nexus::app::drivers

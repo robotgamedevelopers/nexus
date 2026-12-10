@@ -350,6 +350,11 @@ const SessionSnapshot* DriverSessionManager::session(const std::string& session_
     return it == sessions_.end() ? nullptr : &it->second.snap;
 }
 
+const HarnessAdapter* DriverSessionManager::adapter(const std::string& session_id) const {
+    auto it = sessions_.find(session_id);
+    return it == sessions_.end() ? nullptr : it->second.adapter.get();
+}
+
 std::vector<std::string> DriverSessionManager::session_ids() const {
     std::vector<std::string> out;
     out.reserve(sessions_.size());
@@ -503,16 +508,47 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id,
                                              full_prompt, rt.snap.config.model, rt.snap.config.effort);
     }
-    if (line.size() > proto::kMaxWriteLineBytes) {
-        return Status::refused("prompt line exceeds kMaxWriteLineBytes");
+    if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        return Status::refused("prompt line exceeds harness max write line bytes");
     }
 
-    const SessionSnapshot prev_snap = rt.snap;
+    // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
+    const bool prev_return_carried = rt.snap.return_carried;
+    const std::uint64_t prev_return_sent_count = rt.snap.return_sent_count;
+    const std::uint64_t prev_next_turn = rt.snap.next_turn;
+    const std::uint64_t prev_open_turn = rt.snap.open_turn;
+    const bool prev_open_turn_is_peer = rt.snap.open_turn_is_peer;
+    const bool prev_open_turn_is_wake = rt.snap.open_turn_is_wake;
+    const bool prev_turn_errored = rt.snap.turn_errored;
+    const bool prev_turn_answered = rt.snap.turn_answered;
+    const bool prev_growing_continuing = rt.snap.growing_continuing;
+    const bool prev_concurrent_steer_sent = rt.snap.concurrent_steer_sent;
+    const bool prev_mcp_wait_active = rt.snap.mcp_wait_active;
+    const std::string prev_mcp_wait_nonce = rt.snap.mcp_wait_nonce;
+    const std::string prev_mcp_wait_tool = rt.snap.mcp_wait_tool;
+    const bool prev_wake_pending = rt.snap.wake_pending;
+    const std::size_t prev_transcript_size = rt.snap.transcript.size();
     const std::uint64_t prev_req_id = rt.next_req_id;
-    auto rollback_turn = [&]() {
-        rt.snap = prev_snap;
+    const HarnessAdapter::TurnContextSnapshot prev_adapter_ctx = rt.adapter->snapshot_turn_context();
+
+    auto restore_in_memory = [&]() {
+        rt.snap.return_carried = prev_return_carried;
+        rt.snap.return_sent_count = prev_return_sent_count;
+        rt.snap.next_turn = prev_next_turn;
+        rt.snap.open_turn = prev_open_turn;
+        rt.snap.open_turn_is_peer = prev_open_turn_is_peer;
+        rt.snap.open_turn_is_wake = prev_open_turn_is_wake;
+        rt.snap.turn_errored = prev_turn_errored;
+        rt.snap.turn_answered = prev_turn_answered;
+        rt.snap.growing_continuing = prev_growing_continuing;
+        rt.snap.concurrent_steer_sent = prev_concurrent_steer_sent;
+        rt.snap.mcp_wait_active = prev_mcp_wait_active;
+        rt.snap.mcp_wait_nonce = prev_mcp_wait_nonce;
+        rt.snap.mcp_wait_tool = prev_mcp_wait_tool;
+        rt.snap.wake_pending = prev_wake_pending;
+        rt.snap.transcript.resize(prev_transcript_size);
         rt.next_req_id = prev_req_id;
-        (void)persist_session(rt.snap);
+        rt.adapter->restore_turn_context(prev_adapter_ctx);
     };
 
     if (rt.snap.return_owed > 0) {
@@ -546,14 +582,27 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     Status ps = persist_session(rt.snap);
     if (!ps.is_ok()) {
-        rt.snap = prev_snap;
-        rt.next_req_id = prev_req_id;
+        restore_in_memory();
         return ps;
     }
 
     Status ws = rt.proc->write_line(line);
     if (!ws.is_ok()) {
-        rollback_turn();
+        restore_in_memory();
+        Status rb_ps = persist_session(rt.snap);
+        if (!rb_ps.is_ok()) {
+            rb_ps = persist_session(rt.snap);  // retry once before quarantining
+        }
+        if (!rb_ps.is_ok()) {
+            // Quarantine driver so a phantom open turn in the store can never be silently reused.
+            rt.snap.driver_down = true;
+            rt.snap.driver_alive = false;
+            if (rt.proc) {
+                (void)rt.proc->terminate(true);
+                rt.proc.reset();
+            }
+            return Status::failed(ws.message() + "; rollback persist failed twice, driver quarantined: " + rb_ps.message());
+        }
         return ws;
     }
 
@@ -615,21 +664,34 @@ Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_
         return Status::ok();
     }
     while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
-        SessionSnapshot::PendingSteer ps = std::move(rt.snap.pending_steers.front());
-        rt.snap.pending_steers.pop_front();
-        rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
-        rt.adapter->on_steer_dispatched(ps.steer_id, ps.person);
-
+        const SessionSnapshot::PendingSteer& ps = rt.snap.pending_steers.front();
+        const std::uint64_t steer_req_id = rt.next_req_id;
         std::string line;
         if (rt.snap.config.harness == Harness::Mock) {
             line = proto::encode_server_message(
                 proto::Steer{rt.snap.open_turn, ps.steer_id, ps.text, false, ps.person});
         } else {
-            line = rt.adapter->encode_steer(rt.next_req_id++, rt.snap.open_turn, ps.steer_id,
+            line = rt.adapter->encode_steer(steer_req_id, rt.snap.open_turn, ps.steer_id,
                                             rt.snap.vendor_session_id, ps.text);
         }
+        if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
+            rt.snap.pending_steers.pop_front();
+            rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+            sync_steer_tracking(rt);
+            return Status::refused("steer line exceeds harness max write line bytes");
+        }
         Status ws = rt.proc->write_line(line);
-        if (!ws.is_ok()) return ws;
+        if (!ws.is_ok()) {
+            rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+            sync_steer_tracking(rt);
+            return ws;
+        }
+        const std::uint64_t dispatched_id = ps.steer_id;
+        const bool dispatched_person = ps.person;
+        rt.snap.pending_steers.pop_front();
+        if (rt.snap.config.harness != Harness::Mock) ++rt.next_req_id;
+        rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+        rt.adapter->on_steer_dispatched(dispatched_id, dispatched_person);
         if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers) {
             break; // Strictly one session/prompt steer at a time on Antigravity!
         }
@@ -646,6 +708,9 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc) {
         return Status::refused("no open turn to steer");
+    }
+    if (text.size() > max_write_line_bytes(rt.snap.config.harness)) {
+        return Status::refused("steer text exceeds harness max write line bytes");
     }
     rt.snap.last_steer_sent_cancel = false;
     const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();

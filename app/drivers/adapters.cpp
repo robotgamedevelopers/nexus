@@ -1616,6 +1616,36 @@ void HarnessAdapter::park_antigravity_turn(std::vector<proto::DriverMessage>* ev
     clear_antigravity_turn_children(events_out);
 }
 
+HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() const {
+    return TurnContextSnapshot{
+        turn_active_, p0_req_id_, ahead_, turn_is_wake_or_peer_, tools_used_,
+        had_person_steer_, has_pending_steers_, prompt_generating_, saw_prompt_reply_, last_reply_ms_,
+    };
+}
+
+void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
+    turn_active_ = snap.turn_active;
+    p0_req_id_ = snap.p0_req_id;
+    ahead_ = snap.ahead;
+    turn_is_wake_or_peer_ = snap.turn_is_wake_or_peer;
+    tools_used_ = snap.tools_used;
+    had_person_steer_ = snap.had_person_steer;
+    has_pending_steers_ = snap.has_pending_steers;
+    prompt_generating_ = snap.prompt_generating;
+    saw_prompt_reply_ = snap.saw_prompt_reply;
+    last_reply_ms_ = snap.last_reply_ms;
+    parent_tools_.clear();
+    in_flight_steers_.clear();
+    delivered_steers_.clear();
+    refused_steers_.clear();
+    person_steers_.clear();
+    concurrent_steer_sent_ = false;
+    agy_invoked_.clear();
+    agy_managing_.clear();
+    agy_messaged_.clear();
+    killed_conv_ids_.clear();
+}
+
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
                                         bool is_wake, bool is_peer, std::uint64_t now_ms) {
     turn_active_ = true;

@@ -136,6 +136,7 @@ public:
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
+    const HarnessAdapter* adapter(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
