@@ -1,0 +1,14 @@
+Upstream: u_vga16 (Uni2-VGA16, Dmitry Bolkhovityanov, 2000-2001) + nexus geometric box-drawing/UI bitmaps
+License:  MIT (u_vga16) + Public Domain / CC0-1.0 (box drawing & UI glyphs; see LICENSE)
+Note:     rescue_font.c lines 383-406 contain nexus-authored glyph lookup code beside the static bitmap tables (tracked in build-ci-provenance.md L2).
+
+Vendored files:
+  LICENSE
+  rescue_font.c
+  rescue_font.h
+
+File-SHA-256 checksums (every file under this directory except VENDOR.txt):
+File-SHA-256: f24b18a97469de3fe6fe812828004239441f74d1016aeefc8d6181214f513edc LICENSE
+File-SHA-256: 5b1a7bc86663413a426c66d79bbe78d25a2f1ebeb670e0a3a497936cb1ba89c2 README.md
+File-SHA-256: d8369a800fd780487587c770a8f778aa98c7f92f7f6e1b8ca0589968db12fe08 rescue_font.c
+File-SHA-256: ebd036cf14eeeb59b968d1d7ac6278d05bbf88c75fdc7661272aa31d20d8d0ba rescue_font.h
