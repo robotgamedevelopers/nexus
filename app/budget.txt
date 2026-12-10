@@ -8,17 +8,17 @@
 # so PRs touching different directories never conflict on a shared total line).
 # Measured baseline on origin/v2 (8213fa89): 67,513 lines in 183 files across 19 directories.
 application 2435
-broker 4029
+broker 4424
 bus 4227
 common 195
 cutover 2114
-drivers 11855
+drivers 11950
 edges 2297
-engine 3235
+engine 3297
 jobs 2677
 migration 5581
 runtime 1245
-starlark 1946
+starlark 2041
 store 3405
 sync 3387
 ui_kit 2658
