@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <sstream>
+#include <system_error>
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -157,6 +161,77 @@ std::vector<std::string> split_lines(const std::string& s) {
     return lines;
 }
 
+bool same_repo(const RepoRef& a, const RepoRef& b) {
+    return lower_ascii(a.org) == lower_ascii(b.org) && lower_ascii(a.name) == lower_ascii(b.name);
+}
+
+// A per-push GIT_DIR the engine owns: HEAD, refs/ and objects/ only, borrowing the workspace's object store through
+// objects/info/alternates. Every command that decides or performs a push runs here, so nothing else in the
+// workspace's .git can steer it: not config (url.*.insteadOf, url.*.pushInsteadOf, remote.<url>.*, includes),
+// not refs/replace, info/grafts or shallow. Objects are content-addressed, so borrowing them cannot change what a
+// SHA names. HEAD is the pinned commit, so a guard hook that reads HEAD sees what is pushed.
+class ScratchGitDir {
+public:
+    ScratchGitDir() = default;
+    ScratchGitDir(const ScratchGitDir&) = delete;
+    ScratchGitDir& operator=(const ScratchGitDir&) = delete;
+    ~ScratchGitDir() {
+        if (!path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+    }
+
+    Status create(const std::string& borrowed_objects_dir, const std::string& head_sha) {
+        namespace fs = std::filesystem;
+        if (!is_absolute_executable_path(borrowed_objects_dir) || has_dotdot_component(borrowed_objects_dir) ||
+            borrowed_objects_dir.find_first_of("\r\n") != std::string::npos) {
+            return Status{Code::invalid, 0, "git push: workspace object store path is not clean and absolute"};
+        }
+        std::error_code ec;
+        if (!fs::is_directory(borrowed_objects_dir, ec)) {
+            return Status{Code::not_found, 0, "git push: workspace object store missing: " + borrowed_objects_dir};
+        }
+        const fs::path tmp = fs::temp_directory_path(ec);
+        if (ec) return Status{Code::os, ec.value(), "git push: no temp directory for scratch GIT_DIR"};
+        std::random_device rd;
+        for (int attempt = 0; attempt < 8 && path_.empty(); ++attempt) {
+            std::ostringstream name;
+            name << "nexus-git-push-" << std::hex << rd() << rd();
+            const fs::path cand = tmp / name.str();
+            if (fs::create_directory(cand, ec) && !ec) path_ = cand.lexically_normal().string();
+        }
+        if (path_.empty()) return Status{Code::os, ec.value(), "git push: cannot create scratch GIT_DIR"};
+        fs::permissions(path_, fs::perms::owner_all, fs::perm_options::replace, ec);
+        fs::create_directories(path_ + "/objects/info", ec);
+        if (!ec) fs::create_directories(path_ + "/refs/heads", ec);
+        if (ec) return Status{Code::os, ec.value(), "git push: cannot populate scratch GIT_DIR"};
+        {
+            std::ofstream head(path_ + "/HEAD", std::ios::binary | std::ios::trunc);
+            head << (head_sha.empty() ? std::string("ref: refs/heads/nexus-push") : head_sha) << "\n";
+            if (!head) return Status{Code::os, 0, "git push: cannot write scratch HEAD"};
+        }
+        {
+            std::ofstream alt(path_ + "/objects/info/alternates", std::ios::binary | std::ios::trunc);
+            alt << borrowed_objects_dir << "\n";
+            if (!alt) return Status{Code::os, 0, "git push: cannot write scratch alternates"};
+        }
+        return Status{};
+    }
+
+    const std::string& path() const { return path_; }
+
+    // Leading arguments for every git command run in the scratch GIT_DIR. Commit-graphs and bitmaps in the borrowed
+    // object store are workspace-written caches, so walks re-read the commits themselves.
+    std::vector<std::string> git_args() const {
+        return {"--git-dir=" + path_, "-c", "protocol.ext.allow=never", "-c", "core.commitGraph=false",
+                "-c", "pack.useBitmaps=false"};
+    }
+
+private:
+    std::string path_;
+};
+
 #if !defined(_WIN32)
 Status check_push_guard_dir(const std::string& guard_dir, std::string& out_hooks_dir) {
     if (!is_absolute_executable_path(guard_dir) || has_dotdot_component(guard_dir)) {
@@ -225,6 +300,35 @@ Status GitEngine::parse_repo(const std::string& remote_url, RepoRef& out) const 
     }
     return Status{};
 }
+
+namespace {
+
+// The repository remote_url names (a parsed URL, or a local path granted in local_repo_grants) is the one whose
+// domain is authorised, because it is where the bytes go. A caller-supplied repo must name that same repository.
+Status resolve_target_repo(const GitEngine& engine, AuditLog& audit, const std::string& principal,
+                           const std::string& op, const std::string& remote_url, const RepoRef& claimed,
+                           RepoRef& out) {
+    out = RepoRef{};
+    RepoRef url_repo;
+    Status ps = engine.parse_repo(remote_url, url_repo);
+    if (!ps.ok()) {
+        (void)audit.record(AuditKind::capability_refused, principal, "git:" + op + ":remote_url", "refused",
+                           "remote_url names no granted <org>/<repo>");
+        return Status{Code::invalid, 0, "git " + op + ": remote_url names no granted <org>/<repo>: " + ps.what};
+    }
+    if (claimed.valid() && !same_repo(claimed, url_repo)) {
+        (void)audit.record(AuditKind::capability_refused, principal, "git:" + op + ":remote_url", "refused",
+                           "repo " + claimed.org + "/" + claimed.name + " != remote_url repo " + url_repo.org + "/" +
+                               url_repo.name);
+        return Status{Code::invalid, 0,
+                      "git " + op + ": repo " + claimed.org + "/" + claimed.name +
+                          " does not match remote_url repo " + url_repo.org + "/" + url_repo.name};
+    }
+    out = std::move(url_repo);
+    return Status{};
+}
+
+}  // namespace
 
 Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& repo,
                                    const std::string& requested_mirror_path, DomainDecision& out) const {
@@ -370,11 +474,9 @@ Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, C
     if (!is_absolute_executable_path(req.dest_dir) || !is_safe_remote_url(req.remote_url)) {
         return Status{Code::invalid, 0, "git clone: valid remote_url and absolute dest_dir are required"};
     }
-    RepoRef repo = req.repo;
-    if (!repo.valid()) {
-        Status ps = parse_repo(req.remote_url, repo);
-        if (!ps.ok()) return ps;
-    }
+    RepoRef repo;
+    Status rr = resolve_target_repo(*this, audit_, caller.principal, "clone", req.remote_url, req.repo, repo);
+    if (!rr.ok()) return rr;
     DomainDecision dec;
     Status ds = authorize_domain(caller, repo, req.mirror_reference_path, dec);
     if (!ds.ok()) return ds;
@@ -471,46 +573,59 @@ Status GitEngine::merge(const CallerIdentity& caller, const std::string& repo_di
     return run_git(caller, "merge", repo_dir, args, {repo_dir}, {}, nullptr, {}, false, cr);
 }
 
-Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const PushRequest& req,
-                                            const DomainDecision& dec, const std::string& pinned_sha) {
-    if (policy_.push_guard.guarded_author_emails.empty()) return Status{};
-
-    // Query the actual remote URL directly via ls-remote (never trusting local refs/remotes/*
-    // or workspace .git/config remote.<name>.{url,pushurl,uploadpack}, which can be spoofed).
-    CommandResult ls_cr;
-    Status ls_st = run_git(caller, "push-guard-ls-remote", req.repo_dir,
-                           {"-C", req.repo_dir, "-c", "protocol.ext.allow=never",
-                            "ls-remote", "--heads", "--", req.remote_url},
-                           {}, {req.repo_dir}, &dec, req.remote_url, false, ls_cr);
-    if (!ls_st.ok()) return ls_st;
-
-    std::vector<std::string> remote_shas;
-    for (const std::string& line : split_lines(ls_cr.output)) {
+Status GitEngine::list_remote_heads(const CallerIdentity& caller, const PushRequest& req,
+                                    const DomainDecision& dec, const std::string& scratch_git_dir,
+                                    std::vector<std::pair<std::string, std::string>>& out_sha_ref) {
+    out_sha_ref.clear();
+    // Ask the remote itself (never local refs/remotes/*), from the scratch GIT_DIR, so no workspace config can
+    // rewrite the URL that is listed.
+    std::vector<std::string> args = {"--git-dir=" + scratch_git_dir, "-c", "protocol.ext.allow=never",
+                                     "ls-remote", "--heads", "--", req.remote_url};
+    CommandResult cr;
+    Status st = run_git(caller, "push-guard-ls-remote", scratch_git_dir, args, {}, {scratch_git_dir}, &dec,
+                        req.remote_url, false, cr);
+    if (!st.ok()) return st;
+    for (const std::string& line : split_lines(cr.output)) {
         const std::size_t sep = line.find_first_of("\t ");
-        const std::string sha = (sep == std::string::npos) ? line : line.substr(0, sep);
-        if (is_hex40(sha)) remote_shas.push_back(sha);
+        if (sep == std::string::npos) continue;
+        const std::string sha = line.substr(0, sep);
+        std::string ref = line.substr(sep + 1);
+        while (!ref.empty() && (ref[0] == '\t' || ref[0] == ' ')) ref.erase(0, 1);
+        if (is_hex40(sha) && !ref.empty()) out_sha_ref.emplace_back(sha, std::move(ref));
     }
+    return Status{};
+}
+
+Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir,
+                                            const std::string& pinned_sha,
+                                            const std::vector<std::pair<std::string, std::string>>& remote_heads) {
+    if (policy_.push_guard.guarded_author_emails.empty()) return Status{};
+    const std::vector<std::string> scratch = {"--git-dir=" + scratch_git_dir, "-c", "core.commitGraph=false"};
+    const std::vector<std::string> ro = {scratch_git_dir};
 
     std::vector<std::string> local_remote_shas;
-    if (!remote_shas.empty()) {
-        std::vector<std::string> rv_args = {"-C", req.repo_dir, "rev-list", "--no-walk", "--ignore-missing"};
-        for (const std::string& sha : remote_shas) rv_args.push_back(sha);
+    if (!remote_heads.empty()) {
+        std::vector<std::string> rv_args = scratch;
+        for (const char* a : {"rev-list", "--no-walk", "--ignore-missing"}) rv_args.push_back(a);
+        for (const auto& sr : remote_heads) rv_args.push_back(sr.first);
         CommandResult rv_cr;
-        Status rv_st = run_git(caller, "push-guard-filter-remote", req.repo_dir, rv_args, {}, {req.repo_dir},
-                               nullptr, {}, false, rv_cr);
+        Status rv_st = run_git(caller, "push-guard-filter-remote", scratch_git_dir, rv_args, {}, ro, nullptr, {},
+                               false, rv_cr);
         if (!rv_st.ok()) return rv_st;
         for (const std::string& line : split_lines(rv_cr.output)) {
             if (is_hex40(line)) local_remote_shas.push_back(line);
         }
     }
 
-    std::vector<std::string> args = {"-C", req.repo_dir, "log", "--format=%H|%ae|%ce", pinned_sha};
+    std::vector<std::string> args = scratch;
+    for (const char* a : {"log", "--format=%H|%ae|%ce"}) args.push_back(a);
+    args.push_back(pinned_sha);
     if (!local_remote_shas.empty()) {
         args.push_back("--not");
         for (const std::string& sha : local_remote_shas) args.push_back(sha);
     }
     CommandResult cr;
-    Status rs = run_git(caller, "push-guard-inspect", req.repo_dir, args, {}, {req.repo_dir}, nullptr, {}, false, cr);
+    Status rs = run_git(caller, "push-guard-inspect", scratch_git_dir, args, {}, ro, nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
 
     for (const std::string& line : split_lines(cr.output)) {
@@ -551,11 +666,11 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
         return Status{Code::invalid, 0, "push_guard: " + branch_why};
     }
 
-    RepoRef repo = req.repo;
-    if (!repo.valid() && !req.remote_url.empty()) {
-        Status ps = parse_repo(req.remote_url, repo);
-        if (!ps.ok()) return ps;
-    }
+    // The domain is authorised on the repository remote_url names, which is where the push goes; a caller-supplied
+    // repo must be that same repository.
+    RepoRef repo;
+    Status rr = resolve_target_repo(*this, audit_, caller.principal, "push", req.remote_url, req.repo, repo);
+    if (!rr.ok()) return rr;
     DomainDecision dec;
     Status ds = authorize_domain(caller, repo, {}, dec);
     if (!ds.ok()) return ds;
@@ -585,21 +700,55 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
             return Status{Code::invalid, 0,
                           "push_guard: direct push to protected branch '" + canonical_branch + "' refused"};
         }
-        if (!req.delete_branch) {
-            Status cs = verify_push_guard_commits(caller, req, dec, pinned_sha);
-            if (!cs.ok()) return cs;
-        }
     }
 
-    std::vector<std::string> args = {"-C", req.repo_dir, "-c", "protocol.ext.allow=never", "push"};
-    if (req.force) args.push_back("--force-with-lease");
+    // Everything from here runs in a scratch GIT_DIR that borrows only the workspace's objects (see ScratchGitDir).
+    std::string objects_dir;
+    {
+        CommandResult cr;
+        Status cs = run_git(caller, "push-objects-dir", req.repo_dir,
+                            {"-C", req.repo_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"}, {},
+                            {req.repo_dir}, nullptr, {}, false, cr);
+        if (!cs.ok()) return cs;
+        const auto lines = split_lines(cr.output);
+        if (lines.empty()) return Status{Code::invalid, 0, "git push: cannot locate the workspace's git dir"};
+        objects_dir = lines.back() + "/objects";
+    }
+    ScratchGitDir scratch;
+    Status ss = scratch.create(objects_dir, pinned_sha);
+    if (!ss.ok()) return ss;
+
+    const bool guard_commits = policy_.push_guard.enabled && !req.delete_branch &&
+                               !policy_.push_guard.guarded_author_emails.empty();
+    std::vector<std::pair<std::string, std::string>> remote_heads;
+    if (guard_commits || req.force) {
+        Status ls = list_remote_heads(caller, req, dec, scratch.path(), remote_heads);
+        if (!ls.ok()) return ls;
+    }
+    if (guard_commits) {
+        Status cs = verify_push_guard_commits(caller, scratch.path(), pinned_sha, remote_heads);
+        if (!cs.ok()) return cs;
+    }
+
+    const std::string dst_ref = "refs/heads/" + canonical_branch;
+    std::vector<std::string> args = scratch.git_args();
+    args.push_back("push");
+    if (req.force) {
+        // A push to a URL has no remote-tracking ref, so the lease must be explicit: the branch must still be at the
+        // SHA ls-remote reported (the state the guard checked), or absent if it was absent.
+        std::string expected;
+        for (const auto& sr : remote_heads) {
+            if (sr.second == dst_ref) expected = sr.first;
+        }
+        args.push_back("--force-with-lease=" + dst_ref + ":" + expected);
+    }
     args.push_back("--");
     args.push_back(req.remote_url);
-    args.push_back(req.delete_branch ? (":refs/heads/" + canonical_branch)
-                                     : (pinned_sha + ":refs/heads/" + canonical_branch));
+    args.push_back(req.delete_branch ? (":" + dst_ref) : (pinned_sha + ":" + dst_ref));
 
     CommandResult cr;
-    Status rs = run_git(caller, "push", req.repo_dir, args, {req.repo_dir}, {}, &dec, req.remote_url, true, cr);
+    Status rs = run_git(caller, "push", scratch.path(), args, {}, {scratch.path(), req.repo_dir}, &dec,
+                        req.remote_url, true, cr);
     (void)audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:push:" + repo.org + "/" + repo.name,
                   rs.ok() ? "ok" : "failed", "branch=" + canonical_branch);
     if (!rs.ok()) return rs;
