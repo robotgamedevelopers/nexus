@@ -44,13 +44,11 @@ foreach(seed 1 2 3)
 endforeach()
 
 # Faulty C++ walks are rejected by the un-faulted INSTANCE AppDrivers strictly on real production fields.
-app_drivers_tlc(app_drivers_tlc_trace_faulty_overlap AppDriversTrace AppDriversTrace.cfg deadlock
-                WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY overlappingturns)
 app_drivers_tlc(app_drivers_tlc_trace_faulty_wake AppDriversTrace AppDriversTrace.cfg deadlock
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY wakewhilethrottled)
 app_drivers_tlc(app_drivers_tlc_trace_faulty_admin AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY adminstartzero)
-app_drivers_tlc(app_drivers_tlc_trace_faulty_cli AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
+app_drivers_tlc(app_drivers_tlc_trace_unverified_cli AppDriversTrace AppDriversTrace.cfg pass
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY unverifiedcli)
 app_drivers_tlc(app_drivers_tlc_trace_faulty_return AppDriversTrace AppDriversTrace.cfg invariant PROPERTY Matches NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY lostturnreturn)

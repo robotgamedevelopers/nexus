@@ -227,7 +227,7 @@ LiftCreditHoldWake(s) ==
             /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
             /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
             /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
-            /\ UNCHANGED quotaZero
+            /\ quotaZero' = [quotaZero EXCEPT ![s] = FALSE]
             /\ resetAt' = [resetAt EXCEPT ![s] = 0]
             /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
             /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
