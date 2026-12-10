@@ -2658,13 +2658,18 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     receive();
     // The link is lost mid-stream (ada's reply pending, 3's growing) and comes back: a new link's first state.
     reconnect();
+    const std::vector<std::string> adaReplies = {
+        "P a1", "F reply to a1", "P a2", "F reply to a2"
+    };
+    // 3 is stopped once ada's session 1 is done: a stop of the person's is ada's blank slate, every session of hers
+    // (Glenn, 2026-12-10: "its a blank slate. tabula rasa."), so a stop sent earlier would end 1's turn and drop a2.
+    CHECK(s.serveUntil([&] {
+        return transcriptOf(kAda).size() == adaReplies.size() && activity(kAda) == sync::Activity::Idle;
+    }, 10));
     sync::Action stop3;
     stop3.kind = sync::ActionKind::Stop;
     stop3.session = kAda3;
     CHECK(apply(stop3));
-    const std::vector<std::string> adaReplies = {
-        "P a1", "F reply to a1", "P a2", "F reply to a2"
-    };
     CHECK(s.serveUntil([&] {
         return transcriptOf(kAda).size() == adaReplies.size() && activity(kAda) == sync::Activity::Idle &&
                activity(kAda3) == sync::Activity::Idle && transcriptOf(kAda3).size() >= 4;

@@ -93,31 +93,32 @@ sessions. Both stop a busy tab and archive it at once.
 
 ## /close all
 
-The same machine with no summary (the owner, 2026-12-08: "clears all sessions for the current AI", then named
-"/close all"): every session of the AI is archived, a busy one stopped first and archived at once, exactly as a
-single `/close` archives a tab (`sync::closeActions`: the plain stop, Command-Escape's, which ends its turn, child
-agents and background work and keeps its queue; then the archive, whose driver's end takes every program the session
-ran; nothing goes on the AI's ledger, and its queue stays in the archived session, to come back with it on
-Command-L) (Glenn, 2026-12-10, about
-09:25 ET: "Make /close all do the same thing as /close. Close is a disruptive option."; this supersedes his 2026-12-09 line below that it "still waits for busy
-sessions", and the carrying of its background programs to the ledger),
-and one fresh session is left in the tab, so the AI always has somewhere to type. It has an empty context, a permanent
-**Closed all** bubble (`transcript_style.compaction.closed_all`), the AI's current model and effort (those of the tab it
-was typed in, never the highest across tabs), and the name a new session has. Nothing is sent to the AI. If it fails, it
+The same machine with no summary (the owner, 2026-12-08: "clears all sessions for the current AI", then named "/close
+all"): every session of the AI is archived, a busy one stopped first and archived at once (the blank slate's per-session
+stop, `Hub::blankSession`, as /merge's: its turn, child agents and background work ended and its queue dropped; then the
+archive, whose driver's end takes every program the session ran; nothing goes on the AI's ledger. The coordinator,
+2026-12-10, under Glenn's "...or I go /stop all, I expect the same blank slate after all tabs are closed": this
+supersedes #1293's plain stop, whose queue stayed in the archived session) (Glenn, 2026-12-10, about 09:25 ET: "Make
+/close all do the same thing as /close. Close is a disruptive option."; this supersedes his 2026-12-09 line below that
+it "still waits for busy sessions", and the carrying of its background programs to the ledger), and one fresh session is
+left in the tab, so the AI always has somewhere to type. It has an empty context, a permanent **Closed all** bubble
+(`transcript_style.compaction.closed_all`), the AI's current model and effort (those of the tab it was typed in, never
+the highest across tabs), and the name a new session has. Nothing is sent to the AI. If it fails, it
 says so and the archived sessions are loaded back.
 
 `/close all` is not the blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal: "/close all is unchanged
 (it still waits for busy sessions)"; its wait is superseded, above, by 2026-12-10's "Make /close all do the same thing
-as /close."). It stops each busy session as a single close does, but leaves the AI itself as it was: it does not stop
-the AI, drop its declarations or cancel its wakes, since the fresh session it leaves is the AI's to go on in. (/merge
-uses the blank slate's per-session stop instead, which drops the queue too, since its sources are merged.) Closing every session tab of the AI one by one (Command-W or a
-confirmed `/close` on its last open session) and `/stop all` are the blank slate (his words: "I want to get it back to a
+as /close."). It stops each busy session with the blank slate's per-session stop, as /merge does, its queue dropped, but
+leaves the AI itself as it was: it does not stop the AI, drop its declarations or cancel its wakes, since the fresh
+session it leaves is the AI's to go on in. Closing every session tab of the AI one by one (Command-W or a confirmed
+`/close` on its last open session), `/stop all`, and since 2026-12-10 plain `/stop` and Command-Escape too (Glenn: "stop
+clears queued prompts" / "its a blank slate. tabula rasa.") are the blank slate (his words: "I want to get it back to a
 blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after
 all tabs are closed."): every turn ended, the queue, self-wakes and declarations dropped, sub-agents and background
 programs stopped, the pip grey, and the AI stopped until the person prompts it, other AIs' messages held meanwhile
-(docs/policy.md, "Stay stopped"; `Hub::blankSlate`). A merge's summary pass is an open session of the
-AI and the merge's own: the blank slate never stops it, and while it runs the AI's last tab closed is not the last
-session, so the merge completes as above.
+(docs/policy.md, "Stay stopped"; `Hub::blankSlate`). A merge's summary pass is an open session of the AI and the merge's
+own: the blank slate never stops it (a stop made in that session's own tab stops its turn, as before), and while it runs
+the AI's last tab closed is not the last session, so the merge completes as above.
 
 ## How it works
 
