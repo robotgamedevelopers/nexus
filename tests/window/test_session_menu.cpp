@@ -630,8 +630,8 @@ void eachLightIsItsCursorsColour() {
     const auto same = [](PrColor a, PrColor b) {
         return std::fabs(a.r - b.r) < 0.01f && std::fabs(a.g - b.g) < 0.01f && std::fabs(a.b - b.b) < 0.01f;
     };
-    const PrColor blue = PrColor(prColor16FromColor(rgb(w.look.transcriptStyle.scannerInk.value_or(w.look.tabs.selectedFill))));
-    const PrColor grey = PrColor(prColor16FromColor(rgb(w.look.tabs.ink)));
+    const PrColor blue = PrColor(prColor16FromColor(style::rgb(w.look.transcriptStyle.scannerInk.value_or(w.look.tabs.selectedFill))));
+    const PrColor grey = PrColor(prColor16FromColor(style::rgb(w.look.tabs.ink)));
     CHECK(same(light(3), blue));                        // in its tools: the scanner's blue, as the cursor draws it
     CHECK(same(light(2), blue));                        // busy: the same blue
     const PrColor red = light(1);
