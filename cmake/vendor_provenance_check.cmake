@@ -1,0 +1,110 @@
+# Verifies every vendored directory under VENDOR_ROOT (build-ci-provenance.md L1, L2; fable-whole.md L12):
+#   1. Every subdirectory under VENDOR_ROOT contains a VENDOR.txt.
+#   2. Every VENDOR.txt declares Upstream:, License:, and at least one SHA-256: or File-SHA-256: entry.
+#   3. Every SHA-256: value is strictly 64 lowercase hex characters (rejects truncated/malformed/placeholder hashes).
+#   4. Every Commit: value (when present) is strictly 40 lowercase hex characters.
+#   5. Every File-SHA-256: <64-hex> <relpath> entry matches the actual on-disk file(SHA256).
+#   6. Every indented vendored file/glob pattern listed in VENDOR.txt matches at least one file on disk.
+#
+# Usage:
+#   cmake -DVENDOR_ROOT=<path/to/vendor> -P cmake/vendor_provenance_check.cmake
+cmake_minimum_required(VERSION 3.20)
+
+if(NOT DEFINED VENDOR_ROOT OR NOT IS_DIRECTORY "${VENDOR_ROOT}")
+    message(FATAL_ERROR "vendor_provenance_check: VENDOR_ROOT ('${VENDOR_ROOT}') is not a directory")
+endif()
+
+file(GLOB _entries RELATIVE "${VENDOR_ROOT}" "${VENDOR_ROOT}/*")
+list(SORT _entries)
+
+set(_dirs "")
+foreach(_e IN LISTS _entries)
+    if(IS_DIRECTORY "${VENDOR_ROOT}/${_e}")
+        list(APPEND _dirs "${_e}")
+    endif()
+endforeach()
+
+if(NOT _dirs)
+    message(FATAL_ERROR "vendor_provenance_check: no vendor subdirectories found under ${VENDOR_ROOT}")
+endif()
+
+set(_errors "")
+set(_checked_dirs 0)
+set(_checked_hashes 0)
+set(_checked_file_hashes 0)
+
+foreach(_dir IN LISTS _dirs)
+    set(_vdir "${VENDOR_ROOT}/${_dir}")
+    set(_vtxt "${_vdir}/VENDOR.txt")
+    if(NOT EXISTS "${_vtxt}")
+        list(APPEND _errors "${_dir}: missing VENDOR.txt")
+        continue()
+    endif()
+    math(EXPR _checked_dirs "${_checked_dirs} + 1")
+
+    file(STRINGS "${_vtxt}" _lines)
+    set(_has_upstream FALSE)
+    set(_has_license FALSE)
+    set(_has_hash FALSE)
+
+    foreach(_ln IN LISTS _lines)
+        if(_ln MATCHES "^Upstream:[ \t]+(.+)$")
+            set(_has_upstream TRUE)
+        elseif(_ln MATCHES "^License:[ \t]+(.+)$")
+            set(_has_license TRUE)
+        elseif(_ln MATCHES "^Commit:[ \t]+(.+)$")
+            string(STRIP "${CMAKE_MATCH_1}" _commit)
+            string(LENGTH "${_commit}" _clen)
+            if(NOT _clen EQUAL 40 OR NOT _commit MATCHES "^[0-9a-f]+$")
+                list(APPEND _errors "${_dir}/VENDOR.txt: malformed Commit '${_commit}' (expected 40 lowercase hex chars)")
+            endif()
+        elseif(_ln MATCHES "^SHA-256:[ \t]+(.+)$")
+            string(STRIP "${CMAKE_MATCH_1}" _h)
+            set(_has_hash TRUE)
+            math(EXPR _checked_hashes "${_checked_hashes} + 1")
+            string(LENGTH "${_h}" _hlen)
+            if(NOT _hlen EQUAL 64 OR NOT _h MATCHES "^[0-9a-f]+$")
+                list(APPEND _errors "${_dir}/VENDOR.txt: malformed SHA-256 '${_h}' (len=${_hlen}, expected 64 lowercase hex chars)")
+            endif()
+        elseif(_ln MATCHES "^File-SHA-256:[ \t]+([^ \t]+)[ \t]+(.+)$")
+            set(_fh "${CMAKE_MATCH_1}")
+            string(STRIP "${CMAKE_MATCH_2}" _frel)
+            set(_has_hash TRUE)
+            math(EXPR _checked_file_hashes "${_checked_file_hashes} + 1")
+            string(LENGTH "${_fh}" _fhlen)
+            if(NOT _fhlen EQUAL 64 OR NOT _fh MATCHES "^[0-9a-f]+$")
+                list(APPEND _errors "${_dir}/VENDOR.txt: malformed File-SHA-256 '${_fh}' for '${_frel}' (len=${_fhlen}, expected 64 lowercase hex chars)")
+            elseif(NOT EXISTS "${_vdir}/${_frel}")
+                list(APPEND _errors "${_dir}/VENDOR.txt: File-SHA-256 target '${_frel}' does not exist")
+            else()
+                file(SHA256 "${_vdir}/${_frel}" _actual_fh)
+                if(NOT _actual_fh STREQUAL _fh)
+                    list(APPEND _errors "${_dir}/VENDOR.txt: File-SHA-256 mismatch for '${_frel}' (recorded=${_fh}, actual=${_actual_fh})")
+                endif()
+            endif()
+        elseif(_ln MATCHES "^  ([^ \t].*)$")
+            string(STRIP "${CMAKE_MATCH_1}" _glob)
+            file(GLOB _matched "${_vdir}/${_glob}")
+            if(NOT _matched)
+                list(APPEND _errors "${_dir}/VENDOR.txt: listed file/glob '${_glob}' matched nothing under ${_dir}/")
+            endif()
+        endif()
+    endforeach()
+
+    if(NOT _has_upstream)
+        list(APPEND _errors "${_dir}/VENDOR.txt: missing Upstream: field")
+    endif()
+    if(NOT _has_license)
+        list(APPEND _errors "${_dir}/VENDOR.txt: missing License: field")
+    endif()
+    if(NOT _has_hash)
+        list(APPEND _errors "${_dir}/VENDOR.txt: missing SHA-256: or File-SHA-256: field")
+    endif()
+endforeach()
+
+if(_errors)
+    string(JOIN "\n  - " _err_msg ${_errors})
+    message(FATAL_ERROR "vendor_provenance_check: FAILED:\n  - ${_err_msg}")
+endif()
+
+message(STATUS "vendor_provenance_check: PASS (${_checked_dirs} vendor dirs, ${_checked_hashes} archive SHA-256s, ${_checked_file_hashes} verified file SHA-256s)")

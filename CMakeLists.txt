@@ -29,6 +29,11 @@ if(NOT NEXUS_V1_LEGACY AND NOT CMAKE_SYSTEM_NAME STREQUAL "watchOS" AND
     # Tier 1: Kernel (core/ L1-L9, <= 12,000 LOC)
     add_subdirectory(core)
 
+    add_test(NAME v2_vendor_provenance_check
+        COMMAND "${CMAKE_COMMAND}" "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/vendor_provenance_test.cmake")
+    set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
+
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Game (game/ S1-S9) on macOS client + macOS/Linux server cutover targets.
     if(NOT CMAKE_CROSSCOMPILING AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
