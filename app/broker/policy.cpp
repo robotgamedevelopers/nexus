@@ -427,8 +427,9 @@ bool ssh_copy_rel_forbidden(std::string_view rel) {
     for (std::size_t i = 0; i < comps.size(); ++i) {
         const std::string& c = comps[i];
         if (c.empty() || c == "." || c == "..") return true;
+        // game/ and policy/ hold the Starlark the engine reloads and runs (game/{prelude,policy,tools,...}/*.star).
         if (c == ".git" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" || c == ".nexus" ||
-            c == "vault") {
+            c == "vault" || c == "game" || c == "policy") {
             return true;
         }
         if (c == ".config" && i + 1 < comps.size() && (comps[i + 1] == "nova-bus" || comps[i + 1] == "nova-secrets")) {
@@ -471,27 +472,32 @@ bool ssh_copy_place(const std::string& canon_target, const std::vector<std::stri
 
 }  // namespace
 
-std::vector<std::string> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller) {
-    std::vector<std::string> roots;
+std::vector<SshCopyRoot> ssh_copy_roots_for(const BrokerDirectory& dir, const CallerContext& caller) {
+    std::vector<SshCopyRoot> roots;
     if (!dir.ai_work_root_base.empty() && valid_ai_token(caller.ai_name) && caller.ai_name != "." &&
         caller.ai_name.find("..") == std::string::npos) {
         std::string base = dir.ai_work_root_base;
         while (base.size() > 1 && (base.back() == '/' || base.back() == '\\')) base.pop_back();
-        roots.push_back(base + "/" + caller.ai_name);
+        roots.push_back(SshCopyRoot{base + "/" + caller.ai_name, true, true});
     }
     for (const std::string& r : dir.allowed_workspace_roots) {
-        if (!r.empty()) roots.push_back(r);
+        if (!r.empty()) roots.push_back(SshCopyRoot{r, true, false});
     }
     return roots;
 }
 
-bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
-                                  const std::vector<std::string>& allowed_roots, SshCopyLocalTarget& out,
-                                  std::string& why) {
+bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to, const std::vector<SshCopyRoot>& roots,
+                                  SshCopyLocalTarget& out, std::string& why) {
     why.clear();
     out = SshCopyLocalTarget{};
-    if (allowed_roots.empty()) {
-        why = "SEC REFUSED: nexus_ssh copy_to/copy_from requires configured allowed_workspace_roots";
+    // Only the roots that grant this copy's access take part: a read-only root is never a copy_from destination.
+    std::vector<std::string> allowed_roots;
+    for (const SshCopyRoot& r : roots) {
+        allowed_roots.push_back((is_copy_to ? r.read : r.write) ? r.path : std::string());
+    }
+    if (std::all_of(allowed_roots.begin(), allowed_roots.end(), [](const std::string& r) { return r.empty(); })) {
+        why = "SEC REFUSED: no nexus_ssh copy root grants this access (copy_from writes only the caller's own "
+              "work dir)";
         return false;
     }
     if (raw_path.empty() || raw_path.front() == '-' || raw_path.find('\0') != std::string::npos) {

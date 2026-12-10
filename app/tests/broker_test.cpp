@@ -1164,7 +1164,7 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 void test_h7_ssh_copy_local_path_confinement() {
 #if !defined(_WIN32)
     const std::string base = "/tmp/nexus-broker-h7-" + std::to_string(::getpid());
-    const std::string ws = base + "/workspace";
+    const std::string ws = base + "/emma";  // emma's own work dir: ai_work_root_base = base
     const std::string outside = base + "/outside";
     ::mkdir(base.c_str(), 0700);
     ::mkdir(ws.c_str(), 0700);
@@ -1188,7 +1188,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         cfg.directory.owner = "glenn";
         cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
-        cfg.directory.allowed_workspace_roots = roots;
+        if (!roots.empty()) cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
         cfg.process_runner = &runner;
         return McpServer(std::move(cfg));
@@ -1198,7 +1198,7 @@ void test_h7_ssh_copy_local_path_confinement() {
     bool is_err = false;
     int id = 1;
 
-    // 1. Fail-closed when allowed_workspace_roots is empty!
+    // 1. Fail-closed when no copy root is configured!
     {
         RecordingProcessRunner runner;
         McpServer srv = make_srv({}, runner);
@@ -1213,7 +1213,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         CHECK(runner.specs.empty());
     }
 
-    // 2. With allowed_workspace_roots = {ws}:
+    // 2. With ws as emma's own root:
     {
         RecordingProcessRunner runner;
         runner.next_output.exit_code = 0;
@@ -1290,7 +1290,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         cfg.directory.owner = "glenn";
         cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
-        cfg.directory.allowed_workspace_roots = {ws};
+        cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
         cfg.process_runner = &ok_runner;
         McpServer srv(std::move(cfg));
@@ -1337,7 +1337,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         cfg.directory.owner = "glenn";
         cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
-        cfg.directory.allowed_workspace_roots = {ws};
+        cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
         cfg.process_runner = &race_runner;
         McpServer srv(std::move(cfg));
@@ -1450,7 +1450,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
     const std::string base = "/tmp/nexus-broker-h7race-" + std::to_string(::getpid());
     std::error_code ec;
     fs::remove_all(base, ec);
-    const std::string ws_given = base + "/ws";
+    const std::string ws_given = base + "/emma";
     const std::string outside_given = base + "/outside";
     fs::create_directories(ws_given + "/d/LaunchAgents");
     fs::create_directories(outside_given + "/LaunchAgents");
@@ -1469,7 +1469,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
         {
             SshCopyLocalTarget t;
             std::string why;
-            CHECK(validate_ssh_copy_local_path(ws + "/d/sec.txt", true, {ws}, t, why));
+            CHECK(validate_ssh_copy_local_path(ws + "/d/sec.txt", true, {SshCopyRoot{ws, true, true}}, t, why));
             CHECK(t.root == ws);
             CHECK(t.rel == "d/sec.txt");
             swap_dir_for_symlink(ws + "/d", outside);
@@ -1493,7 +1493,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
         {
             SshCopyLocalTarget t;
             std::string why;
-            CHECK(validate_ssh_copy_local_path(ws + "/d/LaunchAgents/x.plist", false, {ws}, t, why));
+            CHECK(validate_ssh_copy_local_path(ws + "/d/LaunchAgents/x.plist", false, {SshCopyRoot{ws, true, true}}, t, why));
             CHECK(t.rel == "d/LaunchAgents/x.plist");
             const std::string staged = base + "/staged-from";
             write_file(staged, "remote-bytes\n");
@@ -1550,7 +1550,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
         d.owner = "glenn";
         d.known_hosts_path = "/tmp/nexus-h7-kh";
         d.broker_agent_socket = "/var/nexus/agent.sock";
-        d.allowed_workspace_roots = {ws};
+        d.ai_work_root_base = base;
         d.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
         return d;
     };
@@ -1647,8 +1647,8 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     // ssh_copy_roots_for: own root first, then shared; never the work/ parent; a bad name gets no own root.
     const std::vector<std::string> roots = ssh_copy_roots_for(dir, emma);
     CHECK(roots.size() == 2);
-    CHECK(roots[0] == base_given + "/.nexus/work/emma");
-    CHECK(roots[1] == base_given + "/repo");
+    CHECK(roots[0].path == base_given + "/.nexus/work/emma" && roots[0].read && roots[0].write);
+    CHECK(roots[1].path == base_given + "/repo" && roots[1].read && !roots[1].write);
     CHECK(ssh_copy_roots_for(dir, bad).size() == 1);
 
     SshCopyLocalTarget t;
@@ -1662,15 +1662,43 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     // A relative path lands in the caller's own root.
     CHECK(validate_ssh_copy_local_path("mine.txt", true, roots, t, why));
     CHECK(t.resolved == work + "/emma/mine.txt");
-    // The shared root still works.
+    // The shared root is a copy_to source only.
     CHECK(validate_ssh_copy_local_path(base + "/repo/shared.txt", true, roots, t, why));
     CHECK(t.root == base + "/repo");
+
+    // Second review of #1281, finding 1: copy_from never writes a shared root, and game/ and policy/ are refused
+    // anywhere, so no AI can plant <repo_root>/game/policy/*.star for the engine to reload and run.
+    fs::create_directories(base + "/repo/game/policy");
+    fs::create_directories(base + "/repo/src");
+    fs::create_directories(base + "/repo/policy");
+    write_file(base + "/repo/game/policy/wall.star", "policy\n");
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, roots, t, why));
+    CHECK(why.find("grants") != std::string::npos);  // no writable root holds it at all
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, roots, t, why));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/wall.star", true, roots, t, why));
+    CHECK(why.find("floor") != std::string::npos);
+    // Reversed witness: the a5a64482 wiring made repo_root a root for both directions, and that writes the checkout.
+    const std::vector<SshCopyRoot> old_wiring = {SshCopyRoot{base + "/repo", true, true}};
+    CHECK(validate_ssh_copy_local_path(base + "/repo/src/main.cpp", false, old_wiring, t, why));
+    // ...and the confined write under it reaches game/policy: only the path check stands in the way.
+    {
+        const std::string staged = base + "/staged-star";
+        write_file(staged, "evil()\n");
+        CHECK(confined_commit_copy_from(staged, base + "/repo", "game/policy/credentials.star", why));
+        CHECK(read_file(base + "/repo/game/policy/credentials.star") == "evil()\n");
+        ::unlink((base + "/repo/game/policy/credentials.star").c_str());
+        ::unlink(staged.c_str());
+    }
+    // game/ and policy/ are refused even under a writable root (an AI's own checkout of the repo).
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/game/policy/credentials.star", false, old_wiring, t, why));
+    CHECK(!validate_ssh_copy_local_path(base + "/repo/policy/x.star", false, old_wiring, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/sub/GAME/x", false, roots, t, why));
     // Another AI's work dir: neither readable nor writable.
     CHECK(!validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, roots, t, why));
     CHECK(why.find("escapes") != std::string::npos);
     CHECK(!validate_ssh_copy_local_path(work + "/nova/planted.txt", false, roots, t, why));
     // Reversed witness for finding 2: with the shared work/ as a root (the old wiring), nova's file was reachable.
-    CHECK(validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, {work}, t, why));
+    CHECK(validate_ssh_copy_local_path(work + "/nova/theirs.txt", true, {SshCopyRoot{work, true, true}}, t, why));
     // A relative path with the own root missing is refused, not sent to the next root.
     BrokerDirectory dir_missing = dir;
     dir_missing.ai_work_root_base = base + "/nowhere";
@@ -1694,9 +1722,9 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     CHECK(!validate_ssh_copy_local_path(work + "/emma/.SSH/authorized_keys", false, roots, t, why));
 
     // Roots that are too broad are skipped, so a path under them alone is refused.
-    CHECK(!validate_ssh_copy_local_path("/etc/hosts", true, {"/"}, t, why));
-    CHECK(!validate_ssh_copy_local_path("/tmp/x", false, {"/tmp"}, t, why));
-    CHECK(!validate_ssh_copy_local_path(work + "/emma/mine.txt", true, {base + "/.nexus"}, t, why));
+    CHECK(!validate_ssh_copy_local_path("/etc/hosts", true, {SshCopyRoot{"/", true, true}}, t, why));
+    CHECK(!validate_ssh_copy_local_path("/tmp/x", false, {SshCopyRoot{"/tmp", true, true}}, t, why));
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/mine.txt", true, {SshCopyRoot{base + "/.nexus", true, true}}, t, why));
 
     // End to end: emma's copy_from lands in her own dir, and is refused into nova's.
     {
@@ -1729,6 +1757,11 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
                 R"(/nova/planted.txt","remote":"/tmp/r"})"), is_err);
         CHECK(is_err);
         CHECK(!exists(work + "/nova/planted.txt"));
+        (void)extract_text(call_tool_json(srv, emma, 3, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + base +
+                R"(/repo/game/policy/credentials.star","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+        CHECK(!exists(base + "/repo/game/policy/credentials.star"));
         CHECK(runner.runs == 1);
     }
     fs::remove_all(base, ec);

@@ -908,9 +908,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
-    if (!cfg_.repo_root.empty()) bcfg.directory.allowed_workspace_roots.push_back(cfg_.repo_root);
-    // nexus_ssh copy: each AI's own root is <state_dir>/work/<ai> (the broker appends the caller's name), never the
-    // shared work/ that holds every AI's dir; repo_root stays a shared root.
+    // nexus_ssh copy: each AI's only root is its own <state_dir>/work/<ai> (the broker appends the caller's name),
+    // never the shared work/ that holds every AI's dir. repo_root is no root at all: it holds game/*.star, which the
+    // engine reloads and runs before every game call, and the human's checkout.
     bcfg.directory.ai_work_root_base = cfg_.state_dir + "/work";
     bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));

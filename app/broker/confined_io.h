@@ -7,9 +7,10 @@
 //                kernel or a seccomp filter refuses openat2, the walk below
 //   POSIX        one component at a time, openat(dir_fd, name, O_DIRECTORY | O_NOFOLLOW) for each directory and
 //                openat(dir_fd, name, O_NOFOLLOW) for the file
-//   Windows      one component at a time from the root, each directory opened as itself (FILE_FLAG_OPEN_REPARSE_POINT,
-//                refused if a reparse point) and held without FILE_SHARE_DELETE, so it cannot be renamed or replaced
-//                until the copy is done
+//   Windows      the root opened as itself; then each name opened relative to the handle before it (NtCreateFile
+//                with RootDirectory, FILE_OPEN_REPARSE_POINT and, where the OS has it, OBJ_DONT_REPARSE), every
+//                component refused if it is a reparse point, every directory held without FILE_SHARE_DELETE until
+//                the copy is done; last, the file's GetFinalPathNameByHandle must lie under the root's
 // The file reached must be a regular file with one link (a hard link could alias a file outside the root). scp
 // itself only ever sees a broker-private staging file; these calls move bytes between it and the workspace.
 #pragma once

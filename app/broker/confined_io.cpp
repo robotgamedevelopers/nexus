@@ -15,6 +15,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <cwctype>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -146,25 +147,25 @@ std::wstring u8_to_w(const std::string& u8) {
     return w;
 }
 
-struct HeldHandles {
-    std::vector<HANDLE> hs;
-    HeldHandles() = default;
-    HeldHandles(const HeldHandles&) = delete;
-    HeldHandles& operator=(const HeldHandles&) = delete;
-    ~HeldHandles() {
-        for (HANDLE h : hs) CloseHandle(h);
-    }
-};
-
 struct Handle {
     HANDLE h = INVALID_HANDLE_VALUE;
     Handle() = default;
     explicit Handle(HANDLE x) : h(x) {}
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
-    ~Handle() {
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    Handle(Handle&& o) noexcept : h(o.h) { o.h = INVALID_HANDLE_VALUE; }
+    Handle& operator=(Handle&& o) noexcept {
+        if (this != &o) {
+            if (h != INVALID_HANDLE_VALUE && h != nullptr) CloseHandle(h);
+            h = o.h;
+            o.h = INVALID_HANDLE_VALUE;
+        }
+        return *this;
     }
+    ~Handle() {
+        if (h != INVALID_HANDLE_VALUE && h != nullptr) CloseHandle(h);
+    }
+    bool ok() const { return h != INVALID_HANDLE_VALUE && h != nullptr; }
 };
 
 bool win_copy_handle_all(HANDLE src, HANDLE dst) {
@@ -182,33 +183,78 @@ bool win_copy_handle_all(HANDLE src, HANDLE dst) {
     }
 }
 
-// A directory opened as itself (never through a reparse point) and held without FILE_SHARE_DELETE, so nobody can
-// rename, delete or replace it while the handle is open.
-bool pin_plain_dir(const std::wstring& path, HeldHandles& held) {
-    HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    held.hs.push_back(h);
+// NtCreateFile, from ntdll (always loaded), so a name is opened relative to its parent's handle: the lookup happens
+// in that directory object, whatever its path has become, and no path string is walked again.
+struct NtUnicodeString {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+struct NtObjectAttributes {
+    ULONG Length;
+    HANDLE RootDirectory;
+    NtUnicodeString* ObjectName;
+    ULONG Attributes;
+    PVOID SecurityDescriptor;
+    PVOID SecurityQualityOfService;
+};
+struct NtIoStatusBlock {
+    union {
+        LONG Status;
+        PVOID Pointer;
+    };
+    ULONG_PTR Information;
+};
+using NtCreateFileFn = LONG(NTAPI*)(PHANDLE, ACCESS_MASK, NtObjectAttributes*, NtIoStatusBlock*, PLARGE_INTEGER,
+                                    ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+
+constexpr ULONG kObjCaseInsensitive = 0x00000040UL;
+constexpr ULONG kObjDontReparse = 0x00001000UL;  // Windows 10 1709+: fail on any reparse point met on the way
+constexpr ULONG kFileOpen = 1UL;
+constexpr ULONG kFileOpenIf = 3UL;
+constexpr ULONG kFileDirectoryFile = 0x00000001UL;
+constexpr ULONG kFileSynchronousIoNonalert = 0x00000020UL;
+constexpr ULONG kFileNonDirectoryFile = 0x00000040UL;
+constexpr ULONG kFileOpenForBackupIntent = 0x00004000UL;
+constexpr ULONG kFileOpenReparsePoint = 0x00200000UL;  // open a reparse point itself, never follow it
+constexpr LONG kStatusInvalidParameter = static_cast<LONG>(0xC000000DUL);
+
+NtCreateFileFn nt_create_file() {
+    static const NtCreateFileFn fn = []() -> NtCreateFileFn {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        if (ntdll == nullptr) return nullptr;
+        return reinterpret_cast<NtCreateFileFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtCreateFile")));
+    }();
+    return fn;
+}
+
+// Opens one name relative to parent, never following a reparse point. A name that is a reparse point is opened as
+// itself and then refused by the attribute checks of the callers.
+Handle nt_open_at(HANDLE parent, const std::wstring& name, ACCESS_MASK access, ULONG share, ULONG disposition,
+                  ULONG options) {
+    const NtCreateFileFn fn = nt_create_file();
+    if (fn == nullptr || name.empty() || name.size() > 32767u) return Handle{};
+    std::wstring buf = name;
+    NtUnicodeString us{static_cast<USHORT>(buf.size() * sizeof(wchar_t)), static_cast<USHORT>(buf.size() * sizeof(wchar_t)),
+                       buf.data()};
+    for (const ULONG extra : {kObjDontReparse, 0UL}) {
+        NtObjectAttributes oa{sizeof(NtObjectAttributes), parent, &us, kObjCaseInsensitive | extra, nullptr, nullptr};
+        NtIoStatusBlock io{};
+        HANDLE out = nullptr;
+        const LONG st = fn(&out, access | SYNCHRONIZE, &oa, &io, nullptr, FILE_ATTRIBUTE_NORMAL, share, disposition,
+                           options | kFileOpenReparsePoint | kFileSynchronousIoNonalert, nullptr, 0);
+        if (st >= 0) return Handle{out};
+        // Only an OS too old for OBJ_DONT_REPARSE retries without it; FILE_OPEN_REPARSE_POINT still holds the name.
+        if (!(extra != 0 && st == kStatusInvalidParameter)) return Handle{};
+    }
+    return Handle{};
+}
+
+bool win_is_plain_dir(HANDLE h) {
     BY_HANDLE_FILE_INFORMATION fi{};
     if (!GetFileInformationByHandle(h, &fi)) return false;
     return (fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
            (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-}
-
-// Pins root and every directory below it on the way to the file, then opens the file as itself.
-HANDLE win_open_beneath(const std::string& root, const std::vector<std::string>& parts, DWORD access,
-                        DWORD disposition, HeldHandles& held) {
-    std::string cur = root;
-    for (char& c : cur) if (c == '/') c = '\\';
-    while (cur.size() > 3 && cur.back() == '\\') cur.pop_back();
-    if (!pin_plain_dir(u8_to_w(cur), held)) return INVALID_HANDLE_VALUE;
-    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
-        cur += "\\" + parts[i];
-        if (!pin_plain_dir(u8_to_w(cur), held)) return INVALID_HANDLE_VALUE;
-    }
-    cur += "\\" + parts.back();
-    return CreateFileW(u8_to_w(cur).c_str(), access, FILE_SHARE_READ, nullptr, disposition,
-                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 }
 
 bool win_plain_single_file(HANDLE h) {
@@ -217,6 +263,55 @@ bool win_plain_single_file(HANDLE h) {
     if ((fi.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) return false;
     if (GetFileType(h) != FILE_TYPE_DISK) return false;
     return fi.nNumberOfLinks == 1;
+}
+
+std::wstring win_final_path_lower(HANDLE h) {
+    std::wstring buf(32768, L'\0');
+    const DWORD len = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), FILE_NAME_NORMALIZED);
+    if (len == 0 || len >= buf.size()) return {};
+    buf.resize(len);
+    for (wchar_t& c : buf) {
+        if (c == L'/') c = L'\\';
+        c = static_cast<wchar_t>(towlower(c));
+    }
+    while (buf.size() > 1 && buf.back() == L'\\') buf.pop_back();
+    return buf;
+}
+
+// The root is opened by path (its ancestors are the server's), as itself, and must be a plain directory. Each name
+// below it is opened relative to the handle before it (nt_open_at), every one as itself and refused if a reparse
+// point, and every directory is held without FILE_SHARE_DELETE until the copy is done. Last, the file's final path
+// must still lie under the root's final path: a check that holds even if a step above was somehow redirected.
+Handle win_open_beneath(const std::string& root, const std::vector<std::string>& parts, ACCESS_MASK access,
+                        ULONG disposition, std::vector<Handle>& held) {
+    std::string r = root;
+    for (char& c : r) if (c == '/') c = '\\';
+    while (r.size() > 3 && r.back() == '\\') r.pop_back();
+    Handle root_h(CreateFileW(u8_to_w(r).c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!root_h.ok() || !win_is_plain_dir(root_h.h)) return Handle{};
+    const std::wstring root_final = win_final_path_lower(root_h.h);
+    if (root_final.empty()) return Handle{};
+    HANDLE cur = root_h.h;
+    held.push_back(std::move(root_h));
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        Handle d = nt_open_at(cur, u8_to_w(parts[i]), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, kFileOpen,
+                              kFileDirectoryFile | kFileOpenForBackupIntent);
+        if (!d.ok() || !win_is_plain_dir(d.h)) return Handle{};
+        cur = d.h;
+        held.push_back(std::move(d));
+    }
+    Handle f = nt_open_at(cur, u8_to_w(parts.back()), access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, disposition,
+                          kFileNonDirectoryFile);
+    if (!f.ok()) return Handle{};
+    const std::wstring file_final = win_final_path_lower(f.h);
+    if (file_final.size() <= root_final.size() + 1 || file_final.compare(0, root_final.size(), root_final) != 0 ||
+        file_final[root_final.size()] != L'\\') {
+        return Handle{};
+    }
+    return f;
 }
 
 #endif
@@ -319,9 +414,9 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
         why = "SSH REFUSED: copy_to source is not a plain path below its workspace root";
         return false;
     }
-    HeldHandles held;
-    Handle sh(win_open_beneath(root, parts, GENERIC_READ, OPEN_EXISTING, held));
-    if (sh.h == INVALID_HANDLE_VALUE) {
+    std::vector<Handle> held;
+    Handle sh = win_open_beneath(root, parts, GENERIC_READ, kFileOpen, held);
+    if (!sh.ok()) {
         why = "SSH REFUSED: copy_to source cannot be reached below its workspace root without a reparse point";
         return false;
     }
@@ -331,7 +426,7 @@ bool confined_stage_copy_to(const std::string& root, const std::string& rel, con
     }
     Handle dh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (dh.h == INVALID_HANDLE_VALUE) {
+    if (!dh.ok()) {
         why = "SSH REFUSED: failed to open private scp staging file";
         return false;
     }
@@ -346,7 +441,7 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
                                std::string& why) {
     Handle sh(CreateFileW(u8_to_w(staged_path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-    if (sh.h == INVALID_HANDLE_VALUE) {
+    if (!sh.ok()) {
         why = "SSH REFUSED: copy_from staged payload missing or unreadable";
         return false;
     }
@@ -355,9 +450,10 @@ bool confined_commit_copy_from(const std::string& staged_path, const std::string
         why = "SSH REFUSED: copy_from destination is not a plain path below its workspace root";
         return false;
     }
-    HeldHandles held;
-    Handle dh(win_open_beneath(root, parts, GENERIC_WRITE, OPEN_ALWAYS, held));
-    if (dh.h == INVALID_HANDLE_VALUE) {
+    std::vector<Handle> held;
+    // FILE_OPEN_IF, not overwrite: the file is checked first, then truncated, so a refused file is left as it was.
+    Handle dh = win_open_beneath(root, parts, GENERIC_WRITE, kFileOpenIf, held);
+    if (!dh.ok()) {
         why = "SSH REFUSED: copy_from destination cannot be reached below its workspace root without a reparse "
               "point";
         return false;
