@@ -1070,6 +1070,46 @@ void test_evicted_command_ack_spillover_and_refusal() {
     }
 }
 
+// Closing an AI's primary session must not leave the primary pointing at the closed id: a wait that
+// targets the primary (session 0) belongs to an open session, never a closed one.
+void test_close_primary_never_wakes_a_closed_session() {
+    // wake_session never answers a session that is not open, even when handed a stale primary.
+    CHECK(sync_ns::wake_session(1, 0, {2}) != 1);
+    CHECK(sync_ns::wake_session(1, 3, {2}) != 1);
+    CHECK(sync_ns::wake_session(1, 2, {2}) == 2);
+    CHECK(sync_ns::wake_session(1, 0, {1, 2}) == 1);
+
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-close-primary", store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+    CHECK(engine->register_session("alpha", 2, false).is_ok());
+    CHECK(engine->register_session("alpha", 3, false).is_ok());
+    // An ownership aimed at the primary (session 0) keeps the primary waiting.
+    CHECK(engine->declare_ownership({"own-p", "alpha", 0, "bench", false}).is_ok());
+    CHECK(engine->activity_for(1) != sync_ns::Activity::Idle);
+    CHECK(engine->activity_for(2) == sync_ns::Activity::Idle);
+
+    // Close the primary: the wait moves to an open session (the lowest open one), not to the closed id.
+    CHECK(engine->close_session(1).is_ok());
+    CHECK(engine->activity_for(2) != sync_ns::Activity::Idle);
+    CHECK(engine->activity_for(3) == sync_ns::Activity::Idle);
+
+    // The re-picked primary is durable: a reopen of the store still has the wait on session 2.
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->activity_for(2) != sync_ns::Activity::Idle);
+
+    // Close every session of the AI: no primary is left, and a new session becomes the primary.
+    CHECK(engine->close_session(2).is_ok());
+    CHECK(engine->activity_for(3) != sync_ns::Activity::Idle);
+    CHECK(engine->close_session(3).is_ok());
+    CHECK(engine->register_session("alpha", 4, false).is_ok());
+    CHECK(engine->activity_for(4) != sync_ns::Activity::Idle);
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -1083,6 +1123,7 @@ int main(int argc, char** argv) {
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
+        test_close_primary_never_wakes_a_closed_session();
         test_session_meter_replication();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
