@@ -360,6 +360,8 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
         NullTransport tr;
         LinkExtremeClock lclk(std::numeric_limits<std::int64_t>::max() - 10);
         link::SessionOptions opts;
+        link::MemoryEpochStore opts_epochs;
+        opts.epochs = &opts_epochs;
         opts.role = link::Role::client;
         opts.peer = {"127.0.0.1", 5000};
         opts.tx_queue_limit = 4096;
@@ -396,7 +398,8 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
         CHECK(link::encode_instruction(inst, inst_bytes).ok());
         std::vector<std::vector<std::uint8_t>> frames;
         CHECK(link::slice_fragments(1, 10, 0, inst_bytes, 1200, frames).ok());
-        CHECK(c1.seal((std::uint64_t{1} << 63) | 1ULL, frames[0].data(), frames[0].size(), pkt).ok());
+        // epoch 1, counter 1 (link.h's layout): a packet of epoch 0 is at a fresh session's floor and never taken in
+        CHECK(c1.seal((std::uint64_t{1} << 63) | (std::uint64_t{1} << link::kCounterBits) | 1ULL, frames[0].data(), frames[0].size(), pkt).ok());
 
         struct OnePktTransport final : public link::DatagramTransport {
             std::vector<std::uint8_t> p;
@@ -414,6 +417,8 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
         tr.p = std::move(pkt);
         LinkExtremeClock lclk(100);
         link::SessionOptions opts;
+        link::MemoryEpochStore opts_epochs;
+        opts.epochs = &opts_epochs;
         opts.role = link::Role::client;
         opts.peer = {"127.0.0.1", 5000};
         link::Session sess(opts, c2, tr, lclk);

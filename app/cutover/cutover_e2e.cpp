@@ -878,9 +878,13 @@ void run_t1_loopback() {
     CUTOVER_CHECK(parsed.port == srv_udp.local_port() && parsed.key == key);
 
     nexus::core::link::SessionOptions sopts;
+    nexus::core::link::MemoryEpochStore sopts_epochs;
+    sopts.epochs = &sopts_epochs;
     sopts.role = nexus::core::link::Role::server;
     sopts.pacing_ms = 1;
     nexus::core::link::SessionOptions copts;
+    nexus::core::link::MemoryEpochStore copts_epochs;
+    copts.epochs = &copts_epochs;
     copts.role = nexus::core::link::Role::client;
     copts.peer = {"127.0.0.1", parsed.port};
     copts.pacing_ms = 1;
@@ -1671,6 +1675,30 @@ void run_t3_wall_and_broker_parity(const std::string& self_exe) {
     std::printf("[PASS] T3: Kernel sandbox (Seatbelt/Landlock+seccomp) + A7 --dial-fd parity\n");
 }
 
+// `boot` spawns `core run` in its own process group with a lifeline on stdin. Killing `bproc` via
+// `kill_group()` closes the lifeline, after which `core run` tears down asynchronously (releasing
+// `/supervisor.lock` and `/record.lock` once `held_mgr.shutdown()` finishes). Drain all four locks
+// before subsequent `FileRecordStore::load`, `place-app`, or temp-dir cleanup runs.
+static bool stop_boot_and_drain_locks(nexus::core::platform::Process& bproc, const std::string& core_home) {
+    nexus::core::platform::ExitStatus ex{};
+    if (bproc.running()) {
+        (void)bproc.kill_group();
+        (void)bproc.wait(ex);
+    } else {
+        (void)bproc.wait(ex);
+    }
+    return wait_for_cond(5000, [&]() {
+        for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock", "/record.lock"}) {
+            bool held = false;
+            std::int64_t pid = 0;
+            if (!nexus::core::platform::read_lock_holder_pid(core_home + lk, held, pid).ok() || held) {
+                return false;
+            }
+        }
+        return true;
+    });
+}
+
 void run_t4_boot_fallback() {
     ScopedTempDir tmp("cutover-t4");
     const std::string fake_home = (tmp.path / "home").string();
@@ -1696,14 +1724,8 @@ void run_t4_boot_fallback() {
         const bool ok = wait_for_cond(12000, pred);
         const bool still_running = bproc.running();
         stdin_w.reset();
-        nexus::core::platform::ExitStatus bex{};
-        if (bproc.running()) {
-            (void)bproc.kill_group();
-            (void)bproc.wait(bex);
-        } else {
-            (void)bproc.wait(bex);
-        }
-        return ok && still_running;
+        const bool drained = stop_boot_and_drain_locks(bproc, core_home);
+        return ok && still_running && drained;
     };
 
     CUTOVER_CHECK(nexus::core::boot::install_boot(core_home, NEXUS_CUTOVER_CORE_BIN).ok());
@@ -1839,8 +1861,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
                    trim_ascii(fb) == id200;
         });
         sw.reset();
-        nexus::core::platform::ExitStatus ex{};
-        if (bproc.running()) { (void)bproc.kill_group(); (void)bproc.wait(ex); }
+        CUTOVER_CHECK(stop_boot_and_drain_locks(bproc, core_home));
         CUTOVER_CHECK(ok_good);
     }
 
@@ -1848,7 +1869,8 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
     //    with IOSurface/shm presentation, AppWindowBridgeHandover, Rescue chord -> L9 Rescue View, and L5 PTY/ACP!
     nexus::core::supervisor::FileRecordStore fstore(core_home);
     nexus::core::supervisor::SupervisorRecord srec{};
-    CUTOVER_CHECK(fstore.load(srec).ok());
+    const auto load_st = fstore.load(srec);
+    CUTOVER_CHECK_MSG(load_st.ok(), load_st.what);
     const std::string app_a_id = srec.last_good;
     CUTOVER_CHECK(!app_a_id.empty());
 
@@ -1897,8 +1919,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
         });
         const bool fallback_running = bproc.running();
         sw.reset();
-        nexus::core::platform::ExitStatus ex{};
-        if (bproc.running()) { (void)bproc.kill_group(); (void)bproc.wait(ex); }
+        CUTOVER_CHECK(stop_boot_and_drain_locks(bproc, core_home));
         CUTOVER_CHECK(fallback_ok && fallback_running);
     }
     std::printf("[PASS] cutover_packaging_and_swap_e2e_test: isolated $HOME install -> service-config -> IOSurface/shm -> swap A->B->C(crash)->B -> core 2.0.1->2.0.0 fallback\n");
@@ -1939,6 +1960,8 @@ void run_t1_udp_server(std::uint16_t port, const std::string& hex_key) {
     std::fflush(stdout);
 
     nexus::core::link::SessionOptions sopts;
+    nexus::core::link::MemoryEpochStore sopts_epochs;
+    sopts.epochs = &sopts_epochs;
     sopts.role = nexus::core::link::Role::server;
     sopts.pacing_ms = 1;
     nexus::core::link::Session sess(sopts, cipher, udp, nexus::core::link::system_clock());
@@ -1964,6 +1987,8 @@ void run_t1_udp_client(const std::string& host, std::uint16_t port, const std::s
 
     const std::string ip = resolve_ipv4_literal(host);
     nexus::core::link::SessionOptions copts;
+    nexus::core::link::MemoryEpochStore copts_epochs;
+    copts.epochs = &copts_epochs;
     copts.role = nexus::core::link::Role::client;
     copts.peer = {ip, port};
     copts.pacing_ms = 1;
