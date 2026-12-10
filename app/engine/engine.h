@@ -47,6 +47,8 @@ struct EngineConfig {
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
     std::string fault_mode;
+    jobs::CapabilityChecker* bridge_caps = nullptr;
+    std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
     float scale = 1.0f;
