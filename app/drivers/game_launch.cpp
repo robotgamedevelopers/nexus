@@ -23,6 +23,19 @@ constexpr std::string_view kCodexFeaturesOff[] = {
     "workspace_dependencies", "shell_snapshot",
 };
 
+// claude 2.1.341's built-in plugins (system/init "plugins", source "<name>@builtin"). They load whatever the setting
+// sources say; enabledPlugins in --settings turns each off. A new built-in in a later version shows in the start-up
+// check, which then refuses the session until it is listed here.
+constexpr std::string_view kClaudeBuiltinPlugins[] = {
+    "cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy", "cc-plugin-plugin-authoring", "cc-plugin-verbs",
+};
+
+// codex 0.153.4's bundled system skills (skills/list, scope "system"), each turned off by name in config.toml. As with
+// claude's plugins, one added later fails the start-up check closed.
+constexpr std::string_view kCodexSystemSkills[] = {
+    "imagegen", "openai-docs", "plugin-creator", "review-agent", "skill-creator", "skill-installer",
+};
+
 bool is_abs(std::string_view p) { return !p.empty() && p.front() == '/'; }
 
 // TOML basic string: quotes, backslashes and control characters escaped.
@@ -61,6 +74,15 @@ std::string claude_mcp_json(const GameLaunchOptions& o) {
     return JsonValue(std::move(root)).dump() + "\n";
 }
 
+std::string claude_settings_json() {
+    JsonValue::Object plugins;
+    for (const auto p : kClaudeBuiltinPlugins) plugins[std::string(p) + "@builtin"] = false;
+    JsonValue::Object root;
+    root["enabledPlugins"] = JsonValue(std::move(plugins));
+    root["disableAllHooks"] = true;
+    return JsonValue(std::move(root)).dump() + "\n";
+}
+
 std::string codex_config_toml(const GameLaunchOptions& o) {
     std::ostringstream os;
     if (!o.system_prompt.empty()) os << "developer_instructions = " << toml_str(o.system_prompt) << "\n";
@@ -73,6 +95,9 @@ std::string codex_config_toml(const GameLaunchOptions& o) {
     for (const auto& t : o.tools) {
         os << "\n[mcp_servers." << kGameMcpServer << ".tools." << t << "]\n"
            << "approval_mode = \"approve\"\n";
+    }
+    for (const auto sk : kCodexSystemSkills) {
+        os << "\n[[skills.config]]\nname = " << toml_str(sk) << "\nenabled = false\n";
     }
     return os.str();
 }
@@ -185,6 +210,7 @@ Status build_game_launch_plan(const GameLaunchOptions& o, GameLaunchPlan& out) {
             out.dirs.push_back("work");
             out.spec.cwd = o.session_dir + "/work";
             out.files.push_back({"home/game-mcp.json", claude_mcp_json(o)});
+            out.files.push_back({"home/game-settings.json", claude_settings_json()});
             std::string allowed;
             for (const auto& t : o.tools) {
                 const std::string full = "mcp__" + std::string(kGameMcpServer) + "__" + t;
@@ -198,6 +224,7 @@ Status build_game_launch_plan(const GameLaunchOptions& o, GameLaunchPlan& out) {
             argv.push_back("--strict-mcp-config");
             push_flag(argv, "--mcp-config", home + "/game-mcp.json");
             push_flag(argv, "--setting-sources", "");
+            push_flag(argv, "--settings", home + "/game-settings.json");
             argv.push_back("--disable-slash-commands");
             push_flag(argv, "--permission-mode", "dontAsk");
             push_flag(argv, "--permission-prompts", "none");
@@ -363,10 +390,15 @@ bool parse_codex_skills(const JsonValue& result, GameToolReport& out) {
     if (!data || !data->as_array()) return false;
     for (const auto& entry : *data->as_array()) {
         // skills/list answers per cwd: {cwd, skills: [...]} (codex 0.153.4); a bare skill object is counted too.
+        // A skill counts unless it says enabled: false (a missing field counts: fail closed).
+        auto count = [&](const JsonValue& sk) {
+            if (sk.get_bool("enabled") == std::optional<bool>(false)) return;
+            out.extras.push_back("skill " + sk.get_str("name").value_or("?"));
+        };
         if (const auto* skills = entry.get("skills"); skills && skills->as_array()) {
-            names_of(skills, out.extras, "name");
-        } else if (auto n = entry.get_str("name")) {
-            out.extras.push_back("skill " + *n);
+            for (const auto& sk : *skills->as_array()) count(sk);
+        } else if (entry.get("name")) {
+            count(entry);
         }
     }
     return true;

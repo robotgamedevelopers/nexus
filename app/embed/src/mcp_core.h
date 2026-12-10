@@ -24,6 +24,7 @@
 namespace nexus::embed {
 
 using app::drivers::JsonValue;
+using app::drivers::Status;
 
 inline constexpr std::size_t kMaxHeaderBytes = 16u * 1024u;
 inline constexpr std::size_t kMaxBodyBytes = 4u * 1024u * 1024u;
@@ -100,7 +101,7 @@ public:
     std::string call_in_process(std::string_view name, std::string_view args_json);
 
 private:
-    HttpResponse refuse(int status, std::string why);
+    HttpResponse refuse(int status, std::string why, bool report = true);
     JsonValue dispatch(const JsonValue& msg, bool& is_notification);
     JsonValue tools_call(const JsonValue& params, const JsonValue& id, bool& is_error_response);
 

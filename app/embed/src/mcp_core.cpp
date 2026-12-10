@@ -321,8 +321,8 @@ McpCore::McpCore(std::vector<ToolEntry> tools, std::string bearer, std::string m
     : tools_(std::move(tools)), bearer_(std::move(bearer)), mcp_session_id_(std::move(mcp_session_id)),
       outbox_(outbox), sink_(std::move(sink)) {}
 
-HttpResponse McpCore::refuse(int status, std::string why) {
-    if (sink_) sink_(NXE_EV_REFUSED_CALL, NXE_BAD_ARG, "MCP request refused (" + std::to_string(status) + "): " + why);
+HttpResponse McpCore::refuse(int status, std::string why, bool report) {
+    if (sink_ && report) sink_(NXE_EV_REFUSED_CALL, NXE_BAD_ARG, "MCP request refused (" + std::to_string(status) + "): " + why);
     HttpResponse r;
     r.status = status;
     if (status == 401) r.headers.emplace_back("WWW-Authenticate", "Bearer");
@@ -351,7 +351,8 @@ HttpResponse McpCore::handle(const HttpRequest& req) {
     }
     const std::string path = req.target.substr(0, req.target.find('?'));
     if (path != "/mcp") return refuse(404, "only /mcp is served");
-    if (req.method != "POST") return refuse(405, "only POST is served (no server stream)");
+    // An authenticated client's GET (asking for a server stream) or DELETE is a probe, not a stranger: no event.
+    if (req.method != "POST") return refuse(405, "only POST is served (no server stream)", false);
     const std::string* ctype = header("content-type");
     if (!ctype || lower(*ctype).find("application/json") == std::string::npos) {
         return refuse(415, "Content-Type must be application/json");

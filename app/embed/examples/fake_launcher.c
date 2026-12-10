@@ -16,7 +16,6 @@
  *
  * In a real game the tool data comes from the game's own state and assets (Assets.bin, Config.bin), never from
  * config files. */
-#define _POSIX_C_SOURCE 200809L
 #include "nexus_host.h"
 
 #include <dlfcn.h>
@@ -25,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h> /* mkdtemp on macOS */
 
 /* ---- the fake game DLL ---- */
 

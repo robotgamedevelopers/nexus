@@ -90,8 +90,10 @@ void test_claude_plan() {
     CHECK(p.spec.env.at("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") == "1");
     CHECK(secret_free(p));
     CHECK(p.token_file.empty()); // claude's token goes by descriptor only
-    CHECK(p.files.size() == 1);
+    CHECK(p.files.size() == 2);
     CHECK(p.files[0].content.find("\"Authorization\":\"Bearer " + kBearer + "\"") != std::string::npos);
+    CHECK(after(a, "--settings") == "/var/stella/sessions/s1/home/game-settings.json");
+    CHECK(p.files[1].content.find("\"cc-plugin-verbs@builtin\":false") != std::string::npos);
     CHECK(p.files[0].content.find("\"type\":\"http\"") != std::string::npos);
     CHECK((p.expected_tools == std::vector<std::string>{"mcp__game__get_unit", "mcp__game__list_zones"}));
 
@@ -125,6 +127,7 @@ void test_codex_plan() {
     CHECK(toml.find("[mcp_servers.game.tools.list_zones]") != std::string::npos);
     CHECK(toml.find("\"Bearer " + kBearer + "\"") != std::string::npos);
     CHECK(toml.find("developer_instructions = \"You command the fleet.\"") != std::string::npos);
+    CHECK(toml.find("[[skills.config]]\nname = \"skill-installer\"\nenabled = false") != std::string::npos);
     CHECK(!has(a, "-c") || after(a, "-c") != "");
 }
 
@@ -235,7 +238,13 @@ void test_codex_check() {
     GameToolReport s;
     CHECK(parse_codex_mcp_status(parse(R"({"data":[{"name":"game","tools":{"get_unit":{},"list_zones":{}}}]})"), s));
     CHECK(parse_codex_skills(parse(R"({"data":[{"cwd":"/w","skills":[{"name":"pdf"}]}]})"), s));
-    CHECK(!check_game_tools(Harness::Codex, s, want).is_ok());
+    CHECK(!check_game_tools(Harness::Codex, s, want).is_ok()); // no enabled field: counted
+
+    GameToolReport off;
+    CHECK(parse_codex_mcp_status(parse(R"({"data":[{"name":"game","tools":{"get_unit":{},"list_zones":{}}}]})"), off));
+    CHECK(parse_codex_skills(parse(R"({"data":[{"cwd":"/w","skills":[{"name":"imagegen","enabled":false,
+        "scope":"system"}]}]})"), off));
+    CHECK(check_game_tools(Harness::Codex, off, want).is_ok());
 
     GameToolReport none;
     CHECK(!check_game_tools(Harness::Antigravity, none, want).is_ok());
