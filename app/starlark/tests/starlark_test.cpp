@@ -825,6 +825,25 @@ void test_custom_dispatcher_enforces_capability_policy_h2() {
         CHECK(custom_calls == before + 6);
     }
 
+    // 8. Malformed host_store_* shapes are refused loudly and audited (never skipped)
+    {
+        CapabilitySet pol;
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
+        CHECK(!host.dispatch("host_store_get", "{}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":\"cards\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"name\":\"42\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":123,\"name\":\"42\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"kind\":123}", out));
+        CHECK(!host.dispatch("host_store_commit", "{}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[123]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"kind\":\"cards\"}]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"name\":\"42\"}]}", out));
+        CHECK(custom_calls == before);
+    }
+
     // Audit log recorded the policy refusals with allowed == false
     const auto audits = host.audit_log();
     int refused = 0;

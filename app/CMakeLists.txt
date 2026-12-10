@@ -271,6 +271,20 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+
+        add_executable(app_engine_starlark_live_test tests/engine_starlark_live_test.cpp)
+        target_link_libraries(app_engine_starlark_live_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_starlark_live_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_starlark_live_test PRIVATE
+            NEXUS_LIVE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_starlark_live_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_starlark_live_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
+        add_test(NAME app_engine_starlark_live_test COMMAND app_engine_starlark_live_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
+        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS "unit;functional" TIMEOUT 90)
     endif()
 endif()
 

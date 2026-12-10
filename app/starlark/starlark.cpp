@@ -413,13 +413,23 @@ bool CapabilityHost::dispatch(
             auto nit = obj.find("name");
             const std::string* kind = (kit != obj.end()) ? kit->second.as_string() : nullptr;
             const std::string* name = (nit != obj.end()) ? nit->second.as_string() : nullptr;
-            if (kind) {
-                if (!check_key_str(*kind, false)) return false;
-                if (!check_key_str(*kind + "/", false)) return false;
+            if (!kind) {
+                return deny(capability + " requires string 'kind'");
             }
-            if (name) {
-                if (!check_key_str(*name, !require_name)) return false;
-                if (kind && !check_key_str(*kind + "/" + *name, false)) return false;
+            if (!check_key_str(*kind, false)) return false;
+            if (!check_key_str(*kind + "/", false)) return false;
+            if (require_name) {
+                if (!name) {
+                    return deny(capability + " requires string 'name'");
+                }
+                if (!check_key_str(*name, false)) return false;
+                if (!check_key_str(*kind + "/" + *name, false)) return false;
+            } else if (nit != obj.end()) {
+                if (!name) {
+                    return deny(capability + " 'name' must be a string");
+                }
+                if (!check_key_str(*name, true)) return false;
+                if (!name->empty() && !check_key_str(*kind + "/" + *name, false)) return false;
             }
             return true;
         };
@@ -438,18 +448,34 @@ bool CapabilityHost::dispatch(
             if (!policy_.store_get) return deny("capability 'host_store_list' is disabled");
             if (!check_key_field(*args_obj, "prefix", true)) return false;
             if (!check_kind_name(*args_obj, false)) return false;
-        } else if (capability == "store_txn" || capability == "host_store_commit") {
-            if (!policy_.store_txn) return deny("capability '" + capability + "' is disabled");
+        } else if (capability == "host_store_history") {
+            if (!policy_.store_get) return deny("capability 'host_store_history' is disabled");
+            auto kit = args_obj->find("kind");
+            auto nit = args_obj->find("name");
+            const std::string* kind = (kit != args_obj->end()) ? kit->second.as_string() : nullptr;
+            const std::string* name = (nit != args_obj->end()) ? nit->second.as_string() : nullptr;
+            if (kit != args_obj->end() && !kind) return deny("host_store_history 'kind' must be a string");
+            if (nit != args_obj->end() && !name) return deny("host_store_history 'name' must be a string");
+            if (kind && !kind->empty()) {
+                if (!check_key_str(*kind, false)) return false;
+                if (!check_key_str(*kind + "/", false)) return false;
+            }
+            if (name && !name->empty()) {
+                if (!check_key_str(*name, false)) return false;
+                if (kind && !kind->empty() && !check_key_str(*kind + "/" + *name, false)) return false;
+            }
+        } else if (capability == "store_txn") {
+            if (!policy_.store_txn) return deny("capability 'store_txn' is disabled");
             if (!check_key_field(*args_obj, "key", false)) return false;
+        } else if (capability == "host_store_commit") {
+            if (!policy_.store_txn) return deny("capability 'host_store_commit' is disabled");
             auto oit = args_obj->find("ops");
             const detail::JsonArray* ops = (oit != args_obj->end()) ? oit->second.as_array() : nullptr;
-            if (ops) {
-                for (const auto& item : *ops) {
-                    const auto* io = item.as_object();
-                    if (!io) continue;
-                    if (!check_key_field(*io, "key", false)) return false;
-                    if (!check_kind_name(*io, true)) return false;
-                }
+            if (!ops) return deny("host_store_commit requires array 'ops'");
+            for (const auto& item : *ops) {
+                const auto* io = item.as_object();
+                if (!io) return deny("host_store_commit 'ops' items must be objects");
+                if (!check_kind_name(*io, true)) return false;
             }
         } else if (capability == "sprint_store_cas_tx") {
             if (!policy_.store_txn) return deny("capability 'sprint_store_cas_tx' is disabled");
@@ -476,7 +502,8 @@ bool CapabilityHost::dispatch(
                 }
             }
         } else if (capability == "jobs_reserve_claim" || capability == "jobs_reserve_release" ||
-                   capability == "jobs_active_reserves" || capability == "jobs_now_ms") {
+                   capability == "jobs_active_reserves" || capability == "jobs_now_ms" ||
+                   capability == "host_clock_now") {
             if (!policy_.job_request) return deny("capability '" + capability + "' is disabled");
         } else if (capability == "bus_send" || capability == "bus_who") {
             if (!policy_.bus_access) return deny("capability '" + capability + "' is disabled");
