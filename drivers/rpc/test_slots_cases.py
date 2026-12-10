@@ -1,6 +1,6 @@
 """The shared sub-agent capacity cases (tests/driver/slots_cases.json), answered by this driver for Codex, Grok,
 Antigravity and Muse; drivers/claude/test/unit/slots-cases.test.ts answers the same cases for Claude. A harness that
-reports no slot limit is read out by spawn_slots.running_readout, through the turn's own capacity() as nexus_health
+reports no slot count is read out by spawn_slots.running_readout, through the turn's own capacity() as nexus_health
 calls it, from its tracker's labels; Muse by SpawnSlots.readout, used of the limit and who holds the slots. No real
 time, no harness, no network."""
 import json
@@ -38,6 +38,8 @@ def turn_for(case):
         turn.agent_count = len(case["labels"])
         turn.agents = Tracker(case["labels"])
         turn.programs = {f"p{i}" for i in range(case["programs"])}
+        if "max_subagents" in case:
+            turn.max_subagents = case["max_subagents"]
     return turn
 
 
@@ -61,8 +63,8 @@ class SlotsCases(unittest.TestCase):
         for case in CORPUS["cases"]:
             if case["harness"] != "muse":
                 with self.subTest(case["name"]):
-                    self.assertEqual(running_readout(case["harness"], case["labels"], case["programs"]),
-                                     case["readout"])
+                    self.assertEqual(running_readout(case["harness"], case["labels"], case["programs"],
+                                                     case.get("max_subagents")), case["readout"])
 
 
 if __name__ == "__main__":

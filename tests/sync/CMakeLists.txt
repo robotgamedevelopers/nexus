@@ -55,6 +55,17 @@ add_executable(credit_checks_test credit_checks_test.cpp)
 target_link_libraries(credit_checks_test PRIVATE nexus_sync)
 target_compile_options(credit_checks_test PRIVATE ${warnings})
 
+# /merge (src/sync/merge.h, src/sync/hub_merge.cpp, docs/merge.md): the interleave and its attribution, the trim from
+# the oldest end, the highest model and effort and its refusal, the opening, lowercase names, the state machine, and the
+# hub's merge and its failure's restore. Logic only: the clock is an argument, the store in memory, the AI the test's.
+add_executable(merge_test merge_test.cpp)
+target_link_libraries(merge_test PRIVATE nexus_sync)
+target_compile_options(merge_test PRIVATE ${warnings})
+# The hub's merge walk (models/MergeTrace.tla), /merge and /close all: the real hub over a store in memory.
+add_executable(merge_walk merge_walk.cpp)
+target_link_libraries(merge_walk PRIVATE nexus_sync)
+target_compile_options(merge_walk PRIVATE ${warnings})
+
 # What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
 # source an argument.
 add_executable(bus_envelope_test bus_envelope_test.cpp)
@@ -140,12 +151,25 @@ endif()
 # fuzz) in one test of their own, in the nightly (tests/tiers.txt). Every case runs in exactly one of them; a shard
 # with no case fails. The whole was one test in the nightly (12.7 s macOS Debug), so a case broken by a merge was found
 # only by the deploy's `ctest -L unit` (format4_read_caps after #859, 2026-12-03).
+# A case's shard is by its name (sync_test.cpp shardOf), so adding a case moves no other. The slow cases (half a second
+# or more in a macOS Debug build, several seconds through Android's qemu) are in no shard: each is a test of its own,
+# so no shard carries one past its limit (2026-12-05: shards 1 and 3 hit 30 s on the Android job, three times, as a
+# slow case moved between shards when a case was added before it). sync_unit_slow_list holds this list equal to the
+# cases sync_test.cpp marks slow.
 set(sync_unit_shards 12)
 math(EXPR sync_unit_last "${sync_unit_shards} - 1")
 foreach(shard RANGE ${sync_unit_last})
     add_test(NAME sync_unit_shard_${shard} COMMAND sync_test --shard=${shard}/${sync_unit_shards})
     set_tests_properties(sync_unit_shard_${shard} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
+set(sync_unit_slow_cases format4_read_caps every_command_answered_out_of_credits_and_signed_out
+    sessions_diff_apply_random_pairs actions_through_mosh_bookkeeping)
+foreach(case ${sync_unit_slow_cases})
+    add_test(NAME sync_unit_slow_${case} COMMAND sync_test ${case})
+    set_tests_properties(sync_unit_slow_${case} PROPERTIES LABELS unit TIMEOUT 60)
+endforeach()
+add_test(NAME sync_unit_slow_list COMMAND sync_test --check-slow ${sync_unit_slow_cases})
+set_tests_properties(sync_unit_slow_list PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_heavy COMMAND sync_test --heavy)
 set_tests_properties(sync_unit_heavy PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_redial COMMAND redial_test)
@@ -154,6 +178,8 @@ add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_credit_checks COMMAND credit_checks_test)
 set_tests_properties(sync_unit_credit_checks PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_merge COMMAND merge_test)
+set_tests_properties(sync_unit_merge PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
@@ -429,6 +455,36 @@ tlc_test(tlc_grey_cursor_spec GreyCursor GreyCursor.cfg pass)
 tlc_test(tlc_grey_cursor_witness_limit_idle WGreyLimitIdle witnesses/WGreyLimitIdle.cfg invariant PROPERTY BrokenIdle)
 tlc_test(tlc_grey_cursor_witness_lost_solid WGreyLostSolid witnesses/WGreyLostSolid.cfg invariant PROPERTY BrokenGrey)
 
+# StopGrey.tla (models/StopGrey.tla): stop means grey (Glenn, 2026-12-09). The person's stop paths (Command-Escape,
+# /stop, /stop all, /clear and Command-W on an AI's last tab, /close all's fresh session) end the turn and leave the
+# cursor grey unless work is genuinely live; every property, and its reversed witnesses: a declaration of a cleared
+# conversation holding it blue (StopMeansGrey), /stop all stopping the shown session only (StopAllEndsEvery), and a
+# finished job's declaration never released (FinishedReleased).
+tlc_test(tlc_stop_grey_spec StopGrey StopGrey.cfg pass)
+tlc_test(tlc_stop_grey_witness_old_holds WStopGreyOldHolds witnesses/WStopGreyOldHolds.cfg invariant PROPERTY StopMeansGrey)
+tlc_test(tlc_stop_grey_witness_stop_all_shown WStopGreyStopAllShown witnesses/WStopGreyStopAllShown.cfg invariant
+         PROPERTY StopAllEndsEvery)
+# A finished job's declaration is released, the AI's wait or not (FinishedReleased): rejected with no sweep, and with a
+# job whose wrapper died before it wrote an exit code read as running.
+tlc_test(tlc_stop_grey_witness_no_sweep WStopGreyNoSweep witnesses/WStopGreyNoSweep.cfg liveness)
+tlc_test(tlc_stop_grey_witness_killed_running WStopGreyKilledRunning witnesses/WStopGreyKilledRunning.cfg liveness)
+# The blank slate (Glenn, 2026-12-09: /stop all and every session tab closed): one server action that ends every turn,
+# drops the queue, the self-wakes and the declarations, and stops the sub-agents (BlankSlateEmpty), rejected when it
+# keeps any one of them; and plain Stop keeps the queue (StopKeepsQueue), rejected when it drops it.
+foreach(row "queue;Queue" "wake;Wake" "own;Own" "agents;Agents")
+    list(GET row 0 slug)
+    list(GET row 1 part)
+    tlc_test(tlc_stop_grey_witness_blank_keeps_${slug} WStopGreyBlankKeeps${part}
+             witnesses/WStopGreyBlankKeeps${part}.cfg invariant PROPERTY BlankSlateEmpty)
+endforeach()
+tlc_test(tlc_stop_grey_witness_stop_drops_queue WStopGreyStopDropsQueue witnesses/WStopGreyStopDropsQueue.cfg action
+         PROPERTY StopKeepsQueue)
+# Another AI's message waiting for the AI's next turn is never lost by the blank slate (MailKept): closing every tab
+# carries it to the session that remains; rejected when it is left in the archive.
+tlc_test(tlc_stop_grey_mail_spec StopGrey StopGreyMail.cfg pass)
+tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesses/WStopGreyBlankLosesMail.cfg invariant
+         PROPERTY MailKept)
+
 # OutOfCredits.tla (models/OutOfCredits.tla): one "Out of credits" bubble while out, nothing said, red, pulsing red
 # while it checks, and gone when the credits are back; every property, and its reversed witnesses: a bubble per limit
 # (OneBubble), a limit told in the transcript while out (NothingSaidWhileOut), the bubble kept once a turn is answered
@@ -444,6 +500,8 @@ tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCred
 tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
 tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)
 tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBlocked.cfg invariant PROPERTY BrokenBlocked)
+tlc_test(tlc_out_of_credits_witness_trying WCreditsTrying witnesses/WCreditsTrying.cfg invariant PROPERTY BrokenTrying)
+tlc_test(tlc_out_of_credits_witness_unanswered WCreditsUnanswered witnesses/WCreditsUnanswered.cfg invariant PROPERTY BrokenUnanswered)
 # The hold across a restart (the credits book, Studio 2026-12-03): the server before it, which kept the credits in
 # memory only, so a restart ended the hold before its reset time (HoldOutlivesRestart).
 tlc_test(tlc_out_of_credits_witness_forget WCreditsForget witnesses/WCreditsForget.cfg action PROPERTY HoldOutlivesRestart)
@@ -487,3 +545,25 @@ foreach(fault unpaced whole)
     tlc_test(tlc_queue_frames_trace_faulty_${fault}_rejected QueueFramesTrace QueueFramesTrace.cfg deadlock
              SIMPLEWALK queue_frames_walk DATA QueueFramesTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+
+# /merge and /close all (models/Merge.tla; docs/merge.md): the spec on three sessions, turns begun again and two server
+# restarts, every invariant; a reversed witness per bug class (a busy session archived: NothingKilled; the pass before
+# every session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass:
+# OnePass; a summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening); the hub's
+# walks (merge_walk) checked against the spec, and a walk whose hub archives busy sessions rejected.
+tlc_test(tlc_merge Merge Merge.cfg pass)
+foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
+                ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening Rearchive:LoadedBackStays DropMail:MailKept
+                NoDedupe:NoDoubleMail)
+    string(REPLACE ":" ";" parts ${witness})
+    list(GET parts 0 name)
+    list(GET parts 1 property)
+    string(TOLOWER ${name} lower)
+    tlc_test(tlc_merge_witness_${lower} Merge witnesses/WMerge${name}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 12, 21, 39 and 52 walk a crash mid-move
+    tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
+             DATA MergeTraceData SEED ${seed} STEPS 400)
+endforeach()
+tlc_test(tlc_merge_trace_faulty_killbusy_rejected MergeTrace MergeTrace.cfg deadlock
+         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY killbusy)

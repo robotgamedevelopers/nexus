@@ -5,7 +5,7 @@
 \* window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have
 \* typed", "no wrap", "history is per-AI tab, per-session.").
 \*
-\* hist[s] is session s's list, newest first (promptHistoryOf: a run of one text once). The prompt is one tab's: its
+\* hist[s] is session s's list of submitted prompts and slash commands, newest first, a run of one text once. The prompt is one tab's: its
 \* draft, whether the caret is at the draft's end, and the session the tab shows. The browse is browsing, idx (1-based
 \* into hist[session]; 0 when not browsing) and recalled (the entry the prompt was given; "" when not browsing).
 \* The person's acts: type (an edit to any other text, "" being deleting to empty), move the caret off the end or back
@@ -86,7 +86,7 @@ ToEnd == /\ last' = "end"
          /\ caretEnd' = TRUE
          /\ UNCHANGED <<draft, session, hist, browsing, idx, recalled>>
 
-\* Enter on a draft (queued or sent, either way the person's prompt of this session): it joins the list.
+\* Submit a draft (a message or a slash command the window or server handles): it joins this session's list.
 Send == /\ draft # ""
         /\ Len(H) < MaxHist \/ (Len(H) > 0 /\ H[1] = draft)
         /\ last' = "send"

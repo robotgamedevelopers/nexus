@@ -62,6 +62,10 @@ struct ServerLimits {
     std::uint64_t toolHeadBytes = 8192;
     std::uint64_t toolSpillFileBytes = 64ull << 20;
     std::uint64_t toolSpillKeep = 32;
+    // A sub-agent a driver counts that shows no step for this long is shown stalled, not live: left out of the
+    // child-agents count (its pip) and named stalled in nexus_health, never ended (drivers/rpc/nexus_rpc/backends.py
+    // AntigravityAgents, models/RpcChildAgents.tla Stall). Each driver reads it from NEXUS_CHILD_STALL_MS.
+    std::uint64_t childStallMs = 900000;
 
     bool operator==(const ServerLimits&) const = default;
 };
@@ -87,6 +91,8 @@ bool parseServerLimits(const std::string& json, ServerLimits& out, std::string& 
 // "answer=<bytes>,head=<bytes>,file=<bytes>,keep=<count>", the head never more than the answer.
 inline constexpr const char* kToolAnswerVariable = "NEXUS_TOOL_ANSWER";
 std::string toolAnswerEnv(const ServerLimits& limits);
+// The environment variable each driver reads child_stall_ms from, in milliseconds.
+inline constexpr const char* kChildStallVariable = "NEXUS_CHILD_STALL_MS";
 
 // What the policy answers now (a function that gives the server policy's answer to "server_limits", or why it failed).
 using LimitsRead = std::function<std::string(std::string& why)>;

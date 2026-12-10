@@ -42,7 +42,8 @@
 //   record <path> [VAR ...]
 //                        append to <path> the arguments it was started with and the directory it works in, as
 //                        `cwd=<--cwd>`, `dir=<working directory>` and `resume=<id>` (empty when not given), then
-//                        `account=<name>`, `limit=<value>` and `memory=<--memory-dir>` (each only when given), and each named environment variable as `VAR=<value>` or
+//                        `account=<name>`, `limit=<value>`, `memory=<--memory-dir>` and `sandbox=none` (--no-sandbox)
+//                        (each only when given), and each named environment variable as `VAR=<value>` or
 //                        `VAR unset`
 //   record-env <path>    append to <path> its whole environment, one `NAME=value` a line, as it was started with it
 //   record-login <path>  append to <path> `login <account>=<token>`: the login the Claude driver would use for
@@ -52,6 +53,12 @@
 //   record-send <path>   in a send block: append to <path> `send <turn>:`, a newline, the send's prompt and a newline
 //   count-starts <path>  count this start in the file <path> (which holds the count of earlier starts, or is absent)
 //   on-start <n> <step>  run <step> only on the <n>th start, as counted by an earlier count-starts
+//   if-file <path> <step>      run <step> only when <path> exists as the step comes (the test switches what the AI
+//                              does from outside: tests/server/merge_functional.py)
+//   unless-file <path> <step>  run <step> only when <path> does not exist
+//   job <path>           start a background job as a harness's shell starts one: a child in a process group of its own,
+//                        its parent this driver, which runs `sleep 600`, and write its pid to <path> (a server's
+//                        driver jobs follow it: server/driver_jobs.h)
 //   await-steer          in a send block: read until a steer or follow-up of this turn is taken (its queue written),
 //                        or a stop of this turn arrives (settled, aborted, written), then go on with the block
 //   boundary             in a send block: a tool-call boundary: every steer pending goes in (the queue written)
@@ -153,6 +160,7 @@ struct Arguments {
     std::optional<std::string> resume;
     std::optional<std::string> account;
     std::optional<std::string> limit;
+    bool noSandbox = false;     // --no-sandbox, the admin's: recorded, and not used
     std::string script;
     // A verified Claude account's (the server passes all three, as to the Claude driver): its login is read through
     // the helper's `access`, as drivers/claude/src/verified.ts reads it.
@@ -171,6 +179,8 @@ struct Step {
     std::string arg;
     int lineNumber = 0;
     int onStart = 0;            // run only on this start; 0 for every start
+    std::string ifFile{};       // run only when this path exists (if-file) or does not (unless-file); empty: always
+    bool unless = false;
 };
 
 struct Script {
@@ -182,7 +192,7 @@ struct Script {
 
 const std::set<std::string> kSteps = {"emit", "raw", "tail", "flood", "await-stop", "await-secret", "hang", "exit",
     "signal", "stderr", "record", "record-env", "record-send", "record-login", "count-starts", "stream", "pause",
-    "await-file", "await-steer", "boundary", "settle"};
+    "await-file", "await-steer", "boundary", "settle", "job"};
 const std::set<std::string> kOptions = {"ignore-eof", "ignore-sigterm", "stop-any-turn", "accept-bad-input",
     "done-without-cause", "echo-input", "cycle"};
 
@@ -242,6 +252,14 @@ Script parseScript(std::istream& in, const std::string& path) {
             std::tie(step.op, step.arg) = split(rest);
             if (step.onStart < 1)
                 scriptBug(where + "on-start takes a start number from 1 and a step");
+        }
+        if (step.op == "if-file" || step.op == "unless-file") {
+            auto [path, rest] = split(step.arg);
+            step.unless = step.op == "unless-file";
+            step.ifFile = path;
+            std::tie(step.op, step.arg) = split(rest);
+            if (path.empty())
+                scriptBug(where + "if-file and unless-file take a path and a step");
         }
         if (!kSteps.contains(step.op))
             scriptBug(where + "unknown step \"" + step.op + "\"; see the steps at the top of src/driver/scripted.cpp");
@@ -472,6 +490,8 @@ private:
         for (const Step& step : steps) {
             if (stopped_)
                 return;     // a stop ended the turn: nothing more of its block
+            if (!step.ifFile.empty() && std::filesystem::exists(step.ifFile) == step.unless)
+                continue;
             if (step.onStart != 0) {
                 if (start_ == 0)
                     scriptBug("script line " + std::to_string(step.lineNumber) + ": on-start needs a count-starts "
@@ -549,6 +569,18 @@ private:
             recordEnv(step.arg);
         } else if (step.op == "record-login") {
             recordLogin(step.arg);
+        } else if (step.op == "job") {
+            const pid_t child = ::fork();
+            if (child == 0) {
+                ::setpgid(0, 0);
+                ::execl("/bin/sleep", "sleep", "600", static_cast<char*>(nullptr));
+                ::_exit(127);
+            }
+            if (child < 0)
+                scriptBug("job: cannot fork: " + std::string(std::strerror(errno)));
+            ::setpgid(child, child);
+            std::ofstream out(step.arg);
+            out << child << "\n";
         } else if (step.op == "record-send") {
             std::ofstream out(step.arg, std::ios::app);
             out << "send " << turn << ":\n" << lastPrompt_ << "\n";
@@ -834,6 +866,9 @@ private:
         if (arguments_.memoryDir) {
             out << "memory=" << *arguments_.memoryDir << "\n";
         }
+        if (arguments_.noSandbox) {
+            out << "sandbox=none\n";
+        }
         while (!names.empty()) {
             auto [name, rest] = split(names);
             const char* value = std::getenv(name.c_str());
@@ -869,18 +904,19 @@ Arguments readArguments(int argc, char** argv, bool mock, bool* check) {
     arguments.mock = mock;
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
-        if (a == "--check" || (a == "--no-sandbox" && mock)) {
+        if (a == "--check" || a == "--no-sandbox") {
             *check = *check || a == "--check";
+            arguments.noSandbox = arguments.noSandbox || a == "--no-sandbox";
             continue;
         }
         if ((a == "--cwd" || a == "--resume" || (a == "--script" && !mock) || (a == "--ai" && mock) ||
                 a == "--account" || a == "--limit" || a == "--account-email" || a == "--verified-helper" ||
                 a == "--auth-claude" || a == "--model" || a == "--effort" || a == "--memory-dir" ||
-                ((a == "--keep-out" || a == "--startup-context-fd") && mock)) && i + 1 < argc) {
+                a == "--max-subagents" || ((a == "--keep-out" || a == "--startup-context-fd") && mock)) && i + 1 < argc) {
             const char* value = argv[++i];
-            if (a == "--model" || a == "--effort" || a == "--keep-out") {
-                // the session's model and effort at its start, and what a limited AI is kept out of: a script plays
-                // the same whatever they are
+            if (a == "--model" || a == "--effort" || a == "--keep-out" || a == "--max-subagents") {
+                // the session's model and effort at its start, what a limited AI is kept out of, and how many
+                // sub-agents it runs at once (src/server/home.h addMaxSubagents): a script plays the same whatever they are
             } else if (a == "--startup-context-fd") {
                 ::close(std::atoi(value));      // the AI launcher's standing instructions: a script has no use for them
             } else if (a == "--memory-dir") {
@@ -907,7 +943,7 @@ Arguments readArguments(int argc, char** argv, bool mock, bool* check) {
         } else {
             scriptBug("unknown or incomplete argument " + std::string(a) + "; the arguments are --cwd <dir>, "
                 "--resume <session id>, --account <name>, --limit cwd, --keep-out <dir>, --model <model>, --effort "
-                "<level>, " + (mock ? "--ai <name>" : "--script <file>") + ", --memory-dir <dir>, "
+                "<level>, " + (mock ? "--ai <name>" : "--script <file>") + ", --memory-dir <dir>, --max-subagents <n>, "
                 "--startup-context-fd <fd>, --no-sandbox, and --account-email, --verified-helper and --auth-claude "
                 "together, and --check");
         }

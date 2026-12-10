@@ -127,6 +127,10 @@ struct AccountMenuStyle {
                                     // card, in their text's em
     unsigned fill = 0x2a2a2a, ink = 0xffffff, hoverFill = 0x86c5ff, markInk = 0x86c5ff;
     float hoverOpacity = 0.5f;
+    // The menu and the tab it drops from are one shape (joined_shape.h; window.star _JOIN_DEFAULTS): on, and the concave
+    // fillet where the tab's edge meets the menu's, in points.
+    bool join = true;
+    float joinRadius = 10;
     std::string mark = "\xE2\x9C\x93";   // shown before the current account
     bool operator==(const AccountMenuStyle&) const = default;
 };

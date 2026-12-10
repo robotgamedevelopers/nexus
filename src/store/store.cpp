@@ -20,28 +20,39 @@ void put_entry(Writer& w, const Entry& e) {
     frame.u8(e.kind);
     frame.u8(e.closed ? 1 : 0);
     frame.str(e.text);
-    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction) {
+    // When the entry was stored (at_ms) is the last field of each kind's tail: the fields before it are written, at
+    // their defaults when unset, so that it stands after them (docs/formats.md, "An entry's time"). A reader from
+    // before it counts it as skipped.
+    const bool timed = e.at_ms != 0;
+    if (e.account_email_end != 0 || e.detail_start != 0 || e.answer || e.compaction || (timed && e.kind == 2)) {
         // A notice's tail: where its highlighted email ends, then (when set) where its technical detail starts, then
         // (when set) a byte 1 saying it answers the person's own command, then (when set) a byte 1 saying it is a
         // compaction (docs/formats.md). A reader from before detail_start, answer or compaction takes what it knows
         // and counts the rest as skipped.
         frame.u32(e.account_email_end);
-        if (e.detail_start != 0 || e.answer || e.compaction) frame.u32(e.detail_start);
-        if (e.answer || e.compaction) frame.u8(e.answer ? 1 : 0);
-        if (e.compaction) frame.u8(1);
-    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer)) {
+        if (e.detail_start != 0 || e.answer || e.compaction || timed) frame.u32(e.detail_start);
+        if (e.answer || e.compaction || timed) frame.u8(e.answer ? 1 : 0);
+        if (e.compaction || timed) frame.u8(e.compaction ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 5 && (!e.bus_prompt.empty() || e.peer || timed)) {
         // A bus message's tail: its original envelope, then (when set) a byte 1 saying it is peer talk.
         frame.str(e.bus_prompt);
-        if (e.peer) frame.u8(1);
-    } else if (e.kind == 1 && (e.continues || e.peer)) {
+        if (e.peer || timed) frame.u8(e.peer ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 1 && (e.continues || e.peer || timed)) {
         // An AI entry's tail: 1 when its text goes on the block before it (else 0), then (when set) a byte 1 saying it
         // is peer talk (docs/formats.md). A reader from before either counts what it does not know as skipped.
         frame.u8(e.continues ? 1 : 0);
-        if (e.peer) frame.u8(1);
-    } else if (e.kind == 3 && e.peer) {
+        if (e.peer || timed) frame.u8(e.peer ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 3 && (e.peer || timed)) {
         // A tool line's tail: a byte 1 saying it is peer talk (docs/formats.md). A reader from before it counts the
         // byte as skipped.
-        frame.u8(1);
+        frame.u8(e.peer ? 1 : 0);
+        if (timed) frame.u64(e.at_ms);
+    } else if (e.kind == 0 && timed) {
+        // The person's entry's tail: its time alone.
+        frame.u64(e.at_ms);
     }
     w.bytes(frame.out());
 }
@@ -67,6 +78,10 @@ bool get_entry(Reader& r, Entry& e, std::uint64_t* skipped) {
         if (in.ok() && !in.done()) e.peer = in.u8() == 1;
     } else if (e.kind == 3 && in.ok() && !in.done()) {
         e.peer = in.u8() == 1;
+    }
+    // Its time, last of the tail of every kind that has one (put_entry).
+    if (e.kind <= 3 || e.kind == 5) {
+        if (in.ok() && !in.done()) e.at_ms = in.u64();
     }
     if (in.ok() && !in.done() && skipped != nullptr) {
         ++*skipped;
@@ -258,6 +273,24 @@ bool get_goal_commands(Reader& r, Driver& d) {
     return r.ok();
 }
 
+// Optional framed tail, last in a SetDriver change and last in a session's snapshot frame (after the clean tag): the ids
+// of the Nexus AIs' messages written in the open turn (sync::DriverState::turnMail), in the record that opened it or
+// wrote into it. Old readers skip it; no tag, none.
+constexpr std::uint8_t kTurnMail = 0xAA;
+void put_turn_mail(Writer& w, const Driver& d) {
+    if (d.turn_mail.empty()) return;
+    w.u8(kTurnMail);
+    w.u32(std::uint32_t(d.turn_mail.size()));
+    for (const auto& id : d.turn_mail) w.str(id);
+}
+void get_turn_mail(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kTurnMail) return;
+    const auto count = extension.u32();
+    for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.turn_mail.push_back(extension.str());
+    r = extension;
+}
+
 // Optional trailing tag. Older records and snapshots retain their named account as a pin.
 constexpr std::uint8_t kAutoAccount = 0xA2;
 
@@ -324,6 +357,88 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, last of a SetDriver change and of a session's snapshot frame but for the archive's 0xAC (after
+// 0xAA): what became of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
+// (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
+// why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended), then newer evidence about its lines seen while
+// it was in flight (u32 count, each str). Absent: no driver alive, nothing owed, no notice
+// ever (every older record). Older readers skip it.
+constexpr std::uint8_t kEndedWork = 0xAE;
+void put_ended_work(Writer& w, const Driver& d) {
+    if (d.ended_work.empty() && !d.driver_live && d.ended_work_id == 0 && d.ended_work_later.empty()) return;
+    w.u8(kEndedWork);
+    w.u8(d.driver_live ? 1 : 0);
+    w.u32(std::uint32_t(d.ended_work.size()));
+    for (const auto& line : d.ended_work) w.str(line);
+    w.u64(d.ended_work_id);
+    w.u64(d.ended_work_turn);
+    w.u8(d.ended_work_repeat);
+    w.u32(std::uint32_t(d.ended_work_later.size()));
+    for (const auto& line : d.ended_work_later) w.str(line);
+}
+bool get_ended_work(Reader& r, Driver& d) {
+    Reader extension = r;
+    if (r.done() || extension.u8() != kEndedWork) return true;
+    const auto live = extension.u8();
+    if (live > 1) return false;
+    d.driver_live = live != 0;
+    const auto count = extension.u32();
+    for (std::uint32_t i = 0; i < count && extension.ok(); ++i) d.ended_work.push_back(extension.str());
+    d.ended_work_id = extension.u64();
+    d.ended_work_turn = extension.u64();
+    d.ended_work_repeat = extension.u8();
+    if (d.ended_work_repeat > 2) return false;
+    const auto later = extension.u32();
+    for (std::uint32_t i = 0; i < later && extension.ok(); ++i) d.ended_work_later.push_back(extension.str());
+    r = extension;
+    return r.ok();
+}
+
+// Optional trailing tag, after the names in a SetInfo change and at the end of a session's snapshot frame: the session
+// is clean (0xAB, no payload). Old readers skip it; no tag, not clean: an older session reads dirty, so Command-W asks.
+constexpr std::uint8_t kSessionClean = 0xAB;
+void put_clean(Writer& w, const Info& info) {
+    if (info.clean) w.u8(kSessionClean);
+}
+void get_clean(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionClean) {
+        info.clean = true;
+        r = extension;
+    }
+}
+
+// Optional trailing tag, after every other in a SetInfo change and at the end of a session's snapshot frame (after the
+// names and the clean tag 0xAB, which a build from before this one reads in that order): the session was archived
+// (Command-W), not closed for good, and may be loaded (Command-L); u64 when, in ms of the server's wall clock (0: not
+// known). It rides only with the closed tag 0xA5, so an older reader, which skips
+// it, reads the session as closed and writes it no more; this build reads the pair as archived. A load writes the
+// info with neither (store.h, docs/formats.md "Archived sessions").
+constexpr std::uint8_t kSessionArchived = 0xAC;
+void put_archived(Writer& w, const Info& info) {
+    if (!info.closed || !info.archived) return;
+    w.u8(kSessionArchived);
+    w.u64(info.archived_ms);
+}
+void get_archived(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionArchived) {
+        info.archived_ms = extension.u64();
+        info.archived = info.closed;   // without the closed tag it means nothing: the session is open
+        if (!info.archived) info.archived_ms = 0;
+        r = extension;
+    }
+}
+
+// Whether an append of an entry of this kind (the store's own numbers, sync::EntryKind) leaves a session clean: an AI's
+// entry (1), a notice (2) and a tool's (3), which the person typed none of (Glenn, 2026-12-05: "when I cmd-w on a
+// session, "Let's begin" is marking it dirty, and it shouldn't :)"; Command-N's opening prompt keeps no entry, and the
+// AI's answer to it is no work of the person's). The person's prompt (0), a cleared context (4), a bus message (5), and
+// any kind this store does not know, make it dirty.
+constexpr bool keepsClean(std::uint8_t kind) {
+    return kind == 1 || kind == 2 || kind == 3;
+}
+
 // A change's fields: an append's entry, an enqueue's prompt, a driver, an info; a dequeue has none.
 void put_change(Writer& w, const Change& c) {
     if (c.kind == Change::Kind::Append) {
@@ -337,6 +452,8 @@ void put_change(Writer& w, const Change& c) {
         put_continuation(w, c.driver);
         put_working(w, c.driver);
         put_goal_commands(w, c.driver);
+        put_turn_mail(w, c.driver);
+        put_ended_work(w, c.driver);
     } else if (c.kind == Change::Kind::SetInfo) {
         put_info(w, c.info);
         put_info_tail(w, c.info);
@@ -344,6 +461,8 @@ void put_change(Writer& w, const Change& c) {
         put_goal(w, c.info);
         put_closed(w, c.info);
         put_names(w, c.info);
+        put_clean(w, c.info);
+        put_archived(w, c.info);
     }
 }
 
@@ -613,22 +732,33 @@ std::vector<std::pair<std::string, std::uint64_t>> Store::applied_from(const std
 void Store::apply(std::uint64_t session, std::span<const Change> changes, const std::string& client,
                   std::uint64_t num) {
     if (!changes.empty()) {
-        if (sessions_.find(session) == sessions_.end()) {
+        const bool made = sessions_.find(session) == sessions_.end();
+        if (made) {
             next_session_ = session + 1;    // refusal() let it be made only as the next
         }
         Session& t = sessions_[session];
-        for (const Change& c : changes) {
+        bool dirtied = false;
+        for (std::size_t i = 0; i < changes.size(); ++i) {
+            const Change& c = changes[i];
             if (c.kind == Change::Kind::Append) {
                 t.transcript.push_back(c.entry);
+                dirtied = dirtied || !keepsClean(c.entry.kind);
             } else if (c.kind == Change::Kind::Enqueue) {
                 t.queue.push_back(c.prompt);
+                dirtied = true;
             } else if (c.kind == Change::Kind::Dequeue) {
                 t.queue.erase(t.queue.begin());     // commit and replay refuse a dequeue from an empty queue
             } else if (c.kind == Change::Kind::SetInfo) {
+                // Clean is the store's to keep (store.h Info::clean): set only by the info that makes the session.
+                const bool clean = made && i == 0 ? c.info.clean : t.info.clean;
                 t.info = c.info;
+                t.info.clean = clean;
             } else {
                 t.driver = c.driver;
             }
+        }
+        if (dirtied || t.info.closed) {
+            t.info.clean = false;
         }
     }
     if (!client.empty()) {
@@ -824,6 +954,8 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_continuation(in, c.driver);
                 get_working(in, c.driver);
                 if (!get_goal_commands(in, c.driver)) return unreadable(dir_, what, "invalid native goal positions");
+                get_turn_mail(in, c.driver);
+                if (!get_ended_work(in, c.driver)) return unreadable(dir_, what, "a driver's ended work is unreadable");
             }
         } else if (kind == std::uint8_t(Change::Kind::Dequeue)) {
             c.kind = Change::Kind::Dequeue;
@@ -836,6 +968,8 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_goal(in, c.info);
                 get_closed(in, c.info);
                 get_names(in, c.info);
+                get_clean(in, c.info);
+                get_archived(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -917,6 +1051,10 @@ Bytes Store::encode_snapshot() const {
         put_working(frame, t.driver);
         put_goal_commands(frame, t.driver);
         put_names(frame, t.info);
+        put_clean(frame, t.info);
+        put_turn_mail(frame, t.driver);
+        put_ended_work(frame, t.driver);
+        put_archived(frame, t.info);    // last: a build from before it reads the rest first
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1008,6 +1146,11 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
                 (!t.driver.queued_goals.empty() && t.driver.queued_goals.back() >= t.queue.size()))
                 return unreadable(dir_, what, "invalid native goal positions");
             get_names(in, t.info);
+            get_clean(in, t.info);
+            get_turn_mail(in, t.driver);
+            if (!get_ended_work(in, t.driver))
+                return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
+            get_archived(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

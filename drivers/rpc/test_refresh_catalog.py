@@ -1,5 +1,6 @@
 """refresh_catalog's command line, for every harness: the offline fake harness (fake_harness.py) answers it."""
 
+import asyncio
 import contextlib
 import io
 import json
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from nexus_rpc import account_runtime, antigravity_account, catalog, grok_account, refresh_catalog
+from nexus_rpc import account_runtime, antigravity_account, backends, catalog, grok_account, refresh_catalog
 
 HERE = Path(__file__).resolve().parent
 
@@ -43,6 +44,69 @@ class RefreshCatalog(unittest.TestCase):
                     account_runtime.store_receipt(account, provider)
                 yield root, account, fake
 
+    def test_model_list_is_daily_per_account_and_generation(self):
+        async def exercise(provider, root):
+            rows = ([{"id": "original"}] if provider == "codex" else [{"modelId": "original"}])
+            page = {"data" if provider == "codex" else "models": rows}
+            rpc = mock.Mock(call=mock.AsyncMock(return_value=page))
+            directory = root / provider
+            with mock.patch.dict(os.environ, {"NEXUS_CATALOG_DIR": str(directory)}), \
+                    mock.patch.object(catalog.time, "time", return_value=100) as clock:
+                def get(account="one"):
+                    return backends.refresh_choices(rpc, provider, account)
+
+                self.assertEqual(await asyncio.gather(get(), get()), ["original", "original"])
+                self.assertEqual(rpc.call.await_count, 1)
+                await get("two")
+                clock.return_value += 86399
+                await get()
+                self.assertEqual(rpc.call.await_count, 2)
+                clock.return_value += 1
+                await get()
+                self.assertEqual(rpc.call.await_count, 3)
+                path = catalog.account_path(provider, "one")
+                self.assertEqual(json.loads((directory / (provider + ".json")).read_text())["account"], "one")
+                before = path.read_bytes()
+                marker = directory / "refresh-generation"
+                marker.write_text("second")
+                rpc.call.side_effect = ValueError("unavailable")
+                self.assertEqual(await get(), "original")
+                self.assertEqual(path.read_bytes(), before)
+
+                async def changed(*args):
+                    marker.write_text("third")
+                    return page
+
+                rpc.call.side_effect = changed
+                await get()
+                self.assertEqual(path.read_bytes(), before)
+                rpc.call.side_effect = None
+                self.assertEqual(await get(), "original")
+                self.assertEqual(json.loads(path.read_text())["generation"], "third")
+                self.assertEqual(rpc.call.await_count, 6)
+                self.assertEqual(json.loads(catalog.account_path(provider, "two").read_text())["generation"], "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for provider in ("codex", "muse"):
+                with self.subTest(provider=provider):
+                    asyncio.run(exercise(provider, Path(tmp)))
+
+    def test_grok_publishes_changed_session_models_without_a_discovery_request(self):
+        async def exercise(root):
+            async def opened(name, captured, observed_at):
+                model = {"models": {"currentModelId": name, "availableModels": [{"modelId": name}]}}
+                return await catalog.session_catalog("grok", "one", None, directory=root,
+                                                     observed=catalog.acp_models(model), captured=captured, observed_at=observed_at)
+
+            self.assertEqual(await opened("old", "", 1), "old")
+            self.assertEqual(await opened("changed", "", 3), "changed")
+            self.assertEqual(await opened("slow-old", "", 2), "changed")
+            (root / "refresh-generation").write_text("next")
+            self.assertEqual(await opened("stale", "", 4), "changed")
+            self.assertEqual(await opened("new", "next", 5), "new")
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(exercise(Path(tmp)))
+
     def test_grok_and_antigravity_refresh_from_the_command_line(self):
         # Each lists its models to the named account's session, and the catalog the window's pickers read is written.
         expected = {
@@ -59,10 +123,63 @@ class RefreshCatalog(unittest.TestCase):
                 catalog = json.loads((root / ".nexus/server/catalogs" / f"{provider}.json").read_text())
                 self.assertEqual(catalog["models"], models)
                 self.assertEqual(catalog["order"], list(models))
+                if provider == "antigravity":
+                    self.assertEqual(catalog.get("default_efforts"),
+                                     {"gemini-4-neon": "low", "gemini-4-carbon": "low"})
                 # A catalog read only: the session is opened and nothing is prompted.
                 methods = (account / "methods.log").read_text().split()
                 self.assertIn("session/new", methods)
                 self.assertNotIn("session/prompt", methods)
+
+    def test_effort_discovery_is_daily_per_account_and_manual_refresh_bypasses_it(self):
+        async def exercise(root):
+            first, second = root / "one", root / "two"
+            first.mkdir()
+            second.mkdir()
+            configs = [{"id": "model", "currentValue": "one", "options": [{"value": "one"}]},
+                       {"id": "effort", "options": [{"value": "high"}]}]
+            async def discover(*_args):
+                await asyncio.sleep(0)
+                return {m["value"]: ["high"] for m in configs[0]["options"]}, configs
+
+            with mock.patch.object(backends, "acp_efforts", side_effect=discover) as sweep, \
+                    mock.patch.object(backends.time, "time", return_value=1000) as clock:
+                def get(home, force=False):
+                    return backends.account_efforts(None, "session", configs, home, force=force, directory=root)
+
+                await asyncio.gather(get(first), get(first))
+                self.assertEqual(sweep.await_count, 1)
+                clock.return_value += 86399
+                await get(first)
+                self.assertEqual(sweep.await_count, 1)
+                clock.return_value += 1
+                await get(first)
+                self.assertEqual(sweep.await_count, 2)
+                await get(second)
+                self.assertEqual(sweep.await_count, 3)
+                await get(first, force=True)
+                configs[0]["options"].append({"value": "new"})
+                await get(first)
+                self.assertEqual(sweep.await_count, 5)
+                (root / "refresh-generation").write_text("updated")
+                await asyncio.gather(get(first), get(first))
+                self.assertEqual(sweep.await_count, 6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(exercise(Path(tmp)))
+
+    def test_manual_refresh_reports_changes_in_the_servers_picker_directory(self):
+        with self.account("antigravity") as (root, home, fake):
+            (home / "acp-config-options").touch()
+            (home / "catalog-only").touch()
+            directory = root / "other-server" / "catalogs"
+            argv = ["antigravity", str(fake), "--account", "sample", "--catalog-dir", str(directory)]
+            for expected in ("Model list updated.", "Model list is current."):
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(refresh_catalog.main(argv), 0)
+                self.assertEqual(out.getvalue().strip(), expected)
+            self.assertTrue((directory / "antigravity.json").is_file())
+            self.assertFalse((root / ".nexus/server/catalogs/antigravity.json").exists())
 
     def test_refusals_say_why(self):
         # Grok and Antigravity need a signed-in account; the others take none. Each refusal says what to do and
@@ -90,6 +207,30 @@ class RefreshCatalog(unittest.TestCase):
                 refresh_catalog.main(["grok", str(fake), "--account", "sample"])
             self.assertIn("listed no models", str(raised.exception.code))
             self.assertFalse((root / ".nexus/server/catalogs/grok.json").exists())
+
+    def test_account_lock_times_out_when_lock_is_held(self):
+        import fcntl
+
+        async def exercise(lock_path):
+            with open(lock_path, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    async with catalog.account_lock(lock_path, timeout=0.05):
+                        self.fail("expected TimeoutError while lock held")
+                finally:
+                    fcntl.flock(held, fcntl.LOCK_UN)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TimeoutError):
+                asyncio.run(exercise(Path(tmp) / "provider.lock"))
+
+    def test_refresh_catalog_handles_missing_catalog_after_account_catalog(self):
+        with self.account("grok") as (root, _, fake):
+            catalog_dir = root / "missing-catalogs"
+            with mock.patch.object(refresh_catalog, "account_catalog", mock.AsyncMock(return_value="gemini-4-neon")):
+                with self.assertRaises(SystemExit) as raised:
+                    refresh_catalog.main(["grok", str(fake), "--account", "sample", "--catalog-dir", str(catalog_dir)])
+            self.assertIn("was not written", str(raised.exception.code))
 
 
 

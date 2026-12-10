@@ -81,6 +81,7 @@ bool plainCommand(std::string_view op, WindowCommand& out) {
     else if (op == "help") out = WindowCommand::Help;
     else if (op == "new_session") out = WindowCommand::NewSession;
     else if (op == "archive_session") out = WindowCommand::ArchiveSession;
+    else if (op == "archived_sessions") out = WindowCommand::ArchivedSessions;
     else return false;
     return true;
 }
@@ -247,22 +248,10 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         const auto fields = prJsonMember(d, row, {"fields", 6});
         if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
             return refuse("fields must be an empty list: the window draws no field in a modal yet");
-        // Buttons are optional: the shipped modals have none (Enter is yes, Escape no).
-        const auto buttons = prJsonMember(d, row, {"buttons", 7});
-        if (buttons != kPrJsonMissing && (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) > 4))
-            return refuse("buttons must be a list of at most 4");
-        int yes = 0, no = 0;
-        for (uint32_t i = 0; i < prJsonCount(d, buttons); ++i) {
-            const auto b = prJsonElement(d, buttons, i);
-            ModalButton button{std::string(stringAt(d, prJsonMember(d, b, {"label", 5}))),
-                               std::string(stringAt(d, prJsonMember(d, b, {"role", 4})))};
-            if (!oneLine(button.label, 64)) return refuse("each button needs a label of 1 to 64 bytes of one line");
-            if (button.role == "yes") ++yes;
-            else if (button.role == "no") ++no;
-            else return refuse("a button's role is \"yes\" or \"no\"");
-            spec.buttons.push_back(std::move(button));
-        }
-        if (yes > 1 || no > 1) return refuse("at most one yes button and one no button");
+        // No buttons: Enter answers a modal and Escape backs out of it, and nothing on its card confirms (Glenn,
+        // 2026-12-05: "There is not any YES or NO buttons.").
+        if (prJsonMember(d, row, {"buttons", 7}) != kPrJsonMissing)
+            return refuse("a modal has no buttons: Enter answers it and Escape backs out; take \"buttons\" out");
         const auto own = prJsonMember(d, row, {"own_cue", 7});
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
@@ -275,6 +264,13 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (shows != kPrJsonMissing && prJsonKind(d, shows) != PrJsonKind_True && prJsonKind(d, shows) != PrJsonKind_False)
             return refuse("open_cue must be a boolean");
         spec.openCue = prJsonKind(d, shows) == PrJsonKind_True;
+        const auto accept = prJsonMember(d, row, {"accept_cue", 10});
+        if (accept != kPrJsonMissing) {
+            spec.acceptCue = std::string(stringAt(d, accept));
+            if (std::none_of(std::begin(kModalAcceptCues), std::end(kModalAcceptCues),
+                    [&](const char* known) { return spec.acceptCue == known; }))
+                return refuse("accept_cue must be \"confirm\" or \"select\"");
+        }
         const auto align = prJsonMember(d, row, {"title_align", 11});
         if (align != kPrJsonMissing) {
             const std::string_view where = stringAt(d, align);
@@ -432,6 +428,7 @@ bool readMessageCard(const PrJson* d, Index obj, MessageCardStyle& card) {
         readPoints(d, obj, {"side_extension", 14}, card.sideExtension, 0, 50) &&
         readPoints(d, obj, {"row_height", 10}, card.rowHeight, 1, 4) &&
         readPoints(d, obj, {"row_gap", 7}, card.rowGap, 0, 4) &&
+        readPoints(d, obj, {"visible_rows", 12}, card.visibleRows, 1, 40) &&
         readPoints(d, obj, {"heading_gap", 11}, card.headingGap, 0, 4) &&
         readPoints(d, obj, {"unselected_weight", 17}, card.unselectedWeight, 100, 900) &&
         readPoints(d, obj, {"selected_radius", 15}, card.selectedRadius, 0, 64) &&
@@ -453,10 +450,10 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         const auto key = stringAt(d, i);
         if (key != "fill" && key != "ink" && key != "person_ink" && key != "bus_ink" && key != "message_inks" && key != "notice_ink" && key != "status_ink" && key != "switch_email_ink" &&
                 key != "idle_animations" && key != "battery_animation_idle_seconds" && key != "goal_outline_width" && key != "goal_gap" && key != "goal_max_height_percent" && key != "goal_min_height" && key != "goal_padding" && key != "goal_max_width_fraction" && key != "goal_max_height_fraction" && key != "goal_ink" && key != "goal_fill" && key != "caption_padding_x" && key != "caption_padding_y" && key != "tool_gap" && key != "tool_chevron" && key != "tool_chevron_size" && key != "tool_chevron_gap" && key != "tool_chevron_ink" && key != "work_lines" && key != "goal_label" && key != "radius" && key != "show_notices" && key != "hidden_notice_fragments" && key != "hidden_tool_prefixes" && key != "hide_mode" && key != "show_tools" && key != "reply_width" && key != "reply_measure" && key != "markdown" && key != "conversation_panel" && key != "tool_previews" && key != "tool_prompts" && key != "tool_inks" && key != "list_gap_em" && key != "list_item_gap_lines" && key != "heading_gap_lines" && key != "lead_gap_lines" &&
-                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
+                key != "panel_fill" && key != "link_ink" && key != "pending_text_pulse" && key != "pending_text_seconds" && key != "pending_dash_seconds" && key != "pending_outline_width" && key != "modal_outline_width" && key != "modal_pulse_slowdown" && key != "disconnected_outline_still" && key != "sent_outline_width" && key != "sent_outline_ink" && key != "read_path_ink" && key != "command_ink" && key != "code_ink" && key != "code_fill" &&
                 key != "code_background" && key != "code_padding" && key != "code_radius" && key != "code_size_offset" &&
                 key != "glyph_peak" && key != "glyph_seconds" && key != "glyph_stagger" &&
-                key != "person_bold" && key != "person_flash_peak" && key != "person_flash_seconds" &&
+                key != "person_bold" && key != "person_headings" && key != "person_flash_peak" && key != "person_flash_seconds" &&
                 key != "scanner_curve" && key != "scanner_motion" && key != "scanner_pause" && key != "scanner_ease" && key != "scanner_fade" &&
                 key != "scanner_gap" && key != "highlight_seconds" && key != "flash_seconds" &&
                 key != "scanner_ink" && key != "scanner_seconds" && key != "scanner_peak" && key != "scanner_pulse_floor" && key != "scanner_nudge_peak" && key != "scanner_nudge_seconds" && key != "scanner_nudge_dark_seconds" && key != "scanner_count_hold" && key != "highlight_energy" &&
@@ -507,6 +504,17 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             style.hiddenToolPrefixes.emplace_back(text);
         }
     }
+    // person_headings: "as_prompt" (stock) or "headings" (docs/policy.md).
+    const auto personHeadings = prJsonMember(d, obj, {"person_headings", 15});
+    if (personHeadings != kPrJsonMissing) {
+        const std::string value = prJsonKind(d, personHeadings) == PrJsonKind_String ?
+            std::string(stringAt(d, personHeadings)) : std::string();
+        if (value != "as_prompt" && value != "headings") {
+            why = "transcript_style.person_headings must be \"as_prompt\" or \"headings\"";
+            return false;
+        }
+        style.personHeadingsAsPrompt = value == "as_prompt";
+    }
     // hide_mode: {"kinds": ["tool", "bus", "notice"], "notice_fragments": [...]} (docs/policy.md "Hide mode"). The AI's
     // prose and the person's messages are never hidden, so "ai" and "person" are no kinds it takes.
     const auto hideMode = prJsonMember(d, obj, {"hide_mode", 9});
@@ -550,13 +558,13 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             }
         }
     }
-    // compaction: {"fill", "outline", "ink": "oklch(L C H)" or "#rrggbb"; "running", "done": the bubble's words}
+    // compaction: {"fill", "outline", "ink": "oklch(L C H)" or "#rrggbb"; "running", "done", "merging", "closed_all": the bubble's words}
     // (docs/compaction.md). A field left out keeps its default.
     const auto compaction = prJsonMember(d, obj, {"compaction", 10});
     if (compaction != kPrJsonMissing) {
         const auto invalid = [&] {
             why = "transcript_style.compaction must be an object with \"fill\", \"outline\" and \"ink\" (\"oklch(L C H)\" or "
-                  "\"#rrggbb\") and \"running\" and \"done\" (nonempty strings of at most 64 bytes, one line)";
+                  "\"#rrggbb\") and \"running\", \"done\", \"merging\" and \"closed_all\" (nonempty strings of at most 64 bytes, one line)";
             return false;
         };
         if (prJsonKind(d, compaction) != PrJsonKind_Object) return invalid();
@@ -571,9 +579,10 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 const auto byte = [](float v) { return unsigned(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
                 (key == "fill" ? style.compaction.fill : key == "outline" ? style.compaction.outline : style.compaction.ink) =
                     byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b);
-            } else if (key == "running" || key == "done") {
+            } else if (key == "running" || key == "done" || key == "merging" || key == "closed_all") {
                 if (text.empty() || text.size() > 64 || text.find('\n') != text.npos) return invalid();
-                (key == "running" ? style.compaction.running : style.compaction.done) = std::string(text);
+                (key == "running" ? style.compaction.running : key == "done" ? style.compaction.done
+                    : key == "merging" ? style.compaction.merging : style.compaction.closedAll) = std::string(text);
             } else {
                 return invalid();
             }
@@ -690,6 +699,7 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
         readPoints(d, obj, {"pending_outline_width", 21}, style.pendingOutlineWidth, 0, 8) &&
         readPoints(d, obj, {"modal_outline_width", 19}, style.modalOutlineWidth, 0, 8) &&
         readPoints(d, obj, {"modal_pulse_slowdown", 20}, style.modalPulseSlowdown, 1, 20) &&
+        readFlag(d, obj, {"disconnected_outline_still", 26}, style.disconnectedOutlineStill) &&
         readPoints(d, obj, {"radius", 6}, style.radius, 0, 64) &&
         readFlag(d, obj, {"show_notices", 12}, style.showNotices) && readFlag(d, obj, {"show_tools", 10}, style.showTools) &&
         readPoints(d, obj, {"list_item_gap_lines", 19}, style.listItemGapLines, 0, 4) &&
@@ -705,9 +715,18 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
     return valid;
 }
 
-bool readSurface(const PrJson* doc, AccountSurface& surface) {
+// `why`, when given and the answer is refused: which setting, and that its value is one the window cannot take (or that
+// it is no setting at all), never the long list of every part (Glenn, 2026-12-05, of the generic line).
+bool readSurface(const PrJson* doc, AccountSurface& surface, std::string* why = nullptr) {
+    std::string where;
+    const auto whereIs = [&](std::string w) { where = std::move(w); };
+    const auto fail = [&]() {
+        if (why) *why = where.empty() ? std::string("a setting has a value the window cannot take") :
+            where.find(' ') != std::string::npos ? where : where + " has a value the window cannot take";
+        return false;
+    };
     surface = {};
-    const auto sounds = prJsonMember(doc, 0, {"sounds", 6});
+    const auto sounds = prJsonMember(doc, 0, {"sounds", 6}); whereIs("sounds");
     if (sounds != kPrJsonMissing) {
         // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.
         auto part = [&](Index item, Chirp& chirp) {
@@ -724,21 +743,29 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                     !readPoints(doc, item, {"sweep_ms", 8}, chirp.sweepMs, 0, 1000) ||
                     !readPoints(doc, item, {"gap_ms", 6}, chirp.gapMs, 0, 1000) ||
                     !readFlag(doc, item, {"noise", 5}, chirp.noise))
-                return false;
+                return fail();
             const bool shaped = chirp.attackMs > 0 || chirp.decayMs > 0 || chirp.sweepMs > 0 || chirp.noise;
             return !shaped || chirp.notes == 1;
         };
         // A cue: one part, or `parts`, played in order (2 to kChirpMostParts, each audible): an object, or the name of
-        // another entry of sounds that is one part (a click two cues share).
+        // another entry of sounds that is one part (a click two cues share). A whole cue may also be the name of another
+        // entry that is an object: the same sound under a second name (sounds.tab is "select", the generic selection
+        // sound; Glenn, 2026-12-05).
         auto cue = [&](PrStringView name, Chirp& chirp) {
-            const auto item = prJsonMember(doc, sounds, name);
+            whereIs("sounds." + std::string(name.data, name.size));
+            auto item = prJsonMember(doc, sounds, name);
             if (item == kPrJsonMissing) return true;
-            if (prJsonKind(doc, item) != PrJsonKind_Object) return false;
+            if (prJsonKind(doc, item) == PrJsonKind_String) {
+                const std::string named(stringAt(doc, item));
+                item = prJsonMember(doc, sounds, {named.data(), named.size()});
+                if (item == kPrJsonMissing) return fail();
+            }
+            if (prJsonKind(doc, item) != PrJsonKind_Object) return fail();
             const auto parts = prJsonMember(doc, item, {"parts", 5});
             if (parts == kPrJsonMissing) return part(item, chirp);
             const auto count = prJsonCount(doc, parts);
             if (prJsonKind(doc, parts) != PrJsonKind_Array || count < 2 || count > unsigned(kChirpMostParts) ||
-                    prJsonCount(doc, item) != 1) return false;
+                    prJsonCount(doc, item) != 1) return fail();
             std::vector<Chirp> read;
             for (unsigned i = 0; i < count; ++i) {
                 auto element = prJsonElement(doc, parts, i);
@@ -746,10 +773,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                     const std::string named(stringAt(doc, element));
                     element = prJsonMember(doc, sounds, {named.data(), named.size()});
                     if (element == kPrJsonMissing || prJsonKind(doc, element) != PrJsonKind_Object ||
-                            prJsonMember(doc, element, {"parts", 5}) != kPrJsonMissing) return false;
+                            prJsonMember(doc, element, {"parts", 5}) != kPrJsonMissing) return fail();
                 }
                 Chirp one;
-                if (!part(element, one) || one.gain <= 0) return false;
+                if (!part(element, one) || one.gain <= 0) return fail();
                 read.push_back(std::move(one));
             }
             chirp = read.front();
@@ -757,36 +784,39 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             return true;
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
+                !cue({"select", 6}, surface.selectChirp) ||
                 !cue({"confirm", 7}, surface.confirmChirp) ||
                 !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) || !cue({"modal_open", 10}, surface.modalOpenChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
                 !cue({"nudge", 5}, surface.nudgeChirp) || !cue({"session_new", 11}, surface.sessionNewChirp) ||
-                !cue({"ready", 5}, surface.readyChirp)) return false;
+                !cue({"ready", 5}, surface.readyChirp)) return fail();
+        // A table with no "select" (a profile from before it): the generic selection sound is the tab's.
+        if (prJsonMember(doc, sounds, {"select", 6}) == kPrJsonMissing) surface.selectChirp = surface.tabChirp;
     }
-    const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
+    const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22}); whereIs("notification_quiet_ais");
     if (quiet != kPrJsonMissing) {
-        if (prJsonKind(doc, quiet) != PrJsonKind_Array || prJsonCount(doc, quiet) > 256) return false;
+        if (prJsonKind(doc, quiet) != PrJsonKind_Array || prJsonCount(doc, quiet) > 256) return fail();
         for (std::uint32_t n = 0; n < prJsonCount(doc, quiet); ++n) {
             const auto item = prJsonElement(doc, quiet, n);
             if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).empty() ||
-                    stringAt(doc, item).size() > 64) return false;
+                    stringAt(doc, item).size() > 64) return fail();
             surface.quietAIs.emplace_back(stringAt(doc, item));
         }
     }
-    const auto launchers = prJsonMember(doc, 0, {"hide_when_apps_open", 19});
+    const auto launchers = prJsonMember(doc, 0, {"hide_when_apps_open", 19}); whereIs("hide_when_apps_open");
     if (launchers != kPrJsonMissing) {
-        if (prJsonKind(doc, launchers) != PrJsonKind_Array || prJsonCount(doc, launchers) > 64) return false;
+        if (prJsonKind(doc, launchers) != PrJsonKind_Array || prJsonCount(doc, launchers) > 64) return fail();
         surface.hideWhenAppsOpen.clear();
         for (std::uint32_t n = 0; n < prJsonCount(doc, launchers); ++n) {
             const auto item = prJsonElement(doc, launchers, n);
             if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).empty() ||
-                    stringAt(doc, item).size() > 255) return false;
+                    stringAt(doc, item).size() > 255) return fail();
             surface.hideWhenAppsOpen.emplace_back(stringAt(doc, item));
         }
     }
     auto& tabs = surface.tabs;
-    const auto style = prJsonMember(doc, 0, {"tab_style", 9});
+    const auto style = prJsonMember(doc, 0, {"tab_style", 9}); whereIs("tab_style");
     if (style != kPrJsonMissing && (prJsonKind(doc, style) != PrJsonKind_Object ||
             !readColor(doc, style, {"fill", 4}, tabs.fill) || !readColor(doc, style, {"ink", 3}, tabs.ink) ||
             !readColor(doc, style, {"divider", 7}, tabs.divider) ||
@@ -801,9 +831,9 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             !readPoints(doc, style, {"tab_height", 10}, tabs.tabHeight, 10, 256) ||
             !readPoints(doc, style, {"gap", 3}, tabs.gap, 0, 128) ||
             !readPoints(doc, style, {"leading", 7}, tabs.leading, 0, 128) ||
-            !readFlag(doc, style, {"reserve_width", 13}, tabs.reserveWidth))) return false;
+            !readFlag(doc, style, {"reserve_width", 13}, tabs.reserveWidth))) return fail();
     auto& menu = surface.accountMenu;
-    const auto drop = prJsonMember(doc, 0, {"account_menu", 12});
+    const auto drop = prJsonMember(doc, 0, {"account_menu", 12}); whereIs("account_menu");
     if (drop != kPrJsonMissing) {
         if (prJsonKind(doc, drop) != PrJsonKind_Object ||
                 !readPoints(doc, drop, {"row_height", 10}, menu.rowHeight, kMinRowHeight, 128) ||
@@ -814,41 +844,44 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 !readPoints(doc, drop, {"tab_move_threshold", 18}, menu.tabMoveThreshold, 4, 128) ||
                 !readPoints(doc, drop, {"dialog_text_em", 14}, menu.dialogTextEm, 4, 80) ||
                 !readPoints(doc, drop, {"hover_opacity", 13}, menu.hoverOpacity, 0, 1) ||
+                !readFlag(doc, drop, {"join", 4}, menu.join) ||
+                !readPoints(doc, drop, {"join_radius", 11}, menu.joinRadius, 0, 64) ||
                 !readColor(doc, drop, {"fill", 4}, menu.fill) || !readColor(doc, drop, {"ink", 3}, menu.ink) ||
                 !readColor(doc, drop, {"hover_fill", 10}, menu.hoverFill) ||
-                !readColor(doc, drop, {"mark_ink", 8}, menu.markInk)) return false;
+                !readColor(doc, drop, {"mark_ink", 8}, menu.markInk)) return fail();
         const auto mark = prJsonMember(doc, drop, {"mark", 4});
         if (mark != kPrJsonMissing) {
-            if (prJsonKind(doc, mark) != PrJsonKind_String || stringAt(doc, mark).size() > 16) return false;
+            if (prJsonKind(doc, mark) != PrJsonKind_String || stringAt(doc, mark).size() > 16) return fail();
             menu.mark = std::string(stringAt(doc, mark));
         }
     }
-    const auto palette = prJsonMember(doc, 0, {"ui_palette", 10});
+    const auto palette = prJsonMember(doc, 0, {"ui_palette", 10}); whereIs("ui_palette");
     if (palette != kPrJsonMissing) {
         const std::set<std::string_view> slots = {"accent", "accentWeak", "textSelection", "accentText", "accentHover", "accentPress", "success", "warning", "danger", "bg0", "bg1", "bg2", "bg3", "bg4", "bgViewport", "line1", "line2", "line3", "text1", "text2", "text3", "text4", "textInverse", "hudFill", "hudBorder", "axisX", "axisY", "axisZ", "axisW"};
-        if (prJsonKind(doc, palette) != PrJsonKind_Object) return false;
+        if (prJsonKind(doc, palette) != PrJsonKind_Object) return fail();
         for (auto i = prJsonFirst(doc, palette); i != kPrJsonMissing; i = prJsonAfter(doc, palette, i)) {
             const auto key = stringAt(doc, i);
-            if (!slots.contains(key)) return false;
+            if (!slots.contains(key)) return fail();
             const auto text = stringAt(doc, prJsonMember(doc, palette, {key.data(), key.size()}));
-            if ((text.size() != 7 && text.size() != 9) || text.front() != '#') return false;
+            if ((text.size() != 7 && text.size() != 9) || text.front() != '#') return fail();
             unsigned color{};
             const auto end = text.data() + text.size();
             const auto parsed = std::from_chars(text.data() + 1, end, color, 16);
-            if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+            if (parsed.ec != std::errc{} || parsed.ptr != end) return fail();
             if (text.size() == 7) color = (color << 8) | 255;
             surface.colors.palette.emplace(key, color);
         }
     }
-    const auto metrics = prJsonMember(doc, 0, {"ui_style", 8});
-    const auto colors = prJsonMember(doc, 0, {"ui_colors", 9});
-    const auto words = prJsonMember(doc, 0, {"ui_text", 7});
-    const auto keys = prJsonMember(doc, 0, {"ui_keys", 7});
-    const auto flags = prJsonMember(doc, 0, {"ui_flags", 8});
-    const auto fonts = prJsonMember(doc, 0, {"ui_fonts", 8});
-    const auto scroll = prJsonMember(doc, 0, {"ui_scroll", 9});
+    const auto metrics = prJsonMember(doc, 0, {"ui_style", 8}); whereIs("ui_style");
+    const auto colors = prJsonMember(doc, 0, {"ui_colors", 9}); whereIs("ui_colors");
+    const auto words = prJsonMember(doc, 0, {"ui_text", 7}); whereIs("ui_text");
+    const auto keys = prJsonMember(doc, 0, {"ui_keys", 7}); whereIs("ui_keys");
+    const auto flags = prJsonMember(doc, 0, {"ui_flags", 8}); whereIs("ui_flags");
+    const auto fonts = prJsonMember(doc, 0, {"ui_fonts", 8}); whereIs("ui_fonts");
+    const auto scroll = prJsonMember(doc, 0, {"ui_scroll", 9}); whereIs("ui_scroll");
+    whereIs("ui_style, ui_colors, ui_text, ui_keys, ui_flags, ui_fonts and ui_scroll must each be an object");
     for (const auto obj : {metrics, colors, words, keys, flags, fonts, scroll})
-        if (obj != kPrJsonMissing && prJsonKind(doc, obj) != PrJsonKind_Object) return false;
+        if (obj != kPrJsonMissing && prJsonKind(doc, obj) != PrJsonKind_Object) return fail();
     {
         const std::set<std::string_view> allowed = {
 #define NEXUS_UI_STYLE(key, value) #key,
@@ -856,7 +889,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_STYLE
         };
         for (auto i = prJsonFirst(doc, metrics); i != kPrJsonMissing; i = prJsonAfter(doc, metrics, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_style." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     {
         const std::set<std::string_view> allowed = {
@@ -865,7 +901,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_COLORS
         };
         for (auto i = prJsonFirst(doc, colors); i != kPrJsonMissing; i = prJsonAfter(doc, colors, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_colors." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     {
         const std::set<std::string_view> allowed = {
@@ -874,7 +913,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_TEXT
         };
         for (auto i = prJsonFirst(doc, words); i != kPrJsonMissing; i = prJsonAfter(doc, words, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_text." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     {
         const std::set<std::string_view> allowed = {
@@ -883,7 +925,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_KEYS
         };
         for (auto i = prJsonFirst(doc, keys); i != kPrJsonMissing; i = prJsonAfter(doc, keys, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_keys." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     {
         const std::set<std::string_view> allowed = {
@@ -895,7 +940,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             "hide_on_blur",
         };
         for (auto i = prJsonFirst(doc, flags); i != kPrJsonMissing; i = prJsonAfter(doc, flags, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_flags." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     {
         const std::set<std::string_view> allowed = {
@@ -904,7 +952,10 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_FONTS
         };
         for (auto i = prJsonFirst(doc, fonts); i != kPrJsonMissing; i = prJsonAfter(doc, fonts, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_fonts." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     {
         const std::set<std::string_view> allowed = {
@@ -913,34 +964,37 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_SCROLL
         };
         for (auto i = prJsonFirst(doc, scroll); i != kPrJsonMissing; i = prJsonAfter(doc, scroll, i))
-            if (!allowed.contains(stringAt(doc, i))) return false;
+            if (!allowed.contains(stringAt(doc, i))) {
+                whereIs("ui_scroll." + std::string(stringAt(doc, i)) + " is no setting the window knows");
+                return fail();
+            }
     }
     const auto readText = [&](Index obj, std::string_view key, std::string& target) {
         const auto item = prJsonMember(doc, obj, {key.data(), key.size()});
         if (item == kPrJsonMissing) return true;
-        if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 4096) return false;
+        if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 4096) return fail();
         target = stringAt(doc, item);
         return true;
     };
-#define NEXUS_UI_STYLE(key, value) if (!readPoints(doc, metrics, {#key, sizeof(#key) - 1}, surface.ui.key, 0, 4096)) return false;
-#define NEXUS_UI_COLORS(key, value) if (!readColor(doc, colors, {#key, sizeof(#key) - 1}, surface.colors.key)) return false;
-#define NEXUS_UI_TEXT(key, value) if (!readText(words, #key, surface.words.key)) return false;
-#define NEXUS_UI_KEYS(key, value) { \
-    if (!readText(keys, #key, surface.keys.key)) return false; \
+#define NEXUS_UI_STYLE(key, value) whereIs("ui_style." #key); if (!readPoints(doc, metrics, {#key, sizeof(#key) - 1}, surface.ui.key, 0, 4096)) return fail();
+#define NEXUS_UI_COLORS(key, value) whereIs("ui_colors." #key); if (!readColor(doc, colors, {#key, sizeof(#key) - 1}, surface.colors.key)) return fail();
+#define NEXUS_UI_TEXT(key, value) whereIs("ui_text." #key); if (!readText(words, #key, surface.words.key)) return fail();
+#define NEXUS_UI_KEYS(key, value) { whereIs("ui_keys." #key); \
+    if (!readText(keys, #key, surface.keys.key)) return fail(); \
     PrAppKey k{}; PrAppModifierFlags mods{}; \
-    if (!surface.keys.key.empty() && !chord(surface.keys.key, k, mods)) return false; \
+    if (!surface.keys.key.empty() && !chord(surface.keys.key, k, mods)) return fail(); \
 }
-#define NEXUS_UI_SCROLL(key, value) { \
+#define NEXUS_UI_SCROLL(key, value) { whereIs("ui_scroll." #key); \
     const auto field = prJsonMember(doc, scroll, {#key, sizeof(#key) - 1}); \
     if (field != kPrJsonMissing) { \
-        if (prJsonKind(doc, field) != PrJsonKind_Number) return false; \
+        if (prJsonKind(doc, field) != PrJsonKind_Number) return fail(); \
         const auto number = prJsonNumber(doc, field, -1); \
-        if (!std::isfinite(number) || number <= 0 || number > 10000) return false; \
+        if (!std::isfinite(number) || number <= 0 || number > 10000) return fail(); \
         surface.scroll.key = number; \
     } \
 }
-#define NEXUS_UI_FLAGS(key, value) if (!readFlag(doc, flags, {#key, sizeof(#key) - 1}, surface.flags.key)) return false;
-#define NEXUS_UI_FONTS(key, value) if (!readText(fonts, #key, surface.fonts.key)) return false;
+#define NEXUS_UI_FLAGS(key, value) whereIs("ui_flags." #key); if (!readFlag(doc, flags, {#key, sizeof(#key) - 1}, surface.flags.key)) return fail();
+#define NEXUS_UI_FONTS(key, value) whereIs("ui_fonts." #key); if (!readText(fonts, #key, surface.fonts.key)) return fail();
 #include "nexus_ui_defaults.inc"
 #undef NEXUS_UI_FLAGS
 #undef NEXUS_UI_FONTS
@@ -949,10 +1003,11 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_COLORS
 #undef NEXUS_UI_TEXT
 #undef NEXUS_UI_KEYS
-    if (surface.scroll.coast_decay_per_ms >= 1) return false;
-    if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return false;
+    whereIs("the ui_style and ui_scroll values together (a zoom, size or time out of its range)");
+    if (surface.scroll.coast_decay_per_ms >= 1) return fail();
+    if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return fail();
     if (surface.ui.overlay_show_seconds > 1 || surface.ui.overlay_hide_seconds > 1 ||
-        surface.ui.overlay_scale_from < 0.5 || surface.ui.overlay_scale_from > 1) return false;
+        surface.ui.overlay_scale_from < 0.5 || surface.ui.overlay_scale_from > 1) return fail();
     const auto& metricsValue = surface.ui;
     if (metricsValue.body_size < 1 || metricsValue.line_pitch < 1 || metricsValue.tool_pitch < 1 ||
         metricsValue.zoom_step < 0.01 || metricsValue.zoom_step > 1 || metricsValue.zoom_min < 0.1 ||
@@ -963,6 +1018,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.selection_opacity > 1 || metricsValue.transcript_selection_opacity > 1 ||
         metricsValue.prompt_markup_opacity < 0 || metricsValue.prompt_markup_opacity > 1 ||
         metricsValue.scanner_spread < 0.01 || metricsValue.scanner_decay_seconds > 3 ||
+        metricsValue.scanner_share_percent < 1 || metricsValue.scanner_share_percent > 100 ||
         metricsValue.scanner_glow_radius > 64 || metricsValue.scanner_glow_strength > 1 || metricsValue.scanner_core > 1 ||
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
@@ -970,17 +1026,18 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.sessions_kept_per_tab < 0 || metricsValue.sessions_kept_per_tab > 64 ||
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
         metricsValue.default_zoom_desktop < metricsValue.zoom_min || metricsValue.default_zoom_desktop > metricsValue.zoom_max ||
-        metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return false;
+        metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return fail();
     // The clock's names (config.json clock), for the dates the window words itself ("Resets at", credits_bubble.h).
+    whereIs("clock");
     if (const auto clock = prJsonMember(doc, 0, {"clock", 5}); clock != kPrJsonMissing) {
-        if (prJsonKind(doc, clock) != PrJsonKind_Object) return false;
+        if (prJsonKind(doc, clock) != PrJsonKind_Object) return fail();
         const auto names = [&](PrStringView key, auto& into) {
             const auto list = prJsonMember(doc, clock, key);
             if (list == kPrJsonMissing) return true;
-            if (prJsonKind(doc, list) != PrJsonKind_Array || prJsonCount(doc, list) != into.size()) return false;
+            if (prJsonKind(doc, list) != PrJsonKind_Array || prJsonCount(doc, list) != into.size()) return fail();
             for (unsigned i = 0; i < into.size(); ++i) {
                 const auto item = prJsonElement(doc, list, i);
-                if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return false;
+                if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return fail();
                 into[i] = stringAt(doc, item);
             }
             return true;
@@ -988,20 +1045,20 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         const auto word = [&](PrStringView key, std::string& into) {
             const auto item = prJsonMember(doc, clock, key);
             if (item == kPrJsonMissing) return true;
-            if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return false;
+            if (prJsonKind(doc, item) != PrJsonKind_String || stringAt(doc, item).size() > 64) return fail();
             into = stringAt(doc, item);
             return true;
         };
         if (!names({"weekdays", 8}, surface.clockNames.weekdays) || !names({"months", 6}, surface.clockNames.months) ||
-                !word({"am", 2}, surface.clockNames.am) || !word({"pm", 2}, surface.clockNames.pm)) return false;
+                !word({"am", 2}, surface.clockNames.am) || !word({"pm", 2}, surface.clockNames.pm)) return fail();
     }
-    const auto clockText = prJsonMember(doc, 0, {"clock_text", 10});
+    const auto clockText = prJsonMember(doc, 0, {"clock_text", 10}); whereIs("clock_text");
     if (clockText != kPrJsonMissing) {
-        if (prJsonKind(doc, clockText) != PrJsonKind_String || stringAt(doc, clockText).size() > 256) return false;
+        if (prJsonKind(doc, clockText) != PrJsonKind_String || stringAt(doc, clockText).size() > 256) return fail();
         surface.clockText = stringAt(doc, clockText);
     }
     auto& prompt = surface.prompt;
-    const auto box = prJsonMember(doc, 0, {"prompt_style", 12});
+    const auto box = prJsonMember(doc, 0, {"prompt_style", 12}); whereIs("prompt_style");
     if (box != kPrJsonMissing && (prJsonKind(doc, box) != PrJsonKind_Object ||
             !readColor(doc, box, {"fill", 4}, prompt.fill) || !readColor(doc, box, {"border", 6}, prompt.border) ||
             !readColor(doc, box, {"ink", 3}, prompt.ink) || !readColor(doc, box, {"selection", 9}, prompt.selection) ||
@@ -1024,52 +1081,53 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             !readPoints(doc, box, {"caret_aspect", 12}, prompt.caretAspect, 0.1f, 4) ||
             !readPoints(doc, box, {"text_peak", 9}, prompt.textPeak, 1, 8) ||
             !readPoints(doc, box, {"caret_peak", 10}, prompt.caretPeak, 1, 8) ||
-            !readFlag(doc, box, {"bold", 4}, prompt.bold))) return false;
+            !readFlag(doc, box, {"bold", 4}, prompt.bold))) return fail();
+    whereIs("prompt_command, show_tabs, reorder_tabs, draft_commands_only, focus_prompt and voice_mic must each be true or false");
     if (!readFlag(doc, 0, {"prompt_command", 14}, surface.promptCommand) ||
             !readFlag(doc, 0, {"show_tabs", 9}, surface.showTabs) ||
             !readFlag(doc, 0, {"reorder_tabs", 12}, surface.reorderTabs) ||
             !readFlag(doc, 0, {"draft_commands_only", 19}, surface.draftCommandsOnly) ||
             !readFlag(doc, 0, {"focus_prompt", 12}, surface.focusPrompt) ||
-            !readFlag(doc, 0, {"voice_mic", 9}, surface.voiceMic)) return false;
-    const auto names = prJsonMember(doc, 0, {"voice_names", 11});
+            !readFlag(doc, 0, {"voice_mic", 9}, surface.voiceMic)) return fail();
+    const auto names = prJsonMember(doc, 0, {"voice_names", 11}); whereIs("voice_names");
     if (names != kPrJsonMissing) {
-        if (prJsonKind(doc, names) != PrJsonKind_Object || prJsonCount(doc, names) > 256) return false;
+        if (prJsonKind(doc, names) != PrJsonKind_Object || prJsonCount(doc, names) > 256) return fail();
         for (auto at = prJsonFirst(doc, names); at != kPrJsonMissing; at = prJsonAfter(doc, names, at)) {
             const auto key = stringAt(doc, at);
             const auto forms = prJsonMember(doc, names, {key.data(), key.size()});
             if (prJsonKind(doc, forms) != PrJsonKind_Array || prJsonCount(doc, forms) > 16 || key.empty() || key.size() > 64)
-                return false;
+                return fail();
             auto& list = surface.voiceNames[std::string(key)];
             for (uint32_t j = 0; j < prJsonCount(doc, forms); ++j) {
                 const auto form = stringAt(doc, prJsonElement(doc, forms, j));
-                if (form.empty() || form.size() > 128) return false;
+                if (form.empty() || form.size() > 128) return fail();
                 list.emplace_back(form);
             }
         }
     }
-    const auto titles = prJsonMember(doc, 0, {"tab_titles", 10});
+    const auto titles = prJsonMember(doc, 0, {"tab_titles", 10}); whereIs("tab_titles");
     if (titles != kPrJsonMissing) {
-        if (prJsonKind(doc, titles) != PrJsonKind_Array || prJsonCount(doc, titles) > 1024) return false;
+        if (prJsonKind(doc, titles) != PrJsonKind_Array || prJsonCount(doc, titles) > 1024) return fail();
         for (uint32_t i = 0; i < prJsonCount(doc, titles); ++i) {
             auto text = stringAt(doc, prJsonElement(doc, titles, i));
-            if (text.size() > 512) return false;
+            if (text.size() > 512) return fail();
             surface.tabTitles.emplace_back(text);
         }
     }
     // The phone's list (docs/voice.md): which tabs it shows, by index, in its order.
-    const auto rows = prJsonMember(doc, 0, {"menu_tabs", 9});
+    const auto rows = prJsonMember(doc, 0, {"menu_tabs", 9}); whereIs("menu_tabs");
     if (rows != kPrJsonMissing) {
-        if (prJsonKind(doc, rows) != PrJsonKind_Array || prJsonCount(doc, rows) > 1024) return false;
+        if (prJsonKind(doc, rows) != PrJsonKind_Array || prJsonCount(doc, rows) > 1024) return fail();
         surface.menuTabs.emplace();
         for (uint32_t i = 0; i < prJsonCount(doc, rows); ++i) {
             const double at = prJsonNumber(doc, prJsonElement(doc, rows, i), -1);
-            if (at < 0 || at >= 1024 || at != double(std::size_t(at))) return false;
+            if (at < 0 || at >= 1024 || at != double(std::size_t(at))) return fail();
             surface.menuTabs->push_back(std::size_t(at));
         }
     }
-    const auto items = prJsonMember(doc, 0, {"account_items", 13});
+    const auto items = prJsonMember(doc, 0, {"account_items", 13}); whereIs("account_items");
     if (items == kPrJsonMissing) return true;
-    if (prJsonKind(doc, items) != PrJsonKind_Array || prJsonCount(doc, items) > 1024) return false;
+    if (prJsonKind(doc, items) != PrJsonKind_Array || prJsonCount(doc, items) > 1024) return fail();
     surface.items.emplace();
     for (uint32_t i = 0; i < prJsonCount(doc, items); ++i) {
         const auto row = prJsonElement(doc, items, i);
@@ -1077,7 +1135,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         item.text = stringAt(doc, prJsonMember(doc, row, {"text", 4}));
         item.action = stringAt(doc, prJsonMember(doc, row, {"action", 6}));
         if (item.text.empty() || item.text.size() > 1024 || (!item.action.empty() && !accountAction(item.action)) ||
-                !readFlag(doc, row, {"selected", 8}, item.selected)) return false;
+                !readFlag(doc, row, {"selected", 8}, item.selected)) return fail();
         surface.items->push_back(std::move(item));
     }
     return true;
@@ -1125,10 +1183,7 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
             return false;
         }
     }
-    if (!readSurface(d, surface)) {
-        why = "invalid UI settings, key chord, tab_style, prompt_style, window flag, tab_titles or account_items; check the client window contract in docs/policy.md";
-        return false;
-    }
+    if (!readSurface(d, surface, &why)) return false;
     if (!readMenuRowsIn(d, surface.menuRows, why)) return false;
     if (!readModalsIn(d, surface.modals, why)) return false;
     centered = signInOnSelect = false;
@@ -1279,6 +1334,11 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
     return true;
 }
 } // namespace
+
+std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle& style, EntryKind speaker, const ChatMarkdown& parsed) {
+    if (speaker != EntryKind::Person || !style.personHeadingsAsPrompt) return std::nullopt;
+    return chatAsPrompt(parsed);
+}
 
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why) {
     std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
@@ -1510,11 +1570,27 @@ void WindowApplication::update(policy::Host& host, const char* tab, const std::s
             mayClose, caption, autoLabel, uiSurface, accountLabel, modelLabel, opacity, centered, autoSignIn, why);
     };
     bool good = read();
-    if (good && generation != appliedGeneration_)
+    if (good && generation != appliedGeneration_) {
         refused.clear();
+        // Taken: said beside the bundle, for whoever applied it (Host::verdict).
+        if (const auto failed = host.verdict(true, {}); !failed.empty())
+            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+    }
     // A policy edit adopted live whose answer is invalid is refused whole: the program in use before it comes back, what
-    // shows stays as it was, and one line in the client log says why (docs/ui-configuration.md, "Changing the UI live").
+    // shows stays as it was, one line in the client log says why (which setting, and why), nothing is drawn in the
+    // person's window (Glenn, 2026-12-05: "please don't show me stuff like this"; "this goes to the AI who did the
+    // request only."), and the same reason goes back to whoever applied it: the AI whose nexus_ui call made the change,
+    // as that call's answer (ui_layer.cpp check, the same validator before anything is written), or whoever ran
+    // `nexus-policy apply client` (Host::verdict), to fix and apply again (the owner, 2026-12-04: "yes. if you can't
+    // update it, you fall back and try again."; docs/ui-configuration.md, "Changing the UI live"). An edit no one
+    // applied (a bundle a deploy left for an older window) is the log's alone.
+    if (!good && appliedGeneration_ && generation != *appliedGeneration_) {
+        if (const auto failed = host.verdict(false, why); !failed.empty())
+            std::fprintf(stderr, "nexus: client policy verdict: %s\n", failed.c_str());
+    }
     if (!good && appliedGeneration_ && generation != *appliedGeneration_ && host.reject()) {
+        refusedWhy = why;
+        ++refusals;
         refused = "The client policy edit was refused: " + why +
             ". The last good settings stay; fix client/window.star or config.json and apply again.";
         std::fprintf(stderr, "nexus: %s\n", refused.c_str());

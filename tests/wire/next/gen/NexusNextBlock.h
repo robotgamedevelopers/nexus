@@ -36,7 +36,7 @@
 
 namespace nexuswirenext {
 
-// table Hello has NO block form: it is VARIABLE-LENGTH: Hello.build is a pointer, and a pointer in the by-value closure means no fixed pitch anywhere in it (docs/SPEC-TABLES.md §19).
+// table Hello has NO block form: it is VARIABLE-LENGTH: Hello.version is a pointer, and a pointer in the by-value closure means no fixed pitch anywhere in it (docs/SPEC-TABLES.md §19).
 // Its wire (§3) and its cook (§7) are unaffected — only this projection
 // is absent, and it is absent by construction rather than by refusal.
 

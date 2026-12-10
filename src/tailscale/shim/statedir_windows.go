@@ -9,6 +9,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const noFollowFlag = 0
+
 // ownerOnly gives the state directory a protected ACL (nothing inherited from its parents) with one entry: full
 // control for the current user, inherited by everything inside it. Unlike macOS and Linux it does not look at the
 // directory's owner: a directory this user may change the ACL of (its own, or one an administrator made) is rewritten

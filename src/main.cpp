@@ -57,9 +57,10 @@
 // followed by a line of text, as a pasted image is sent (View::keepSentPicture): the image's place above its text.
 // --demo-image-alone FILE.png adds a person's message holding only that image; --demo-pending FILE (repeatable) puts
 // FILE above the prompt, waiting to go with the next message; --demo-held TEXT holds TEXT (the queued bubble).
+// --demo-agents N draws the active AI tab at work with N agents (the knight rider bar's lamps).
 //
 // Usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png]
-//              [--demo-pending FILE] [--demo-held TEXT]
+//              [--demo-pending FILE] [--demo-held TEXT] [--demo-agents N]
 //              [--screenshot PATH.png [--backdrop] [--locked]
 //              [--state FILE [--lost] [--hide-mode]]] [--bench FRAMES] [--print-window-config] [--server HOST]
 //              [--server-command WORDS]
@@ -107,6 +108,7 @@
 #include "board.h"
 #include "paste_read.h"
 #include "client_home.h"
+#include "client_home_keep.h"
 #include "client_lock.h"
 #include "client_restart.h"
 #include "client_lock_platform.h"
@@ -159,7 +161,6 @@
 #include "sync/client.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
-#include "sync/wire.h"
 #endif
 
 #if defined(__APPLE__)
@@ -230,14 +231,11 @@ struct App {
     unsigned bench = 0;     // with --bench, frames to draw back to back before stopping
     FrameStats stats;
     FrameTrace frameTrace;
-    // Kept across launches (tab_order.h); a screenshot keeps nothing. The terminal tabs reopened at launch, by Tab::id,
-    // with the directory each starts in, are opened with the window.
-    bool keep = false;
-    const TabOrderStore* terminalStore = nullptr;
-    const TabOrderStore* selectionStore = nullptr;
+    // The terminal tabs reopened at launch (client_home_keep.h), by Tab::id, with the directory each starts in, are
+    // opened with the window.
     std::vector<std::pair<std::size_t, std::string>> reopen;
     std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
-    std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
+    AppHandle wakeApp = std::make_shared<std::atomic<PrApp*>>(nullptr);  // while the window is open (appWake)
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
     FrameHost host;
@@ -509,17 +507,26 @@ void pasted(void* context, PrStatus status, PrStringView text) {
     }
 }
 
+// Text dropped on the window (View::dropText): into the prompt as a paste (the paste's own path, pasted()).
+void droppedText(void* context, PrStatus status, PrStringView text) {
+    App& a = appOf(context);
+    if (status != PrStatus_Ok || text.size == 0 || a.host.ui == nullptr) return;
+    if (a.view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(prUiTree(a.host.ui), a.view.prompt))
+        prUiSetFocus(a.host.ui, a.view.prompt);
+    pasted(context, status, text);
+}
+
 // Attachments (frame_host.h FrameHost::beginAttachment): each pasted image, clipboard file, file chosen with the plus
 // and file dropped on the window is listed above the prompt at once, loading, and its bytes are read, converted and
 // checked off the frame thread (loadAttachment). What runs here, on the app's thread, is only what must: asking the
 // system, and the one copy out of a buffer that is valid only during its callback.
 
 // A file's bytes read from its path, off the frame thread: exactly `size` bytes, or why not.
-AttachmentLoad readPath(std::string path, std::uint64_t size, std::string failed) {
-    return [path = std::move(path), size, failed = std::move(failed)](std::string* error) {
+AttachmentLoad readPath(std::string path, std::uint64_t size, std::string failed, std::string tooLarge) {
+    return [path = std::move(path), size, failed = std::move(failed), tooLarge = std::move(tooLarge)](std::string* error) {
         std::string bytes;
         if (size > kMaxAttachmentBytes) {
-            *error = failed + " Attachments support 32 MiB per file.";
+            *error = failed + " " + tooLarge;
             return bytes;
         }
         std::ifstream input(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary);
@@ -621,7 +628,7 @@ void filesRead(void* ctx, PrStatus read, const PrAppDataFile* files, uint32_t co
             r->app.host.failAttachment(id, words.clipboard_size);
         else if (files[i].path.size)
             r->app.host.loadAttachment(id, readPath(std::string(files[i].path.data, files[i].path.size), files[i].size,
-                uiFormat(words.clipboard_file_failed, {{"file", name}})));
+                uiFormat(words.clipboard_file_failed, {{"file", name}}), words.clipboard_size));
         else
             r->files.push_back({id, name, i, files[i].size});
     }
@@ -825,7 +832,7 @@ bool open(void* context, PrStudioWindow* window) {
     // desktop has no default browser (server/setup.h browser).
     a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
         a.browserMissing = true;
-        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+        if (PrApp* app = a.wakeApp->load()) prAppWake(app);
     }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
@@ -865,6 +872,11 @@ bool open(void* context, PrStudioWindow* window) {
     };
     // Files dropped on the window: attachments above the prompt.
     a.view.dropFiles = [&a](PrAppDataSource source) { attachFilesOf(a, source); };
+    // Text dropped on the window: read, the prompt focused, and pasted, so it goes in as a paste does (pasteAsQuote).
+    a.view.dropText = [&a](PrAppDataSource source) {
+        if (!a.window) return;
+        prAppDataReadText(prStudioWindowApp(a.window), source, droppedText, &a);
+    };
     a.view.paste = [&a] { readClipboard(a); };
     // In-app sign-in's URL, in the default browser off the frame thread (frame_host.h LinkSignIn, url_opener.h); a URL
     // the system cannot open is the flow's to end at its deadline, and is never printed. A window that is not an overlay
@@ -891,9 +903,9 @@ bool open(void* context, PrStudioWindow* window) {
         a.host.signIn.shown();
     }
     setBudget(a, prStudioWindowApp(window));
-    a.wakeApp = prStudioWindowApp(window);
+    *a.wakeApp = prStudioWindowApp(window);
 #if defined(__APPLE__)
-    a.reload.start([&a] { if (auto* app = a.wakeApp.load()) prAppWake(app); });
+    a.reload.start([&a] { if (auto* app = a.wakeApp->load()) prAppWake(app); });
 #endif
     prAppWake(prStudioWindowApp(window));   // a link that changed before the window opened
     // A window that is not an overlay shows from the start: it asks the owner now.
@@ -930,13 +942,18 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     }
     a.host.keepTerminals();
     a.host.keepComposers();     // the last keys typed before a quit
+#if NEXUS_MACOS
+    stopForwarding(a.keyForward);
+    a.keyForward = nullptr;
+#endif
 #if defined(__APPLE__)
     a.reload.stop();
 #endif
-    a.wakeApp = nullptr;
+    *a.wakeApp = nullptr;
     a.window = nullptr;
     a.view.paste = nullptr;
     a.view.dropFiles = nullptr;
+    a.view.dropText = nullptr;
     a.view.openLink = nullptr;
     a.host.signIn.lost();
     a.host.signIn.openUrl = nullptr;
@@ -1543,16 +1560,18 @@ int nexusClientMain(int argc, char** argv) {
     bool tabGiven = false;
     bool demo = false;
     const char* demoImage = nullptr;    // --demo-image FILE.png: a person's message holding it
+    const char* demoNotice = nullptr;   // --demo-notice FILE: a server's answer (a notice) holding FILE's text
     std::vector<const char*> demoImageAlone;    // --demo-image-alone FILE.png: a person's message holding only it
     std::vector<const char*> demoPending;       // --demo-pending FILE: an attachment waiting above the prompt
     const char* demoHeld = nullptr;             // --demo-held TEXT: a held (queued) message
+    unsigned demoAgents = 0;                    // --demo-agents N: the active AI at work with N agents
     bool demoTerminal = false;
     bool backdrop = false;
     bool windowed = false;
     bool printConfig = false;
     unsigned bench = 0;
     const char* server = nullptr;
-    const char* serverCommand = nullptr;
+    [[maybe_unused]] const char* serverCommand = nullptr;   // used only where the link is built (NEXUS_LINK)
     const char* state = nullptr;
     bool lost = false;
     bool hideShot = false;
@@ -1561,7 +1580,7 @@ int nexusClientMain(int argc, char** argv) {
     bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the menu of the AI's sessions open
     bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question
-    float helpScroll = 0;           // --help-scroll PX: scrolled that far down
+    [[maybe_unused]] float helpScroll = 0;  // --help-scroll PX: scrolled that far down (a screenshot; NEXUS_LINK)
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again
@@ -1616,12 +1635,16 @@ int nexusClientMain(int argc, char** argv) {
             bench = unsigned(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--demo-image") == 0 && i + 1 < argc) {
             demoImage = argv[++i];
+        } else if (std::strcmp(argv[i], "--demo-notice") == 0 && i + 1 < argc) {
+            demoNotice = argv[++i];
         } else if (std::strcmp(argv[i], "--demo-image-alone") == 0 && i + 1 < argc) {
             demoImageAlone.push_back(argv[++i]);
         } else if (std::strcmp(argv[i], "--demo-pending") == 0 && i + 1 < argc) {
             demoPending.push_back(argv[++i]);
         } else if (std::strcmp(argv[i], "--demo-held") == 0 && i + 1 < argc) {
             demoHeld = argv[++i];
+        } else if (std::strcmp(argv[i], "--demo-agents") == 0 && i + 1 < argc) {
+            demoAgents = unsigned(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::strcmp(argv[i], "--demo") == 0) {
             demo = true;
         } else if (std::strcmp(argv[i], "--demo-terminal") == 0) {
@@ -1670,7 +1693,7 @@ int nexusClientMain(int argc, char** argv) {
     }
     if (usage) {
         std::fprintf(stderr, "usage: nexus [--windowed] [--tab N] [--demo] [--demo-terminal] [--demo-image FILE.png] [--demo-image-alone FILE.png] "
-            "[--demo-pending FILE] [--demo-held TEXT] [--screenshot PATH.png "
+            "[--demo-pending FILE] [--demo-held TEXT] [--demo-agents N] [--screenshot PATH.png "
             "[--backdrop] [--locked] [--size WxH] [--state FILE [--lost] [--hide-mode] [--help-sheet [--help-scroll PX]] [--ask-code] [--session-menu] [--archive-ask]]] [--bench FRAMES] [--print-window-config] [--server HOST]\n"
             "             [--server-command WORDS]\n");
         return 2;
@@ -1787,51 +1810,21 @@ int nexusClientMain(int argc, char** argv) {
         else
             std::fprintf(stderr, "nexus: %s\n", machines.error.c_str());
     }
-    // The order the person last left the AI tabs in (tab_order.h), which the server's AIs take as they arrive.
-    // The stores of what the window keeps across launches are each a file in its home, which a screenshot of a state
-    // file never reads. They are read here, before the window shows, and written by the writer's thread, so that no
-    // frame waits on the disk; the writer makes every waiting write before nexus exits.
+    // What the window keeps across launches (client_home_keep.h): the AIs' order, the layout, the selected tab, the
+    // terminals, the text scale, hide mode, and the server's kept drafts and held messages, each a file in its home,
+    // which a screenshot of a state file never reads. They are read here, before the window shows, and written by the
+    // writer's thread, so that no frame waits on the disk; the writer makes every waiting write before nexus exits.
     static StoreWriter writer;
-    static TabOrderStore order;
-    static TabOrderStore terminalStore;
-    static TabOrderStore selection;
-    static TabOrderStore scale;
-    static TabOrderStore hideStore;
-    static KeptDraftsStore keptDrafts;
-    static ComposerStore composerStore;
-    std::vector<std::string> savedOrder;
-    sync::KeptDrafts kept;
-    bool keptReadable = false;
-    std::map<std::string, Composer> composers;
-    bool composersReadable = false;
+    static ClientHome clientHomeKept;
+    const bool live = shot == nullptr;
     if (!fromState) {
-        order = writer.wrap(fileTabOrderStore());
-        terminalStore = writer.wrap(fileTerminalsStore());
-        selection = writer.wrap(fileSelectedTabStore());
-        scale = writer.wrap(fileTextScaleStore());
-        hideStore = writer.wrap(fileHideModeStore());
-        keptDrafts = writer.wrap(fileKeptDraftsStore());
-        composerStore = writer.wrap(fileComposerStore());
-        std::string orderWarning;
-        savedOrder = loadTabOrderNames(order, &orderWarning);
-        if (!orderWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", orderWarning.c_str());
-        // The drafts kept for this window's server only: a draft goes back to an AI of that name on that server.
-        if (server != nullptr && keptServer(server)) {
-            std::string keptWarning;
-            kept = loadKeptDrafts(keptDrafts, server, &keptReadable, &keptWarning);
-            if (!keptWarning.empty())
-                std::fprintf(stderr, "nexus: %s\n", keptWarning.c_str());
-            // Every AI tab's held message and draft as the last window on this server left them (tab_order.h
-            // ComposerKeeper), given back as each AI's tab arrives.
-            std::string composerWarning;
-            composers = loadComposers(composerStore, server, &composersReadable, &composerWarning);
-            if (!composerWarning.empty())
-                std::fprintf(stderr, "nexus: %s\n", composerWarning.c_str());
-        } else if (server != nullptr) {
-            std::fprintf(stderr, "nexus: the server \"%s\" holds a space or a control character, so the drafts of "
-                "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
-        }
+        clientHomeKept.openStores(writer, home);
+        ClientHomeRead what;
+        what.layout = live;
+        what.tabGiven = tabGiven;
+        what.terminals = live;
+        if (server != nullptr) what.server = server;
+        for (const std::string& line : clientHomeKept.read(what)) std::fprintf(stderr, "nexus: %s\n", line.c_str());
     }
     // What the window being restarted showed (client_restart.h): its drafts are given back with the kept ones (once
     // each), and the file goes once read.
@@ -1841,7 +1834,7 @@ int nexusClientMain(int argc, char** argv) {
         std::string text, why;
         RestartState saved;
         if (fileTabOrderStore(path).read(&text, &why) && parseRestartState(text, &saved, &why)) {
-            carryRestartDrafts(&kept, saved.drafts);
+            carryRestartDrafts(&clientHomeKept.keptDrafts(), saved.drafts);
             restored = std::move(saved);
         } else if (!why.empty()) {
             std::fprintf(stderr, "nexus: %s could not be restored (%s)\n", path.c_str(), why.c_str());
@@ -1861,39 +1854,19 @@ int nexusClientMain(int argc, char** argv) {
         if (!tabGiven) tab = model.active() + 1;
     }
 #endif
-    const bool live = shot == nullptr;
-    TabOrderStore layoutStore;
-    SavedLayout savedLayout;
-    bool haveLayout = false;
-    bool layoutReadable = true;
-    if (live) {
-        layoutStore = writer.wrap(fileLayoutStore());
-        std::string text, error;
-        if (layoutStore.read(&text, &error)) {
-            haveLayout = parseLayout(text, &savedLayout);
-            if (!haveLayout) error = "unrecognized or malformed layout";
-        }
-        if (!error.empty()) {
-            layoutReadable = false;
-            std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
-                         layoutStore.where.c_str(), error.c_str());
-        }
-    }
-    TabLayout layout(std::move(savedLayout));
-    if (tabGiven) layout.personSelected();
+    // The terminals the window reopens: the saved layout's, or where there is none, the terminals' file's.
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    const bool haveLayout = clientHomeKept.kept().haveLayout;
     if (haveLayout) {
+        TabLayout& layout = clientHomeKept.layout();
         reopen = layout.reopenTerminals(model);
         const auto savedTerminals = std::count_if(layout.saved().tabs.begin(), layout.saved().tabs.end(),
             [](const auto& row) { return row.key.starts_with("terminal:"); });
         if (static_cast<std::size_t>(savedTerminals) > reopen.size())
             std::fprintf(stderr, "nexus: the saved layout contains %zu terminals; reopening the first %zu\n",
                          static_cast<std::size_t>(savedTerminals), reopen.size());
-    } else if (live) {
-        std::string terminalsWarning;
-        for (const std::string& dir : loadTerminals(terminalStore, &terminalsWarning))
-            reopen.emplace_back(model.add_terminal(), dir);
-        if (!terminalsWarning.empty()) std::fprintf(stderr, "nexus: %s\n", terminalsWarning.c_str());
+    } else {
+        for (const std::string& dir : clientHomeKept.kept().terminals) reopen.emplace_back(model.add_terminal(), dir);
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
 #if defined(__linux__)
@@ -1922,16 +1895,15 @@ int nexusClientMain(int argc, char** argv) {
             if (!note.log.empty()) std::fprintf(stderr, "nexus: %s\n", note.log.c_str());
             if (!note.transcript.empty()) a.view.problem = note.transcript;
         }
-        a.host.layout = std::move(layout);
-        a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
-        a.view.restoreTabLayout = [&a] {
-            if (!a.view.windowApp.layoutGeneration) return;
-            a.host.groupPolicyReady = true;
-            a.host.restoreLayout();
-        };
         a.view.windowApp.update(*a.view.application, "dashboard", {}, false, false, 0, model.tab_count(), {});
         model.set_tab_groups(a.view.windowApp.groups);
         model.select_tab(savedTabPosition(model, SavedTab{}));
+        // The client home kept (client_home_keep.h): the AI strip, the layout, the text scale (the policy's range,
+        // now in) and hide mode, and each change of them, the selected tab, the terminals, the kept drafts and every
+        // AI tab's held message and draft saved as it happens, so a quit of any kind leaves them saved. A screenshot
+        // saves nothing. A saved AI's tab is selected when the server's AIs arrive; until then nothing overwrites it.
+        clientHomeKept.keep(a.host, false);
+        a.reopen = std::move(reopen);
         a.view.restoreTabLayout();
         if (haveLayout && !tabGiven) tab = model.active() + 1;
     }
@@ -1946,15 +1918,7 @@ int nexusClientMain(int argc, char** argv) {
     // selected once the server's AIs arrive (sync/ai_strip.h). A --tab past the tabs there at launch, with a
     // server, is judged once the server's AIs have arrived (below, after the link starts). A screenshot without
     // --tab uses the state file's primary chat when present, or the first tab.
-    SavedTab savedTab;
-    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
-    if (!tabGiven && live && !haveLayout) {
-        std::string selectionWarning;
-        savedTab = loadSavedTab(selection, &selectionWarning, &savedSelection);
-        if (!selectionWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", selectionWarning.c_str());
-        tab = savedTabPosition(model, savedTab) + 1;
-    }
+    if (!tabGiven && live && !haveLayout) tab = savedTabPosition(model, clientHomeKept.kept().savedTab) + 1;
     const bool tabWaits = sync::tabWaitsForAIs(tabGiven, server != nullptr, tab, model.tab_count());
     if ((model.tab_count() != 0 || tabGiven) && !tabWaits) {
         if (tab < 1 || !model.select_tab(tab - 1)) {
@@ -1973,61 +1937,10 @@ int nexusClientMain(int argc, char** argv) {
     // Escape hides the overlay, as the hotkey does; a normal window has nothing to hide.
     if (a.overlay)
         a.view.hide = [&a] { carryOut(a, a.rules.escape(overlayVisible(a))); };
-    // The AIs' order is saved as the person moves a tab, once the server's AIs are in the strip: a move before
-    // them (a terminal's) leaves the saved order as it was.
-    if (!fromState) {
-        a.view.moved = [&a] {
-            a.host.keepTerminals();
-            if (!a.host.strip.taken()) {
-                return;
-            }
-            std::string error;
-            if (!saveTabOrder(order, model, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
-    }
-    // Each change of the selected tab, and of the terminal tabs, is saved as it happens, so a quit of any kind leaves
-    // them saved. A screenshot saves nothing.
-    // A saved AI's tab is selected when the server's AIs arrive; until then nothing overwrites it. The drafts
-    // kept for AIs without a tab are saved as they change, unless their file did not read (tab_order.h).
-    const bool waitForSaved = live && server != nullptr && savedTab.kind == TabKind::AI;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(),
-        std::move(kept));
-    if (tabGiven || (savedSelection && !waitForSaved)) a.host.strip.personSelected();
-    if (live) {
-        a.host.keep = true;
-        a.host.terminalStore = &terminalStore;
-        a.host.selectionStore = &selection;
-        a.host.keptStore = keptReadable ? &keptDrafts : nullptr;
-        a.host.composers = ComposerKeeper(std::move(composers));
-        a.host.composerStore = composersReadable ? &composerStore : nullptr;
-        a.reopen = std::move(reopen);
-        a.view.selected = [&a] { a.host.personSelected(); };
-    }
-    // The text scale the person last chose, applied at the first frame, and each change saved as it is applied. A
-    // screenshot draws at the default scale and saves nothing.
-    if (live) {
-        std::string scaleWarning;
-        a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(), a.view.windowApp.surface.ui.stepsUp(), &scaleWarning,
-            a.view.windowApp.surface.ui.defaultSteps(false));
-        if (!scaleWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", scaleWarning.c_str());
-        a.view.scaled = [&a] {
-            std::string error;
-            if (!saveTextScale(scale, a.look.textSteps, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
-        // Hide mode (Command-H, docs/policy.md "Hide mode"): on unless the person last turned it off, and each change
-        // saved as it is made. A screenshot shows every entry and saves nothing.
-        std::string hideWarning;
-        a.view.hideMode = loadHideMode(hideStore, &hideWarning);
-        if (!hideWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", hideWarning.c_str());
-        a.view.hideModeChanged = [&a] {
-            std::string error;
-            if (!saveHideMode(hideStore, a.view.hideMode, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
+    // A screenshot's strip: the state file's AIs, or the saved order; it keeps nothing.
+    if (!live) {
+        a.host.strip = clientHomeKept.strip();
+        if (tabGiven) a.host.strip.personSelected();
     }
     a.host.hitch = &a.hitch;
     a.restartFrom = std::move(restartFrom);
@@ -2192,10 +2105,8 @@ int nexusClientMain(int argc, char** argv) {
             }
         }
 #endif
-        options.wake = [&a] {
-            if (PrApp* app = a.wakeApp.load())
-                prAppWake(app);
-        };
+        // Held by the link's, the sign-in's and the attachment reads' threads, which may outlive `a` (appWake).
+        options.wake = appWake(a.wakeApp);
         a.host.uploadWake = options.wake;
         a.host.signIn.wake = options.wake;
         // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS,
@@ -2270,6 +2181,13 @@ int nexusClientMain(int argc, char** argv) {
         }
     }
 #endif
+    // --demo-notice FILE: a server's answer holding FILE's text (/agents' table), last in the active AI tab.
+    if (demoNotice != nullptr && model.tab_count() != 0 && model.tab(model.active()).kind == TabKind::AI) {
+        std::ifstream in(demoNotice, std::ios::binary);
+        std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        while (!text.empty() && text.back() == '\n') text.pop_back();
+        model.append(model.active(), Entry{EntryKind::Notice, text});
+    }
     // --demo: sample entries after what the state file holds, in the active tab if it is an AI's.
     if (demo && model.tab_count() != 0 && model.tab(model.active()).kind == TabKind::AI) {
         seedDemo(model, model.active());
@@ -2337,6 +2255,17 @@ int nexusClientMain(int argc, char** argv) {
     if (demoHeld != nullptr) {
         model.set_draft(model.active(), demoHeld);
         model.hold_draft(model.active());
+    }
+    if (demoAgents > 0 && model.tab_count() != 0 && model.tab(model.active()).kind == TabKind::AI) {
+        const std::size_t shown = model.tab(model.active()).id;
+        auto cursor = a.view.cursor;
+        auto agents = a.view.activeAgents;
+        a.view.cursor = [cursor, shown](std::size_t id) {
+            return id == shown ? CursorState::Working : cursor ? cursor(id) : CursorState::None;
+        };
+        a.view.activeAgents = [agents, shown, demoAgents](std::size_t id) {
+            return id == shown ? demoAgents : agents ? agents(id) : 0u;
+        };
     }
     a.bench = bench;
     a.machines = std::move(machines.machines);

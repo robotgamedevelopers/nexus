@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,12 @@ namespace nexus::server {
 
 class AccountFiles : public sync::SecretKeeper {
 public:
-    AccountFiles(store::Fs& fs, std::string accounts) : fs_(fs), accounts_(std::move(accounts)) {}
+    using VaultWriter = std::function<sync::Kept(const std::string& ai, const std::string& account,
+                                               const std::string& name, const sync::SecretValue& value,
+                                               std::string* why)>;
+
+    AccountFiles(store::Fs& fs, std::string accounts, VaultWriter vaultWriter = {})
+        : fs_(fs), accounts_(std::move(accounts)), vaultWriter_(std::move(vaultWriter)) {}
 
     // Failed, with why (a path and the system's error, never the value), when the file could not be written: then the
     // old file, if any, is as it was. Failed too when the account's directory is a symbolic link, not the server's
@@ -25,6 +31,9 @@ public:
     // failed after the rename.
     sync::Kept keep(const std::string& account, const std::string& what, const sync::SecretValue& value,
                     std::string* why) override;
+    bool supportsVault() const override { return static_cast<bool>(vaultWriter_); }
+    sync::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
+                         const sync::SecretValue& value, std::string* why) override;
 
     // The file a value for `account`'s `what` goes to.
     std::string path(const std::string& account, const std::string& what) const;
@@ -39,6 +48,7 @@ public:
 private:
     store::Fs& fs_;
     std::string accounts_;
+    VaultWriter vaultWriter_;
 };
 
 // Whether `name` may be one part of a path under the accounts directory: not empty, not "." or "..", no '/' and no

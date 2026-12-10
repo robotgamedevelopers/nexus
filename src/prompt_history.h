@@ -5,7 +5,7 @@
 // history)", "history is per-AI tab, per-session.").
 //
 // The list is what the window already holds of that session, newest first (promptHistoryOf): the prompts the server
-// still queues, then the person's entries of its transcript, consecutive duplicates once. Nothing is stored or saved.
+// still queues, the person's entries of its transcript, and commands submitted in this window, in order.
 //
 // A browse stands while the prompt holds the entry it recalled, unedited, in the same tab and session; a multi-line entry
 // also needs the caret where the recall left it, at the end. Anything else ends it (an edit, deleting to empty, a send, a
@@ -18,7 +18,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <map>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -41,6 +43,68 @@ inline std::vector<std::string> promptHistoryOf(const Tab& tab) {
         if (it->kind == EntryKind::Person) add(it->text);
     return out;
 }
+
+// A window command can be consumed without a Person entry. Remember only those submissions, at their position
+// in the session. Server entry origins stay stable when older transcript pages arrive. Queued and in-flight
+// prompts precede the command even when their Person entries arrive after the command ran.
+class PromptCommands {
+public:
+    struct Position {
+        std::uint64_t through = 0;
+        std::size_t ahead = 0;
+    };
+    static Position position(const Tab& tab, std::size_t inFlight) {
+        Position at{0, tab.queue.size() + inFlight};
+        for (const auto& e : tab.transcript) {
+            if (e.kind != EntryKind::Person) continue;
+            if (e.origin) at.through = e.origin;
+            else ++at.ahead;
+        }
+        return at;
+    }
+    void add(std::size_t tab, std::uint64_t session, Position at, std::string text, std::string echo = {}) {
+        if (!session || text.empty()) return;
+        auto& list = commands_[{tab, session}];
+        if (!list.empty() && list.back().at.through == at.through && list.back().at.ahead == at.ahead &&
+                list.back().text == text) return;
+        list.push_back({at, std::move(text), std::move(echo)});
+    }
+    std::vector<std::string> entries(const Tab& tab, std::uint64_t session) const {
+        const auto it = commands_.find({tab.id, session});
+        if (it == commands_.end()) return promptHistoryOf(tab);
+        std::vector<std::uint64_t> origins;
+        std::vector<std::string_view> messages;
+        for (const auto& e : tab.transcript) {
+            if (e.kind != EntryKind::Person) continue;
+            messages.push_back(e.text);
+            if (e.origin) origins.push_back(e.origin);
+        }
+        for (const auto& queued : tab.queue) messages.push_back(queued);
+        std::multimap<std::size_t, std::string_view> before;
+        for (const auto& command : it->second) {
+            const auto seen = std::upper_bound(origins.begin(), origins.end(), command.at.through) - origins.begin();
+            const auto index = std::min(messages.size(), std::size_t(seen) + command.at.ahead);
+            before.emplace(index, command.text);
+            // A goal set appears in the transcript as the goal text alone. Recall what the person actually entered.
+            if (!command.echo.empty() && index < messages.size() && messages[index] == command.echo) messages[index] = {};
+        }
+        std::vector<std::string> out;
+        const auto add = [&](std::string_view text) {
+            if (!text.empty() && (out.empty() || out.back() != text)) out.emplace_back(text);
+        };
+        auto cmd = before.rbegin();
+        for (auto n = messages.size();; --n) {
+            while (cmd != before.rend() && cmd->first == n) add((cmd++)->second);
+            if (n == 0) break;
+            add(messages[n - 1]);
+        }
+        return out;
+    }
+
+private:
+    struct Command { Position at; std::string text, echo; };
+    std::map<std::pair<std::size_t, std::uint64_t>, std::vector<Command>> commands_;
+};
 
 class PromptHistory {
 public:

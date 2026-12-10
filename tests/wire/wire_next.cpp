@@ -287,6 +287,7 @@ ReadHello nextReadHello(const Bytes& bytes) {
     if (h != nullptr) {
         out.proto = h->proto;
         out.minPeer = h->min_peer;
+        out.version = textOf(h->version);
         out.buildPresent = TableStringAt(h->build).data != nullptr;
     }
     return out;

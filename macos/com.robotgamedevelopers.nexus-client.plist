@@ -4,6 +4,8 @@
 <dict>
     <key>Label</key>
     <string>com.robotgamedevelopers.nexus-client</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <string>com.robotgamedevelopers.nexus</string>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
     <!-- Give the interactive client priority over background builds. Editable deployment policy. -->

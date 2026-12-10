@@ -13,8 +13,11 @@
 // becomes the tab's move, as a drag of a tab always was; the first movement past the threshold decides, and once it
 // went down onto the menu the press is the menu's until the lift. Nothing here changes how the tab is drawn.
 //
-// Command-Up and Command-Down open the same menu from the keyboard, the shown session lit, and move the light one row a
-// press, wrapping at the ends; the shown session does not change while the light moves. Enter shows the lit session and
+// Command-Up and Command-Down open the same menu from the keyboard with the light already one step from the shown
+// session (Down the next, Up the previous), and move the light one row a press, wrapping at the ends; the shown session
+// keeps its mark and does not change while the light moves (Glenn, 2026-12-05: "when I go cmd-up or cmd-down, let's add
+// wrapping around, and always go +1 or -1 from the current session. This way if i have two sessions, I save a
+// keypress, just go up (or down), then enter and it switches always see"; "The tick stays on the current session."). Enter shows the lit session and
 // closes the menu; Escape closes it and leaves everything as it was (Glenn, 2026-12-04: "OK cmd-up/down should show the
 // menu under the AI, and select it there, so i know which session i'm using", "i then press enter to select", "or esc
 // to abort", "i want the up/down to wrap around, not clamp on sessions"). Plain Up and Down move the light too. An open
@@ -84,8 +87,8 @@ public:
     float originY() const { return oy_; }
     void setThreshold(float t) { threshold_ = t; }
     // Whether Up and Down (and Command-Up/Down) wrap at the ends of the rows: ui_flags session_menu_wrap_sessions, read
-    // each frame, shipped false (Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe
-    // it should not wrap. yes.").
+    // each frame, shipped true (Glenn, 2026-12-05: "let's add wrapping around"; before, 2026-12-04, false: "maybe it
+    // should not wrap. yes.").
     void setWrap(bool wrap) { wrap_ = wrap; }
 
     // A press. `onActiveAnchor`: one click (not the second of a double-click) on the selected AI's tab, and that AI has
@@ -190,8 +193,9 @@ public:
         return s;
     }
 
-    // Command-Up (`down` false) or Command-Down. Closed, with `count` rows: the menu opens, keyed, the shown row lit (the
-    // top one if none is shown), and nothing is picked. Open: the light moves one row, as Up and Down do. Held,
+    // Command-Up (`down` false) or Command-Down. Closed, with `count` rows: the menu opens, keyed, the row one step from
+    // the shown one lit (Up the row above, Down the row below, wrapping or stopping at the ends as the arrows do), and
+    // nothing is picked. Open: the light moves one row, as Up and Down do. Held,
     // or a tab's move: nothing.
     Step command(bool down, std::size_t count, std::optional<std::size_t> shown) {
         Step s;
@@ -204,7 +208,11 @@ public:
         phase_ = Phase::Open;
         keyed_ = true;
         decided_ = false;
-        hovered_ = shown && *shown < count ? *shown : 0;
+        // The light starts one step from the shown session, the way the press points (Glenn, 2026-12-05: "always go +1
+        // or -1 from the current session"), so with two sessions Command-Down (or Up) and Enter switches; the shown
+        // session keeps its mark. One row: that row. None shown: the top going down, the bottom going up.
+        hovered_ = shown && *shown < count ? shown : std::nullopt;
+        hovered_ = wrap(down, count);
         s.opened = s.consumed = true;
         return s;
     }

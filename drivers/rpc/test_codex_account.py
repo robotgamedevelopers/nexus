@@ -194,9 +194,9 @@ class Accounts(unittest.TestCase):
         listed = {tool["name"] for tool in listed_tools(
             health=True, shell=True, broker={"ai": "a"}, toolkit_path="/t", reserve=("/r",), fleet_config=("/c",), sprint=("/s",),
             vault=("/v",), cairn=("/c",), roadmap="/m", nova="/n", sandbox="/w", query_bus=object(),
-            native_send=object(), ask_secret=object(), source={"source": "/s"}, house=object())} | {tool["name"] for tool in listed_tools(sender="a")}
+            native_send=object(), ask_secret=object(), source={"source": "/s"}, house=object(), bsky=object())} | {tool["name"] for tool in listed_tools(sender="a")}
         listed.discard(SHELL["name"])
-        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh", "nexus_ask_secret"):
+        for name in ("nexus_sprint", "nexus_registry", "nexus_fleet", "nexus_github", "nexus_ssh", "nexus_ask_secret", "nexus_bsky"):
             self.assertIn(name, listed)
         with tempfile.TemporaryDirectory() as tmp, mock.patch("nexus_rpc.codex_account.SUPPORTS_LIMIT", True), \
                 mock.patch.dict(os.environ, {"HOME": tmp}):

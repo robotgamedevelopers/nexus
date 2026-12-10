@@ -1,0 +1,10 @@
+{
+  "about": "How every harness's git gets the push guard (docs/security.md, 'The push guard'): the launcher (nexus_policy ai-driver) gives each driver core.hooksPath among its GIT_CONFIG pairs, and the driver puts it in the environment of the AI's git, walled or admin, with the guard's directory readable in the wall. drivers/rpc/test_push_guard_cases.py answers every harness but claude, drivers/claude/test/unit/push-guard-cases.test.ts answers claude; each fails if a harness of the driver is missing here or does not carry the guard.",
+  "harnesses": {
+    "claude": {"walled": "the driver's environment reaches Claude's commands through the git hardening and the credential scrub; the limited wall reads the guard's directory", "admin": "the driver's environment reaches Claude's commands whole"},
+    "codex": {"walled": "shell_environment_policy.set names the guard after the grant's settings; the profile reads the guard's directory", "admin": "shell_environment_policy.set names the launcher's git settings again, since Codex's shell drops GIT_CONFIG_KEY_0 by default"},
+    "grok": {"walled": "project_shell: guarded() adds it to the shell's environment and reads its directory", "admin": "project_shell with no wall runs in the driver's own environment"},
+    "antigravity": {"walled": "project_shell: guarded() adds it to the shell's environment and reads its directory", "admin": "project_shell with no wall runs in the driver's own environment"},
+    "muse": {"walled": "project_shell: guarded() adds it to the shell's environment and reads its directory", "admin": "project_shell with no wall runs in the driver's own environment"}
+  }
+}

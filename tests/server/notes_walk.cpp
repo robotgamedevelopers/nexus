@@ -1,6 +1,6 @@
 // The notes' trace walk (models/NotesTrace.tla): a seeded random walk of wakes and the board's take, each step decided
-// by the server's own code (src/sync/notes.h postWake, cancelWake, dueWakes, wakeStep, removeWake, takeNote, noteFor,
-// encodeNotes and decodeNotes, as Hub::deliverNote, Drivers::serveWakes, Drivers::notesQuery and server/note_store.h
+// by the server's own code (src/sync/notes.h postWake, cancelWake, dueWakes, wakeStep, removeWake, batchId,
+// receiptNames, takeNote, noteFor, encodeNotes and decodeNotes, as Hub::deliverNote, Drivers::serveWakes, Drivers::notesQuery and server/note_store.h
 // call them), written as NotesTraceData.tla for TLC to check against models/Notes.tla.
 //
 //   notes_walk <seed> <steps> <out.tla> [--faulty-mid_turn | --faulty-fires_twice | --faulty-lost | --faulty-double_take]
@@ -331,7 +331,9 @@ int main(int argc, char** argv) {
         const Notes inFile = *decodeNotes(file);
         const Notes& seen = up ? mem : inFile;
         std::set<int> rs;
-        for (const auto& [id, k] : model) if (receipts.contains(id)) rs.insert(k);
+        for (const auto& [id, k] : model)
+            for (const std::string& receipt : receipts)
+                if (receiptNames(receipt, id)) rs.insert(k);
         std::ostringstream r;
         r << "[up |-> " << flag(up) << ", turn |-> [a |-> " << flag(turn["ada"]) << ", b |-> " << flag(turn["bo"])
           << "], to |-> <<";
@@ -398,10 +400,35 @@ int main(int argc, char** argv) {
         } else if (r < 13) {
             // A pass over the first due wake (Hub::deliverNote).
             const std::vector<Wake> due = dueWakes(mem, now);
-            if (!due.empty()) {
+            const auto receipted = [&](const std::string& id) {
+                if (fault == "fires_twice") return false;
+                for (const std::string& receipt : receipts)
+                    if (receiptNames(receipt, id)) return true;
+                return false;
+            };
+            // Or, half the time, over every due wake to its recipient not yet given: two or more, overdue, go as one
+            // turn with one receipt naming each (Drivers::serveWakes, sync::batchId; Notes.tla DeliverOverdue).
+            std::vector<Wake> batch;
+            if (!due.empty() && rng.below(2) == 0)
+                for (const Wake& w : due)
+                    if (w.to == due[0].to && !receipted(w.id)) batch.push_back(w);
+            if (batch.size() >= 2) {
+                const std::string to = batch[0].to;
+                if (fault == "mid_turn" || !turn[to]) {
+                    for (const Wake& w : batch) {
+                        removeWake(mem, w.id);
+                        ++fired[model.at(w.id)];
+                    }
+                    receipts.insert(batchId(batch));
+                    mid = mid || turn[to];
+                    turn[to] = true;
+                    delivered += static_cast<int>(batch.size());
+                    unsaved = true;
+                }
+            } else if (!due.empty()) {
                 const Wake& w = due[0];
                 const bool busy = fault == "mid_turn" ? false : turn[w.to];
-                const bool done = fault == "fires_twice" ? false : receipts.contains(w.id);
+                const bool done = receipted(w.id);
                 switch (wakeStep(busy, done)) {
                 case WakeStep::Wait:
                     break;

@@ -203,6 +203,14 @@ class Check(unittest.TestCase):
                 self.assertIn(json.dumps(str(git)) + '="write"', filesystem)
                 self.assertIn(json.dumps(str(git / "hooks")) + '="read"', filesystem)
                 self.assertIn(json.dumps(str(git / "config")) + '="read"', filesystem)
+                self.assertIn(json.dumps(str(git / "commondir")) + '="read"', filesystem)
+                self.assertIn(json.dumps(str(workspace.resolve() / ".mcp.json")) + '="read"', filesystem)
+                self.assertIn(json.dumps(str(workspace.resolve() / ".claude")) + '="read"', filesystem)
+            empty_ws = Path(root) / "empty-work"
+            empty_ws.mkdir()
+            _, empty_profile, _ = codex_account.permission_settings(Path(root) / "account", empty_ws)
+            for rel in (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"):
+                self.assertIn(json.dumps(str(empty_ws.resolve() / rel)) + '="read"', empty_profile[1])
             command = codex_account.commit_probe_command("/bin/codex", Path(root) / "account", workspace)
             self.assertEqual(command[:2], ["/bin/codex", "sandbox"])
             self.assertEqual(command[-3:], ["/bin/sh", "-c", codex_account.COMMIT_PROBE])

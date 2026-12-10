@@ -8,14 +8,15 @@ import logging
 import subprocess
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, walled
-from .catalog import acp_catalog, discover, save
+from .catalog import acp_models, catalog_root, discover, generation, listed_catalog, save, session_catalog
 from .driver import Rpc
 
 
-async def account_catalog(provider, binary, home):
+async def account_catalog(provider, binary, home, *, directory=None):
     module = importlib.import_module(f".{provider}_account", __package__)
     room = home / "room"
     command = await asyncio.to_thread(module.chat_command, binary, home, str(room))
@@ -32,16 +33,22 @@ async def account_catalog(provider, binary, home):
                 init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
                 if provider == "grok" and any(a.get("id") == "cached_token" for a in init.get("authMethods", [])):
                     await rpc.call("authenticate", {"methodId":"cached_token", "_meta":{"headless":True}})
+                captured = generation(directory)
+                observed_at = time.time()
                 result = await rpc.call("session/new", {"cwd":str(room), "mcpServers":[]})
                 efforts = None
                 if provider == "antigravity":
-                    from .backends import acp_efforts
-                    efforts, _ = await acp_efforts(rpc, result["sessionId"], result.get("configOptions", []))
-                return acp_catalog(provider, result, efforts)
+                    from .backends import account_efforts
+                    efforts, _ = await account_efforts(rpc, result["sessionId"], result.get("configOptions", []), home, force=True, captured=captured, directory=directory)
+                models = acp_models(result, efforts, getattr(rpc, "_acp_default_efforts", None))
+                if models:
+                    return await session_catalog(provider, home.name, None, directory=directory,
+                                                 captured=captured, observed=models, observed_at=observed_at, force=True)
+                return None
             else:
                 await rpc.call("initialize", {"clientInfo":{"name":"nexus","version":"1"}, "capabilities":{"experimentalApi":True}})
                 await rpc.notify("initialized", {})
-                return await discover(rpc, provider)
+                return await session_catalog(provider, home.name, lambda: listed_catalog(rpc, provider), directory=directory, force=True)
     finally:
         if proc.returncode is None:
             proc.kill()
@@ -59,7 +66,7 @@ def after_login(provider, binary, home):
         logging.warning("%s discovery unavailable after sign-in; the next turn retries", provider)
 
 
-async def refresh(provider, binary):
+async def refresh(provider, binary, *, directory=None):
     with tempfile.TemporaryDirectory(prefix="nexus-discovery-") as home:
         env = {"HOME": home, "PATH": os.defpath, "LANG": "en_US.UTF-8", "CODEX_HOME": home,
                "CLAUDE_CONFIG_DIR": home, "XDG_CONFIG_HOME": home}
@@ -83,14 +90,13 @@ async def refresh(provider, binary):
                             rows = response.get("response", {}).get("models", [])
                             if not rows:
                                 raise ValueError("Claude did not advertise its models")
-                            save(provider, [(r["value"], r.get("supportedEffortLevels"), r["value"] == "default") for r in rows])
-                            return
+                            return save(provider, [(r["value"], r.get("supportedEffortLevels"), r["value"] == "default") for r in rows], directory=directory)
                     raise ValueError("Claude closed the discovery stream")
                 rpc = Rpc(proc)
                 await rpc.call("initialize", {"clientInfo": {"name": "nexus", "version": "1"},
                                               "capabilities": {"experimentalApi": True}})
                 await rpc.notify("initialized", {})
-                await discover(rpc, provider)
+                return await discover(rpc, provider, directory=directory)
         finally:
             if proc.returncode is None:
                 proc.kill()
@@ -102,32 +108,48 @@ async def refresh(provider, binary):
 SIGNED_IN = ("grok", "antigravity")
 
 
+def _read_bytes_or_none(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("codex", "claude", "muse", *SIGNED_IN))
     parser.add_argument("binary", type=Path)
     parser.add_argument("--account", help="the signed-in account whose session lists the models "
                         "(grok and antigravity need one; the others take none)")
+    parser.add_argument("--catalog-dir", type=Path, default=catalog_root(),
+                        help="directory used by the running server's model picker")
     args = parser.parse_args(argv)
+    catalog = args.catalog_dir / (args.provider + ".json")
+    before = _read_bytes_or_none(catalog)
     binary = args.binary.resolve(strict=True)
     if args.provider not in SIGNED_IN:
         if args.account:
             parser.error(f"{args.provider} lists its models with no login: leave out --account")
-        asyncio.run(refresh(args.provider, binary))
-        return 0
-    if not args.account:
-        parser.error(f"{args.provider} lists its models only to a signed-in session: name its account with --account")
-    try:
-        home = home_for(args.provider, args.account)
-        signed_in = enrolled(home, args.provider)
-    except FileNotFoundError:
-        signed_in = None
-    except ValueError as exc:
-        parser.error(f"the {args.provider} account {args.account}: {exc}")
-    if not signed_in:
-        parser.error(f"the {args.provider} account {args.account} is not signed in: sign it in from the Nexus window")
-    if asyncio.run(account_catalog(args.provider, binary, home)) is None:
-        raise SystemExit(f"{args.provider} listed no models, so its catalog was not written")
+        if not asyncio.run(refresh(args.provider, binary, directory=args.catalog_dir)):
+            raise SystemExit(f"{args.provider} listed no models, so its catalog was not written")
+    else:
+        if not args.account:
+            parser.error(f"{args.provider} lists its models only to a signed-in session: name its account with --account")
+        try:
+            home = home_for(args.provider, args.account)
+            signed_in = enrolled(home, args.provider)
+        except FileNotFoundError:
+            signed_in = None
+        except ValueError as exc:
+            parser.error(f"the {args.provider} account {args.account}: {exc}")
+        if not signed_in:
+            parser.error(f"the {args.provider} account {args.account} is not signed in: sign it in from the Nexus window")
+        if asyncio.run(account_catalog(args.provider, binary, home, directory=args.catalog_dir)) is None:
+            raise SystemExit(f"{args.provider} listed no models, so its catalog was not written")
+    after = _read_bytes_or_none(catalog)
+    if after is None:
+        raise SystemExit(f"{args.provider} catalog was not written")
+    print("Model list is current." if after == before else "Model list updated.")
     return 0
 
 

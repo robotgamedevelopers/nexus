@@ -13,14 +13,14 @@ import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {ToolListChangedNotificationSchema} from '@modelcontextprotocol/sdk/types.js';
 
 import {secretMcpServer, type HarnessStart} from '../../src/driver.js';
-import {houseFields, sourceCall, type HouseBinding} from '../../src/house.js';
+import {houseFields, kDiscordCrossAiRefusal, sourceCall, type HouseBinding} from '../../src/house.js';
 import {decodeServerLine, type DriverMessage} from '../../src/protocol.js';
 import {line, settle, started, type TestHost} from './host.js';
 import {makeSource} from './source-fixture.js';
 import {result} from '../fake-harness.js';
 
-const kNames = ['nexus_source', 'nexus_rough_edge', 'nexus_asked'];
-const kServer = {kind: 'server', features: ['native-bus', 'house'], source: '/b/source', build: '3f2a1b9c', version: '0.2.17'};
+const kNames = ['nexus_source', 'nexus_rough_edge', 'nexus_asked', 'nexus_ui', 'nexus_version', 'nexus_discord'];
+const kServer = {kind: 'server', features: ['native-bus', 'house', 'ui', 'version', 'discord'], source: '/b/source', build: '3f2a1b9c', version: '0.2.17'};
 
 function house(start: HarnessStart): HouseBinding {
     assert.ok(start.house);
@@ -53,7 +53,7 @@ void test('the house tools are offered only once the server line names them', as
         assert.deepEqual(await mcp.offered(), []);
         driver.feed(line(kServer));
         await settle();
-        assert.deepEqual(await mcp.offered(), ['nexus_asked', 'nexus_rough_edge', 'nexus_source']);
+        assert.deepEqual(await mcp.offered(), ['nexus_asked', 'nexus_discord', 'nexus_rough_edge', 'nexus_source', 'nexus_ui', 'nexus_version']);
         assert.ok(mcp.changed() > 0, 'Claude is told its tool list changed');
     } finally {
         await mcp.close();
@@ -62,6 +62,10 @@ void test('the house tools are offered only once the server line names them', as
         [{kind: 'server', features: ['native-bus']}, []],
         [{kind: 'server', features: [], source: '/b/source'}, ['nexus_source']],
         [{kind: 'server', features: ['house']}, ['nexus_asked', 'nexus_rough_edge']],
+        // nexus_ui (docs/ui-configuration.md): offered when the server names "ui", whatever else it keeps.
+        [{kind: 'server', features: ['ui']}, ['nexus_ui']],
+        [{kind: 'server', features: ['version']}, ['nexus_version']],
+        [{kind: 'server', features: ['discord']}, ['nexus_discord']],
     ] as const) {
         const other = await started();
         other.driver.feed(line(server));
@@ -101,6 +105,16 @@ void test('a house call writes one house line naming the last turn and a nonce, 
             ['nexus_asked', {action: 'show'}, {action: 'asked'}],
             ['nexus_asked', {action: 'answer', round: '2026-12-01', good: 'yes', comfortable: 'mostly', love: 'not yet'},
                 {action: 'answer', round: '2026-12-01', good: 'yes', comfortable: 'mostly', love: 'not yet'}],
+            ['nexus_ui', {action: 'set', key: 'ui_colors.clock_ink', value: '"#ffcc00"', who: 'sam'},
+                {action: 'ui', verb: 'set', key: 'ui_colors.clock_ink', value: '"#ffcc00"', who: 'sam'}],
+            ['nexus_ui', {action: 'undo', who: 'sam'}, {action: 'ui', verb: 'undo', who: 'sam'}],
+            ['nexus_version', {}, {action: 'version'}],
+            ['nexus_discord', {action: 'guilds'}, {action: 'discord', verb: 'guilds'}],
+            ['nexus_discord', {action: 'channels', guild_id: '100'}, {action: 'discord', verb: 'channels', guild_id: '100'}],
+            ['nexus_discord', {action: 'read', channel_id: '200', limit: 10}, {action: 'discord', verb: 'read', channel_id: '200', limit: 10}],
+            ['nexus_discord', {action: 'send', channel_id: '200', text: 'hello'}, {action: 'discord', verb: 'send', channel_id: '200', text: 'hello'}],
+            ['nexus_discord', {action: 'reply', channel_id: '200', message_id: '301', text: 'ack'}, {action: 'discord', verb: 'reply', channel_id: '200', message_id: '301', text: 'ack'}],
+            ['nexus_discord', {action: 'react', channel_id: '200', message_id: '301', emoji: '👍'}, {action: 'discord', verb: 'react', channel_id: '200', message_id: '301', emoji: '👍'}],
         ] as const) {
             const pending = mcp.client.callTool({name, arguments: args});
             await settle();
@@ -140,6 +154,13 @@ void test('a house call is refused before any turn and on a server without house
     await settle();
     const without = await house(other.host.harness.start).call({action: 'edges'});
     assert.match(without.error, /does not keep/u);
+    // nexus_ui on a server that did not name "ui" (a program with no window): refused, nothing written.
+    const noUi = await house(other.host.harness.start).call({action: 'ui', verb: 'show'});
+    assert.match(noUi.error, /does not offer nexus_ui/u);
+    const noVersion = await house(other.host.harness.start).call({action: 'version'});
+    assert.match(noVersion.error, /does not offer nexus_version/u);
+    const noDiscord = await house(other.host.harness.start).call({action: 'discord', verb: 'guilds'});
+    assert.match(noDiscord.error, /does not offer nexus_discord/u);
     assert.equal(houseLine(other.host), undefined);
 });
 
@@ -158,6 +179,25 @@ void test('sizes and fields are checked before anything is sent', async () => {
         ['nexus_asked', {action: 'answer', round: '2026-12-01'}, 'An answer needs at least one of good, comfortable and love.'],
         ['nexus_asked', {}, 'Unknown action "": use show or answer.'],
         ['nexus_asked', {action: 'answer', round: '2026-12-01', good: 3}, 'good is text.'],
+        ['nexus_ui', {action: 'edit'}, 'Unknown action "edit": use show, set, unset, undo or history.'],
+        ['nexus_ui', {action: 'set', key: 'x'.repeat(257)}, 'key is 257 bytes; at most 256.'],
+        ['nexus_ui', {action: 'set', key: 'a', value: 3}, 'value is text.'],
+        ['nexus_ui', {action: 'show', ai: 'other'}, 'Unknown field "ai".'],
+        ['nexus_version', {ai: 'other'}, 'Unknown field "ai".'],
+        ['nexus_discord', {action: 'guilds', ai: 'stella'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'read', channel_id: '200', secret: 'DISCORD_STELLA_BOT'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'guilds', account: 'stella'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'guilds', credential: 'DISCORD_STELLA_BOT'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'guilds', token: 'xyz'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'guilds', bot: 'stella-bot'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'guilds', as: 'stella'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'guilds', from: 'stella'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'read', channel_id: 'DISCORD_ROWAN_BOT'}, kDiscordCrossAiRefusal],
+        ['nexus_discord', {action: 'bogus'}, 'Unknown action "bogus": use guilds, channels, read, send, reply or react.'],
+        ['nexus_discord', {action: 'channels', guild_id: 'abc'}, 'channels requires guild_id as a Discord snowflake (1 to 22 digits).'],
+        ['nexus_discord', {action: 'read', channel_id: '200', limit: 51}, 'limit must be 1 to 50.'],
+        ['nexus_discord', {action: 'send', channel_id: '200', text: 'a'.repeat(2001)}, 'text must be valid UTF-8, 1 to 2000 characters.'],
+        ['nexus_discord', {action: 'react', channel_id: '200', message_id: '301', emoji: 'a b'}, 'emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators.'],
     ];
     for (const [name, args, why] of cases) assert.equal(houseFields(name, args), why, why);
     assert.deepEqual(houseFields('nexus_asked', {action: 'answer', round: '2026-12-08-2', love: 'nearly'}),
@@ -183,7 +223,7 @@ void test('sizes and fields are checked before anything is sent', async () => {
 
 void test('the server line names the source by an absolute path, and its build and version as text', () => {
     const decode = (m: object) => decodeServerLine(Buffer.from(JSON.stringify(m)));
-    assert.deepEqual(decode(kServer), {message: {kind: 'server', features: ['native-bus', 'house'], source: '/b/source',
+    assert.deepEqual(decode(kServer), {message: {kind: 'server', features: ['native-bus', 'house', 'ui', 'version', 'discord'], source: '/b/source',
         build: '3f2a1b9c', version: '0.2.17'}});
     for (const bad of [{source: 'b/source'}, {source: ''}, {source: 3}, {source: '/s', build: 3},
         {source: '/s', version: ['0']}, {build: '3f2a'}]) {
@@ -212,6 +252,22 @@ void test('nexus_source on its own: about without a build, a folder reached by a
         assert.equal(hits.at(-1), '(stopped at 200 matches; narrow the pattern or the path)');
         await unlink(join(root, 'NEXUS-SOURCE'));
         assert.equal(sourceCall({source: root, house: false}, {action: 'about'}).isError, true);
+    } finally {
+        await rm(tmp, {recursive: true, force: true});
+    }
+});
+
+void test('nexus_source grep bounds catastrophic regex backtracking', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'nx-redos-'));
+    try {
+        const root = makeSource(tmp);
+        await writeFile(join(root, 'src', 'redos.txt'), 'a'.repeat(40) + '!\n');
+        const startedAt = Date.now();
+        const res = sourceCall({source: root, house: false}, {action: 'grep', pattern: '(a+)+$', path: 'src/redos.txt'}, 100);
+        const elapsed = Date.now() - startedAt;
+        assert.equal(res.isError, true);
+        assert.match(res.content[0]?.text ?? '', /timed out/u);
+        assert.ok(elapsed < 1000, `expected ReDoS interruption quickly, took ${elapsed} ms`);
     } finally {
         await rm(tmp, {recursive: true, force: true});
     }

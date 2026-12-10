@@ -1,19 +1,22 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
 from . import served
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+import contextvars
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bus_tool, secret_tool, config_tool, house_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
+from . import broker_tools, bsky_tool, bus_tool, secret_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
@@ -23,8 +26,10 @@ from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
-# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): tools.json's timeoutArg, default and ceiling.
-SHELL_SECONDS, SHELL_MAX_SECONDS = served.lever(COMMAND)
+INTERRUPTED_TEXT = broker_tools.INTERRUPTED_TEXT
+# The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): any length, no ceiling; tools.json's timeoutArg
+# default when it names none.
+SHELL_SECONDS = served.lever(COMMAND)[0]
 
 
 def permission(params, session, tools):
@@ -59,6 +64,23 @@ def permission(params, session, tools):
     return {"outcome": "cancelled"}
 
 
+def object_arguments(msg):
+    """`msg` with a tools/call's `arguments` given as a JSON string that parses to an object read as that object, and
+    only that (Emma, 2026-12-08, rough edge 26: Antigravity's nexus-worker sub-agents reach the project tools through
+    call_mcp_tool and often pass its Arguments as a JSON string, which every tool then refused). Any other string, and
+    every other value, is left as it was, so the tool validates it as before and refuses what is no object."""
+    params = msg.get("params") if isinstance(msg, dict) else None
+    if not isinstance(params, dict) or msg.get("method") != "tools/call" or not isinstance(params.get("arguments"), str):
+        return msg
+    try:
+        parsed = json.loads(params["arguments"])
+    except ValueError:
+        return msg
+    if not isinstance(parsed, dict):
+        return msg
+    return {**msg, "params": {**params, "arguments": parsed}}
+
+
 def muse_choice(params, session, tools):
     """The choiceId a Muse `approval/request` gets: allow once for a tool this driver serves to this session (the
     session MCP server is named "nexus", so Muse names its tools mcp__nexus__<tool>), else the choice that rejects."""
@@ -79,9 +101,6 @@ def muse_choice(params, session, tools):
 # The login's private state: never the workspace, and never opened to the shell as a toolchain.
 PROTECTED = (".nexus", ".ssh", ".config", ".codex", ".claude", ".gemini", ".grok", ".local/share", "Library")
 # The PATH a shell gets when the person's own shell startup gives none.
-# The machine's /tmp, which every walled command writes (shell_command). A name so the process wall's functional test can
-# put it beside its stand-in home: a checkout under /tmp would otherwise have the home inside it.
-MACHINE_TMP = Path("/tmp")
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Directories the wall reads without a grant, so a PATH folder in one needs none.
 # An allow-list, the wall's own (tools/sandbox darwinRoots, models/MCProcessWall.tla): never /System, /Library or
@@ -134,6 +153,27 @@ def login_path(shell=None, home=None, timeout=10):
         if os.path.isabs(folder) and "\n" not in folder and folder not in folders:
             folders.append(folder)
     return ":".join(folders)
+
+
+def developer_bin(path, link="/var/db/xcode_select_link", platform=sys.platform):
+    """macOS: `path` with the active developer directory's usr/bin just before /usr/bin (Stella, 2026-12-08: python3 in
+    the default shell printed xcodebuild's FSEvents and DARWIN_USER_CACHE_DIR warnings before the script ran).
+    /usr/bin's python3, git and make are xcrun shims: each turn's tmp starts with no xcrun cache, so the first shim
+    starts xcodebuild to fill it, which the wall denies its watchers and caches. The developer directory's own
+    programs are the ones those shims run, and the wall already reads that directory (nexus-sandbox's developerDir),
+    so this needs no grant and finds nothing on the person's PATH before /usr/bin any differently."""
+    if platform != "darwin":
+        return path
+    try:
+        target = Path(link).parent / os.readlink(link)
+    except OSError:
+        return path
+    folder = target.resolve() / "usr" / "bin"
+    if not folder.is_dir():
+        return path
+    folders = [f for f in path.split(":") if f != str(folder)]
+    at = folders.index("/usr/bin") if "/usr/bin" in folders else len(folders)
+    return ":".join([*folders[:at], str(folder), *folders[at:]])
 
 
 def _under(path, other):
@@ -328,6 +368,8 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     if github:
         reads += [r for r in github["reads"] if r not in reads]
         env.update(github["env"])
+    # After the reads: the wall reads the developer directory already (developer_bin).
+    path = developer_bin(path)
     # nova-reserve's machine directory, written by the shell (shell_command); None when this machine has none.
     return {"path": path, "reads": reads, "env": env, "reserve": reserve(), "writes": writes}
 
@@ -360,7 +402,122 @@ def ssh_stand_ins(folder):
         path.chmod(0o700)
 
 
-def shell_command(wall, root, scratch, command, setup=None):
+PROTECTED_PROJECT_PATHS = (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude")
+PROTECTED_SYMLINK_PATHS = (".git", *PROTECTED_PROJECT_PATHS)
+
+
+def _check_no_protected_symlinks(root):
+    root_path = Path(root)
+    for rel in PROTECTED_SYMLINK_PATHS:
+        target = root_path / rel
+        if target.is_symlink():
+            return rel
+    return None
+
+
+def _open_rel(root_fd, rel):
+    cur = os.dup(root_fd)
+    parts = [p for p in Path(rel).parts if p not in ("", ".")]
+    try:
+        for i, part in enumerate(parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW
+            if i < len(parts) - 1:
+                flags |= os.O_DIRECTORY
+            nxt = os.open(part, flags, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+        return cur
+    except Exception:
+        os.close(cur)
+        raise
+
+
+def _read_tree(root_fd, rel, out):
+    fd = _open_rel(root_fd, rel)
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISLNK(info.st_mode):
+            out[rel] = ("link", stat.S_IMODE(info.st_mode), b"")
+            return
+        if stat.S_ISDIR(info.st_mode):
+            out[rel] = ("dir", stat.S_IMODE(info.st_mode), b"")
+            for name in os.listdir(fd):
+                _read_tree(root_fd, f"{rel}/{name}", out)
+            return
+        if stat.S_ISREG(info.st_mode):
+            with os.fdopen(os.dup(fd), "rb") as stream:
+                data = stream.read(4 * 1024 * 1024 + 1)
+            out[rel] = ("file", stat.S_IMODE(info.st_mode), data)
+            return
+        out[rel] = ("other", info.st_mode, b"")
+    finally:
+        os.close(fd)
+
+
+def _snapshot_protected(root):
+    snap = {}
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for rel in PROTECTED_PROJECT_PATHS:
+            tree = {}
+            try:
+                _read_tree(root_fd, rel, tree)
+                snap[rel] = tree
+            except FileNotFoundError:
+                snap[rel] = None
+    finally:
+        os.close(root_fd)
+    return snap
+
+
+def _remove_rel(root, rel):
+    target = Path(root) / rel
+    if target.is_symlink() or target.is_file():
+        target.unlink(missing_ok=True)
+    elif target.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def _restore_protected(root, rel, want):
+    _remove_rel(root, rel)
+    if want is None:
+        return
+    base = Path(root)
+    for k in sorted(want, key=lambda s: (len(s), s)):
+        kind, mode, data = want[k]
+        target = base / k
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "dir":
+            target.mkdir(parents=True, exist_ok=True)
+            target.chmod(mode)
+        elif kind == "file":
+            target.write_bytes(data)
+            target.chmod(mode)
+
+
+def _verify_and_restore_protected(root, snap):
+    if snap is None:
+        return None
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for rel in PROTECTED_PROJECT_PATHS:
+            cur = {}
+            try:
+                _read_tree(root_fd, rel, cur)
+            except FileNotFoundError:
+                cur = None
+            except OSError:
+                _restore_protected(root, rel, snap[rel])
+                return rel
+            if cur != snap[rel]:
+                _restore_protected(root, rel, snap[rel])
+                return rel
+    finally:
+        os.close(root_fd)
+    return None
+
+
+def shell_command(wall, root, scratch, command, setup=None, platform=sys.platform):
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
     if wall is None:
         # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
@@ -381,39 +538,64 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
-    # The machine's /tmp, as it resolves (/private/tmp on macOS): written, as AGENTS.md has it (the work dir and tmp),
-    # and none of its unix sockets reached, since tmux's and the ssh agent's live there (nexus-sandbox --deny-sockets).
-    tmp = str(MACHINE_TMP.resolve())
-    argv += ["--write", tmp, "--deny-sockets", tmp]
+    if platform == "darwin":
+        for rel in PROTECTED_PROJECT_PATHS:
+            argv += ["--deny-write", str(Path(root) / rel)]
+    # No shared temporary directory: the AI's own tmp (scratch, its TMPDIR) is the only one written, as in every other
+    # harness's wall (owner's security sweep, 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp).
     for name in dict.fromkeys([*caches, *setup["env"]]):
         argv += ["--env", name]
     return [*argv, "--", "/bin/sh", "-c", command], env
 
 
-async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout):
+async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout, platform=sys.platform, preempt=None):
     """One command in the project. `timeout` is the call's own timeoutSeconds (SHELL_SECONDS when None); `limit` makes
     the deadline from it (asyncio.timeout; a test gives one it can fire at once, with no real time)."""
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
         raise ValueError("Supply a nonempty project command")
-    seconds = SHELL_SECONDS if timeout is None else timeout
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 1 <= seconds <= SHELL_MAX_SECONDS:
-        raise ValueError(f"timeoutSeconds is a whole number of seconds from 1 to {SHELL_MAX_SECONDS}.")
+    seconds = served.seconds(timeout, SHELL_SECONDS)
     # The root rule (roots.py): a command that acts on /, ~, /Users, /Volumes, /Library, /System or a directory above
     # the AI's own is refused before it runs, with the rule's words, for the admin with no wall too.
     why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
     if why is not None:
         return {"content": [{"type": "text", "text": why}], "isError": True}
-    argv, env = shell_command(wall, root, scratch, command, setup)
+    if wall is not None:
+        bad_link = _check_no_protected_symlinks(root)
+        if bad_link is not None:
+            return {"content": [{"type": "text", "text": f"Refused: protected path {bad_link} cannot be a symbolic link"}], "isError": True}
+    if preempt is not None and preempt.pending():
+        return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+    snap = _snapshot_protected(root) if (wall is not None and platform != "darwin") else None
+    argv, env = shell_command(wall, root, scratch, command, setup, platform=platform)
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=root, env=env, start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     output = ShellOutput(walled=wall is not None)
     timed_out = False
+    preempted = False
+    async def _drain():
+        while chunk := await proc.stdout.read(32768):
+            output.feed(chunk)
+        await proc.wait()
     try:
-        async with limit(seconds):
-            while chunk := await proc.stdout.read(32768):
-                output.feed(chunk)
-            await proc.wait()
+        async with limit(served.deadline(seconds)):
+            if preempt is None:
+                await _drain()
+            else:
+                drain_task = asyncio.create_task(_drain())
+                wait_task = preempt.wait_task()
+                try:
+                    done, _ = await asyncio.wait([drain_task, wait_task], return_when=asyncio.FIRST_COMPLETED)
+                    if drain_task not in done:
+                        preempted = True
+                        drain_task.cancel()
+                        await asyncio.gather(drain_task, return_exceptions=True)
+                    else:
+                        await drain_task
+                finally:
+                    if not wait_task.done():
+                        wait_task.cancel()
+                        await asyncio.gather(wait_task, return_exceptions=True)
     except TimeoutError:
         timed_out = True
     finally:
@@ -422,14 +604,49 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         except ProcessLookupError:
             pass
         await proc.wait()
+    modified = _verify_and_restore_protected(root, snap) if snap is not None else None
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
+    if modified is not None:
+        return {"content": [{"type": "text", "text": f"Refused: protected path {modified} cannot be modified inside the sandbox"}], "isError": True}
+    if preempted:
+        return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+    # A failure's WALL line goes to a file in the AI's tmp, named in one line, so the error is the result's end
+    # (Aurora, 2026-12-08: "project_shell failures append a ~2 KB WALL read/write path dump").
+    failed = timed_out or proc.returncode != 0
+    note = wall_note(scratch, output.wall_line()) if failed and show else None
+    body = output.text(wall=show and note is None)
+    if note:
+        body += ("\n" if body and not body.endswith("\n") else "") + note
     if timed_out:
-        said = (f"Timed out: the command was stopped, its process group with it, when its timeoutSeconds of {seconds} s "
-                f"ran out. Run it again with a higher timeoutSeconds (up to {SHELL_MAX_SECONDS}) if it needs longer. "
-                f"Its output so far:\n")
-        return {"content": [{"type": "text", "text": said + output.text(wall=show)}], "isError": True}
-    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
+        said = (f"Timed out after {seconds} s (the limit), killed: the command was stopped, its process group with it, "
+                f"when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds if it needs longer (any "
+                f"length; there is no upper limit). Its output so far:\n")
+        return {"content": [{"type": "text", "text": said + body}], "isError": True}
+    first = output.last_lines() if failed else ""
+    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{first}{body}"}],
             "isError": proc.returncode != 0}
+
+
+WALL_FILE = "project_shell-wall-"
+
+
+def wall_note(scratch, line):
+    """The one line a failed call carries in place of the wall's WALL line, which goes whole to a new file in the AI's
+    own tmp (`scratch`, its TMPDIR, which its shell reads); None when there is no line, or the file could not be made
+    (the line then stays in the result, as before). A new file each time (mkstemp: O_EXCL, never through a link the AI
+    left in its tmp)."""
+    if not line:
+        return None
+    try:
+        fd, name = tempfile.mkstemp(dir=scratch, prefix=WALL_FILE, suffix=".txt")
+    except OSError:
+        return None
+    try:
+        with open(fd, "wb") as f:
+            f.write(line if line.endswith(b"\n") else line + b"\n")
+    except OSError:
+        return None
+    return f"[project_shell: the wall's grants (its WALL line, {len(line.rstrip())} bytes) are in {name}: cat it]\n"
 
 
 class WallBanner:
@@ -512,6 +729,24 @@ class ShellOutput:
             self._end_wall()
         return bytes(self._wall or b"")
 
+    LAST_LINES = 8
+    LAST_BYTES = 1024
+
+    def last_lines(self):
+        """A failed command's last lines, first in its result (Aurora, 2026-12-08: "the useful failure line first"), or
+        "" when they are the whole output, which then follows anyway: at most LAST_LINES lines and LAST_BYTES bytes."""
+        if self._walled:
+            self._end_wall()
+        end = bytes(self._tail) if self.total > self.HEAD + self.TAIL else bytes(self._head + self._tail)
+        whole = self.total <= self.HEAD + self.TAIL
+        end = end.rstrip(b"\n")
+        lines = end.split(b"\n")
+        last = b"\n".join(lines[-self.LAST_LINES:])[-self.LAST_BYTES:]
+        if whole and len(last) == len(end):
+            return ""
+        return ("[project_shell: the output's last lines]\n" + last.decode(errors="replace") +
+                "\n[project_shell: the output from its start]\n")
+
     def says(self, markers):
         """Whether the output kept (its head and tail) holds any of `markers`."""
         return any(m in self._head or m in self._tail for m in markers)
@@ -542,7 +777,7 @@ HEALTH_TOOL = served.tool(HEALTH)
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
                  vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
-                 sender=None, ask_secret=None, ledger=None, source=None, house=None):
+                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None):
     """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
     one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
     tools = ([TOOL] if shell else []) + ([HEALTH_TOOL] if health else [])
@@ -579,6 +814,17 @@ def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, r
         tools.append(house_tool.SOURCE_TOOL)
     if house:
         tools += [house_tool.EDGE_TOOL, house_tool.ASKED_TOOL]
+    # nexus_ui (docs/ui-configuration.md): offered when the server line names "ui".
+    if ui:
+        tools.append(house_tool.UI_TOOL)
+    if version:
+        tools.append(house_tool.VERSION_TOOL)
+    if discord:
+        tools.append(house_tool.DISCORD_TOOL)
+    if mail:
+        tools.append(mail_tool.MAIL_TOOL)
+    if bsky:
+        tools.append(bsky_tool.BSKY_TOOL)
     return tools
 
 
@@ -643,6 +889,41 @@ async def next_line(reader):
         return chunk, None
 
 
+# The harness's cancel of the request being answered (MCP notifications/cancelled), set in that request's own task by
+# answer_each: a call the harness gave up (Muse cuts one at 3 minutes) ends as a preempt ends it (Cancellable).
+_CANCELLED = contextvars.ContextVar("nexus_project_cancelled", default=None)
+CANCELLED = "notifications/cancelled"
+
+
+class Cancellable:
+    """The preempt the tools wait on (driver._PreemptHandle, or None), and the harness's cancel of this request: either
+    ends the call's work the same way (shell's process group killed, a nexus_ssh job left running and recorded)."""
+
+    def __init__(self, preempt):
+        self._preempt = preempt
+
+    def pending(self):
+        ev = _CANCELLED.get()
+        return bool(ev is not None and ev.is_set()) or bool(self._preempt is not None and self._preempt.pending())
+
+    def wait_task(self):
+        ev = _CANCELLED.get()
+        base = self._preempt.wait_task() if self._preempt is not None else None
+        if ev is None:
+            return base if base is not None else asyncio.create_task(asyncio.Event().wait())
+
+        async def either():
+            waits = [asyncio.ensure_future(ev.wait()), *([base] if base is not None else [])]
+            try:
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for wait in waits:
+                    if not wait.done():
+                        wait.cancel()
+                await asyncio.gather(*waits, return_exceptions=True)
+        return asyncio.create_task(either())
+
+
 async def answer_each(reader, writer, respond):
     """Serve one harness connection: read its JSON-RPC lines and answer each request (respond(msg, send) -> the
     reply) on `writer`, one line each, whole. `send` writes one message; a notification (no id) is not answered.
@@ -655,13 +936,15 @@ async def answer_each(reader, writer, respond):
     running finish and are answered before the connection closes; a cancelled connection cancels them."""
     lock = asyncio.Lock()
     running = set()
+    cancels = {}    # each request's id: the event its cancel notification sets
 
     async def send(message):
         async with lock:
             writer.write(json.dumps(message).encode() + b"\n")
             await writer.drain()
 
-    async def answer(msg):
+    async def answer(msg, cancelled):
+        _CANCELLED.set(cancelled)
         try:
             reply = await respond(msg, send)
         except Exception as error:  # never a call left unanswered: the harness would wait out its deadline
@@ -703,8 +986,18 @@ async def answer_each(reader, writer, respond):
                 await refuse(None, -32600, "The request is not one JSON-RPC object, so it was not run.")
                 continue
             if "id" not in msg:
+                params = msg.get("params")
+                ident = params.get("requestId") if isinstance(params, dict) else None
+                if msg.get("method") == CANCELLED and isinstance(ident, (int, str)) and ident in cancels:
+                    cancels[ident].set()
                 continue
-            task = asyncio.create_task(answer(msg))
+            ident = msg["id"]
+            cancelled = asyncio.Event()
+            task = asyncio.create_task(answer(msg, cancelled))
+            if isinstance(ident, (int, str)):
+                cancels[ident] = cancelled
+                task.add_done_callback(lambda _, ident=ident, ev=cancelled: cancels.pop(ident, None)
+                                       if cancels.get(ident) is ev else None)
             running.add(task)
             task.add_done_callback(running.discard)
         await asyncio.gather(*running)
@@ -768,14 +1061,40 @@ def keep_room(room, sid):
     os.symlink(room.name, link)
 
 
+@contextmanager
+def room_named_or_removed(room, created):
+    """A room this context made (`created`) that no conversation has named by its end (keep_room: a new conversation
+    that failed before the harness gave its session id) is removed then: no later turn can find it. A named room, and
+    one resumed, stays for its conversation."""
+    try:
+        yield
+    finally:
+        if created:
+            try:
+                named = any(entry.name.startswith("session-") and entry.is_symlink()
+                            and os.readlink(entry.path) == room.name for entry in os.scandir(room.parent))
+            except OSError as error:
+                named = True    # unread: kept, as every room was before
+                print(f"nexus_project: the room {room.name} is kept, its names unread: {type(error).__name__}: {error}",
+                      file=sys.stderr, flush=True)
+            if not named:
+                try:
+                    shutil.rmtree(room)
+                except OSError as error:
+                    print(f"nexus_project: the unnamed room {room.name} could not be removed: {type(error).__name__}: "
+                          f"{error}", file=sys.stderr, flush=True)
+
+
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=(), mcp=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
     (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
     (with_memory). `mcp`: the command the harness starts to reach these tools, when it is not `nc -U` on the socket
     (account_runtime.mcp_spec: nexus-sandbox dial in a Linux wall)."""
+    # A call the harness cancels ends as a preempted one does (Cancellable, answer_each).
+    preempt = Cancellable(preempt)
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.
@@ -805,8 +1124,10 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
     # A conversation's room is kept for its life, and its configuration written again at each turn's start.
-    room = resumed_room(room_base, resume) or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
-    with tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
+    resumed = resumed_room(room_base, resume)
+    room = resumed or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
+    with room_named_or_removed(room, created=resumed is None), \
+            tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
             tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as stand_ins:
         # ssh, scp and sftp in the wall name nexus_ssh (ssh_stand_ins). Beside the account's room, never in it.
@@ -816,11 +1137,15 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             setup = {**setup, "path": f"{stand_ins}:{setup['path']}", "reads": [*setup["reads"], stand_ins]}
         socket =Path(ipc).resolve() / "mcp"
         clients = set()
+        ssh_jobs = {}
 
         async def respond(msg, send):
             reply = {"jsonrpc": "2.0", "id": msg["id"]}
+            msg = object_arguments(msg)
             try:
                 method, params = msg.get("method"), msg.get("params", {})
+                if method == "tools/call" and on_tool_call is not None:
+                    on_tool_call()
                 if method == "initialize":
                     result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                               "serverInfo": {"name": "nexus_project", "version": "1"}}
@@ -831,15 +1156,15 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                         health=bool(health), shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
                         fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
                         nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
-                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house)}
+                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail)}
                 elif method == "tools/call" and ask_secret and params.get("name") == secret_tool.NAME:
                     # The person's secret dialog through the server (secret_tool.Asker); never the value.
                     result = await ask_secret(params.get("arguments"))
                 elif method == "tools/call" and broker and params.get("name") in broker_tools.NAMES:
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
-                    # A copy reads from or lands in the AI's work directory or its tmp (its TMPDIR and /tmp).
+                    # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch, "/tmp"))
+                                                     tmp=(scratch,), ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
@@ -849,7 +1174,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                 elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
                     result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
                 elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
-                    result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
+                    result = await vault_tool.acall(vault, params.get("arguments", {}), set_vault=vault_set)
                 elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
                     result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
                 elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
@@ -862,9 +1187,13 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await nova_tool.call(nova, sandbox, params["name"], params.get("arguments", {}),
                                                   progress_to(send, params), fleet=nova_fleet, work_dir=root)
                 elif method == "tools/call" and root and params.get("name") == COMMAND:
-                    result = await shell(wall, root, scratch, params["arguments"]["command"],
-                                         conversation_setup(setup, home, None if admin else conversation), banner,
-                                         params["arguments"].get("timeoutSeconds"))
+                    try:
+                        result = await shell(wall, root, scratch, params["arguments"]["command"],
+                                             conversation_setup(setup, home, None if admin else conversation), banner,
+                                             params["arguments"].get("timeoutSeconds"), preempt=preempt)
+                    except ValueError as error:
+                        # A timeoutSeconds or a command the shell refused is answered in its own words.
+                        result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
                 elif method == "tools/call" and health and params.get("name") == HEALTH:
                     result = await health()
                 elif method == "tools/call" and ledger and params.get("name") in (bus_tool.OWN, bus_tool.DUTY):
@@ -883,6 +1212,16 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     result = await asyncio.to_thread(house_tool.source_call, source, params.get("arguments"))
                 elif method == "tools/call" and house and params.get("name") in house_tool.HOUSE_NAMES:
                     result = await house(params["name"], params.get("arguments"))
+                elif method == "tools/call" and ui and params.get("name") == house_tool.UI:
+                    result = await ui(params["name"], params.get("arguments"))
+                elif method == "tools/call" and version and params.get("name") == house_tool.VERSION:
+                    result = await version(params["name"], params.get("arguments"))
+                elif method == "tools/call" and discord and params.get("name") == house_tool.DISCORD:
+                    result = await discord(params["name"], params.get("arguments"))
+                elif method == "tools/call" and mail and params.get("name") == mail_tool.MAIL:
+                    result = await mail(params.get("arguments"))
+                elif method == "tools/call" and bsky and params.get("name") == bsky_tool.BSKY:
+                    result = await bsky(params.get("arguments"))
                 elif method == "tools/call" and sender and params.get("name") == bus_tool.TOOL:
                     result = await asyncio.to_thread(bus_tool.respond, sender, msg)
                 else:
@@ -895,8 +1234,16 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     if isinstance(name, str) and name.startswith("nexus_"):
                         result = await asyncio.to_thread(result_cap.cap, name, result, spill)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
-            except (KeyError, TypeError, OSError, ValueError, TimeoutError):
-                reply["error"] = {"code": -32603, "message": "Project tool failed or timed out"}
+            except TimeoutError as error:
+                # A timeout is never worded as a failure (project_shell says its own, with its limit, in shell).
+                # Said with its cause, and logged, as answer_each says a failure.
+                print(f"nexus_project: {msg.get('method')} timed out: {type(error).__name__}: {error}", file=sys.stderr,
+                      flush=True)
+                reply["error"] = {"code": -32603, "message": f"Project tool timed out: {type(error).__name__}: {error}"}
+            except (KeyError, TypeError, OSError, ValueError) as error:
+                print(f"nexus_project: {msg.get('method')} failed: {type(error).__name__}: {error}", file=sys.stderr,
+                      flush=True)
+                reply["error"] = {"code": -32603, "message": f"Project tool failed: {type(error).__name__}: {error}"}
             return reply
 
         async def serve(reader, writer):

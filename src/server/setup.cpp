@@ -70,8 +70,10 @@ bool readFile(const std::string& path, std::string* out) {
     return true;
 }
 
-// Writes `text` to `path` through a file beside it renamed over it, with `mode`. False with why.
-bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why) {
+} // namespace
+
+bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why,
+               const FinishCalls& calls) {
     std::error_code ec;
     fs::create_directories(fs::path(path).parent_path(), ec);
     if (ec) {
@@ -91,20 +93,31 @@ bool writeFile(const std::string& path, const std::string& text, mode_t mode, st
         if (n <= 0) {
             *why = "cannot write " + tmp + ": " + std::strerror(errno);
             ::close(fd);
+            ::unlink(tmp.c_str());
             return false;
         }
         done += static_cast<std::size_t>(n);
     }
-    if (::fchmod(fd, mode) != 0 || ::fsync(fd) != 0 || ::close(fd) != 0) {
+    if (calls.fchmod(fd, mode) != 0 || calls.fsync(fd) != 0) {
         *why = "cannot finish " + tmp + ": " + std::strerror(errno);
+        ::close(fd);
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    if (::close(fd) != 0) {
+        *why = "cannot finish " + tmp + ": " + std::strerror(errno);
+        ::unlink(tmp.c_str());
         return false;
     }
     if (::rename(tmp.c_str(), path.c_str()) != 0) {
         *why = "cannot rename " + tmp + " to " + path + ": " + std::strerror(errno);
+        ::unlink(tmp.c_str());
         return false;
     }
     return true;
 }
+
+namespace {
 
 bool exists(const std::string& path) {
     struct stat st{};
@@ -279,6 +292,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
     if (!o.name.empty()) out += "primary-name " + o.name + "\n";
+    // The installing AI is admin unless the person chose sandboxed (docs/setup.md, "Admin or sandboxed").
+    if (!o.sandboxed) out += "primary-admin\n";
     if (o.harness == accounts::kMockHarness) {
         // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in are verbs of
         // the placed program itself, with no launcher, harness or Python. Its replies name the AI they speak as.
@@ -761,6 +776,16 @@ bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::s
     return true;
 }
 
+bool confirmServing(Ports& ports, ServerSeen* last) {
+    const std::uint64_t until = ports.nowMs() + ports.confirmMs;
+    *last = ports.status();
+    while (!(last->serving && !last->draining) && ports.nowMs() < until) {
+        ports.sleepMs(200);
+        *last = ports.status();
+    }
+    return last->serving && !last->draining;
+}
+
 int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     r = Result{};
     Options o = given;
@@ -1154,6 +1179,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace +
                        runs);
             s.note(tabLine(o));
+            s.note(o.sandboxed ? "you are sandboxed, kept to " + workspace + " (--sandboxed)"
+                               : std::string("you are admin: no sandbox (primary-admin; --sandboxed for the wall)"));
         } else if (had != text) {
             s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
             // A drivers file from before setup named the person's own claude: its lines name none, and the driver then
@@ -1282,6 +1309,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                 "<plist version=\"1.0\">\n<dict>\n"
                 "    <key>Label</key>\n    <string>" + std::string(kClientLabel) + "</string>\n"
+                "    <key>AssociatedBundleIdentifiers</key>\n"
+                "    <string>" + std::string(supervision::kBundleIdentifier) + "</string>\n"
                 "    <key>LimitLoadToSessionType</key>\n    <string>Aqua</string>\n"
                 "    <key>ProcessType</key>\n    <string>Interactive</string>\n"
                 "    <key>RunAtLoad</key>\n    <true/>\n"
@@ -1432,15 +1461,11 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // confirm: SERVING.
     if (!o.dryRun) {
-        const std::uint64_t until = ports.nowMs() + ports.confirmMs;
-        ServerSeen last = ports.status();
-        while (!(last.serving && !last.draining) && ports.nowMs() < until) {
-            ports.sleepMs(200);
-            last = ports.status();
-        }
-        if (!last.serving)
-            return s.fail(kExitFailed, "the server is not serving after " + std::to_string(ports.confirmMs / 1000) +
-                                       " s: " + dir + "/server.log says why");
+        ServerSeen last;
+        if (!confirmServing(ports, &last))
+            return s.fail(kExitFailed, std::string(last.serving ? "the server is still draining" : "the server is not serving") +
+                                       " after " + std::to_string(ports.confirmMs / 1000) + " s: " + dir +
+                                       "/server.log says why");
         s.note("SERVING: build " + (last.build.empty() ? std::string("none") : last.build));
     }
 
@@ -1528,7 +1553,11 @@ namespace {
 Run runReal(const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
     Run out;
     int fds[2] = {-1, -1};
-    if (capture && ::pipe(fds) != 0) return out;
+    if (capture) {
+        if (::pipe(fds) != 0) return out;
+        (void)::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+        (void)::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    }
     const pid_t pid = ::fork();
     if (pid < 0) {
         if (capture) {
@@ -1547,7 +1576,10 @@ Run runReal(const std::vector<std::string>& argv, const std::string& cwd, bool c
             ::dup2(2, 1);
         }
         const int devnull = ::open("/dev/null", O_RDONLY);
-        if (devnull >= 0) ::dup2(devnull, 0);
+        if (devnull >= 0) {
+            ::dup2(devnull, 0);
+            if (devnull > 2) ::close(devnull);
+        }
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) _exit(127);
         std::vector<char*> args;
         for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -1599,10 +1631,14 @@ bool startDetached(const std::string& dir, std::string* why) {
         if (::fork() != 0) _exit(0);
         const int devnull = ::open("/dev/null", O_RDONLY);
         const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
-        if (devnull >= 0) ::dup2(devnull, 0);
+        if (devnull >= 0) {
+            ::dup2(devnull, 0);
+            if (devnull > 2) ::close(devnull);
+        }
         if (out >= 0) {
             ::dup2(out, 1);
             ::dup2(out, 2);
+            if (out > 2) ::close(out);
         }
         ::execl(program.c_str(), program.c_str(), "supervise", "--start", "--dir", dir.c_str(), static_cast<char*>(nullptr));
         _exit(127);
@@ -1694,8 +1730,8 @@ std::string help() {
     // The Mock provider (--harness mock, --auto-sign-in) is for testing nexus itself and is not offered here: an AI
     // installing nexus for a person reads this help, and a person never sees the Mock (docs/mock.md).
     return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
-           "                   [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]\n"
-           "                   [--dir DIR]\n"
+           "                   [--workspace DIR] [--binary PATH] [--window PATH] [--sandboxed] [--no-login-item]\n"
+           "                   [--dry-run] [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
            "  1. check: on macOS, your own desktop session (else exit 3: run it there, or pass --no-login-item);\n"
@@ -1706,7 +1742,8 @@ std::string help() {
            "  4. python: the drivers' launcher environment in DIR/venv (uv, else python3 3.11 or newer)\n"
            "  5. config: DIR/drivers for one AI, the installing harness (default claude) on the account NAME\n"
            "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>); its tab is called --name NAME,\n"
-           "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse)\n"
+           "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse); you are admin\n"
+           "     (no sandbox), or with --sandboxed sandboxed and kept to the workspace, as every AI added later\n"
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
            "     unit (Linux; and the window's, nexus-window.service, in a build with the window, with Alt-` bound in\n"
            "     GNOME to show it), written under HOME and registered, the server's first; --no-login-item\n"
@@ -1747,6 +1784,8 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             o.binary = args[++i];
         } else if (a == "--window" && more) {
             o.window = args[++i];
+        } else if (a == "--sandboxed") {
+            o.sandboxed = true;
         } else if (a == "--no-login-item") {
             o.loginItem = false;
         } else if (a == "--dry-run") {
@@ -1755,7 +1794,7 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             o.autoSignIn = true;
         } else {
             r.err.push_back("usage: nexus server setup [--harness H] [--name NAME] [--account NAME] [--workspace DIR] [--binary PATH]"
-                            " [--window PATH] [--no-login-item] [--dry-run] [--auto-sign-in] [--dir DIR]   (`nexus server setup help`)");
+                            " [--window PATH] [--sandboxed] [--no-login-item] [--dry-run] [--auto-sign-in] [--dir DIR]   (`nexus server setup help`)");
             return r.exit = kExitUsage;
         }
     }

@@ -99,11 +99,16 @@ func TestBuildRefusals(t *testing.T) {
 		{"profile metacharacter", "darwin", spec{reads: []string{mkdir(t, a, `q"uote`)}}, "bad_read"},
 		{"read inside a deny", "darwin", spec{reads: []string{a}, denies: []string{filepath.Dir(a)}}, "bad_read"},
 		{"write inside a deny", "linux", spec{writes: []string{a}, denies: []string{a}}, "bad_write"},
+		{"write inside a deny-write", "darwin", spec{writes: []string{a}, denyWrites: []string{a}}, "bad_write"},
 		{"relative deny", "darwin", spec{denies: []string{"rel"}}, "bad_deny"},
+		{"relative deny-write", "darwin", spec{denyWrites: []string{"rel"}}, "bad_deny_write"},
+		{"deny-write of the root", "darwin", spec{denyWrites: []string{"/"}}, "bad_deny_write"},
+		{"deny-write metacharacter", "darwin", spec{denyWrites: []string{filepath.Join(a, `q"uote`)}}, "bad_deny_write"},
 		{"relative deny-sockets", "darwin", spec{denySockets: []string{"rel"}}, "bad_deny_sockets"},
 		{"deny-sockets of the root", "darwin", spec{denySockets: []string{"/"}}, "bad_deny_sockets"},
 		{"deny of the root", "darwin", spec{denies: []string{"/"}}, "bad_deny"},
 		{"deny inside a grant on Linux", "linux", spec{writes: []string{a}, denies: []string{filepath.Join(a, "keep")}}, "deny_inside"},
+		{"deny-write inside a grant on Linux", "linux", spec{writes: []string{a}, denyWrites: []string{filepath.Join(a, "keep")}}, "deny_inside"},
 		{"deny inside a system root on Linux", "linux", spec{denies: []string{"/usr/keep"}}, "deny_inside"},
 	}
 	for _, c := range cases {
@@ -353,7 +358,18 @@ func TestDenyBesideAGrant(t *testing.T) {
 	w, bad := build(spec{writes: []string{a}, denies: []string{filepath.Join(a, "keep")}, argv: []string{"/bin/sh"}}, "darwin")
 	assert.Empty(t, bad)
 	assert.Equal(t, []string{filepath.Join(a, "keep")}, w.denies, "a deny need not exist")
+	dw, bad := build(spec{writes: []string{a}, denyWrites: []string{filepath.Join(a, ".git/config")}, argv: []string{"/bin/sh"}}, "darwin")
+	assert.Empty(t, bad)
+	assert.Equal(t, []string{filepath.Join(a, ".git/config")}, dw.denyWrites, "a deny-write need not exist on macOS")
+	linkDir := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(a, linkDir))
+	dwLink, bad := build(spec{writes: []string{a}, denyWrites: []string{filepath.Join(linkDir, ".git/hooks")}, argv: []string{"/bin/sh"}}, "darwin")
+	assert.Empty(t, bad)
+	assert.Contains(t, dwLink.denyWrites, filepath.Join(a, ".git/hooks"))
+	_, bad = build(spec{reads: []string{a}, denyWrites: []string{filepath.Join(a, "keep")}, argv: []string{"/bin/sh"}}, "linux")
+	assert.Empty(t, bad, "deny-write outside --write does not trigger deny_inside")
 	assert.Equal(t, 2, report(io.Discard, "", []refusal{refuse("bad_deny", "x")}), "a malformed --deny is a usage error")
+	assert.Equal(t, 2, report(io.Discard, "", []refusal{refuse("bad_deny_write", "x")}), "a malformed --deny-write is a usage error")
 	assert.Equal(t, 125, report(io.Discard, "", []refusal{refuse("deny_inside", "x")}), "a deny Linux cannot hold refuses the start")
 }
 

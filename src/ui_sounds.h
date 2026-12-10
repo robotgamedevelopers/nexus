@@ -9,6 +9,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "sound_choices.h"
@@ -36,6 +37,7 @@ private:
     std::string server_;
     std::function<std::string()> scope_;
     std::function<bool()> held_;
+    std::unique_ptr<StoreWriter> writer_;   // outlives store_ (destroyed after it)
     TabOrderStore store_;
     bool kept_ = false;
     View* view_ = nullptr;

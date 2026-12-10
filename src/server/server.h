@@ -21,10 +21,15 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "server/swap_record.h"
 #include "sync/formats.h"
 
 namespace nexus::server {
@@ -111,6 +116,10 @@ int servicesCommand(const Paths& p, const std::vector<std::string>& args);
 // has the store (it holds the lock): the store is not read under a writer.
 int vaultWindow(const Paths& paths, const std::vector<std::string>& args, const std::string& self);
 int historyCommand(const Paths& p, const std::vector<std::string>& args);
+// `nexus-server archived-page <ai> <before>`, run by a window over its bootstrap (link/client_port.h requestArchived):
+// a page of the AI's archived sessions with ids below `before` (0: from the newest), newest first (sync/hub.h
+// Hub::archivedPage), as a state's bytes on standard output, exit 0; 1 for bad arguments or no server.
+int archivedCommand(const Paths& p, const std::vector<std::string>& args);
 // `nexus-server reply-image <session> <path>`: an image a reply names, for a window (server/reply_image.h).
 int replyImageCommand(const Paths& p, const std::vector<std::string>& args);
 int storeCommand(const Paths& p, const std::vector<std::string>& args);
@@ -128,8 +137,9 @@ int harnesses(const Paths& p);   // `nexus-server harnesses`: each harness's pro
 // driver. Exit 0 when every AI is ready, 1 when one is not, 2 when it could not check. `self` is this program's path.
 int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::string& self);
 // install's canary (server/install.h Canary): each AI's driver of the placed build `build` (the drivers file's lines
-// pinned to <dir>/builds/<build>/), started fresh with --check and never --check-provider, all at once; each AI's
-// readiness in *ais. False with why when the AIs or the drivers file do not read.
+// pinned to <dir>/builds/<build>/), started fresh with --check and never --check-provider, all at once, a verified
+// Claude account's driver given that build's own helper held to its own manifest (server/ai_check.h canaryOfBuild);
+// each AI's readiness in *ais. False with why when the AIs or the drivers file do not read.
 bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why);
 // `nexus-server housekeep [--dry-run]`: asks the running server for a housekeeping run now (docs/housekeeping.md),
 // waits for its process to end, and prints what it did (housekeeping::statusMain). Exit 0 when it ran, 1 when the
@@ -147,5 +157,16 @@ int status(const Paths& p);
 int config(const Paths& p, const std::vector<std::string>& args);
 // nexus-server home (server/one_home.h): an AI's one home, on this server's machine.
 int home(const Paths& p, const std::vector<std::string>& args);
+
+// Parses CFBundleShortVersionString from an XML Info.plist; empty when absent or malformed.
+std::string plistShortVersion(std::string_view xml);
+// Reads a process's start time in Unix epoch seconds for houseAdopt PID-reuse checking; nullopt when unavailable.
+std::optional<std::int64_t> processStartUnixSeconds(pid_t pid);
+// True when the kernel's start time for a child PID plausibly matches the start time recorded in housekeeping.status.
+bool housePidMatches(std::int64_t recordedStartedSec, std::int64_t procStartedSec);
+// Formats the nexus_version response (`server:` and `client:` lines).
+std::string formatVersionReply(std::string_view serverVersion, const std::string& build,
+    const std::string& commit, const std::vector<SwapClient>& activeLinks,
+    const std::vector<SwapClient>& swappedLinks, const std::string& installedClientVersion);
 
 } // namespace nexus::server

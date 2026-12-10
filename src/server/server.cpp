@@ -12,6 +12,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <ctime>
@@ -35,13 +39,17 @@
 #include "policy/host.h"
 #include "policy/limits.h"
 #include "policy/stale.h"
+#include "server/ai_check.h"
 #include "server/ai_health.h"
 #include "server/credits_book.h"
 #include "server/one_home.h"
+#include "server/usage_lookup.h"
 #include "server/ai_readiness.h"
+#include "server/bsky_call.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
 #include "server/config_repo.h"
+#include "server/credentials.h"
 #include "server/drain.h"
 #include "server/driver_table.h"
 #include "server/drivers.h"
@@ -50,6 +58,10 @@
 #include "server/harness_update.h"
 #include "server/home.h"
 #include "server/house.h"
+#include "server/discord_call.h"
+#include "server/mail_call.h"
+#include "server/ui_call.h"
+#include "launch_mode.h"
 #include "server/housekeeping_posix.h"
 #include "server/pass.h"
 #include "server/login_life.h"
@@ -162,12 +174,18 @@ std::string verifiedStoreDigest(const std::string& accountDir) {
     return digest;
 }
 
-// The verified Claude helper in `dir` when it is this build's (builds::helperOfBuild), else empty, said loudly.
-std::string helperOfThisBuild(const std::string& dir) {
-    std::string why;
-    std::string path = builds::helperOfBuild(dir, NEXUS_CLAUDE_AUTH_SHA256, &why);
-    if (path.empty()) std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
-    return path;
+// The verified Claude helper in `dir`, this program's own folder, when it is the helper this program was built with
+// (builds::helperOfBuild), else none and why, said loudly. Only ever this program's own folder: a placed build's helper
+// is held to that build's manifest (server/ai_check.h canaryOfBuild), never to this program's digest.
+health::Helper helperOfThisBuild(const std::string& dir) {
+    health::Helper helper;
+    helper.path = builds::helperOfBuild(dir, NEXUS_CLAUDE_AUTH_SHA256, &helper.refused, "this program was built with");
+    if (helper.path.empty()) {
+        std::fprintf(stderr, "nexus-server: %s\n", helper.refused.c_str());
+    } else {
+        helper.refused.clear();
+    }
+    return helper;
 }
 
 // The user on the other end of a connected Unix socket: getpeereid on macOS, SO_PEERCRED on Linux.
@@ -399,6 +417,7 @@ bool positive(const std::string& num, std::size_t digits, std::uint64_t* out) {
 struct Link {
     std::uint64_t id;
     std::string client;     // empty: a session that did not name its client
+    std::string version;    // Hello.version stated on connect; empty if before 1.0.27 or no Hello
     std::unique_ptr<link::ServerSession> link;
     std::string signIn;     // the claim token its window claims sign-ins by (sync/signin.h): its state carries their URLs
     // Made by the server's owner: true only when the `new` that asked for it came over the control socket from a
@@ -411,6 +430,8 @@ class Server : private StartSteps, private PassSteps {
 public:
     explicit Server(const Paths& p) : paths_(p) {}
     ~Server() override {
+        // Join background file/discord workers in drivers_ before closing dirFd_.
+        drivers_.reset();
         if (dirFd_ >= 0) {
             close(dirFd_);
         }
@@ -484,7 +505,7 @@ private:
     // AIs with no bus listener of their own are hooked there, so that nova-sprint finds them on the bus.
     std::string sprintBus_;
     void refreshSubscriptionUsage(bool startNew);
-    std::optional<nexus::Command> usageCommand(const accounts::Account& slot);
+    std::optional<nexus::Command> usageCommand(const accounts::Account& slot, std::string* why);
     // The usage lookups in flight, by account: one each, with the login it was started for (a result for a slot whose
     // email or provider changed meanwhile says nothing).
     struct UsageLookup {
@@ -500,6 +521,7 @@ private:
     struct UpdateRun {
         std::string harness;
         harness::StepKind kind = harness::StepKind::Look;
+        std::string refreshGeneration;
         std::future<harness::CheckResult> check;
         std::future<harness::Result> update;
     };
@@ -507,11 +529,15 @@ private:
     Millis nextUpdateLook_ = 0;
     std::string updatePolicyWhy_;   // the last policy failure said, so it is said once
     std::set<std::string> unpinnable_;   // updates waiting for a drivers line naming the program (said once)
+    std::string refreshGeneration_;
+    std::map<std::string, std::string> sessionChecks_;  // captured when a driver starts
+    void requestHarnessUpdate(sync::SessionId session);
     void serveUpdates(Millis now);
     void loadUpdates();
     void saveUpdates();
     std::optional<harness::Policy> updatePolicy();   // none: the policy failed (nothing is checked or installed)
     std::string verifiedHelper_;
+    std::string verifiedHelperRefused_;   // why this build's helper was refused at the start (helperOfThisBuild)
     std::string authClaude_;
     // The server's renewer of verified Claude logins (docs/secrets.md "Renewing a Claude login", models/Renewal.tla):
     // one helper run at a time, each account looked at every kRenewCheckMs while a driver runs on it. Drivers never
@@ -576,7 +602,7 @@ private:
     std::map<std::string, std::string> healthPrints_;      // by AI: the inputs its last check looked at
     std::map<std::string, health::Subject> probing_;       // by AI: the subject of the check running
     std::map<std::string, std::string> healthHarness_;     // by AI: its harness at the last scan
-    std::set<std::string> healthAdmin_;                    // the AIs that were ais.json's admin at the last scan
+    std::set<std::string> healthAdmin_;                    // the AIs that were admin (isAdmin) at the last scan
     Millis nextHealthScan_ = 0;
     // nexus keeps house (server/housekeeping.h, docs/housekeeping.md): the run's schedule, the settings the policy last
     // gave and when, and the run going now (its process, started by houseStart).
@@ -589,6 +615,7 @@ private:
     bool houseRefresh(std::int64_t now);
     bool houseStart(const std::string& reason, bool dryRun, std::string* why);
     void houseEnd();
+    void houseAdopt(std::int64_t now);
     int houseWaitMs() const;
     std::string machine_, host_;
     bool healthServe(Millis now);
@@ -601,10 +628,19 @@ private:
     Millis nextHousePass_ = 0;
     static constexpr Millis kHousePassMs = 60'000;
     driver::BusResult houseCall(const std::string& ai, const std::string& harness, const driver::House& h);
+    driver::BusResult versionCall(const driver::House& h) const;
+    std::variant<driver::BusResult, std::function<driver::BusResult()>> mailCall(
+        const std::string& ai, bool admin, const driver::MailCall& call);
+    policy::Host mailPolicy_{"server"};
+    policy::Host bskyPolicy_{"server"};
+    std::variant<driver::BusResult, std::function<driver::BusResult()>> bskyCall(
+        const std::string& ai, bool admin, const driver::BskyCall& call);
     bool housePass(Millis now);
     std::set<std::string> houseRefused_;   // the messages whose wait is logged, once each
+    std::string sourceCommit_;
     ServerSettings settings_;
     std::vector<Link> links_;
+    std::vector<SwapClient> swappedClients_;
     std::uint64_t nextId_ = 1;
     int listen_ = -1;
     bool stopping_ = false;
@@ -710,7 +746,11 @@ bool Server::restoreAll(std::string* why) {
     machine_ = machine;
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());
-    if (!paths_.bin.empty()) verifiedHelper_ = helperOfThisBuild(paths_.bin);
+    if (!paths_.bin.empty()) {
+        const health::Helper helper = helperOfThisBuild(paths_.bin);
+        verifiedHelper_ = helper.path;
+        verifiedHelperRefused_ = helper.refused;
+    }
     const char* path = std::getenv("PATH");
     authClaude_ = settings_.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings_.claude;
     Drivers::Options driverOptions{paths_.drivers, paths_.home, Timing{}, nowMs,
@@ -738,6 +778,12 @@ bool Server::restoreAll(std::string* why) {
         driverOptions.retireAtIdle = std::set<std::string>(settings_.retireAtIdle->begin(), settings_.retireAtIdle->end());
     }
     // A usage limit's reset time is the harness's, in Unix seconds: held against the system clock (Supervisor::creditsHeld).
+    driverOptions.sessionStarted = [this](const std::string& harness) {
+        if (!refreshGeneration_.empty() && updates_.updater(harness)) {
+            sessionChecks_[harness] = refreshGeneration_;
+            nextUpdateLook_ = 0;
+        }
+    };
     driverOptions.wall = [] { return static_cast<std::uint64_t>(wallMs()); };
     driverOptions.notesDir = paths_.dir + "/notes";     // the wakes and the board (server/note_store.h)
     driverOptions.notesDirNow = [this] { return dirNow("notes"); };   // where the directory is when they are opened
@@ -761,11 +807,20 @@ bool Server::restoreAll(std::string* why) {
                 houseWhy.c_str());
             house_.reset();
         }
+        sourceCommit_ = source.commit;
         if (!source.dir.empty()) {
             driverOptions.source = source.dir;
             driverOptions.sourceBuild = source.build;
             driverOptions.sourceVersion = source.version;
         }
+        driverOptions.version = [this](const driver::House& h) { return versionCall(h); };
+        // Whether the calling session is admin is the drivers' (isAdmin), as every admin check: never ais.json alone.
+        driverOptions.mail = [this](const std::string& ai, bool admin, const driver::MailCall& call) {
+            return mailCall(ai, admin, call);
+        };
+        driverOptions.bsky = [this](const std::string& ai, bool admin, const driver::BskyCall& call) {
+            return bskyCall(ai, admin, call);
+        };
         if (house_) {
             driverOptions.house = [this](sync::SessionId, const std::string& ai, const std::string& harness,
                                          const driver::House& h) { return houseCall(ai, harness, h); };
@@ -774,6 +829,29 @@ bool Server::restoreAll(std::string* why) {
             };
         }
     }
+    // nexus_ui (server/ui_call.h): the person's customization layer of the window on this machine, the client home
+    // beside this server's (~/.nexus/client), through the window's own library; offered only by a program that has
+    // the window. Any AI the person talks to may call it (AGENTS.md "Changing the UI by talking to an AI").
+    if (const nexus::UiLayerCall layer = nexus::programUiLayer()) {
+        const char* home = std::getenv("HOME");
+        const UiPlace place{home && *home ? std::string(home) + "/.nexus/client" : std::string(), host};
+        driverOptions.ui = [layer, place](const std::string& ai, const driver::House& h) {
+            const auto t = static_cast<std::time_t>(wallMs() / 1000);
+            std::tm utc{};
+            gmtime_r(&t, &utc);
+            char time[32];
+            std::strftime(time, sizeof time, "%Y-%m-%dT%H:%M:%SZ", &utc);
+            return uiCall(layer, place, ai, h, time);
+        };
+    }
+    // nexus_discord (server/discord_call.h): server-brokered Discord Bot REST v10 calls, using strictly the calling
+    // AI's own DISCORD_ token held in nova-secrets seat nexus-server (credentials.json).
+    driverOptions.discord = [this](const std::string& ai, const driver::House& h) {
+        DiscordEnvironment env = defaultDiscordEnvironment(dirNow(""), paths_.home, paths_.bin);
+        env.runner = runCommand;
+        env.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+        return discordCall(env, ai, h);
+    };
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });
@@ -784,8 +862,11 @@ bool Server::restoreAll(std::string* why) {
     // How long a turn ran, for its end's attention mark (sync/attention.h): the steady clock, as the drivers' deadlines.
     hub_->attentionWith([] { return static_cast<std::uint64_t>(nowMs()); });
     drivers_->attach(*hub_);
+    // nexus_bus_status who's seat: admin as the drivers decide it (isAdmin), the primary conversation's included.
+    hub_->adminWith([this](const sync::SessionInfo& info) { return drivers_ && drivers_->admin(info); });
     refreshLimits();   // the policy's timers and limits, before any driver starts
     hub_->placeNewAIs(machine, paths_.home);
+    hub_->onHarnessUpdate([this](sync::SessionId id, const sync::SessionInfo&) { requestHarnessUpdate(id); });
     hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     hub_->quietLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
@@ -800,7 +881,34 @@ bool Server::restoreAll(std::string* why) {
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
     // "stored" (server/secret_files.h); a request is offered to every linked window.
     secretFs_ = store::make_posix_fs();
-    secretFiles_ = std::make_unique<AccountFiles>(*secretFs_, paths_.accounts);
+    const std::string vaultBin = paths_.bin.empty() ? std::string() : paths_.bin + "/nexus-secrets";
+    AccountFiles::VaultWriter vaultWriter;
+    if (!vaultBin.empty()) {
+        vaultWriter = [dir = paths_.dir, vaultBin](const std::string& ai, const std::string& account,
+                                                 const std::string& name, const sync::SecretValue& value,
+                                                 std::string* why) -> sync::Kept {
+            if (::access(vaultBin.c_str(), X_OK) != 0) {
+                if (why != nullptr) *why = "nexus-secrets helper is not installed";
+                return sync::Kept::Failed;
+            }
+            ::nexus::Command cmd{vaultBin, {"popup", dir, ai, account, "set", name}, {}};
+            CommandResult r = runCommandWithInput(cmd, 30, value.bytes());
+            const bool ok = r.end == CommandResult::End::Exited && r.code == 0 && r.out == "NEXUS-VAULT 0\n";
+            if (!ok && why != nullptr) {
+                std::string msg = r.err;
+                while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+                for (char& c : msg) {
+                    if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7f) c = ' ';
+                }
+                if (msg.size() > 200) msg.resize(200);
+                *why = msg.empty() ? "nexus-secrets could not store the vault value" : msg;
+            }
+            sync::wipeBytes(r.out);
+            sync::wipeBytes(r.err);
+            return ok ? sync::Kept::Durable : sync::Kept::Failed;
+        };
+    }
+    secretFiles_ = std::make_unique<AccountFiles>(*secretFs_, paths_.accounts, std::move(vaultWriter));
     // A temporary file a write left (a crash, a failure) holds a value no one reads: it goes before anything is asked.
     for (const std::string& line : secretFiles_->sweep()) {
         std::fprintf(stderr, "nexus-server: accounts: %s\n", line.c_str());
@@ -815,7 +923,7 @@ bool Server::restoreAll(std::string* why) {
             return "Finish the browser sign-in for this account, then retry /logout.";
         // Make the command's sequence number durable before unlinking either login file.
         std::string why;
-        if (!store_.flush(&why)) return "Could not persist the sign-out command: " + why;
+        if (!store_.flush(&why)) return "Could not persist the logout command: " + why;
         store_.beginBatch();
         auto error = drivers_->retireForSignOut(account.name);
         if (!error.empty()) return error;
@@ -967,6 +1075,7 @@ bool Server::restoreAll(std::string* why) {
     }
     services_ = std::make_unique<ServiceProcesses>(paths_.self, [this] { return dirNow("service-leases"); });
     if (adopting_) {
+        swappedClients_ = adopting_->clients;
         // The swap: every driver and service taken back as the image before left them; nothing started, written or
         // shown as anyone's act (Drivers::adopt). Services as configured go on as they are (configure keeps a slot
         // whose service is unchanged).
@@ -1049,6 +1158,15 @@ void Server::swapNow() {
     bus_->listeners.release();
     bus_.reset();
     shutDownLinks();
+    std::vector<SwapClient> swappedClients;
+    if (!links_.empty()) {
+        swappedClients.reserve(links_.size());
+        for (const Link& s : links_) {
+            swappedClients.push_back(SwapClient{s.client, s.version});
+        }
+    } else {
+        swappedClients = swappedClients_;
+    }
     for (Link& s : links_) {
         hub_->signInWindowGone(s.signIn);
         hub_->windowGone(s.client);
@@ -1061,6 +1179,7 @@ void Server::swapNow() {
     record.dir = dirFd_;
     record.sessions = std::move(sessions);
     record.services = services_->snapshot();
+    record.clients = std::move(swappedClients);
     std::string why;
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
     if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
@@ -1070,6 +1189,7 @@ void Server::swapNow() {
     // The exec failed: everything it would have carried is this image's again, as it was. Each descriptor is made
     // close-on-exec again on its own, and one that cannot be is said (audit SWAP-23): drivers and services start with
     // only the descriptors they are given, but nothing about it is silent.
+    swappedClients_ = std::move(record.clients);
     for (const int held : record.descriptors()) {
         std::string restoreWhy;
         if (!closeOnExec({held}, true, &restoreWhy)) {
@@ -1396,6 +1516,15 @@ void Server::control(int fd) {
         if (page.find(id)) writeAll(fd, page.init_diff());
         return;
     }
+    // `nexus-server archived-page <ai> <before>`: a page of the AI's archived sessions (Command-L's list).
+    if (request.starts_with("archived-page ")) {
+        std::istringstream fields(request.substr(14));
+        std::string ai, extra;
+        std::uint64_t before = 0;
+        if (!(fields >> ai >> before) || fields >> extra || !accounts::isName(ai)) return;
+        writeAll(fd, hub_->archivedPage(ai, before).init_diff());
+        return;
+    }
     // `nexus-server stop-turn <session|ai>`: a stop of the session's current turn, for when no window can send one.
     if (request.starts_with("stop-turn ")) {
         sync::SessionId id = 0;
@@ -1427,7 +1556,13 @@ void Server::control(int fd) {
         handoverStop_ = true;
         return;
     }
+    // Refused while a swap is pending (Handover.tla SwapNotDraining): the swap ends first, by itself.
     if (request == "drain") {
+        if (const std::string refused = drainRefusal(swapTarget_); !refused.empty()) {
+            std::fprintf(stderr, "nexus-server: `drain` refused: a swap to build %s is pending\n", swapTarget_.c_str());
+            writeAll(fd, refused + "\n");
+            return;
+        }
         drain_.request(static_cast<std::uint64_t>(nowMs()));
         writeAll(fd, "OK\n");
         return;
@@ -1643,7 +1778,8 @@ void Server::control(int fd) {
         // The link's format: the newer one both ends read, the older of the two protos (a window below kMinPeer was
         // refused above). The server's Hello goes back to a window that stated one.
         const std::uint32_t format = sync::linkFormat(helloOf(client).proto, sync::kStateFormat);
-        Link s{nextId_++, client.id,
+        const std::string clientVersion = client.hasHello ? client.hello.version : std::string();
+        Link s{nextId_++, client.id, clientVersion,
             std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),
             std::string(), uid == getuid()};
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
@@ -1660,6 +1796,14 @@ void Server::control(int fd) {
             s.client.empty() ? "" : ", client ",
             s.client.c_str(), static_cast<unsigned long long>(client.next), static_cast<unsigned long long>(applied));
         links_.push_back(std::move(s));
+        if (!client.id.empty()) {
+            swappedClients_.erase(std::remove_if(swappedClients_.begin(), swappedClients_.end(),
+                [&](const SwapClient& c) { return c.id == client.id; }), swappedClients_.end());
+        } else {
+            const auto anon = std::find_if(swappedClients_.begin(), swappedClients_.end(),
+                [](const SwapClient& c) { return c.id.empty(); });
+            if (anon != swappedClients_.end()) swappedClients_.erase(anon);
+        }
         // A window from before sign-ins, and none newer: the accounts waiting on a sign-in are asked for by a paste.
         hub_->signInWindowsChanged();
         for (Link& l : links_) {
@@ -1760,6 +1904,7 @@ void Server::healthScan(Millis now) {
     world.hostName = host_;
     world.home = paths_.home;
     world.verifiedHelper = verifiedHelper_;
+    world.verifiedHelperRefused = verifiedHelperRefused_;
     world.authClaude = authClaude_;
     if (drivers_) {
         world.outUntil = drivers_->outUntil();
@@ -1862,6 +2007,8 @@ bool Server::houseRefresh(std::int64_t now) {
 }
 
 bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why) {
+    // A run asked for (`nexus-server housekeep`) before the first pass: one going from the image before is found first.
+    if (!houseSchedule_) houseAdopt(static_cast<std::int64_t>(std::time(nullptr)));
     if (housePid_ > 0) {
         *why = "a run is going now (process " + std::to_string(housePid_) + "); `nexus-server housekeeping` shows it";
         return false;
@@ -1904,16 +2051,43 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
     }
     housePid_ = pid;
     const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
-    if (!houseSchedule_) houseSchedule_.emplace(now);
     houseSchedule_->started(now, reason.rfind("pressure", 0) == 0);
     std::fprintf(stderr, "nexus-server: housekeeping: %s started (%s), process %d; `nexus-server housekeeping` shows "
         "what it does\n", dryRun ? "a dry run" : "a run", reason.c_str(), static_cast<int>(pid));
     return true;
 }
 
+// A run the image before a swap started is still this process's child (the swap is an exec): the image swapped to
+// adopts it, by the process its status names, rather than start a second beside it. At most one run at a time, across
+// swaps (2026-12-05: four runs at once on the Studio, one left by each swap of the day). A run that is not this
+// process's child (another server's, or one gone) is not adopted: waitpid says so.
+void Server::houseAdopt(std::int64_t now) {
+    houseSchedule_.emplace(now);
+    std::ifstream in(paths_.dir + "/" + housekeeping::kStatusName);
+    if (!in) return;
+    std::stringstream text;
+    text << in.rdbuf();
+    const auto run = housekeeping::runningFrom(text.str());
+    if (!run) return;
+    int status = 0;
+    const pid_t pid = static_cast<pid_t>(run->pid);
+    if (::waitpid(pid, &status, WNOHANG) != 0) return;   // not ours, or ended (and reaped)
+    const auto procStarted = processStartUnixSeconds(pid);
+    if (!procStarted || !housePidMatches(run->started, *procStarted)) {
+        std::fprintf(stderr, "nexus-server: housekeeping: skipping stale status for pid %ld (start time mismatch)\n",
+                     run->pid);
+        return;
+    }
+    housePid_ = pid;
+    houseSchedule_->adopt(*run);
+    std::fprintf(stderr, "nexus-server: housekeeping: the run going since %s (%s), process %ld, is this server's: "
+        "adopted, and no second one starts beside it\n", housekeeping::timeText(run->started).c_str(),
+        run->reason.c_str(), run->pid);
+}
+
 bool Server::houseServe() {
     const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
-    if (!houseSchedule_) houseSchedule_.emplace(now);
+    if (!houseSchedule_) houseAdopt(now);
     if (housePid_ > 0) {
         int status = 0;
         const pid_t r = ::waitpid(housePid_, &status, WNOHANG);
@@ -2020,8 +2194,75 @@ driver::BusResult Server::houseCall(const std::string& ai, const std::string& ha
     return r;
 }
 
+namespace {
+
+std::string installedClientVersion(const std::string& home) {
+#if defined(__APPLE__)
+    const auto readPlist = [](const std::string& path) -> std::string {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return {};
+        std::string xml;
+        char buf[4096];
+        for (;;) {
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            if (xml.size() + static_cast<std::size_t>(n) > 64 * 1024) break;
+            xml.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        return plistShortVersion(xml);
+    };
+    if (!home.empty()) {
+        const std::string userApp = readPlist(home + "/Applications/Nexus.app/Contents/Info.plist");
+        if (!userApp.empty()) return userApp;
+    }
+    return readPlist("/Applications/Nexus.app/Contents/Info.plist");
+#else
+    (void)home;
+    return {};
+#endif
+}
+
+} // namespace
+
+driver::BusResult Server::versionCall(const driver::House& h) const {
+#ifndef NEXUS_VERSION
+#define NEXUS_VERSION "unknown"
+#endif
+    std::vector<SwapClient> active;
+    active.reserve(links_.size());
+    for (const Link& l : links_) {
+        active.push_back(SwapClient{l.client, l.version});
+    }
+    return driver::BusResult{h.nonce,
+        formatVersionReply(NEXUS_VERSION, paths_.build, sourceCommit_, active, swappedClients_,
+            installedClientVersion(paths_.home)), {}};
+}
+
+std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::mailCall(
+    const std::string& ai, bool admin, const driver::MailCall& call) {
+    const std::string bundle = dirNow("policy.bundle.json");
+    const std::string creds = dirNow("nexus-config") + "/" + kCredentialsFile;
+    const MailSecretsConfig secrets = defaultMailSecrets(paths_.home, paths_.bin);
+    return prepareMailCall(mailPolicy_, bundle, creds, ai, admin, secrets, call, runCommandWithInput,
+        [](const std::string& line) {
+            std::fprintf(stderr, "nexus-server: %s\n", line.c_str());
+        });
+}
+
+std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::bskyCall(
+    const std::string& ai, bool admin, const driver::BskyCall& call) {
+    const std::string credPath = dirNow("nexus-config") + "/" + kCredentialsFile;
+    const std::string bundlePath = dirNow("policy.bundle.json");
+    const BskySecretsConfig secrets = defaultBskySecrets(paths_.home, paths_.bin);
+    return prepareBskyCall(
+        bskyPolicy_, bundlePath, credPath, ai, admin, secrets, call, runCommandWithInput,
+        [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); });
+}
+
 // Each kHousePassMs: the edges the running build fixes noted, a round started when one is due, and what is owed sent
-// as a message from Nexus to each AI (sync::Hub::receiveBus keeps each id once; one it refuses now is tried again at the
+// as a message from Nexus to each AI (sync::Hub::receiveHouse keeps each id once; one it refuses now is tried again at the
 // next pass). A tell or a round goes through Nexus's own delivery only: no message bus, nothing off this machine.
 bool Server::housePass(Millis now) {
     if (!house_ || !hub_ || hub_->accounts() == nullptr || now < nextHousePass_) return false;
@@ -2033,7 +2274,7 @@ bool Server::housePass(Millis now) {
     for (const house::Message& m : house_->pass(wall, settings_.askedEvery, ais)) {
         const std::string prompt = "From nexus itself (not a person or another AI):\n\n" + m.body;
         std::string why;
-        if (!hub_->receiveBus(m.to, m.id, house::kSender, m.body, prompt, &why)) {
+        if (!hub_->receiveHouse(m.to, m.id, house::kSender, m.body, prompt, &why)) {
             if (houseRefused_.insert(m.id + "/" + m.to).second)
                 std::fprintf(stderr, "nexus-server: house: %s for %s waits: %s\n", m.id.c_str(), m.to.c_str(), why.c_str());
             if (hub_->failed()) return changed;
@@ -2198,6 +2439,7 @@ std::optional<harness::Policy> Server::updatePolicy() {
 }
 
 void Server::loadUpdates() {
+    std::ifstream(dirNow("catalogs/refresh-generation")) >> refreshGeneration_;
     std::ifstream in(dirNow("harness-updates"));
     if (!in) return;   // none yet: every harness is checked at its first look
     std::ostringstream text;
@@ -2227,6 +2469,13 @@ void Server::saveUpdates() {
     }
 }
 
+void Server::requestHarnessUpdate(sync::SessionId session) {
+    const auto status = harness::requestRefresh(*fs_, dirNow("catalogs"), refreshGeneration_);
+    hub_->harnessUpdateAnswer(session, status.is_ok() ?
+        "All harnesses are due. The next session on each will check its binary and model list." :
+        "Could not schedule the global refresh: " + status.message());
+}
+
 void Server::serveUpdates(Millis now) {
     // A step that ended: its one log line, the pin lifted, and the AIs on the harness checked again.
     if (updateRun_) {
@@ -2239,9 +2488,15 @@ void Server::serveUpdates(Millis now) {
         const auto wall = static_cast<std::uint64_t>(wallMs());
         std::string line;
         if (run.kind == harness::StepKind::Check || run.kind == harness::StepKind::Look) {
-            line = updates_.checked(run.harness, wall, run.check.get());
+            const auto result = run.check.get();
+            if (result.ok && !run.refreshGeneration.empty())
+                updates_.book(run.harness)->refreshGeneration = run.refreshGeneration;
+            line = updates_.checked(run.harness, wall, result);
         } else {
-            line = updates_.updated(run.harness, wall, run.update.get());
+            const auto result = run.update.get();
+            if (result.end != harness::Result::End::Failed && !run.refreshGeneration.empty())
+                updates_.book(run.harness)->refreshGeneration = run.refreshGeneration;
+            line = updates_.updated(run.harness, wall, result);
             drivers_->pinPrograms({});
             for (const auto& [ai, h] : healthHarness_) {
                 if (h == run.harness) book_.changed(ai);
@@ -2266,6 +2521,7 @@ void Server::serveUpdates(Millis now) {
     for (const auto& [ai, h] : healthHarness_) {
         if (!h.empty()) used.insert(h);
     }
+    for (const auto& [h, generation] : sessionChecks_) used.insert(h);
     for (const std::string& h : used) {
         const std::string program = harness::programOf(h, table.drivers, table.primaryDrivers, authClaude_,
             [&](const std::string& name) { return onPath(name, path); });
@@ -2275,6 +2531,8 @@ void Server::serveUpdates(Millis now) {
         harness::Book* b = updates_.book(h);
         const harness::Updater* u = updates_.updater(h);
         if (b == nullptr || u == nullptr) continue;
+        const auto pending = sessionChecks_.find(h);
+        const bool requested = pending != sessionChecks_.end() && pending->second != b->refreshGeneration;
         const harness::Phase was = b->phase;
         bool quiet = false;
         if (b->phase == harness::Phase::Waiting || b->interrupted) {
@@ -2294,7 +2552,8 @@ void Server::serveUpdates(Millis now) {
                 unpinnable_.erase(h);
             }
         }
-        const std::optional<harness::Step> step = updates_.next(h, static_cast<std::uint64_t>(wallMs()), policy, quiet);
+        const bool initialLook = b->phase == harness::Phase::Idle && b->installed.empty() && !b->read;
+        const std::optional<harness::Step> step = updates_.next(h, static_cast<std::uint64_t>(wallMs()), policy, quiet, requested);
         if (!step) {
             if (b->phase != was) saveUpdates();
             continue;
@@ -2302,6 +2561,11 @@ void Server::serveUpdates(Millis now) {
         UpdateRun run;
         run.harness = h;
         run.kind = step->kind;
+        if (requested && !(initialLook && run.kind == harness::StepKind::Look) &&
+            run.kind != harness::StepKind::Recover) {
+            run.refreshGeneration = pending->second;
+            sessionChecks_.erase(pending);
+        }
         const std::string program = b->program;
         const harness::Updater updater = *u;
         if (step->kind == harness::StepKind::Check) {
@@ -2360,65 +2624,99 @@ void Server::serveUpdates(Millis now) {
 // per account per five minutes, but once more after the account's reset time arrived (Glenn, 2026-12-01: "the
 // exception being I think if the account reset time has arrived!"); never on a timer, at a start, a swap or a deploy,
 // so an account no one uses or asks about is never contacted. The hub keeps both rules (sync/credit_checks.h) and
-// hands over the accounts to look up; here each runs on its own thread, one in flight per account, bounded at 15 s,
-// and every account taken is answered: with what the lookup read, or with nothing (no lookup exists for it, it could
-// not start, it failed, or its account changed meanwhile), which claims nothing either way.
+// hands over the accounts to look up; here each runs on its own thread, one in flight per account, bounded at
+// sync::kUsageLookupSeconds, and every account taken is answered: with what the lookup read, or with nothing (no lookup
+// exists for it, it could not start, it failed, it timed out, or its account changed meanwhile), which claims nothing
+// either way. Never silently (Glenn, 2026-12-05): each end is one line in the server log (server/usage_lookup.h) and
+// is what the next /usage says when there is no reading to show.
 void Server::refreshSubscriptionUsage(bool startNew) {
     const auto* registry = hub_->accounts();
+    const auto told = [](const std::string& line) { std::fprintf(stderr, "nexus-server: %s\n", line.c_str()); };
     for (auto it = usageLookups_.begin(); it != usageLookups_.end();) {
         if (it->second.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             ++it;
             continue;
         }
         const auto result = it->second.result.get();
-        std::optional<sync::UsageReading> reading;
+        auto outcome = usageLookupOutcome(result);
         const auto* slot = registry ? registry->account(it->first) : nullptr;
-        if (slot && slot->provider == it->second.provider && slot->email == it->second.email &&
-            hub_->signedIn().contains(slot->name) && result.end == CommandResult::End::Exited && !result.code) {
-            reading = sync::readUsage(result.out);
+        if (!slot || slot->provider != it->second.provider || slot->email != it->second.email ||
+                !hub_->signedIn().contains(slot->name)) {
+            outcome = {std::nullopt, {sync::LookupEnd::NoLookup, 0, "account_changed"}};
         }
-        if (hub_->usageLooked(it->first, reading)) usageChanged_ = true;
+        told(usageLookupLogLine(it->first, outcome, &result));
+        if (hub_->usageLooked(it->first, outcome.reading, outcome.end)) usageChanged_ = true;
+        if (hub_->creditChecks().known(it->first).verdict == sync::CreditVerdict::Available && drivers_) {
+            bool cleared = false;
+            drivers_->accountCreditsAvailable(it->first, nowMs(), &cleared);
+            if (cleared) usageChanged_ = true;
+        }
         it = usageLookups_.erase(it);
     }
     for (const std::string& name : hub_->takeUsageAsked()) {
+        // One in flight per account: that one answers (the hub hands an account over only once it is answered).
+        if (usageLookups_.contains(name)) continue;
         const auto* slot = registry ? registry->account(name) : nullptr;
         std::optional<nexus::Command> command;
-        if (startNew && slot && !usageLookups_.contains(name)) command = usageCommand(*slot);
+        std::string why = !slot ? "no_account" : !startNew ? "server_stopping" : std::string();
+        if (why.empty()) command = usageCommand(*slot, &why);
         if (!command) {
-            if (hub_->usageLooked(name, std::nullopt)) usageChanged_ = true;
+            const UsageLookupOutcome outcome{std::nullopt, {sync::LookupEnd::NoLookup, 0, why}};
+            told(usageLookupLogLine(name, outcome, nullptr));
+            if (hub_->usageLooked(name, std::nullopt, outcome.end)) usageChanged_ = true;
             continue;
         }
         usageLookups_[name] = UsageLookup{
-            std::async(std::launch::async, [run = *command] { return runCommand(run, 15); }), slot->email,
-            slot->provider};
+            std::async(std::launch::async,
+                       [run = *command] { return runCommand(run, sync::kUsageLookupSeconds); }),
+            slot->email, slot->provider};
     }
 }
 
 // The command that reads `slot`'s subscription usage without a turn and without renewing its login, or none: a
 // verified Claude subscription (the helper's `usage`) or a Codex one on the standard RPC driver (nexus_rpc.usage).
 // Every other account has no lookup: a legacy Claude slot, Grok, Muse, Antigravity, an API-billed account.
-std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot) {
-    if ((!slot.requiresVerifiedEmail() && slot.provider != "codex") ||
-        slot.billing != accounts::Billing::Subscription || !hub_->signedIn().contains(slot.name)) return std::nullopt;
-    if (slot.provider == "codex") {
-        // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
+std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot, std::string* why) {
+    // `why`: one fixed word for no lookup, which the log and the next /usage say (conversation.star).
+    const auto none = [why](const char* word) {
+        *why = word;
+        return std::nullopt;
+    };
+    if (slot.billing != accounts::Billing::Subscription) return none("not_subscription");
+    if (!hub_->signedIn().contains(slot.name)) return none("not_signed_in");
+    if (slot.provider != "codex" && slot.provider != "claude" && slot.provider != "antigravity")
+        return none("no_lookup_for_harness");
+    if (slot.provider == "claude" && !slot.requiresVerifiedEmail()) return none("no_verified_email");
+    if (slot.provider == "codex" || slot.provider == "antigravity") {
+        // Use the same isolated interpreter and harness binary as the configured Nexus RPC driver.
         // Custom non-RPC drivers still publish their own quota events.
         std::ifstream file(dirNow("drivers"));
         std::ostringstream contents;
         contents << file.rdbuf();
         const auto table = parseDriverTable(contents.str(), paths_.home);
-        const auto configured = table.drivers.find("codex");
-        if (configured == table.drivers.end()) return std::nullopt;
+        const auto configured = table.drivers.find(slot.provider);
+        if (configured == table.drivers.end()) return none("not_rpc_driver");
         const auto& words = configured->second;
         const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
         if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
-            module[-2] != "-I" || !module[-3].starts_with('/')) return std::nullopt;
+            module[-2] != "-I" || !module[-3].starts_with('/')) return none("not_rpc_driver");
         const auto binary = std::find(module, words.end(), "--binary");
-        if (binary == words.end() || std::next(binary) == words.end()) return std::nullopt;
-        return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
-                              "--account", slot.name}, "Codex subscription usage"};
+        if (slot.provider == "codex") {
+            if (binary == words.end() || std::next(binary) == words.end()) return none("not_rpc_driver");
+            return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
+                                  "--account", slot.name}, "Codex subscription usage"};
+        }
+        std::vector<std::string> args{"-I", "-B", "-m", "nexus_rpc.usage", "--provider", "antigravity"};
+        if (binary != words.end() && std::next(binary) != words.end()) {
+            args.push_back("--binary");
+            args.push_back(*std::next(binary));
+        }
+        args.push_back("--account");
+        args.push_back(slot.name);
+        return nexus::Command{module[-3], std::move(args), "Antigravity subscription usage"};
     }
-    if (verifiedHelper_.empty() || authClaude_.empty()) return std::nullopt;
+    if (verifiedHelper_.empty()) return none("no_helper");
+    if (authClaude_.empty()) return none("no_claude_cli");
     return nexus::Command{verifiedHelper_, {"usage", "--account-dir", paths_.accounts + "/" + slot.name,
                           "--email", slot.email, "--claude", authClaude_}, "Claude subscription usage"};
 }
@@ -2609,7 +2907,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
-        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes());
+        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes(),
+                               bus_->lookupProblems());
         nextBusRefresh_ = now + kResolveMs;
     }
     pass_.fds = {pollfd{listen_, POLLIN, 0}};
@@ -2836,6 +3135,8 @@ PassOrder::Outcome Server::apply(std::string* why) {
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveGoals()) changed = true;
     // Nexus AIs' messages held for a recipient that could not take them go on once it can (Hub::deliverHeld).
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->deliverHeld()) changed = true;
+    // /merge: each merge under way goes on as far as it can (Hub::serveMerges; docs/merge.md).
+    if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveMerges()) changed = true;
     // What each AI is told of its friends without asking (Hub::serveFriendNotes; models/FriendPush.tla).
     if (!hub_->failed() && !drain_.draining() && !stopping_ && hub_->serveFriendNotes()) changed = true;
     if (!hub_->failed() && !drain_.draining() && !stopping_ && housePass(nowMs())) changed = true;
@@ -3586,6 +3887,24 @@ int historyCommand(const Paths& p, const std::vector<std::string>& args) {
     return ok && n == 0 && bytes ? 0 : 1;
 }
 
+int archivedCommand(const Paths& p, const std::vector<std::string>& args) {
+    if (args.size() != 2 || !accounts::isName(args[0]) || args[1].empty() || args[1].size() > 20 ||
+            args[1].find_first_not_of("0123456789") != std::string::npos)
+        return 1;
+    const int fd = connectControl(p.socket);
+    if (fd < 0) return 1;
+    bool ok = writeAll(fd, "archived-page " + args[0] + " " + args[1] + "\n");
+    char buf[8192];
+    ssize_t n = 0;
+    std::size_t bytes = 0;
+    while (ok && (n = read(fd, buf, sizeof buf)) > 0) {
+        bytes += static_cast<std::size_t>(n);
+        ok = bytes <= 1024 * 1024 && std::fwrite(buf, 1, static_cast<std::size_t>(n), stdout) == static_cast<std::size_t>(n);
+    }
+    close(fd);
+    return ok && n == 0 && bytes ? 0 : 1;
+}
+
 // `nexus-server reply-image <session> <path>`, run by a window over ssh (link/client_port.h requestImage): the image a
 // reply of that session names, its bytes alone on standard output, exit 0. Refused (server/reply_image.h), the reason
 // on one line of standard error and exit 3; the window shows the reason where the image would be.
@@ -3704,6 +4023,115 @@ int storeCommand(const Paths& p, const std::vector<std::string>& args) {
                 static_cast<unsigned long long>(s->next_session()), static_cast<unsigned long long>(r.records),
                 r.records == 1 ? "" : "s", static_cast<unsigned long long>(r.cut_bytes), skippedText.c_str());
     return 0;
+}
+
+std::optional<std::int64_t> processStartUnixSeconds(pid_t pid) {
+    if (pid <= 0) return std::nullopt;
+#if defined(__APPLE__)
+    proc_bsdinfo info{};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) return std::nullopt;
+    return static_cast<std::int64_t>(info.pbi_start_tvsec);
+#else
+    const long ticksPerSec = ::sysconf(_SC_CLK_TCK);
+    if (ticksPerSec <= 0) return std::nullopt;
+    std::int64_t bootTime = -1;
+    {
+        std::ifstream statIn("/proc/stat");
+        std::string line;
+        while (std::getline(statIn, line)) {
+            if (line.rfind("btime ", 0) == 0) {
+                std::int64_t v = 0;
+                const char* p = line.c_str() + 6;
+                const auto r = std::from_chars(p, line.data() + line.size(), v);
+                if (r.ec == std::errc{} && r.ptr == line.data() + line.size()) bootTime = v;
+                break;
+            }
+        }
+    }
+    if (bootTime < 0) return std::nullopt;
+    const int fd = ::open(("/proc/" + std::to_string(pid) + "/stat").c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    char bytes[1024];
+    const ssize_t n = ::read(fd, bytes, sizeof bytes);
+    ::close(fd);
+    if (n <= 0) return std::nullopt;
+    std::string_view stat(bytes, static_cast<std::size_t>(n));
+    const auto paren = stat.rfind(')');
+    if (paren == std::string_view::npos) return std::nullopt;
+    stat.remove_prefix(paren + 1);
+    for (int field = 3; field <= 22; ++field) {
+        while (!stat.empty() && stat.front() == ' ') stat.remove_prefix(1);
+        const auto end = std::min(stat.find(' '), stat.size());
+        if (field == 22) {
+            std::uint64_t ticks = 0;
+            const auto token = stat.substr(0, end);
+            const auto r = std::from_chars(token.data(), token.data() + token.size(), ticks);
+            if (r.ec != std::errc{} || r.ptr != token.data() + token.size()) return std::nullopt;
+            return bootTime + static_cast<std::int64_t>(ticks / static_cast<std::uint64_t>(ticksPerSec));
+        }
+        stat.remove_prefix(end);
+    }
+    return std::nullopt;
+#endif
+}
+
+bool housePidMatches(std::int64_t recordedStartedSec, std::int64_t procStartedSec) {
+    if (recordedStartedSec <= 0 || procStartedSec <= 0) return false;
+    const std::int64_t diff = recordedStartedSec > procStartedSec ? recordedStartedSec - procStartedSec
+                                                                 : procStartedSec - recordedStartedSec;
+    return diff <= 5;
+}
+
+std::string plistShortVersion(std::string_view xml) {
+    constexpr std::string_view kKey = "<key>CFBundleShortVersionString</key>";
+    const std::size_t key = xml.find(kKey);
+    if (key == std::string_view::npos) return {};
+    std::size_t at = key + kKey.size();
+    while (at < xml.size() && (xml[at] == ' ' || xml[at] == '\t' || xml[at] == '\r' || xml[at] == '\n')) ++at;
+    constexpr std::string_view kOpen = "<string>";
+    if (xml.substr(at, kOpen.size()) != kOpen) return {};
+    const std::size_t start = at + kOpen.size();
+    const std::size_t close = xml.find("</string>", start);
+    if (close == std::string_view::npos) return {};
+    std::string value(xml.substr(start, close - start));
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\r' || value.front() == '\n'))
+        value.erase(value.begin());
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' || value.back() == '\n'))
+        value.pop_back();
+    for (unsigned char c : value) {
+        if (c < 0x20 || c == 0x7f || c == '<') return {};
+    }
+    return value;
+}
+
+std::string formatVersionReply(std::string_view serverVersion, const std::string& build,
+    const std::string& commit, const std::vector<SwapClient>& activeLinks,
+    const std::vector<SwapClient>& swappedLinks, const std::string& installedClientVersion) {
+    std::string serverLine = "server: " + std::string(serverVersion.empty() ? std::string_view("unknown") : serverVersion) +
+        " (build " + (build.empty() ? std::string("none") : build);
+    if (!commit.empty()) serverLine += ", commit " + commit;
+    serverLine += ")";
+    const auto describe = [](const std::vector<SwapClient>& clients) {
+        std::string out;
+        for (const SwapClient& c : clients) {
+            if (!out.empty()) out += ", ";
+            out += c.version.empty() ? std::string("unknown (before 1.0.27)") : c.version;
+            if (!c.id.empty()) out += " (" + c.id + ")";
+        }
+        return out;
+    };
+    std::string clientLine = "client: ";
+    if (!activeLinks.empty()) {
+        clientLine += describe(activeLinks);
+    } else if (!swappedLinks.empty()) {
+        clientLine += "none connected (last before swap: " + describe(swappedLinks) + ")";
+    } else {
+        clientLine += "none connected";
+    }
+    if (!installedClientVersion.empty()) {
+        clientLine += "; installed Nexus.app " + installedClientVersion;
+    }
+    return serverLine + "\n" + clientLine;
 }
 
 sync::Hello helloOf(const Client& client) {
@@ -3956,81 +4384,32 @@ bool askLines(const Paths& p, const std::string& request, std::string* reply, st
     return true;
 }
 
-// The rows of a check run in this process, not in the server: the files as they are (the drivers file's text in
-// `drivers`), each account's login as the server would take it at its start, and (unless `startNothing`) each AI's
-// driver started with --check, and with --check-provider when `deep`.
+// Where a check run in this process reads (server/ai_check.h CheckPlace): the server directory's paths.
+health::CheckPlace checkPlace(const Paths& p) {
+    return health::CheckPlace{p.dir, p.home, p.drivers, p.accounts};
+}
+
+// What a check run in this process reads, not the server: the config here, the rest by health::readCheckFiles, with
+// the drivers file's text `drivers`. False with why when they do not read; `registry` holds what the result points at.
+bool checkFilesOf(const Paths& p, const std::string& drivers, accounts::Registry* registry, health::CheckFiles* out,
+                  std::string* why) {
+    ServerSettings settings;
+    return readConfig(p.config, &settings, why) &&
+           health::readCheckFiles(checkPlace(p), settings, drivers, registry, out, why);
+}
+
+// The rows of a check run in this process, not in the server, of this program's own build: the files as they are (the
+// drivers file's text in `drivers`) and (unless `startNothing`) each AI's driver started with --check, and with
+// --check-provider when `deep`. A verified Claude account's driver is given the helper beside `self`, held to the
+// digest compiled into this program: the program's own build, so its own helper (helperOfThisBuild).
 std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, const std::string& self, bool startNothing,
                                    bool deep, std::string* why) {
-    std::vector<health::Row> rows;
-    ServerSettings settings;
-    if (!readConfig(p.config, &settings, why)) return rows;
     accounts::Registry registry;
-    const std::string configDir = p.dir + "/nexus-config";
-    auto text = [](const std::string& path) {
-        std::ifstream in(path);
-        std::ostringstream all;
-        all << in.rdbuf();
-        return all.str();
-    };
-    const accounts::Read a = accounts::readAccounts(text(configDir + "/accounts.json"), configDir + "/accounts.json",
-                                                    &registry);
-    const accounts::Read f = accounts::readAIs(text(configDir + "/ais.json"), configDir + "/ais.json", &registry);
-    if (!a.ok || !f.ok) {
-        for (const std::string& e : a.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
-        for (const std::string& e : f.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
-        *why = "the accounts and AIs in " + configDir + " do not read (above); `nexus-server config check` says more";
-        return rows;
-    }
-    const std::string host = hostName();
-    health::World world;
-    world.registry = &registry;
-    world.tablePath = p.drivers;
-    world.table = parseDriverTable(drivers, p.home);
-    for (const accounts::Account& account : registry.accounts) {
-        if (health::accountSignedIn(account, p.home, p.accounts, static_cast<std::uint64_t>(wallMs())))
-            world.signedIn.insert(account.name);
-    }
-    world.machine = serverMachine(settings.machine, host);
-    world.hostName = host;
-    world.home = p.home;
-    // The accounts out of credits as the server last wrote them (server/credits_book.h), as its health check takes them.
-    world.outUntil = loadCreditsBook(p.dir + "/credits", static_cast<std::uint64_t>(wallMs()) / 1000).entries();
-    if (!self.empty()) world.verifiedHelper = helperOfThisBuild(store::dir_of(self));
-    const char* path = std::getenv("PATH");
-    world.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
-    const std::vector<health::Subject> subjects = health::subjects(world);
-    std::map<std::string, Verdict> verdicts;
-    health::Probes probes(health::posixProbes());
-    std::uint64_t generation = 0;
-    for (const health::Subject& s : subjects) {
-        if (auto v = health::before(s, health::realFiles(), p.home, p.drivers, self)) {
-            verdicts[s.name] = *v;
-        } else if (startNothing) {
-            verdicts[s.name] = Verdict{sync::Readiness::Unknown, "passed every check that starts nothing; its "
-                "driver was not started (--static)", "Run `nexus-server check-ais` without --static to start it.",
-                "static"};
-        } else {
-            // A person asked (check-ais): the check goes as far as the provider. An install's canary never.
-            probes.start(Ticket{s.name, ++generation, deep}, health::probeArgv(s, deep), static_cast<Millis>(nowMs()));
-        }
-    }
-    while (probes.running() > 0) {
-        std::vector<pollfd> fds = probes.fds();
-        const int wait = probes.waitMs(static_cast<Millis>(nowMs()));
-        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), wait < 0 ? 100 : wait);
-        for (health::Probes::Done& d : probes.serve(static_cast<Millis>(nowMs()))) {
-            const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == d.ticket.ai; });
-            if (s != subjects.end())
-                verdicts[s->name] = health::judge(*s, d.result, health::realFiles(), p.home, self);
-        }
-    }
-    for (const health::Subject& s : subjects) {
-        const Verdict& v = verdicts[s.name];
-        rows.push_back(health::Row{s.name, s.harness, v.state == sync::Readiness::Unknown && v.check == "static" ?
-            "unchecked" : health::stateWord(v.state), v.state == sync::Readiness::Ready && s.admin ? health::kAdminNote :
-            v.reason, v.fix, v.check});
-    }
-    return rows;
+    health::CheckFiles files;
+    if (!checkFilesOf(p, drivers, &registry, &files, why)) return {};
+    health::Helper helper;
+    if (!self.empty()) helper = helperOfThisBuild(store::dir_of(self));
+    return health::runCheck(files, self, helper, startNothing, deep);
 }
 
 std::string fileText(const std::string& path) {
@@ -4047,24 +4426,12 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
 } // namespace
 
 bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why) {
+    // The build's own drivers and its own helper, held to its own manifest (server/ai_check.h canaryAt, tested whole by
+    // install_canary_functional): never this program's digest, another build's whenever the program running the install
+    // is not `build` (the studio, 2026-12-08).
+    ServerSettings settings;
     ais->clear();
-    struct stat st{};
-    if (::stat(p.drivers.c_str(), &st) != 0) {
-        *why = "no drivers file at " + p.drivers;
-        return false;
-    }
-    // Each driver line names the build through the stable link (<dir>/current/...): pinned to the build checked, so
-    // its drivers are the ones started, whichever build is current and whatever the server runs.
-    const std::string drivers = install::pinDriversToBuild(fileText(p.drivers), p.dir, build);
-    const std::string self = p.dir + "/builds/" + build + "/bin/nexus-server";
-    const std::vector<health::Row> rows = checkWith(p, drivers, self, false, false, why);
-    if (!why->empty()) {
-        return false;
-    }
-    for (const health::Row& r : rows) {
-        ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason});
-    }
-    return true;
+    return readConfig(p.config, &settings, why) && health::canaryAt(checkPlace(p), settings, build, ais, why);
 }
 
 namespace {
@@ -4223,10 +4590,10 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         text << in.rdbuf();
         const DriverTable table = parseDriverTable(text.str(), p.home);
         if (table.primary)
-            std::printf("primary conversation: %s (%s) on the account %s in %s (not listed above: its sign-in shows in "
-                        "%s; docs/accounts.md adds AIs)\n", table.primary->shownName().c_str(),
+            std::printf("primary conversation: %s (%s) on the account %s in %s, %s (not listed above: its sign-in "
+                        "shows in %s; docs/accounts.md adds AIs)\n", table.primary->shownName().c_str(),
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
-                        p.log.c_str());
+                        table.primary->admin ? "admin (primary-admin)" : "sandboxed", p.log.c_str());
     }
     const bool allReady = std::all_of(rows.begin(), rows.end(), [](const health::Row& r) { return r.state == "ready"; });
     return allReady ? 0 : 1;

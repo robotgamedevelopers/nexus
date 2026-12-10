@@ -104,6 +104,12 @@ private:
 // drains as its answer says and never execs a target asked before. True when a pending swap was given up.
 bool askSwap(std::string* pendingTarget, std::string* pendingBinary, const std::string& hash, const std::string& binary);
 
+// The answer to `drain` while a swap may be pending: empty when the drain is taken; with a swap to `pendingTarget`
+// pending, the `ERROR ...` line refusing it. A drain while swapping would leave the swap asked and the server draining at
+// once (models/handover/Handover.tla SwapNotDraining), and the drain would win the race to its quiet point; the swap
+// ends first (carried out, refused, or given up at its deadline, when the server drains by itself).
+std::string drainRefusal(const std::string& pendingTarget);
+
 // What the server is at the end of a round of its loop, for its swap point.
 struct SwapPoint {
     std::string drivers;        // Drivers::swappable's why: empty at a swap point for the drivers

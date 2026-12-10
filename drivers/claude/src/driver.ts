@@ -24,7 +24,7 @@
 
 import type { VerifiedLogin } from './verified.js';
 import { randomUUID } from 'node:crypto';
-import { promptImages, promptText, type ImageBlock, type ImageFiles } from './images.js';
+import { namesIncoming, promptImages, promptText, type ImageBlock, type ImageFiles, type ImageScaler, type PromptImages } from './images.js';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
@@ -43,7 +43,7 @@ import type {
     SettingSource,
 } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { served, servedTimeout } from './served.js';
+import { kTimerMaxMs, served, servedTimeout } from './served.js';
 import { cairnTool } from './cairn.js';
 import { registryTool } from './registry.js';
 import { vaultTool, type VaultContext } from './vault.js';
@@ -51,20 +51,25 @@ import { configTool, type ConfigContext } from './config.js';
 import { reserveTool, type ReserveContext } from './reserve.js';
 import type { SessionToolContext } from './tool-helper.js';
 import { toolkitTool } from './toolkit.js';
-import { kNovaTimeoutMs, novaTools, type NovaContext } from './nova.js';
-import { brokerTools, kBrokerTimeoutMs, type BrokerContext } from './broker.js';
+import { novaTools, type NovaContext } from './nova.js';
+import { brokerTools, JobSweeper, jobEnded, sweepSshJobs, type BrokerContext } from './broker.js';
 import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
-import { healthText, healthTool, type HealthBus } from './health.js';
+import { bskyTool, offerBsky, type BskyBinding, type BskyFields } from './bsky.js';
+import { mailTool, offerMail, type MailBinding, type MailFields } from './mail.js';
+import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnapshot, type MeterTokens } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
+import type { SessionTitle } from './session-title.js';
+import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
 import { isAccountName, kTokenFile } from './account.js';
 import {
     cut,
+    cutAtSentence,
     decodeServerLine,
     encode,
     isSecretWhy,
@@ -84,7 +89,7 @@ import {
 
 /** What the driver uses of the SDK's Query. */
 export type Harness = Pick<Query, 'interrupt' | 'setModel' | 'applyFlagSettings' | 'accountInfo' | 'close'> &
-    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask' | 'mcpServerStatus' | 'reconnectMcpServer'>> & AsyncIterable<SDKMessage> & {catalogReady?: Promise<unknown>};
+    Partial<Pick<Query, 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET' | 'stopTask' | 'mcpServerStatus' | 'reconnectMcpServer'>> & AsyncIterable<SDKMessage> & {refreshCatalog?: () => Promise<unknown>};
 
 /** How a harness is started: a new session (`sessionId`) or a resumed one (`resume`). */
 export interface HarnessStart {
@@ -107,6 +112,7 @@ export interface HarnessStart {
     keepsOut: string[];                 // and kept out of these too (--keep-out <dir>; wall.ts limitOf)
     memoryDir?: string;                 // the AI's own memory, whatever the account (--memory-dir; memory.ts)
     noMemory?: boolean;                 // memory off for the AI: Claude neither reads nor writes one (--no-memory)
+    maxSubagents?: number;              // the sub-agents it runs at once (--max-subagents; subagents.ts); absent, the default
     cairn?:() => SessionToolContext | undefined;
     vault?: () => VaultContext | undefined;
     fleetConfig?: () => ReserveContext | undefined;
@@ -120,7 +126,10 @@ export interface HarnessStart {
     ledger?: LedgerAsk;
     supportsNativeMail?: () => boolean;
     house?: HouseBinding;               // nexus_source, nexus_rough_edge and nexus_asked (house.ts)
+    bsky?: BskyBinding;                 // nexus_bsky (bsky.ts)
+    mail?: MailBinding;                 // nexus_mail (mail.ts, roadmap t-v1-mail-min)
     askSecret: (account: string, what: string, why: string) => Promise<string>;
+    askVaultSecret?: (name: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
     health?: () => Promise<string>;     // nexus_health's answer (health.ts, Driver.health)
 }
@@ -173,6 +182,8 @@ export interface Host {
     refreshCredential?(): Promise<'same' | 'changed' | 'sign-in' | 'unavailable'>;
     /** Where a prompt's pasted images are read from (images.ts); absent: the real files. */
     files?: ImageFiles;
+    /** What scales a pasted image down to fit (images.ts); absent: the machine's tool, then the TypeScript one. */
+    scaler?: ImageScaler;
     /** A step of the turn's state machine and the state after it (models/ClaudeDriver.tla); only tests listen. */
     step?(op: string, args: StepArgs, state: DriverState): void;
     /** The time now, milliseconds since 1970, to read a reset time Claude names in words (reset_text.ts); absent:
@@ -180,6 +191,8 @@ export interface Host {
     now?(): number;
     /** The IANA zone a reset time Claude names with no zone is in; absent: this machine's, as Claude formats it. */
     timeZone?: string;
+    /** Claude Code's own name for the session, read from its transcript (session-title.ts); absent: none is said. */
+    title?: SessionTitle;
 }
 
 export const kEffortLevels: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -213,12 +226,13 @@ export interface Arguments {
     check?: boolean;                    // from the server: check that the driver can start, then exit (check.ts)
     memoryDir?: string;                 // from the server: the AI's memory directory, the same on every account (memory.ts)
     noMemory?: boolean;                 // from the server: memory is off for the AI (ais.json "memory": false; memory.ts)
+    maxSubagents?: number;              // from the server: the sub-agents it runs at once (ais.json max_subagents; subagents.ts)
 }
 
 /** What the driver's hello lists: the limit, peer messaging, steering, settled turns and --check (docs/driver-protocol.md). */
 export const kFeatures = ['limit', 'native-bus', 'steer', 'settled', 'check'] as const;
 
-const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir> and --memory-dir <dir> or --no-memory, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
+const kUsage = 'the arguments are --cwd <dir>, --resume <session id>, --limit cwd, --keep-out <dir>, --max-subagents <1 to 1024> and --memory-dir <dir> or --no-memory, with --account-email <email>, --verified-helper <path> and --auth-claude <path> for verified accounts (from the server), and from the drivers file '
     + '--account <name> (required), --model <model>, --effort <' + kEffortLevels.join('|') + '>, --setting-sources <user,project,local> and '
     + '--claude <path of the person\'s claude executable> (without it, the server\'s configured claude or the one on the PATH); --check (from the server) checks that the driver can start, and exits';
 
@@ -235,7 +249,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             continue;
         }
         const value = argv[i + 1];
-        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir'].includes(name ?? '')) {
+        if (value === undefined || !['--account', '--cwd', '--resume', '--limit', '--write-dir', '--git-remote', '--bus-listener', '--bus-sender', '--read-dir', '--keep-out', '--model', '--effort', '--setting-sources', '--claude', '--startup-context-fd', '--primary-context-fd', '--account-email', '--verified-helper', '--auth-claude', '--memory-dir', '--max-subagents'].includes(name ?? '')) {
             return { error: `unknown or incomplete argument ${name ?? ''}; ${kUsage}` };
         }
         i++;
@@ -270,6 +284,13 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
                 }
                 a.memoryDir = value;
                 break;
+            case '--max-subagents': {
+                const n = parseMaxSubagents(value);
+                if (n === undefined || a.maxSubagents !== undefined)
+                    return { error: `--max-subagents ${value} is not one whole number from 1 to ${kMostMaxSubagents}` };
+                a.maxSubagents = n;
+                break;
+            }
             case '--account': a.account = value; break;
             case '--cwd': a.cwd = value; break;
             case '--resume': a.resume = value; break;
@@ -431,6 +452,8 @@ interface Steering {
     text: string;
     uuid: string;
     message?: SDKUserMessage;   // as pushed, until the query reads it (withdraw() takes it back before then)
+    images?: ImageBlock[];      // the images it names, given with it (images.ts)
+    preparing?: boolean;        // its images are being read and fitted: neither it nor a later steer is pushed yet
     pushed: boolean;
     taken: boolean;             // Claude took it in (command_lifecycle started, or a user_message_uuids naming it)
 }
@@ -491,26 +514,26 @@ export const kSecretMcpToolName = `mcp__nexus__${kSecretToolName}`;
  * first. */
 export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 
-/** How long the SDK's MCP server waits for one of its tools: the longest any may take (the nova tools' and the broker's
- * ceiling of the AI's own timeoutSeconds, each with a minute's margin on top of tools.json's), and past the secret
- * dialog's deadline, so each tool's own timeout answers first (roadmap t-fh-own-timeout). */
-export function mcpServerTimeoutMs(nova: boolean, broker: boolean): number {
-    return Math.max(kSecretToolTimeoutMs, nova ? kNovaTimeoutMs + 60000 : 0, broker ? kBrokerTimeoutMs + 60000 : 0);
-}
+/** How long the SDK's MCP server waits for one of its tools: as long as the SDK can (kTimerMaxMs, about 24.8 days, one
+ * JavaScript timer; the harness's own limit), because the AI sets a tool's timeoutSeconds to any length (Glenn,
+ * 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need to be a limit.";
+ * roadmap t-fh-own-timeout). Each tool's own deadline (the secret dialog's, a helper's, the AI's timeoutSeconds) answers
+ * first; this one is set once per server, so it cannot follow one call's seconds. */
+export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding, mail?: MailBinding, askVaultSecret?: HarnessStart['askVaultSecret']): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
         alwaysLoad: true,
-        // A play or a sandboxed build runs for hours (nova.ts); the secret dialog's own deadline still answers first.
-        timeout: mcpServerTimeoutMs(Boolean(nova), Boolean(broker)),
+        // A tool runs as long as the AI's own timeoutSeconds says; each tool's own deadline answers first.
+        timeout: kMcpServerTimeoutMs,
         // Every nexus_* result is held to the answer limit, the whole of a larger one in the AI's work dir (result-cap.ts),
         // so the harness never spills one where the wall hides it.
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
-            ...(broker ? brokerTools(broker) : []),
+            ...(broker ? brokerTools(broker, undefined, ledger) : []),
             ...(nova ? novaTools(nova) : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),
@@ -518,9 +541,11 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(ledger ? ledgerTools(ledger) : []),
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(sprint ? [sprintTool(sprint)] : []),
-            ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
+            ...(vault ? [vaultTool(vault, askVaultSecret), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(house ? houseTools(house) : []),
+            ...(bsky ? [bskyTool(bsky)] : []),
+            ...(mail ? [mailTool(mail)] : []),
             ...(health ? [healthTool(health)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(...served(kSecretToolName), async raw => {
@@ -530,6 +555,8 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         ].map((t) => capped(t, () => spill)),
     });
     if (house) offerHouse(mcp, house);
+    if (bsky) offerBsky(mcp, bsky);
+    if (mail) offerMail(mcp, mail);
     return mcp;
 }
 
@@ -549,7 +576,7 @@ function spillOf(cwd: string): Spill {
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
         start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health,
-        spillOf(start.cwd));
+        spillOf(start.cwd), start.bsky, start.mail, start.askVaultSecret);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -570,6 +597,11 @@ export class Driver {
     private readonly foreground = new Map<string, string | undefined>();   // shells and the like, until backgrounded
     private readonly described = new Map<string, string>();   // each counted task's description, for the wake
     private readonly labels = new Map<string, string>();      // each task's own description, for who (writeChildren)
+    // Each agent's model, for /agents (writeChildren): by the tool call that started it, the model its Agent call named
+    // (an alias, "sonnet"), then the model its own messages say it runs (parent_tool_use_id), which wins; and each task's
+    // call. Claude Code reports no sub-agent's effort.
+    private readonly toolModels = new Map<string, string>();
+    private readonly taskTools = new Map<string, string>();
     // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
     // then, since Claude Code otherwise labels it with the command itself, which friends never read (who).
     private readonly explicit = new Set<string>();
@@ -619,6 +651,15 @@ export class Driver {
     private nativeBus = false;
     private busStatus = false;
     private ledger = false;
+    // The sweep of the AI's automatic nexus_ssh declarations whose jobs finished (broker.ts JobSweeper): one a driver,
+    // through the newest harness's ledger and broker binding.
+    private sweepLedger: LedgerAsk | undefined;
+    private sweepBroker: (() => BrokerContext | undefined) | undefined;
+    private readonly jobSweeper = new JobSweeper(async () => {
+        const ledger = this.sweepLedger, broker = this.sweepBroker?.();
+        if (!ledger || !broker || !this.ledger) return null;
+        return sweepSshJobs(ledger, (host, job) => jobEnded(broker, host, job));
+    });
     /** The server repeats timed messages: nexus_bus_send's `every` (docs/notes.md, "Timers"). */
     private repeatWakes = false;
     private reserve: ReserveContext | undefined;
@@ -635,11 +676,26 @@ export class Driver {
     // What the server line named for the house (docs/house.md), and the MCP server to tell when it arrives.
     private house: HouseServer = {house: false};
     private houseChanged: (() => void) | undefined;
+    private bskyOffered = false;
+    private bskyChanged: (() => void) | undefined;
+    private mailFeature = false;
+    private mailChanged: (() => void) | undefined;
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
     private toolNote: string | undefined;        // the AI's tools dropped and are back: said with the next prompt
+    private stoppedNote: string | undefined;     // a new process stopped the old one's work: said with the next prompt
     private toolDrops: [string, string][] = [];  // each time they dropped and came back in this process (nexus_health)
+    private meterPriorTokens: TokenCounts = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+    private meterProcessTokens: TokenCounts | undefined;
+    private readonly meterTurnMessages = new Map<string, TokenCounts>();
+    private meterPriorCost = 0;
+    private meterProcessCost: number | undefined;
+    private meterContextUsed: number | undefined;
+    private meterContextWindow: number | undefined;
+    private meterPrimaryModel: string | undefined;
+    private readonly meterModelWindows = new Map<string, number>();
+    private readonly meterQuota = new Map<string, { minutes: number; usedPercent: number; model?: string | undefined }>();
 
     constructor(host: Host, args: Arguments) {
         this.host = host;
@@ -798,7 +854,142 @@ export class Driver {
         } else bus = this.nativeBus ? {kind: 'native'} : this.args.busSender ? {kind: 'sender'} : {kind: 'none'};
         const ids = [...this.children.keys()];
         const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
-        return healthText(this.toolDrops, bus, runningReadout('claude', agents, ids.length - agents.length));
+        return healthText(this.toolDrops, bus,
+            runningReadout('claude', agents, ids.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents),
+            this.meterSnapshot());
+    }
+
+    private recordQuota(minutes: number, usedPercent: number, model?: string): void {
+        if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) return;
+        if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 2147483647) return;
+        const name = model !== undefined && model !== '' ? model : undefined;
+        this.meterQuota.set(`${minutes}:${name ?? ''}`, { minutes, usedPercent, ...(name === undefined ? {} : { model: name }) });
+    }
+
+    private applyPrimaryModel(model: unknown): void {
+        if (typeof model !== 'string' || model === '') return;
+        this.meterPrimaryModel = model;
+        const win = this.meterModelWindows.get(model);
+        if (win !== undefined) this.meterContextWindow = win;
+    }
+
+    private foldTurnMeter(): void {
+        if (this.meterProcessTokens !== undefined) {
+            this.meterPriorTokens = addTokenCounts(this.meterPriorTokens, this.meterProcessTokens);
+            this.meterProcessTokens = undefined;
+        }
+        for (const counts of this.meterTurnMessages.values()) {
+            this.meterPriorTokens = addTokenCounts(this.meterPriorTokens, counts);
+        }
+        this.meterTurnMessages.clear();
+        if (this.meterProcessCost !== undefined) {
+            this.meterPriorCost += this.meterProcessCost;
+            this.meterProcessCost = undefined;
+        }
+    }
+
+    private resetConversationMeter(): void {
+        this.meterPriorTokens = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+        this.meterProcessTokens = undefined;
+        this.meterTurnMessages.clear();
+        this.meterPriorCost = 0;
+        this.meterProcessCost = undefined;
+        this.meterContextUsed = undefined;
+        this.meterContextWindow = undefined;
+    }
+
+    private meterSnapshot(): MeterSnapshot {
+        const hasTokens = this.meterProcessTokens !== undefined
+            || this.meterTurnMessages.size > 0
+            || this.meterPriorTokens.input > 0
+            || this.meterPriorTokens.output > 0
+            || this.meterPriorTokens.cachedRead > 0
+            || this.meterPriorTokens.cachedWrite > 0;
+        let tokens: MeterTokens | undefined;
+        if (hasTokens) {
+            let sum = addTokenCounts(this.meterPriorTokens, this.meterProcessTokens ?? kZeroTokens);
+            for (const counts of this.meterTurnMessages.values()) sum = addTokenCounts(sum, counts);
+            tokens = {
+                input: sum.input,
+                output: sum.output,
+                cached_read: sum.cachedRead,
+                cached_write: sum.cachedWrite,
+            };
+        }
+        const costUsd = this.meterProcessCost !== undefined || this.meterPriorCost > 0
+            ? this.meterPriorCost + (this.meterProcessCost ?? 0)
+            : undefined;
+        const quota: MeterQuota[] = [...this.meterQuota.values()].map((q) => ({
+            minutes: q.minutes,
+            used_percent: q.usedPercent,
+            ...(q.model === undefined ? {} : { model: q.model }),
+        }));
+        return {
+            ...(this.meterContextUsed === undefined ? {} : { context_used: this.meterContextUsed }),
+            ...(this.meterContextWindow === undefined ? {} : { context_window: this.meterContextWindow }),
+            ...(tokens === undefined ? {} : { tokens }),
+            ...(costUsd === undefined ? {} : { cost_usd: costUsd }),
+            ...(quota.length === 0 ? {} : { quota }),
+        };
+    }
+
+    private recordResultMeter(r: SDKResultMessage): void {
+        if (Number.isFinite(r.total_cost_usd) && r.total_cost_usd >= 0) {
+            this.meterProcessCost = r.total_cost_usd;
+        }
+        const modelUsage = (r as { modelUsage?: unknown }).modelUsage;
+        if (typeof modelUsage === 'object' && modelUsage !== null) {
+            const entries = Object.entries(modelUsage as Record<string, unknown>);
+            let sum: TokenCounts = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+            let sawAny = false;
+            for (const [model, raw] of entries) {
+                if (typeof raw !== 'object' || raw === null) continue;
+                const m = raw as Record<string, unknown>;
+                const win = wholeCount(m['contextWindow']);
+                if (win !== undefined && win > 0 && model !== '') {
+                    this.meterModelWindows.set(model, win);
+                }
+                const inp = wholeCount(m['inputTokens']);
+                const out = wholeCount(m['outputTokens']);
+                const read = wholeCount(m['cacheReadInputTokens']);
+                const write = wholeCount(m['cacheCreationInputTokens']);
+                if (inp !== undefined || out !== undefined || read !== undefined || write !== undefined) {
+                    sawAny = true;
+                    sum = addTokenCounts(sum, {
+                        input: inp ?? 0,
+                        output: out ?? 0,
+                        cachedRead: read ?? 0,
+                        cachedWrite: write ?? 0,
+                    });
+                }
+            }
+            if (this.meterPrimaryModel !== undefined && this.meterModelWindows.has(this.meterPrimaryModel)) {
+                this.meterContextWindow = this.meterModelWindows.get(this.meterPrimaryModel);
+            } else if (entries.length === 1 && entries[0] !== undefined) {
+                const onlyWin = this.meterModelWindows.get(entries[0][0]);
+                if (onlyWin !== undefined) this.meterContextWindow = onlyWin;
+            }
+            if (sawAny) {
+                this.meterTurnMessages.clear();
+                this.meterProcessTokens = sum;
+                return;
+            }
+        }
+        // Fallback for synthetic harnesses or results that only populate result.usage.
+        const u = r.usage as unknown as Record<string, unknown>;
+        const inp = wholeCount(u['input_tokens']);
+        const out = wholeCount(u['output_tokens']);
+        const read = wholeCount(u['cache_read_input_tokens']);
+        const write = wholeCount(u['cache_creation_input_tokens']);
+        if (inp !== undefined || out !== undefined || read !== undefined || write !== undefined) {
+            this.meterTurnMessages.clear();
+            this.meterProcessTokens = addTokenCounts(this.meterProcessTokens ?? kZeroTokens, {
+                input: inp ?? 0,
+                output: out ?? 0,
+                cachedRead: read ?? 0,
+                cachedWrite: write ?? 0,
+            });
+        }
     }
 
     /** Writes `msg` and waits for the server's bus-result with its nonce, at most waitMs (30 seconds unless given). */
@@ -831,10 +1022,38 @@ export class Driver {
     private async houseSend(generation: number, fields: HouseFields) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
-        if (!this.house.house) return {receipt: '', error: 'This nexus server does not keep rough edges or rounds.'};
+        const offered = fields.action === 'discord' ? this.house.discord === true
+            : fields.action === 'version' ? this.house.versionTool === true
+            : fields.action === 'ui' ? this.house.ui === true : this.house.house;
+        if (!offered)
+            return {receipt: '', error: fields.action === 'discord' ? 'This nexus server does not offer nexus_discord.' :
+                fields.action === 'version' ? 'This nexus server does not offer nexus_version.' :
+                fields.action === 'ui' ? 'This nexus server does not offer nexus_ui (it has no window).' :
+                'This nexus server does not keep rough edges or rounds.'};
         if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
             return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
-        return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields});
+        return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields},
+            undefined, fields.action === 'discord' ? 35000 : 30000);
+    }
+
+    private async moxMailSend(generation: number, fields: MailFields) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
+        if (!this.mailFeature)
+            return {receipt: '', error: 'This nexus server does not offer nexus_mail.'};
+        if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+            return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
+        return this.request({kind: 'mail', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields}, undefined, 35000);
+    }
+
+    private async bskySend(generation: number, fields: BskyFields) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
+        if (!this.bskyOffered)
+            return {receipt: '', error: 'This nexus server does not offer nexus_bsky.'};
+        if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+            return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
+        return this.request({kind: 'bsky', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields}, undefined, 35000);
     }
 
     /** Sends still waiting for their bus-result are answered `why`: the driver ended, or the harness was replaced. A
@@ -908,12 +1127,17 @@ export class Driver {
     /** The count of child-agents, with what each works on: its task's own description as Claude reported it at
      * task_started (cut to one line of 120 characters; "" for none, or a shell backgrounded with none), only when one
      * has a label (docs/driver-protocol.md, child-agents labels). */
+    private writtenModels = '';                 // the models the last child-agents named, joined (writeChildren)
+
     private writeChildren(): void {
-        // At most 64 labels (the server lets go of more); the count stays the real number.
-        const labels = [...this.children.keys()].slice(0, 64).map((id) => cut(this.labels.get(id) ?? '', 120));
-        this.write(labels.some((label) => label !== '')
-            ? {kind: 'child-agents', count: this.children.size, labels}
-            : {kind: 'child-agents', count: this.children.size});
+        // At most 1024 labels (the server lets go of more); the count stays the real number.
+        const ids = [...this.children.keys()].slice(0, 1024);
+        const labels = ids.map((id) => cut(this.labels.get(id) ?? '', 120));
+        const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+        this.writtenModels = models.join('\n');
+        this.write({kind: 'child-agents', count: this.children.size,
+            ...(labels.some((label) => label !== '') ? {labels} : {}),
+            ...(models.some((model) => model !== '') ? {models} : {})});
     }
 
     /**
@@ -963,6 +1187,9 @@ export class Driver {
         this.foreground.clear();
         this.described.clear();
         this.labels.clear();
+        this.taskTools.clear();
+        this.toolModels.clear();
+        this.writtenModels = '';
         this.finished = [];
         this.commands = 0;
         this.held = undefined;
@@ -977,7 +1204,8 @@ export class Driver {
         this.replaced = new Promise<void>((resolve) => { this.replace = resolve; });
         const start: HarnessStart = { prompts: this.prompts, cwd: this.args.cwd, settingSources: this.args.settingSources,
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
-            askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
+            askSecret: (account, what, why) => this.askSecret(generation, account, what, why),
+            askVaultSecret: (name) => this.askVaultSecret(generation, name) };
         start.queryBus = query => this.sendMail(generation, query);
         start.health = () => this.health(generation);
         start.ledger = ledger => this.sendMail(generation, {ledger});
@@ -993,17 +1221,24 @@ export class Driver {
         start.supportsNativeMail = () => this.nativeBus;
         start.house = {server: () => this.house, watch: (changed) => { this.houseChanged = changed; },
             call: (fields) => this.houseSend(generation, fields)};
+        start.bsky = {offered: () => this.bskyOffered, watch: (changed) => { this.bskyChanged = changed; },
+            call: (fields) => this.bskySend(generation, fields)};
+        start.mail = {server: () => this.mailFeature, watch: (changed) => { this.mailChanged = changed; },
+            call: (fields) => this.moxMailSend(generation, fields)};
         if (this.args.noSandbox) start.noSandbox = true;
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
         else start.broker = () => ({ai: busName(this.args.busSender) ?? this.toolPrincipal ?? '', home: this.args.cwd,
             ...(this.vault ? {registry: [this.vault.helper, this.vault.store, ...(this.vault.project ? [this.vault.project] : [])]} : {})});
+        this.sweepLedger = start.ledger;
+        this.sweepBroker = start.broker;
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
         if (this.args.readDirs) start.readDirs = this.args.readDirs;
         if (this.args.memoryDir) start.memoryDir = this.args.memoryDir;
         if (this.args.noMemory) start.noMemory = true;
+        start.maxSubagents = this.args.maxSubagents ?? kDefaultMaxSubagents;
         if (resume === undefined) {
             start.sessionId = this.host.newSessionId();
         } else {
@@ -1040,12 +1275,12 @@ export class Driver {
 
     /** The credential check, before any prompt: a first-party subscription login and no API key, or a refusal. */
     private async check(harness: Harness, generation: number, sessionId: string): Promise<void> {
+        const current = () => generation === this.generation && !this.ended;
         let info: AccountInfo;
         try {
-            if (harness.catalogReady) await harness.catalogReady;
             info = await harness.accountInfo();
         } catch (e) {
-            if (generation !== this.generation || this.ended) {
+            if (!current()) {
                 return;
             }
             const why = message(e);
@@ -1057,7 +1292,7 @@ export class Driver {
             this.fail(`the Claude harness did not start: ${why}`);
             return;
         }
-        if (generation !== this.generation || this.ended) {
+        if (!current()) {
             return;
         }
         const provider = info.apiProvider ?? 'firstParty';
@@ -1096,18 +1331,26 @@ export class Driver {
             this.record('refused');
             return;
         }
+        if (harness.refreshCatalog) {
+            await harness.refreshCatalog();
+            if (!current()) return;
+        }
         void harness.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({skipBehaviors: true}).then(usage => {
-            if (generation !== this.generation || this.ended) return;
+            if (!current()) return;
             for (const [minutes, percent] of [[300, usage.rate_limits?.five_hour?.utilization],
                 [10080, usage.rate_limits?.seven_day?.utilization]] as const) {
-                if (typeof percent === 'number' && percent >= 0 && percent <= 100)
+                if (typeof percent === 'number' && percent >= 0 && percent <= 100) {
                     this.write({kind: 'quota', minutes, used_percent: Math.round(percent)});
+                    this.recordQuota(minutes, percent);
+                }
             }
             for (const bucket of usage.rate_limits?.model_scoped ?? []) {
                 const percent = bucket.utilization;
                 if (bucket.display_name.trim().toLowerCase().startsWith('fable') &&
-                    typeof percent === 'number' && percent >= 0 && percent <= 100)
+                    typeof percent === 'number' && percent >= 0 && percent <= 100) {
                     this.write({kind: 'quota', minutes: 10080, model: 'Fable', used_percent: Math.round(percent)});
+                    this.recordQuota(10080, percent, 'Fable');
+                }
             }
         }).catch(() => process.stderr.write('Claude subscription usage is unavailable.\n'));
         this.ready = true;
@@ -1132,6 +1375,7 @@ export class Driver {
         this.error(`Claude does not know the session ${id} in ${this.args.cwd}; the conversation goes on in a new session, without the earlier history`,
             'nothing to do: the new session is reported next', 'session-not-found', t?.turn);
         delete this.args.resume;
+        this.resetConversationMeter();
         this.interrupting = 0;
         this.replace();
         this.launch(undefined);
@@ -1216,6 +1460,21 @@ export class Driver {
         }
         this.session = id;
         this.write({ kind: 'session', id });
+        this.host.title?.learn(id);
+        this.reportTitle();
+    }
+
+    /** Claude Code's name for the session, when it changed (session-title.ts; models/HarnessName.tla Check): read
+     * when the session is known and after each turn's done, by when Claude has written the title it gives a session
+     * from its first prompt, and any /rename the turn made. */
+    private reportTitle(): void {
+        if (this.ended) {
+            return;
+        }
+        const name = this.host.title?.check();
+        if (name !== undefined) {
+            this.write({ kind: 'name', text: name });
+        }
     }
 
     private async pump(harness: Harness, generation: number): Promise<void> {
@@ -1306,9 +1565,16 @@ export class Driver {
                     this.ledger = m.features.includes('ledger');
                     this.repeatWakes = m.features.includes('repeat-wakes');
                     this.secrets = m.features.includes('secrets');
-                    this.house = {house: m.features.includes('house'), ...(m.source !== undefined ? {source: m.source} : {}),
+                    this.house = {house: m.features.includes('house'), ui: m.features.includes('ui'),
+                        versionTool: m.features.includes('version'),
+                        discord: m.features.includes('discord'),
+                        ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
                     this.houseChanged?.();
+                    this.bskyOffered = m.features.includes('bsky');
+                    this.bskyChanged?.();
+                    this.mailFeature = m.features.includes('mail');
+                    this.mailChanged?.();
                     if (this.secrets || this.nativeBus) {
                         this.record('server');
                     }
@@ -1344,6 +1610,7 @@ export class Driver {
             textOpen: false, held: '', streamed: new Set(), steers: [],
         };
         this.open = t;
+        this.jobSweeper.kick();     // finished jobs' declarations go as the turn starts (docs/coming-back.md)
         this.pending = {};
         this.finished = [];
         this.commands = 0;
@@ -1381,7 +1648,7 @@ export class Driver {
      * crossed it; until then Claude's other messages (its agents' counts among them) go on as they come.
      */
     private wake(m: SDKMessage, replay: boolean, requested: boolean): void {
-        const lines = this.finished.slice(0, 16).map((r) => `- ${cut(r, 400)}`);
+        const lines = this.finished.slice(0, 16).map((r) => `- ${cutAtSentence(r, 400)}`);
         const n = this.finished.length;
         const agents = n - this.commands;
         const parts = [...(agents > 0 ? [`${String(agents)} sub-agent${agents === 1 ? '' : 's'}`] : []),
@@ -1417,10 +1684,14 @@ export class Driver {
         }
         // The AI's nexus tools, by Claude Code's own status of their server: one marked failed is reconnected, else
         // brought back in a new process, before this turn's prompt, and the AI is told with it (tool-link.ts).
-        const status = this.harness;
+        let status = this.harness;
         if (status?.mcpServerStatus !== undefined) {
             await this.started();
-            if (!waiting() || !this.ready || this.harness !== status) return;
+            if (!waiting() || !this.ready) return;
+            // A --resume id Claude does not know replaced the harness during the check: the turn starts on the new one.
+            status = this.harness;
+        }
+        if (status?.mcpServerStatus !== undefined) {
             const back = await toolsBack({mcpServerStatus: status.mcpServerStatus.bind(status),
                 ...(status.reconnectMcpServer === undefined ? {} : {reconnectMcpServer: status.reconnectMcpServer.bind(status)})},
             (line) => { this.host.log(line); });
@@ -1430,6 +1701,13 @@ export class Driver {
                 if (back.outcome === 'reconnected') this.toolDrops.push([back.cause, 'reconnected']);
                 if (back.outcome === 'new-host' && !await this.newProcess(t, 'the nexus tools were down', waiting)) return;
             }
+        }
+        // The images the person pasted go with the prompt as images, each scaled down to fit when it is large; one
+        // Claude cannot be given is said in the text to the AI, and to the person as a notice (images.ts).
+        let images: PromptImages = { blocks: [], attached: [], refused: [], scaled: [] };
+        if (namesIncoming(t.prompt)) {
+            images = await promptImages(t.prompt, this.args.cwd, this.host.files, this.host.scaler);
+            if (!waiting()) return;
         }
         for (;;) {
             await this.started();
@@ -1456,15 +1734,14 @@ export class Driver {
                 continue;
             }
             t.applying = false;
-            // The images the person pasted go with the prompt as images; one Claude cannot take is said in the text
-            // to the AI, and to the person as a notice (images.ts).
-            const images = promptImages(t.prompt, this.args.cwd, this.host.files);
             for (const why of images.refused)
-                this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path; paste a smaller image to have it seen as one', 'other');
+                this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path and why', 'other');
             // The line that says the AI's tools dropped and are back goes with the first prompt after (tool-link.ts).
             const said = promptText(t.prompt, images);
-            t.message = this.prompts.push(this.toolNote === undefined ? said : `${this.toolNote}\n\n${said}`, images.blocks);
+            const notes = [this.stoppedNote, this.toolNote].filter((n): n is string => n !== undefined);
+            t.message = this.prompts.push([...notes, said].join('\n\n'), images.blocks);
             this.toolNote = undefined;
+            this.stoppedNote = undefined;
             t.pushed = true;
             this.record('push');
             this.pushSteers(t);
@@ -1480,7 +1757,12 @@ export class Driver {
     private async newProcess(t: Turn, why: string, waiting: () => boolean): Promise<boolean> {
         const old = this.harness;
         const commands = [...this.children.keys()].filter((id) => this.described.get(id)?.startsWith('c'));
+        const agents = this.children.size - commands.length;
         const stopTask = old?.stopTask?.bind(old);
+        // Claude Code says nothing of a new process to the AI, and its background work ends with the old one: the AI is
+        // told what stopped and why, with the next prompt, and never that it was a restart (there was none). Nothing
+        // is said when nothing ran.
+        this.stoppedNote = this.children.size === 0 ? undefined : stoppedNote(why, commands.length, agents);
         // Said in the server's log: a new Claude process is a restart the AI notices, and was unexplained there
         // (2026-12-02, 13:30Z: the login renewed, the next turn's start replaced the harness).
         this.host.log(`nexus-claude-driver: ${why}: a new Claude process takes over at turn ${String(t.turn)}`
@@ -1493,6 +1775,7 @@ export class Driver {
         this.harness?.close();
         this.replace();
         this.toolDrops = [];
+        this.foldTurnMeter();
         this.args.resume = this.session;
         this.launch(this.session);
         return true;
@@ -1595,8 +1878,24 @@ export class Driver {
             return;
         }
         if (isGoalCommand(text)) this.goalAsked = true;
-        t.steers.push({ id, text, uuid: randomUUID(), pushed: false, taken: false });
+        const st: Steering = { id, text, uuid: randomUUID(), pushed: false, taken: false };
+        t.steers.push(st);
         this.queueReport(t);
+        if (namesIncoming(text)) {
+            // An image pasted while the AI works goes in with its message as an image, as a prompt's does: read and
+            // fitted first, the steers after it waiting so the order holds. One the turn outlives waits on the server.
+            st.preparing = true;
+            void promptImages(text, this.args.cwd, this.host.files, this.host.scaler)
+                .catch((): PromptImages => ({ blocks: [], attached: [], refused: [], scaled: [] }))
+                .then((images) => {
+                    st.preparing = false;
+                    for (const why of images.refused)
+                        this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path and why', 'other');
+                    st.text = promptText(text, images);
+                    st.images = images.blocks;
+                    this.pushSteers(t);
+                });
+        }
         this.pushSteers(t);
     }
 
@@ -1606,8 +1905,9 @@ export class Driver {
             return;
         }
         for (const st of t.steers) {
+            if (st.preparing === true) break;
             if (!st.pushed && !st.taken) {
-                st.message = this.prompts.push(st.text, [], st.uuid);
+                st.message = this.prompts.push(st.text, st.images ?? [], st.uuid);
                 st.pushed = true;
             }
         }
@@ -1786,6 +2086,7 @@ export class Driver {
                     const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
                         ? oneLine(m.description) : '';
                     if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
+                    if (m.tool_use_id !== undefined) this.taskTools.set(m.task_id, m.tool_use_id);
                     this.foreground.delete(m.task_id);
                     this.background.delete(m.task_id);
                     if (m.parent_task_id) this.nested.add(m.task_id); else this.nested.delete(m.task_id);
@@ -1826,6 +2127,7 @@ export class Driver {
                     if (!this.children.has(m.task_id) && !this.foreground.has(m.task_id)) {
                         this.nested.delete(m.task_id);
                         this.labels.delete(m.task_id);
+                        this.taskTools.delete(m.task_id);
                     }
                 } else if (m.subtype === 'background_tasks_changed') {
                     // The SDK's level: every live background task, to replace our set with (sdk.d.ts
@@ -1842,6 +2144,7 @@ export class Driver {
                         this.background.delete(id);
                         this.nested.delete(id);
                         this.labels.delete(id);
+                        this.taskTools.delete(id);
                     }
                     for (const [id, t] of level) {
                         if (this.children.has(id)) continue;
@@ -1860,6 +2163,9 @@ export class Driver {
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();
                 if (this.children.size !== before) this.writeChildren();
+                if (m.subtype === 'init') {
+                    this.applyPrimaryModel((m as { model?: unknown }).model);
+                }
                 if (m.subtype === 'init' && m.apiKeySource !== 'none') {
                     this.write({ kind: 'credential', billing: 'api-key', ...(this.plan === '' ? {} : { plan: this.plan }) });
                     this.refuseCredential(`Claude started a turn billing an API key (apiKeySource ${m.apiKeySource}), not the subscription login; nexus runs Claude only on a subscription`,
@@ -1872,8 +2178,10 @@ export class Driver {
                 const info = m.rate_limit_info;
                 const fable = String(info.rateLimitType) === 'seven_day_fable';
                 const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' || fable ? 10080 : 0;
-                if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1)
+                if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1) {
                     this.write({kind: 'quota', minutes, ...(fable ? {model: 'Fable'} : {}), used_percent: Math.round(info.utilization * 100)});
+                    this.recordQuota(minutes, info.utilization * 100, fable ? 'Fable' : undefined);
+                }
                 const turn = this.current();
                 if (turn && info.status === 'rejected') {
                     // Only turn failures consume this observation. Service throttling and quota warnings do not move accounts.
@@ -1899,6 +2207,15 @@ export class Driver {
             case 'assistant':
                 if (m.parent_tool_use_id === null) {
                     this.assistant(m);
+                } else if (typeof (m.message as {model?: unknown}).model === 'string'
+                    && (m.message as {model: string}).model !== ''
+                    && this.toolModels.get(m.parent_tool_use_id) !== (m.message as {model: string}).model) {
+                    // A sub-agent's own message: the model it runs (/agents), told once it changes what was said.
+                    this.toolModels.set(m.parent_tool_use_id, (m.message as {model: string}).model);
+                    if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
+                    const ids = [...this.children.keys()].slice(0, 1024);
+                    const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
+                    if (models.join('\n') !== this.writtenModels) this.writeChildren();
                 }
                 return;
             case 'result':
@@ -1944,6 +2261,12 @@ export class Driver {
         for (const b of m.message.content) {
             if (b.type !== 'tool_use') continue;
             const input: unknown = b.input;
+            // The model an Agent call names (/agents), until the agent's own messages say which it runs.
+            if (typeof input === 'object' && input !== null && 'model' in input && typeof input.model === 'string'
+                && input.model !== '' && !this.toolModels.has(b.id)) {
+                this.toolModels.set(b.id, input.model);
+                if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
+            }
             if (typeof input === 'object' && input !== null && 'description' in input
                 && typeof input.description === 'string' && input.description.trim() !== '') {
                 this.explicit.add(b.id);
@@ -1962,6 +2285,26 @@ export class Driver {
                 this.host.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
             this.record('assistant-error', { code: traceFailure(t.failure) });
             return;
+        }
+        const msg = m.message as { id?: unknown; model?: unknown; usage?: unknown };
+        this.applyPrimaryModel(msg.model);
+        if (typeof msg.usage === 'object' && msg.usage !== null) {
+            const u = msg.usage as Record<string, unknown>;
+            const inp = wholeCount(u['input_tokens']);
+            const out = wholeCount(u['output_tokens']);
+            const read = wholeCount(u['cache_read_input_tokens']);
+            const write = wholeCount(u['cache_creation_input_tokens']);
+            if (inp !== undefined || out !== undefined || read !== undefined || write !== undefined) {
+                this.meterContextUsed = (inp ?? 0) + (read ?? 0) + (write ?? 0) + (out ?? 0);
+            }
+            if (typeof msg.id === 'string' && msg.id !== '' && (inp !== undefined || out !== undefined)) {
+                this.meterTurnMessages.set(msg.id, {
+                    input: inp ?? 0,
+                    output: out ?? 0,
+                    cachedRead: read ?? 0,
+                    cachedWrite: write ?? 0,
+                });
+            }
         }
         for (const b of m.message.content) {
             if (b.type === 'text' && !t.streamed.has(m.message.id)) {
@@ -2024,13 +2367,14 @@ export class Driver {
         if (Number.isFinite(r.total_cost_usd) && r.total_cost_usd > 0) {
             this.cost = r.total_cost_usd;
         }
+        this.recordResultMeter(r);
         if (t.own === 'first' && !t.stopping) {
             // Claude's own turn ended inside a send that crossed the wake: now that send's prompt.
+            this.closeText(t);
             delete t.own;
             delete t.failure;
             delete t.rejectedLimit;
             delete t.rejectedResetsAt;
-            this.closeText(t);
             t.pushed = false;
             t.taken = false;
             t.streamed = new Set();
@@ -2141,6 +2485,35 @@ export class Driver {
         });
     }
 
+    private async askVaultSecret(generation: number, name: string): Promise<string> {
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(name)) {
+            return 'refused: malformed (name must be 1 to 128 letters, digits or _, not starting with a digit)';
+        }
+        const t = this.current();
+        if (this.ended || !this.ready || generation !== this.generation || t === undefined) {
+            return 'cancelled';
+        }
+        if (t.stopping) {
+            this.record('ask-refused');
+            return 'cancelled';
+        }
+        if (!this.secrets) {
+            this.record('ask-refused');
+            return 'refused: no-client';
+        }
+        if (this.asking !== undefined) {
+            this.record('ask-refused');
+            return 'refused: busy';
+        }
+        const ask = ++this.asks;
+        const answer = await new Promise<string>((resolve) => {
+            this.asking = { ask, resolve };
+            this.write({ kind: 'ask-secret', ask, account: '', what: name, why: '', vault: true });
+            this.record('ask');
+        });
+        return answer === 'refused: cancelled' ? 'cancelled' : answer;
+    }
+
     /**
      * What Claude said of its own goal (Claude Code 2.1.322, read from the build: its non-interactive /goal answers
      * "Goal set: <condition>", "Goal cleared: <condition>" or "No goal set", and anything else is why it did not take
@@ -2214,6 +2587,9 @@ export class Driver {
             }
         }
         this.write(done);
+        // Stopped or not: finished jobs' declarations go now, and while any is held, every kSweepEveryMs.
+        this.jobSweeper.kick();
+        this.reportTitle();
     }
 }
 
@@ -2282,8 +2658,44 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
     }
 }
 
+interface TokenCounts {
+    input: number;
+    output: number;
+    cachedRead: number;
+    cachedWrite: number;
+}
+
+const kZeroTokens: TokenCounts = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+
+function wholeCount(v: unknown): number | undefined {
+    return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+}
+
+function addTokenCounts(a: TokenCounts, b: TokenCounts): TokenCounts {
+    return {
+        input: Math.min(a.input + b.input, Number.MAX_SAFE_INTEGER),
+        output: Math.min(a.output + b.output, Number.MAX_SAFE_INTEGER),
+        cachedRead: Math.min(a.cachedRead + b.cachedRead, Number.MAX_SAFE_INTEGER),
+        cachedWrite: Math.min(a.cachedWrite + b.cachedWrite, Number.MAX_SAFE_INTEGER),
+    };
+}
+
 /** A fresh session id. */
 /** A prompt that is Claude Code's own /goal command (docs/goals.md, "Per harness"). */
+/**
+ * What a new Claude process on the same conversation tells the AI with its next prompt, when the old one ran background
+ * work (`commands` background commands, `agents` sub-agents) that ended with it: what stopped and `why`, and that
+ * there was no restart (docs/driver-protocol.md, "Antigravity's parked host", for the same rule on every harness).
+ */
+export function stoppedNote(why: string, commands: number, agents: number): string {
+    const count = (n: number, one: string): string => `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+    const parts = [...(commands > 0 ? [count(commands, 'background command')] : []),
+        ...(agents > 0 ? [count(agents, 'sub-agent')] : [])];
+    return `(nexus: ${parts.join(' and ')} of yours stopped: nexus started a new Claude process for this conversation `
+        + `because ${why}, and what ran in the old one ended with it. There was no server restart; start again what you `
+        + 'still need.)';
+}
+
 export function isGoalCommand(text: string): boolean {
     return text === '/goal' || text.startsWith('/goal ');
 }

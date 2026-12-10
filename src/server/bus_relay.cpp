@@ -44,10 +44,12 @@ BusRelay::BusRelay(std::string home, Runner run, Spawn spawn)
 // A relay still running when the server ends is waited for (its future's own end), never cut while nova-bus sends.
 BusRelay::~BusRelay() = default;
 
-void BusRelay::setRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes) {
+void BusRelay::setRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes,
+                         std::map<std::string, std::string> lookupProblems) {
     launcher_ = std::move(launcher);
     prefixed_ = prefixed;
     inboxes_ = std::move(inboxes);
+    lookupProblems_ = std::move(lookupProblems);
 }
 
 nexus::Command BusRelay::command(const std::string& address, const sync::BusRelayAsk& mail) const {
@@ -145,8 +147,13 @@ void BusRelay::ask(sync::SessionId session, pid_t pid, const std::string& nonce,
     } else if (!run_) {
         refused.why = "Not sent to " + mail.to + ": this nexus server cannot send on the message bus.";
     } else if (inbox == inboxes_.end()) {
-        refused.why = "Not sent to " + mail.to + ": " + mail.ai + " has no message bus inbox on this nexus server, "
-                      "and an AI sends on the bus only from its own. Ask for its nova-config row to name the bus.";
+        if (const auto problem = lookupProblems_.find(mail.ai); problem != lookupProblems_.end()) {
+            refused.why = "Not sent to " + mail.to + ": temporary message bus lookup failure for " + mail.ai +
+                          " (" + problem->second + "). Send it again shortly.";
+        } else {
+            refused.why = "Not sent to " + mail.to + ": " + mail.ai + " has no message bus inbox on this nexus server, "
+                          "and an AI sends on the bus only from its own. Ask for its nova-config row to name the bus.";
+        }
     } else if (notes.note && !notes.note()) {
         refused.why = "Not sent to " + mail.to + ": the server could not record the send before making it. Send it "
                       "again shortly.";

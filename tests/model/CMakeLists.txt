@@ -293,7 +293,8 @@ add_dependencies(model_checks reply_images_test)
 # FAULTY one of its faults (settings, refusal, latch, secret, bus); with DRIVERTESTS, the traces are those of the
 # driver's unit tests (test/unit/driver.test.ts). With AGENTSWALK, it is the driver's child-agent walk
 # (drivers/claude/test/agents-walk.ts), and FAULTY one of its faults (all-tasks, any-run, no-clear, no-busy,
-# no-shells). Each needs
+# no-shells). With NODEWALK <script> DATA <module>, it is another walk of the Claude driver's, by its name under its
+# dist/test (title-walk.js: the session's name, FAULTY one of ai-wins, partial, keep, repeat). Each needs
 # `npm ci && npm run build` in drivers/claude first. Called from tests/driver.
 # With SIMPLEWALK <target> DATA <module>, the walk is that target, run as `<target> SEED STEPS <DATA>.tla
 # [--faulty-<FAULTY>]` (find_walk).
@@ -323,7 +324,7 @@ function(tlc_test name module cfg expect)
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
-        SIMPLEWALK DATA PYSCRIPT PLANTED)
+        SIMPLEWALK DATA PYSCRIPT PLANTED NODEWALK)
     cmake_parse_arguments(T "${options}" "${one_value}" "SEEDS" ${ARGN})
     # SPLIT P=A+B: <name>_rest checks every property of the cfg but P, and <name>_temporal_1, _2 check A and B in its
     # place, each with every invariant (tlc.cmake, SPLIT); the spec defines A /\ B as P, so between them every property
@@ -361,7 +362,7 @@ function(tlc_test name module cfg expect)
             endif()
         endforeach()
         if(NOT expect STREQUAL "pass" OR walk OR DEFINED T_SEED OR DEFINED T_FAULTY OR DEFINED T_SIMPLEWALK
-           OR DEFINED T_DATA)
+           OR DEFINED T_DATA OR DEFINED T_NODEWALK)
             set(T_WORKERS 1)
         endif()
     endif()
@@ -450,6 +451,9 @@ function(tlc_test name module cfg expect)
         endif()
     elseif(T_AGENTSWALK)
         list(APPEND defs -DNODE=${NEXUS_NODE} -DAGENTSWALK=${driver_dist}/agents-walk.js -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+    elseif(T_NODEWALK)
+        list(APPEND defs -DNODE=${NEXUS_NODE} -DNODEWALK=${driver_dist}/${T_NODEWALK} -DDATA=${T_DATA} -DSEED=${T_SEED}
+             -DSTEPS=${T_STEPS})
     elseif(T_CONFIGWALK)
         list(APPEND defs -DCONFIGWALK=${PROJECT_SOURCE_DIR}/tools/config -DGO=${NEXUS_GO_LOCAL} -DSEED=${T_SEED}
              -DSTEPS=${T_STEPS})
@@ -848,17 +852,18 @@ endforeach()
 tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace AccountMenuTrace.cfg deadlock SEED 1
          STEPS 1000 MENUWALK FAULTY sideways)
 
-# The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property.
+# The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property, the shipped settings.
 tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
-# The same with the other settings: the rows wrap (ui_flags session_menu_wrap_sessions; shipped off) and the menu does not
-# follow a Command tab key (session_menu_follows_tab_step; shipped on).
+# The same with the other settings: the rows stop at the ends (ui_flags session_menu_wrap_sessions; shipped on since
+# 2026-12-05) and the menu does not follow a Command tab key (session_menu_follows_tab_step; shipped on).
 tlc_test(tlc_session_menu_spec_wrap SessionMenu SessionMenuWrap.cfg pass)
 # Its reversed witnesses: a click that leaves no menu open (the press-and-hold menu it replaced), a press on any tab
 # that opens it, a sideways move that keeps it, a slide across a row after the press went down that moves the tab, an
 # Escape that keeps it, arrows that wrap or clamp against the setting, a press off the rows that keeps it; and for Command-Up/Down, a
 # step that shows the session at once, a menu opened with its top row lit, an Escape that picks, a key that closes the
 # menu and goes on, and a keyed menu that loses its light to the pointer; for the Command tab keys, a menu left open on
-# the terminal, following that ends there, a session switched in the tab left behind, a menu opened unasked; for the
+# the terminal, following that ends there, a session switched in the tab left behind, a menu opened unasked, keys that
+# stop at the row's ends rather than wrap round it; for the
 # bindings that pass, every binding passing and a listed one swallowed.
 foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
         "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
@@ -870,7 +875,7 @@ foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpe
         "follow_stays_on_terminal;FollowStaysOnTerminal;MenuUnderTheSelectedAI"
         "follow_forgets;FollowForgets;FollowLastsWhileHeld" "follow_switches;FollowSwitches;TabKeyIsStandard"
         "follow_unasked;FollowUnasked;NoFollowUnasked" "unlisted_passes;UnlistedPasses;OnlyListedLeave"
-        "pass_swallowed;PassSwallowed;PassClosesOnTheAI")
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI" "tabs_clamp;TabsClamp;TabKeyIsStandard")
     list(GET w 0 name)
     list(GET w 1 module)
     list(GET w 2 property)
@@ -1054,10 +1059,11 @@ tlc_test(tlc_watch_trace_faulty_stale_rejected TerminalWatchTrace TerminalWatchT
 tlc_test(tlc_watch_trace_faulty_exec_rejected TerminalWatchTrace TerminalWatchTrace.cfg invariant PROPERTY TraceMatches
          WATCHWALK SEED 1 STEPS 1000 FAULTY exec)
 
-# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show and awaitNew): TabSessions.tla on four session ids,
-# a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that forgets the
-# new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour), code traces,
-# and two faulty walks rejected (a deadlock each).
+# Several sessions of one AI (src/sync/tab_sessions.h, Mirror::show, awaitNew and awaitLoadShown): TabSessions.tla on four
+# session ids, a witness per property (a receive that shows the AI's first session again, whatever was chosen; one that
+# forgets the new session Command-N asked for; a closed session that gives way to the AI's first, not its neighbour; a
+# receive that passes over the session Command-L loaded), code traces, and three faulty walks rejected (a deadlock
+# each).
 tlc_test(tlc_tab_sessions_spec TabSessions TabSessions.cfg pass)
 tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.cfg action PROPERTY ChoiceStays)
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
@@ -1071,6 +1077,10 @@ tlc_test(tlc_tab_sessions_witness_late TabSessions witnesses/WTabSessionsLate.cf
 tlc_test(tlc_tab_sessions_witness_forget TabSessions witnesses/WTabSessionsForget.cfg action PROPERTY ArchiveSent)
 tlc_test(tlc_tab_sessions_witness_again TabSessions witnesses/WTabSessionsAgain.cfg invariant PROPERTY ArchiveOnce)
 tlc_test(tlc_tab_sessions_witness_show TabSessions witnesses/WTabSessionsShow.cfg invariant PROPERTY ShownNotArchived)
+# Command-L on a session again after Command-W on its load's page (ReloadsClosed): the witness archives the closed
+# load's session though the tab's page awaits it back.
+tlc_test(tlc_tab_sessions_witness_rearchive TabSessions witnesses/WTabSessionsRearchive.cfg invariant
+         PROPERTY LoadNotArchived)
 # Command-N's opening prompt (Open, Type; sync::PageQueue): witnesses: the typed prompts sent before it, it sent again
 # at a later state, a pick that sends one, a wait that ends with the session and sends none.
 tlc_test(tlc_tab_sessions_witness_early TabSessions witnesses/WTabSessionsEarly.cfg invariant PROPERTY OpeningFirst)
@@ -1078,13 +1088,25 @@ tlc_test(tlc_tab_sessions_witness_twice TabSessions witnesses/WTabSessionsTwice.
 tlc_test(tlc_tab_sessions_witness_pickopens TabSessions witnesses/WTabSessionsPickOpens.cfg invariant
          PROPERTY OpeningOnlyNew)
 tlc_test(tlc_tab_sessions_witness_noopening TabSessions witnesses/WTabSessionsNoOpening.cfg action PROPERTY OpeningSent)
-foreach(seed 1 2 3)
+# Command-L's load (Load; Mirror::awaitLoadShown): one create or load of the tab's out at a time, a load pressed while
+# one is out shown at once and sent once it is answered, nothing entered on a page left lost, and every press answered
+# under fair service (TabSessionsLive.cfg, a small instance: liveness); witnesses: a receive that passes over the
+# session loaded, a load sent at once beside a create, a load that drops what was entered on the page it left, a
+# deferred load never sent.
+tlc_test(tlc_tab_sessions_witness_unseen TabSessions witnesses/WTabSessionsUnseen.cfg action PROPERTY LoadShown)
+tlc_test(tlc_tab_sessions_witness_eager TabSessions witnesses/WTabSessionsEager.cfg invariant PROPERTY OneCreateOut)
+tlc_test(tlc_tab_sessions_witness_losetyped TabSessions witnesses/WTabSessionsLoseTyped.cfg action PROPERTY NoTypedLost)
+tlc_test(tlc_tab_sessions_live TabSessions TabSessionsLive.cfg pass)
+tlc_test(tlc_tab_sessions_witness_stall TabSessions witnesses/WTabSessionsStall.cfg liveness)
+# Seed 3 never settles a Command-N page with a typed prompt behind the opening, even in 2000 steps (the walk's own
+# coverage check refuses it, on main as of 2026-12-08); seed 4 does, as 5-8 do.
+foreach(seed 1 2 4)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 600)
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 1000)
 endforeach()
-foreach(fault new first)
+foreach(fault new first load)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 600 FAULTY ${fault})
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 1000 FAULTY ${fault})
 endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
@@ -1393,13 +1415,14 @@ endforeach()
 # The push of friend status (models/FriendPush.tla): changes held for each AI and given at the start of a turn, never
 # inside one, coalesced over a window, a new AI at once; never a pip, never to the AI it is about, filtered by kind.
 # Its reversed witnesses: a note given mid-turn, a pip told, a change told to its own AI, a note before its window, a
-# kind held though turned off.
+# kind held though turned off, an AI's flips between working and idle held one by one.
 tlc_test(tlc_friend_push_spec FriendPush FriendPush.cfg pass)
 tlc_test(tlc_friend_push_mid_turn_rejected FriendPush witnesses/WFriendPushMidTurn.cfg action PROPERTY NoMidTurn)
 tlc_test(tlc_friend_push_pips_rejected FriendPush witnesses/WFriendPushPips.cfg action PROPERTY PipsQuiet)
 tlc_test(tlc_friend_push_self_rejected FriendPush witnesses/WFriendPushSelf.cfg invariant PROPERTY NeverToSelf)
 tlc_test(tlc_friend_push_early_rejected FriendPush witnesses/WFriendPushEarly.cfg action PROPERTY Coalesced)
 tlc_test(tlc_friend_push_unfiltered_rejected FriendPush witnesses/WFriendPushUnfiltered.cfg invariant PROPERTY Filtered)
+tlc_test(tlc_friend_push_piled_rejected FriendPush witnesses/WFriendPushPiled.cfg invariant PROPERTY OnePerFriend)
 # Bound to the code: walks of the real hub (friend_push_walk: persons' prompts that open turns or steer running ones,
 # children, a new AI, kinds turned off, time, notes riding on a prompt and to the AIs a new AI wakes, through the one
 # guard Hub::notesGivable), each a behaviour of the spec; a driver whose activity lags as a steer comes (a note into the
@@ -1433,16 +1456,18 @@ foreach(fault ack receipt)
 endforeach()
 
 # Attention marks (src/sync/attention.h, models/Attention.tla): the spec, its reversed witnesses (a window's local clear,
-# an event that marks a viewed session, no report on a new link), the code's walks on several seeds checked against it,
-# and the walks of the broken code rejected.
+# an event that marks a viewed session, no report on a new link, seqs kept across a server run), the code's walks on
+# several seeds checked against it, and the walks of the broken code rejected.
 tlc_test(tlc_attention_spec Attention Attention.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_attention_notify Attention AttentionNotify.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_attention_local Attention witnesses/WAttentionLocal.cfg liveness)
 tlc_test(tlc_attention_postviewed Attention witnesses/WAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked)
 tlc_test(tlc_attention_nomend Attention witnesses/WAttentionNoMend.cfg invariant PROPERTY Agreed)
+tlc_test(tlc_attention_keepseen Attention witnesses/WAttentionKeepSeen.cfg invariant PROPERTY OwedIsNew)
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_attention_trace_${seed} AttentionTrace AttentionTrace.cfg pass ATTENTIONWALK SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault local nomend postviewed)
+foreach(fault local nomend postviewed keepseen)
     tlc_test(tlc_attention_trace_faulty_${fault} AttentionTrace AttentionTrace.cfg invariant PROPERTY Matches
              ATTENTIONWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()

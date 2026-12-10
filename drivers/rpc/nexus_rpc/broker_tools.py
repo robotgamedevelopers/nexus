@@ -22,16 +22,19 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 if sys.platform == "darwin":
     import fcntl
 
-from . import registry_tool
+from . import bus_tool, registry_tool, tool_helper
 from .git_grant import log
 
 GITHUB = "nexus_github"
 SSH = "nexus_ssh"
+INTERRUPTED_TEXT = ("[nexus: interrupted \u2014 the person just sent a live message; end this turn immediately "
+                    "with one short line or no tool calls so their message runs now]")
 TOOLS = [served.tool(GITHUB), served.tool(SSH)]
 NAMES = {tool["name"] for tool in TOOLS}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
@@ -59,9 +62,46 @@ GH_SUBCOMMANDS = {
 }
 # Flags whose value gh reads as a local file (or, for --field, may: `@path`). A file for a release goes as a positional
 # argument from the AI's home (release_assets); a body goes inline.
-GH_FILE_FLAGS = {"--input", "--body-file", "--field", "--notes-file", "--recover"}
+GH_FILE_FLAGS = {"--input", "--body-file", "--field", "--notes-file", "--recover", "--attach"}
 # Short flags that read a file: -F everywhere (--body-file, --notes-file or --field), and pr create's -T (--template).
 GH_FILE_SHORT = {"F"}
+# Offered gh flags that take a following argument (without "="). Used so short-flag value payloads (-Ro/r, -btext) and
+# flag values ("--body -w") are not misread as -w/-e flags or positional URLs.
+GH_VALUE_LONG = {
+    "--repo", "--jq", "--template", "--body", "--body-file", "--notes", "--notes-file", "--attach", "--input",
+    "--field", "--raw-field", "--header", "--method", "--cache", "--preview", "--hostname", "--title", "--base",
+    "--head", "--label", "--milestone", "--project", "--recover", "--reviewer", "--assignee", "--author",
+    "--author-email", "--subject", "--match-head-commit", "--reason", "--app", "--limit", "--search", "--state",
+    "--color", "--interval", "--add-assignee", "--add-label", "--add-project", "--add-reviewer", "--remove-assignee",
+    "--remove-label", "--remove-project", "--remove-reviewer", "--mention", "--branch", "--commit", "--created",
+    "--event", "--status", "--user", "--workflow", "--job", "--attempt", "--ref", "--discussion-category",
+    "--notes-start-tag", "--target", "--tag", "--order", "--extension", "--filename", "--language", "--match", "--owner",
+    "--size", "--sort", "--topic", "--updated", "--visibility", "--author-date", "--author-name", "--committer",
+    "--committer-date", "--committer-email", "--committer-name", "--hash", "--parent", "--tree", "--closed",
+    "--commenter", "--interactions", "--involves", "--mentions", "--reactions", "--team-mentions", "--checks",
+    "--merged-at", "--review", "--review-requested", "--reviewed-by", "--followers", "--forks", "--good-first-issues",
+    "--help-wanted-issues", "--include-forks", "--license", "--number-topics", "--stars", "--description", "--name",
+    "--key", "--exclude", "--org",
+}
+GH_VALUE_SHORT_ALWAYS = set("AbBFHjklLnoOqRStTuX")
+GH_VALUE_SHORT_CONTEXT = {
+    "a": {("pr", "create"), ("pr", "edit"), ("pr", "list"), ("issue", "create"), ("issue", "edit"), ("issue", "list"),
+          ("run", "view")},
+    "c": {("pr", "close"), ("pr", "reopen"), ("issue", "close"), ("issue", "reopen"), ("run", "list"),
+          ("label", "create"), ("label", "edit")},
+    "d": {("label", "create"), ("label", "edit")},
+    "f": {("api", None), ("workflow", "run")},
+    "i": {("pr", "checks"), ("run", "watch")},
+}
+GH_BOOL_SHORT_EXCEPTIONS = {
+    "m": {("pr", "merge")},
+    "p": {("release", "create"), ("release", "delete-asset"), ("release", "edit"), ("release", "list"),
+          ("release", "upload"), ("release", "verify"), ("release", "view")},
+    "r": {("pr", "merge"), ("pr", "review")},
+    "s": {("pr", "merge")},
+}
+GH_BLOCKED_FLAGS = {"--web", "--editor"}
+GH_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # release create and upload: the flags that take a value, and those that take none, so the files are known exactly.
 RELEASE_VALUES = {"-t", "--title", "-n", "--notes", "--target", "--discussion-category", "--notes-start-tag", "-R",
                   "--repo"}
@@ -167,7 +207,7 @@ def api_args(args):
         raise ValueError("gh api needs an endpoint, such as repos/OWNER/REPO/pulls.")
     path = endpoint.split("?", 1)[0].strip("/")
     parts = path.split("/")
-    if "://" in endpoint or not all(re.fullmatch(r"[A-Za-z0-9_.{}@:+,%-]+", p) and p not in (".", "..") for p in parts):
+    if "://" in endpoint or not all(re.fullmatch(r"[A-Za-z0-9_.{}@:+,-]+", p) and p not in (".", "..") for p in parts):
         raise ValueError("gh api: name the endpoint as a path on GitHub's API, such as repos/OWNER/REPO/pulls.")
     method = method or ("POST" if fields or path == "graphql" else "GET")
     if path == "graphql":
@@ -277,6 +317,135 @@ def is_at_me(args, i):
     return bool(eq) and value == "@me" and flag in GH_AT_ME_FLAGS and flag.startswith("--")
 
 
+def _repository(text):
+    """`text` if it names a repository strictly as OWNER/REPO (no HOST/ prefix), else None."""
+    if not GH_REPO_RE.fullmatch(text):
+        return None
+    owner, _, name = text.partition("/")
+    if owner in (".", "..") or name in (".", ".."):
+        return None
+    return text
+
+
+def _short_takes_value(ch, cmd, sub):
+    if ch in GH_VALUE_SHORT_ALWAYS:
+        return True
+    if ch in GH_VALUE_SHORT_CONTEXT:
+        return (cmd, sub) in GH_VALUE_SHORT_CONTEXT[ch]
+    if ch in GH_BOOL_SHORT_EXCEPTIONS:
+        return (cmd, sub) not in GH_BOOL_SHORT_EXCEPTIONS[ch]
+    return False
+
+
+def _long_takes_value(flag, cmd, sub):
+    if flag in GH_VALUE_LONG:
+        return True
+    if flag == "--json":
+        return not (cmd == "workflow" and sub == "run")
+    if flag == "--comment":
+        return cmd in ("pr", "issue") and sub in ("close", "reopen")
+    if flag == "--comments":
+        return cmd == "search" and sub in ("issues", "prs")
+    return False
+
+
+def scan_gh_args(args, cmd, sub):
+    """Validate flags, -R/--repo, file flags, -w/--web/-e/--editor, and positional URLs across gh commands."""
+    short_file = GH_FILE_SHORT | ({"T"} if (cmd, sub) == ("pr", "create") else set())
+    start = 1 if sub is None else 2
+    repos, positionals = [], []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if i >= start and arg == "--":
+            for j in range(i + 1, len(args)):
+                a = args[j]
+                if not is_at_me(args, j) and (a.startswith("@") or "=@" in a):
+                    raise ValueError(f"{a!r} names a local file: give the content inline instead, one short flag per "
+                                     "argument and its value as the next one.")
+                positionals.append(a)
+            break
+        if not arg.startswith("-") or arg == "-":
+            if not is_at_me(args, i) and (arg.startswith("@") or "=@" in arg):
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            if i >= start:
+                positionals.append(arg)
+            i += 1
+            continue
+        if arg.startswith("--"):
+            flag, eq, attached = arg.partition("=")
+            if flag in GH_BLOCKED_FLAGS:
+                raise ValueError(f"{flag} is not offered: nexus runs gh headless without a browser or editor.")
+            if flag in GH_FILE_FLAGS or (flag == "--template" and (cmd, sub) == ("pr", "create")):
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            if not is_at_me(args, i) and "=@" in arg:
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            val = attached if eq else None
+            if not eq and _long_takes_value(flag, cmd, sub):
+                if i + 1 >= len(args):
+                    if flag == "--repo":
+                        raise ValueError("--repo needs a repository, owner/name.")
+                    break
+                i += 1
+                val = args[i]
+                if not is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                    raise ValueError(f"{val!r} names a local file: give the content inline instead, one short flag per "
+                                     "argument and its value as the next one.")
+            if flag == "--repo" and val is not None:
+                if _repository(val) is None:
+                    raise ValueError(f"Name the repository as owner/name, not {val!r}.")
+                repos.append(val)
+            i += 1
+            continue
+        # Short flag or cluster: walk flag letters only up to the first value-taking letter.
+        consumed_next = False
+        for j in range(1, len(arg)):
+            ch = arg[j]
+            if not ch.isalpha():
+                break
+            if ch in ("w", "e"):
+                raise ValueError(f"-{ch} is not offered: nexus runs gh headless without a browser or editor.")
+            if ch in short_file:
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            if _short_takes_value(ch, cmd, sub):
+                rest = arg[j + 1:]
+                if rest:
+                    val = rest
+                    if not is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                         "argument and its value as the next one.")
+                elif i + 1 < len(args):
+                    i += 1
+                    consumed_next = True
+                    val = args[i]
+                    if not is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        raise ValueError(f"{val!r} names a local file: give the content inline instead, one short flag per "
+                                         "argument and its value as the next one.")
+                else:
+                    val = None
+                if ch == "R":
+                    if val is None:
+                        raise ValueError("-R needs a repository, owner/name.")
+                    if _repository(val) is None:
+                        raise ValueError(f"Name the repository as owner/name, not {val!r}.")
+                    repos.append(val)
+                break
+        if not consumed_next and not is_at_me(args, i) and "=@" in arg:
+            raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                             "argument and its value as the next one.")
+        i += 1
+    for pos in positionals:
+        low = pos.lower()
+        if low.startswith(("http://", "https://")) or "://" in pos:
+            raise ValueError(f"Name targets by number, ref or owner/name, not URL {pos!r}.")
+        if (cmd, sub) == ("repo", "view") and _repository(pos) is None:
+            raise ValueError("gh repo view: name the repository as owner/name.")
+
+
 def gh_argv(args, gh=None, *, home=None, cwd=None):
     """gh's argv for an AI's arguments, or ValueError saying why it is refused. A release's files are copied from the
     AI's home into `cwd`, the call's own folder."""
@@ -288,16 +457,8 @@ def gh_argv(args, gh=None, *, home=None, cwd=None):
     if offered is not None and (len(args) < 2 or args[1] not in offered):
         raise ValueError(f"gh {' '.join(args[:2])} is not offered. Name the subcommand right after '{args[0]}' (flags "
                          f"such as --repo after it); the subcommands are {', '.join(sorted(offered))}.")
-    short = GH_FILE_SHORT | ({"T"} if args[:2] == ["pr", "create"] else set())
-    for i, arg in enumerate(args):
-        if is_at_me(args, i):
-            continue
-        flag = arg.split("=", 1)[0]
-        letters = re.match(r"-([A-Za-z]+)", arg)
-        if (flag in GH_FILE_FLAGS or (letters and short & set(letters.group(1))) or arg.startswith("@") or "=@" in arg
-                or (flag == "--template" and args[:2] == ["pr", "create"])):
-            raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
-                             "argument and its value as the next one.")
+    sub = None if offered is None else args[1]
+    scan_gh_args(args, args[0], sub)
     if jq_reads_the_environment(args):
         raise ValueError("A --jq expression may not read the environment.")
     if args[0] == "api":
@@ -325,7 +486,7 @@ def home_root(home):
 
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
-    temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
+    temporary directories (`tmp`: its own TMPDIR, the process wall's tmp), each that exists. Glenn, 2026-11-30:
     nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
@@ -338,11 +499,39 @@ def places(home, tmp=()):
     return roots
 
 
+PROTECTED_NAMES = frozenset({".git", ".claude", ".mcp.json"})
+
+
+def _is_protected_part(part):
+    return unicodedata.normalize("NFKC", part).casefold() in PROTECTED_NAMES
+
+
+def _wall_paths(var):
+    raw = os.environ.get(var, "")
+    roots = []
+    for item in raw.split(":"):
+        if item and os.path.isabs(item):
+            roots.append(Path(os.path.realpath(item)))
+    return roots
+
+
 def in_home(root, real):
-    return Path(real).is_relative_to(root) and ".git" not in Path(real).relative_to(root).parts
+    p = Path(real)
+    return p.is_relative_to(root) and not any(_is_protected_part(part) for part in p.relative_to(root).parts)
 
 
-def in_places(roots, real):
+def in_places(roots, real, *, write=False):
+    resolved = Path(os.path.realpath(real))
+    if any(resolved.is_relative_to(d) for d in _wall_paths("NEXUS_WALL_DENY")):
+        return False
+    if write and "NEXUS_WALL_WRITE" in os.environ:
+        allowed_writes = _wall_paths("NEXUS_WALL_WRITE")
+        if not any(resolved.is_relative_to(w) for w in allowed_writes):
+            return False
+    elif not write and ("NEXUS_WALL_READ" in os.environ or "NEXUS_WALL_WRITE" in os.environ):
+        allowed_reads = _wall_paths("NEXUS_WALL_READ") + _wall_paths("NEXUS_WALL_WRITE")
+        if not any(resolved.is_relative_to(r) for r in allowed_reads):
+            return False
     return any(in_home(root, real) for root in roots)
 
 
@@ -352,7 +541,7 @@ def where(roots):
 
 
 def outside(roots):
-    return ValueError(f"The file must be in {where(roots)}, outside any .git.")
+    return ValueError(f"The file must be in {where(roots)}, outside any .git, .claude or .mcp.json.")
 
 
 def copy_out_of_home(home, path, into, tmp=()):
@@ -377,15 +566,19 @@ def copy_out_of_home(home, path, into, tmp=()):
         copy = folder / real.name
         with open(fd, "rb", closefd=False) as source, open(copy, "xb") as sink:
             shutil.copyfileobj(source, sink)
+            # The source's mode, which scp gives the file it makes (Johnny, 2026-12-08: copy_to landed a file 0600):
+            # never setuid, setgid or sticky.
+            os.fchmod(sink.fileno(), stat.S_IMODE(info.st_mode) & 0o777)
         return copy
     finally:
         os.close(fd)
 
 
-def target_folder(home, path, remote, tmp=()):
+def target_folder(home, path, remote, tmp=(), make=False):
     """An open descriptor of the folder a copy_from lands in, and the file's name in it; checked where the folder is
     open. `path` names the file (a relative one is taken from the home), or a folder to land in: one ending in '/', or
-    one that exists, gets the file under the remote file's own name. Never `.`, `..` or in a .git."""
+    one that exists, gets the file under the remote file's own name. Never `.`, `..` or in a .git. With `make`, the
+    folders on the way that are not there are made; without, the descriptor is None when any is missing."""
     roots = places(home, tmp)
     if not isinstance(path, str) or not path:
         raise ValueError(f"Name where the file lands, in {where(roots)}.")
@@ -395,23 +588,68 @@ def target_folder(home, path, remote, tmp=()):
         folder_path, name = whole, PurePosixPath(remote.rstrip("/")).name
     else:
         folder_path, name = roots[0] / PurePosixPath(path).parent, PurePosixPath(path).name
-    if name in ("", ".", "..", ".git", "~"):
+    if name in ("", ".", "..", "~") or _is_protected_part(name):
         raise ValueError("The remote path names no file: give the file's name in path." if into_folder else
                          "Name the file itself, not a folder.")
+    folder, missing = _deepest_folder(folder_path, roots)
+    # The folders a copy_from lands in that are not there yet are made (Aurora, 2026-12-08: a copy "refuses when the
+    # destination folder doesn't exist"), each checked as the file itself is, where its parent is open, and opened
+    # without following a link; only when `make`: a check before the copy runs makes nothing.
     try:
-        folder = os.open(folder_path, os.O_RDONLY | os.O_DIRECTORY)
+        below = Path(fd_path(folder))
+        for part in missing:
+            below = below / part
+            if part in ("", ".", "..", "~") or _is_protected_part(part) or not in_places(roots, below, write=True):
+                raise outside(roots)
+            if not make:
+                continue
+            try:
+                os.mkdir(part, dir_fd=folder)
+            except FileExistsError:
+                pass
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        where_ = Path(fd_path(folder)).joinpath(*([] if make else missing))
+        if not in_places(roots, where_ / name, write=True):
+            raise outside(roots)
     except OSError:
-        raise ValueError(f"The folder {folder_path} does not exist: make it first, in {where(roots)}.") from None
-    if not in_places(roots, Path(fd_path(folder)) / name):
         os.close(folder)
-        raise outside(roots)
+        raise ValueError(f"The folder {folder_path} cannot be made: name a folder in {where(roots)}.") from None
+    except ValueError:
+        os.close(folder)
+        raise
+    if missing and not make:
+        os.close(folder)
+        return None, name
     return folder, name
+
+
+def _deepest_folder(folder_path, roots):
+    """An open descriptor of `folder_path`, or of the deepest folder above it that exists, and the names below it that
+    do not, outermost first."""
+    missing = []
+    path = Path(folder_path)
+    while True:
+        try:
+            return os.open(path, os.O_RDONLY | os.O_DIRECTORY), missing[::-1]
+        except FileNotFoundError:
+            if path.parent == path:
+                break
+            missing.append(path.name)
+            path = path.parent
+        except OSError:
+            break
+    raise ValueError(f"The folder {folder_path} cannot be made: something on its way is not a folder; name a folder in "
+                     f"{where(roots)}.")
 
 
 def check_target(home, path, remote, tmp=()):
     """Refuse a copy_from before it runs when its destination could not be written (write_target checks again, at the
     write)."""
     folder, name = target_folder(home, path, remote, tmp)
+    if folder is None:
+        return  # Its folder is made at the write, so nothing is there to be a link.
     try:
         if stat.S_ISLNK(os.lstat(name, dir_fd=folder).st_mode):
             raise ValueError(f"{Path(fd_path(folder)) / name} is a link: name the file itself.")
@@ -423,7 +661,7 @@ def check_target(home, path, remote, tmp=()):
 
 def write_target(home, path, remote, source, tmp=()):
     """Put `source` where a copy_from lands, through the folder's descriptor; never through a link."""
-    folder, name = target_folder(home, path, remote, tmp)
+    folder, name = target_folder(home, path, remote, tmp, make=True)
     try:
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=folder)
@@ -536,7 +774,10 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
     options = SSH_OPTIONS
     if action in ("run", "wait"):
         verb, job, seconds, command = job_call(arguments)
-        return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command)], None
+        private = "secret" in arguments
+        if private:
+            options = [*options, "-T", "-oStrictHostKeyChecking=yes", "-oLogLevel=ERROR", "-oControlPath=none"]
+        return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command, private=private)], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
         raise ValueError("Give remote, the path on the machine (and path, the file in your work directory or tmp).")
@@ -567,11 +808,21 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
 # `mkdir "$d"`, but mkdir is not atomic everywhere: on Ubuntu 26.04 it is uutils', and two concurrent calls both
 # succeed. The claim goes with the directory when a collected job is removed.
 JOB_SCRIPT = r"""set -u
-base="$HOME/.nexus-jobs"
+base=${6:-"$HOME/.nexus-jobs"}
 d="$base/$2"
 umask 077
 case $1 in
 run)
+  # The remote job inherits its login shell's soft limit (often 256 on macOS and 1024 on Linux).
+  # Keep its hard limit and any higher soft limit. This also applies to a named private process.
+  soft=$(ulimit -Sn)
+  hard=$(ulimit -Hn)
+  target=262144
+  if [ "$hard" != unlimited ] && [ "$hard" -lt "$target" ]; then target=$hard; fi
+  if [ "$(uname -s)" = Darwin ]; then
+    kernel=$(/usr/sbin/sysctl -n kern.maxfilesperproc) && [ "$kernel" -lt "$target" ] && target=$kernel
+  fi
+  if [ "$soft" != unlimited ] && [ "$soft" -lt "$target" ]; then ulimit -Sn "$target"; fi
   mkdir -p "$base" && ( set -C; : > "$d.claim" ) 2>/dev/null && mkdir -p "$d" \
     || { echo "nexus-job-refused $2 could not make $d"; exit 0; }
   find "$base" -mindepth 2 -maxdepth 2 -name collected -mtime +0 2>/dev/null | while IFS= read -r f; do
@@ -579,22 +830,44 @@ run)
   done
   printf '%s\n' "$4" > "$d/command"
   : > "$d/out"
-  if command -v setsid >/dev/null 2>&1; then s=setsid
-  elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
-  else s=; fi
-  set -m 2>/dev/null
-  $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
-    nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
-  echo $! > "$d/pid"
-  set +m 2>/dev/null
+  if [ -n "${5-}" ]; then
+    /usr/bin/python3 -I -c "$5" "$d" ${6:+"local"} 2>/dev/null || {
+      echo 125 > "$d/exit"
+      echo "nexus-job-refused $2 private process could not start"
+      exit 0
+    }
+  else
+    if command -v setsid >/dev/null 2>&1; then s=setsid
+    elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
+    else s=; fi
+    set -m 2>/dev/null
+    $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
+      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
+    echo $! > "$d/pid"
+    set +m 2>/dev/null
+  fi
   echo "nexus-job-started $2"
   ;;
 *)
   [ -d "$d" ] || { echo "nexus-job-unknown $2"; exit 0; }
   ;;
 esac
+# A wait finds the job ended though no exit was written when no process names its directory (the wrapper, and a
+# private process, each carry it in their arguments): killed, or ended with its session, before it wrote one. A pid
+# reused by another process is no sign of life; a ps that does not run, or lists nothing, keeps it running.
+gone() {
+  command -v ps >/dev/null 2>&1 || return 1
+  t=$(ps -A -ww -o args= 2>/dev/null) || return 1
+  [ -n "$t" ] || return 1
+  case "$t" in *"$d"*) return 1 ;; esac
+  return 0
+}
 i=0
 while [ ! -e "$d/exit" ]; do
+  if [ "$1" = wait ] && [ -e "$d/command" ] && gone; then
+    [ -e "$d/exit" ] || echo killed > "$d/exit"
+    break
+  fi
   if [ "$i" -ge "$3" ]; then
     echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0)"
     tail -c 131072 "$d/out" 2>/dev/null
@@ -607,12 +880,42 @@ done
 echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
 tail -c 131072 "$d/out"
 """
+# Read the complete private frame before detaching. Only the configured executable
+# receives the environment value. Both output streams are closed to job capture.
+PRIVATE_PROCESS = r"""import json, os, resource, subprocess, sys
+from pathlib import Path
+directory = Path(sys.argv[1])
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+frame = sys.stdin.buffer.read(524289)
+if not frame.endswith(b"\n") or len(frame) > 524288:
+    sys.exit(125)
+request = json.loads(frame)
+argv, name, value = request["Argv"], request["Name"], request["Value"]
+pid = os.fork()
+if pid:
+    (directory / "pid").write_text(str(pid))
+    sys.exit(0)
+status = 125
+try:
+    os.setsid()
+    with open(os.devnull, "r+b", buffering=0) as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
+    env = dict(os.environ) if len(sys.argv) == 2 else {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    code = subprocess.run(argv, cwd=Path.home(), env={**env, name: value}).returncode
+    status = code if code >= 0 else 128 - code
+finally:
+    (directory / "exit.tmp").write_text(str(status))
+    os.replace(directory / "exit.tmp", directory / "exit")
+    os._exit(0)
+"""
+
 JOB = re.compile(r"[0-9a-f]{16}")
-# The AI's own timeoutSeconds (roadmap t-fh-own-timeout): tools.json's timeoutArg says the default and the ceiling, for
-# a run or wait, and for the commands whose call stops them (a gh command, a copy). A copy and gh are stopped when the
-# time is up; a job is not, only the call's wait for it.
-JOB_SECONDS, JOB_MAX_SECONDS = served.lever(SSH)
-GH_SECONDS, GH_MAX_SECONDS = served.lever(GITHUB)
+# The AI's own timeoutSeconds (roadmap t-fh-own-timeout): any length, no ceiling (Glenn, 2026-12-05); tools.json's
+# timeoutArg says the default, for a run or wait, and for the commands whose call stops them (a gh command, a copy). A
+# copy and gh are stopped when the time is up; a job is not, only the call's wait for it.
+JOB_SECONDS = served.lever(SSH)[0]
+GH_SECONDS = served.lever(GITHUB)[0]
 COPY_SECONDS = 600
 # How much longer than its seconds the driver lets a job call's ssh run: connecting, and the script's own last poll.
 JOB_SLACK = 60
@@ -622,18 +925,15 @@ def new_job():
     return secrets.token_hex(8)
 
 
-def limit_seconds(arguments, default, lowest=1, ceiling=JOB_MAX_SECONDS):
-    """The call's own timeoutSeconds, `default` when it names none, or ValueError naming the range."""
-    seconds = arguments.get("timeoutSeconds", default)
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not lowest <= seconds <= ceiling:
-        raise ValueError(f"timeoutSeconds is a whole number of seconds from {lowest} to {ceiling}.")
-    return seconds
+def limit_seconds(arguments, default, lowest=1):
+    """The call's own timeoutSeconds, of any length, `default` when it names none, or ValueError saying what it takes."""
+    return served.seconds(arguments.get("timeoutSeconds"), default, lowest)
 
 
-def timed_out_words(what, seconds, ceiling):
+def timed_out_words(what, seconds):
     """The line that tells the AI a call ran out of the time it had, and how to ask for more."""
-    return (f"Timed out: {what} was stopped when its timeoutSeconds of {seconds} s ran out. Run it again with a higher "
-            f"timeoutSeconds (up to {ceiling}).")
+    return (f"Timed out after {seconds} s (the limit), killed: {what} was stopped when its timeoutSeconds ran out. Run "
+            f"it again with a higher timeoutSeconds (any length; there is no upper limit).")
 
 
 def job_call(arguments):
@@ -651,9 +951,16 @@ def job_call(arguments):
     return "run", job, seconds, command
 
 
-def job_command(verb, job, seconds, command=None):
+def job_command(verb, job, seconds, command=None, *, private=False, local_base=None):
     """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts."""
-    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(seconds), *([command] if verb == "run" else [])]
+    # The script counts in sh arithmetic: a wait past FOREVER (about 68 years) is the same as none.
+    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(served.deadline(seconds))]
+    if local_base is not None:
+        words.extend([command or "", PRIVATE_PROCESS if private else "", str(local_base)])
+    elif verb == "run":
+        words.append(command)
+        if private:
+            words.append(PRIVATE_PROCESS)
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -666,17 +973,17 @@ def job_reply(host, job, seconds, code, output, truncated=False):
     head = next((i for i, line in enumerate(lines[:8]) if line.startswith((b"nexus-job-exit ", b"nexus-job-running ",
                                                                           b"nexus-job-unknown ",
                                                                           b"nexus-job-refused "))), None)
-    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks; up to "
-                  f"{JOB_MAX_SECONDS}). Nothing was stopped.")
+    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks; any "
+                  f"length, no upper limit). Nothing was stopped.")
     if head is None:
         if code is None:
             if started:
                 return {"content": [{"type": "text", "text": f"Running on {host} as job {job}: the call stopped "
                                                             f"waiting before the machine answered. {wait_again}"}],
                         "isError": False}, "running"
-            return refused(f"ssh to {host} did not answer within {seconds + JOB_SLACK} s. The command may or may not "
-                           f"have started there: look with nexus_ssh action wait, host {host}, job {job}, "
-                           f"timeoutSeconds 0."), "failed: timeout"
+            return refused(f"Timed out after {seconds + JOB_SLACK} s (the limit): ssh to {host} did not answer in "
+                           f"time. The command may or may not have started there: look with nexus_ssh action wait, "
+                           f"host {host}, job {job}, timeoutSeconds 0."), "timeout"
         # ssh's own failure (connection, login), before the script ran: its words, as a plain command's were.
         return text(code, output, truncated), f"exit {code}"
     words = lines[head].decode(errors="replace").split()
@@ -695,21 +1002,28 @@ def job_reply(host, job, seconds, code, output, truncated=False):
                                                     f"{seconds} s ran out (timed out; the command did not). {wait_again} "
                                                     f"Its output so far ends:\n{body}"}],
                 "isError": False}, "running"
+    if len(words) > 2 and words[2] == "killed":
+        # The wrapper died before it wrote the command's exit code (JOB_SCRIPT gone): it ended, with none.
+        return {"content": [{"type": "text", "text": f"Ended on {host} with no exit code: job {job}'s process is gone "
+                                                    f"(killed, or ended with its session) without writing one.\n{body}"}],
+                "isError": True}, "exit killed"
     exit_code = int(words[2]) if len(words) > 2 and words[2].lstrip("-").isdigit() else -1
     return {"content": [{"type": "text", "text": f"Exit {exit_code}\n{body}"}], "isError": exit_code != 0}, \
         f"exit {exit_code}"
 
 
-async def run(argv, cwd, timeout=600):
+async def run(argv, cwd, timeout=600, *, stdin=asyncio.subprocess.DEVNULL):
     """Run argv: (exit code, the first LIMIT bytes of its output, whether more came). On `timeout` the process group is
     ended and the exit code is None."""
-    proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=stdin,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 start_new_session=True,
-                                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
+                                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1",
+                                                     "GH_BROWSER": "false", "BROWSER": "/usr/bin/false",
+                                                     "GH_EDITOR": "false", "EDITOR": "/usr/bin/false"})
     output, truncated, timed_out = bytearray(), False, False
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(served.deadline(timeout)):
             while chunk := await proc.stdout.read(32768):
                 room = LIMIT * 2 - len(output)
                 output.extend(chunk[:room])
@@ -726,13 +1040,225 @@ async def run(argv, cwd, timeout=600):
     return (None if timed_out else proc.returncode), bytes(output), truncated
 
 
+async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
+    # The driver receives only the two endpoints. Plaintext goes directly from
+    # the vault helper into SSH stdin. Neither endpoint is a log or an artifact.
+    if not registry or len(registry) < 2 or Path(registry[1]).parent.name != ai:
+        raise ValueError("The active vault does not belong to this AI.")
+    helper, slot = registry[:2]
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        proc = await asyncio.create_subprocess_exec(
+            helper, "fleet-job", slot, ai, arguments["command"], arguments["secret"],
+            str(writer.fileno()), pass_fds=(writer.fileno(),), env=tool_helper.helper_env(),
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+        writer.close()
+        try:
+            result = await runner(argv, cwd, timeout=timeout, stdin=reader)
+            reader.close()
+            if await asyncio.wait_for(proc.wait(), JOB_SLACK):
+                raise ValueError("Fleet job refused: check the active vault, named job grant, fleet job and secret.")
+            return result
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+
+
 async def ssh_checked(arguments, home, cwd, registry, tmp=()):
     """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
     machines = await asyncio.to_thread(fleet_machines, registry)
+    host = arguments.get("host")
+    # The registered server machine can run an approved fleet process itself.
+    # A general shell still uses the active session's normal local wall.
+    if ("secret" in arguments or arguments.get("action") == "wait") and isinstance(host, str) and HOST.fullmatch(host):
+        if is_fleet_machine(host, machines) and await asyncio.to_thread(this_machine, host):
+            if not registry or len(registry) < 2:
+                raise ValueError("A local fleet job needs the active vault binding.")
+            slot = Path(registry[1])
+            if slot.parent.parent.name != "vault":
+                raise ValueError("Invalid active vault binding.")
+            base = slot.parents[2] / "fleet-jobs" / slot.parent.name / slot.name
+            verb, job, seconds, command = job_call(arguments)
+            script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
+            return ["/bin/sh", "-c", script], None
     return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
-async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job):
+def _clean_preview(text):
+    """Collapse control chars and whitespace to one printable line."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = "".join(" " if (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f or c in "\u2028\u2029") else c for c in text)
+    return " ".join(cleaned.split())
+
+
+def _cap_printable(text, limit=180):
+    """Cap `text` to at most `limit` characters and `limit` UTF-8 bytes."""
+    if len(text) <= limit and len(text.encode("utf-8")) <= limit:
+        return text
+    suffix = "..." if limit > 3 else ""
+    budget = limit - len(suffix)
+    kept = []
+    used_bytes = 0
+    for ch in text:
+        if len(kept) >= budget:
+            break
+        ch_bytes = len(ch.encode("utf-8"))
+        if used_bytes + ch_bytes > budget:
+            break
+        kept.append(ch)
+        used_bytes += ch_bytes
+    return "".join(kept) + suffix
+
+
+def _ssh_job_what(host, job_id, command):
+    prefix = f"nexus_ssh job {job_id} on {host}"
+    preview = _clean_preview(command)
+    return _cap_printable(f"{prefix}: {preview}" if preview else prefix, 180)
+
+
+def _result_text(result):
+    if not isinstance(result, dict):
+        return ""
+    return "\n".join(c.get("text", "") for c in result.get("content", ()) if isinstance(c, dict))
+
+
+async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_command, result, completed):
+    """Best-effort return-brief tracking for unfinished nexus_ssh jobs (re-de245ee5): never fail nexus_ssh."""
+    if ledger is None:
+        return
+    text = _result_text(result)
+    try:
+        if command == "run" and f"Wait for it with nexus_ssh action wait, host {host}, job {job_id}" in text:
+            ans = await ledger(bus_tool.OWN, {
+                "action": "declare",
+                "what": _ssh_job_what(host, job_id, raw_command),
+                "how_to_stop": f"nexus_ssh action wait, host {host}, job {job_id}",
+            })
+            if isinstance(ans, dict) and not ans.get("isError"):
+                match = re.search(r"^Declared (own-[0-9]+):", _result_text(ans), re.M)
+                if match and ssh_jobs is not None:
+                    ssh_jobs[(host, job_id)] = match.group(1)
+        elif command == "wait" and completed and "Wait for it with nexus_ssh action wait" not in text:
+            own_id = ssh_jobs.pop((host, job_id), None) if ssh_jobs is not None else None
+            if own_id is None:
+                listed = await ledger(bus_tool.OWN, {"action": "list"})
+                if isinstance(listed, dict) and not listed.get("isError"):
+                    pattern = rf"^-\s+(own-[0-9]+):\s+nexus_ssh job {re.escape(job_id)} on {re.escape(host)}(?::|\s|$)"
+                    match = re.search(pattern, _result_text(listed), re.M)
+                    if match:
+                        own_id = match.group(1)
+            if own_id is not None:
+                await ledger(bus_tool.OWN, {"action": "release", "id": own_id})
+    except Exception:
+        pass
+
+
+# The sweep of the AI's automatic nexus_ssh declarations (docs/coming-back.md "Jobs on other machines": released when
+# the job completes, whether or not the AI waits on it; models/StopGrey.tla FinishedReleased). The driver runs it at
+# each turn's start and after each turn's done, and again every SWEEP_EVERY seconds while any stays held. Bounded: at
+# most SWEEP_MOST jobs a sweep (the ledger holds 32 at most), a wait of no seconds on each, and one try a machine a
+# sweep: a machine that does not answer keeps its jobs held, unasked, until the next sweep. Nothing is guessed: only
+# a job the machine says exited is released.
+SWEEP_EVERY = 600
+SWEEP_MOST = 32
+SWEEP_LISTED = re.compile(
+    r"^-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s|$)", re.M)
+
+
+async def sweep_ssh_jobs(ledger, ended):
+    """Releases each automatic nexus_ssh declaration whose job `ended(host, job)` says exited (True; False: running or
+    unknown; None: the machine was not reached). The count still held, or None when the ledger could not be read."""
+    listed = await ledger(bus_tool.OWN, {"action": "list"})
+    if not isinstance(listed, dict) or listed.get("isError"):
+        return None
+    held, unreached = 0, set()
+    for own_id, job, host in SWEEP_LISTED.findall(_result_text(listed))[:SWEEP_MOST]:
+        if host in unreached:
+            held += 1
+            continue
+        try:
+            state = await ended(host, job)
+        except Exception:
+            state = None
+        if state is None:
+            unreached.add(host)
+        if state is not True:
+            held += 1
+            continue
+        answer = await ledger(bus_tool.OWN, {"action": "release", "id": own_id})
+        if not isinstance(answer, dict) or answer.get("isError"):
+            held += 1
+    return held
+
+
+async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
+    """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
+    None when the machine was not reached. A wait of no seconds, through the same path as the AI's own."""
+    meta = {}
+    try:
+        await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
+                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta)
+    except Exception:
+        return None
+    state = meta.get("job_state")
+    return True if state == "exit" else False if state in ("running", "unknown") else None
+
+
+class JobSweeper:
+    """The driver's sweep loop: kick() starts a sweep now, in place of any loop waiting; it sweeps again every
+    SWEEP_EVERY while any declaration stays held, and stops when none does or the ledger could not be read."""
+
+    def __init__(self, sweep, *, sleep=asyncio.sleep, every=SWEEP_EVERY):
+        self.sweep, self.sleep, self.every = sweep, sleep, every
+        self.task = None
+
+    def kick(self):
+        self.close()
+        self.task = asyncio.get_running_loop().create_task(self._run())
+
+    def close(self):
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
+    async def _run(self):
+        while True:
+            try:
+                held = await self.sweep()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
+            if not held:
+                return
+            await self.sleep(self.every)
+
+
+async def _run_preemptable(runner_coro, preempt):
+    if preempt is None:
+        return await runner_coro, False
+    task = asyncio.create_task(runner_coro)
+    waiter = preempt.wait_task()
+    try:
+        done, _ = await asyncio.wait([task, waiter], return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            return await task, False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return None, True
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
+
+async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
+                ledger=None, ssh_jobs=None, meta_out=None, preempt=None):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
     from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
@@ -743,6 +1269,16 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
         # 2026-12-02: localPath and remotePath for path and remote got a bare refusal).
         log(ai, name, "-", "-", "refused")
         return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
+    private = name == SSH and ("secret" in arguments or "vaultJob" in arguments)
+    if private:
+        secret, record = arguments.get("secret"), arguments.get("vaultJob")
+        if (arguments.get("action") != "run" or "command" in arguments or not isinstance(secret, str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", secret) or not isinstance(record, str)
+                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", record)):
+            log(ai, name, "-", "-", "refused")
+            return refused("For a private run give the secret name and installed vaultJob, with no command.")
+        arguments = {**arguments, "command": record}
+    raw_command = arguments.get("command")
     if name == SSH and arguments.get("action") == "run":
         arguments = {**arguments, "job": job()}
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
@@ -761,26 +1297,62 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
             log(ai, name, "-", "-", "refused")
             return refused(str(error))
         try:
+            if preempt is not None and preempt.pending():
+                log(ai, name, target, command, "interrupted")
+                return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
             if name == SSH and command in ("run", "wait"):
                 _, job_id, seconds, _ = job_call(arguments)
-                code, output, truncated = await runner(argv, cwd, timeout=seconds + JOB_SLACK)
+                execution = (run_private(argv, cwd, seconds + JOB_SLACK, registry, ai, arguments, runner) if private
+                             else runner(argv, cwd, timeout=seconds + JOB_SLACK))
+                outcome, preempted = await _run_preemptable(execution, preempt)
+                if preempted:
+                    msg = f"{INTERRUPTED_TEXT}\n(remote nexus_ssh job {job_id} on {target} continues running in the background)"
+                    result = {"content": [{"type": "text", "text": msg}], "isError": False}
+                    log(ai, name, target, command, "interrupted")
+                    await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, False)
+                    return result
+                code, output, truncated = outcome
+                lines = output.split(b"\n")
+                head_line = next((line for line in lines[:8] if line.startswith((
+                    b"nexus-job-exit ", b"nexus-job-running ", b"nexus-job-unknown ", b"nexus-job-refused "))), None)
+                completed = bool(head_line is not None and head_line.startswith(b"nexus-job-exit "))
+                if meta_out is not None and command == "wait":
+                    meta_out["job_completed"] = completed
+                    # What the machine said of the job (sweep_ssh_jobs): exit, running, unknown, refused; none: no answer.
+                    if head_line is not None:
+                        meta_out["job_state"] = head_line.split(b" ", 1)[0].decode()[len("nexus-job-"):]
                 result, said = job_reply(target, job_id, seconds, code, output, truncated)
+                if private:
+                    result["content"][0]["text"] += f"\nFleet job {job_id} on {target}."
                 log(ai, name, target, command, said)
+                await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, completed)
                 return result
             seconds = limit_seconds(arguments, GH_SECONDS if name == GITHUB else COPY_SECONDS)
-            code, output, truncated = await runner(argv, cwd, timeout=seconds)
+            outcome, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds), preempt)
+            if preempted:
+                log(ai, name, target, command, "interrupted")
+                return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+            code, output, truncated = outcome
             mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
             if code and mkdir and no_folder(output):
                 # The remote folder is not there yet: make it, then copy once more.
-                made, said, _ = await runner(mkdir, cwd, timeout=seconds)
+                outcome2, preempted = await _run_preemptable(runner(mkdir, cwd, timeout=seconds), preempt)
+                if preempted:
+                    log(ai, name, target, command, "interrupted")
+                    return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+                made, said, _ = outcome2
                 if made:
                     log(ai, name, target, command, "refused")
                     return refused(f"The folder for {arguments['remote']} does not exist on {target} and could not be "
                                    f"made: {said.decode(errors='replace').strip() or 'mkdir -p failed'}")
-                code, output, truncated = await runner(argv, cwd, timeout=seconds)
+                outcome3, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds), preempt)
+                if preempted:
+                    log(ai, name, target, command, "interrupted")
+                    return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+                code, output, truncated = outcome3
             if code is None:
-                log(ai, name, target, command, "failed: timeout")
-                return refused(timed_out_words(f"{name} {command}", seconds, JOB_MAX_SECONDS))
+                log(ai, name, target, command, "timeout")
+                return refused(timed_out_words(f"{name} {command}", seconds))
             if code == 0 and finish:
                 finish()
         except ValueError as error:
@@ -792,6 +1364,12 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
     log(ai, name, target, command, f"exit {code}")
     output, truncated = output[:LIMIT], truncated or len(output) > LIMIT
     return text(code, output, truncated)
+
+
+async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
+               ledger=None, ssh_jobs=None, preempt=None):
+    return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
+                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
@@ -809,17 +1387,30 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
         request = json.loads(data)
         if not isinstance(request, dict) or request.get("name") not in NAMES:
             raise ValueError("Name nexus_github or nexus_ssh.")
-        ai, home, registry = request.get("ai"), request.get("home"), request.get("registry")
+        ai, home, registry, tmp = request.get("ai"), request.get("home"), request.get("registry"), request.get("tmp")
         if not isinstance(ai, str) or not isinstance(home, str) or not (home == "" or os.path.isabs(home)):
             raise ValueError("The call's AI and home are invalid.")
         if registry is not None and (not isinstance(registry, list) or not registry
                                      or not all(isinstance(p, str) and os.path.isabs(p) for p in registry)):
             raise ValueError("The call's registry binding is invalid.")
+        if tmp is not None and (not isinstance(tmp, list)
+                                or not all(isinstance(p, str) and os.path.isabs(p) for p in tmp)):
+            raise ValueError("The call's tmp directories are invalid.")
     except ValueError as error:
         result = refused(str(error))
     else:
-        result = asyncio.run((call_tool or call)(request["name"], request.get("arguments"), ai=ai, home=home or None,
-                                                 registry=tuple(registry) if registry else None))
+        meta = {}
+        kwargs = {"ai": ai, "home": home or None, "registry": tuple(registry) if registry else None}
+        if tmp is not None:
+            kwargs["tmp"] = tuple(tmp)
+        if call_tool is None:
+            result = asyncio.run(_call(request["name"], request.get("arguments"), **kwargs, meta_out=meta))
+            if "job_completed" in meta:
+                result = {**result, "jobCompleted": meta["job_completed"]}
+            if "job_state" in meta:     # exit, running, unknown or refused (the Claude driver's job sweep)
+                result = {**result, "jobState": meta["job_state"]}
+        else:
+            result = asyncio.run(call_tool(request["name"], request.get("arguments"), **kwargs))
     json.dump(result, stdout)
     stdout.flush()
     return 0

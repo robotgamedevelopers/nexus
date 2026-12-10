@@ -1,0 +1,140 @@
+{
+  "recorded": "codex 0.153.4 app-server running code_mode exec `const r = await tools.image_gen__imagegen({prompt: \"a poster\"}); generatedImage(r);` against a scripted Responses API and /backend-api/codex/images/generations: Codex emits imageGeneration item/started and item/completed (with savedPath under CODEX_HOME/generated_images and b64 result) ahead of the follow-up agentMessage, while turn/completed summarizes only agentMessage.",
+  "notifications": [
+    [
+      "item/started",
+      {
+        "threadId": "provider-session",
+        "turnId": "t",
+        "startedAtMs": 1796574691426,
+        "item": {
+          "type": "userMessage",
+          "id": "u1",
+          "clientId": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "go",
+              "text_elements": []
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "item/completed",
+      {
+        "threadId": "provider-session",
+        "turnId": "t",
+        "completedAtMs": 1796574691426,
+        "item": {
+          "type": "userMessage",
+          "id": "u1",
+          "clientId": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "go",
+              "text_elements": []
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "item/started",
+      {
+        "threadId": "provider-session",
+        "turnId": "t",
+        "startedAtMs": 1796574691469,
+        "item": {
+          "type": "imageGeneration",
+          "id": "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3",
+          "status": "in_progress",
+          "revisedPrompt": null,
+          "result": "",
+          "transparentBackground": null,
+          "failure": null
+        }
+      }
+    ],
+    [
+      "item/completed",
+      {
+        "threadId": "provider-session",
+        "turnId": "t",
+        "completedAtMs": 1796574691471,
+        "item": {
+          "type": "imageGeneration",
+          "id": "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3",
+          "status": "completed",
+          "revisedPrompt": "a poster",
+          "result": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW1sAAAAASUVORK5CYII=",
+          "transparentBackground": false,
+          "failure": null,
+          "savedPath": "{CODEX_HOME}/generated_images/provider-session/exec-9442eb44-65ca-4854-b481-5f13ccc84bb3.png"
+        }
+      }
+    ],
+    [
+      "item/started",
+      {
+        "threadId": "provider-session",
+        "turnId": "t",
+        "startedAtMs": 1796574691477,
+        "item": {
+          "type": "agentMessage",
+          "id": "m1",
+          "text": "Done.",
+          "phase": "final_answer",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null
+        }
+      }
+    ],
+    [
+      "item/completed",
+      {
+        "threadId": "provider-session",
+        "turnId": "t",
+        "completedAtMs": 1796574691477,
+        "item": {
+          "type": "agentMessage",
+          "id": "m1",
+          "text": "Done.",
+          "phase": "final_answer",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null
+        }
+      }
+    ],
+    [
+      "turn/completed",
+      {
+        "threadId": "provider-session",
+        "turn": {
+          "id": "t",
+          "items": [
+            {
+              "type": "agentMessage",
+              "id": "m1",
+              "text": "Done.",
+              "phase": "final_answer",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1796574691,
+          "completedAt": 1796574691,
+          "durationMs": 169
+        }
+      }
+    ]
+  ]
+}

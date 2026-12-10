@@ -170,11 +170,26 @@ int command(const std::string& serverDir, const std::vector<std::string>& args, 
 // `help`): what it does step by step, what it prints and its exit statuses. Empty for anything else.
 std::string help(const std::string& verb);
 
-// The verified Claude helper in the folder `dir` (dir/nexus-claude-auth) when its bytes' SHA-256 is `digest`, the
-// one this program was built with: an older helper renews a login itself, beside the server's renewer, and could send
-// a spent refresh token. One that differs (copied from another build) is refused, never run: empty, and `why` says
-// so. A missing helper is returned as its path, for the callers' own checks to name.
-std::string helperOfBuild(const std::string& dir, const std::string& digest, std::string* why);
+// The verified Claude helper in the folder `dir` (dir/nexus-claude-auth) when its bytes' SHA-256 is `digest`: an
+// older helper renews a login itself, beside the server's renewer, and could send a spent refresh token. One that
+// differs (copied from another build) is refused, never run: empty, and `why` names the helper checked, its digest,
+// and `whose` digest it was held to ("this program was built with", "build <hash>'s manifest lists"). A missing helper
+// is returned as its path, for the callers' own checks to name.
+//
+// One build's helper is only ever held to that same build's digest: the program's own folder to the digest compiled
+// into it (server.cpp helperOfThisBuild), a placed build's to its own manifest (helperOfPlacedBuild), never one
+// build's helper to another build's digest (the studio, 2026-12-08: an install run by the target's program held the
+// build before's helper to the target's digest, refused it, and checked that build's Claude AIs without their
+// verified login).
+std::string helperOfBuild(const std::string& dir, const std::string& digest, std::string* why,
+                          const std::string& whose = "this program was built with");
+
+// The verified Claude helper of the placed build `hash` under `buildsDir` (<buildsDir>/<hash>/bin/nexus-claude-auth),
+// held to the digest that build's own manifest lists for it, whichever program asks: what install's canary gives the
+// drivers of the build it checks (server/ai_check.h canaryOfBuild). Empty with why when the manifest does not read, or
+// the helper's bytes are not the ones it lists, or it lists none and one is there. A build whose manifest lists no
+// helper and that has none returns the path, as helperOfBuild does, for the driver's own check to name.
+std::string helperOfPlacedBuild(const std::string& buildsDir, const std::string& hash, std::string* why);
 
 // A running server's hold on the build it was started from, for its life: the build folder's lock, shared.
 class BuildHold {

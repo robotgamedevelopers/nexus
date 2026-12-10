@@ -83,10 +83,15 @@ let queue = DispatchQueue(label: "relay")
 
 // The recognizer's words for a recording, back to the relay, on the relay's queue (it is not safe across threads).
 func transcribe(_ utterance: UInt64, _ bytes: Data, _ format: String) {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent("nexus-watch-\(utterance).\(format)")
     func back(_ ok: Bool, _ text: String) {
         queue.async { nr_host_transcribed(relay, utterance, ok ? 1 : 0, text) }
     }
+    guard !format.isEmpty, format.count <= 8,
+          format.unicodeScalars.allSatisfy({ ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") }) else {
+        back(false, "the audio format is not valid")
+        return
+    }
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("nexus-watch-\(utterance).\(format)")
     Task {
         do {
             try bytes.write(to: file)
@@ -144,11 +149,29 @@ func serve(_ c: NWConnection) {
             if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
                 let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
                 let lines = head.components(separatedBy: "\r\n")
-                let length = lines.compactMap { line -> Int? in
+                let headers: [(String, String)] = lines.dropFirst().compactMap { line in
                     let parts = line.split(separator: ":", maxSplits: 1)
-                    return parts.count == 2 && parts[0].lowercased() == "content-length"
-                        ? Int(parts[1].trimmingCharacters(in: .whitespaces)) : nil
-                }.first ?? 0
+                    guard parts.count == 2 else { return nil }
+                    return (parts[0].trimmingCharacters(in: .whitespaces).lowercased(),
+                            parts[1].trimmingCharacters(in: .whitespaces))
+                }
+                let origin = headers.first { $0.0 == "origin" }?.1
+                let fetchSite = headers.first { $0.0 == "sec-fetch-site" }?.1.lowercased()
+                if origin != nil || (fetchSite != nil && fetchSite != "none" && fetchSite != "same-origin") {
+                    respond(403, Data("cross-origin request refused\n".utf8))
+                    return
+                }
+                let lengths = headers.filter { $0.0 == "content-length" }.map(\.1)
+                let length: Int
+                if let first = lengths.first {
+                    guard lengths.count == 1, let parsed = Int(first), parsed >= 0, parsed <= (1 << 20) else {
+                        respond(400, Data("invalid Content-Length\n".utf8))
+                        return
+                    }
+                    length = parsed
+                } else {
+                    length = 0
+                }
                 let have = buffer.count - end.upperBound
                 if have >= length {
                     guard lines.first?.hasPrefix("POST /relay ") == true else {

@@ -107,6 +107,7 @@ public class NexusActivity extends NativeActivity {
 
     private ImeView ime;
     private boolean editing;            // the prompt edits text (textInput), on the UI thread
+    private boolean password;           // the active field is a password/secret (no suggestions/learning)
     private boolean hardwareKeyboard;   // a hardware keyboard is attached, on the UI thread
 
     @Override
@@ -189,27 +190,34 @@ public class NexusActivity extends NativeActivity {
     // Called by libnexus.so on the window's thread when the prompt starts or stops editing text (pr/app_android.h
     // PrAppAndroidTextInputFn): the input connection starts over, and the soft keyboard goes down when it stops; it
     // does not come up for the prompt's focus alone, only for a tap on the prompt (promptTapped).
-    static void textInput(final boolean nowEditing) {
+    static void textInput(final boolean nowEditing, final boolean nowPassword) {
         final NexusActivity activity = open;
         if (activity == null) return;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                activity.editingIs(nowEditing);
+                activity.editingIs(nowEditing, nowPassword);
             }
         });
     }
 
-    private void editingIs(boolean nowEditing) {
-        if (nowEditing == editing) return;
+    private void editingIs(boolean nowEditing, boolean nowPassword) {
+        boolean editingChanged = nowEditing != editing;
+        boolean passwordChanged = nowPassword != password;
+        if (!editingChanged && !passwordChanged) return;
         editing = nowEditing;
+        password = nowPassword;
+        ime.password = nowPassword;
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (editing) {
             ime.requestFocus();
             ime.text.clear();
             imm.restartInput(ime);
+        } else {
+            ime.text.clear();
+            if (passwordChanged) imm.restartInput(ime);
         }
-        move(editing ? CAUSE_EDITING_STARTED : CAUSE_EDITING_STOPPED);
+        if (editingChanged) move(editing ? CAUSE_EDITING_STARTED : CAUSE_EDITING_STOPPED);
     }
 
     // Called by libnexus.so on the window's thread when the person taps the prompt (soft_keyboard.h PromptTap): the one
@@ -312,6 +320,7 @@ public class NexusActivity extends NativeActivity {
         // (getTextBeforeCursor, for its autocorrect and its capitals). Prax's text input hook gives nexus's own text
         // nothing of the prompt's text, so this is what the input method edited since the prompt started editing.
         final Editable text = Editable.Factory.getInstance().newEditable("");
+        boolean password;
 
         ImeView(Context context) {
             super(context);
@@ -327,10 +336,17 @@ public class NexusActivity extends NativeActivity {
 
         @Override
         public InputConnection onCreateInputConnection(EditorInfo info) {
-            info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE |
-                InputType.TYPE_TEXT_FLAG_AUTO_CORRECT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
-            info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN |
-                EditorInfo.IME_ACTION_NONE;
+            if (password) {
+                info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD |
+                    InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN |
+                    EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_NONE;
+            } else {
+                info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE |
+                    InputType.TYPE_TEXT_FLAG_AUTO_CORRECT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+                info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN |
+                    EditorInfo.IME_ACTION_NONE;
+            }
             info.initialSelStart = Selection.getSelectionStart(text);
             info.initialSelEnd = Selection.getSelectionEnd(text);
             nativeImeStart();

@@ -334,7 +334,7 @@ void accountDialogs() {
     backsOut(w, "account_modal", "account_modal");
 }
 
-// The policy's modals (view.cpp modalCard; window.star _modals): Command-W's "Archive session?" and /logout's. Plant:
+// The policy's modals (view.cpp modalCard; window.star _modals): Command-W's "Archive <session name>?" and /logout's. Plant:
 // leave "modal" out of openModal; Escape no longer reaches them.
 void archive() {
     {
@@ -373,14 +373,21 @@ void modalCues() {
             w.frames(4);
             w.heard.clear();
         };
-        // Archiving closes a session: its own cue (own_cue), the close cue, instead of the accept cue.
-        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.sessionCloseChirp : confirm;
+        // Enter on "Archive <session name>?" plays the generic selection sound alone, the tab's bloop (accept_cue "select"; Glenn,
+        // 2026-12-05: "it just plays the same \"bloop\" as tab selection? This is our generic \"selection\" sound
+        // see."), never the close cue: the cue chosen for archive-confirm is sounds.select, which sounds.tab names.
+        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.selectChirp : confirm;
+        if (std::string(id) == "archive_session") {
+            CHECK(sameCue(w.view.windowApp.surface.selectChirp, w.view.windowApp.surface.tabChirp));
+            CHECK(!sameCue(accepted, w.view.windowApp.surface.sessionCloseChirp));
+            CHECK(w.view.windowApp.surface.modals.at(id).acceptCue == "select" &&
+                  !w.view.windowApp.surface.modals.at(id).ownCue);
+        }
         open();
         w.enter();
         once(w, accepted, "Enter");
         CHECK(!w.view.modal);
         open();
-        CHECK(w.view.modalButtons.empty());     // the question alone
         std::vector<Chirp> onKey;
         w.escape(onKey);
         once(w, cancel, "Escape");
@@ -476,6 +483,12 @@ void tapOutsideCloses() {
                  if (w.view.pickerCommand) w.view.pickerCommand("open");
              }},
             {"modal", "modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); }},     // a policy modal's question
+            {"archived", "account_selector", [](Window& w) {     // Command-L's list, the model picker's selector
+                 w.view.archived = ArchivedListView{};
+                 w.view.archived.tab = w.model.tab(w.model.active()).id;
+                 w.view.choiceKind = "load";
+                 w.view.choiceTab = w.view.archived.tab;
+             }},
         };
         for (const auto& c : cases) {
             walkedByTouch.insert(c.kind);
@@ -573,6 +586,7 @@ void noCancelNoCue() {
 // no cancel. Plants: a new kind in kModalKinds, or a new popup kind in kPopupKinds, with no walk here; a modal kind that
 // is no popup kind.
 void everyKindWalked() {
+    walked.insert("archived");  // Command-L's list: its Escape walked in tests/window/test_session_menu.cpp
     std::set<std::string> named, popups;
     for (const char* kind : kPopupKinds) popups.insert(kind);
     for (const char* kind : kModalKinds) {

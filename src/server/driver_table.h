@@ -11,6 +11,9 @@
 //   primary <harness> <account> <absolute workspace>     the installing harness; the workspace is the rest of the line
 //   primary-driver <harness> <absolute program> [<arguments>...]    its own command, independent of named AIs
 //   primary-resume <harness session ID>           optional existing session verified by the installer
+//   primary-admin                                 the installing AI is admin: no sandbox (docs/setup.md, "Admin or
+//                                                  sandboxed"); setup writes it unless --sandboxed. Without it the
+//                                                  primary conversation is sandboxed and limited to its workspace
 // For primary-driver and signin, a JSON array of strings can replace the program and arguments (paths with spaces).
 //
 // The server learns tabs by name only (the wire carries no harness), so the file names each AI's harness too.
@@ -46,10 +49,13 @@ struct DriverTable {
     struct Primary {
         std::string harness, account, cwd, resume;
         std::string name{};   // primary-name: the name the AI goes by, shown on its tab; never in instance()
+        bool admin = false;   // primary-admin: no sandbox (isAdmin); never in instance(), so a change keeps it
         std::string instance() const;
         // What its tab is called (docs/accounts.md, "An AI's name"): its name, else its harness's product.
         std::string shownName() const;
         bool matches(const sync::SessionInfo& info) const;
+        // Its session's binding (kPrimaryChat, its harness, account and instance), as Hub::ensurePrimary makes it.
+        sync::SessionInfo session() const;
     };
     std::optional<Primary> primary;
     std::map<std::string, std::vector<std::string>> primaryDrivers;
@@ -83,6 +89,18 @@ ResolvedDriver resolveDriver(const DriverTable& table, const std::string& name, 
                              const std::string& accountHarness = std::string());
 // The harness an AI runs: its `ai` line's, else `accountHarness`; empty when neither gives one.
 std::string harnessOf(const DriverTable& table, const std::string& name, const std::string& accountHarness);
+
+// Whether the session `info` runs as admin, with no sandbox: nexus's one answer, which every admin check asks (the
+// driver's --no-sandbox and its limit, the seat nexus_bus_status who shows, the mail and Bluesky credentials, an admin's
+// start of another AI's driver, check-ais, the wall's admin directories). Never decide admin from ais.json's "admin"
+// alone: the primary conversation is in no ais.json.
+//   - The primary conversation (kPrimaryChat): the table's primary is `info`'s, the table reads with no error, it has its
+//     `primary-admin` line, and its account is one `registry` holds that is not billed at API rate. Any other primary
+//     conversation is sandboxed and limited to its workspace, as an AI the files do not hold (accounts::limitedFor).
+//   - Any other AI: ais.json's admin (accounts::adminFor: "admin": true, not limited, never on an API-billed account or
+//     one the files do not hold; an empty account asks of the AI alone).
+// An admin is never limited. Deny-leaning: no registry, an unknown account or a table with an error is sandboxed.
+bool isAdmin(const DriverTable& table, const accounts::Registry* registry, const sync::SessionInfo& info);
 
 // The accounts and AIs the table implies, for a server that had none (accounts/registry.h): an account for each
 // driver line that passes `--account <name>` (its provider the line's harness); each AI, linked to its harness's

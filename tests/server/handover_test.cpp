@@ -687,6 +687,48 @@ void testRollback() {
         CHECK(h.to(kBad, r) == kExitFailed);
         CHECK(!fs.has("handover/state"));
     }
+
+    // 3. `handover kB2` first resumes another's interrupted rollback (kBad -> kB1) whose rollback is refused (kB1
+    //    cannot read the current formats): that refusal is not this run's outcome. Its own handover to kB2 serves, so
+    //    it exits 0 (install reads any other exit as a failed install), and its own run is not a resume: a switch of
+    //    its own refused clears the record it wrote, as any run's own does.
+    for (const bool refuseOwnSwitch : {false, true}) {
+        store::MemFs fs;
+        FakePlacement pl;
+        pl.cur = kBad;
+        pl.prev = kB1;
+        pl.badFormats.insert(kB1);
+        std::uint64_t now = 0;
+        FakeServer srv(pl, now);
+        srv.down = true;
+        srv.build.clear();
+        CHECK(fs.private_dir("handover").is_ok());
+        const std::string text = formatState(StateRecord{kBad, kB1, Stage::RollingBack});
+        CHECK(fs.write_new("handover/state", std::span<const std::uint8_t>(
+                                                 reinterpret_cast<const std::uint8_t*>(text.data()), text.size()))
+                  .is_ok());
+        Options opts;
+        opts.now_ms = [&] { return now; };
+        opts.sleep_ms = [&](std::uint64_t ms) { now += ms; };
+        if (refuseOwnSwitch) {
+            opts.hook = [&](const std::string& step) {
+                if (step == "switch") {
+                    pl.badFormats.insert(kB2);
+                }
+            };
+        }
+        Handover h(fs, pl, srv, "handover", opts);
+        Result r;
+        const int code = h.to(kB2, r);
+        CHECK(!fs.has("handover/state"));
+        if (refuseOwnSwitch) {
+            CHECK(code == kExitRefused);
+            CHECK(pl.cur == kBad && srv.down);
+        } else {
+            CHECK(code == kExitOk);
+            CHECK(pl.cur == kB2 && !srv.down && srv.build == kB2);
+        }
+    }
 }
 
 struct Cut {};

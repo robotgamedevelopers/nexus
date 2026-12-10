@@ -33,7 +33,12 @@ inline bool webLink(std::string_view url) {
         }
         return true;
     };
-    return starts("https://") || starts("http://");
+    if (!starts("https://") && !starts("http://")) return false;
+    for (const char ch : url) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c <= 0x20 || c == 0x7f || c == '"' || c == '\\' || c == '<' || c == '>') return false;
+    }
+    return true;
 }
 
 class OpenerCall;

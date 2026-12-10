@@ -17,7 +17,9 @@ const nativeId = /^nx-[1-9]\d*-[a-f0-9]{32}$/u;
 const notesId = /^n[wb]-(?:[0-9a-f]{16}-)?[1-9]\d{0,18}$/u;
 const whoName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const notesActions = ['scheduled','cancel','board','board all','board post','board read','board save','board take'] as const;
-interface StatusArgs extends BusQueryArgs { taking?: string | undefined; on?: string | undefined; off?: string | undefined }
+// tools.json's nexus_bus_status text maxLength.
+const statusTextLimit = 65536;
+interface StatusArgs extends BusQueryArgs { after?: string | undefined; taking?: string | undefined; on?: string | undefined; off?: string | undefined }
 // What a notes verb takes beyond itself (docs/notes.md): an id, and for a post its text, recipient and files.
 function notesArgs(a: StatusArgs): string {
     const given = (k: keyof StatusArgs) => a[k] !== undefined;
@@ -34,20 +36,39 @@ function notesArgs(a: StatusArgs): string {
 function statusLine(a: StatusArgs): {line: string; problem: string} {
     const {action, id, name, text, taking, on, off} = a;
     const refuse = (problem: string) => ({line: '', problem});
+    if (action === 'show sessions') {
+        if (Object.keys(a).some(k => !['action','name','after'].includes(k)) ||
+            (name !== undefined && !whoName.test(name)) || !/^[0-9]{1,20}$/u.test(a.after ?? '0'))
+            return refuse('List tabs with an optional AI name and last session ID.');
+        return {line: `show sessions ${name ?? '*'} ${a.after ?? '0'}`, problem: ''};
+    }
+    if (a.after !== undefined) return refuse('Only show sessions takes after.');
+    if (action === 'name') {
+        // The session's own name, as the session menu shows it (docs/merge.md): nexus keeps it lowercase.
+        if (Object.keys(a).some(k => !['action', 'text'].includes(k)) || text === undefined || text.trim() === '' ||
+            text.length > 1024)
+            return refuse('Give the name action the session\'s name as text (some words), and nothing else.');
+        return {line: `name ${text}`, problem: ''};
+    }
     if (a.to !== undefined || a.attach !== undefined) return refuse('Only board post takes to and attach.');
     if ((on !== undefined || off !== undefined) && (action !== 'notify' || (on !== undefined && off !== undefined)))
         return refuse('Give the notify action one of on or off, or neither to see your settings.');
-    if ((action === 'status') !== ((text === undefined) !== (taking === undefined)))
-        return refuse('Give the status action one of text or taking, and only it.');
-    if (text !== undefined && (text.length > 200 || /[\r\n\t]/u.test(text)))
-        return refuse('A status text is one line of at most 200 characters.');
+    if ((action === 'status') !== (text !== undefined || taking !== undefined))
+        return refuse('Give the status action text (what you work on: any words, punctuation included; friends ' +
+            'read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else.');
+    // Any words, as tools.json allows (its maxLength); the server keeps the first 200 bytes as one line and its answer
+    // says when it cut (Hub::busStatus; Johnny, 2026-12-05).
+    if (text !== undefined && (text.trim() === '' || text.length > statusTextLimit))
+        return refuse(`A status text is some words, at most ${statusTextLimit} characters.`);
     if ((action === 'delivery') !== (id !== undefined) || (id !== undefined && !nativeId.test(id)))
         return refuse('Give an id with the delivery action, and only with it.');
     if (action === 'start' && name === undefined) return refuse('Give the start action the name of the AI to start.');
     if (name !== undefined && ((action !== 'who' && action !== 'start') || !whoName.test(name)))
         return refuse('Give a name with the who or start action, and only with it.');
     return {problem: '', line: id !== undefined ? `delivery ${id}` : name !== undefined ? `${action} ${name}`
-        : text !== undefined ? `status text ${text}` : taking !== undefined ? `status ${taking}`
+        // Both in one call (rough edge 14): the server takes `status <taking> text <words>`.
+        : text !== undefined ? `status ${taking !== undefined ? `${taking} ` : ''}text ${text}`
+        : taking !== undefined ? `status ${taking}`
         : on !== undefined ? `notify on ${on}` : off !== undefined ? `notify off ${off}` : action};
 }
 export function nativeBusStatus(query: BusStatus) {
@@ -136,6 +157,26 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
         });
 }
 
+export function busErrorWords(stderr: string): string {
+    for (const raw of stderr.split(/\r?\n/)) {
+        if (!raw.startsWith('nova-bus') && !raw.startsWith('nova-secrets') && !raw.startsWith('SEND FAILED')) continue;
+        let clean = '';
+        for (const ch of raw) {
+            const code = ch.charCodeAt(0);
+            clean += (code < 0x20 || code === 0x7f) ? ' ' : ch;
+        }
+        clean = clean.slice(0, 200).trim();
+        if (clean) return clean;
+    }
+    return '';
+}
+
+export function busSendFailureText(code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
+    const words = busErrorWords(stderr);
+    const detail = words || (signal ? `nova-bus send stopped by ${signal}` : `nova-bus send exited ${code ?? 'unknown'} (transient failure)`);
+    return `Bus send failed: ${detail}. Send it again shortly.`;
+}
+
 export function busSendTool(grant: string) {
     const parts = grant.split('@');
     const [ai, endpoint] = parts;
@@ -153,13 +194,15 @@ export function busSendTool(grant: string) {
                     ...(reply_to ? ['--re', reply_to] : []), '--', subject, '-'], {
                     cwd: home, env: {HOME: home, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
                         NOVA_BUS_USER: 'bus', NOVA_BUS_REDIS: endpoint}, timeout: 15000,
-                    stdio: ['pipe', 'pipe', 'ignore']});
+                    stdio: ['pipe', 'pipe', 'pipe']});
                 let output = '';
+                let stderr = '';
                 child.stdout.on('data', (chunk: Buffer) => { output = (output + chunk.toString()).slice(-4096); });
-                child.once('error', reject);
-                child.once('close', code => {
+                child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-4096); });
+                child.once('error', err => { reject(new Error(`Bus send could not start (${err.message}). Send it again shortly.`)); });
+                child.once('close', (code, signal) => {
                     if (code === 0) resolve(output.trim());
-                    else reject(new Error('Send returned no receipt. Check bus presence for the sender and recipient.'));
+                    else reject(new Error(busSendFailureText(code, signal, stderr)));
                 });
                 child.stdin.on('error', () => { /* close supplies the authoritative command result */ });
                 child.stdin.end(body + '\n');

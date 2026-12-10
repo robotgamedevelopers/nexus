@@ -1,19 +1,26 @@
 """Launch the Studio Antigravity harness with a private, file-backed Google login."""
 
+from datetime import datetime
 import errno
 import json
+import math
 import os
 import re
 import secrets
 import stat
 import sys
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import tls
 from .account_runtime import DIRECTORY, linux_wall, wall_command
 
 
 _VENDOR_DIR = (".gemini", "antigravity-cli")
+_CONFIG_DIR = (".gemini", "config")
+_MAX_CONFIG = 65536
 _TOKEN = "antigravity-oauth-token"
 LINUX = sys.platform.startswith("linux")
 SUPPORTS_LIMIT = (sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()) or (LINUX and linux_wall() is not None)
@@ -105,10 +112,14 @@ def write_project_agents(config, mcp=None, *, instructions=None, project=None):
 
 
 # This private CLI settings file also guards file access if a saved session used another agent.
-_SETTINGS = json.dumps({"permissions": {"deny": [
-    "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)",
-    "mcp(*)",
-]}}) + "\n"
+# Isolated agy cannot read global ~/.gemini IDE settings, so enable AI credits past the 5-hour window here.
+_SETTINGS = json.dumps({
+    "useG1Credits": True,
+    "permissions": {"deny": [
+        "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)",
+        "mcp(*)",
+    ]},
+}) + "\n"
 
 # system.sb supplies dyld, system frameworks and certificate trust. No generic subprocess,
 # Keychain service, shared user home, or sibling account is granted. --login prints its URL
@@ -173,6 +184,78 @@ def _write_config(fd, name, content):
             pass
 
 
+@contextmanager
+def _open_config_dir(home: Path, *, create: bool):
+    """Open <home>/.gemini/config safely, tightening vendor-created 0755 permissions when writing."""
+    with _directory(home, (".gemini",), create=create) as gemini_fd:
+        if create:
+            try:
+                os.mkdir(_CONFIG_DIR[1], 0o700, dir_fd=gemini_fd)
+            except FileExistsError:
+                pass
+        config_fd = os.open(_CONFIG_DIR[1], DIRECTORY, dir_fd=gemini_fd)
+        try:
+            info = os.fstat(config_fd)
+            if info.st_uid != os.getuid():
+                raise ValueError("Antigravity account directory has unsafe ownership or permissions.")
+            if info.st_mode & 0o077:
+                if not create:
+                    # Read-only quota probes tolerate vendor-created 0755 inside 0700 .gemini before next launch heals it.
+                    pass
+                else:
+                    os.fchmod(config_fd, 0o700)
+            yield config_fd
+        finally:
+            os.close(config_fd)
+
+
+def _read_json_dict_at(dir_fd: int, name: str) -> dict | None:
+    reader = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(reader, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise ValueError("Antigravity config file has unsafe ownership or type.")
+        if info.st_size > _MAX_CONFIG:
+            raise ValueError("Antigravity config file exceeds maximum size.")
+        raw = stream.read(_MAX_CONFIG + 1)
+    if len(raw) > _MAX_CONFIG:
+        raise ValueError("Antigravity config file exceeds maximum size.")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _ensure_user_config(home: Path) -> None:
+    """Seed userSettings.useAiCredits in .gemini/config/config.json while preserving existing vendor keys.
+
+    In agy 1.5.25 ACP mode, ServerBackend wraps the language server in sharedServerLanguageServer, which omits
+    SetUseAICredits(bool), so useG1Credits in antigravity-cli/settings.json is ignored by ACP applySettings.
+    The language server's useAICredits() resolver instead reads UserConfig.userSettings.useAiCredits from
+    <gemini-dir>/config/config.json via protojson.
+    """
+    with _open_config_dir(home, create=True) as fd:
+        config = {}
+        try:
+            loaded = _read_json_dict_at(fd, "config.json")
+            if loaded is not None:
+                config = dict(loaded)
+        except FileNotFoundError:
+            pass
+        legacy = config.pop("user_settings", None)
+        current = config.get("userSettings")
+        merged = {}
+        if isinstance(legacy, dict):
+            merged.update(legacy)
+        if isinstance(current, dict):
+            merged.update(current)
+        merged.pop("use_ai_credits", None)
+        merged["useAiCredits"] = True
+        config["userSettings"] = merged
+        _write_config(fd, "config.json", json.dumps(config, indent=2) + "\n")
+
+
 def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_fd=None):
     wall = linux_wall() if LINUX else None
     if LINUX and wall is None:
@@ -188,6 +271,7 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_f
         _write_config(fd, "agent.md", _AGENT)
     with _directory(home, _VENDOR_DIR) as fd:
         _write_config(fd, "settings.json", _SETTINGS)
+    _ensure_user_config(home)
     home = home.resolve(strict=True)
     data = home / ".gemini"
     paths = {"ACCOUNT": home, "BINARY": executable, "DATA": data, "ROOM": home / "room",
@@ -203,7 +287,7 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_f
             reads.append(Path(cwd).resolve(strict=True))
         command = wall_command(wall, executable, reads=reads, writes=[data, home / "tmp"], net=["443", "ephemeral"],
                                dial_fd=dial_fd if project_socket else None)
-        command.extend(["acp", "--disable-telemetry", "--gemini-dir", str(data)])
+        command.extend(["acp", "--disable-telemetry", "--gemini-dir", str(data), "--cli_dir_name=."])
         if login:
             return [*command, "--login"]
         return [*command, "--agent", "nexus-project" if project_socket else "nexus-dialogue", "--sandbox"]
@@ -217,7 +301,7 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_f
     for key, path in paths.items():
         command.extend(["-D", f"{key}={path}"])
     command.extend(["-p", profile, str(executable), "acp", "--disable-telemetry",
-                    "--gemini-dir", str(data)])
+                    "--gemini-dir", str(data), "--cli_dir_name=."])
     if login:
         return [*command, "--login"]
     return [*command, "--agent", "nexus-project" if project_socket else "nexus-dialogue", "--sandbox"]
@@ -260,6 +344,293 @@ def _grant(directory, *, seal=False):
             os.fchmod(fd, 0o600)
         os.fsync(fd)
         return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+
+
+def _parse_iso_ts(value) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        ts = value / 1000.0 if value > 1e11 else float(value)
+        return int(ts) if 0 < ts <= 2**53 else None
+    if isinstance(value, str) and value.strip():
+        try:
+            ts = datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+            return int(ts) if 0 < ts <= 2**53 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _read_grant_record(directory):
+    fd = os.open(_TOKEN, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_mode & 0o022 or not 0 < info.st_size <= _MAX_GRANT
+        ):
+            raise ValueError("Antigravity did not persist a private Google login.")
+        raw = stream.read(_MAX_GRANT + 1)
+        if len(raw) != info.st_size:
+            raise ValueError("Antigravity did not finish writing the Google login.")
+        record = json.loads(raw)
+        if isinstance(record, dict) and "token" in record:
+            record = record["token"]
+        if not isinstance(record, dict):
+            raise ValueError("Antigravity did not finish writing the Google login.")
+        token = record.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ValueError("Antigravity did not finish writing the Google login.")
+        return record
+
+
+def read_oauth_token(home: Path, *, now: float | None = None):
+    """Return (access_token, expired) from `home`/.gemini/antigravity-cli/antigravity-oauth-token, or (None, True)."""
+    try:
+        with _directory(Path(home), _VENDOR_DIR, create=False) as directory:
+            record = _read_grant_record(directory)
+    except (ValueError, UnicodeError, RecursionError, OSError):
+        return None, True
+    token = record["access_token"]
+    now_s = __import__("time").time() if now is None else now
+    expired = False
+    for key in ("expiry", "expires_at", "expiry_date"):
+        ts = _parse_iso_ts(record.get(key))
+        if ts is not None and ts <= now_s + 30:
+            expired = True
+            break
+    return token, expired
+
+
+class QuotaUnauthorized(Exception):
+    """Cloud Code rejected the Antigravity OAuth access token (expired or revoked)."""
+
+
+class ValidationRequired(QuotaUnauthorized):
+    """Cloud Code answered 403 PERMISSION_DENIED, reason VALIDATION_REQUIRED: Google wants the account verified in a
+    browser before it serves it ("Verify your account to continue."). `details` is validation_details' answer. The
+    verification link carries a one-time sign-in token, so it is never in this exception's text, which reaches logs."""
+
+    def __init__(self, details):
+        super().__init__("HTTP 403: Google requires this account to be verified (VALIDATION_REQUIRED)")
+        self.details = details
+
+
+# Where Google's verification and help links may point: a link anywhere else is never shown as one.
+_GOOGLE_HOST = re.compile(r"(?:[a-z0-9-]+\.)*google\.com", re.I)
+_URL_SAFE = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%]+")
+
+
+def _google_link(value):
+    """`value` when it is an https link to a google.com host that Markdown can carry whole, else None."""
+    if not isinstance(value, str):
+        return None
+    value = value.replace("(", "%28").replace(")", "%29")
+    if len(value) > 4096 or not _URL_SAFE.fullmatch(value):
+        return None
+    m = re.match(r"https://([^/?#:@]+)(?:[/?#]|$)", value)
+    return value if m and _GOOGLE_HOST.fullmatch(m.group(1)) else None
+
+
+def _plain_words(value, default, limit=80):
+    words = " ".join(value.split()) if isinstance(value, str) else ""
+    words = re.sub(r"[\[\]()<>`*_\\]", "", words)[:limit].strip()
+    return words or default
+
+
+def validation_details(error):
+    """Google's VALIDATION_REQUIRED details from an error body (its JSON text, or the parsed object, with or without
+    the outer "error"), or None: {"url", "link_text", "message", "learn_more_url", "learn_more_text"}, the links
+    google.com https links only (None when it gave none). Its ErrorInfo metadata (validation_url,
+    validation_url_link_text, validation_error_message, validation_learn_more_url) comes first, then its Help links
+    (fixtures/antigravity-validation-required.json, agy 1.5.x's log of the 403, redacted)."""
+    if isinstance(error, (bytes, str)):
+        try:
+            error = json.loads(error)
+        except (ValueError, UnicodeError, RecursionError):
+            return None
+    if isinstance(error, dict) and isinstance(error.get("error"), dict):
+        error = error["error"]
+    if not isinstance(error, dict) or not isinstance(error.get("details"), list):
+        return None
+    info = next((d for d in error["details"] if isinstance(d, dict) and d.get("reason") == "VALIDATION_REQUIRED"), None)
+    if info is None:
+        return None
+    meta = info.get("metadata") if isinstance(info.get("metadata"), dict) else {}
+    url = _google_link(meta.get("validation_url"))
+    learn = _google_link(meta.get("validation_learn_more_url"))
+    help_links = [link for d in error["details"] if isinstance(d, dict) and isinstance(d.get("links"), list)
+                  for link in d["links"] if isinstance(link, dict)]
+    if url is None:
+        url = next((_google_link(link.get("url")) for link in help_links
+                    if _google_link(link.get("url")) and "learn more" not in str(link.get("description", "")).lower()),
+                   None)
+    if learn is None:
+        learn = next((_google_link(link.get("url")) for link in help_links
+                      if "learn more" in str(link.get("description", "")).lower()), None)
+    return {
+        "url": url,
+        "link_text": _plain_words(meta.get("validation_url_link_text"), "Verify your account"),
+        "message": _plain_words(meta.get("validation_error_message") or error.get("message"),
+                                "Verify your account to continue.", 200),
+        "learn_more_url": learn,
+        "learn_more_text": _plain_words(meta.get("validation_learn_more_link_text"), "Learn more"),
+    }
+
+
+_CLOUDCODE_BASE = "https://cloudcode-pa.googleapis.com"
+
+
+def _cloudcode_post(path: str, token: str, payload: dict, *, timeout: float = 4.0) -> dict:
+    url = _CLOUDCODE_BASE + path
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "antigravity",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls.context()) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        if err.code == 403:
+            try:
+                details = validation_details(err.read(1 << 16))
+            except (OSError, ValueError):
+                details = None
+            if details is not None:
+                raise ValidationRequired(details) from None
+        if err.code in (401, 403):
+            raise QuotaUnauthorized(f"HTTP {err.code}") from None
+        raise ValueError(f"Cloud Code request failed: HTTP {err.code}") from None
+
+
+def _credit_amount(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) else None
+    if isinstance(value, str) and value.strip():
+        try:
+            num = float(value.strip())
+        except ValueError:
+            return None
+        return num if math.isfinite(num) else None
+    return None
+
+
+def _positive_amount(value) -> bool:
+    amt = _credit_amount(value)
+    return amt is not None and amt > 0
+
+
+def _has_available_credits(load: dict, quota: dict | None = None) -> bool:
+    """True only when Cloud Code reports a spendable positive overage credit balance (e.g. GOOGLE_ONE_AI)."""
+    containers = [load]
+    for key in ("paidTier", "currentTier"):
+        tier = load.get(key)
+        if isinstance(tier, dict):
+            containers.append(tier)
+    if isinstance(quota, dict):
+        containers.append(quota)
+    for obj in containers:
+        credits = obj.get("availableCredits")
+        if _positive_amount(credits):
+            return True
+        if isinstance(credits, list):
+            for item in credits:
+                if not isinstance(item, dict) or item.get("disabled") is True:
+                    continue
+                min_usable = 0.0
+                for min_field in ("minimumCreditAmountForUsage", "minimumUsableCreditAmount"):
+                    parsed_min = _credit_amount(item.get(min_field))
+                    if parsed_min is not None and parsed_min > min_usable:
+                        min_usable = parsed_min
+                for field in ("creditAmount", "remainingAmount", "availableAmount", "amount", "balance"):
+                    amt = _credit_amount(item.get(field))
+                    if amt is not None and amt > 0 and amt >= min_usable:
+                        return True
+    return False
+
+
+def use_g1_credits_enabled(home: Path | None) -> bool:
+    """Whether isolated Antigravity config/settings enable G1 AI overage credits (default True)."""
+    if home is None:
+        return True
+    root = Path(home)
+    try:
+        with _open_config_dir(root, create=False) as directory:
+            data = _read_json_dict_at(directory, "config.json")
+            if isinstance(data, dict):
+                for section_key in ("userSettings", "user_settings"):
+                    section = data.get(section_key)
+                    if isinstance(section, dict):
+                        for flag_key in ("useAiCredits", "use_ai_credits"):
+                            if flag_key in section and not bool(section[flag_key]):
+                                return False
+    except (OSError, ValueError):
+        pass
+    try:
+        with _directory(root, _VENDOR_DIR, create=False) as directory:
+            data = _read_json_dict_at(directory, "settings.json")
+            if isinstance(data, dict) and "useG1Credits" in data:
+                return bool(data["useG1Credits"])
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def fetch_cloud_code_quota(access_token: str, *, post=None, timeout: float = 4.0, use_g1_credits: bool = True) -> dict:
+    """Query Cloud Code loadCodeAssist + retrieveUserQuota using `access_token`."""
+    call = post or (lambda path, body: _cloudcode_post(path, access_token, body, timeout=timeout))
+    load = call(
+        "/v1internal:loadCodeAssist",
+        {"metadata": {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}},
+    )
+    if not isinstance(load, dict):
+        load = {}
+    project = load.get("cloudaicompanionProject")
+    if isinstance(project, dict):
+        project = project.get("id")
+    if not isinstance(project, str):
+        project = ""
+    tier = load.get("currentTier")
+    tier_id = tier.get("id") if isinstance(tier, dict) and isinstance(tier.get("id"), str) else ""
+    req_body = {"project": project} if project else {}
+    quota = call("/v1internal:retrieveUserQuota", req_body)
+    beyond = bool(use_g1_credits and tier_id and tier_id != "free-tier" and _has_available_credits(load, quota))
+    raw_buckets = quota.get("buckets") if isinstance(quota, dict) else None
+    if not isinstance(raw_buckets, list):
+        return {"tier": tier_id, "beyond": beyond, "reset_at": 0, "buckets": []}
+    by_model = {}
+    for entry in raw_buckets:
+        if not isinstance(entry, dict) or entry.get("disabled") is True:
+            continue
+        rem = entry.get("remainingFraction")
+        if type(rem) not in (int, float) or isinstance(rem, bool):
+            continue
+        frac = max(0.0, min(1.0, float(rem)))
+        used = max(0, min(100, round((1.0 - frac) * 100.0)))
+        model_id = entry.get("modelId")
+        model = model_id.strip() if isinstance(model_id, str) else ""
+        if " " in model or "\t" in model or "\n" in model:
+            model = "-".join(model.split())
+        reset_at = _parse_iso_ts(entry.get("resetTime")) or 0
+        prev = by_model.get(model)
+        if prev is None or (used, reset_at) > (prev["used_percent"], prev["reset_at"]):
+            by_model[model] = {
+                "minutes": 300,
+                "used_percent": used,
+                "reset_at": reset_at,
+                "model": model,
+            }
+    buckets = sorted(by_model.values(), key=lambda b: (-b["used_percent"], b["model"]))[:12]
+    max_reset = max((b["reset_at"] for b in buckets if b["used_percent"] >= 100 and b["reset_at"] > 0), default=0)
+    return {"tier": tier_id, "beyond": beyond, "reset_at": max_reset, "buckets": buckets}
 
 
 def _sync_grant_directories(home, directory):

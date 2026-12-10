@@ -163,6 +163,16 @@ int main(int argc, char** argv) {
     refused(ImageScope{{}, {}}, root + "/working/shot.png", "no working directory");
     refused(ImageScope{{"/"}, {}}, root + "/working/shot.png", "no working directory");
 
+    // Staged generated image under cwd/incoming/generated is shown; CODEX_HOME/generated_images is refused.
+    const std::string stagedGen = root + "/incoming/generated/exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+    const std::string codexGen = home + "/.codex/generated_images/01a24c17-dfac-7353-b4f8-1e289e1f7b1f/"
+                                        "exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+    write(stagedGen, png);
+    write(codexGen, png);
+    shown(scope, stagedGen);
+    refused(scope, codexGen, "outside the AI's working directory");
+    refused(atHome, codexGen, "which reply images never come from");
+
     fs::remove_all(top);
     if (failures) std::fprintf(stderr, "reply_image_functional: %d failures\n", failures);
     return failures ? 1 : 0;

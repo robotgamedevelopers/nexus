@@ -1398,8 +1398,11 @@ struct Handover::Run {
                     for (const std::string& e : br.err) {
                         r.err.push_back(e);
                     }
-                    explicitExit = true;
-                    explicitCode = kExitRefused;
+                    // A refused rollback of a handover resumed first (not this run's own) is not this run's outcome.
+                    if (didOwn) {
+                        explicitExit = true;
+                        explicitCode = kExitRefused;
+                    }
                     next = Step::Clear;
                 } else {
                     adoptBuildsFailure(br);
@@ -1482,6 +1485,10 @@ struct Handover::Run {
                         next = Step::Unlock;
                         break;
                     }
+                }
+                if (!didOwn) {
+                    // The handover resumed first is done: on with this run's own, which is not a resume.
+                    resumingExplicit = false;
                 }
                 next = didOwn ? Step::Unlock : Step::Inspect;
                 break;

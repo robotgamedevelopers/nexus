@@ -11,9 +11,9 @@ commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on de
 Stage the nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
 On macOS stage the build tree's `Nexus.app` whole (`ditto`) at the top of the stage, with the links in `bin/` ("One
 program" below); there is no separate `nexus-server.app` any more.
-The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records, and `nexus-sprint` with its LICENSE (`tools/sprint/LICENSE`, as `nexus-sprint.LICENSE`) for nova-sprint's verbs. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand. Stage `nexus-nova` (`tools/nova`, the nova-tools commands as MCP tools) beside the server too; to pin the nova-fleet it runs rather than the login's installed one, build `cmd/nova-fleet` of nova-tools at the pinned commit into the same bin directory, and nexus-nova finds it there first.
+The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records, and `nexus-sprint` with its LICENSE (`tools/sprint/LICENSE`, as `nexus-sprint.LICENSE`) for nova-sprint's verbs. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand. Stage `nexus-nova` (`tools/nova`, the nova-tools commands as MCP tools) beside the server too. nexus_fleet always runs the fleet's installed nova-fleet (the login's `~/.local/bin`, where `nova-fleet install` puts it, else the PATH), never a copy beside nexus-nova: its plays change the fleet, so they are the same plays every other caller runs.
 
-For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`, where UV is uv 0.13.10. The packager verifies the wheel digest, checks uv's version and the interpreter's implementation and version (it receives the extracted tree, so check the CPython archive against its published SHA-256 before extracting it), reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
+For the fleet controller in `STAGE/drivers/fleet` stage the relocatable CPython 3.13.18 distribution for the target platform, Ansible 14.6.0's wheel, and the pinned nova-tools Git repository using `python3 tools/fleet/stage.py STAGE --python-root PYTHON --collections WHEEL --source REPO --uv UV`, where UV is uv 0.13.10. The packager verifies the wheel digest, checks uv's version and the interpreter's implementation and version (it receives the extracted tree, so check the CPython archive against its published SHA-256 before extracting it), reads the plays from the pinned Git commit, and installs the hash-locked dependencies. The release includes its own Python, Ansible, both required collections, the plays and their roles. The packaged push-guard role uses the nexus helper on the target. Set `nexus_guard_binary` in the operator profile if its installed `bin/nexus-config` lives outside the login’s current nexus release. Verify the staged release with `python3 tests/driver/fleet_package.py STAGE`, and that its plays are the pinned commit's with `python3 -I tools/fleet/check_pin.py --fetch --stage STAGE` (CI's fleet-pin job holds `tools/toolkit/assets/fleet` to the same pin). The pin follows nova-tools main: move it, refresh `tools/toolkit/assets/fleet` and `plays.txt` from that commit, and restage `drivers/fleet`; a deploy carries the current build's `drivers/fleet` forward, so it is only as new as its last staging. For Linux role fixtures, compile the pinned upstream `cmd/nova-fleet` tests with `go test -tags=functional -c`. In a disposable Linux VM with loopback only, run `python3 tests/driver/fleet_roles.py STAGE SUITE` as an unprivileged login. The suite reads the installed plays and treats skips as failures. The separate `fleet_guest_services.py` fixture verifies a service from a native inventory record using the disposable guest’s systemd.
 
 For fleet enrollment, archive a tested release built for the target OS and CPU. On the controller, copy the archive and that release’s original test evidence into the owner-only fleet profile. For example, from outside the staging directory:
 
@@ -35,7 +35,6 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 |---|---|
 | no argument (Finder, the Dock, the client's launch agent), or the window's options (`--server HOST`, `--windowed`, ...) | the window, exactly as before |
 | `nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
-| `Nexus ui <verb> ...` (`nexus ui <verb> ...` on Windows) | the window's customization layer: `show`, `set`, `unset`, `undo`, `history`, `help` (docs/ui-configuration.md); none where there is no window |
 | under the name `nexus-server` (a link to the program) | the server, the same: `nexus-server <verb> ...` keeps working |
 | under the name `nexus-signin-open`, or a browser's name (`open`, `xdg-open`, ...) | in-app sign-in's stand-in for a browser |
 | under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |
@@ -58,7 +57,11 @@ icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every
 `nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`). The server runs only
 its own build's `nexus-claude-auth`: the program carries the helper's SHA-256 from its build, and a helper with other
 bytes (one copied from another build) is refused and never run, said in the server's log (`builds::helperOfBuild`,
-`builds_unit_helper`); an older helper renews a login beside the server's renewer.
+`builds_unit_helper`); an older helper renews a login beside the server's renewer. That compiled digest is held only to
+the program's own folder. A placed build's helper checked by another program (install's canary) is held to that
+build's own manifest instead ("The canary", "Each build's own helper"), so no step compares one build's helper with
+another build's digest. A refusal names the helper, its digest and whose digest it was held to, and a verified Claude
+AI is not ready while its helper is refused, never checked without its verified login.
 
 What runs as part of nexus on macOS, then, is Nexus.app and plain child processes it starts; no other application,
 bundle or separately signed program:
@@ -772,8 +775,29 @@ object and patterns Go's regexp compiles. The rpc drivers run from the server's 
 which no build holds: the canary's fresh process runs what is installed there now, which is what every new session
 runs. The same check runs on the build before at inspect, from the same process, so an AI not ready for a reason of
 this machine (not signed in, a session whose privacy differs) is not counted against the target: only an AI ready
-before and not after is. With no server before there is nothing to compare, and install says so. A canary that
+before and not after is. With no server before there is nothing to compare, and install says so; with no AI ready
+before (or none configured) nothing is compared either, and install says so in one line with each AI's why, its
+summary saying 0 AIs compared, its exit unchanged (`install::nothingComparedLine`). A canary that
 cannot check the target at all (the AIs do not read) is not kept either.
+
+**Each build's own helper.** A Claude AI on a verified account (an email configured) is checked as a session starts
+it: its driver gets `--account-email`, `--auth-claude` and `--verified-helper`, and its check reads Claude's OAuth
+settings through that helper (`checkRenewal` in drivers/claude/src/check.ts). The canary gives each build's drivers
+that build's own helper, `<dir>/builds/<hash>/bin/nexus-claude-auth`, held to the digest that build's own manifest
+lists for it (`builds::helperOfPlacedBuild`, `server/ai_check.h` `canaryOfBuild`), so the build before is checked with
+its helper and the target with its, whichever program runs the install: the target's own from its stage, or the
+build before's. Until 2026-12-08 every helper was held to the digest compiled into the program running the install,
+another build's whenever the two builds' helpers differed: the studio's install of de69eac1 (run by its own program)
+refused cc17167e's helper and checked that build's Claude AIs without their verified login, and an install run by
+the build before's program would have done the same to the target's, so a target with a broken helper was kept. A
+helper that is not the one its manifest lists is refused and never run, and each verified Claude AI is then not
+ready, the reason naming the helper, its digest and the build whose manifest it was held to: on the target, the
+install rolls back naming the AI (`install_canary_functional` `differs`, `broken`, `refused`). A signed-out AI says
+`helper` too, not `account`: signing in runs the same helper. On the build before, such an AI counts as not ready
+before, so the target is not held to it; install says so in one line per cause, `canary: stella not checked before on
+<build>: <why>`, never dropping it silently (`before_refused`, `install::uncheckedLines`). The verified
+arguments are left out only when no helper was asked for (a check given no program) or no Claude CLI is found to
+name; the driver's check then says the account has no login it can use.
 
 The model's `Canary` step (`models/Install.tla`) holds `BrokenNeverKept`: a target whose drivers stop an AI that was
 ready is never installed, unless `--force`. Its reversed witnesses are the canary left out (`no-canary`, the code

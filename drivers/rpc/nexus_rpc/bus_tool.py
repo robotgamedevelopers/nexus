@@ -14,7 +14,7 @@ SCHEMA = served.tool("nexus_bus_send.peer")["inputSchema"]
 BUS_ID = "[0-9]+-[0-9]+"   # a nova-bus message id, as the hook delivers it ("1796003830024-0")
 # A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
 # sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
-NATIVE_TO = "^(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+NATIVE_TO = r"^(?:(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}|nexus-[A-Za-z0-9][A-Za-z0-9._-]{0,63}-\*)$"
 # A timed message (docs/notes.md): at, a UTC time, or in, a duration; the server holds it and delivers it then. A timer
 # (docs/notes.md, "Timers"): every, a duration in the grammar of in, with a key; the server checks its range (5m to 30d).
 AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z"
@@ -74,8 +74,8 @@ def native_args(args):
     return rest
 STATUS = "nexus_bus_status"
 NOTES_ACTIONS = ["scheduled", "cancel", "board", "board all", "board post", "board read", "board save", "board take"]
-ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
-           "notify", "start"] + NOTES_ACTIONS
+ACTIONS = ["show sessions", "who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
+           "notify", "start", "name"] + NOTES_ACTIONS
 KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
 NOTES_ID = r"n[wb]-(?:[0-9a-f]{16}-)?[1-9][0-9]{0,18}"
@@ -84,26 +84,64 @@ STATUS_TOOL = served.tool("nexus_bus_status")
 
 
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
-                  "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; status takes "
-                  "text or taking; notify may take "
+                  "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; name takes text; status takes "
+                  "text, taking or both; notify may take "
                   "on or off; cancel, board read, board save and board take take the id scheduled or board lists; board "
                   "post takes text, and to and attach if given; board save also a name if given; the others take "
                   "nothing else.")
 
 
+# tools.json's nexus_bus_status text maxLength.
+STATUS_TEXT_LIMIT = 65536
+# A status query refused: what the status action takes, said plainly rather than the whole list of actions.
+STATUS_SET_REFUSAL = ("Give the status action text (what you work on: any words, punctuation included; friends "
+                      "read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else.")
+
+
+def refusal(args):
+    """What an invalid status query is told: for the status action, what it takes; else the whole list."""
+    return STATUS_SET_REFUSAL if isinstance(args, dict) and args.get("action") == "status" else STATUS_REFUSAL
+
+
 def status_line(args):
     """The query line of an action other than the notes verbs, or None for an invalid one: delivery takes the id of a
-    sent message, who may take the name of one AI, start takes it, status its text or taking, and notify on or off."""
+    sent message, who may take the name of one AI, start takes it, status its text, taking or both, and notify on or
+    off."""
+    if args["action"] == "show sessions":
+        name, after = args.get("name"), args.get("after", "0")
+        if set(args) - {"action", "name", "after"} or (name is not None and not
+                (isinstance(name, str) and re.fullmatch(NAME, name))):
+            return None
+        if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,20}", after):
+            return None
+        return f"show sessions {name or '*'} {after}"
+    if "after" in args:
+        return None
     if args["action"] == "delivery":
         if set(args) != {"action", "id"} or not isinstance(args["id"], str) or not re.fullmatch(NATIVE_ID, args["id"]):
             return None
         return "delivery " + args["id"]
+    if args["action"] == "name":
+        # The session's own name, as the session menu shows it (docs/merge.md): nexus keeps it lowercase.
+        text = args.get("text")
+        if set(args) != {"action", "text"} or not isinstance(text, str) or not text.strip() or len(text) > 1024:
+            return None
+        return "name " + text
     if args["action"] == "status":
-        if set(args) == {"action", "text"} and isinstance(args["text"], str) and re.fullmatch(r"[^\r\n\t]{1,200}", args["text"]):
-            return "status text " + args["text"]
-        if set(args) == {"action", "taking"} and args["taking"] in ("open", "busy", "clear"):
+        # Any words, punctuation and all, as the schema allows (STATUS_TEXT_LIMIT); the server keeps the first 200
+        # bytes as one line and its answer says when it cut (Hub::busStatus; Johnny, 2026-12-05).
+        # Text, taking or both in one call (rough edge 14), each checked as it is alone; both go as
+        # "status <taking> text <words>".
+        if not set(args) - {"action"} or set(args) - {"action", "text", "taking"}:
+            return None
+        if "text" in args and not (isinstance(args["text"], str) and args["text"].strip()
+                                   and len(args["text"]) <= STATUS_TEXT_LIMIT):
+            return None
+        if "taking" in args and args["taking"] not in ("open", "busy", "clear"):
+            return None
+        if "text" not in args:
             return "status " + args["taking"]
-        return None
+        return "status " + (args["taking"] + " " if "taking" in args else "") + "text " + args["text"]
     if args["action"] == "notify" and len(args) == 2:
         (key, value), = ((k, v) for k, v in args.items() if k != "action")
         ok = key in ("on", "off") and isinstance(value, str) and len(value) <= 256 and re.fullmatch(KINDS, value)
@@ -156,7 +194,7 @@ NATIVE_TOOL = served.tool("nexus_bus_send")
 OWN = "nexus_own"
 DUTY = "nexus_duty"
 UNTIL = r"\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
-OWN_ID = r"own-[1-9][0-9]*"
+OWN_ID = r"(?:own|ended-work)-[1-9][0-9]*"   # a declaration, or a notice of ended work (both as list shows them)
 OWN_TOOL = served.tool(OWN)
 DUTY_TOOL = served.tool(DUTY)
 
@@ -194,6 +232,19 @@ def validate(grant):
     return ai, endpoint
 
 
+def _bus_error_words(stderr):
+    """First sanitized nova-bus/nova-secrets/SEND FAILED diagnostic line, without passing arbitrary secrets."""
+    if not stderr:
+        return ""
+    for raw in stderr.splitlines():
+        if not raw.startswith(("nova-bus", "nova-secrets", "SEND FAILED")):
+            continue
+        line = "".join(" " if (ord(c) < 0x20 or ord(c) == 0x7f) else c for c in raw)[:200].strip()
+        if line:
+            return line
+    return ""
+
+
 def send(grant, args):
     ai, endpoint = validate(grant)
     if not isinstance(args, dict) or set(args) - SCHEMA["properties"].keys():
@@ -208,7 +259,7 @@ def send(grant, args):
     bin_dir = home / ".local/bin"
     result = subprocess.run([bin_dir / "nova-secrets", "exec", "--only", "NOVA_BUS_PASSWORD", "--",
         bin_dir / "nova-bus", "send", "--as", ai, "--to", to, *(["--re", reply] if reply else []), "--", subject, "-"],
-        input=body + "\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=home, timeout=15,
+        input=body + "\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=home, timeout=15,
         env={"HOME": str(home), "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "NOVA_BUS_USER": "bus", "NOVA_BUS_REDIS": endpoint},
         check=True)
     return result.stdout.strip()
@@ -226,8 +277,17 @@ def respond(grant, msg):
     if method == "tools/call" and params.get("name") == TOOL:
         try:
             return {"content": [{"type": "text", "text": send(grant, params.get("arguments"))}]}
-        except (ValueError, OSError, subprocess.SubprocessError):
-            return {"isError": True, "content": [{"type": "text", "text": "Send returned no receipt. Check the recipient and bus connection."}]}
+        except ValueError as error:
+            return {"isError": True, "content": [{"type": "text", "text": f"Invalid bus send: {error}."}]}
+        except subprocess.TimeoutExpired:
+            return {"isError": True, "content": [{"type": "text", "text": "Bus send timed out waiting for nova-bus (transient delay). Send it again shortly."}]}
+        except subprocess.CalledProcessError as error:
+            words = _bus_error_words(error.stderr)
+            detail = words if words else f"nova-bus send exited {error.returncode} (transient failure)"
+            return {"isError": True, "content": [{"type": "text", "text": f"Bus send failed: {detail}. Send it again shortly."}]}
+        except OSError as error:
+            detail = error.strerror or type(error).__name__
+            return {"isError": True, "content": [{"type": "text", "text": f"Bus send could not start ({detail}). Send it again shortly."}]}
     raise ValueError("Unknown method")
 
 

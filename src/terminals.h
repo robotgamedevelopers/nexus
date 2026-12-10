@@ -3,7 +3,7 @@
 // prTerminalFrame for the one that shows (its view fills the room the strip leaves in the window) and
 // prTerminalService for the others, prTerminalDestroy on close and at exit.
 //
-// The screen's background is the window's (style::kBackground), at the overlay opacity from the window's policy
+// The screen's background is the window's (UiColors::window_bg), at the overlay opacity from the window's policy
 // and opaque otherwise, as behind the AIs' tabs. Prax takes the background from the kit theme's bg1, opaque
 // (terminal.cpp updateTheme 738-751, color8Of 368-371): each frame sets the screen's background colour back to the
 // window's, and paints it on the window element (PrTerminalBackground_Parent). A request for Prax: a host-set
@@ -143,6 +143,7 @@ private:
         // On Windows, the number the WSL2 shell is marked with (foreground.h terminalMark), by which foregroundGroup
         // knows it: Windows' own process id is wsl.exe's, which says nothing of the shell inside WSL2. 0 elsewhere.
         int shell = 0;
+        std::string fontFamily{};
     };
 
     PrTerminal* find(std::size_t id);

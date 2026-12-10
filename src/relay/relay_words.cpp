@@ -1,4 +1,5 @@
 #include "relay/relay_words.h"
+#include "sync/server_command.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -26,19 +27,7 @@ std::vector<std::string> relayCommand(const std::string& host, const std::vector
 
 bool relayWithServerCommand(std::vector<std::string>* relay, const std::string& command, std::string* why) {
     std::vector<std::string> words;
-    std::size_t at = 0;
-    while (at < command.size()) {
-        const std::size_t start = command.find_first_not_of(" \t", at);
-        if (start == std::string::npos) break;
-        const std::size_t end = std::min(command.find_first_of(" \t", start), command.size());
-        words.push_back(command.substr(start, end - start));
-        at = end;
-    }
-    if (words.empty()) {
-        *why = "the server command is empty: give the command to run in place of `nexus-server new`, as "
-            "`/usr/bin/env HOME=<home> <nexus-server> new --dir <dir>`";
-        return false;
-    }
+    if (!sync::splitServerCommandWords(command, &words, why)) return false;
     if (std::find(relay->begin(), relay->end(), "--") != relay->end()) {
         *why = "NEXUS_WSL_RELAY already gives the relay a server command (after its `--`); give one or the other";
         return false;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <limits>
 
 #include "sync/codec.h"
 
@@ -55,6 +56,11 @@ std::string firstLine(const std::string& text) {
     return line;
 }
 
+bool plainName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." && name.find('/') == name.npos && name.size() <= 255 &&
+           name.find('\0') == name.npos;
+}
+
 std::string numbered(Notes& notes, const char* prefix) {
     return prefix + (notes.epoch.empty() ? std::string() : notes.epoch + "-") + std::to_string(notes.next++);
 }
@@ -78,9 +84,13 @@ struct Fields {
     bool done() const { return at >= s.size(); }
     std::string str() {
         const auto colon = s.find(':', at);
+        if (!ok || colon == s.npos || colon == at) {
+            ok = false;
+            return {};
+        }
         std::size_t n = 0;
-        if (!ok || colon == s.npos || colon == at ||
-                std::from_chars(s.data() + at, s.data() + colon, n).ptr != s.data() + colon || colon + 1 + n > s.size()) {
+        const auto r = std::from_chars(s.data() + at, s.data() + colon, n);
+        if (r.ec != std::errc{} || r.ptr != s.data() + colon || n > s.size() - colon - 1) {
             ok = false;
             return {};
         }
@@ -91,7 +101,12 @@ struct Fields {
     std::uint64_t num() {
         const std::string v = str();
         std::uint64_t n = 0;
-        if (!ok || v.empty() || std::from_chars(v.data(), v.data() + v.size(), n).ptr != v.data() + v.size()) ok = false;
+        if (!ok || v.empty()) {
+            ok = false;
+            return 0;
+        }
+        const auto r = std::from_chars(v.data(), v.data() + v.size(), n);
+        if (r.ec != std::errc{} || r.ptr != v.data() + v.size()) ok = false;
         return n;
     }
 };
@@ -147,13 +162,16 @@ std::optional<std::uint64_t> parseDuration(const std::string& s) {
     while (at < s.size()) {
         std::uint64_t n = 0;
         const auto r = std::from_chars(s.data() + at, s.data() + s.size(), n);
-        if (r.ptr == s.data() + at || r.ptr == s.data() + s.size() || n > 1'000'000) return std::nullopt;
+        if (r.ec != std::errc{} || r.ptr == s.data() + at || r.ptr == s.data() + s.size() || n > 1'000'000)
+            return std::nullopt;
         at = static_cast<std::size_t>(r.ptr - s.data());
         const char unit = s[at++];
         const std::uint64_t scale = unit == 's' ? 1000 : unit == 'm' ? 60'000 : unit == 'h' ? 3'600'000 :
                                     unit == 'd' ? 86'400'000 : 0;
         if (scale == 0) return std::nullopt;
-        total += n * scale;
+        const std::uint64_t term = n * scale;
+        if (term > std::numeric_limits<std::uint64_t>::max() - total) return std::nullopt;
+        total += term;
     }
     if (total == 0) return std::nullopt;
     return total;
@@ -309,6 +327,44 @@ bool removeWake(Notes& notes, const std::string& id) {
     return true;
 }
 
+std::string dropWakeGone(Notes& notes, const std::string& id, std::uint64_t now, bool tellAuthor, bool* removed) {
+    if (removed) *removed = false;
+    const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
+    if (it == notes.wakes.end()) return std::string();
+    const Wake gone = *it;
+    notes.wakes.erase(it);
+    if (removed) *removed = true;
+    if (!tellAuthor || gone.author == gone.to || gone.author == kNexusAuthor) return std::string();
+    // Its subject, cut to a line's worth at a character's edge, names it; the id is what scheduled showed.
+    std::string subject = gone.subject;
+    if (subject.size() > 200) {
+        std::size_t cut = 200;
+        while (cut > 0 && (static_cast<unsigned char>(subject[cut]) & 0xC0) == 0x80) --cut;
+        subject = subject.substr(0, cut) + "...";
+    }
+    const std::string what = gone.every == 0 ? "timed message " : "timer (every " + durationText(gone.every) + ", key " +
+                                                                      gone.key + ") ";
+    return postNexusNote(notes, gone.author, "Your " + what + gone.id + " to " + gone.to + " was dropped",
+                         "Your " + what + gone.id + " to " + gone.to + " (\"" + subject + "\") was dropped, undelivered: " +
+                             gone.to + " is no longer an AI of this nexus. Nothing of it will come again; set it anew "
+                             "to another AI if it is still wanted.",
+                         now);
+}
+
+std::string postNexusNote(Notes& notes, const std::string& to, const std::string& subject, const std::string& body,
+                          std::uint64_t now) {
+    std::string text = body;
+    if (characters(subject) + characters(text) > kMaxNoteChars) {
+        std::size_t cut = std::min(text.size(), kMaxNoteChars > characters(subject) + 3 ?
+                                                    kMaxNoteChars - characters(subject) - 3 : std::size_t{0});
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+        text = text.substr(0, cut) + "...";
+    }
+    Wake w{numbered(notes, "nw-"), kNexusAuthor, to, now, now, subject, text, {}, 0, 0, 0};
+    notes.wakes.push_back(w);
+    return w.id;
+}
+
 bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std::string* why) {
     const auto it = std::find_if(notes.wakes.begin(), notes.wakes.end(), [&](const Wake& w) { return w.id == id; });
     if (it == notes.wakes.end() || (it->author != ai && it->to != ai)) {
@@ -318,6 +374,12 @@ bool cancelWake(Notes& notes, const std::string& ai, const std::string& id, std:
     }
     notes.wakes.erase(it);
     return true;
+}
+
+std::size_t cancelSelfWakes(Notes& notes, const std::string& ai) {
+    return static_cast<std::size_t>(std::erase_if(notes.wakes, [&](const Wake& w) {
+        return w.author == ai && w.to == ai;
+    }));
 }
 
 std::uint64_t waitingUntil(const Notes& notes, const std::string& ai) {
@@ -338,7 +400,60 @@ std::string wakePrompt(const Wake& w) {
     return busPrompt(BusEnvelope{head, w.author, {}, w.subject, w.body, {}, {}});
 }
 
-std::string scheduledText(const Notes& notes, const std::string& ai) {
+bool overdue(const Wake& w, std::uint64_t now) { return w.every == 0 && w.due <= now && now - w.due >= kOverdueMs; }
+
+std::string batchId(const std::vector<Wake>& ws) {
+    std::string id;
+    for (const Wake& w : ws) id += (id.empty() ? "" : "+") + deliveryId(w);
+    return id;
+}
+
+bool receiptNames(const std::string& receipt, const std::string& id) {
+    if (id.empty()) return false;
+    for (std::size_t at = 0; at <= receipt.size();) {
+        const auto end = std::min(receipt.find('+', at), receipt.size());
+        if (receipt.compare(at, end - at, id) == 0 && end - at == id.size()) return true;
+        at = end + 1;
+    }
+    return false;
+}
+
+namespace {
+
+// "OVERDUE: due 2026-12-02T09:26:40Z (2d23h ago)": nexus's own words. The subject and text are its author's, so the
+// prompt gives them only inside the wake's own envelope (AGENTS.md, BUS-1); the transcript shows the subject here.
+std::string overdueLine(const Wake& w, std::uint64_t now) {
+    std::string late = durationText(now >= w.due ? now - w.due : 0);
+    // Minutes are enough to say how late it is.
+    if (const auto s = late.find_last_of("dhm"); s != std::string::npos && late.back() == 's') late.resize(s + 1);
+    return "OVERDUE: due " + utcTime(w.due) + " (" + late + " ago)";
+}
+
+std::string overdueHead(std::size_t n) {
+    return std::to_string(n) + " timed messages came due while you were away. nexus gives them here together, in one "
+           "turn, earliest first, each marked OVERDUE with the time it was due and how late it is, then its subject and "
+           "text as its author wrote them; weigh whether each is still wanted now.";
+}
+
+} // namespace
+
+std::string overduePrompt(const std::vector<Wake>& ws, std::uint64_t now) {
+    std::string out = overdueHead(ws.size());
+    for (std::size_t i = 0; i < ws.size(); ++i)
+        out += "\n\n[" + std::to_string(i + 1) + " of " + std::to_string(ws.size()) + "] " + overdueLine(ws[i], now) +
+               "\n" + wakePrompt(ws[i]);
+    return out;
+}
+
+std::string overdueDisplay(const std::vector<Wake>& ws, std::uint64_t now) {
+    std::string out = overdueHead(ws.size());
+    for (std::size_t i = 0; i < ws.size(); ++i)
+        out += "\n\n[" + std::to_string(i + 1) + " of " + std::to_string(ws.size()) + "] " + overdueLine(ws[i], now) +
+               ", from " + ws[i].author + " (id " + ws[i].id + ")\n\n" + ws[i].subject + "\n\n" + ws[i].body;
+    return out;
+}
+
+std::string scheduledText(const Notes& notes, const std::string& ai, std::uint64_t here) {
     std::string out;
     std::size_t n = 0;
     std::vector<const Wake*> mine;
@@ -350,7 +465,10 @@ std::string scheduledText(const Notes& notes, const std::string& ai) {
         out += "\n" + w->id + "  " + utcTime(w->due) + "  " +
                (w->author == ai ? (w->to == ai ? std::string("to yourself") : "to " + w->to) : "from " + w->author) +
                (w->every == 0 ? std::string() : "  every " + durationText(w->every)) +
-               (w->key.empty() ? std::string() : "  key " + w->key) + "  " + firstLine(w->subject);
+               (w->key.empty() ? std::string() : "  key " + w->key) +
+               (here != 0 && w->author == ai && w->to == ai && w->session != 0 && w->session != here ?
+                    std::string("  set in another session") : std::string()) +
+               "  " + firstLine(w->subject);
     }
     return n == 0 ? std::string("No timed messages pending.") : "Pending " + std::to_string(n) + out;
 }
@@ -545,18 +663,23 @@ std::optional<Notes> decodeNotes(const std::string& text) {
         } else if (kind == "note") {
             BoardNote n;
             n.id = f.str();
+            if (!f.ok || !plainName(n.id)) return std::nullopt;
             n.author = f.str();
             n.to = f.str();
             n.posted = f.num();
             n.text = f.str();
             n.takenBy = f.str();
             const std::string at = f.str();
-            if (!at.empty()) std::from_chars(at.data(), at.data() + at.size(), n.takenAt);
+            if (!at.empty()) {
+                const auto r = std::from_chars(at.data(), at.data() + at.size(), n.takenAt);
+                if (r.ec != std::errc{} || r.ptr != at.data() + at.size()) return std::nullopt;
+            }
             const std::uint64_t count = f.num();
             if (count > kMaxFilesPerNote) return std::nullopt;   // never a note this build would post
             for (std::uint64_t i = 0; f.ok && i < count; ++i) {
                 NoteFile file;
                 file.name = f.str();
+                if (!f.ok || !plainName(file.name)) return std::nullopt;
                 file.size = f.num();
                 n.files.push_back(std::move(file));
             }

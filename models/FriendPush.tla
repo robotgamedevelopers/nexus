@@ -24,6 +24,8 @@
 (*                                                                         *)
 (* The rules kept: a change never goes to the AI it is about             *)
 (* (NeverToSelf); a kind an AI turned off is never held for it (Filtered);*)
+(* an AI going between working and idle is held once per recipient, its   *)
+(* latest change (OnePerFriend);                                          *)
 (* and, as action properties, nothing is given inside a running turn      *)
 (* (NoMidTurn); held changes are given only once the oldest is a window   *)
 (* old, a new AI at once (Coalesced); and a pip coming or going holds      *)
@@ -31,10 +33,10 @@
 (* for (JoinedGiven).                                                      *)
 (*                                                                         *)
 (* The reversed witnesses (models/witnesses/WFriendPush*.cfg), each a bug  *)
-(* the design rules out: a note given mid-turn (or while Busy), a pip     *)
-(* told while the turn runs, a                                            *)
+(* the design rules out: a note given mid-turn, a pip told while the turn  *)
+(* runs, a change told to its own AI, a note given before the window, a    *)
 (* change told to its own AI, a note given before the window, a kind held *)
-(* though turned off. Bound to the code by FriendPushTrace.tla, whose      *)
+(* though turned off, flips held one by one. Bound to the code by FriendPushTrace.tla, whose      *)
 (* traces tests/model/friend_push_walk.cpp writes from the real class.     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
@@ -67,6 +69,7 @@ vars == <<present, st, kids, off, held, first, joined, clock>>
 \*   "self"  a change held for the AI it is about too
 \*   "early" held changes given before the oldest is a window old
 \*   "unfiltered" a change held whatever kinds the recipient turned off
+\*   "piled" each turn starting or ending held as its own change, never one per AI
 
 TypeOK ==
     /\ present \subseteq AIs
@@ -92,11 +95,16 @@ Init ==
 \* is held, FriendNotes::observe).
 To(F, a, k) == {r \in present : ("self" \in F \/ r /= a) /\ ("unfiltered" \in F \/ k \notin off[r])}
 
-\* The newest MaxHeld changes are kept; an older one is let go.
-Hold(h, e) == IF Len(h) >= MaxHeld THEN Append(Tail(h), e) ELSE Append(h, e)
+\* An AI going between working and idle is one change held per recipient, its latest (FriendNotes::observe; the note
+\* says since when and how often): an earlier one about the same AI goes, so flips never pile up past real news (the
+\* cold reader's audit, 2026-12-05: ~50 alternating lines). With "piled", each is held as it comes. Then the newest
+\* MaxHeld changes are kept; an older one is let go.
+Hold(F, h, e) ==
+    LET c == IF "piled" \in F THEN h ELSE SelectSeq(h, LAMBDA x : x.a /= e.a)
+    IN IF Len(c) >= MaxHeld THEN Append(Tail(c), e) ELSE Append(c, e)
 
 Emit(F, a, k) ==
-    /\ held' = [r \in AIs |-> IF r \in To(F, a, k) THEN Hold(held[r], [k |-> k, a |-> a]) ELSE held[r]]
+    /\ held' = [r \in AIs |-> IF r \in To(F, a, k) THEN Hold(F, held[r], [k |-> k, a |-> a]) ELSE held[r]]
     /\ first' = [r \in AIs |-> IF r \in To(F, a, k) /\ held[r] = <<>> THEN clock ELSE first[r]]
 
 \* What friends see of an AI: working while its turn runs or a child of it works (the strip's Busy is working too).
@@ -153,11 +161,11 @@ Tick ==
 
 \* What waits for r is given it, when its turn is about to open or it is woken for a new AI: the new AIs, each its own
 \* note, and the held changes once the oldest is a window old (FriendNotes::ready, given). Never while its turn runs
-\* or a child of it works (Hub::notesGivable).
+\* (Hub::notesGivable); background children between turns do not block delivery.
 Aged(F, r) == held[r] /= <<>> /\ ("early" \in F \/ clock >= first[r] + Window)
 Give(F, r) ==
     /\ r \in present
-    /\ "mid" \in F \/ ~Shown(r)
+    /\ "mid" \in F \/ st[r] = "idle"
     /\ joined[r] /= <<>> \/ Aged(F, r)
     /\ joined' = [joined EXCEPT ![r] = <<>>]
     /\ held' = IF Aged(F, r) THEN [held EXCEPT ![r] = <<>>] ELSE held
@@ -181,6 +189,7 @@ PipsSpec == Init /\ [][NextWith({"pips"})]_vars
 SelfSpec == Init /\ [][NextWith({"self"})]_vars
 EarlySpec == Init /\ [][NextWith({"early"})]_vars
 UnfilteredSpec == Init /\ [][NextWith({"unfiltered"})]_vars
+PiledSpec == Init /\ [][NextWith({"piled"})]_vars
 
 NeverToSelf ==
     \A r \in AIs : /\ \A i \in 1..Len(held[r]) : held[r][i].a /= r
@@ -193,16 +202,19 @@ Filtered ==
 \* r given a note: a new AI's note or its held changes leave it, by no change of the kinds it has off.
 Given(r) == off'[r] = off[r] /\ ((joined[r] /= <<>> /\ joined'[r] = <<>>) \/ (held[r] /= <<>> /\ held'[r] = <<>>))
 
-NoMidTurn == [][\A r \in AIs : Given(r) => ~Shown(r)]_vars
+NoMidTurn == [][\A r \in AIs : Given(r) => st[r] = "idle"]_vars
 
 Coalesced == [][\A r \in AIs : (off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>>) => clock >= first[r] + Window]_vars
 
 HeldBounded == \A r \in AIs : Len(held[r]) <= MaxHeld
 
+\* At most one change about each AI's work held for a recipient: its latest state (every kind this model tells is one).
+OnePerFriend == \A r \in AIs : \A i, j \in 1..Len(held[r]) : i /= j => held[r][i].a /= held[r][j].a
+
 \* A child coming or going that leaves what friends see as it was holds nothing.
 PipsQuiet == [][\A a \in AIs : (kids'[a] /= kids[a] /\ st[a] = "working") => (held' = held /\ joined' = joined)]_vars
 
-\* A new AI's note reaches every AI it waits for (given, or the AI turned ai-added off), once that AI is idle again and
-\* again: one whose turns and children never rest is never interrupted for it.
-JoinedGiven == \A r \in AIs : ([]<>~Shown(r)) => (joined[r] /= <<>> ~> joined[r] = <<>>)
+\* A new AI's note reaches every AI it waits for (given, or the AI turned ai-added off), once its turns return to
+\* idle (background children between turns do not starve delivery).
+JoinedGiven == \A r \in AIs : ([]<>(st[r] = "idle")) => (joined[r] /= <<>> ~> joined[r] = <<>>)
 =============================================================================

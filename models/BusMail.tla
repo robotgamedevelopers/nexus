@@ -46,12 +46,24 @@
 (*                (Emma): NoticeOnlyAfterRestart                           *)
 (*   "untracked"  a receipt that said accepted and nothing after (Stella): *)
 (*                StatusTrue                                               *)
+(*   "keepCut"    the code before 2026-12-05 (cold audit): a restart that  *)
+(*                cut a turn left its messages delivered, though          *)
+(*                "delivered" was recorded when their write was decided   *)
+(*                (Hub::busWritten, in the store's batch) and the bytes go *)
+(*                to the driver only after the flush; a server that died  *)
+(*                between the two left them unread while their senders    *)
+(*                were told DELIVERED: NoneOnlyInACutTurn                 *)
+(*                                                                         *)
+(* A restart (Crash) cuts the open turn: each message written in it goes   *)
+(* back to wait, ahead of what waits and in its order, and its id says     *)
+(* queued until it is written again (Hub::cutTurnMail, from the turn's    *)
+(* messages kept in the record that opened it; Drivers::startSession).    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Msgs, MaxTurns, MaxCrashes, Fault
 
-Faults == {"none", "drop", "busyError", "overtake", "oneByOne", "arrival", "everyTurn", "kill", "untracked"}
+Faults == {"none", "drop", "busyError", "overtake", "oneByOne", "arrival", "everyTurn", "kill", "untracked", "keepCut"}
 ASSUME Fault \in Faults /\ Msgs \in Nat /\ MaxTurns \in Nat /\ MaxCrashes \in Nat
 
 VARIABLES
@@ -67,10 +79,12 @@ VARIABLES
     left,        \* messages that still waited just after the last turn opened with messages
     context,     \* how many times the startup text has gone to the conversation
     clean,       \* the harness's last end was clean
-    notices, crashes
+    notices, crashes,
+    inTurn,      \* the messages written in the open turn, in order (a suffix of delivered)
+    cutOnly      \* the messages written only in turns a restart cut, not written again since
 
 vars == <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, busy, turn, steers,
-          turns, left, context, clean, notices, crashes>>
+          turns, left, context, clean, notices, crashes, inTurn, cutOnly>>
 
 Range(s) == {s[i] : i \in DOMAIN s}
 Sent == 1..sent
@@ -86,6 +100,7 @@ TypeOK ==
     /\ signedIn \in BOOLEAN /\ busy \in BOOLEAN /\ turn \in BOOLEAN /\ steers \in BOOLEAN
     /\ turns \in 0..MaxTurns /\ left \in 0..Msgs /\ context \in Nat /\ clean \in BOOLEAN
     /\ notices \in Nat /\ crashes \in 0..MaxCrashes
+    /\ inTurn \in Seq(1..Msgs) /\ cutOnly \subseteq 1..Msgs
 
 Init ==
     /\ sent = 0 /\ held = <<>> /\ waiting = <<>> /\ delivered = <<>> /\ lost = {}
@@ -93,6 +108,7 @@ Init ==
     /\ wakeFailed = {} /\ stamp = [m \in 1..Msgs |-> "none"]
     /\ signedIn \in BOOLEAN /\ busy = FALSE /\ turn = FALSE /\ steers = FALSE /\ turns = 0 /\ left = 0
     /\ context = 0 /\ clean = TRUE /\ notices = 0 /\ crashes = 0
+    /\ inTurn = <<>> /\ cutOnly = {}
 
 \* The header a message is written with: the time it was sent.
 Stamped(ms) == [m \in 1..Msgs |-> IF m \in Range(ms) THEN (IF Fault = "arrival" THEN "arrival" ELSE "sent")
@@ -108,9 +124,10 @@ Admit(m) ==
     THEN /\ delivered' = Append(delivered, m) /\ UNCHANGED waiting
          /\ status' = Written(<<m>>)
          /\ stamp' = Stamped(<<m>>)
+         /\ inTurn' = Append(inTurn, m) /\ cutOnly' = cutOnly \ {m}
     ELSE /\ waiting' = Append(waiting, m) /\ UNCHANGED delivered
          /\ status' = [status EXCEPT ![m] = "queued"]
-         /\ UNCHANGED stamp
+         /\ UNCHANGED <<stamp, inTurn, cutOnly>>
 
 \* A Nexus AI sends the next message (Hub::sendBus). It is held when the recipient cannot take it now, or when held mail
 \* waits ahead of it; the sender is told so, as a receipt, not an error. The sender is answered after the hub's step:
@@ -123,11 +140,11 @@ Send ==
        /\ IF ~signedIn \/ busy \/ held # <<>>
           THEN IF Fault = "drop" /\ held = <<>>
                THEN /\ lost' = lost \cup {m} /\ receipt' = [receipt EXCEPT ![m] = "error"]
-                    /\ UNCHANGED <<held, waiting, delivered, status, stamp>>
+                    /\ UNCHANGED <<held, waiting, delivered, status, stamp, inTurn, cutOnly>>
                ELSE /\ held' = Append(held, m)
                     /\ receipt' = [receipt EXCEPT ![m] = IF Fault = "busyError" /\ busy THEN "error" ELSE "queued"]
                     /\ status' = [status EXCEPT ![m] = "queued"]
-                    /\ UNCHANGED <<lost, waiting, delivered, stamp>>
+                    /\ UNCHANGED <<lost, waiting, delivered, stamp, inTurn, cutOnly>>
           ELSE /\ Admit(m) /\ UNCHANGED <<held, lost>>
                /\ \E told \in IF turn /\ steers /\ (waiting = <<>> \/ Fault = "overtake") THEN {"delivered"}
                                 ELSE IF ~turn /\ waiting = <<>> THEN {"queued", "delivered"} ELSE {"queued"} :
@@ -144,17 +161,17 @@ Release ==
 
 SignIn == /\ ~signedIn /\ signedIn' = TRUE
           /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, busy, turn, steers,
-                         turns, left, context, clean, notices, crashes>>
+                         turns, left, context, clean, notices, crashes, inTurn, cutOnly>>
 SignOut == /\ signedIn /\ ~turn /\ signedIn' = FALSE
            /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, busy, turn, steers,
-                          turns, left, context, clean, notices, crashes>>
+                          turns, left, context, clean, notices, crashes, inTurn, cutOnly>>
 \* The person queues prompts, and later they are taken (each its own turn, not modelled: they are not messages).
 Queue == /\ ~busy /\ busy' = TRUE
          /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, turn, steers,
-                        turns, left, context, clean, notices, crashes>>
+                        turns, left, context, clean, notices, crashes, inTurn, cutOnly>>
 Drain == /\ busy /\ busy' = FALSE
          /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, turn, steers,
-                        turns, left, context, clean, notices, crashes>>
+                        turns, left, context, clean, notices, crashes, inTurn, cutOnly>>
 
 \* A turn opens with what waits: every message, oldest first, in one prompt (Supervisor::batchBus). The harness is
 \* started for it and loads the conversation: after an unclean end it tells the AI its tasks were stopped. The startup
@@ -168,6 +185,7 @@ Open ==
        /\ left' = Len(waiting) - k
        /\ status' = Written(taken)
        /\ stamp' = Stamped(taken)
+       /\ inTurn' = taken /\ cutOnly' = cutOnly \ Range(taken)
     /\ turn' = TRUE /\ steers' \in BOOLEAN /\ turns' = turns + 1
     /\ context' = IF context = 0 \/ Fault = "everyTurn" THEN context + 1 ELSE context
     /\ notices' = IF clean THEN notices ELSE notices + 1
@@ -178,23 +196,31 @@ WakeFail ==
     /\ ~turn /\ waiting # <<>> /\ ~(Range(waiting) \subseteq wakeFailed)
     /\ wakeFailed' = wakeFailed \cup Range(waiting)
     /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, stamp, signedIn, busy, turn, steers, turns, left,
-                   context, clean, notices, crashes>>
+                   context, clean, notices, crashes, inTurn, cutOnly>>
 
 \* A running turn stops taking messages in (it settled, or the harness has not taken those written yet), or takes them
 \* again (the harness took them).
 Toggle == /\ turn /\ steers' = ~steers
           /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, busy, turn,
-                         turns, left, context, clean, notices, crashes>>
+                         turns, left, context, clean, notices, crashes, inTurn, cutOnly>>
 
 \* The turn ends well, and the harness is ended: cleanly, given the time it needs.
-End == /\ turn /\ turn' = FALSE /\ clean' = (Fault # "kill")
+End == /\ turn /\ turn' = FALSE /\ clean' = (Fault # "kill") /\ inTurn' = <<>>
        /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, busy, steers,
-                      turns, left, context, notices, crashes>>
+                      turns, left, context, notices, crashes, cutOnly>>
 
-\* A real restart or crash: the open turn is cut and the harness ends unclean. What was written stays delivered.
+\* A real restart or crash: the open turn is cut and the harness ends unclean. What was written in the cut turn may
+\* never have reached the driver (written to the store before the flush, given to the driver after it): it goes back to
+\* wait, ahead of what waits, and is queued again until a turn writes it again (Hub::cutTurnMail).
 Crash == /\ crashes < MaxCrashes /\ crashes' = crashes + 1 /\ turn' = FALSE /\ clean' = FALSE
-         /\ UNCHANGED <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, busy, steers,
-                        turns, left, context, notices>>
+         /\ cutOnly' = cutOnly \cup Range(inTurn) /\ inTurn' = <<>>
+         /\ IF Fault = "keepCut"
+            THEN UNCHANGED <<waiting, delivered, status>>
+            ELSE /\ delivered' = SubSeq(delivered, 1, Len(delivered) - Len(inTurn))
+                 /\ waiting' = inTurn \o waiting
+                 /\ status' = [m \in 1..Msgs |-> IF m \in Range(inTurn) THEN "queued" ELSE status[m]]
+         /\ UNCHANGED <<sent, held, lost, receipt, wakeFailed, stamp, signedIn, busy, steers, turns, left, context,
+                        notices>>
 
 Next == Send \/ Release \/ SignIn \/ SignOut \/ Queue \/ Drain \/ Open \/ WakeFail \/ Toggle \/ End \/ Crash
 
@@ -219,4 +245,6 @@ NoticeOnlyAfterRestart == notices <= crashes
 \* What a message's id says is where it is; a receipt is an error only for a message that is gone.
 StatusTrue == \A m \in Sent \ lost : status[m] = IF m \in Range(delivered) THEN "delivered" ELSE "queued"
 ReceiptTrue == \A m \in Sent : receipt[m] = "error" => m \in lost
+\* No message stands delivered that was written only in a turn a restart cut: it waits to be written again.
+NoneOnlyInACutTurn == \A m \in cutOnly : m \notin Range(delivered)
 =============================================================================

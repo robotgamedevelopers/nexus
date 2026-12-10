@@ -19,6 +19,7 @@ table Hello
 {
     proto    uint32
     min_peer uint32
+    version  *string
     build    *string
 }
 

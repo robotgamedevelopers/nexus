@@ -252,6 +252,13 @@ bool decode(const std::string& bytes, WatchFrame* out, std::string* why) {
     if (ok && audio == 1) {
         Audio a;
         ok = r.u(&a.utterance) && r.s(&a.format) && r.s(&a.bytes);
+        if (ok) {
+            bool valid = !a.format.empty() && a.format.size() <= 8;
+            for (unsigned char ch : a.format)
+                valid = valid && ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'));
+            if (!valid)
+                ok = r.fail("an audio format that is not [a-z0-9]{1,8}");
+        }
         f.audio = std::move(a);
     }
     // The account switch, from protocol 2: a frame of 1 ends before it.

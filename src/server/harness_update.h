@@ -7,15 +7,18 @@
 // It installs only at a safe moment: no turn open and no background work on any AI of that harness (Drivers::
 // harnessQuiet), and while it does, every start of that harness's driver runs the program's real file as it was before
 // (Drivers::pinPrograms), never the version being tried. After the install it runs every AI's no-provider check (the
-// driver's --check, the install canary's, PR #588) on the new version; an AI that was ready and is not sends the
-// harness back to the version before (its links flipped back, or the copy nexus kept put back), the version is refused
-// and never installed again, and the server log says which and why in one line. Nothing past a ceiling a driver
+// driver's --check, the install canary's, PR #588; for a verified Claude account it includes the read of the OAuth
+// settings its login is renewed with, nexus-claude-auth settings) on the new version; an AI that was ready and is not
+// sends the harness back to the version before (its links flipped back, or the copy nexus kept put back), the version
+// is refused and never installed again, and the server log says which and why in one line. Nothing past a ceiling a driver
 // declares is installed, and a harness the person pins is never updated.
 //
 // Engine is the book (pure: time is an argument, nothing runs); update(), check() and look() are the steps, run on a
 // thread of the server through Ports (the real ones in harness_update_posix.cpp; the tests' are fakes).
 
 #pragma once
+
+#include "store/fs.h"
 
 #include <cstdint>
 #include <functional>
@@ -63,10 +66,14 @@ int compareVersions(const std::string& a, const std::string& b);
 enum class Phase { Idle, Checking, Waiting, Updating };
 std::string_view phaseName(Phase p);
 
+// Advance the single durable marker read by every harness driver.
+store::Status requestRefresh(store::Fs& fs, const std::string& dir, std::string& generation);
+
 // The book of one harness.
 struct Book {
     std::string program;                // the program the drivers run, as the drivers file or the PATH names it
     std::string installed;              // its version, as last read ("" until read)
+    std::string refreshGeneration;      // last successful binary check requested with /update
     Phase phase = Phase::Idle;
     std::optional<std::uint64_t> lastCheck;   // when a check last ran on the timer (wall clock, ms)
     std::string target;                 // the newest version a check found that may be installed ("" none)
@@ -128,7 +135,7 @@ public:
     void use(const std::string& harness, const std::string& program);
     // The next step for `harness` at `now`, if one is due; it takes the step in the book (a check or an update is then
     // running until checked() or updated()). `quiet`: no turn open and no background work on any AI of the harness.
-    std::optional<Step> next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet);
+    std::optional<Step> next(const std::string& harness, std::uint64_t now, const Policy& policy, bool quiet, bool requested = false);
     // An AI on the harness was refused a start for a version too old (its readiness check said so).
     void refusedStart(const std::string& harness);
     // A check's or a look's answer. The log line.

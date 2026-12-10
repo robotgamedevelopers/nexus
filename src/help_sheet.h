@@ -1,4 +1,4 @@
-// The help sheet (/help, the policy's help_keys): a popup card over the darkened window (it began as a full-window
+// The help sheet (/help; no key opens it): a popup card over the darkened window (it began as a full-window
 // overlay; Glenn, 2026-12-02: "Maybe just fit it in as a popup over the overlay?"), the slash commands and the
 // keyboard side by side, each grouped by function (Glenn, 2026-12-01: "I suggest a full screen popup over the whole
 // page, with cancel on ESC to leave it. And separate out a nice display of the slash commands and the keyboard

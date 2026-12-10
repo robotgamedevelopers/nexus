@@ -24,9 +24,14 @@ const std::vector<Rule>& rules() {
     {"launcher_setup", {}, {"nexus driver policy:"}},
     // A login that could not be checked because the provider could not be reached (the drivers' reach.py and
     // reach.ts): before sign_in_needed, and never told as one.
+    {"provider_access_denied", {"harness"}, {"application network permission was revoked"}},
     {"provider_unreachable", {"unreachable"}, {}},
     {"provider_unreachable", {}, {"can't reach "}},
     {"sign_in_needed", {"no-credential"}, {}},
+    // The provider wants the account verified in a browser (Antigravity's VALIDATION_REQUIRED, 2026-12-09): the tab
+    // shows the link as the turn's text; the log and the red cursor say why.
+    {"account_verification", {"account-verification"}, {}},
+    {"account_verification", {}, {"account verification required", "to be verified before it answers"}},
     {"usage_limit", {"usage-limit", "model-limit"}, {}},
     {"usage_limit", {}, {"exhausted its included usage"}},
     {"rate_limited", {"rate-limit"}, {}},

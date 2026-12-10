@@ -269,6 +269,12 @@ std::string LinkSignIn::providerName(const std::string& provider) {
     return provider;
 }
 
+std::string LinkSignIn::codeNotTakenNotice(const std::string& provider) {
+    const std::string page = provider == "antigravity" ? "Google" : providerName(provider);
+    return providerName(provider) + " did not complete sign-in after you submitted the code. Click your account to "
+        "open a fresh " + page + " sign-in page.";
+}
+
 void LinkSignIn::submitCode() {
     const sync::SignInOffer* ask = codeAsk();
     if (ask == nullptr || port == nullptr || typedFor_ != ask->id) {
@@ -519,7 +525,7 @@ void LinkSignIn::step() {
         // The window's own check of the page's host (sync::parseSignInUrl): nothing is opened, and the flow ends at its
         // deadline. The URL is never shown.
         problemAccount = next.account;
-        problem = next.account + "'s sign-in address failed validation. Restart sign-in on the server.";
+        problem = text().sign_in_bad_address;
     } else if (next.kind == sync::SignInOpener::Step::Kind::Open) {
         if (!loopback && next.privatePage) {
             auto& page = forwards_[next.id];
@@ -571,29 +577,49 @@ void LinkSignIn::step() {
     }
 }
 
+void FrameHost::sendTakeQueue(sync::SessionId session) {
+    sync::Action action;
+    action.kind = sync::ActionKind::TakeQueue;
+    action.session = session;
+    takes_.insert(session);
+    blipped_.erase(session);
+    link->send(std::move(action));
+}
+
+// A press that blipped (submit) whose prompt never went: no prompt of its will show, so the next one that does blips.
+void FrameHost::unblip(sync::SessionId session) {
+    if (auto quiet = blipped_.find(session); quiet != blipped_.end() && --quiet->second <= 0) blipped_.erase(quiet);
+}
+
 void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     auto result = upload_.get();
     auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
-        [&](const auto& b) { return b.tab == result.tab && b.action == 0; });
+        [&](const auto& b) { return b.tab == result.tab && b.session == result.action.session && b.text == result.original && b.action == 0 && !b.hidden; });
     if (result.error.empty()) {
         attachments_.uploaded(result.attachments);     // sent: no longer held for the budget
         view->attachmentLabels[{result.tab, result.action.text}] = result.original;
         // An image sent shows in the person's message, from the window's own copy.
         for (auto& [path, bytes] : result.placed) view->keepSentPicture(result.tab, path, std::move(bytes));
+        const auto session = result.action.session;
         const auto number = link->send(std::move(result.action));
-        if (bubble != view->outgoing.end()) bubble->action = number;
+        if (bubble != view->outgoing.end()) {
+            bubble->action = number;
+            if (bubble->wakeOnSend) sendTakeQueue(session);
+        }
         return;
     }
-    // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again.
+    // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again,
+    // in its session's held bubble.
+    std::uint64_t to = 0;
+    if (result.blipped) unblip(result.action.session);
     if (bubble != view->outgoing.end()) {
+        to = bubble->session;
         view->forgetSending(bubble->tab, bubble->text);
         view->outgoing.erase(bubble);
     }
     attachments_.restore(std::move(result.attachments));
-    if (!result.typed.empty())
-        for (size_t i = 0; i < model->tab_count(); ++i)
-            if (model->tab(i).id == result.tab) model->restore_held(i, std::move(result.typed));
+    if (!result.typed.empty()) mirror.restoreHeld(*model, to, result.tab, std::move(result.typed));
     // On the tab the message was sent from, whichever tab shows now (View::problemFor).
     view->problemFor(result.tab, std::move(result.error));
 }
@@ -606,8 +632,11 @@ void FrameHost::showCut(const std::vector<std::uint64_t>& cut) {
         auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
             [&](const auto& b) { return b.action == number; });
         if (bubble == view->outgoing.end()) continue;
-        for (std::size_t i = 0; i < model->tab_count(); ++i)
-            if (model->tab(i).id == bubble->tab) model->restore_held(i, bubble->text);
+        if (bubble->hidden) {   // the opening prompt is the window's own: never the person's held bubble
+            view->outgoing.erase(bubble);
+            continue;
+        }
+        mirror.restoreHeld(*model, bubble->session, bubble->tab, bubble->text);    // its session's held bubble
         view->forgetSending(bubble->tab, bubble->text);
         view->outgoing.erase(bubble);
         ++restored;
@@ -628,8 +657,11 @@ void FrameHost::pollLink() {
     LinkState s;
     if (link == nullptr || !link->poll(&s))
         return;
+    if (s.capabilitiesKnown) serverCapabilities_ = s.serverCapabilities;
     if (!s.cut.empty()) {
         showCut(s.cut);
+        if (pickedLogin_ && std::find(s.cut.begin(), s.cut.end(), pickedLogin_->action) != s.cut.end())
+            pickedLogin_.reset();
         // A switch the link cut never reaches the server: its tab stops waiting for it, or the account menu, the
         // picker and the sign-in card would stay hidden until some later action was applied (models/WindowLogin.tla
         // SelectionSettles).
@@ -665,11 +697,8 @@ void FrameHost::pollLink() {
             } else if (claim != pendingClaims_.end() && stillNeeded == true && signIn.codeSent(claim->second.flow) &&
                     std::none_of(s.sessions.offers().begin(), s.sessions.offers().end(),
                         [&](const auto& offer) { return offer.id == claim->second.flow; })) {
-                signInFeedback_.outcome(owner, signIn.codeProvider(claim->second.flow) == "claude"
-                    ? "Claude did not complete sign-in after you submitted the code. Click your account to open a "
-                      "fresh Claude sign-in page."
-                    : "Antigravity did not complete sign-in after you submitted the code. "
-                      "Click your account to open a fresh Google sign-in page.");
+                signInFeedback_.outcome(owner,
+                    LinkSignIn::codeNotTakenNotice(signIn.codeProvider(claim->second.flow)));
             }
         }
         if (phase == sync::LinkPhase::Connected) {
@@ -758,10 +787,12 @@ void FrameHost::pollLink() {
         if (s.phase == sync::LinkPhase::Connected) {
             secrets.prompt.received(s.sessions.requests());
         } else {
+            secrets.closeVault();
             secrets.prompt.lost();
         }
     }
     phase = s.phase;
+    settlePickedLogin();
     settleLogin();
     refreshPicker();
     heardMsAgo = s.heardMsAgo;
@@ -795,7 +826,7 @@ bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
     vault_.what = name.empty() ? text().vault_title : std::string(name);
     if (action == "set") {
         vault_.page = VaultPage::Write;
-        vault_.why = text().vault_enter_value;
+        vault_.why = name.empty() ? text().vault_enter_value : std::string(name) + ": " + text().vault_enter_value;
     } else fetchVault();
     return true;
 }
@@ -803,7 +834,7 @@ bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
 void LinkSecrets::fetchVault() {
     if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
                                  sync::SecretValue(vaultValue_.bytes()))) {
-        vault_.page = VaultPage::Waiting;
+        vault_.page = operation_ == "set" ? VaultPage::Saving : VaultPage::Waiting;
         vault_.why.clear();     // no "Saving…"/"Opening…": it confirms the person's Return (2026-12-04)
     } else {
         vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
@@ -817,7 +848,7 @@ const SecretAsk* LinkSecrets::showing() {
         else {
             bool ok = false;
             sync::SecretValue result;
-            if (vault_.page == VaultPage::Waiting && port->finishVault(result, ok)) {
+            if ((vault_.page == VaultPage::Waiting || vault_.page == VaultPage::Saving) && port->finishVault(result, ok)) {
                 vault_.page = VaultPage::Message;
                 if (!ok && operation_ == "set") {
                     vault_.page = VaultPage::Write;
@@ -885,7 +916,17 @@ void LinkSecrets::type(std::string_view text) {
 
 void LinkSecrets::submit() {
     if (vault_.page != VaultPage::None) {
-        if (vault_.page == VaultPage::Write && !vaultValue_.empty() && activeVault && activeVault() == binding_) fetchVault();
+        if (vault_.page != VaultPage::Write || vaultValue_.empty() || !activeVault || activeVault() != binding_) return;
+        if (vaultName_ == "API_KEY" || vaultName_.ends_with("_API_KEY")) {
+            // A bearer key copied from a page may include clipboard padding.
+            const std::string_view value = vaultValue_.bytes();
+            constexpr std::string_view padding = " \t\r\n";
+            const auto first = value.find_first_not_of(padding);
+            if (first == std::string_view::npos) return;
+            const auto last = value.find_last_not_of(padding);
+            vaultValue_ = sync::SecretValue(value.substr(first, last - first + 1));
+        }
+        fetchVault();
         return;
     }
     if (code_ && signIn != nullptr) {
@@ -1018,12 +1059,15 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
             });
             if (landed && link) {
                 const auto number = link->send(sync::Action(action));
-                if (bubble != view->outgoing.end()) bubble->action = number;
+                if (bubble != view->outgoing.end()) {
+                    bubble->action = number;
+                    if (bubble->wakeOnSend) sendTakeQueue(it->first);
+                }
                 continue;
             }
             if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
-            for (std::size_t i = 0; i < model->tab_count(); ++i)
-                if (model->tab(i).id == tabId) model->restore_held(i, action.text);
+            unblip(it->first);      // its press blipped (a prompt sent after the choice is never a Nexus command)
+            mirror.restoreHeld(*model, it->first, tabId, action.text);    // back in its session's held bubble
             view->problem = "The switch did not happen: the message is back in its queue.";
         }
         it = afterChoice_.erase(it);
@@ -1044,19 +1088,34 @@ void FrameHost::newPagesAfterApply() {
             break;
         }
     }
-    for (std::size_t i = 0; i < model->tab_count(); ++i) {
-        const Tab& tab = model->tab(i);
-        if (tab.kind != TabKind::AI || !mirror.createDue(tab.id)) continue;
-        sync::Action create;
-        sync::SessionId mark = 0;
-        std::string why;
-        if (link && sync::newSession(accountState_, tab.name, mirror.session(tab.id), 0, &create, &mark, &why)) {
-            mirror.createSent(tab.id, mark, link->send(std::move(create)));
-            continue;
-        }
-        mirror.createRefused(*model, i, accountState_);
-        if (!why.empty()) view->problem = why;
+    for (std::size_t i = 0; i < model->tab_count(); ++i)
+        if (model->tab(i).kind == TabKind::AI && mirror.createDue(model->tab(i).id)) sendDue(i);
+}
+
+// The create or load the AI tab at index `i` holds back (Mirror::createDue), sent now: a load (Command-L) as it was
+// pressed, naming the session the tab showed for a refusal to be said in; a create copying the session the tab
+// shows. With no server, or a create newSession refuses (the sessions full), it goes back as a refused one does.
+void FrameHost::sendDue(std::size_t i) {
+    const Tab& tab = model->tab(i);
+    std::string why;
+    if (const sync::SessionId id = mirror.loading(tab.id); id != 0 && link) {
+        sync::Action load;
+        load.kind = sync::ActionKind::Load;
+        load.session = id;
+        load.request = mirror.session(tab.id);
+        mirror.loadSent(tab.id, link->send(std::move(load)));
+        return;
     }
+    sync::Action create;
+    sync::SessionId mark = 0;
+    if (mirror.loading(tab.id) == 0 && link &&
+            sync::newSession(accountState_, tab.name, mirror.session(tab.id), 0, &create, &mark, &why)) {
+        mirror.createSent(tab.id, std::max(mark, mirror.highestSeen(tab.id)), link->send(std::move(create)));
+        return;
+    }
+    mirror.createRefused(*model, i, accountState_);
+    if (!why.empty()) view->problem = why;
+    sendAfterCreate();
 }
 
 // What was entered on a new session's page before the server made it (submit, Mirror::awaitNewShown): once it is made,
@@ -1070,11 +1129,14 @@ sync::SessionWords FrameHost::sessionWords() const {
 
 // Command-N's opening prompt (Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if
 // i typed it "Let's begin""): ui_text session_new_prompt, sent to the new session first, once it is made, as a send
-// the person made: it shows sending, then as the person's message. It names no session (Action::opening). "" sends
-// nothing. Only here, for a session Command-N made: a switch, a reopen or a session the server made sends nothing.
+// the person made. It goes to the AI only (Glenn, 2026-12-05: "when a new session starts with cmd-N, I don't want to
+// see this. 'Let's begin' should only go to the AI, not on the screen."): its outgoing entry is hidden, never drawn,
+// keeping only the AI shown at work until the server takes it, and the server keeps no entry of it. It names no session
+// (Action::opening). "" sends nothing. Only here, for a session Command-N made: a switch, a load or a session the
+// server made sends nothing.
 void FrameHost::queueOpening(std::size_t tabId) {
     if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
-    view->outgoing.push_back({tabId, 0, sessionWords().opening});
+    view->outgoing.push_back({tabId, 0, sessionWords().opening, true, 0});
 }
 
 void FrameHost::sendAfterCreate() {
@@ -1085,25 +1147,34 @@ void FrameHost::sendAfterCreate() {
         auto settled = afterCreate_.settle(tab, sent, made);
         const auto bubbleOf = [&](const sync::Action& action) {
             return std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
-                return b.tab == tab && b.action == 0 && b.text == action.text;
+                return b.tab == tab && b.action == 0 && b.hidden == action.opening && b.text == action.text;
             });
         };
         for (auto& action : settled.send) {
             auto bubble = bubbleOf(action);
-            // Each blipped already, or never will: a typed prompt on the press (view.cpp), the opening prompt not at
-            // all (no added sound); the prompt that shows for it makes no blip (pollLink).
-            if (action.opening || action.text.empty() || action.text.front() != '/' ||
-                    !View::goalSetText(action.text).empty())
-                ++blipped_[made];
+            // Each blipped already: a typed prompt on the press (view.cpp); the prompt that shows for it makes no blip
+            // (pollLink). The opening prompt shows nothing, so it is not counted: a count for it would silence the blip
+            // of the next prompt that shows. Nor is a Nexus command pressed (unblipped_), which played none and shows
+            // no prompt.
+            const auto silent = unblipped_.find({tab, action.text});
+            if (silent != unblipped_.end()) unblipped_.erase(silent);
+            else if (!action.opening) ++blipped_[made];
             const auto number = link->send(sync::Action(action));
-            if (bubble != view->outgoing.end()) bubble->action = number;
+            if (bubble != view->outgoing.end()) {
+                bubble->action = number;
+                bubble->session = made;
+                if (bubble->wakeOnSend) sendTakeQueue(made);
+            }
         }
-        // The opening is the window's own: its bubble goes, and it never goes into the person's held bubble.
-        for (const auto& action : settled.dropped)
+        // The opening is the window's own: its hidden entry goes, and it never goes into the person's held bubble.
+        for (const auto& action : settled.dropped) {
             if (auto bubble = bubbleOf(action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            if (const auto silent = unblipped_.find({tab, action.text}); silent != unblipped_.end()) unblipped_.erase(silent);
+        }
         // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.
         for (auto action = settled.back.rbegin(); action != settled.back.rend(); ++action) {
             if (auto bubble = bubbleOf(*action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            if (const auto silent = unblipped_.find({tab, action->text}); silent != unblipped_.end()) unblipped_.erase(silent);
             for (std::size_t i = 0; i < model->tab_count(); ++i)
                 if (model->tab(i).id == tab) model->restore_held(i, action->text);
         }
@@ -1150,7 +1221,9 @@ CursorState FrameHost::cursorShown(std::size_t tabId) const {
         // strip is the tab's, so the server's own look of the new session takes over with no restarted sweep.
         shown = &(pressed = sync::Activity::Busy);
     } else if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
-            std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) { return b.tab == tabId; })) {
+            std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == tabId && b.session == mirror.session(tabId);
+            })) {
         // A prompt sent and not yet in the server's state: the AI shown at work from the press.
         shown = &(pressed = sync::Activity::Busy);
     }
@@ -1199,7 +1272,7 @@ bool FrameHost::activateSignIn() {
     if (!current) return false;
     if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
             !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + choice->name + ". Your draft is kept.");
+        signInFeedback_.outcome(selectedSession(), view->windowApp.surface.words.sign_in_server_machine);
         return true;
     }
     if (offer && !offer->opener.empty()) {
@@ -1371,19 +1444,18 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         signInFeedback_.outcome(selectedSession(), "Reconnect to the nexus server to sign in.");
         return;
     }
-    const auto session = mirror.session(model->tab(model->active()).id);
+    startSessionLogin(selectedSession(), account, select);
+}
+
+void FrameHost::startSessionLogin(sync::SessionId session, const std::string& account, bool select) {
     const auto* current = accountState_.find(session);
-    const auto* roster = activeAccountRoster();
+    const auto* roster = rosterOf(session);
     if (!current || !roster) return;
     const auto it = std::find_if(roster->accounts.begin(), roster->accounts.end(),
                                  [&](const auto& a) { return a.name == account; });
     if (it == roster->accounts.end() || !pickable(*it)) return;
     if (select && accountSelections_.contains(session)) return;
-    if (!it->needsSignIn) {
-        signInFeedback_.end(session);
-        if (select && current->info.account != account) setAccount(session, account, current->info.account);
-        return;
-    }
+    pickedLogin_.reset();
     // The account picked now is the person's newest choice: it replaces a sign-in still pending in this tab, never
     // waits behind it (Glenn, 2026-12-01: "NO i don't want that." of "Finish the pending account sign-in first.").
     if (const auto pending = pendingLogins_.find(session); pending != pendingLogins_.end() && pending->second.account != account) {
@@ -1394,14 +1466,24 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         }
         pendingLogins_.erase(pending);
     }
+    if (!it->needsSignIn) {
+        signInFeedback_.end(session);
+        if (select && current->info.account != account) {
+            setAccount(session, account, current->info.account);
+            const auto selection = accountSelections_.find(session);
+            if (selection != accountSelections_.end())
+                pickedLogin_ = PickedLogin{session, current->info.account, account, selection->second.action, current->total()};
+        }
+        return;
+    }
     if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
             !signIn.canOpenPage(current->info.harness)) {
-        signInFeedback_.outcome(selectedSession(), "Open nexus on the server machine to sign in to " + accountShownAs(*it) + ".");
+        signInFeedback_.outcome(session, view->windowApp.surface.words.sign_in_server_machine);
         return;
     }
     const auto* offer = offerFor(account);
     if (offer && !offer->opener.empty() && offer->opener != signIn.opener.token()) {
-        signInFeedback_.outcome(selectedSession(), "This sign-in is open in another nexus window.");
+        signInFeedback_.outcome(session, "This sign-in is open in another nexus window.");
         return;
     }
     if (pendingClaims_.contains(account)) {
@@ -1415,7 +1497,7 @@ void FrameHost::startLogin(const std::string& account, bool select) {
         // It rides that flow: when the flow ends unsigned, so does it (settleLogin), never left pending to switch the
         // conversation whenever the account is signed in later (models/WindowLogin.tla FlowLive).
         login.flow = offer->id;
-        signInFeedback_.progress(selectedSession(), signIn.reopen(*offer));
+        signInFeedback_.progress(session, signIn.reopen(*offer));
         return;
     }
     login.action = claimAccount(session, account, current->info.aiName, signIn.offMachine(current->info.harness));
@@ -1441,6 +1523,49 @@ std::string FrameHost::chooseAccountFirst(const std::string& account) {
     if (email.empty() || !another) return {};
     askedForAccount_.insert(account);
     return email;
+}
+
+// Only a deliberate pick in this window can open a login. A refusal can arrive with the switch
+// acknowledgement (no enrollment on disk) or on the first turn using a saved ChatGPT login.
+void FrameHost::settlePickedLogin() {
+    if (!pickedLogin_) return;
+    auto& pick = *pickedLogin_;
+    const auto* session = accountState_.find(pick.session);
+    if (phase != sync::LinkPhase::Connected || !session || selectedSession() != pick.session ||
+        !accountState_.nextAction()) {
+        pickedLogin_.reset();
+        return;
+    }
+    if (accountState_.nextAction() <= pick.action) return;
+    const bool switched = session->info.account == pick.target;
+    const auto* roster = rosterOf(pick.session);
+    if (!roster) {
+        pickedLogin_.reset();
+        return;
+    }
+    const auto choice = std::find_if(roster->accounts.begin(), roster->accounts.end(),
+                                     [&](const auto& a) { return a.name == pick.target; });
+    for (auto n = std::max(pick.nextEntry, session->first); n < session->total(); ++n) {
+        const auto kind = session->entries[n - session->first]->kind;
+        if (switched && (kind == EntryKind::AI || kind == EntryKind::Tool)) {
+            pickedLogin_.reset();
+            return;
+        }
+    }
+    if (choice != roster->accounts.end() && choice->needsSignIn &&
+        (switched || (!pick.switched && session->info.account == pick.previous))) {
+        const auto id = pick.session;
+        const std::string target = pick.target;
+        pickedLogin_.reset();
+        startSessionLogin(id, target, !switched);
+        return;
+    }
+    if (!switched || choice == roster->accounts.end()) {
+        pickedLogin_.reset();
+        return;
+    }
+    pick.switched = true;
+    pick.nextEntry = session->total();
 }
 
 // The roster confirms enrollment for the chosen slot, independently of session selection.
@@ -1520,17 +1645,14 @@ void FrameHost::wireAccountMenu() {
         const auto* roster = activeAccountRoster();
         const auto* session = accountState_.find(mirror.session(model->tab(model->active()).id));
         if (!roster || !session || session->info.account == account || accountSelections_.contains(session->id)) return;
-        const auto it = std::find_if(roster->accounts.begin(), roster->accounts.end(),
-                                     [&](const auto& a) { return a.name == account; });
-        if (it == roster->accounts.end() || !pickable(*it) || it->needsSignIn) return;
         view->accountPicker.reset();
-        setAccount(session->id, account, session->info.account);
+        startLogin(account, true);
     };
     view->selectAccount = [this](const std::string& account) { startLogin(account, true); };
     view->loginAccount = [this](const std::string& account) { startLogin(account); };
     view->logoutTarget = [this](std::string& account, std::string& shown, std::string& next) {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the nexus server before signing out.";
+            view->problem = view->windowApp.surface.words.connect_sign_out;
             return false;
         }
         const auto* choice = activeChoice();
@@ -1547,7 +1669,7 @@ void FrameHost::wireAccountMenu() {
         const auto* choice = activeChoice();
         if (!choice || !model->tab_count() || model->tab(model->active()).id != view->accounts.dialogTab ||
             choice->name != view->accounts.logoutAccount) {
-            view->problem = "The selection changed. Open /logout in the conversation you want to sign out.";
+            view->problem = "The selection changed. Open /logout in the conversation you want to log out of.";
             return false;
         }
         return view->signOut && view->signOut();
@@ -1596,16 +1718,7 @@ void FrameHost::wire() {
     };
     // A row picked in the menu: the tab in front shows that session, from its start, its own draft back (Mirror::show).
     view->showSession = [this](std::uint64_t id) {
-        if (!model->tab_count()) return;
-        if (mirror.show(*model, model->active(), id, accountState_)) {
-            mirror.apply(*model, accountState_);
-            attentionChanged_ = true;
-            // Its entries before the state's tail, as for a tab new to a session (pollLink).
-            const auto tabId = model->tab(model->active()).id;
-            const auto* session = accountState_.find(id);
-            if (session && session->first && mirror.missingHistory(tabId) && link)
-                link->requestHistory(session->id, session->info.contextEpoch, session->first);
-        }
+        if (model->tab_count()) switchSession(model->active(), id);
     };
     // The session the tab in front shows, for Command-W's question; 0 for none or the primary conversation's.
     view->shownSession = [this]() -> std::uint64_t {
@@ -1617,7 +1730,7 @@ void FrameHost::wire() {
     // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
     // out while its AI works too) and an ensure of its AI (sync::closeActions). The tab shows the neighbour.
     // The session is the one the tab shows, or (Command-W from the open session menu) another live session of its AI.
-    view->archiveSession = [this](std::uint64_t id) {
+    view->archiveSession = [this](std::uint64_t id, bool closeCue) {
         if (!model->tab_count() || !link) return;
         const bool shown = mirror.session(model->tab(model->active()).id) == id;
         bool live = shown;
@@ -1629,8 +1742,45 @@ void FrameHost::wire() {
             view->problem = "This tab shows no session that can be archived.";
             return;
         }
-        view->chirpClosed();    // the close cue, once, in place of any accept cue, before the sends (view.h)
+        // The close cue, once, before the sends (view.h), unless the question's yes played its accept cue in its place
+        // (Glenn, 2026-12-05: Enter on "Archive <session name>?" plays the generic selection sound alone).
+        if (closeCue) view->chirpClosed();
         for (auto action : actions) link->send(std::move(action));
+    };
+    // Command-L: a page of the AI's archived sessions (LinkPort::requestArchived; stepArchived takes the answers).
+    view->askArchived = [this](const std::string& ai, std::uint64_t before) {
+        if (link != nullptr) {
+            view->archived.askedBelow = before;
+            link->requestArchived(ai, before);
+        } else {
+            view->archived.asking = false;
+            view->archived.problem = "This window has no server to ask for archived sessions.";
+        }
+    };
+    // Command-L's pick (Glenn, 2026-12-04: "command-l = LOAD"): the load of an archived session, for the server to
+    // decide (Hub::loadSession), naming the session the tab shows for a refusal to be said in. The press is answered in
+    // its frame: the session's page, pending, as Command-N's is (Mirror::awaitLoadShown), what is typed there kept for
+    // it (sendAfterCreate); it takes the tab once the server holds it again, at its place by creation in the menu. One
+    // create or load of the tab's is with the server at a time: pressed while one is out (a Command-N's, a closed or
+    // left page's), the load waits and goes once that one is answered, whatever the answer (newPagesAfterApply;
+    // models/TabSessions.tla Load, OneCreateOut). A pending page is left first, as a pick leaves it. A load of the
+    // session already on its way, or of one the tab shows, does nothing; one the server holds again already (another
+    // window loaded it) is shown as a pick.
+    view->loadSession = [this](std::uint64_t id) {
+        if (!model->tab_count()) return;
+        const std::size_t i = model->active();
+        const std::size_t tabId = model->tab(i).id;
+        if (model->tab(i).kind != TabKind::AI || model->tab(i).primaryChat() || mirror.loading(tabId) == id ||
+                mirror.session(tabId) == 0 || mirror.session(tabId) == id)
+            return;
+        if (accountState_.find(id) != nullptr) {
+            if (switchSession(i, id)) sendAfterCreate();
+            return;
+        }
+        if (mirror.leavePage(*model, i, accountState_)) sendAfterCreate();
+        if (!mirror.awaitLoadShown(*model, i, id)) return;
+        attentionChanged_ = true;
+        if (!mirror.outstanding(tabId)) sendDue(i);
     };
     // Command-W on the new session's page before the server made it (Glenn, 2026-12-04: "please always, immediately,
     // close that new session window, clean it up in the background as needed. user input cmd-w must have instant
@@ -1651,20 +1801,7 @@ void FrameHost::wire() {
     // "new session until i actually type something").
     view->sessionLooksClean = [this](std::uint64_t id) {
         const auto* session = accountState_.find(id);
-        if (session == nullptr || session->first != 0) return false;
-        const std::string opening = sessionWords().opening;
-        bool first = true;
-        const auto isOpening = [&](const std::string& text) {
-            return std::exchange(first, false) && !opening.empty() && text == opening;
-        };
-        for (const auto& e : session->entries) {
-            if (!e) return false;
-            if (e->kind == EntryKind::Notice) continue;
-            if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
-        }
-        for (const auto& q : session->queue)
-            if (!isOpening(q)) return false;
-        return true;
+        return session != nullptr && sync::archivesWithoutAsking(*session, sessionWords().opening);
     };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
@@ -1788,10 +1925,23 @@ void FrameHost::wire() {
     };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
     view->cursor = [this](std::size_t id) { return cursorShown(id); };
+    // Each session's own scanner (View::scanners; Glenn, 2026-12-05: "each session should have its own knight rider
+    // bar, position and pip count"): the session a tab shows, none while Command-N's page waits for its session; and
+    // every live session's look, as the session menu's lights read it, so a session no tab shows keeps its own time.
+    view->tabSession = [this](std::size_t id) -> std::uint64_t { return mirror.pending(id) ? 0 : mirror.session(id); };
+    view->sessionScanners = [this] {
+        std::vector<View::SessionLook> out;
+        for (const auto& s : accountState_.sessions()) {
+            if (!s || mirror.archived(s->id)) continue;
+            out.push_back({s->id, sync::withCredits(sync::cursorFrom(phase, heardMsAgo, &s->activity), s->credits),
+                           std::max(1u, unsigned(s->activeAgents))});
+        }
+        return out;
+    };
     view->serverCursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->outOfCredits = [this](std::size_t id) -> std::optional<CreditsShown> {
         sync::Credits credits = mirror.credits(id);
-        if (!credits.out) return std::nullopt;
+        if (!sync::showsOutOfCredits(cursorShown(id), credits)) return std::nullopt;
         return CreditsShown{credits.resetAt, std::move(credits.account)};
     };
     view->compacting = [this](std::size_t id) { return mirror.compacting(id); };
@@ -1878,7 +2028,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->signOut = [this] {
         if (!link || phase != sync::LinkPhase::Connected) {
-            view->problem = "Reconnect to the nexus server before signing out.";
+            view->problem = view->windowApp.surface.words.connect_sign_out;
             return false;
         }
         const auto* choice = activeChoice();
@@ -1892,6 +2042,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return false;
         }
         sync::Action action;
+        pickedLogin_.reset();
         action.kind = sync::ActionKind::SignOut;
         action.session = session;
         action.account = choice->name;
@@ -1902,7 +2053,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->submit = [this](std::size_t i, bool queue) {
         if (i < model->tab_count() && model->tab(i).draft == "/logout") {
-            view->problem = "Use Enter in the AI prompt to sign out.";
+            view->problem = "Use Enter in the AI prompt to log out.";
             return;
         }
         const auto* current = accountState_.find(sync::sessionOf(*model, i, mirror));
@@ -1929,9 +2080,11 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 view->problem.clear();
                 model->set_draft(i, std::string());
                 const auto tabId = model->tab(i).id;
-                view->outgoing.push_back({tabId, 0, text});
+                view->outgoing.push_back({tabId, 0, text, false, 0});    // the page's: its session once made
                 sync::Action action;
                 action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
+                // A Nexus command played no blip on the press (view.cpp); a "/" line that is no command did.
+                if (command && View::goalSetText(text).empty()) unblipped_.insert({tabId, text});
                 action.text = std::move(text);
                 afterCreate_.enter(tabId, std::move(action));
             } else if (!why.empty()) {
@@ -1954,8 +2107,11 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             // send enter (first empty enter)"); the prompt that shows for it later makes no second blip (pollLink).
             // Every prompt the person sends from here blipped on the press (view.cpp): its entry shows silently.
             // `/goal <text>` is such a prompt too: the server sends its text to the AI, which shows as the person's.
+            // A Nexus command (prompt_command) played none and shows no prompt; a "/" line that is no command is a
+            // prompt, which blipped (window.star _nexus_command).
             const std::string goal = View::goalSetText(text);
-            if (text.empty() || text.front() != '/' || !goal.empty()) ++blipped_[session];
+            const bool blipped = text.empty() || !command || !goal.empty();
+            if (blipped) ++blipped_[session];
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
@@ -1979,14 +2135,14 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
                 if (afterChoice) {
                     // Shown sending from the press; sent once the choice lands.
-                    view->outgoing.push_back({tabId, 0, action.text});
+                    view->outgoing.push_back({tabId, 0, action.text, false, session});
                     afterChoice_[session].push_back({tabId, std::move(action)});
                 } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
                     auto shown = action.text;
                     const auto* before = accountState_.find(session);
                     const std::uint64_t total = before ? before->total() : 0;
                     const auto number = link->send(std::move(action));
-                    view->outgoing.push_back({tabId, number, std::move(shown)});
+                    view->outgoing.push_back({tabId, number, std::move(shown), false, session});
                     if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
                 } else {
                     auto sent = action.text;
@@ -1997,7 +2153,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
 #if NEXUS_PROCESSES
             const auto aiName = model->tab(i).name;
             const auto instance = current ? current->info.instance : "";
-            view->outgoing.push_back({tabId, 0, action.text});
+            view->outgoing.push_back({tabId, 0, action.text, false, session});
             // The sending bubble shows each image at its top from the first frame, by its marker, so the message
             // does not change shape when the upload ends and the server's own entry replaces it.
             for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);
@@ -2005,8 +2161,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             upload_ = ready->get_future();
             auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
                     target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
-                    run = uploadCommand]() mutable {
-                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}};
+                    run = uploadCommand, blipped]() mutable {
+                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
                 result.original = result.action.text;
                 for (const auto& file : files) {
                     const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
@@ -2065,20 +2221,31 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             link->send(std::move(action));
         }
     };
+    // /stop all: a stop of every live session of the tab's AI, the shown one first (sync::stopAllActions), sent as
+    // Command-Escape's is, whatever the window shows.
+    view->stopAll = [this] {
+        if (!model->tab_count() || !link) return;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return;
+        for (auto action : sync::stopAllActions(accountState_, tab.name, mirror.session(tab.id), serverCapabilities_))
+            link->send(std::move(action));
+    };
     view->sendRefused = [this](std::size_t i, const std::string& text) { return sendRefused(i, text); };
     // An empty Enter while the AI works with prompts queued: a take-queue of the session the tab shows, as the stop
     // names it; the server gives the AI every queued prompt as one message. Its one sound is the nudge the view played
     // (view.cpp plan.nudge): the merged prompt that shows after it makes no send blip (takes_, pollLink).
     view->takeQueue = [this] {
-        sync::SessionId session = 0;
-        if (sync::stopTarget(*model, model->active(), mirror, &session)) {
-            sync::Action action;
-            action.kind = sync::ActionKind::TakeQueue;
-            action.session = session;
-            takes_.insert(session);
-            blipped_.erase(session);    // the take merges every queued prompt into one entry: the nudge was its sound
-            link->send(std::move(action));
+        const auto tab = model->tab(model->active()).id;
+        // An upload or a pending session/choice can delay the queue action. Follow that
+        // bubble to its original session even if the user changes tabs before it is sent.
+        for (auto it = view->outgoing.rbegin(); it != view->outgoing.rend(); ++it) {
+            if (it->action == 0 && !it->hidden && view->showsOutgoing(*it, tab)) {
+                it->wakeOnSend = true;
+                return;
+            }
         }
+        sync::SessionId session = 0;
+        if (sync::stopTarget(*model, model->active(), mirror, &session)) sendTakeQueue(session);
     };
     // Command-N: a create of a session with the AI of the tab in front, copying the session it shows; the tab shows the
     // new one as soon as a state holds it (Mirror::awaitNew). The server decides (its limit on sessions, the AI).
@@ -2100,8 +2267,9 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return;
         }
         view->chirpNewSession();    // the new-session cue, once, before the create goes (view.h)
+        mirror.leavePage(*model, model->active(), accountState_);   // a load's page (Command-L), left as a pick does
         sendAfterCreate();          // a page left before its session came: its entries settled before this page's
-        if (mirror.dropping(tab.id)) {
+        if (mirror.outstanding(tab.id)) {
             // A page closed before its session came has its create with the server still: this one's page at once,
             // its create once that one is answered (newPagesAfterApply), so the two sessions are told apart.
             mirror.awaitNewDeferred(*model, model->active());
@@ -2109,10 +2277,29 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return;
         }
         const std::uint64_t number = link->send(std::move(create));
+        mark = std::max(mark, mirror.highestSeen(tab.id));     // past any session held once, a load's included
         // Its page and empty prompt at once; what is typed and entered before the server makes it waits in
         // afterCreate_ and goes in order once it does (sendAfterCreate).
         mirror.awaitNewShown(*model, model->active(), mark, number);
         queueOpening(model->tab(model->active()).id);
+    };
+    // /merge: the send to the session the tab shows, for the server to merge every session of its AI (docs/merge.md);
+    // the tab shows the merged session as soon as a state holds it (Mirror::awaitNew), as Command-N's new one.
+    view->mergeSessions = [this](const std::string& text) {
+        if (!model->tab_count()) return;
+        const Tab& tab = model->tab(model->active());
+        if (tab.kind != TabKind::AI) return;
+        sync::Action send;
+        sync::SessionId mark = 0;
+        std::string why;
+        if (!sync::mergeSessions(accountState_, tab.name, mirror.session(tab.id), &send, &mark, &why, text,
+                                 serverCapabilities_)) {
+            view->problem = why;
+            return;
+        }
+        const std::size_t id = tab.id;
+        const std::uint64_t number = link->send(std::move(send));
+        mirror.awaitNew(id, std::max(mark, mirror.highestSeen(id)), number);
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {
@@ -2170,8 +2357,12 @@ void FrameHost::pollBackground() {
         if (!target) signIn.activeAccount->clear();
         else if (*signIn.activeAccount != *target) *signIn.activeAccount = *target;
     }
-    if (view->lockScreen && !signIn.locked) signIn.lock();
-    else if (!view->lockScreen) signIn.unlock();
+    if (view->lockScreen) {
+        if (!signIn.locked) signIn.lock();
+        secrets.lock();
+    } else {
+        signIn.unlock();
+    }
     signIn.step();
     if (!signIn.problem.empty()) {
         const auto owner = signIn.claimSessions.find(signIn.problemAccount);
@@ -2238,6 +2429,7 @@ void FrameHost::stepAttention(std::uint64_t nowMs) {
     for (const auto& s : accountState_.sessions()) {
         if (s->attention.level != sync::AttentionLevel::None) sessions.push_back({s->id, s->info.aiName, s->attention});
     }
+    notifier_.serverRun(accountState_.terminalEpoch());
     const sync::NotifyStep step = notifier_.step(sessions, desired, nowMs, rules);
     for (const sync::SessionId id : step.withdraw) {
         if (withdrawNotice) withdrawNotice(id);
@@ -2272,7 +2464,33 @@ bool FrameHost::showSession(sync::SessionId session) {
             return true;
         }
     }
+    // Another session of an AI whose tab shows one of its others (Command-N, AGENTS.md "Sessions"): that tab, made to
+    // show it (Mirror::show), so the click lands on the session that wants the person, never only on its AI.
+    for (std::size_t i = 0; i < model->tab_count(); ++i) {
+        if (switchSession(i, session)) {
+            model->select_tab(i);
+            return true;
+        }
+    }
     return false;
+}
+
+// Tab i shows session `id` (Mirror::show), complete in the frame that answers the switch (Glenn, 2026-12-05:
+// "sometimes when I switch to another session tab, I see a little bit of a flash as the session updates. It must not do
+// this. The session should be correct right away when I switch to it, the exception being sometimes the session has to
+// load stuff in first, that's OK"): the state the window holds is applied to it now, never left to the next state the
+// server sends, which drew a frame or more of an empty transcript under the hollow "lost" cursor (a notification's
+// click, Command-L's load of a session held again). Its entries before the state's tail are asked for, as for a tab new
+// to a session (pollLink): that is the one load a switch may wait on. Every switch of a tab's session goes through here.
+bool FrameHost::switchSession(std::size_t i, sync::SessionId id) {
+    if (!mirror.show(*model, i, id, accountState_)) return false;
+    mirror.apply(*model, accountState_);
+    attentionChanged_ = true;
+    const auto tabId = model->tab(i).id;
+    const auto* session = accountState_.find(id);
+    if (session && session->first && mirror.missingHistory(tabId) && link)
+        link->requestHistory(session->id, session->info.contextEpoch, session->first);
+    return true;
 }
 
 void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAppDisplay& display) {
@@ -2307,6 +2525,7 @@ void FrameHost::beginFrame(PrKit* kit, PrFontSet* fonts, double time, const PrAp
         HitchScope scope(hitch, Phase::SyncApply);
         pollBackground();
         stepImages();
+        stepArchived();
         stepDisconnect(time);
     }
     {
@@ -2377,11 +2596,14 @@ void FrameHost::startReads() {
 }
 
 void FrameHost::startRead(std::uint64_t id, AttachmentLoad load) {
-    auto job = [inbox = inbox_, id, load = std::move(load), wake = uploadWake] {
+    // The sentence for a file over the limit is the profile's (ui_text clipboard_size), copied here: the job runs off
+    // the frame thread, where the policy may be replaced.
+    auto job = [inbox = inbox_, id, load = std::move(load), wake = uploadWake,
+                tooLarge = view->windowApp.surface.words.clipboard_size] {
         LoadedAttachment done{id, {}, {}};
         done.bytes = load(&done.error);
         if (done.error.empty() && done.bytes.size() > kMaxAttachmentBytes)
-            done.error = "Attachments support 32 MiB per file.";
+            done.error = tooLarge;
         if (!done.error.empty()) done.bytes.clear();
         {
             std::lock_guard<std::mutex> hold(inbox->lock);
@@ -2746,9 +2968,10 @@ bool FrameHost::route(const PrAppEvent& e) {
     // close it, the scrolling keys and the wheel scroll it, and nothing reaches the prompt, the transcript, the
     // dashboard, a terminal or the strip.
     if (view->help.open && isInputEvent(e)) return helpInput(*view, ui, e);
-    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter is its yes, on its press, and it is
-    // gone in the frame it is pressed in (Glenn, 2026-12-04: "press enter, yes. cancel no."; Escape, above, dismissModal,
-    // is its no). A press reaches its buttons through Prax, and no other key reaches anything.
+    // While a policy modal shows (view.cpp modalCard; window.star _modals): Enter answers it, on its press, and it is
+    // gone in the frame it is pressed in (Glenn, 2026-12-05: "enter archives, esc cancels"; Escape, above, dismissModal,
+    // backs out). A press goes to Prax, which backs out of the modal on a press outside the card; the card has no buttons
+    // and a press on it confirms nothing ("There is not any YES or NO buttons."). No other key reaches anything.
     if (view->modal && isInputEvent(e)) {
         if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
                 e.kind == PrAppEventKind_PointerMove)
@@ -2802,10 +3025,6 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
     // reaches the sprint tab's page or a terminal's shell, so a value typed or pasted goes only to the field.
     if (view->secrets != nullptr && view->secrets->showing() != nullptr) {
-        // A paste into the ask card's field gives itself once the field has it (view.cpp askCard).
-        if (e.kind == PrAppEventKind_Paste && ui != nullptr && view->secretField != kPrLayoutNodeNone &&
-                prUiFocus(ui) == view->secretField)
-            view->secretPasted = true;
         return false;
     }
     if (view->selectorVisible() && isInputEvent(e)) {
@@ -2945,7 +3164,23 @@ bool FrameHost::route(const PrAppEvent& e) {
         else stageFile("pasted.txt", std::string(e.input.text.data, e.input.text.size));
         return true;
     }
+    // Text pasted into an AI's prompt goes in as a double-click quote does (pasteAsQuote; ui_flags.paste_as_quote).
+    if (e.kind == PrAppEventKind_Paste && pasteAsQuote(*view, ui, {e.input.text.data, e.input.text.size})) {
+        prUiRequestFrame(ui);
+        return true;
+    }
     const std::size_t room = promptRoom(*view, ui);
+    // A link alone goes in plain at the caret, without the whitespace around it (plainPastedLink;
+    // ui_flags.paste_link_plain): a link copied with its line's end is still one link.
+    if (e.kind == PrAppEventKind_Paste) {
+        const auto link = plainPastedLink(*view, {e.input.text.data, e.input.text.size});
+        if (link && link->size() != e.input.text.size && link->size() <= room) {
+            PrAppEvent plain = e;
+            plain.input.text = PrStringView{link->data(), link->size()};
+            prUiPushEvent(ui, kPrUiViewportMain, &plain);
+            return true;
+        }
+    }
     if (e.input.text.size <= room) {
         return false;
     }
@@ -2993,6 +3228,34 @@ void FrameHost::buildAbove(PrKit* kit, PrLayoutNode root, PrVec2 box) {
 } // namespace nexus
 
 namespace nexus {
+
+void FrameHost::stepArchived() {
+    auto& list = view->archived;
+    if (link == nullptr) return;
+    for (auto& page : link->takeArchived()) {
+        // An answer to an ask of a list since closed, or of another AI's, goes unused.
+        if (!list.open() || !list.asking || page.ai != list.ai || page.before != list.askedBelow) continue;
+        list.asking = false;
+        if (page.failed) {
+            // Said in the log alone: the list shows nothing of it (Glenn: "don't show me stuff like this").
+            list.problem = page.why.empty() ? "The server sent no archived sessions." : page.why;
+            std::fprintf(stderr, "nexus: the archived sessions of %s: %s\n", list.ai.c_str(), list.problem.c_str());
+            list.end = true;
+            continue;
+        }
+        if (page.sessions.empty()) list.end = true;
+        for (const auto& s : page.sessions)
+            if (list.rows.empty() || s->id < list.rows.back().id)
+                list.rows.push_back({s->id, sync::sessionLabel(*s, sessionWords()), s->info.archivedMs});
+    }
+    // The next page as soon as one is answered, until the server has no more: the selector wraps at its ends once it
+    // holds the whole list (window.star, archived_end).
+    if (list.open() && !list.asking && !list.end && !list.rows.empty() && view->askArchived) {
+        list.asking = true;
+        list.askedBelow = list.rows.back().id;
+        view->askArchived(list.ai, list.askedBelow);
+    }
+}
 
 void FrameHost::stepImages() {
     auto& images = view->images;

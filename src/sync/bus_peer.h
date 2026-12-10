@@ -111,6 +111,16 @@ inline std::optional<std::uint64_t> busStreamMs(std::string_view id) {
     return ms;
 }
 
+// The id of a Nexus AI's message from its own envelope's header, the prompt's first line ("Nexus message from <name>
+// (id nx-...)"), which the hub writes; empty for any other prompt. Never read from the body: a message that quotes an
+// older envelope (a forwarded transcript) names only its own id here.
+inline std::string busHeaderId(std::string_view prompt) {
+    const auto line = prompt.substr(0, prompt.find('\n'));
+    const auto open = line.rfind(" (id nx-");
+    if (!line.starts_with("Nexus message from ") || open == line.npos || !line.ends_with(")")) return {};
+    return std::string(line.substr(open + 5, line.size() - open - 6));
+}
+
 // Whether a prompt is another AI's message as the server gives it to the AI: a Nexus AI's native send ("Nexus message
 // from <name> (id nx-...)") or a message from the message bus ("Message from <name> on the message bus (id ...)").
 inline bool busPrompt(std::string_view prompt) {

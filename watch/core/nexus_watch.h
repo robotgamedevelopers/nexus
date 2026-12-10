@@ -31,6 +31,7 @@ void nw_free(void* p);
 /* The talk button. A release with audio of `format` (its file type) sends it to the phone's recognizer. Each returns
  * 1 when taken, 0 when not (with a notice when the person needs to know why). */
 int nw_press(nw_client* c, uint64_t now_ms, int mic_allowed);
+void nw_record_failed(nw_client* c, const char* why);
 int nw_release(nw_client* c, uint64_t now_ms, const void* audio, size_t audio_len, const char* format);
 /* The reply being read has been read; resume or drop an interrupted one. */
 int nw_speech_done(nw_client* c);
@@ -57,7 +58,6 @@ char* nw_current(const nw_client* c);           /* the AI talked to; "" for none
 size_t nw_ai_count(const nw_client* c);
 char* nw_ai(const nw_client* c, size_t i);
 char* nw_why(const nw_client* c);               /* Disconnected: why */
-char* nw_words(const nw_client* c);             /* the words heard last */
 size_t nw_outbox(const nw_client* c);           /* prompts not yet applied */
 /* The reply being read while the phase is Speaking (or the one cut off, Interrupted): 1 and its text and AI, or
  * 0. The strings are malloc'd. */

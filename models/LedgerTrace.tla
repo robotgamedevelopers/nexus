@@ -10,8 +10,8 @@
 (* module. Each record names the step and what the code holds after it:  *)
 (* bo's presence, the messages held, waiting and written in a turn, the   *)
 (* person's prompts, whether a turn is open, each declaration, the ledger *)
-(* (Hub::ledgerView), and whether the step gave bo a return summary and   *)
-(* what it listed. TraceMatches holds on every state, and the model's     *)
+(* (Hub::ledgerView), and whether the step gave bo a return summary, what  *)
+(* it named and how many declarations it counted in one line. TraceMatches holds on every state, and the model's     *)
 (* invariants are checked on the trace. The model's own record of what it *)
 (* owes, gave and dropped is its alone; the code's summaries are bound to *)
 (* it here: one is given only when owed in bo's continuing conversation    *)
@@ -19,10 +19,11 @@
 (* something in flight, and each lists exactly what is in flight besides  *)
 (* what its turn gives.                                                    *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences, TLC, LedgerTraceData
+EXTENDS Naturals, Sequences, FiniteSets, TLC, LedgerTraceData
 
 VARIABLES duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn, decls,
-          dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, i
+          dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
+          reprinted, owedB, i
 
 Q == INSTANCE Ledger WITH Msgs <- TraceMsgs, Decls <- TraceDecls, MaxPerson <- TracePerson,
                           MaxRestarts <- TraceRestarts, Fault <- "none"
@@ -51,7 +52,8 @@ Is(r) == /\ duty = r.duty /\ sent = r.sent /\ held = r.held /\ waiting = r.waiti
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn, decls,
-               dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, i>>
+               dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
+               reprinted, owedB, i>>
 
 TraceInit == Q!Init /\ i = 1
 
@@ -63,7 +65,8 @@ Becomes(r) == /\ duty' = r.duty /\ sent' = r.sent /\ held' = r.held /\ waiting' 
 \* The code's summary in record r: a turn's opening gives one only when owed in bo's continuing conversation, and
 \* always when so owed with something in flight (with nothing in flight, only a restart, an account or a compaction
 \* gives one); coming back from off duty answers with one; nothing else gives one; and each lists exactly what is in
-\* flight besides what its turn gives.
+\* flight besides what its turn gives: by name, but for the declarations an earlier return summary named, unchanged
+\* since, which it counts in one line (r.folded, the count the code's text gives).
 Gave(r) ==
     LET now == Q!InFlight(decls', held', waiting') IN
     /\ IF r.op \in {"person", "open"}
@@ -71,9 +74,16 @@ Gave(r) ==
             /\ (Q!Says /\ now # {}) => r.gave
        ELSE IF r.op = "duty" THEN r.gave = (duty = "off" /\ r.duty # "off")
        ELSE ~r.gave
-    /\ r.gave => r.summary = now
+    /\ r.gave => /\ r.summary = now \ Q!Owns(folded')
+                 /\ r.folded = Cardinality(folded')
 
-TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ Gave(Trace[i]) /\ i' = i + 1
+\* The declarations whose until time the code's step passed (r.passed: an until time reached, or a long gap): what
+\* changed since a summary named it, so the model's choice among them is the code's. The walk has one conversation of
+\* bo's: the spec's second (OpenB) is never a step of a trace.
+Passed(r) == r.op \in {"until", "interrupt"} => told' = [c \in Q!Convs |-> told[c] \ r.passed]
+
+TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ Gave(Trace[i]) /\ Passed(Trace[i]) /\
+             i' = i + 1
 
 \* the end of the trace: stutter, so that a trace read to its end is no deadlock
 Done == i = Len(Trace) + 1 /\ UNCHANGED traceVars
@@ -91,4 +101,6 @@ SummaryExact == Q!SummaryExact
 SummaryAfterInterruption == Q!SummaryAfterInterruption
 OnlyTheAISetsPresence == Q!OnlyTheAISetsPresence
 NoneWhenFresh == Q!NoneWhenFresh
+FoldOnlyTold == Q!FoldOnlyTold
+NoReprint == Q!NoReprint
 =============================================================================

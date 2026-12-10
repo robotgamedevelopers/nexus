@@ -83,6 +83,7 @@ void Mirror::forget(std::size_t id) {
     awaiting_.erase(id);
     waitEnds_.erase(id);
     dropped_.erase(id);
+    seenMax_.erase(id);
     std::erase_if(kept_, [&](const auto& k) { return k.first.first == id; });
 }
 
@@ -137,6 +138,40 @@ void Mirror::swapDraft(Model& model, std::size_t i, SessionId to) {
     if (kept != drafts_.end()) drafts_.erase(kept);
 }
 
+void Mirror::swapHeld(Model& model, std::size_t i, SessionId to) {
+    const std::size_t tabId = model.tab(i).id;
+    if (const SessionId from = session(tabId); from != 0 && from != to && !model.tab(i).held.empty())
+        helds_[from] = model.tab(i).held;
+    if (session(tabId) == to) return;
+    model.pop_held(i);
+    if (const auto kept = helds_.find(to); kept != helds_.end()) {
+        model.restore_held(i, std::move(kept->second));
+        helds_.erase(kept);
+    }
+}
+
+std::string Mirror::heldOf(const Model& model, SessionId id) const {
+    for (std::size_t i = 0; i < model.tab_count(); ++i)
+        if (model.tab(i).kind == TabKind::AI && !pending(model.tab(i).id) && session(model.tab(i).id) == id)
+            return model.tab(i).held;
+    const auto kept = helds_.find(id);
+    return kept == helds_.end() ? std::string() : kept->second;
+}
+
+void Mirror::restoreHeld(Model& model, SessionId id, std::size_t tabId, std::string text) {
+    for (std::size_t i = 0; i < model.tab_count(); ++i) {
+        const Tab& tab = model.tab(i);
+        if (tab.kind != TabKind::AI) continue;
+        if (id == 0 ? tab.id == tabId : !pending(tab.id) && session(tab.id) == id) {
+            model.restore_held(i, std::move(text));
+            return;
+        }
+    }
+    if (id == 0) return;
+    auto& held = helds_[id];
+    held = held.empty() ? std::move(text) : text + std::string(kHeldJoin) + held;
+}
+
 void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {
     // Off the new session's page before it came: the draft `to` kept comes back, and what was typed on the page
     // after it, so neither is lost.
@@ -148,6 +183,11 @@ void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {
     const std::string& typed = model.tab(i).draft;
     if (!typed.empty()) draft = draft.empty() ? typed : draft + "\n" + typed;
     model.set_draft(i, std::move(draft));
+    // The held bubble `to` kept comes back, before what was held on the page.
+    if (const auto kept = helds_.find(to); kept != helds_.end()) {
+        model.restore_held(i, std::move(kept->second));
+        helds_.erase(kept);
+    }
 }
 
 bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& state) {
@@ -162,7 +202,7 @@ bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& sta
     if (wasPending) {
         // The page it leaves is the new session's, blank; the one it showed before was kept at the press. Its create,
         // if sent, is kept in mind until answered (dropped_, keep: its session stays, not archived).
-        if (!awaited.deferred) dropped_[tab.id] = Dropped{awaited.above, awaited.action, true};
+        if (!awaited.deferred) dropped_[tab.id] = Dropped{awaited.above, awaited.action, true, awaited.back};
         waitEnds_[tab.id] = {WaitEnd::Left, 0};
         leaveNewPage(model, i, id);
         restart(model, i, *view, false);
@@ -170,6 +210,7 @@ bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& sta
     }
     if (session(tab.id) == id) return false;
     swapDraft(model, i, id);
+    swapHeld(model, i, id);
     restart(model, i, *view);
     return true;
 }
@@ -188,6 +229,9 @@ void Mirror::awaitNewShown(Model& model, std::size_t i, SessionId above, std::ui
     if (const SessionId from = session(tabId); from != 0) {
         keep(model, i, from);
         if (!model.tab(i).draft.empty()) drafts_[from] = model.tab(i).draft;
+        // Its held bubble is its own: kept for its return, and the new page holds none.
+        if (!model.tab(i).held.empty()) helds_[from] = model.tab(i).held;
+        model.pop_held(i);
     }
     model.set_draft(i, std::string());
     model.clear_output(i);
@@ -214,7 +258,8 @@ SessionId Mirror::awaiting(std::size_t tabId) const {
 
 SessionId Mirror::newOnItsWay(std::size_t tabId) const {
     const auto it = awaiting_.find(tabId);
-    if (it == awaiting_.end()) return 0;
+    // A load's page is no new session: Command-N on it leaves it (leavePage) and makes one.
+    if (it == awaiting_.end() || it->second.back != 0) return 0;
     return it->second.deferred ? std::max<SessionId>(it->second.above, 1) : it->second.above;
 }
 
@@ -241,7 +286,51 @@ void Mirror::awaitNewDeferred(Model& model, std::size_t i) {
 void Mirror::createSent(std::size_t tabId, SessionId above, std::uint64_t action) {
     const auto it = awaiting_.find(tabId);
     if (it == awaiting_.end() || !it->second.deferred) return;
-    it->second = Awaited{above, action, true, false};
+    it->second = Awaited{above, action, true, false, it->second.back};
+}
+
+void Mirror::loadSent(std::size_t tabId, std::uint64_t action) {
+    const auto it = awaiting_.find(tabId);
+    if (it == awaiting_.end() || it->second.back == 0) return;
+    it->second.action = action;
+    it->second.deferred = false;
+}
+
+SessionId Mirror::loading(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    return it == awaiting_.end() ? 0 : it->second.back;
+}
+
+bool Mirror::leavePage(Model& model, std::size_t i, const Sessions& state) {
+    if (i >= model.tab_count()) return false;
+    const std::size_t tabId = model.tab(i).id;
+    const auto it = awaiting_.find(tabId);
+    if (it == awaiting_.end() || !it->second.pending) return false;
+    // As show leaves it for the session the tab showed: back on that session's page as it was kept at the press, its
+    // draft with what was typed here after it, for the next page's press to keep again (awaitNewShown).
+    if (!it->second.deferred)
+        dropped_[tabId] = Dropped{it->second.above, it->second.action, true, it->second.back};
+    awaiting_.erase(it);
+    waitEnds_[tabId] = {WaitEnd::Left, 0};
+    leaveNewPage(model, i, session(tabId));
+    if (const SessionView* back = state.find(session(tabId))) restart(model, i, *back, false);
+    else seen_[tabId] = {};
+    return true;
+}
+
+bool Mirror::awaitLoadShown(Model& model, std::size_t i, SessionId id) {
+    if (id == 0 || i >= model.tab_count()) return false;
+    const std::size_t tabId = model.tab(i).id;
+    if (session(tabId) == 0 || session(tabId) == id || loading(tabId) == id) return false;
+    // The tab is on no pending page here (FrameHost left it first, leavePage), so the page it leaves is the shown
+    // session's, kept as awaitNewShown keeps it; the load's page shows at once.
+    awaitNewShown(model, i, std::max<SessionId>(session(tabId), 1), 0);
+    Awaited& wait = awaiting_[tabId];
+    wait.above = 0;
+    wait.back = id;
+    wait.deferred = true;       // until loadSent: createDue says when it may go
+    archived_.erase(id);        // loaded: no longer one the window archived
+    return true;
 }
 
 void Mirror::createRefused(Model& model, std::size_t i, const Sessions& state) {
@@ -261,7 +350,7 @@ bool Mirror::closeNewPage(Model& model, std::size_t i, const Sessions& state) {
     if (it == awaiting_.end() || !it->second.pending) return false;
     // A create already with the server: its session is archived when it comes. A deferred one never goes, and the
     // closed page before it stays the one remembered.
-    if (!it->second.deferred) dropped_[tabId] = Dropped{it->second.above, it->second.action};
+    if (!it->second.deferred) dropped_[tabId] = Dropped{it->second.above, it->second.action, false, it->second.back};
     awaiting_.erase(it);
     waitEnds_[tabId] = {WaitEnd::Closed, 0};
     leaveNewPage(model, i, session(tabId));
@@ -333,6 +422,8 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         if (tab.kind != TabKind::AI) {
             continue;
         }
+        for (const auto& s : state.sessions())
+            if (s->info.aiName == tab.name) seenMax_[tab.id] = std::max(seenMax_[tab.id], s->id);
         // A closed page's create (closeNewPage): once a state shows it answered, the AI's first session above its mark
         // the window has not archived is archived, once, and never shown; with none (refused, or closed already)
         // nothing is. Before the tab's own wait, which never takes it (models/TabSessions.tla Receive).
@@ -341,17 +432,24 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         // A session a state held before the answer is not the create's (another window's): the mark rises past it.
         if (const auto drop = dropped_.find(tab.id); drop != dropped_.end()) {
             if (drop->second.action != 0 && state.nextAction() > drop->second.action) {
+                // A load's is the session it named, by its id; a create's the AI's first above the mark. A load's
+                // session the tab shows, or that its page awaits back (Command-L on it again after Command-W on its
+                // page), is the person's again: not archived (models/TabSessions.tla ReloadsClosed, LoadNotArchived).
                 for (const auto& s : state.sessions())
-                    if (!drop->second.keep && s->id > drop->second.above && s->info.aiName == tab.name &&
-                            !archived_.contains(s->id)) {
+                    if (!drop->second.keep && s->info.aiName == tab.name && !archived_.contains(s->id) &&
+                            !(drop->second.back != 0 && (s->id == session(tab.id) || s->id == loading(tab.id))) &&
+                            (drop->second.back != 0 ? s->id == drop->second.back : s->id > drop->second.above)) {
                         archived_.insert(s->id);
                         archives_.push_back(s->id);
                         break;
                     }
                 dropped_.erase(drop);
-            } else {
+            } else if (drop->second.back == 0) {
                 for (const auto& s : state.sessions())
                     if (s->info.aiName == tab.name) drop->second.above = std::max(drop->second.above, s->id);
+            } else if (state.find(drop->second.back) != nullptr) {
+                drop->second.keep = true;   // open before the answer: another window loaded it, not the window's
+
             }
         }
         const SessionView* view = nullptr;
@@ -359,11 +457,16 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         // state holds it, from its start, the draft and held messages kept.
         // A state that shows the create answered (its action number passed) and holds no such session ends the wait:
         // the server refused it, or it was closed before this window saw it (models/TabSessions.tla WaitEnds).
-        if (const auto wanted = awaiting_.find(tab.id); wanted != awaiting_.end() && !wanted->second.deferred) {
+        // A load held back whose wait is over (the create or load before it answered) ends here too when the state
+        // holds its session already (another window loaded it): no load is sent (models/TabSessions.tla Receive).
+        if (const auto wanted = awaiting_.find(tab.id); wanted != awaiting_.end() &&
+                (!wanted->second.deferred || (wanted->second.back != 0 && !dropped_.contains(tab.id)))) {
             const Awaited awaited = wanted->second;
             bool came = false;
             for (const auto& s : state.sessions()) {
-                if (s->id > awaited.above && s->info.aiName == tab.name && !archived_.contains(s->id)) {
+                // Command-N's: the AI's first above the mark; Command-L's: the archived session itself, back.
+                if (s->info.aiName == tab.name && !archived_.contains(s->id) &&
+                        (awaited.back != 0 ? s->id == awaited.back : s->id > awaited.above)) {
                     came = true;
                     if (awaited.pending) {
                         // Its page and prompt were there from the press: it takes the tab with nothing cleared or
@@ -375,6 +478,7 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                         changed = true;
                     } else if (session(tab.id) != s->id) {
                         swapDraft(model, i, s->id);
+                        swapHeld(model, i, s->id);
                         restart(model, i, *s);
                         changed = true;
                     }
@@ -407,8 +511,13 @@ bool Mirror::apply(Model& model, const Sessions& state) {
             if (view == nullptr && !tab.primaryChat() && (view = neighbour(state, tab.name, shows->second, archived_)) != nullptr) {
                 // The session it showed was closed (archived, Command-W; the server holds it no more): the tab shows
                 // its neighbour in the list now (models/TabSessions.tla Neighbour: the next older, else the AI's
-                // first), from its start, as a new tab does. The draft and held messages stay.
+                // first), from its start, as a new tab does. The draft and held messages stay, and the neighbour's
+                // own held bubble comes back before them (each session's is its own: swapHeld).
                 restart(model, i, *view);
+                if (const auto kept = helds_.find(view->id); kept != helds_.end()) {
+                    model.restore_held(i, std::move(kept->second));
+                    helds_.erase(kept);
+                }
                 changed = true;
             }
         } else if ((view = neighbour(state, tab.name, 0, archived_)) != nullptr) {

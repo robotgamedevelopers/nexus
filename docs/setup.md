@@ -15,6 +15,54 @@ Each step says how to check it worked. If a step fails, fix that step and run it
 
 If nexus is already installed and you want a newer build, use the [update procedure](builds.md#install).
 
+## Admin or sandboxed: the one choice for each AI
+
+Every AI in nexus is one of two kinds. Ask the person which they want for you before you run setup, and tell them
+what each means in these words or yours. They choose again for each AI they add, and can change any AI later.
+
+**Admin: the AI runs as you.** It has the same credentials as the person who installed nexus: no sandbox, the
+person's own login, their ssh keys, keychain, GitHub login and every file they can open. That is what lets it
+administer: install and update nexus, fix it, change its configuration, look after the machine and the person's
+other machines.
+
+- Can: anything the person can do in their own terminal.
+- Risk: full trust and full reach. A mistake, or instructions hidden in something it reads (a web page, an email, a
+  file), can do anything the person could. Choose it for the AI the person wants running the box.
+
+**Sandboxed: the AI works inside a wall.** The nexus server holds the sign-ins and secrets, and the AI never sees
+them. It is kept out of the person's credentials (`~/.ssh`, the keychains, the GitHub CLI's login, git's credential
+files, nexus's own stores) and writes nothing in `~/.nexus`, so it cannot change nexus's configuration or its own
+kind. Without the person's keys, it reaches GitHub, other machines and other services through the nexus tools it is
+allowed. By default it is also kept to its own folder (`"limit": true`): it reads and writes there and nowhere else
+the person keeps files.
+
+- Can: work, commit, build and test in its own folder, talk to the other AIs, and use the nexus tools it is granted.
+- Cannot: change nexus, reach the person's keys, or (kept to its folder) touch anything outside it. Machine changes,
+  such as installing software, need the person or an admin AI.
+- Risk: lower. A mistake stays inside its folder. In nexus 1 a sandboxed AI still runs as the person's Unix login,
+  walled by its harness's sandbox and nexus's process wall ([secrets.md](secrets.md#the-token-wall)); an own Unix
+  user per AI comes in nexus 2.
+
+**The defaults.** The first AI, the one that installs nexus, is admin. Every AI added after it is sandboxed. A mix is
+normal: one admin and the rest sandboxed is the usual shape, and all sandboxed (the person administers by hand) or
+more than one admin also work.
+
+**Picking at setup.** Setup makes you admin by default: it writes the line `primary-admin` into the drivers file
+(`~/.nexus/server/drivers`), and your conversation, the primary one, starts with no sandbox. When the person chooses
+sandboxed for you, run setup with `--sandboxed`: the line is left out, and you are sandboxed and kept to your
+workspace (`"limit": true`'s wall). Every AI added later is sandboxed and limited, whichever you are. Setup writes the
+drivers file only when there is none, so running it again never changes the choice, and the choice never writes
+ais.json: the primary conversation is not one of its AIs. `nexus-server check-ais` says which you are, on its
+`primary conversation` line. An admin is never on an account billed at API rate: on one, you run sandboxed.
+
+**Changing it later.** For an AI in ais.json, edit its entry and reload, or ask an admin AI to: `"admin": true` makes
+it admin; removing it (or `false`) makes it sandboxed again; `"limit"` says whether a sandboxed AI is kept to its
+folder. Taking admin away there stops a turn running with no sandbox at once; giving it waits for the turn's end. For
+the installing AI's primary conversation, add or remove the `primary-admin` line in the drivers file: it is taken when
+that conversation's driver next starts (a restart of the server starts it again). An admin cannot be limited or use an
+account billed at API rate, and `config check` says so. Every field is in
+[accounts.md](accounts.md#admin-the-one-ai-with-no-sandbox) ("admin" and "limit").
+
 ## macOS
 
 ### 1. Prerequisites
@@ -74,6 +122,9 @@ The first build takes about 15 minutes. It worked when the last command exits 0 
 Setup asks a few things about you, the AI installing it. Answer from what you know about yourself; where you do not
 know, or it is the person's choice, ask them, then pass the answer.
 
+- **Admin or sandboxed.** Ask the person whether you should be admin (the default for the AI that installs nexus)
+  or sandboxed, as [the choice](#admin-or-sandboxed-the-one-choice-for-each-ai) above says; setup takes no option for
+  it, and you apply the answer once nexus runs.
 - **Your name.** If you go by a name with this person, pass it with `--name NAME` (as an AI's name: 1 to 64 letters,
   digits, `-`, `_` or `.`). If you do not, pass nothing, and your tab is named for your harness: Claude, ChatGPT,
   Gemini, Grok or Muse. Both are fine; it is yours and the person's choice. Setup prints which it used, as
@@ -100,6 +151,12 @@ or, with your name:
 build/nexus-server setup --name NAME
 ```
 
+and, when the person chose sandboxed for you, add `--sandboxed`:
+
+```sh
+build/nexus-server setup --name NAME --sandboxed
+```
+
 That one command, from the checkout, does the rest (`build/nexus-server setup help` lists the steps):
 
 - runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
@@ -107,13 +164,14 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
   driver runs your `claude`, which setup finds on your PATH, names in the drivers file (`--claude`) and in the
   server's config, and says the version of;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
-- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
+- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`), as admin unless you pass `--sandboxed` ([Admin or sandboxed](#admin-or-sandboxed-the-one-choice-for-each-ai)). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
-- confirms the server answers `SERVING`, and prints the person's one step.
+- confirms the server answers `SERVING` and is not draining, and prints the person's one step.
 
 Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
 program is not on your PATH); `--workspace DIR` for the folder you should work in (not the home directory itself);
-`--account NAME` for another account name. `--dry-run` says what it would do and changes nothing.
+`--account NAME` for another account name; `--sandboxed` when the person chose sandboxed for you. `--dry-run` says
+what it would do and changes nothing.
 
 If it stops with exit 4, it names each missing program and the command that installs it (a `claude` older than 2.1.322
 counts as missing, with `claude update`); install those and run it again. For exit 3, read the reason setup prints. If it reports the wrong desktop session, run it from the person’s graphical login. If it reports an existing installation, follow the [update procedure](builds.md#install).
@@ -241,9 +299,8 @@ after each restart.
 Ask the person, in these words or yours: "Use mac mode (Alt for editing, like a Mac)? [Y/n]". With mac mode, nexus's
 text fields edit as on a Mac by key position: Alt+C, Alt+V, Alt+Z copy, paste and undo, and the Windows key moves by
 word; without it they edit on Control, as a PC's do (`docs/ui-configuration.md`, "Mac mode"). Yes is the default and
-needs nothing: it is the shipped setting. Only on a no, run
-`~/.nexus/server/current/bin/nexus ui set ui_flags.mac_mode false --who <their name> --ai <your name>` in their
-session; the window takes it at its next frame. They can change it later by asking any AI.
+needs nothing: it is the shipped setting. Only on a no, call `nexus_ui` with action `set`, key `ui_flags.mac_mode`,
+value `false` and who, their name; the window takes it at its next frame. They can change it later by asking any AI.
 
 ### 4. The person signs in
 

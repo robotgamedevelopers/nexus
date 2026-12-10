@@ -23,6 +23,8 @@
 #include "pr/json.h"
 #include <memory>
 #include <sstream>
+#include <type_traits>
+#include <variant>
 
 #include "server/ai_health.h"
 #include "server/driver_messages.h"
@@ -42,6 +44,9 @@ namespace {
 // posix_spawn's way to start a child with no descriptor of ours but the ones its file actions name: on macOS the flag
 // POSIX_SPAWN_CLOEXEC_DEFAULT (and addinherit_np for one to keep as it is); on Linux, glibc's addclosefrom_np(3) after
 // the other file actions, which leaves 0 to 2 as they are.
+// How long a due wake refused for a cause that may pass waits before it is tried again (Drivers::serveWakes).
+constexpr std::uint64_t kWakeRetryMs = 60'000;
+
 #if defined(__APPLE__)
 constexpr short kSpawnCloseOthers = POSIX_SPAWN_CLOEXEC_DEFAULT;
 #else
@@ -94,14 +99,26 @@ void append(Output& into, Output from) {
         into.usageLimit = true;
         into.account = from.account;
         if (from.limitResetAt != 0) into.limitResetAt = from.limitResetAt;
+        if (into.answeredOn == from.account) into.answeredOn.reset();
+    } else if (from.answeredOn) {
+        if (into.account.empty() || into.account == *from.answeredOn) {
+            into.usageLimit = false;
+            into.limitResetAt = 0;
+        }
+        into.answeredOn = from.answeredOn;
     }
-    if (from.answeredOn) into.answeredOn = from.answeredOn;
     for (auto& g : from.goals) into.goals.push_back(std::move(g));
+    if (from.harnessName) into.harnessName = std::move(from.harnessName);
     into.staleRetired = into.staleRetired || from.staleRetired;
     for (std::string& note : from.notes) {
         into.notes.push_back(std::move(note));
     }
     into.taken += from.taken;
+    // What was written to the driver: the hub's delivered marks and the open turn's messages (Drivers::changes) follow
+    // it, merged or not.
+    for (std::string& text : from.busWritten) into.busWritten.push_back(std::move(text));
+    for (std::string& id : from.busIds) into.busIds.push_back(std::move(id));
+    if (from.friendNotesAt) into.friendNotesAt = from.friendNotesAt;
 }
 
 // The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,
@@ -450,9 +467,10 @@ Drivers::~Drivers() {
         if (t.proc->out >= 0) {
             host_->close(t.proc->out);
         }
-        // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
+        // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla); but for
+        // the background jobs of a session /merge archived, which outlive it on the merged session's ledger.
         lookAtTrees(t.proc.get());
-        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0});
+        if (!spared_.contains(id)) sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0, {}, false});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
     }
@@ -462,25 +480,60 @@ Drivers::~Drivers() {
 void Drivers::lookAtTrees(Process* only) {
     const std::vector<ProcRow> table = host_->processes();
     if (table.empty()) return;
+    // Each look keeps what ended on its own of the background jobs it followed, for what endJobs tells the AI.
+    const auto look = [&](Process& p) {
+        Tracked next = track(p.tracked, table, p.pid);
+        for (const ProcRow& r : p.tracked)
+            if (r.job && p.finished.size() < kMaxEndedWork &&
+                std::none_of(next.begin(), next.end(),
+                             [&](const ProcRow& x) { return x.pid == r.pid && x.start == r.start; }))
+                p.finished.push_back(r);
+        p.tracked = std::move(next);
+    };
     if (only != nullptr) {
-        only->tracked = track(only->tracked, table, only->pid);
+        look(*only);
         return;
     }
     for (auto& [id, t] : slots_) {
-        if (t.proc) t.proc->tracked = track(t.proc->tracked, table, t.proc->pid);
+        if (t.proc) look(*t.proc);
     }
 }
 
 void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
-    const EndPlan plan = endJobs(id, *t.proc, now);
-    if (plan.targets.empty()) return;
-    // The AI is told at its next prompt (noteEndedJobs); the person has nothing to do, and endJobs's log line has it
-    // (AGENTS.md "The server writes nothing of its own into a conversation").
-    t.sup.noteEndedJobs(describeEnded(plan.targets));
+    std::vector<std::string> lines;
+    (void)endJobs(id, *t.proc, now, &lines);
+    // The AI is told at its next prompt, once, even across a restart (Supervisor::noteEndedWork, durable); the person
+    // has nothing to do, and endJobs's log line has it (AGENTS.md "The server writes nothing of its own into a
+    // conversation").
+    if (!lines.empty()) t.sup.noteEndedWork(std::move(lines));
 }
 
-EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
+std::vector<sync::Responder::SparedJob> Drivers::spareJobs(sync::SessionId id) {
+    std::vector<sync::Responder::SparedJob> out;
+    auto it = slots_.find(id);
+    if (it == slots_.end() || !it->second.proc) return out;
+    Process& p = *it->second.proc;
     lookAtTrees(&p);
+    spared_.insert(id);
+    const std::string from = aiOf(id) + "." + std::to_string(id);
+    for (const ProcRow& r : p.tracked) {
+        if (!r.job || nexusProgram(r)) continue;
+        out.push_back({r.name + " (pid " + std::to_string(r.pid) + ", process group " + std::to_string(r.pgid) +
+                       "), a background program of " + from + ", merged",
+                       "kill -TERM -- -" + std::to_string(r.pgid) + " (its process group; kill -KILL if it stays)"});
+    }
+    log(id, "merge: the driver's end spares its " + std::to_string(out.size()) + " background job(s)");
+    return out;
+}
+
+EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines) {
+    lookAtTrees(&p);
+    if (spared_.erase(id) != 0) {
+        // /merge (docs/merge.md): nothing is killed. Its jobs outlive the driver, on the merged session's ledger.
+        log(id, "driver " + std::to_string(p.pid) + " ended for /merge: its background jobs were spared");
+        if (lines != nullptr) lines->clear();
+        return {};
+    }
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
     const EndPlan plan = planEnd(p.tracked, p.pid);
@@ -489,7 +542,9 @@ EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now) {
     log(id, "driver " + std::to_string(p.pid) + " ended: " + (plan.targets.empty() ? std::string("no background job it "
         "started was still running") : describeEnded(plan.targets) + " of its background jobs ended with it (SIGTERM, "
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
-    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
+    const std::string at = sync::utcOf(wallNow());
+    if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace, at, false});
+    if (lines != nullptr) *lines = endedWorkLines(p.finished, p.tracked, plan, p.pid, at);
     return plan;
 }
 
@@ -497,6 +552,9 @@ void Drivers::sweep(Millis now, bool all) {
     if (sweeps_.empty()) return;
     std::vector<ProcRow> table;
     bool read = false;
+    std::vector<Sweep> again;
+    // What the reads show, applied once the walk over sweeps_ is done (a run may end a driver, which adds a sweep).
+    std::vector<std::pair<sync::SessionId, std::vector<std::pair<std::string, std::string>>>> evidence;
     for (auto it = sweeps_.begin(); it != sweeps_.end();) {
         if (!all && now < it->deadline) {
             ++it;
@@ -506,23 +564,75 @@ void Drivers::sweep(Millis now, bool all) {
             table = host_->processes();
             read = true;
         }
+        // A read that failed (no rows) is no evidence: nothing is killed on it, and what the AI was told stays
+        // "outcome unknown" (endedWorkLines).
+        if (table.empty()) {
+            if (!all)
+                log(it->id, describeEnded(it->plan.targets) + ": the process table could not be read; their outcome "
+                    "is unknown");
+            it = sweeps_.erase(it);
+            continue;
+        }
         // What still runs of what the end signalled (by pid and start: the driver is gone, and a pid may name another
         // process now); a group only while a member it hit still runs in it.
         const Tracked left = stillRunning(it->plan.targets, table);
-        for (pid_t g : it->plan.groups)
-            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
-                host_->killGroup(g, SIGKILL);
-        for (pid_t pid : it->plan.pids)
-            if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
-                host_->killOne(pid, SIGKILL);
-        if (!left.empty()) log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+        // Fresh evidence: each target this read shows gone (the same pid and start) ended; the AI is told so, durably,
+        // in place of "outcome unknown" (Supervisor::endedWorkSeen). Never on the destructor's last pass.
+        if (!all) {
+            if (slots_.contains(it->id)) {
+                const std::string at = sync::utcOf(wallNow());
+                std::vector<std::pair<std::string, std::string>> seen;
+                for (const ProcRow& r : it->plan.targets) {
+                    const bool running =
+                        std::any_of(left.begin(), left.end(), [&](const ProcRow& x) { return x.pid == r.pid; });
+                    const std::string key = jobKey(r);
+                    if (!running)
+                        seen.emplace_back(key, key + ": ended: nexus asked it to stop at " + it->asked + ", and it was "
+                                          "gone at " + at);
+                    else if (it->killed)
+                        seen.emplace_back(key, key + ": unknown: still running at " + at + ", after nexus asked it to "
+                                          "stop at " + it->asked + " and then killed it (SIGKILL)");
+                }
+                if (!seen.empty()) evidence.emplace_back(it->id, std::move(seen));
+            }
+        }
+        if (!left.empty() && !it->killed) {
+            for (pid_t g : it->plan.groups)
+                if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pgid == g; }))
+                    host_->killGroup(g, SIGKILL);
+            for (pid_t pid : it->plan.pids)
+                if (std::any_of(left.begin(), left.end(), [&](const ProcRow& r) { return r.pid == pid; }))
+                    host_->killOne(pid, SIGKILL);
+            log(it->id, describeEnded(left) + " still running after the grace: SIGKILL");
+            // One more read after the kill, for evidence of each one's end (not on the destructor's last pass).
+            if (!all) {
+                Sweep next = *it;
+                next.plan.targets = left;
+                next.killed = true;
+                next.deadline = now + kKillLookMs;
+                again.push_back(std::move(next));
+            }
+        } else if (!left.empty() && !all) {
+            log(it->id, describeEnded(left) + " still running after SIGKILL: their outcome is unknown");
+        }
         it = sweeps_.erase(it);
     }
+    for (Sweep& s : again) sweeps_.push_back(std::move(s));
+    for (auto& [id, seen] : evidence)
+        if (auto slot = slots_.find(id); slot != slots_.end())
+            (void)run(id, slot->second.sup.endedWorkSeen(std::move(seen)), now, false);
+}
+
+bool Drivers::sessionAdmin(sync::SessionId id) const {
+    const sync::StoredSession* stored = store_.find(id);
+    return stored != nullptr && adminOf(stored->info);
 }
 
 std::string Drivers::aiOf(sync::SessionId id) const {
     const sync::StoredSession* stored = store_.find(id);
-    return stored == nullptr ? std::string() : stored->info.aiName;
+    if (stored == nullptr) return std::string();
+    sessionAIs_[id] = stored->info.aiName;
+    return stored->info.aiName;
 }
 
 // With no registry held (the committed files did not read at the start) no AI is known to be in ais.json, so
@@ -657,6 +767,10 @@ ResolvedDriver Drivers::resolveUnpinned(sync::SessionId id) const {
     }
     // The AI's own memory, the same whatever account the session is on (docs/accounts.md, "Where an AI's memory lives").
     addMemory(&r.command, harness, options_.home, hub_ != nullptr ? hub_->accounts() : nullptr, aiName);
+    // How many sub-agents it runs at once (ais.json "max_subagents"), handed to its harness by its driver.
+    if (held && held->maxConcurrentTurns && harness == "codex")
+        r.command.insert(r.command.end(), {"--account-capacity", std::to_string(*held->maxConcurrentTurns)});
+    addMaxSubagents(&r.command, harness, hub_ != nullptr ? hub_->accounts() : nullptr, aiName);
     return r;
 }
 
@@ -677,14 +791,18 @@ const accounts::Instance* Drivers::instanceOf(const sync::SessionInfo& info) con
 
 // Whether the session's driver starts limited to its directory: the server decides, from the accounts and AIs it
 // holds (accounts::limitedFor: the AI's "limit", always for an API-billed account, and limited when it holds none).
+// An admin (isAdmin) is never limited: the primary conversation, in no ais.json, is limited unless it is admin.
 bool Drivers::limitedOf(const sync::SessionInfo& info) const {
-    return accounts::limitedFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
+    return !adminOf(info) && accounts::limitedFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
 }
 
-// Whether the session's driver starts with no sandbox: ais.json's admin (accounts::adminFor), never when limited.
+// Whether the session runs as admin, with no sandbox: isAdmin (server/driver_table.h) over the drivers file as it is
+// now (one that does not read is a table with an error: no primary is admin) and the accounts and AIs held.
 bool Drivers::adminOf(const sync::SessionInfo& info) const {
-    return !limitedOf(info) &&
-        accounts::adminFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
+    std::string problem;
+    DriverTable table = readDriverTable(problem);
+    if (!problem.empty()) table.errors.push_back(problem);
+    return isAdmin(table, hub_ != nullptr ? hub_->accounts() : nullptr, info);
 }
 
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
@@ -713,18 +831,23 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     const DriverTable table = readDriverTable(problem);
     for (const auto& [name, ai] : table.ais)
         if (!ai.cwd.empty()) context.aiDirs.push_back(ai.cwd);
-    // The admin AI's directories on this machine (ais.json "admin"): no other AI's wall writes them.
+    // The admins' directories on this machine (isAdmin): no other AI's wall writes them. The installing AI made admin
+    // by setup (primary-admin): its workspace; an AI of ais.json, asked of the AI alone (no account).
     std::vector<std::string> adminDirs;
-    if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr)
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    if (table.primary && !table.primary->cwd.empty() && isAdmin(table, registry, table.primary->session()))
+        adminDirs.push_back(table.primary->cwd);
+    if (registry != nullptr)
         for (const auto& ai : registry->ais) {
-            if (ai.admin) {
+            const bool admin = isAdmin(table, registry, sync::SessionInfo{ai.name, {}, {}, {}, {}});
+            if (admin) {
                 const auto row = table.ais.find(ai.name);
                 if (row != table.ais.end() && !row->second.cwd.empty()) adminDirs.push_back(row->second.cwd);
             }
             for (const auto& in : ai.instances)
                 if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName)) {
                     context.aiDirs.push_back(in.dir);
-                    if (ai.admin) adminDirs.push_back(in.dir);
+                    if (admin) adminDirs.push_back(in.dir);
                 }
         }
     context.temp = wallTemp(std::getenv("TMPDIR"));
@@ -759,10 +882,12 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
             std::string(policy::kWallWriteVariable) + "=" + policy::joinWall(wall.write),
             std::string(policy::kWallDenyVariable) + "=" + policy::joinWall(wall.deny)};
     env.insert(env.end(), extra.begin(), extra.end());
+    env.push_back("NEXUS_CATALOG_DIR=" + (std::filesystem::path(options_.table).parent_path() / "catalogs").string());
     // A nexus_* answer too large for one turn: a head, and the whole of it in a file the AI's wall reads (its work
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
     env.push_back(std::string(policy::kToolAnswerVariable) + "=" +
         (options_.toolAnswer.empty() ? policy::toolAnswerEnv(policy::ServerLimits{}) : options_.toolAnswer));
+    env.push_back(std::string(policy::kChildStallVariable) + "=" + std::to_string(options_.childStallMs));
     return env;
 }
 
@@ -930,6 +1055,8 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     if (hub_) {
         c.presence = [this, name = c.name] { return hub_->presenceOf(name).duty; };
         c.returnSummary = [this, id](const std::vector<std::string>& waiting) { return hub_->returnSummary(id, &waiting); };
+        c.interrupted = [this, id](const std::string& why) { hub_->interrupted(id, why); };
+        c.readyFriendNotes = [this, id](std::uint64_t* at) { return hub_->takeNotesCheck(id, at); };
     }
     c.continuationContext = [this, id, name = c.name] {
         const sync::StoredSession* s = store_.find(id);
@@ -957,6 +1084,7 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
     options_.recoveryWindow = l.recoveryWindowMs;
     options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
     options_.toolAnswer = policy::toolAnswerEnv(l);
+    options_.childStallMs = l.childStallMs;
     for (auto& [id, slot] : slots_) {
         slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
                        options_.recoveryBackoff);
@@ -973,6 +1101,7 @@ bool Drivers::start(Millis now) {
     for (sync::SessionId id : store_.ids()) {
         if (!startSession(id, now)) return false;
     }
+    if (hub_ && hub_->accounts()) hub_->observeFriends();
     return true;
 }
 
@@ -983,19 +1112,54 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
     const sync::StoredSession* stored = store_.find(id);
     sync::DriverState state = stored->driver;
     const ResolvedDriver r = resolve(id);
+    const bool outInBook = options_.wall && stored != nullptr && !stored->info.account.empty() &&
+        creditsBook_.until(stored->info.account, options_.wall() / 1000) != 0;
     if (state.openTurn == 0 && !state.working && state.waiting.empty() && state.continuationPrompt.empty() &&
+        (!outInBook || !r.problem.empty() || !listed(id)) &&
         (stored->queue.empty() || !r.problem.empty() || !listed(id))) {
         // Nothing to run, or only queued prompts and no driver to give them (they stay queued, as they are): the
         // session shows idle, or down when its AI has no driver configured or is not in ais.json.
         showResolved(id, r);
         return true;
     }
+    // A turn a restart cut: the messages from other AIs written in it wait again, given once more under their own ids
+    // and saying so (their bytes may not have reached the driver before the server died: Hub::cutTurnMail;
+    // models/BusMail.tla Crash). To an AI no longer of this nexus, each goes back to its sender instead.
+    if (state.openTurn != 0 && hub_ != nullptr) {
+        const auto cut = hub_->cutTurnMail(id, state);
+        if (!cut) {
+            log(id, "the store did not take a step of giving a cut turn's messages again");
+            return false;
+        }
+        const bool gone = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(stored->info.aiName) == nullptr;
+        std::vector<std::string> replay;
+        for (const sync::Hub::CutMail& c : *cut) {
+            if (!gone) {
+                replay.push_back(sync::Hub::replayPrompt(c.prompt));
+                continue;
+            }
+            // The notice to its sender and the RETURNED mark in one record (Hub::returnCutMail).
+            if (!hub_->returnCutMail(id, c, stored->info.aiName)) {
+                log(id, "the store did not take the return of message " + c.id + " to its sender");
+                return false;
+            }
+        }
+        sync::Hub::putBack(state, replay, isServerPrompt);
+    }
     std::string dropped;
     if (!r.problem.empty() && !state.waiting.empty()) {
-        dropped = std::to_string(state.waiting.size()) + " prompt" + (state.waiting.size() == 1 ? "" : "s") +
-            " waiting for " + stored->info.aiName + " when nexus-server stopped could not be sent: " +
-            r.problem;
-        state.waiting.clear();
+        // Messages from other AIs stay, held with the session until its driver resolves again (the supervisor starts
+        // nothing without one): given to it already, they have nowhere else to go. The rest cannot be sent.
+        std::vector<std::string> kept;
+        std::size_t lost = 0;
+        for (std::string& w : state.waiting) {
+            if (sync::busPrompt(w)) kept.push_back(std::move(w));
+            else ++lost;
+        }
+        if (lost != 0)
+            dropped = std::to_string(lost) + " prompt" + (lost == 1 ? "" : "s") + " waiting for " +
+                stored->info.aiName + " when nexus-server stopped could not be sent: " + r.problem;
+        state.waiting = std::move(kept);
         state.waitingGoals.clear();
     }
     Output out;
@@ -1141,7 +1305,7 @@ std::vector<sync::SessionChange> Drivers::preparePrompt(sync::SessionId id, cons
         submitted.effects.erase(admitted);
     }
     append(pendingOut_, std::move(submitted));
-    return changes(pendingOut_, sup);
+    return changes(pendingOut_, sup, 0, id);
 }
 
 // The prompt at the end of the queue first: the supervisor's output follows it, and takes from the head.
@@ -1179,7 +1343,7 @@ std::vector<sync::SessionChange> Drivers::prepareQueued(sync::SessionId id, cons
         return {};
     }
     append(pendingOut_, sup.queued(prompt, now, goalCommand));
-    for (sync::SessionChange& c : changes(pendingOut_, sup)) {
+    for (sync::SessionChange& c : changes(pendingOut_, sup, 0, id)) {
         out.push_back(std::move(c));
     }
     return out;
@@ -1207,12 +1371,15 @@ std::string Drivers::catalog(const sync::SessionInfo& info) const {
     if (info.harness.empty() || info.harness.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
         return {};
     const auto now = options_.clock();
-    auto& cached = catalogs_[info.harness];
+    auto& cached = catalogs_[{info.harness, info.account}];
     if (now < cached.nextRead) return cached.json;
     cached.nextRead = now + 1000;
     cached.json.clear();
-    const auto path = std::filesystem::path(options_.table).parent_path() / "catalogs" / (info.harness + ".json");
-    std::ifstream input(path, std::ios::binary);
+    const auto root = std::filesystem::path(options_.table).parent_path() / "catalogs";
+    const auto name = info.harness + ".json";
+    std::ifstream input;
+    if (accounts::isName(info.account)) input.open(root / "accounts" / info.account / name, std::ios::binary);
+    if (!input.is_open()) input.open(root / name, std::ios::binary);
     if (!input) return {};
     std::string json(16385, '\0');
     input.read(json.data(), static_cast<std::streamsize>(json.size()));
@@ -1221,6 +1388,8 @@ std::string Drivers::catalog(const sync::SessionInfo& info) const {
     std::unique_ptr<PrJson, decltype(&prJsonDestroy)> parsed(prJsonCreate(), prJsonDestroy);
     if (!prJsonParse(parsed.get(), {json.data(), json.size()}, nullptr) ||
             prJsonKind(parsed.get(), prJsonMember(parsed.get(), 0, {"models", 6})) != PrJsonKind_Object) return {};
+    const auto account = prJsonString(parsed.get(), prJsonMember(parsed.get(), 0, {"account", 7}));
+    if (account.data && std::string_view(account.data, account.size) != info.account) return {};
     cached.json = std::move(json);
     return cached.json;
 }
@@ -1232,7 +1401,7 @@ std::vector<sync::SessionChange> Drivers::resetContext(sync::SessionId id, const
     if (slot == slots_.end()) return Responder::resetContext(id, state, compact);
     pendingSup_ = slot->second.sup;
     pendingOut_ = pendingSup_->resetContext(compact, options_.clock());
-    return changes(pendingOut_, *pendingSup_);
+    return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
 std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
@@ -1252,7 +1421,51 @@ std::vector<sync::SessionChange> Drivers::stop(sync::SessionId id) {
         : before == Phase::Stopping ? "stop: turn " + std::to_string(turn) + " is already being stopped"
         : pendingOut_.effects.empty() ? "stop: no turn running, nothing to stop"
         : "stop: the waiting work was cancelled");
-    return changes(pendingOut_, *pendingSup_);
+    return changes(pendingOut_, *pendingSup_, 0, id);
+}
+
+std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::size_t queued,
+                                                    const sync::DriverState& state) {
+    auto it = slots_.find(id);
+    if (it == slots_.end()) {
+        log(id, "blank slate: no driver runs; " + std::to_string(queued) + " queued prompt(s) dropped");
+        pendingSup_.reset();
+        pendingOut_ = Output{};
+        std::vector<sync::SessionChange> changes(queued, sync::takeQueued());
+        if (sync::DriverState after = sync::blankDriverState(state); !(after == state))
+            changes.push_back({nullptr, {}, std::move(after)});
+        return changes;
+    }
+    pendingSup_.reset();
+    pendingOut_ = Output{};
+    const Phase before = it->second.sup.phase();
+    const std::uint64_t turn = it->second.sup.state().openTurn;
+    pendingSup_ = it->second.sup;
+    append(pendingOut_, pendingSup_->blankSlate(options_.clock()));
+    log(id, std::string("blank slate: ") +
+        (before == Phase::Working ? "turn " + std::to_string(turn) + " is being stopped"
+         : before == Phase::Stopping ? "turn " + std::to_string(turn) + " is already being stopped"
+         : pendingOut_.commands.empty() ? "no turn running" : "the work outliving the last turn is being stopped") +
+        "; " + std::to_string(pendingOut_.taken) + " queued prompt(s) dropped");
+    return changes(pendingOut_, *pendingSup_, 0, id);
+}
+
+std::size_t Drivers::cancelSelfWakes(const std::string& ai) {
+    NoteStore* book = noteBook();
+    if (book == nullptr) return 0;
+    sync::Notes& notes = book->notes();
+    const sync::Notes before = notes;
+    const std::size_t cancelled = sync::cancelSelfWakes(notes, ai);
+    if (cancelled == 0) return 0;
+    std::string failed;
+    if (!book->save(&failed)) {
+        notes = before;
+        log(0, "notes: the blank slate's " + std::to_string(cancelled) + " self-wake(s) of " + ai +
+            " were not cancelled: " + failed);
+        return 0;
+    }
+    showWaiting(ai, nullptr);
+    return cancelled;
 }
 
 // An empty Enter the server policy took: the open turn stopped, the queue the next turn's one prompt. Logged like a
@@ -1282,7 +1495,20 @@ std::vector<sync::SessionChange> Drivers::takeQueue(sync::SessionId id, const st
             " queued go as the next turn's one prompt"
         : t + " runs on (" + std::to_string(agents) + " child agents, which a stop would end); the " +
             std::to_string(queued) + " queued go as the next turn's one prompt at its end");
-    return changes(pendingOut_, *pendingSup_);
+    return changes(pendingOut_, *pendingSup_, 0, id);
+}
+
+std::vector<sync::SessionChange> Drivers::flushGrowing(sync::SessionId id) {
+    const Millis now = options_.clock();
+    pendingSup_.reset();
+    pendingOut_ = Output{};
+    auto it = slots_.find(id);
+    if (it == slots_.end() || !it->second.sup.gathering() || it->second.sup.state().openTurn == 0) {
+        return {};
+    }
+    pendingSup_ = it->second.sup;
+    append(pendingOut_, pendingSup_->flushOpen(now));
+    return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
 void Drivers::sent(sync::SessionId id, bool committed) {
@@ -1465,14 +1691,40 @@ void Drivers::present(sync::SessionId id, bool present) {
 
 void Drivers::closed(sync::SessionId id) {
     unresolved_.erase(id);
-    auto it = slots_.find(id);
-    if (it == slots_.end()) {
-        return;
+    std::string ai = aiOf(id);
+    if (ai.empty()) {
+        if (const auto s = sessionAIs_.find(id); s != sessionAIs_.end()) ai = s->second;
     }
-    log(id, "the session was closed: its driver is ended");
-    const Millis now = options_.clock();
-    closedAt_[id] = now;
-    run(id, it->second.sup.shutdown(now), now, false);
+    sessionAIs_.erase(id);
+    auto it = slots_.find(id);
+    if (it != slots_.end()) {
+        log(id, "the session was closed: its driver is ended");
+        const Millis now = options_.clock();
+        closedAt_[id] = now;
+        run(id, it->second.sup.shutdown(now), now, false);
+    }
+    if (!ai.empty()) showWaiting(ai, nullptr);
+}
+
+void Drivers::loaded(sync::SessionId id) {
+    unresolved_.erase(id);
+    if (auto it = slots_.find(id); it != slots_.end()) {
+        Slot& t = it->second;
+        if (t.proc) {
+            // The archive's end of the driver is still under way: it ends now, and nothing it wrote is read.
+            const Millis now = options_.clock();
+            endTree(id, t, now);
+            host_->killGroup(t.proc->pid, SIGKILL);
+            // Collected here: nothing kept for it is carried out at release(), whose pid may name another group by then.
+            std::erase_if(held_, [&](const Held& h) { return h.pid == t.proc->pid; });
+            log(id, "driver " + std::to_string(t.proc->pid) + " of the archived session " + host_->reap(t.proc->pid));
+            if (t.proc->out >= 0) host_->close(t.proc->out);
+            if (t.proc->in >= 0) host_->close(t.proc->in);
+        }
+        slots_.erase(it);
+    }
+    log(id, "the archived session was loaded: its next prompt starts its driver on the harness's own session");
+    if (started_) showResolved(id, resolve(id));
 }
 
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
@@ -1503,7 +1755,10 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
         const sync::StoredSession* stored = store_.find(id);
         const bool listedNow = listed(id);
         if (!driver.problem.empty() || !listedNow || stored == nullptr || stored->queue.empty()) {
-            hub_->setActivity(id, driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down);
+            const sync::Activity base = driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down;
+            hub_->setWaiting(id, waitingInSession(id));
+            hub_->setActivity(id, base);
+            hub_->setTurnOpen(id, false);
             return true;
         }
         // A driver at last for the prompts queued without one: a supervisor for the session, which takes the oldest.
@@ -1554,7 +1809,7 @@ bool Drivers::swappable(std::string* why) const {
         return false;
     }
     if (!fileJobs_.empty()) {
-        *why = "a board file copy is running";
+        *why = "a board file copy or discord call is running";
         return false;
     }
     for (const auto& [id, t] : slots_) {
@@ -1601,6 +1856,8 @@ std::vector<SwapSession> Drivers::swapSessions() const {
 }
 
 bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from) {
+    if (!options_.creditsBook.empty() && options_.wall)
+        creditsBook_ = loadCreditsBook(options_.creditsBook, options_.wall() / 1000);
     std::map<sync::SessionId, Slot> slots;
     // One entry that cannot be adopted is dropped, loudly, and every other adopted. A refusal of the whole record ends
     // every driver (the image swapped to execs back, and one that cannot take it either ends as at a crash: the studio,
@@ -1645,6 +1902,8 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             p->brokenTold = s.process->brokenTold;
         }
         Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
+        if (slot.sup.credits().out && slot.sup.credits().resetAt != 0 && !slot.sup.credits().account.empty())
+            slot.booked = slot.sup.credits().account;
         slot.proc = std::move(p);
         slots.emplace(s.id, std::move(slot));
     }
@@ -1657,13 +1916,38 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             showOpen(id, it->second);
             continue;
         }
+        const sync::StoredSession* stored = store_.find(id);
         const ResolvedDriver r = resolve(id);
+        const bool isDropped = std::any_of(dropped.begin(), dropped.end(),
+                                           [id](const Dropped& d) { return d.id == id; });
+        const bool outInBook = !isDropped && options_.wall && stored != nullptr && !stored->info.account.empty() &&
+            creditsBook_.until(stored->info.account, options_.wall() / 1000) != 0;
+        if (outInBook && r.problem.empty() && listed(id) && stored->driver.openTurn == 0) {
+            unresolved_.erase(id);
+            Output out;
+            const Millis adoptNow = options_.clock();
+            auto [ins, ok] = slots_.emplace(
+                id, Slot(Supervisor(config(id, r), stored->driver, adoptNow, &out, stored->queue)));
+            (void)ok;
+            if (ins->second.sup.credits().out && ins->second.sup.credits().resetAt != 0 &&
+                !ins->second.sup.credits().account.empty()) {
+                ins->second.booked = ins->second.sup.credits().account;
+            }
+            if (!run(id, std::move(out), adoptNow, false)) {
+                *why = "the store failed while session " + std::to_string(id) + "'s credits state was adopted";
+                return false;
+            }
+            continue;
+        }
         if (r.problem.empty()) {
             unresolved_.erase(id);
         } else {
             unresolved_.insert(id);
         }
-        hub_->setActivity(id, r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down);
+        const sync::Activity base = r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down;
+        hub_->setWaiting(id, waitingInSession(id));
+        hub_->setActivity(id, base);
+        hub_->setTurnOpen(id, false);
     }
     for (const auto& [id, t] : slots_) {
         if (t.proc) {
@@ -1726,14 +2010,34 @@ bool Drivers::endDropped(Millis now, std::size_t* adopted, std::string* why) {
             // own group, its descriptors closed; its exit collected by serve, never waited for here.
             Process p;
             p.pid = d.process->pid;
+            std::vector<std::string> lines;
             if (options_.swapFault != Options::SwapFault::DropEarly) {
-                (void)endJobs(d.id, p, now);
+                (void)endJobs(d.id, p, now, &lines);
                 host_->close(d.process->in);
                 host_->close(d.process->out);
             }
             host_->killGroup(p.pid, SIGKILL);
             strays_.push_back(Stray{d.id, p.pid, now + options_.timing.termGrace, false});
             log(d.id, "driver " + std::to_string(p.pid) + " of the dropped swap record entry ended (SIGKILL)");
+            // Owed to the AI, durably, before its session is started again over the store: nexus saw this driver end,
+            // so what it ran is said as it is, never as unknown (Supervisor::noteEndedWork).
+            if (const sync::StoredSession* stored = store_.find(d.id); stored != nullptr && hub_ != nullptr && !slots_.contains(d.id)) {
+                sync::DriverState state = stored->driver;
+                state.driverLive = false;
+                if (state.endedWorkId == 0) state.endedWorkId = state.nextTurn;
+                if (state.endedWorkTurn != 0) {
+                    state.endedWorkTurn = 0;
+                    state.endedWorkRepeat = 2;
+                    sync::supersedeEndedWork(state.endedWork, std::exchange(state.endedWorkLater, {}), true);
+                }
+                state.endedWork.push_back("your previous driver (pid " + std::to_string(p.pid) + "), and the "
+                    "sub-agents it ran in its harness: nexus killed it at " + sync::utcOf(wallNow()) + " (its swap "
+                    "record entry was dropped); outcome unknown");
+                for (auto& line : lines) state.endedWork.push_back(std::move(line));
+                std::string failed;
+                if (!hub_->commit(d.id, {sync::SessionChange{nullptr, {}, std::move(state)}}, &failed))
+                    log(d.id, "what ended with the dropped driver was not kept for the AI: " + failed);
+            }
         }
         // A session the store still holds goes through the start's own path: an open turn is recovered, what waits
         // is started, as after a restart; nothing of it shows idle with work stranded (SwapAdopt.tla NoStranded,
@@ -1784,7 +2088,8 @@ pid_t Drivers::pid(sync::SessionId id) const {
 
 // An output as the changes of one step of the store: the prompts it took from the queue's head, its entries, and the
 // supervisor's durable state when it changed.
-std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Supervisor& sup, sync::SessionId id) const {
+std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Supervisor& sup, sync::SessionId id,
+                                                  sync::SessionId session) const {
     std::vector<sync::SessionChange> changes;
     for (std::size_t i = 0; i < out.taken; ++i) {
         changes.push_back(sync::takeQueued());
@@ -1810,8 +2115,15 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         }
         changes.push_back(sync::SessionChange{plain ? plain : entry(entryKind(e.what), e.text, e.continues), {}});
     }
-    if (out.durable) {
-        changes.push_back(sync::SessionChange{nullptr, {}, sup.state()});
+    // The driver's state with the step's effects, and with it the Nexus AIs' messages written in the open turn: in this
+    // one record, so that no durable prefix of the store holds the turn without them (a write into a running turn
+    // changes no other state, and is recorded for them alone; Hub::turnMailAfter, Hub::cutTurnMail).
+    if (out.durable || !out.busWritten.empty()) {
+        sync::DriverState state = sup.state();
+        const sync::StoredSession* stored = store_.find(session != 0 ? session : id);
+        state.turnMail = sync::Hub::turnMailAfter(stored != nullptr ? stored->driver : sync::DriverState{}, state,
+                                                  out.busIds);
+        changes.push_back(sync::SessionChange{nullptr, {}, std::move(state)});
     }
     return changes;
 }
@@ -1862,34 +2174,48 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 
 // The AI's text still growing, as the session's open entry, and what the AI is doing (the window's state
 // cursor): in memory only, never in the store. True when either changed.
+bool Drivers::waitingInSession(sync::SessionId id) {
+    if (hub_ == nullptr) return false;
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr || store_.closed(id)) return false;
+    const std::string& ai = stored->info.aiName;
+    sessionAIs_[id] = ai;
+    // Open notes lazily so persisted self-wakes keep the cursor blue on cold start and swap before serveWakes().
+    if (NoteStore* book = noteBook()) {
+        for (const sync::Wake& w : book->notes().wakes)
+            if (w.author == ai && w.to == ai && w.every == 0 && hub_->wakeSession(ai, w.session) == id) return true;
+    }
+    // Unreleased ledger declarations (`nexus_own`, including auto-declared `nexus_ssh` jobs) keep the target
+    // session pulsing blue until released (docs/coming-back.md; Glenn, 2026-12-06), unless the person started that
+    // conversation fresh after it was made (/clear, /close all): nothing of the old one follows them in, and a stop
+    // ends grey (Glenn, 2026-12-09). The declaration stays on the ledger.
+    const std::uint64_t start = hub_->conversationStart(id);
+    for (const sync::Ownership& own : hub_->ownedBy(ai))
+        if (hub_->wakeSession(ai, own.session) == id && own.since >= start) return true;
+    return std::any_of(fileJobs_.begin(), fileJobs_.end(), [id](const FileJob& j) { return j.id == id; });
+}
+
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing(), t.sup.peerTurn());
-    // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
-    // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
-    sync::Activity shown = t.sup.shownActivity();
-    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02). Only the session the wake
-    // comes back to (Hub::wakeSession): another session of the AI that waits on nothing stays idle, and closes.
-    if (shown == sync::Activity::Idle && notes_) {
-        const std::string ai = aiOf(id);
-        for (const sync::Wake& w : notes_->notes().wakes)
-            if (w.author == ai && w.to == ai && w.every == 0 && hub_->wakeSession(ai, w.session) == id) {
-                shown = sync::Activity::Working;
-                break;
-            }
-    }
-    const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
+    const bool credits = hub_->setCredits(id, t.sup.credits());
+    if (credits) keepBook(t);
+    const bool waiting = hub_->setWaiting(id, waitingInSession(id));
+    hub_->setTurnOpen(id, t.sup.turnOpen());
+    hub_->setSessionUsage(id, t.sup.sessionUsage());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
-    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
+    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels(), t.sup.childModels(),
+        t.sup.childEfforts());
     // Why it is down, if it is, and how its last driver ended (nexus_bus_status who; docs/continuity.md).
     const Supervisor::Ended& ended = t.sup.lastEnd();
     hub_->setDriverEnd(id, t.sup.downWhy(), ended.exit.empty() ? std::string() : ended.exit + ": " + ended.why);
     for (; t.recoveries < t.sup.recoveries(); ++t.recoveries) hub_->noteRestart(id);
     t.recoveries = t.sup.recoveries();
-    const bool credits = hub_->setCredits(id, t.sup.credits());
-    if (credits) keepBook(t);
+    // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
+    // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
+    const bool activity = hub_->setActivity(id, t.sup.shownActivity(), t.sup.activeAgents());
     // The "Compacting…" bubble while the harness compacts (Supervisor::compacting; models/Compaction.tla).
     const bool compacting = hub_->setCompacting(id, t.sup.compacting());
-    return open || activity || credits || compacting;
+    return open || waiting || activity || credits || compacting;
 }
 
 // A session's credits into the book (server/credits_book.h): out with a reset time puts its account in, until then;
@@ -1915,6 +2241,42 @@ void Drivers::keepBook(const Slot& t) {
         std::fprintf(stderr, "nexus-server: credits: cannot write %s: an account out of credits is not remembered "
                      "across a restart until it can be written\n", options_.creditsBook.c_str());
     }
+}
+
+bool Drivers::accountCreditsAvailable(const std::string& account, Millis now, bool* changed) {
+    if (account.empty()) return true;
+    bool bookChanged = false;
+    if (!options_.creditsBook.empty() && options_.wall) {
+        bookChanged = creditsBook_.expire(options_.wall() / 1000);
+        bookChanged = creditsBook_.back(account) || bookChanged;
+    }
+    for (auto& [sid, slot] : slots_) {
+        if (slot.booked == account) {
+            slot.booked.clear();
+            if (!options_.creditsBook.empty() && options_.wall) {
+                bookChanged = creditsBook_.back(account) || bookChanged;
+            }
+        }
+    }
+    if (bookChanged && !options_.creditsBook.empty()) {
+        if (saveCreditsBook(options_.creditsBook, creditsBook_)) {
+            creditsBookSaid_.clear();
+        } else if (creditsBookSaid_ != options_.creditsBook) {
+            creditsBookSaid_ = options_.creditsBook;
+            std::fprintf(stderr, "nexus-server: credits: cannot write %s: an account out of credits is not remembered "
+                         "across a restart until it can be written\n", options_.creditsBook.c_str());
+        }
+    }
+    for (auto& [sid, slot] : slots_) {
+        Output out = slot.sup.creditsAvailable(account, now);
+        const bool any = !out.effects.empty() || out.durable || !out.commands.empty() || out.taken != 0;
+        if (any) {
+            if (!run(sid, std::move(out), now, false, changed)) return false;
+        } else if (hub_ != nullptr && showOpen(sid, slot) && changed != nullptr) {
+            *changed = true;
+        }
+    }
+    return true;
 }
 
 std::map<std::string, std::string> Drivers::unreachable() const {
@@ -1973,10 +2335,12 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
         if (hub_ != nullptr) {
             // Other AIs' messages written to the driver are delivered; ones that wait when its start failed met a
             // failed wake (Hub::busWritten, Hub::busWakeFailed; models/BusMail.tla Open, WakeFail).
-            for (const std::string& text : o.busWritten) {
-                hub_->busWritten(id, text);
-            }
             const Supervisor& sup = slots_.at(id).sup;
+            if (!hub_->busWritten(id, o.busIds)) {
+                log(id, "the store did not take a message's delivered mark");
+                return false;
+            }
+            if (o.friendNotesAt) hub_->friendNotesGiven(id, *o.friendNotesAt);
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
             if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {
@@ -2051,12 +2415,16 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 more.push_back(t.sup.exited("could not be started: " + why, now));
                 return;
             }
+            if (options_.sessionStarted) options_.sessionStarted(sessionHarness(id));
             log(id, "driver " + std::to_string(proc->pid) + " started: " + c.argv[0]);
+            if (hub_ != nullptr && t.sup.state().nextTurn > 1) hub_->noteDriverRestart(id);
             t.proc = std::move(proc);
             return;
         }
         case Command::Kind::Write:
             if (p != nullptr) {
+                // Its harness is alive to tell the AI of the jobs that finished so far: endJobs names only later ones.
+                p->finished.clear();
                 p->pending += c.line;
                 if (holding_) {
                     held_.push_back(Held{p->pid, 0});
@@ -2163,7 +2531,31 @@ void Drivers::flushInput(Process& p, Millis now) {
 }
 
 // Up to `limit` bytes of the driver's output, as messages to its supervisor.
-void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit) {
+std::string Drivers::releaseEndedWork(sync::SessionId id, Output& out, const std::string& number,
+                                      std::string& why) {
+    std::uint64_t notice = 0;
+    const bool valid = !number.empty() && number.size() <= 19 && number[0] != '0' &&
+        number.find_first_not_of("0123456789") == std::string::npos;
+    if (valid) notice = std::stoull(number);
+    const std::string ai = aiOf(id);
+    std::string answer;
+    for (auto& [sid, slot] : slots_) {
+        if (notice == 0 || aiOf(sid) != ai) continue;
+        std::vector<std::string> carried;
+        Output o = slot.sup.releaseEndedWork(notice, carried);
+        if (sid == id) append(out, std::move(o));
+        else if (!carried.empty()) releasedElsewhere_.emplace_back(sid, std::move(o));
+        if (carried.empty()) continue;
+        answer += std::string(answer.empty() ? "" : "\n") + "Released ended-work-" + number + ", conversation " +
+                  std::to_string(sid) + ". What it said, now off your ledger:";
+        for (const auto& line : carried) answer += "\n- " + line;
+    }
+    if (answer.empty())
+        why = "No notice ended-work-" + number + " of yours waits. nexus_own list shows what does.";
+    return answer;
+}
+
+void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit, bool* changed) {
     Process& p = *t.proc;
     std::vector<driver::DriverReader::Item> items;
     char buffer[16 * 1024];
@@ -2195,6 +2587,26 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         }
         const Phase before = t.sup.phase();
         const bool talking = before == Phase::Idle || before == Phase::Working || before == Phase::Stopping;
+        // A nexus tool called from the open turn is its model's answer: progress, so the credits are back (Supervisor::
+        // progressed), told to the hub before this call is answered, so a `who` it asks sees it (rough edge 21).
+        const std::uint64_t called = std::visit([](const auto& m) -> std::uint64_t {
+            using M = std::decay_t<decltype(m)>;
+            if constexpr (std::is_same_v<M, driver::BusQuery> || std::is_same_v<M, driver::BusSend> ||
+                          std::is_same_v<M, driver::LedgerQuery> || std::is_same_v<M, driver::House> ||
+                          std::is_same_v<M, driver::MailCall> || std::is_same_v<M, driver::BskyCall>)
+                return m.turn;
+            else
+                return 0;
+        }, *item.message);
+        if (called != 0 && called == t.sup.state().openTurn && t.sup.credits().out) {
+            Output progress = t.sup.progressed(called, now);
+            if (hub_ && progress.answeredOn) {
+                // As serve's own merge does: what the hub changed is said, so the pass sends the windows the new state.
+                if (hub_->reportAnswered(id, *progress.answeredOn) && changed != nullptr) *changed = true;
+                if (hub_->setCredits(id, t.sup.credits()) && changed != nullptr) *changed = true;
+            }
+            append(out, std::move(progress));
+        }
         if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
             const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
                 query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
@@ -2211,7 +2623,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                     // sub-agents too.
                     result = hub_->busStatus(id, query->action, t.sup.held(now));
                     // `who`: an AI idle with a wake of its own pending is waiting, until its time (docs/notes.md).
-                    if (query->action == "who" && notes_) {
+                    if (query->action == "who" && noteBook() != nullptr) {
                         std::string shown;
                         std::size_t at = 0;
                         while (at <= result.size()) {
@@ -2250,10 +2662,21 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             // The AI's nexus_own or nexus_duty, from a live turn, as a bus-send is taken (docs/coming-back.md).
             std::string why;
             std::string answer;
+            static constexpr std::string_view kEndedWork = "ended-work-";
             if (p.nativeBus && hub_ && t.sup.takesBusSend(ask->turn) && ask->nonce.size() == 32 &&
+                    ask->nonce.find_first_not_of("0123456789abcdef") == std::string::npos && ask->action == "release" &&
+                    ask->id.starts_with(kEndedWork)) {
+                // A notice of ended work, by the id nexus_own list printed (rough edge 25, 2026-12-08): released through
+                // the supervisor that keeps it, its lines in the answer (models/EndedWork.tla Release).
+                answer = releaseEndedWork(id, out, ask->id.substr(kEndedWork.size()), why);
+                if (!answer.empty()) showWaiting(aiOf(id), changed);
+            } else if (p.nativeBus && hub_ && t.sup.takesBusSend(ask->turn) && ask->nonce.size() == 32 &&
                     ask->nonce.find_first_not_of("0123456789abcdef") == std::string::npos) {
                 answer = hub_->ledgerAsk(id, sync::Hub::LedgerAsk{ask->action, ask->id, ask->what, ask->until,
                                                                   ask->howToStop, ask->state, ask->note}, why);
+                if (!answer.empty() && (ask->action == "declare" || ask->action == "release")) {
+                    showWaiting(aiOf(id), changed);
+                }
             } else {
                 why = "Ask from a live nexus session, after its last turn and not while it is being stopped.";
             }
@@ -2272,11 +2695,108 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
-            const bool ok = options_.house && t.sup.takesBusSend(house->turn) && house->nonce.size() == 32 &&
-                house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            const driver::BusResult r = ok ? options_.house(id, aiOf(id), p.harness, *house) :
-                driver::BusResult{house->nonce, {}, "Use the house from a live nexus session on a server that keeps it."};
+            // nexus_ui, nexus_version and nexus_discord ride the same line (actions "ui", "version", "discord").
+            const bool ui = house->action == "ui";
+            const bool version = house->action == "version";
+            const bool discord = house->action == "discord";
+            const bool served = discord ? bool(options_.discord) : version ? bool(options_.version) : ui ? bool(options_.ui) : bool(options_.house);
+            const bool ok = served && t.sup.takesBusSend(house->turn) &&
+                house->nonce.size() == 32 && house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            if (!ok) {
+                const driver::BusResult r{house->nonce, {},
+                    discord ? "Use nexus_discord from a live nexus session on a server that offers it." :
+                    version ? "Use nexus_version from a live nexus session on a server that offers it." :
+                    ui ? "Use nexus_ui from a live nexus session on a server that offers it." :
+                    "Use the house from a live nexus session on a server that keeps it."};
+                tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
+                continue;
+            }
+            if (discord) {
+                const bool already = std::any_of(fileJobs_.begin(), fileJobs_.end(), [&](const FileJob& j) {
+                    return j.id == id && j.nonce == house->nonce;
+                });
+                if (already) continue;
+                struct DiscordPending {
+                    std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
+                    driver::BusResult result;
+                };
+                auto pending = std::make_shared<DiscordPending>();
+                auto fn = options_.discord;
+                std::string ai = aiOf(id);
+                driver::House req = *house;
+                startFileJob(id, house->nonce,
+                    [pending, fn = std::move(fn), ai = std::move(ai), req = std::move(req)]() {
+                        pending->result = fn(ai, req);
+                        if (pending->result.receipt.empty() && pending->result.error.empty()) {
+                            pending->result.error = "Discord request returned no result.";
+                        }
+                        pending->done->store(true);
+                    },
+                    pending->done,
+                    [pending](std::string* why) {
+                        *why = pending->result.error;
+                        return pending->result.receipt;
+                    });
+                continue;
+            }
+            const driver::BusResult r = version ? options_.version(*house) :
+                ui ? options_.ui(aiOf(id), *house) :
+                options_.house(id, aiOf(id), p.harness, *house);
             tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
+            continue;
+        }
+        if (const auto* mail = std::get_if<driver::MailCall>(&*item.message)) {
+            const bool validNonce = mail->nonce.size() == 32 &&
+                mail->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            if (!options_.mail || !t.sup.takesBusSend(mail->turn) || !validNonce) {
+                tell(p, driver::encode(driver::BusResult{mail->nonce, {},
+                    "Use nexus_mail from a live nexus session on a server that offers it."}).line, now);
+                continue;
+            }
+            auto work = options_.mail(aiOf(id), sessionAdmin(id), *mail);
+            if (const auto* immediate = std::get_if<driver::BusResult>(&work)) {
+                tell(p, driver::encode(*immediate).line, now);
+                continue;
+            }
+            auto job = std::get<std::function<driver::BusResult()>>(std::move(work));
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            auto reply = std::make_shared<driver::BusResult>();
+            startFileJob(id, mail->nonce, [job = std::move(job), reply, done] {
+                *reply = job();
+                done->store(true);
+            }, done, [reply](std::string* why) {
+                if (!reply->error.empty()) *why = reply->error;
+                else if (reply->receipt.empty()) *why = "Mox mail request failed.";
+                return reply->receipt;
+            });
+            continue;
+        }
+        if (const auto* bsky = std::get_if<driver::BskyCall>(&*item.message)) {
+            const bool validNonce = bsky->nonce.size() == 32 &&
+                bsky->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            if (!options_.bsky || !t.sup.takesBusSend(bsky->turn) || !validNonce) {
+                tell(p, driver::encode(driver::BusResult{bsky->nonce, {},
+                    "Use nexus_bsky from a live nexus session on a server that offers it."}).line, now);
+                continue;
+            }
+            auto prepared = options_.bsky(aiOf(id), sessionAdmin(id), *bsky);
+            if (auto* immediate = std::get_if<driver::BusResult>(&prepared)) {
+                tell(p, driver::encode(driver::BusResult{bsky->nonce, immediate->receipt, immediate->error}).line, now);
+                continue;
+            }
+            auto jobFn = std::get<std::function<driver::BusResult()>>(std::move(prepared));
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            auto result = std::make_shared<driver::BusResult>();
+            startFileJob(id, bsky->nonce, [jobFn = std::move(jobFn), result, done] {
+                *result = jobFn();
+                done->store(true);
+            }, done, [result](std::string* why) {
+                if (!result->error.empty()) {
+                    *why = result->error;
+                    return std::string();
+                }
+                return result->receipt;
+            });
             continue;
         }
         if (options_.turnEnded) {
@@ -2329,6 +2849,11 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
+            if (options_.ui) info.features.push_back("ui");
+            if (options_.version) info.features.push_back("version");
+            if (options_.discord) info.features.push_back("discord");
+            if (options_.mail) info.features.push_back("mail");
+            if (options_.bsky) info.features.push_back("bsky");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;
@@ -2364,7 +2889,8 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
     if (asker == nullptr || hub_ == nullptr || hub_->accounts() == nullptr) return {};
     const std::string& who = asker->info.aiName;
     if (!adminOf(asker->info))
-        return "Only an AI with fleet admin (\"admin\": true in ais.json, and not limited) can start another AI's driver. "
+        return "Only an AI with fleet admin (\"admin\": true in ais.json and not limited, or the primary conversation "
+               "with the drivers file's primary-admin) can start another AI's driver. "
                "Ask the person, or an AI that has it (nexus_bus_status who shows each AI's seat).";
     if (!hub_->accounts()->aiNamed(name))
         return "No AI named " + name + " is in this nexus. nexus_bus_status who lists them.";
@@ -2399,6 +2925,15 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
                 (account.empty() ? std::string() : ", or to run `nexus-server config sign-in " + account + "`") +
                 ". nexus started nothing and asked for no login.");
             log(sid, who + " asked nexus to start " + name + "'s driver again: not started, " + whose + " needs a sign-in");
+            continue;
+        }
+        if (const std::string zero = hub_->zeroQuotaWindow(s->info.account, s->info.harness, s->info.model);
+                !zero.empty()) {
+            const std::string whose = s->info.account.empty() ? name + "'s harness" : name + "'s account " + s->info.account;
+            say(sid, whose + " has 0% credits left (" + zero + "), so " + name +
+                " was not started: switch its account or wait for its credits to reset.");
+            log(sid, who + " asked nexus to start " + name + "'s driver again: not started, " + whose +
+                " has 0% credits left (" + zero + ")");
             continue;
         }
         if (!sup.adminStartable()) {
@@ -2528,6 +3063,7 @@ bool Drivers::serve(Millis now, bool* changed) {
     };
     std::vector<Report> reports;
     std::vector<sync::SessionId> modelLimits;   // a model limit just committed: the server may switch the model
+    std::set<std::string> answeredAccounts;
     // The drivers' trees, looked at every kJobRefreshMs while they run; the ended drivers' processes past their grace.
     if (now >= nextLook_ && alive()) {
         nextLook_ = now + kJobRefreshMs;
@@ -2541,7 +3077,7 @@ bool Drivers::serve(Millis now, bool* changed) {
             if (!holding_) {
                 flushInput(*t.proc, now);
             }
-            readSome(id, t, out, now, kReadChunk);
+            readSome(id, t, out, now, kReadChunk, changed);
         }
         if (t.proc) {
             collect(id, t, out, now);
@@ -2565,12 +3101,17 @@ bool Drivers::serve(Millis now, bool* changed) {
             // below, which never moves a session to an account known to be out (sync/credit_checks.h).
             if (hub_->reportLimit(out.account, out.limitResetAt) && changed != nullptr) *changed = true;
         }
-        if (hub_ && out.answeredOn && hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
+        if (hub_ && out.answeredOn) {
+            if (hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
+            if (!out.answeredOn->empty()) answeredAccounts.insert(*out.answeredOn);
+        }
         if (hub_) {
             for (const auto& g : out.goals)
                 if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
         }
         out.goals.clear();
+        if (hub_ && out.harnessName && hub_->harnessNamed(id, *out.harnessName) && changed != nullptr) *changed = true;
+        out.harnessName.reset();
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;
@@ -2595,6 +3136,11 @@ bool Drivers::serve(Millis now, bool* changed) {
         } else if (showOpen(id, t) && changed != nullptr) {
             *changed = true;    // text that only grew changes nothing durable: it shows as the open entry
         }
+    }
+    for (auto& [sid, o] : std::exchange(releasedElsewhere_, {}))
+        if (slots_.contains(sid) && !run(sid, std::move(o), now, false, changed)) return false;
+    for (const std::string& account : answeredAccounts) {
+        if (!accountCreditsAvailable(account, now, changed)) return false;
     }
     // What the drivers said of their accounts, once every slot is served: the hub's sign-in state, and a session
     // whose account reached its usage limit moved to its AI's next signed-in account (a rotation changes the
@@ -2685,7 +3231,7 @@ bool Drivers::serve(Millis now, bool* changed) {
     }
     mail_.clear();
     if (!serveWakes(changed)) return false;
-    serveFileJobs(now);
+    serveFileJobs(now, changed);
     // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.
     for (const BusRelay::Answer& a : relay_.answers()) {
         auto sender = slots_.find(a.session);
@@ -2701,8 +3247,10 @@ bool Drivers::serve(Millis now, bool* changed) {
             break;
         }
         std::string refused;
-        const bool asked = hub_->askSecret(sync::SecretAsker{a.id, a.ask.ask, aiOf(a.id)}, a.ask.account,
-                                           a.ask.what, a.ask.why, &refused);
+        const bool asked = a.ask.vault
+            ? hub_->askVaultSecret(sync::SecretAsker{a.id, a.ask.ask, aiOf(a.id)}, a.ask.what, &refused)
+            : hub_->askSecret(sync::SecretAsker{a.id, a.ask.ask, aiOf(a.id)}, a.ask.account,
+                              a.ask.what, a.ask.why, &refused);
         if (changed != nullptr) {
             *changed = true;
         }
@@ -2893,7 +3441,8 @@ void Drivers::startFileJob(sync::SessionId id, const std::string& nonce, std::fu
     else fileWorkers_.push_back(std::async(std::launch::async, std::move(work)));
 }
 
-void Drivers::serveFileJobs(Millis now) {
+void Drivers::serveFileJobs(Millis now, bool* changed) {
+    std::vector<std::string> doneAIs;
     for (auto job = fileJobs_.begin(); job != fileJobs_.end();) {
         if (!job->done->load()) {
             ++job;
@@ -2905,8 +3454,10 @@ void Drivers::serveFileJobs(Millis now) {
         if (const auto it = slots_.find(job->id); it != slots_.end() && it->second.proc && it->second.proc->pid == job->pid)
             tell(*it->second.proc, driver::encode(driver::BusResult{job->nonce, answer, answer.empty() && why.empty() ?
                 "The board's files could not be handled." : why}).line, now);
+        if (const std::string ai = aiOf(job->id); !ai.empty()) doneAIs.push_back(ai);
         job = fileJobs_.erase(job);
     }
+    for (const std::string& ai : doneAIs) showWaiting(ai, changed);
     std::erase_if(fileWorkers_, [](std::future<void>& f) {
         return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     });
@@ -2923,17 +3474,45 @@ bool Drivers::serveWakes(bool* changed) {
     }
     const std::uint64_t now = wallNow();
     if (notes_ == nullptr || now == 0 || notes_->notes().wakes.empty()) return true;
-    for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
-        // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
-        // not starting; the hub checks the stored turn and what else holds a message back.
-        // A wake an AI set for itself goes back to the session it was set in (Hub::wakeSession).
-        const sync::SessionId session = hub_->wakeSession(w.to, w.author == w.to ? w.session : 0);
-        const auto it = slots_.find(session);
-        const bool running = session != 0 && it != slots_.end() && it->second.proc;
-        if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
-        // From another AI, to one that takes no wakes from others: only while a driver of its own runs (it is up for
-        // something else), never by starting one.
-        if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
+    // What a delivery of `ws` (one wake, or a batch of overdue ones) came to, for each of them.
+    const auto settle = [&](const std::vector<sync::Wake>& ws, sync::Hub::NoteDelivery r, const std::string& why,
+                            sync::SessionId session) {
+        for (const sync::Wake& w : ws) {
+            // Refused for a cause that may pass (no AIs list held, a drivers-file problem, a config reload under way,
+            // the store): kept as it is, timer or not, and tried again a minute on; said once in the log.
+            if (r == sync::Hub::NoteDelivery::Refused) {
+                if (!wakeRetry_.contains(w.id))
+                    log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered now (" +
+                        why + "); kept, and tried again each minute");
+                wakeRetry_[w.id] = now + kWakeRetryMs;
+                continue;
+            }
+            wakeRetry_.erase(w.id);
+            // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed
+            // times are this one delivery, never a burst; models/RepeatWakes.tla). Gone (its recipient is no longer an
+            // AI of this nexus): it goes, timer or not, and its author, another AI still here, is told once by a note
+            // from nexus put in its place in the same write (sync::dropWakeGone).
+            if (r == sync::Hub::NoteDelivery::Delivered) {
+                log(session, "wake " + w.id + " from " + w.author + " delivered to " + w.to +
+                    (ws.size() > 1 ? " (overdue, one of " + std::to_string(ws.size()) + " in one turn)" : ""));
+                sync::wakeDelivered(notes_->notes(), w.id, now);
+            } else {
+                const bool tell = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(w.author) != nullptr;
+                const std::string notice = sync::dropWakeGone(notes_->notes(), w.id, now, tell, nullptr);
+                log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " dropped (" + why + ")" +
+                    (notice.empty() ? std::string() : "; its author is told by " + notice));
+            }
+        }
+        if (r == sync::Hub::NoteDelivery::Refused) return;
+        std::string failed;
+        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
+        // timer: moves it on).
+        if (!notes_->save(&failed)) log(session, "notes: " + failed);
+        for (const sync::Wake& w : ws) showWaiting(w.author, changed);
+        if (changed) *changed = true;
+    };
+    // One wake, as it always came.
+    const auto deliverOne = [&](const sync::Wake& w, sync::SessionId session) {
         std::string why;
         const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
                                                   : "Timer, due " + sync::utcTime(w.due) + ", every " +
@@ -2943,30 +3522,80 @@ bool Drivers::serveWakes(bool* changed) {
         const auto r = hub_->deliverNote(w.to, sync::deliveryId(w), w.author, display, sync::wakePrompt(w), &why,
                                          w.session);
         if (hub_->failed()) return false;
-        if (r == sync::Hub::NoteDelivery::NotNow) continue;
-        log(session, r == sync::Hub::NoteDelivery::Delivered ?
-            "wake " + w.id + " from " + w.author + " delivered to " + w.to :
-            "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered (" + why + "); dropped");
-        // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed times
-        // are this one delivery, never a burst; models/RepeatWakes.tla). Refused (its recipient gone): it goes, timer
-        // or not.
-        if (r == sync::Hub::NoteDelivery::Delivered) sync::wakeDelivered(notes_->notes(), w.id, now);
-        else sync::removeWake(notes_->notes(), w.id);
-        std::string failed;
-        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
-        // timer: moves it on).
-        if (!notes_->save(&failed)) log(session, "notes: " + failed);
-        showWaiting(w.author, changed);
-        if (changed) *changed = true;
+        if (r != sync::Hub::NoteDelivery::NotNow) settle({w}, r, why, session);
+        return true;
+    };
+    // The overdue ones (sync::overdue), by the session each goes to: two or more go together, in one turn.
+    std::map<std::pair<std::string, sync::SessionId>, std::vector<sync::Wake>> overdue;
+    for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
+        if (const auto retry = wakeRetry_.find(w.id); retry != wakeRetry_.end() && now < retry->second) continue;
+        // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
+        // not starting; the hub checks the stored turn and what else holds a message back.
+        // A wake an AI set for itself goes back to the session it was set in (Hub::wakeSession).
+        const sync::SessionId session = hub_->wakeSession(w.to, w.author == w.to ? w.session : 0);
+        const auto it = slots_.find(session);
+        const bool running = session != 0 && it != slots_.end() && it->second.proc;
+        if (running && (it->second.sup.phase() == Phase::Starting || it->second.sup.state().openTurn != 0)) continue;
+        // From another AI, to one that takes no wakes from others: only while a driver of its own runs (it is up for
+        // something else), never by starting one.
+        if (w.author != w.to && w.author != sync::kNexusAuthor && options_.wakesFromOthers &&
+                !options_.wakesFromOthers(w.to) && !running)
+            continue;
+        if (session != 0 && sync::overdue(w, now)) {
+            overdue[{w.to, session}].push_back(w);
+            continue;
+        }
+        if (!deliverOne(w, session)) return false;
+    }
+    for (auto& [where, all] : overdue) {
+        const sync::SessionId session = where.second;
+        // Each already given (a crash came between its delivery and the notes' write) goes now, as one would alone.
+        std::vector<sync::Wake> ws;
+        for (sync::Wake& w : all) {
+            if (hub_->noteReceipted(session, sync::deliveryId(w))) settle({w}, sync::Hub::NoteDelivery::Delivered, {}, session);
+            else ws.push_back(std::move(w));
+        }
+        if (ws.empty()) continue;
+        if (ws.size() == 1) {
+            if (!deliverOne(ws.front(), session)) return false;
+            continue;
+        }
+        // The batch, earliest first (dueWakes' order), as many as fit the hub's text limit; the rest go in a turn after.
+        const std::size_t limit = hub_->limits().text;
+        while (ws.size() > 1 && (ws.size() > sync::kMaxOverdueBatch ||
+                                 sync::overduePrompt(ws, now).size() > limit ||
+                                 sync::overdueDisplay(ws, now).size() + 1 + std::string_view(sync::kNexusAuthor).size() >
+                                     limit))
+            ws.pop_back();
+        if (ws.size() == 1) {
+            if (!deliverOne(ws.front(), session)) return false;
+            continue;
+        }
+        // From one author, as that author's; from several, as nexus's (each envelope inside still names its own).
+        const bool one = std::all_of(ws.begin(), ws.end(), [&](const sync::Wake& w) { return w.author == ws[0].author; });
+        const std::string author = one ? ws[0].author : std::string(sync::kNexusAuthor);
+        std::string why;
+        const auto r = hub_->deliverNote(where.first, sync::batchId(ws), author, sync::overdueDisplay(ws, now),
+                                         sync::overduePrompt(ws, now), &why, session);
+        if (hub_->failed()) return false;
+        if (r != sync::Hub::NoteDelivery::NotNow) settle(ws, r, why, session);
     }
     return true;
 }
 
 void Drivers::showWaiting(const std::string& ai, bool* changed) {
-    if (hub_ == nullptr) return;
-    for (auto& [id, t] : slots_) {
+    if (hub_ == nullptr || ai.empty()) return;
+    for (const sync::SessionId id : store_.ids()) {
         if (aiOf(id) != ai) continue;
-        if (showOpen(id, t) && changed) *changed = true;
+        const auto before = hub_->state().find(id);
+        const std::optional<sync::Activity> prev = before ? std::optional(before->activity) : std::nullopt;
+        if (const auto it = slots_.find(id); it != slots_.end()) {
+            if (showOpen(id, it->second) && changed) *changed = true;
+        } else {
+            (void)showResolved(id, resolve(id));
+            const auto after = hub_->state().find(id);
+            if (changed && after && (!prev || after->activity != *prev)) *changed = true;
+        }
     }
 }
 
@@ -2995,7 +3624,7 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         }
         return answer;
     };
-    if (a == "scheduled") return sync::scheduledText(notes, ai);
+    if (a == "scheduled") return sync::scheduledText(notes, ai, id);
     if (a == "cancel") {
         if (!sync::cancelWake(notes, ai, q.id, why)) return std::string();
         std::string answer = kept("Cancelled " + q.id + ".");
@@ -3022,19 +3651,19 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         }
         if (q.attach.size() > sync::kMaxFilesPerNote)
             return refuse("A note carries at most " + std::to_string(sync::kMaxFilesPerNote) + " files.");
-        // Where files may come from: the scope the wall's image code uses, with the temporary directory added.
+        // Where files may come from: the scope the wall's image code uses (the AI's work directory), with the AI's own
+        // temporary directory (ownTemp) added: never /tmp or this server's TMPDIR, which hold other AIs' own.
         ImageScope scope;
         std::string scopeWhy;
         if (!fileScope(id, &scope, &scopeWhy)) return refuse("Your work directory is not known, so no file is attached.");
-        scope.roots.push_back("/tmp");
-        if (const char* tmp = std::getenv("TMPDIR"); tmp != nullptr && tmp[0] == '/') scope.roots.push_back(tmp);
+        if (const std::string own = ownTemp(scope.roots[0]); !own.empty()) scope.roots.push_back(own);
         auto staged = std::make_shared<NoteStore::Staged>();
         if (!book->check(q.attach, scope, staged.get(), why)) return std::string();
         // Refused now, before any copying, if the note could not be posted (the caps, the limits); posted for good
         // when its files are in.
         sync::Notes trial = notes;
         if (sync::postNote(trial, ai, to, q.text, staged->files, now, toIsAI, why).empty()) return std::string();
-        const std::string incoming = ".incoming-" + q.nonce;
+        const std::string incoming = ".incoming-" + std::to_string(++nextNoteStage_);
         auto done = std::make_shared<std::atomic<bool>>(false);
         auto failed = std::make_shared<std::string>();
         startFileJob(id, q.nonce, [book, staged, incoming, failed, done] {
@@ -3075,15 +3704,29 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         const std::string name = a == "board save" ? q.name : std::string();
         const bool save = a == "board save";
         // The taking: one step on the loop, after the copy, so that of two takers exactly one wins (models/Notes.tla
-        // OneTaker) and the other's copies are taken back.
-        const auto take = [this, id, ai, noteId = q.id](const std::string& files, const std::vector<std::string>& copied,
-                                                        const std::string& work, std::string* w) {
+        // OneTaker) and the other's copies are taken back through the pinned directory descriptor.
+        const auto take = [this, id, ai, noteId = q.id](
+                              const std::string& files, const std::vector<std::string>& copied,
+                              NoteStore::PinnedDir* workDir,
+                              const std::vector<std::pair<std::uint64_t, std::uint64_t>>& inodes, std::string* w) {
             NoteStore* store = noteBook();
             sync::Notes& ns = store->notes();
             const sync::Notes was = ns;
             const auto undo = [&] {
-                std::error_code ec;
-                for (const std::string& f : copied) std::filesystem::remove(std::filesystem::path(work) / f, ec);
+                if (workDir != nullptr && workDir->fd >= 0) {
+                    for (std::size_t i = 0; i < copied.size(); ++i) {
+                        if (i < inodes.size()) {
+                            struct stat st{};
+                            if (::fstatat(workDir->fd, copied[i].c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+                                S_ISLNK(st.st_mode) ||
+                                static_cast<std::uint64_t>(st.st_dev) != inodes[i].first ||
+                                static_cast<std::uint64_t>(st.st_ino) != inodes[i].second)
+                                continue;
+                        }
+                        ::unlinkat(workDir->fd, copied[i].c_str(), 0);
+                    }
+                    workDir->reset();
+                }
                 return std::string();
             };
             const std::uint64_t at = wallNow();
@@ -3095,11 +3738,12 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
                 *w = "Nothing changed: the notes could not be saved (" + unsaved + ").";
                 return undo();
             }
+            if (workDir != nullptr) workDir->reset();
             store->removeFiles(noteId);
             log(id, "note " + noteId + " taken by " + ai);
             return "Took " + noteId + " off the board" + files + ".";
         };
-        if (note.files.empty() && !save) return take("", {}, "", why);
+        if (note.files.empty() && !save) return take("", {}, nullptr, {}, why);
         ImageScope scope;
         std::string scopeWhy;
         if (!fileScope(id, &scope, &scopeWhy))
@@ -3107,20 +3751,27 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         const std::string work = scope.roots[0];
         auto done = std::make_shared<std::atomic<bool>>(false);
         auto copied = std::make_shared<std::vector<std::string>>();
+        auto workDir = std::make_shared<NoteStore::PinnedDir>();
+        auto inodes = std::make_shared<std::vector<std::pair<std::uint64_t, std::uint64_t>>>();
         auto failed = std::make_shared<std::string>();
-        startFileJob(id, q.nonce, [book, note, name, scope, copied, failed, done] {
+        startFileJob(id, q.nonce, [book, note, name, scope, copied, workDir, inodes, failed, done] {
             std::string w;
-            if (!book->copyOut(note, name, scope, copied.get(), &w)) *failed = w.empty() ? "nothing was copied" : w;
+            if (!book->copyOut(note, name, scope, copied.get(), &w, workDir.get(), inodes.get()))
+                *failed = w.empty() ? "nothing was copied" : w;
             done->store(true);
-        }, done, [save, take, copied, failed, work](std::string* w) {
+        }, done, [save, take, copied, workDir, inodes, failed, work](std::string* w) {
             if (!failed->empty()) {
+                workDir->reset();
                 *w = *failed;
                 return std::string();
             }
             const std::string files = copied->empty() ? std::string() :
                 " (" + std::to_string(copied->size()) + " file(s) copied into " + work + ")";
-            if (save) return "Saved" + files + ".";
-            return take(files, *copied, work, w);
+            if (save) {
+                workDir->reset();
+                return "Saved" + files + ".";
+            }
+            return take(files, *copied, workDir.get(), *inodes, w);
         });
         *later = true;
         return std::string();

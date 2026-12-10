@@ -20,6 +20,50 @@ pub mod ui_layer;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;
 
+// The window's verdict on the client bundle it last read, beside the bundle (docs/ui-configuration.md, "Changing the UI
+// live"): `{"bundle": stamp, "applied": bool, "why": text}`. The window writes it when it takes an edit or refuses one;
+// `nexus-policy apply client` reads it for the bundle it wrote, so whoever made the edit gets the window's reason back
+// (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try again.").
+pub const VERDICT_FILE: &str = "policy.verdict.json";
+
+// A bundle's stamp in a verdict: FNV-1a over its bytes, 16 hex digits. Names the bytes, never a secret.
+pub fn stamp(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+// The verdict in `dir` for the bundle stamped `stamp`: Some((applied, why)) once the window has said, None while the
+// file is absent, unreadable or about another bundle.
+pub fn verdict_for(dir: &Path, stamp: &str) -> Option<(bool, String)> {
+    verdict_in(&std::fs::read(dir.join(VERDICT_FILE)).ok()?, stamp)
+}
+
+// The same, from the file's text.
+fn verdict_in(text: &[u8], stamp: &str) -> Option<(bool, String)> {
+    let v: Value = serde_json::from_slice(text).ok()?;
+    if v.get("bundle")?.as_str()? != stamp {
+        return None;
+    }
+    Some((v.get("applied")?.as_bool()?, v.get("why").and_then(Value::as_str).unwrap_or("").to_owned()))
+}
+
+fn verdict_text(stamp: &str, applied: bool, why: &str) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&json!({"bundle": stamp, "applied": applied, "why": why}))?)
+}
+
+// Writes the verdict on the bundle stamped `stamp` into `dir`, whole or not at all (a rename).
+fn write_verdict(dir: &Path, stamp: &str, applied: bool, why: &str) -> Result<()> {
+    let text = verdict_text(stamp, applied, why)?;
+    let tmp = dir.join(format!("{VERDICT_FILE}.tmp"));
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, dir.join(VERDICT_FILE)).with_context(|| format!("renaming {}", tmp.display()))?;
+    Ok(())
+}
+
 // policy/rules/config.json, built in beside the modules (build.rs watches ../rules).
 pub(crate) const SHIPPED_CONFIG: &str = include_str!("../../rules/config.json");
 
@@ -382,6 +426,10 @@ pub struct Host {
     previous: Option<(Option<Vec<u8>>, Program)>,
     watch: Option<Watch>,
     generation: u64,
+    // The bundle's path (watch, adopt), and the stamps of the bundles of `active` and `previous`, for the verdict.
+    path: Option<String>,
+    stamp: Option<String>,
+    previous_stamp: Option<String>,
 }
 
 // What the window's policy reader last read: the bundle, the Nova AI directory beside it, and the person's
@@ -430,7 +478,7 @@ impl Reader {
 struct Watch {
     stop: mpsc::Sender<()>,
     thread: Option<JoinHandle<()>>,
-    pending: Arc<Mutex<Option<Program>>>,
+    pending: Arc<Mutex<Option<(Program, Option<String>)>>>,
 }
 
 impl Drop for Watch {
@@ -518,6 +566,8 @@ impl Host {
         }
         let side = self.side.clone();
         let initial = self.active.as_ref().unwrap().0.clone();
+        self.path = Some(path.clone());
+        self.stamp = initial.as_deref().map(stamp);
         // nova-config friend watch writes nova-friends.json: its name, so the word stays only at this boundary.
         let directory_path = Path::new(&path).with_file_name("nova-friends.json");
         let directory_path = directory_path
@@ -557,10 +607,11 @@ impl Host {
                             read_revision(&directory_path)?,
                             read_revision(&layer_path)?,
                         );
+                        let read = now.0.as_deref().map(stamp);
                         if let Some(program) = reader.read(now, |(bytes, directory, layer)| {
                             compile_inputs(bytes, &side, directory.as_deref(), layer.as_deref())
                         })? {
-                            *publish.lock().unwrap() = Some(program);
+                            *publish.lock().unwrap() = Some((program, read));
                         }
                         Ok(())
                     })();
@@ -584,9 +635,10 @@ impl Host {
     fn refresh(&mut self) -> u64 {
         if let Some(watch) = &self.watch
             && let Ok(mut pending) = watch.pending.try_lock()
-            && let Some(program) = pending.take()
+            && let Some((program, read)) = pending.take()
         {
             self.previous = self.active.replace((None, program));
+            self.previous_stamp = std::mem::replace(&mut self.stamp, read);
             self.generation += 1;
         }
         self.generation
@@ -603,8 +655,13 @@ impl Host {
                 Path::new(path).with_file_name(ui_layer::LAYER_FILE).to_str().context("invalid layer path")?,
             )?,
         };
-        let program = compile_inputs(&read_revision(path)?, &self.side, None, layer.as_deref())?;
+        let bytes = read_revision(path)?;
+        let program = compile_inputs(&bytes, &self.side, None, layer.as_deref())?;
         self.previous = self.active.replace((None, program));
+        self.previous_stamp = std::mem::replace(&mut self.stamp, bytes.as_deref().map(stamp));
+        if !path.is_empty() {
+            self.path = Some(path.to_owned());
+        }
         self.generation += 1;
         Ok(self.generation)
     }
@@ -615,10 +672,21 @@ impl Host {
         match self.previous.take() {
             Some(previous) => {
                 self.active = Some(previous);
+                self.stamp = self.previous_stamp.take();
                 true
             }
             None => false,
         }
+    }
+
+    // The window's verdict on the program in use (its bundle read from `path`): taken, or refused and why. Written
+    // beside the bundle for `nexus-policy apply` (VERDICT_FILE); nothing when there is no bundle (the packaged rules).
+    fn verdict(&self, applied: bool, why: &str) -> Result<()> {
+        if let (Some(path), Some(stamp)) = (&self.path, &self.stamp) {
+            let dir = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            write_verdict(dir, stamp, applied, why)?;
+        }
+        Ok(())
     }
 
     fn decide(&mut self, path: &str, event: &str, context: Value) -> Result<String> {
@@ -645,6 +713,9 @@ pub unsafe extern "C" fn nexus_star_open_v1(
             previous: None,
             watch: None,
             generation: 0,
+            path: None,
+            stamp: None,
+            previous_stamp: None,
         })
     })
     .unwrap_or_else(|_| Err(anyhow!("policy compiler panicked")));
@@ -693,6 +764,19 @@ pub unsafe extern "C" fn nexus_star_adopt_v1(
             unsafe { *err = message(format!("{e:#}")) };
             0
         }
+    }
+}
+
+// The window's verdict on the program in use, written beside its bundle (Host::verdict); null, or why it could not be.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nexus_star_verdict_v1(p: *mut Host, applied: bool, why: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<()> {
+        let host = unsafe { p.as_ref() }.context("no policy host")?;
+        host.verdict(applied, unsafe { arg(why) }?)
+    })();
+    match result {
+        Ok(()) => std::ptr::null_mut(),
+        Err(e) => message(format!("{e:#}")),
     }
 }
 
@@ -933,6 +1017,24 @@ mod tests {
         assert!(reader.read(with_directory.clone(), compile(&mut calls)).unwrap().is_some());
         assert!(reader.read(with_directory, compile(&mut calls)).unwrap().is_none());
         assert_eq!(calls, 1);
+    }
+
+    // A refused edit's reason reaches whoever applied it (nexus-policy apply client): the verdict the window writes is
+    // read back for that bundle's stamp alone, a taken one says so, and another bundle's verdict is no answer.
+    #[test]
+    fn a_verdict_is_read_back_for_its_own_bundle() {
+        let bad = stamp(b"{\"bad\":1}");
+        let good = stamp(b"{\"good\":1}");
+        assert_ne!(bad, good);
+        assert_eq!(bad.len(), 16);
+        let refused = verdict_text(&bad, false, "transcript_style.scanner_motion must be \"ease\" or \"linear\"").unwrap();
+        assert_eq!(
+            verdict_in(&refused, &bad),
+            Some((false, "transcript_style.scanner_motion must be \"ease\" or \"linear\"".to_owned()))
+        );
+        assert_eq!(verdict_in(&refused, &good), None);
+        assert_eq!(verdict_in(&verdict_text(&good, true, "").unwrap(), &good), Some((true, String::new())));
+        assert_eq!(verdict_in(b"not json", &good), None);
     }
 
     // The person's customization layer is read with the bundle: a change to it alone is compiled and adopted.

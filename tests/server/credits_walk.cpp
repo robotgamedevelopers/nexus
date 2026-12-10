@@ -148,7 +148,7 @@ struct Layer : sync::Responder {
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
-         waitSentFault = false, forgetFault = false;
+         waitSentFault = false, forgetFault = false, tryingFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-modelkept") == 0) modelKeptFault = true;
         else if (std::strcmp(argv[i], "--faulty-waitsent") == 0) waitSentFault = true;
         else if (std::strcmp(argv[i], "--faulty-forget") == 0) forgetFault = true;
+        else if (std::strcmp(argv[i], "--faulty-trying") == 0) tryingFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
@@ -180,6 +181,12 @@ int main(int argc, char** argv) {
         return 2;
     }
     Rng rng{seed};
+    // Separate stream for mid-turn progress (Text/Tool/ChildAgents) so existing seeds and --faulty walks keep their
+    // exact event sequences while exercising ProgressWith and mid-turn re-exhaustion.
+    Rng progressRng{seed ^ 0x517CC1B727220A95ull};
+    // Which of a turn's answers is a nexus tool called from it rather than its text (its own stream, so the walks of
+    // the seeds above keep their steps).
+    Rng calledRng{seed ^ 0x2545F4914F6CDD1Dull};
     Millis now = 1000;
     Output o;
     std::string account = "first";
@@ -293,16 +300,30 @@ int main(int argc, char** argv) {
         const sync::Activity a = sup->shownActivity();
         return a == sync::Activity::Busy || a == sync::Activity::Working;
     };
+    const auto cursorState = [&] {
+        const sync::Credits shown = blind ? sup->credits() : sentCredits();
+        const sync::Activity a = sup->shownActivity();
+        const CursorState base = sync::cursorFrom(sync::LinkPhase::Connected, 0, &a);
+        // --faulty-trying: the rule before 2026-12-06, hiding the blue working cursor while an out-of-credits turn tried.
+        if (tryingFault && (sup->credits().out || (!blind && hub->creditChecks().shownRaw(sid).has_value())) &&
+            (base == CursorState::Busy || base == CursorState::Working)) {
+            return CursorState::None;
+        }
+        return sync::withCredits(base, shown);
+    };
     const auto look = [&] {
         // --faulty-blind: the window before the check, which knew only the supervisor's own bubble.
         const sync::Credits shown = blind ? sup->credits() : sentCredits();
         // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
-        if (red && shown.out)
+        if (red && (shown.out || (running() && sup->credits().out)))
             return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
                 ? std::string("redpulse") : std::string("red");
-        const sync::Activity a = sup->shownActivity();
-        return std::string(lookName(cursorLook(sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &a),
-            shown))));
+        return std::string(lookName(cursorLook(cursorState())));
+    };
+    const auto bubbleShown = [&] {
+        if (tryingFault) return sup->credits().out || (!blind && hub->creditChecks().shownRaw(sid).has_value());
+        const sync::Credits shown = blind ? sup->credits() : sentCredits();
+        return sync::showsOutOfCredits(cursorState(), shown);
     };
     const auto resetName = [&](std::uint64_t at) { return at == 0 ? "none" : at * 1000 > gWall ? "ahead" : "past"; };
     // The account the bubble names, and the one whose limit holds starting: "none", or a name the spec does not know
@@ -315,8 +336,8 @@ int main(int argc, char** argv) {
         if (!sup->held()) return std::string("none");
         return sup->credits().out ? sup->credits().account : std::string("stray");
     };
-    // What the hub knows, watches, draws and has in flight (OutOfCredits' known, kreset, fresh, watch, shownOn,
-    // flying), as it holds them: nothing here is checked against the time but the names "ahead" and "past".
+    // What the hub knows, watches, draws and has in flight, and the accounts a /usage waits on (OutOfCredits' known,
+    // kreset, fresh, watch, shownOn, flying, asking), as it holds them: nothing here is checked against the time but the names "ahead" and "past".
     const auto hubRecord = [&] {
         const sync::CreditChecks& c = hub->creditChecks();
         const auto verdict = [&](const char* name) {
@@ -347,7 +368,8 @@ int main(int argc, char** argv) {
           << "\"], fresh |-> " << setOf([&](const char* name) { return c.fresh(name, gWall); })
           << ", watch |-> \"" << (watch.empty() ? "none" : watch) << "\", shownOn |-> \""
           << (shown ? shown->account : "none") << "\", shownReset |-> \"" << (shown ? resetName(shown->resetAt) : "none")
-          << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); });
+          << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); })
+          << ", asking |-> " << setOf([&](const char* name) { return hub->usageWaiting().contains(name); });
         return r.str();
     };
     // A bus message Drivers refused while held: it stays in its inbox and is tried again (OutOfCredits' due, with a
@@ -362,7 +384,7 @@ int main(int argc, char** argv) {
           << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", reset |-> \""
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
-          << look() << "\"" << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
+          << look() << "\", shown |-> " << flag(bubbleShown()) << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
           << flag(sup->state().modelLimitPending) << ", modelOut |-> " << modelOut << ", waits |-> "
           << flag(sup->throttleHeld()) << ", due |-> " << flag(busDue || sup->wakeHeld()) << "]";
         return r.str();
@@ -416,11 +438,13 @@ int main(int argc, char** argv) {
     int keptAcross = 0;         // restarts that carried the credits over by the book (Config::outAtStart)
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
-        busDelivered = 0;
+        busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0, calledCleared = 0;
+    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
+        blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
-        const bool wasOut = sup->credits().out;
+        bool wasOut = sup->credits().out;
         switch (rng.below(21)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
@@ -431,6 +455,27 @@ int main(int argc, char** argv) {
                 break;
             case 2:
                 if (open != 0) {
+                    if ((!anyFaultEarly || stays) &&
+                        (progressRng.below(2) == 0 || (wasOut && midTurnCleared == 0))) {
+                        const std::size_t how = progressRng.below(3);
+                        // A nexus tool called from the open turn (a bus send or query, the ledger, the house), as
+                        // Drivers passes it (Supervisor::progressed): no transcript line, and progress all the same,
+                        // the only progress an Antigravity turn shows the server (rough edge 21).
+                        const bool called = (wasOut && calledCleared == 0) || (how == 0 && calledRng.below(2) == 0);
+                        if (called) take(sup->progressed(open, now), wasOut);
+                        else if (how == 0) take(sup->message(Text{open, "ok"}, now), wasOut);
+                        else if (how == 1) take(sup->message(Tool{open, "Bash", "ls"}, now), wasOut);
+                        else take(sup->message(ChildAgents{1, {"worker"}}, now), wasOut);
+                        if (wasOut && !sup->credits().out) ++midTurnCleared;
+                        if (called && wasOut && !sup->credits().out) ++calledCleared;
+                        if (!stays) bubbles = sup->credits().out ? 1 : 0;
+                        if (!sup->credits().out) givenAt = 0;
+                        pass();
+                        trace.push_back(record());
+                        if (stays && (bubbles > 0) != sup->credits().out) break;
+                        wasOut = sup->credits().out;
+                        if (how == 2 && !called) take(sup->message(ChildAgents{0}, now), wasOut);
+                    }
                     take(sup->message(Done{open, Outcome::Ok, std::nullopt, std::nullopt}, now), wasOut);
                     ++answers;
                     // --faulty-stays: the window before it kept the bubble once the credits were back.
@@ -445,6 +490,22 @@ int main(int argc, char** argv) {
                 break;
             case 4: case 5:
                 if (open != 0) {
+                    if (!anyFaultEarly && progressRng.below(4) == 0) {
+                        const bool text = progressRng.below(2) == 0;
+                        // The first time out: the step is a nexus tool called from the turn (Supervisor::progressed).
+                        const bool called = wasOut && calledCleared == 0;
+                        if (called) take(sup->progressed(open, now), wasOut);
+                        else if (text) take(sup->message(Text{open, "step 1"}, now), wasOut);
+                        else take(sup->message(Tool{open, "Bash", "ls"}, now), wasOut);
+                        if (wasOut && !sup->credits().out) ++midTurnCleared;
+                        if (called && !sup->credits().out) ++calledCleared;
+                        bubbles = sup->credits().out ? 1 : 0;
+                        if (!sup->credits().out) givenAt = 0;
+                        pass();
+                        trace.push_back(record());
+                        wasOut = sup->credits().out;
+                        ++midTurnRelimited;
+                    }
                     // The account's usage limit, sometimes with when it resets; no account can take the work, so the
                     // drivers' rotation finds none and says so (Drivers: rotationExhausted).
                     // The reset time, when given, is ahead of the clock or (rarely) already passed.
@@ -518,15 +579,27 @@ int main(int argc, char** argv) {
                     ++resets;
                     // --faulty-reset: the hub that never looked at the reset times.
                     if (!resetFault) hub->creditsTick();
-                    // The server's next pass, as its own step: a wake kept through the wait goes now.
-                    if (sup->wakeHeld() && !sup->creditsHeld() && free() && rng.below(2) == 0) {
+                    // The server's next pass, as its own step: a wake or limit recovery kept through the wait goes now,
+                    // or a limit hold on starting lifts.
+                    if (!sup->creditsHeld() && sup->state().openTurn == 0 && !sup->state().modelLimitPending &&
+                        sup->phase() != Phase::Starting &&
+                        (sup->wakeHeld() || sup->limitWake() || sup->held() || !sup->state().waiting.empty())) {
                         pass();
                         trace.push_back(record());
+                        const bool keptWake = sup->wakeHeld();
                         take(sup->tick(now), wasOut);
                         ++keptTicks;
-                        if (sup->state().openTurn != 0) ++wakesDelivered;
+                        if (keptWake && !sup->wakeHeld() && sup->state().openTurn != 0) ++wakesDelivered;
                         settle();
                     }
+                } else if (sup->state().openTurn == 0 && !sup->state().modelLimitPending &&
+                           sup->phase() != Phase::Starting &&
+                           (sup->wakeHeld() || sup->limitWake() || sup->held() || !sup->state().waiting.empty())) {
+                    const bool keptWake = sup->wakeHeld();
+                    take(sup->tick(now), wasOut);
+                    ++keptTicks;
+                    if (keptWake && !sup->wakeHeld() && sup->state().openTurn != 0) ++wakesDelivered;
+                    settle();
                 }
                 break;
             case 9: case 10: case 11:
@@ -577,6 +650,16 @@ int main(int argc, char** argv) {
                     else if (kind == 6) reading = sync::UsageReading{100, -1, 3, true, gWall / 1000 + 500};
                     const bool wasShown = hub->creditChecks().shownRaw(sid).has_value();
                     hub->usageLooked(name, reading);
+                    if (!blind && hub->creditChecks().known(name).verdict == sync::CreditVerdict::Available) {
+                        const bool keptWake = sup->wakeHeld();
+                        take(sup->creditsAvailable(name, now), wasOut);
+                        settle();
+                        if (keptWake && !sup->wakeHeld() && sup->state().openTurn != 0) ++wakesDelivered;
+                        if (!sup->credits().out) {
+                            bubbles = 0;
+                            givenAt = 0;
+                        }
+                    }
                     // --faulty-stale: a result kept per session and applied when it lands, to whatever account the
                     // session is on by then.
                     if (staleFault && name != account && kind < 3) hub->reportLimit(account, reading->resetAt);
@@ -731,7 +814,7 @@ int main(int argc, char** argv) {
                     // The person stops the work a model limit holds.
                     take(sup->stop(now), wasOut);
                     ++heldStops;
-                } else if (idle() && rng.below(3) == 0) {
+                } else if (idle() && rng.below(3) == 0 && !(sup->limitWake() && !sup->outHeld())) {
                     heldRestarts += sup->state().modelLimitPending;
                     const sync::DriverState durable = sup->state();
                     // The credits book as Drivers keeps it (server/credits_book.h): out with a reset time puts the
@@ -780,7 +863,7 @@ int main(int argc, char** argv) {
         << (switchFault ? ", faulty-switch" : "") << (staleFault ? ", faulty-stale" : "")
         << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "")
         << (modelOutFault ? ", faulty-modelout" : "") << (modelKeptFault ? ", faulty-modelkept" : "")
-        << (waitSentFault ? ", faulty-waitsent" : "") << ".\n";
+        << (waitSentFault ? ", faulty-waitsent" : "") << (tryingFault ? ", faulty-trying" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
@@ -799,7 +882,7 @@ int main(int argc, char** argv) {
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
     const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
-        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault;
+        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
         throttles, waitTries, wakesKept, wakesDelivered, keptTicks, busDelivered);
@@ -814,11 +897,16 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
-          modelOutFault || modelKeptFault || waitSentFault || forgetFault) &&
+          modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the check at a switch\n");
+        return 1;
+    }
+    if (!anyFault && steps >= 500 && (midTurnCleared == 0 || midTurnRelimited == 0 || calledCleared == 0)) {
+        std::fprintf(stderr, "credits_walk: the walk reached too little mid-turn progress (cleared %d, relimited %d, by "
+            "a nexus tool call %d)\n", midTurnCleared, midTurnRelimited, calledCleared);
         return 1;
     }
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset

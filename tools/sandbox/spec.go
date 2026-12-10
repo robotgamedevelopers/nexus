@@ -26,6 +26,7 @@ func refuse(reason, format string, a ...any) refusal {
 type spec struct {
 	reads, writes, netAllow, passEnv []string
 	denies                           []string // --deny: never reachable, even inside a grant
+	denyWrites                       []string // --deny-write: never writable, even inside a --write grant
 	denySockets                      []string // --deny-sockets: no unix socket in it reachable, even inside a --write
 	execs                            []string // --exec: the only files that run
 	netTCP                           []string // --net-tcp: the only TCP ports connected to, on any host
@@ -40,6 +41,7 @@ type wall struct {
 	reads, writes []string
 	linkSpellings []string // the caller's spelling where it differs from the resolved path
 	denies        []string // --deny, as given (cleaned) and as it resolves: never reachable, even inside a grant
+	denyWrites    []string // --deny-write, as given (cleaned) and as it resolves: never writable, even inside a --write grant
 	denySockets   []string // --deny-sockets, as given (cleaned) and as it resolves: no unix socket reachable there
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
@@ -54,6 +56,28 @@ type wall struct {
 	passEnv       []string // --env names, beyond PATH, HOME, LANG and TERM
 	command       string
 	argv          []string
+}
+
+func resolveNearest(p string) (string, error) {
+	p = filepath.Clean(p)
+	var tail []string
+	cur := p
+	for {
+		if got, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				got = filepath.Join(got, tail[i])
+			}
+			return got, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // build checks s for goos and returns the wall, or every refusal it holds. It creates
@@ -104,6 +128,33 @@ func build(s spec, goos string) (*wall, []refusal) {
 			}
 		}
 	}
+	for _, raw := range s.denyWrites {
+		c := filepath.Clean(raw)
+		switch {
+		case !filepath.IsAbs(raw):
+			bad = append(bad, refuse("bad_deny_write", "--deny-write %q is not an absolute path", raw))
+			continue
+		case c == "/":
+			bad = append(bad, refuse("bad_deny_write", "--deny-write / would deny everything; name the directory to keep read-only"))
+			continue
+		case badPath(goos, c) != "":
+			bad = append(bad, refuse("bad_deny_write", "--deny-write %s %s", c, badPath(goos, c)))
+			continue
+		}
+		forms := []string{c}
+		if got, err := resolveNearest(c); err == nil && got != c {
+			if msg := badPath(goos, got); msg != "" {
+				bad = append(bad, refuse("bad_deny_write", "--deny-write %s resolves to %s (%s)", c, got, msg))
+				continue
+			}
+			forms = append(forms, got)
+		}
+		for _, f := range forms {
+			if !slices.Contains(w.denyWrites, f) {
+				w.denyWrites = append(w.denyWrites, f)
+			}
+		}
+	}
 	for _, raw := range s.denySockets {
 		c := filepath.Clean(raw)
 		switch {
@@ -138,6 +189,10 @@ func build(s spec, goos string) (*wall, []refusal) {
 				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s is inside a --deny directory (%s), which is never reachable", flag, r, strings.Join(w.denies, " ")))
 				continue
 			}
+			if flag == "--write" && (underAny(got, w.denyWrites) || underAny(filepath.Clean(r), w.denyWrites)) {
+				bad = append(bad, refuse("bad_write", "--write %s is inside a --deny-write directory (%s), which is never writable", r, strings.Join(w.denyWrites, " ")))
+				continue
+			}
 			if s.outer != nil && !s.outer.holds(got, outer) {
 				bad = append(bad, refuse("bad_"+strings.TrimPrefix(flag, "--"), "%s %s resolves to %s, outside the wall the caller named (%s)", flag, r, got, map[string]string{"--read": outerReadVariable, "--write": outerWriteVariable}[flag]))
 				continue
@@ -168,6 +223,14 @@ func build(s spec, goos string) (*wall, []refusal) {
 			for _, g := range w.reach(goos) {
 				if d == g || strings.HasPrefix(d, strings.TrimSuffix(g, "/")+"/") {
 					bad = append(bad, refuse("deny_inside", "--deny %s lies inside %s, and Linux cannot keep a directory out of a grant; grant the directories beside it instead", d, g))
+					break
+				}
+			}
+		}
+		for _, d := range w.denyWrites {
+			for _, g := range w.writes {
+				if d == g || strings.HasPrefix(d, strings.TrimSuffix(g, "/")+"/") {
+					bad = append(bad, refuse("deny_inside", "--deny-write %s lies inside %s, and Linux cannot keep a directory out of a --write grant", d, g))
 					break
 				}
 			}

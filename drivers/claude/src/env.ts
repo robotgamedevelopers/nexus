@@ -22,6 +22,8 @@ export function isApiKeyVariable(name: string): boolean {
         || name.startsWith('CLAUDE_CODE_')
         || name === 'CLAUDECODE'
         || name === 'AWS_BEARER_TOKEN_BEDROCK'
+        || name === 'SSH_AUTH_SOCK'
+        || name === 'SSH_AGENT_PID'
         || /^(VERTEX|BEDROCK|FOUNDRY|AZURE_FOUNDRY)_.*(KEY|TOKEN)/.test(name);
 }
 
@@ -58,7 +60,7 @@ export function harnessEnv(scrubbed: Readonly<Record<string, string>>, account: 
  */
 export function isCredentialVariable(name: string): boolean {
     return /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL/i.test(name)
-        || name.startsWith('AWS_') || name === 'SSH_AUTH_SOCK';
+        || name.startsWith('AWS_') || name === 'SSH_AUTH_SOCK' || name === 'SSH_AGENT_PID';
 }
 
 /** `env` without the credential variables (isCredentialVariable), and the names it removed (never their values). */
@@ -117,6 +119,11 @@ function realTmp(): string {
     } catch {
         return '/tmp';
     }
+}
+
+/** Temporary directories a walled Claude session's shell uses (aiTmp, driver TMPDIR, claudeTmpOf). */
+export function brokerTmps(driverTmp: string, ownTmp: string): string[] {
+    return [...new Set([ownTmp, driverTmp, driverTmp ? claudeTmpOf(driverTmp) : ''].filter(Boolean))];
 }
 
 /** Makes `dir` (claudeTmpOf) private to this login, or throws: a directory, not a link, owned by it, mode 0700. */

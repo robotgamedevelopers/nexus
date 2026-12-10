@@ -274,6 +274,7 @@ void test('the check refuses a named memory directory that is not there, and mak
         exists: (p) => p === '/kept/memory',
         executable: () => undefined, readGrant: () => ({ mode: 0o600, text: '' }),
         runVersion: () => Promise.resolve({ status: 0, out: `${kMeasuredClaude} (Claude Code)\n` }),
+        runHelper: () => Promise.resolve({ status: 0, out: '' }),
         tools: () => Promise.resolve([]),
     };
     const find = (): Account => accountOf('/Users/person', 'main');

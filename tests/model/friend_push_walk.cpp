@@ -178,6 +178,7 @@ private:
         const auto activity = ai.working ? sync::Activity::Working : ai.kids ? sync::Activity::Busy : sync::Activity::Idle;
         hub_->setActivity(ai.id, activity, (ai.working ? 1 : 0) + ai.kids);
         hub_->setChildren(ai.id, ai.kids, {});
+        hub_->setTurnOpen(ai.id, ai.working);
     }
 
     void person(const std::string& name, const std::string& text) {
@@ -200,7 +201,7 @@ private:
             const bool joinedLeft = before.second != joined.end() && !nowJoined.contains(name);
             if (!heldLeft && !joinedLeft) continue;
             const Ai& ai = ais_.at(name);
-            if (ai.working || ai.kids) midTurn_ = true;
+            if (ai.working) midTurn_ = true;
             if (heldLeft) {
                 ++heldGiven_;
                 if (now() < before.first->second.first + sync::kCoalesceMs) early_given_ = true;
@@ -229,7 +230,10 @@ private:
             // A steer into the turn that runs: nothing changes, and no note goes in.
             ++steers_;
             const bool lag = fault_ == Fault::MidTurn;
-            if (lag) hub_->setActivity(ai.id, sync::Activity::Idle, 0);
+            if (lag) {
+                hub_->setActivity(ai.id, sync::Activity::Idle, 0);
+                hub_->setTurnOpen(ai.id, false);
+            }
             early_ = fault_ == Fault::Early;
             person(name, "steer");
             early_ = false;

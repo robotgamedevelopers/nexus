@@ -178,3 +178,29 @@ func wallHolds(reads, writes []string, env []string) error {
 	}
 	return check("write", writes, writeRoots)
 }
+
+// cacheWallHolds enforces NEXUS_WALL_DENY unconditionally and NEXUS_WALL_READ/WRITE when set on nexus_go_cache_clean.
+func cacheWallHolds(reads, writes, env []string) error {
+	denies, _ := wallList(env, wallDenyVariable)
+	var denied []string
+	for _, d := range denies {
+		denied = append(denied, d, realPath(d))
+	}
+	for _, g := range append(append([]string(nil), reads...), writes...) {
+		clean := filepath.Clean(g)
+		for _, p := range []string{clean, realPath(clean)} {
+			for _, d := range denied {
+				if p == d || strings.HasPrefix(p, strings.TrimSuffix(d, "/")+"/") {
+					return fmt.Errorf("%s is inside %s, a directory this AI is kept out of", g, d)
+				}
+			}
+		}
+	}
+	if _, okR := wallList(env, wallReadVariable); okR {
+		return wallHolds(reads, writes, env)
+	}
+	if _, okW := wallList(env, wallWriteVariable); okW {
+		return wallHolds(reads, writes, env)
+	}
+	return nil
+}

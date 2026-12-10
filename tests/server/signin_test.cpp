@@ -1390,6 +1390,44 @@ void hub_select_no_card() {
 
 // A provider confirms an account through its own durable receipt. A returned process or another account's
 // completed enrollment cannot sign it in. Choosing an on-use account starts the first flow.
+void codexPickerChecksEnrollment() {
+    store::MemFs fs;
+    Keeper keeper;
+    Server s(fs, keeper, {}, false);
+    auto registry = *s.hub->accounts();
+    registry.accounts.push_back(accounts::Account{"work", "codex"});
+    registry.ais.front().accounts.push_back("work");
+    bool saved = true;
+    s.hub->probeSignInWith([&](const accounts::Account& a) { return a.name == "work" && saved; });
+    s.hub->useAccounts(registry, nullptr);
+    CHECK(s.hub->signedIn().contains("work") && s.hub->state().offers().empty());
+    saved = false;  // removed after the server published its roster
+    sync::Action pick;
+    pick.kind = sync::ActionKind::SetAccount;
+    pick.session = 1;
+    pick.account = "a1";
+    pick.text = "work";
+    pick.num = ++s.num;
+    CHECK(s.hub->apply(pick, nullptr, "picker"));
+    CHECK(s.store.find(1)->info.account == "a1" && s.hub->signIns().live("work"));
+    CHECK(s.hub->state().ais().front().accounts.back().needsSignIn && s.runner.started.empty());
+    sync::Action claim;
+    claim.kind = sync::ActionKind::SignInClaim;
+    claim.session = 1;
+    claim.aiName = "f";
+    claim.account = "work";
+    claim.text = "picker";
+    claim.num = ++s.num;
+    CHECK(s.hub->apply(claim, nullptr, "picker") && s.runner.started.size() == 1);
+    CHECK(s.store.find(1)->info.account == "a1");
+    if (s.runner.started.empty()) return;
+    saved = true;
+    s.hub->signInEnrolled("work", "codex", s.runner.started.front().first);
+    pick.num = ++s.num;
+    CHECK(s.hub->apply(pick, nullptr, "picker") && s.store.find(1)->info.account == "work");
+    CHECK(s.runner.started.size() == 1 && !s.hub->signIns().live("work"));
+}
+
 void hub_slot_enrollment() {
     store::MemFs fs;
     Keeper keeper;
@@ -2653,7 +2691,7 @@ struct Group {
 
 const Group kGroups[] = {
     {"urls", urls}, {"desk", desk}, {"opener", opener}, {"gate", gate}, {"scanner", scanner},
-    {"codecs", codecs}, {"hub", [] { hub(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); hubSignInRefusalsLogOnly(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
+    {"codecs", codecs}, {"hub", [] { hub(); codexPickerChecksEnrollment(); hub_slot_enrollment(); hub_enrolled(); signOut(); }}, {"hub_switch", [] { hubSwitch(); hubEnrolledAs(); hubSignInRefusalsLogOnly(); }}, {"hub_late", hub_late}, {"hub_check_login", hub_check_login}, {"hub_older", hub_older}, {"hub_notice_once", hub_notice_once}, {"hub_own_email", hub_own_email}, {"hub_restart_no_card", hub_restart_no_card}, {"hub_select_no_card", hub_select_no_card}, {"leak", leak}, {"leak_scan", leak_scan},
     {"paste", paste},
 };
 

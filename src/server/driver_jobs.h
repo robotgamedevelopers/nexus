@@ -73,6 +73,21 @@ Tracked stillRunning(const Tracked& targets, const std::vector<ProcRow>& table);
 // ("3 processes: zsh (2), sleep"). Empty for none.
 std::string describeEnded(const Tracked& ended);
 
+// What became of a driver's background work at its end, one line for the AI per process (docs/coming-back.md, "What
+// became of your previous driver's background work"), never more than the evidence says. `before`: the background
+// jobs nexus saw running and then saw gone on a read (Drivers keeps them since its last write to the driver); `after`:
+// the look taken at the end; `plan`: what the end signals (planEnd over `after`); `at`: its time. Each line opens with
+// jobKey ("zsh (pid 102)"):
+//   a target of the plan   "...: nexus asked it to stop at <at> (SIGTERM); outcome unknown" (the sweep's read, later,
+//                          turns it into "ended" only on seeing the same pid and start gone: Drivers::sweep)
+//   a job of `before` gone "...: finished on its own before <at>"
+//   left running           "...: unknown: still running at <at>, left running by nexus (...); check it ..." (it left
+//                          its job's group, or is nexus's own program; none of the driver's own group)
+std::vector<std::string> endedWorkLines(const Tracked& before, const Tracked& after, const EndPlan& plan, pid_t root,
+                                        const std::string& at);
+// "zsh (pid 102)": how a line of endedWorkLines names its process, and how a later line about it finds it.
+std::string jobKey(const ProcRow& r);
+
 // Whether a session holds work a quiet point waits for (Supervisor::holdsWork, Handover.tla Work): an open turn, a
 // driver starting, a background task its driver reports (sub-agents, background shells, monitors: child-agents), or a
 // turn the harness runs of its own (busy). models/DriverEnd.tla QuietMeansNoJobs.

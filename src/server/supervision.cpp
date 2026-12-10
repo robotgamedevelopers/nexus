@@ -2161,7 +2161,7 @@ int command(const std::string& serverDir, const std::string& home, const std::ve
                 return r.exit;
             }
             if (runOpts.clear_stopped_on_start) {
-                const Status cs = clearStoppedMarker(*fs, sdir);
+                const Status cs = noteExplicitStart(*fs, sdir);
                 if (!cs.is_ok() && cs.code() != Status::Code::NotFound) {
                     r.err.push_back(cs.message());
                     r.exit = kExitFailed;

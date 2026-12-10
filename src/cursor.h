@@ -15,7 +15,6 @@ enum class CursorState : std::uint8_t {
     Idle,   // waiting for the person: steady dark blue
     Down,   // the AI is down (its driver crashed, keeps failing to start, or has no login): steady red
     Lost,   // the window has lost the server: a hollow outline, never blue and never the idle square (stale)
-    CreditsCheck, // out of credits, and a turn runs to check whether they are back: no cursor (credits_bubble.h)
 };
 
 // How the window draws each state (view.cpp; docs/policy.md "The state cursor"; models/GreyCursor.tla LookOf). Grey,

@@ -1,10 +1,12 @@
 audit            checks every Linux bench and runner against runner-requirements.tsv, memlock parity and a CI job's first steps; fails by name on a gap
 ci-rules         the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups)
 github-runners   GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them
-health           guards that let a Linux machine get itself out of trouble, a disk report and clean, and a Mac's Go build cache trim (bench, runner and services groups)
+health           guards that let a Linux machine get itself out of trouble, a disk report and clean, a Mac's Go build cache trim, and each machine's last housekeeping run (bench, runner and services groups); rented boxes past due and unattached volumes (control node, read only)
 install          install one nova-tools release, by tag, on the machines named (bench, runner and services groups)
 join             a new machine joins the fleet: its row, its login, the tailnet, the tools a seat needs, its seat
 netwatch         a Linux machine that loses its network or the tailnet recovers by itself, and a hung one resets (bench, runner and services groups)
+nexus-bwrap-apparmor an AppArmor profile for each runner's own nexus bubblewrap, so the token wall's sandbox can make user namespaces on Ubuntu (runner group)
+openssh          a Linux machine's sshd and ssh client moved to a verified OpenSSH build that takes post-quantum user keys (ssh-mldsa44-ed25519), beside the distro's (which stays as the rollback), each machine proven on a second port, then switched on port 22 under a dead-man's switch and proven again
 postgres         the PostgreSQL nova-config keeps the fleet in, on each machine of the services group
 prompt           each login's shell prompt, the networknext relay prompt: the machine's fleet name and kind in cyan, then the directory and # (all machines)
 push-guard       each seat login's git pre-push hook: a push sending a commit an AI made under a guarded person's address is refused (bench, runner and services groups, but nova_push_guard_skip)
@@ -15,5 +17,8 @@ seat             each machine's seat in the secrets store
 secrets-refresh  every machine's copy of the secrets store kept current: pushed by the control node
 services         one supervised unit per service record, on the machine the record names (bench, runner and services groups)
 ssh-names        ssh <machine> by its tailnet name: each login's ssh config and the fleet's host keys from the record, then every machine-to-machine login checked refused and the control node's checked open (all machines; one asleep or away is reported offline)
+sshd             sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids), 256-bit ciphers and keys only, each machine's candidate config checked whole by its own sshd before it is installed, then proven on a fresh connection from the control node under a dead-man's switch and rolled back if it fails (all machines but the control node unless named)
 tailscale        each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet
+trial-assets     what schema's benchmark trial walls read on each bench: the schema-referee tree at a pinned commit, and offline Go module and coursier caches for schema in the login's SDK
+trial-users      one unprivileged trial user per nova-reserve slot on each Linux bench named in trial_users_hosts, which the login runs nova-sandbox as (bench group; -l required)
 windows-runners  a WSL machine held running from boot with its SYSTEM self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners

@@ -78,6 +78,8 @@ bool isSecretWhy(std::string_view why);
 // The longest value a window sends, in bytes. A judgement, not measured: tokens and API keys are under 1 KiB; 16 KiB
 // holds any a provider issues with room to spare, and keeps an action far within what mosh carries.
 constexpr std::size_t kSecretValueBytes = 16 * 1024;
+// The longest value stored in an AI's encrypted account vault (matching tools/secrets maxValue).
+constexpr std::size_t kVaultValueBytes = 64 * 1024;
 
 // The client name under which the store keeps the next request id (SessionStore::applied): a name no window can take
 // (validClientId refuses ':'), so a request id is durable without a change to the store's format.
@@ -129,6 +131,10 @@ constexpr const char* kMalformed = "malformed";
 // or space inside it (the dialog has already cut those at its ends). A paste of a sentence, of two lines or of nothing
 // but spaces is refused at once, "malformed", and asked again, rather than stored and refused later by the harness.
 std::string secretShape(const std::string& what, const SecretValue& value);
+// Whether `name` is a vault environment variable name (^[A-Za-z_][A-Za-z0-9_]{0,127}$).
+bool isVaultSecretName(std::string_view name);
+// Whether `value` has the shape of a vault entry: non-empty single line up to kVaultValueBytes without NUL/CR/LF.
+std::string vaultSecretShape(const std::string& name, const SecretValue& value);
 
 // How often a held value is written again: first 1 s after the write that failed, then twice as long each time, at most
 // a minute. A guess, not a measurement: soon enough that a fixed disk is used within a minute, rare enough that a disk
@@ -195,6 +201,12 @@ public:
     virtual ~SecretKeeper() = default;
     virtual Kept keep(const std::string& account, const std::string& what, const SecretValue& value,
                       std::string* why) = 0;
+    virtual bool supportsVault() const { return false; }
+    virtual Kept keepVault(const std::string& /*ai*/, const std::string& /*account*/,
+                           const std::string& /*name*/, const SecretValue& /*value*/, std::string* why) {
+        if (why != nullptr) *why = "vault storage is unavailable on this server";
+        return Kept::Failed;
+    }
 };
 
 // The state a request is in: open (in the windows' state, waiting for its answer); holding (its value arrived and the
@@ -233,6 +245,9 @@ public:
     // Else it is open until its answer, a cancel, or now + kSecretDeadlineMs.
     SecretEffects ask(std::uint64_t id, const SecretAsker& asker, const std::string& account, const std::string& what,
                       const std::string& why, bool takers, std::uint64_t now);
+    // Like ask(), for storing a named entry in vault/<asker.name>/<account>.
+    SecretEffects askVault(std::uint64_t id, const SecretAsker& asker, const std::string& account,
+                           const std::string& name, const std::string& why, bool takers, std::uint64_t now);
     // An ask refused before any request is made (Hub::askSecret: the asker has one open, or asked too often): busy,
     // with `why` in its session line and log line, and id 0.
     SecretEffects refuseAtOnce(const SecretAsker& asker, const std::string& account, const std::string& what,
@@ -299,19 +314,25 @@ private:
         SecretState state = SecretState::Refused;
         SecretRequest request;
         SecretAsker asker;
+        bool vault = false;
     };
+    SecretEffects openRequest(std::uint64_t id, const SecretAsker& asker, const std::string& account,
+                              const std::string& what, const std::string& why, bool takers, std::uint64_t now,
+                              bool vault);
     void end(std::size_t index, SecretState state, SecretEffects& out);
-    void remember(const SecretRequest& r, SecretState state, const SecretAsker& asker);
+    void remember(const SecretRequest& r, SecretState state, const SecretAsker& asker, bool vault = false);
     bool newest(std::uint64_t id, const std::string& account) const;
     bool newestEnded(std::uint64_t id, const std::string& account) const;
     void write(const SecretRequest& r, const SecretAsker& asker, const SecretValue& value, bool answered, bool first,
-               SecretKeeper& keeper, std::uint64_t now, std::uint64_t backoff, SecretEffects& out);
+               SecretKeeper& keeper, std::uint64_t now, std::uint64_t backoff, SecretEffects& out,
+               bool vault = false);
     std::vector<SecretRequest> open_;               // oldest first
     std::map<std::uint64_t, SecretAsker> askers_;   // each open request's asker (the ask number is not on the wire)
     std::map<std::uint64_t, std::uint64_t> due_;    // each open request's deadline
     std::map<std::uint64_t, Held> held_;            // each held value, by its request's id
     std::map<std::uint64_t, Ended> ended_;          // the most recent requests ended, by id
     std::set<std::uint64_t> captured_;              // the held values nexus captured itself (capture())
+    std::set<std::uint64_t> vault_;                 // open vault entry requests (stored via keepVault)
     bool echoFault_ = false;
     bool oldestFault_ = false;
     std::size_t keptEnded_ = kKeptEnded;

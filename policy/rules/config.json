@@ -7,6 +7,8 @@
     "hover_fill": "#86c5ff",
     "hover_opacity": 0.5,
     "ink": "#ffffff",
+    "join": true,
+    "join_radius": 10,
     "mark": "✓",
     "mark_ink": "#86c5ff",
     "max_width_em": 22,
@@ -19,8 +21,7 @@
   "account_switch_keys": {},
   "model_effort_keys": {"Command+M": "model", "Command+E": "effort"},
   "close_session": {
-    "confirm": "/close confirm",
-    "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open."
+    "confirm": "/close confirm"
   },
   "output_selection_keys": {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"},
   "find_keys": {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"},
@@ -73,9 +74,18 @@
     "tool_answer_bytes": 65536,
     "tool_head_bytes": 8192,
     "tool_spill_file_bytes": 67108864,
-    "tool_spill_keep": 32
+    "tool_spill_keep": 32,
+    "child_stall_ms": 900000
   },
   "harness_updates": {"every_seconds": 86400, "pins": {}},
+  "merge": {
+    "input_bytes": 480000,
+    "ranking": {
+      "claude": {"models": ["*haiku*", "*sonnet*", "*opus*", "*fable*"], "efforts": ["low", "medium", "high", "xhigh", "max"], "variants": ["[1m]"]},
+      "codex": {"models": ["gpt-5*-mini*", "gpt-5*"], "efforts": ["minimal", "low", "medium", "high", "xhigh"]},
+      "grok": {"models": ["grok-4*-fast*", "grok-4*"], "efforts": ["low", "medium", "high", "xhigh"]}
+    }
+  },
   "take_queue": {"join": "\n\n"},
   "notification_quiet_ais": [],
   "hide_when_apps_open": ["com.blacktree.Quicksilver"],
@@ -84,7 +94,7 @@
     "model_unavailable": "{AI}'s {harness} doesn't offer that model, so it keeps the one it had. /model lists the choices.",
     "effort_unavailable": "{AI}'s {harness} doesn't offer that effort level, so it keeps the one it had. /effort lists the choices.",
     "setting_refused": "{harness} didn't recognise that setting, so {AI} keeps the one it had.",
-    "image_not_seen": "{AI} couldn't see the pasted image as a picture and got its file path instead. Paste a smaller image to have it seen.",
+    "image_not_seen": "{AI} couldn't see a pasted image as a picture and got its file path instead. Details says why.",
     "extra_usage": "{AI}'s {harness} account is now using paid extra usage. {AI} carries on."
   },
   "centered_account_menu": true,
@@ -100,6 +110,7 @@
     "selected_opacity": 0.5,
     "selected_radius": 8,
     "selector_width_em": 16,
+    "visible_rows": 10,
     "side_extension": 20,
     "text_size": 34,
     "unselected_weight": 400,
@@ -257,19 +268,20 @@
       "gain": 0.012,
       "to_hz": 1440
     },
-    "tab": {
+    "select": {
       "duration_ms": 42,
       "from_hz": 710,
       "gain": 0.07,
       "to_hz": 510
-    }
+    },
+    "tab": "select"
   },
   "tab_labels": {
     "sprint": "Dashboard"
   },
   "tab_style": {
     "fill": "#000000",
-    "height": 80.8,
+    "height": 52,
     "ink": "#999999",
     "opacity": 1,
     "reserve_width": true,
@@ -278,6 +290,7 @@
     "selected_opacity": 0.5,
     "selected_radius": 8,
     "selected_weight": 700,
+    "tab_height": 42,
     "weight": 400
   },
   "transcript_style": {
@@ -292,6 +305,8 @@
       "done": "Compacted",
       "fill": "#1479b0",
       "ink": "oklch(1 0 0)",
+      "closed_all": "Closed all",
+      "merging": "Merging",
       "outline": "#5cb4ef",
       "running": "Compacting…"
     },
@@ -313,18 +328,23 @@
       "Signed in to ",
       "Signed out of ",
       "The previous harness session belongs to a different account.",
-      "The previous harness session has no recorded account."
+      "The previous harness session has no recorded account.",
+      "This reply arrived while your latest message was still awaiting confirmation.",
+      "Reply from background work that began before your message.",
+      "Reply started before delivery of your latest message was confirmed."
     ],
     "hide_mode": {
       "kinds": ["tool", "bus"],
       "notice_fragments": [],
-      "peer_talk": "fold"
+      "peer_talk": "show"
     },
     "notice_ink": "#ffffff",
     "panel_fill": "#15171b",
     "modal_outline_width": 3,
     "modal_pulse_slowdown": 5,
+    "disconnected_outline_still": true,
     "pending_outline_width": 3,
+    "person_headings": "as_prompt",
     "person_bold": false,
     "person_flash_peak": 1,
     "person_flash_seconds": 0.15,
@@ -414,7 +434,6 @@
     "bubble_max_percent": 66.666667,
     "person_bubble_max_percent": 50,
     "attachment_stamp_size": 72,
-    "attachment_stamp_offset": 14,
     "attachment_stamp_stack": 4,
     "column_inset": 16.8,
     "tool_size": 21.84,
@@ -457,6 +476,10 @@
     "pending_dash_gap": 2,
     "scanner_dim_gain": 0.09,
     "scanner_spread": 0.55,
+    "scanner_share_percent": 66.666667,
+    "table_corner_radius": 8,
+    "table_highlight_radius": 6,
+    "table_highlight_padding": 6,
     "scanner_decay_seconds": 0.35,
     "scanner_glow_radius": 9,
     "scanner_glow_strength": 0.75,
@@ -528,7 +551,8 @@
     "credits_ink": "#ffffff",
     "switch_fill": "#1479b0",
     "switch_outline": "#5cb4ef",
-    "switch_ink": "#ffffff"
+    "switch_ink": "#ffffff",
+    "table_highlight_ink": "#0c0f13"
   },
   "ui_text": {
     "sign_in_action": "Sign in to {account}",
@@ -539,22 +563,20 @@
     "disconnected_label": "Disconnected",
     "prompt_failure": "Prompt application: {reason}",
     "prompt_limit": "draft exceeds the prompt limit",
-    "connect_sign_out": "Connect to the nexus server to sign out.",
+    "connect_sign_out": "Connect to the nexus server to log out.",
     "enable_sign_out": "Enable the sign_out operation in the client prompt policy to use /logout.",
     "combined_message_limit": "The combined message exceeds 32 KB. Shorten the current line before adding it.",
-    "logout_needs_sign_in": "{ai} will ask you to sign in.",
     "account_switch_pending": "{ai} has no accounts on this server, or a switch is on its way.",
     "secret_reveal": "Hold to reveal",
-    "secret_requested_by_app": "asked by nexus",
-    "secret_requested_by": "asked by {asker}",
     "account_title": "Account",
     "sign_in_title": "Sign in",
     "sign_out_title": "Log out",
     "cancel": "Cancel",
-    "logout_confirmation": "Sign {ai} out of {account}? This deletes its saved login.",
-    "logout_failed": "Could not sign out. Your account is unchanged.",
+    "logout_failed": "Could not log out. Your account is unchanged.",
     "session_new_prompt": "Let's begin",
     "session_unnamed": "new session",
+    "load_title": "Load Session",
+    "load_empty": "No archived sessions",
     "no_linked_accounts": "No accounts are linked to this AI.",
     "no_signed_in_account": "{ai} has no signed-in account.",
     "sign_in_another": "Log in to a new account…",
@@ -679,12 +701,15 @@
     "mac_mode": true,
     "notification_sound": true,
     "notification_when_active": true,
-    "session_menu_wrap_sessions": false,
+    "session_menu_wrap_sessions": true,
     "session_menu_follows_tab_step": true,
     "archive_clean_session_without_asking": true,
     "session_menu_repeats": true,
     "prompt_history": true,
-    "prompt_history_repeat": true
+    "prompt_history_repeat": true,
+    "paste_as_quote": true,
+    "paste_link_plain": true,
+    "selector_wrap": true
   },
   "ui_fonts": {
     "ui": "",

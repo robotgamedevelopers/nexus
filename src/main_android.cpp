@@ -48,9 +48,11 @@
 #include "pr/app_android.h"
 #include "pr/app_device.h"
 #include "pr/app_select.h"
+#include "pr/compress_select.h"
 #include "pr/draw_select.h"
 #include "pr/font_set.h"
 #include "pr/gpu_select.h"
+#include "pr/image_select.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
 #include "pr/studio_app.h"
@@ -63,6 +65,7 @@
 #include "android_launch.h"
 #include "board.h"
 #include "client_home.h"
+#include "client_home_keep.h"
 #include "frame_host.h"
 #include "frame_trace.h"
 #include "hitch.h"
@@ -110,7 +113,7 @@ struct SystemUi {
     android::ImeSession ime;        // the input method's editing session
     JavaVM* vm = nullptr;           // for the window's thread to reach NexusActivity.textInput
     jclass activityClass = nullptr; // a global reference to NexusActivity
-    jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean)
+    jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean, boolean)
     jmethodID promptTapped = nullptr; // NexusActivity.promptTapped()
     jmethodID openUrl = nullptr;    // NexusActivity.openUrl(String)
 };
@@ -146,12 +149,13 @@ void JNICALL nativeImeStart(JNIEnv*, jclass) {
 }
 
 std::string utf8Of(JNIEnv* env, jstring s) {
-    std::string out;
-    if (s == nullptr) return out;
-    const char* chars = env->GetStringUTFChars(s, nullptr);
-    if (chars == nullptr) return out;
-    out = chars;
-    env->ReleaseStringUTFChars(s, chars);
+    if (s == nullptr) return {};
+    const jsize length = env->GetStringLength(s);
+    if (length <= 0) return {};
+    const jchar* chars = env->GetStringChars(s, nullptr);
+    if (chars == nullptr) return {};
+    std::string out = android::utf8FromUtf16(chars, std::size_t(length));
+    env->ReleaseStringChars(s, chars);
     return out;
 }
 
@@ -203,7 +207,7 @@ jboolean JNICALL nativeKeyText(JNIEnv*, jclass, jint unicode, jboolean control, 
 
 // The window's text input changed (pr/app_android.h PrAppAndroidTextInputFn), on its thread: the activity puts the soft
 // keyboard up or down (NexusActivity.textInput), on its own thread.
-void textInputChanged(void*, bool editing, PrAppTextInputKind, PrRect) {
+void textInputChanged(void*, bool editing, PrAppTextInputKind kind, PrRect) {
     SystemUi& ui = systemUi();
     if (ui.vm == nullptr || ui.activityClass == nullptr || ui.textInput == nullptr) return;
     JNIEnv* env = nullptr;
@@ -212,7 +216,8 @@ void textInputChanged(void*, bool editing, PrAppTextInputKind, PrRect) {
         std::fprintf(stderr, "nexus: the window's thread could not reach Java: the soft keyboard stays as it is\n");
         return;
     }
-    env->CallStaticVoidMethod(ui.activityClass, ui.textInput, editing ? JNI_TRUE : JNI_FALSE);
+    const jboolean password = kind == PrAppTextInputKind_Password ? JNI_TRUE : JNI_FALSE;
+    env->CallStaticVoidMethod(ui.activityClass, ui.textInput, editing ? JNI_TRUE : JNI_FALSE, password);
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
@@ -269,9 +274,8 @@ bool openUrl(const std::string& url) {
         env->ExceptionClear();
         return false;
     }
-    // A web link is ASCII (UrlOpener drops every other scheme, and a URL's other bytes are percent-encoded), so its
-    // bytes are modified UTF-8 as they are.
-    jstring link = env->NewStringUTF(url.c_str());
+    const std::vector<uint16_t> utf16 = android::utf16FromUtf8(url);
+    jstring link = env->NewString(utf16.data(), jsize(utf16.size()));
     const jboolean took = link != nullptr ? env->CallStaticBooleanMethod(activityClass, method, link) : JNI_FALSE;
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->PopLocalFrame(nullptr);
@@ -362,51 +366,59 @@ bool intentExtras(ANativeActivity* activity, std::vector<android::Extra>* out, s
     };
     if (ok) {
         jclass activityClass = env->GetObjectClass(activity->clazz);
-        jmethodID getIntent = env->GetMethodID(activityClass, "getIntent", "()Landroid/content/Intent;");
-        jobject intent = getIntent != nullptr ? env->CallObjectMethod(activity->clazz, getIntent) : nullptr;
-        ok = !threw("Activity.getIntent") && getIntent != nullptr;
-        jobject bundle = nullptr;
-        if (ok && intent != nullptr) {
-            jclass intentClass = env->GetObjectClass(intent);
-            jmethodID getExtras = env->GetMethodID(intentClass, "getExtras", "()Landroid/os/Bundle;");
-            bundle = getExtras != nullptr ? env->CallObjectMethod(intent, getExtras) : nullptr;
-            ok = !threw("Intent.getExtras") && getExtras != nullptr;
-        }
-        if (ok && bundle != nullptr) {
-            jclass bundleClass = env->GetObjectClass(bundle);
-            jclass setClass = env->FindClass("java/util/Set");
-            jclass stringClass = env->FindClass("java/lang/String");
-            jmethodID keySet = env->GetMethodID(bundleClass, "keySet", "()Ljava/util/Set;");
-            jmethodID get = env->GetMethodID(bundleClass, "get", "(Ljava/lang/String;)Ljava/lang/Object;");
-            jmethodID toArray = env->GetMethodID(setClass, "toArray", "()[Ljava/lang/Object;");
-            jmethodID valueOf = env->GetStaticMethodID(stringClass, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
-            ok = !threw("looking up Bundle's methods") && keySet && get && toArray && valueOf;
-            jobjectArray keys = nullptr;
+        // Only honor Intent launch extras (server-command, server, ssh-port, state, lost) in debuggable builds.
+        jmethodID getAppInfo = env->GetMethodID(activityClass, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+        jobject appInfo = getAppInfo != nullptr ? env->CallObjectMethod(activity->clazz, getAppInfo) : nullptr;
+        ok = !threw("Context.getApplicationInfo") && getAppInfo != nullptr;
+        bool debuggable = false;
+        if (ok && appInfo != nullptr) {
+            jclass appInfoClass = env->GetObjectClass(appInfo);
+            jfieldID flagsField = env->GetFieldID(appInfoClass, "flags", "I");
+            jfieldID flagDebuggableField = env->GetStaticFieldID(appInfoClass, "FLAG_DEBUGGABLE", "I");
+            ok = !threw("ApplicationInfo.flags") && flagsField != nullptr && flagDebuggableField != nullptr;
             if (ok) {
-                jobject set = env->CallObjectMethod(bundle, keySet);
-                keys = set != nullptr ? static_cast<jobjectArray>(env->CallObjectMethod(set, toArray)) : nullptr;
-                ok = !threw("Bundle.keySet");
+                const jint flags = env->GetIntField(appInfo, flagsField);
+                const jint flagDebuggable = env->GetStaticIntField(appInfoClass, flagDebuggableField);
+                debuggable = (flags & flagDebuggable) != 0;
             }
-            const jsize count = ok && keys != nullptr ? env->GetArrayLength(keys) : 0;
-            const auto text = [&](jstring s) {
-                std::string t;
-                if (s == nullptr) return t;
-                const char* chars = env->GetStringUTFChars(s, nullptr);
-                if (chars != nullptr) {
-                    t = chars;
-                    env->ReleaseStringUTFChars(s, chars);
+        }
+        if (ok && debuggable) {
+            jmethodID getIntent = env->GetMethodID(activityClass, "getIntent", "()Landroid/content/Intent;");
+            jobject intent = getIntent != nullptr ? env->CallObjectMethod(activity->clazz, getIntent) : nullptr;
+            ok = !threw("Activity.getIntent") && getIntent != nullptr;
+            jobject bundle = nullptr;
+            if (ok && intent != nullptr) {
+                jclass intentClass = env->GetObjectClass(intent);
+                jmethodID getExtras = env->GetMethodID(intentClass, "getExtras", "()Landroid/os/Bundle;");
+                bundle = getExtras != nullptr ? env->CallObjectMethod(intent, getExtras) : nullptr;
+                ok = !threw("Intent.getExtras") && getExtras != nullptr;
+            }
+            if (ok && bundle != nullptr) {
+                jclass bundleClass = env->GetObjectClass(bundle);
+                jclass setClass = env->FindClass("java/util/Set");
+                jclass stringClass = env->FindClass("java/lang/String");
+                jmethodID keySet = env->GetMethodID(bundleClass, "keySet", "()Ljava/util/Set;");
+                jmethodID get = env->GetMethodID(bundleClass, "get", "(Ljava/lang/String;)Ljava/lang/Object;");
+                jmethodID toArray = env->GetMethodID(setClass, "toArray", "()[Ljava/lang/Object;");
+                jmethodID valueOf = env->GetStaticMethodID(stringClass, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
+                ok = !threw("looking up Bundle's methods") && keySet && get && toArray && valueOf;
+                jobjectArray keys = nullptr;
+                if (ok) {
+                    jobject set = env->CallObjectMethod(bundle, keySet);
+                    keys = set != nullptr ? static_cast<jobjectArray>(env->CallObjectMethod(set, toArray)) : nullptr;
+                    ok = !threw("Bundle.keySet");
                 }
-                return t;
-            };
-            for (jsize i = 0; ok && i < count; ++i) {
-                auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
-                jobject value = env->CallObjectMethod(bundle, get, key);
-                auto shown = static_cast<jstring>(env->CallStaticObjectMethod(stringClass, valueOf, value));
-                ok = !threw("Bundle.get");
-                if (ok) out->push_back({text(key), text(shown)});
-                env->DeleteLocalRef(key);
-                env->DeleteLocalRef(value);
-                env->DeleteLocalRef(shown);
+                const jsize count = ok && keys != nullptr ? env->GetArrayLength(keys) : 0;
+                for (jsize i = 0; ok && i < count; ++i) {
+                    auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+                    jobject value = env->CallObjectMethod(bundle, get, key);
+                    auto shown = static_cast<jstring>(env->CallStaticObjectMethod(stringClass, valueOf, value));
+                    ok = !threw("Bundle.get");
+                    if (ok) out->push_back({utf8Of(env, key), utf8Of(env, shown)});
+                    env->DeleteLocalRef(key);
+                    env->DeleteLocalRef(value);
+                    env->DeleteLocalRef(shown);
+                }
             }
         }
         env->PopLocalFrame(nullptr);
@@ -451,10 +463,12 @@ struct App {
     float keyboardRoom = 0;                 // px of content above the on-screen keyboard this frame; 0: none covers it
     bool framed = false;                    // a frame has begun: the first is said in the log
     TouchPan pan;
-    PromptTap promptTap;            // a tap on the prompt brings the soft keyboard (soft_keyboard.h)                           // a finger's drag as the pan iOS makes of it (touch_pan.h)
+    PromptTap promptTap;                    // a tap on the prompt brings the soft keyboard (soft_keyboard.h)
     std::vector<PrAppEvent> panned;         // the events the pan gives in place of one
     HitchDetector hitch{HitchClock{[](void*) { return prTimeMonotonicMilliseconds(); }, nullptr},
         HitchLog{[](void*, const char* line) { std::fprintf(stderr, "%s\n", line); }, nullptr}};
+    // What the window keeps in its client home (client_home_keep.h), the server's part once the server is known.
+    ClientHome homeKept;
 };
 
 // The server the window asks for when nothing names one (server_choice.h), kept in its home's server.txt: as on iOS
@@ -516,12 +530,16 @@ App& appOf(void* context) {
     return *static_cast<App*>(context);
 }
 
-// The app's own events (PrStudioAppDesc::event): the local clock's timer.
-void appEvent(void* context, PrStudioApp*, const PrAppEvent* e) {
+// The app's own events (PrStudioAppDesc::event): the local clock's timer, and the app's lifecycle: leaving the
+// foreground, every AI tab's held message and draft is saved and every waiting write made, as the system may end the
+// app without another frame (as iOS's, main_ios.cpp).
+void appEvent(void* context, PrStudioApp* app, const PrAppEvent* e) {
     App& a = appOf(context);
     if (e->kind == PrAppEventKind_Timer && e->tag == 5) {
         if (updateLocalCalendar(a.view.calendar) && a.window) prAppWindowRequestFrame(prStudioWindowAppWindow(a.window));
     }
+    if (e->kind == PrAppEventKind_LifecycleChanged && prAppLifecycle(prStudioAppApp(app)) != PrAppLifecycle_Active)
+        a.homeKept.keepNow(a.host);
 }
 
 bool open(void* context, PrStudioWindow* window) {
@@ -567,6 +585,7 @@ bool open(void* context, PrStudioWindow* window) {
 
 void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     App& a = appOf(context);
+    a.homeKept.keepNow(a.host);
     systemUiWindow(nullptr);
     a.frameTrace.flush();
     a.window = nullptr;
@@ -642,11 +661,20 @@ void watchPromptTap(App& a, PrStudioWindow* window, const PrAppEvent& e) {
     bool inPrompt = false;
     if (e.kind == PrAppEventKind_PointerDown) {
         PrLayoutTree* tree = prUiTree(prStudioWindowUi(window));
-        const PrLayoutNode box = a.view.promptBox;
-        if (box != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, box)) {
+        const PrVec2 p = e.pointer.position;
+        const auto hit = [&](PrLayoutNode box) {
+            if (box == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, box)) return false;
             const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, box, PrLayoutCoordinates_Viewport));
-            const PrVec2 p = e.pointer.position;
-            inPrompt = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+            return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        };
+        inPrompt = hit(a.view.promptBox);
+        if (!inPrompt) {
+            for (const PrLayoutNode field : a.view.textFields) {
+                if (hit(field)) {
+                    inPrompt = true;
+                    break;
+                }
+            }
         }
     }
     if (a.promptTap.event(e, inPrompt)) promptTapped();
@@ -706,82 +734,20 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
     }
 }
 
-// The client home's files, as the iOS app keeps them (main_ios.cpp keepHome): the applied client policy, the AIs'
-// saved order, the tab layout, the selected tab, the text scale and hide mode.
+// The client home's files: the applied client policy, the frame trace, and what every window keeps
+// (client_home_keep.h: the AIs' saved order, the tab layout, the selected tab, the text scale, hide mode, and once the
+// server is known its kept drafts and held messages), as iOS's (main_ios.cpp keepHome).
 void keepHome(App& a, const std::string& home) {
     static StoreWriter writer;
-    static TabOrderStore order;
-    static TabOrderStore selection;
-    static TabOrderStore scale;
-    static TabOrderStore hideStore;
-    static TabOrderStore layoutStore;
     if (home.empty()) return;
     const auto traceStore = writer.wrap(frameTraceStore(home + "/performance.jsonl"));
     a.frameTrace.write = [traceStore](const std::string& batch) { std::string why; traceStore.write(batch, &why); };
     a.view.application->watch(home + "/policy.bundle.json");
-    order = writer.wrap(fileTabOrderStore());
-    selection = writer.wrap(fileSelectedTabStore());
-    scale = writer.wrap(fileTextScaleStore());
-    hideStore = writer.wrap(fileHideModeStore());
-    layoutStore = writer.wrap(fileLayoutStore());
-    std::string warning;
-    std::vector<std::string> savedOrder = loadTabOrderNames(order, &warning);
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-
-    SavedLayout savedLayout;
-    bool haveLayout = false;
-    bool layoutReadable = true;
-    std::string text, error;
-    if (layoutStore.read(&text, &error)) {
-        haveLayout = parseLayout(text, &savedLayout);
-        if (!haveLayout) error = "unrecognized or malformed layout";
-    }
-    if (!error.empty()) {
-        layoutReadable = false;
-        std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
-            layoutStore.where.c_str(), error.c_str());
-    }
-    a.host.layout = TabLayout(std::move(savedLayout));
-    a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
-    a.view.restoreTabLayout = [&a] {
-        if (!a.view.windowApp.layoutGeneration) return;
-        a.host.groupPolicyReady = true;
-        a.host.restoreLayout();
-    };
-
-    SavedTab savedTab;
-    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
-    if (!haveLayout) {
-        warning.clear();
-        savedTab = loadSavedTab(selection, &warning, &savedSelection);
-        if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    }
-    const bool waitForSaved = savedTab.kind == TabKind::AI;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(), {});
-    if (savedSelection && !waitForSaved) a.host.strip.personSelected();
-    a.view.moved = [&a] {
-        if (!a.host.strip.taken()) return;
-        std::string why;
-        if (!saveTabOrder(order, *a.model, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
-    a.host.keep = true;
-    a.host.selectionStore = &selection;
-    a.view.selected = [&a] { a.host.personSelected(); };
-    warning.clear();
-    a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(),
-        a.view.windowApp.surface.ui.stepsUp(), &warning, a.view.windowApp.surface.ui.defaultSteps(true));
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    a.view.scaled = [&a] {
-        std::string why;
-        if (!saveTextScale(scale, a.look.textSteps, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
-    warning.clear();
-    a.view.hideMode = loadHideMode(hideStore, &warning);
-    if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
-    a.view.hideModeChanged = [&a] {
-        std::string why;
-        if (!saveHideMode(hideStore, a.view.hideMode, &why)) std::fprintf(stderr, "nexus: %s\n", why.c_str());
-    };
+    a.homeKept.openStores(writer, home);
+    ClientHomeRead what;
+    what.serverLater = true;
+    for (const std::string& line : a.homeKept.read(what)) std::fprintf(stderr, "nexus: %s\n", line.c_str());
+    a.homeKept.keep(a.host, true);
 }
 
 // What main_ios.cpp's main runs, from the arguments on: 0 once the window has run, else what stopped it before.
@@ -829,6 +795,9 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
         const int sshPort = args.sshPort;
         auto startLink = [&a, dirs, serverWords, sshPort, home](const std::string& serverHost) {
             if (!home.empty()) a.sounds.keep(home, serverHost);     // each conversation's /quiet, kept for this server
+            // The drafts and held messages kept for this server, each change then saved for it (client_home_keep.h).
+            for (const std::string& line : a.homeKept.keepServer(a.host, serverHost))
+                std::fprintf(stderr, "nexus: %s\n", line.c_str());
             link::InAppSshOptions ssh;
             ssh.dir = dirs.noBackup;
             ssh.port = sshPort;
@@ -848,6 +817,12 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
         a.linked = true;
         a.home = home;
         keepHome(a, home);
+        // A server named at launch is kept, when none is, for the next launch from the launcher (as on iOS).
+        if (!args.server.empty()) {
+            std::string warning;
+            keepGivenServer(fileServerStore(home), args.server, true, &warning);
+            if (!warning.empty()) std::fprintf(stderr, "nexus: %s\n", warning.c_str());
+        }
         if (!args.server.empty() || clientConfig().serverSet) {
             startLink(!args.server.empty() ? args.server : clientConfig().serverHost);
         } else {
@@ -890,8 +865,13 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
     };
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Single;
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
-        .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
+    const std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> glyphCompress(
+        prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+    const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
+        glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
+    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+        .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
+        .event = appEvent, .context = &a};
     const PrStatus status = prStudioAppRun(&desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
@@ -968,10 +948,10 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         std::lock_guard<std::mutex> hold(ui.lock);
         ui.vm = vm;
         ui.activityClass = static_cast<jclass>(env->NewGlobalRef(activity));
-        ui.textInput = env->GetStaticMethodID(activity, "textInput", "(Z)V");
+        ui.textInput = env->GetStaticMethodID(activity, "textInput", "(ZZ)V");
         if (ui.textInput == nullptr) {
             env->ExceptionClear();
-            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no textInput(boolean): no soft keyboard");
+            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no textInput(boolean, boolean): no soft keyboard");
         }
         ui.promptTapped = env->GetStaticMethodID(activity, "promptTapped", "()V");
         if (ui.promptTapped == nullptr) {

@@ -6,6 +6,7 @@
 #include <unordered_set>
 
 #include "accounts/registry.h"
+#include "sync/formats.h"
 
 namespace nexus::sync {
 
@@ -39,11 +40,13 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 CursorState withCredits(CursorState state, const Credits& credits) {
     if (!credits.out) return state;
     switch (state) {
-        case CursorState::Busy:
-        case CursorState::Working: return CursorState::CreditsCheck;
         case CursorState::Idle: return CursorState::None;
         default: return state;
     }
+}
+
+bool showsOutOfCredits(CursorState state, const Credits& credits) {
+    return credits.out && state != CursorState::Busy && state != CursorState::Working;
 }
 
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity) {
@@ -206,6 +209,36 @@ bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, Session
     }
     *session = id;
     return true;
+}
+
+std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai, SessionId shown,
+                                   const std::optional<std::string>& capabilities) {
+    std::vector<Action> out;
+    const auto add = [&out](SessionId id) {
+        if (id == 0 || std::any_of(out.begin(), out.end(), [id](const Action& a) { return a.session == id; })) return;
+        Action stop;
+        stop.kind = ActionKind::Stop;
+        stop.session = id;
+        out.push_back(std::move(stop));
+    };
+    const bool blank = capabilities && hasCapability(*capabilities, kCapBlankSlate);
+    if (!blank) {
+        add(shown);
+        for (const auto& s : state.sessions())
+            if (s && s->info.aiName == ai) add(s->id);
+        if (capabilities) return out;   // a server known to lack the blank slate: the plain stops, as before
+    }
+    // The blank slate's one stop, naming the shown session, or the AI's first the state holds.
+    SessionId named = shown;
+    for (const auto& s : state.sessions())
+        if (named == 0 && s && s->info.aiName == ai) named = s->id;
+    if (named == 0) return out;
+    Action all;
+    all.kind = ActionKind::Stop;
+    all.session = named;
+    all.text = std::string(kStopAll);
+    out.push_back(std::move(all));
+    return out;
 }
 
 std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive,

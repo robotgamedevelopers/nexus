@@ -16,6 +16,7 @@
 #endif
 
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -110,27 +111,29 @@ std::uint32_t newEpoch() {
 TerminalHost::TerminalHost(std::uint32_t epoch, ShellLaunch launch) : book_(epoch), launch_(std::move(launch)) {}
 
 TerminalHost::~TerminalHost() {
+    const auto now = std::chrono::steady_clock::now();
     for (auto& [id, t] : running_) {
         if (!t->reaped && t->pid > 0) {
-            closing_.push_back(t->pid);
+            closing_.push_back(Closing{t->pid, now, false, false});
             ::kill(-t->pid, SIGHUP);
             ::kill(t->pid, SIGHUP);
         }
     }
     running_.clear();   // closes every pseudoterminal: a shell still reading it gets its hang-up
-    for (pid_t pid : closing_) {
+    for (const Closing& c : closing_) {
         int status = 0;
         bool gone = false;
         for (int i = 0; i < 20 && !gone; ++i) {
-            gone = ::waitpid(pid, &status, WNOHANG) == pid;
+            const pid_t r = ::waitpid(c.pid, &status, WNOHANG);
+            gone = (r == c.pid) || (r < 0 && errno == ECHILD);
             if (!gone) {
                 ::usleep(10 * 1000);
             }
         }
         if (!gone) {
-            ::kill(-pid, SIGKILL);
-            ::kill(pid, SIGKILL);
-            while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+            ::kill(-c.pid, SIGKILL);
+            ::kill(c.pid, SIGKILL);
+            while (::waitpid(c.pid, &status, 0) < 0 && errno == EINTR) {
             }
         }
     }
@@ -289,7 +292,7 @@ void TerminalHost::kill(Running& t) {
     if (!t.reaped && t.pid > 0) {
         ::kill(-t.pid, SIGHUP);
         ::kill(t.pid, SIGHUP);
-        closing_.push_back(t.pid);
+        closing_.push_back(Closing{t.pid, std::chrono::steady_clock::now(), false, false});
         t.reaped = true;
     }
 }
@@ -316,6 +319,13 @@ int TerminalHost::waitMs() const {
 bool TerminalHost::serve() {
     for (auto& [id, tp] : running_) {
         Running& t = *tp;
+        // Reaped before the read, so that every byte the shell wrote before it ended is read above the line that says
+        // how it ended, never below it.
+        int status = 0;
+        const bool exited = !t.reaped && t.pid > 0 && ::waitpid(t.pid, &status, WNOHANG) == t.pid;
+        if (exited) {
+            t.reaped = true;
+        }
         if (t.master >= 0 && !t.outputEnded) {
             flush(t);
             std::uint8_t buffer[16384];
@@ -346,20 +356,31 @@ bool TerminalHost::serve() {
             }
             (void)prVtermTakeEvents(t.vterm);
         }
-        if (!t.reaped && t.pid > 0) {
-            int status = 0;
-            const pid_t done = ::waitpid(t.pid, &status, WNOHANG);
-            if (done == t.pid) {
-                t.reaped = true;
-                end(t, WIFSIGNALED(status) ? endedLine(true, WTERMSIG(status)) :
-                    endedLine(false, WIFEXITED(status) ? WEXITSTATUS(status) : -1));
-            }
+        if (exited) {
+            end(t, WIFSIGNALED(status) ? endedLine(true, WTERMSIG(status)) :
+                endedLine(false, WIFEXITED(status) ? WEXITSTATUS(status) : -1));
         }
     }
+    const auto now = std::chrono::steady_clock::now();
     for (auto it = closing_.begin(); it != closing_.end();) {
         int status = 0;
-        const pid_t done = ::waitpid(*it, &status, WNOHANG);
-        it = done == *it || (done < 0 && errno == ECHILD) ? closing_.erase(it) : it + 1;
+        const pid_t done = ::waitpid(it->pid, &status, WNOHANG);
+        if (done == it->pid || (done < 0 && errno == ECHILD)) {
+            it = closing_.erase(it);
+            continue;
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - it->closedAt).count();
+        if (!it->termed && elapsed >= 1000) {
+            ::kill(-it->pid, SIGTERM);
+            ::kill(it->pid, SIGTERM);
+            it->termed = true;
+        }
+        if (!it->killed && elapsed >= 2000) {
+            ::kill(-it->pid, SIGKILL);
+            ::kill(it->pid, SIGKILL);
+            it->killed = true;
+        }
+        ++it;
     }
     const bool changed = changed_;
     return changed;

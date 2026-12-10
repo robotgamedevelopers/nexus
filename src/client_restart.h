@@ -110,7 +110,7 @@ enum class RestartSignal {
 
 // The old window's side, the OS's part. Every call is made on the window's thread.
 struct RestartPorts {
-    // Step 1. False, with why, stops the restart before anything started.
+    // Step 1. False, with why, stops the restart before anything started; what it saved is taken back (reclaim).
     std::function<bool(std::string* why)> save;
     // Step 2. False, with why, if the new window could not be started.
     std::function<bool(std::string* why)> spawn;

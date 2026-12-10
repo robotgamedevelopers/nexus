@@ -2,6 +2,7 @@
 // quoteForPrompt, Model::insert_text), a bus message's sender and body (bus_line.h), and the find bar's matches and
 // cursor (transcript_find.h). No OS, no clock, no window, no network.
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "chat_selection.h"
 #include "model.h"
 #include "transcript_find.h"
+#include "window_app.h"
 
 namespace {
 
@@ -179,6 +181,46 @@ void blockGaps() {
     CHECK(!chatHeading(parseChatMarkdown("```\n**x**\n```", false).front()));
 }
 
+// What you typed is what you see (Glenn, 2026-12-05: a stray `=` on the line under his message drew it as a title,
+// "massively larger" than the prompt had shown it): a person's bubble draws a heading's text as the prompt drew it, at
+// the body's size and weight, with the underline or `#` out of sight as before; an AI's reply keeps its headings, and
+// transcript_style.person_headings "headings" gives a person's back.
+void personHeadingsAsPrompt() {
+    const auto ai = parseChatMarkdown("x\n=", false);
+    CHECK(ai.size() == 1 && ai[0].runs.size() == 1 && ai[0].runs[0].text == "x" &&
+          ai[0].runs[0].role == PrKitTextRole_Title);
+    for (const char* source : {"x\n=", "x\n-", "x\n===", "x\n---", "# x", "## x", "### x"}) {
+        const auto person = chatAsPrompt(parseChatMarkdown(source, true));
+        CHECK(person && person->size() == 1 && person->front().runs.size() == 1);
+        if (!person || person->empty() || person->front().runs.empty()) continue;
+        CHECK(person->front().runs[0].text == "x" && person->front().runs[0].role == PrKitTextRole_Body);
+        CHECK(!chatHeading(person->front()));
+    }
+    // As the prompt draws a heading's text (the same parse: inside a heading its bold reads as the heading, so the
+    // prompt draws it plain): plain, and its code still code. Text that holds no heading is left as it is.
+    const auto mixed = chatAsPrompt(parseChatMarkdown("# a **b** `c`", true));
+    CHECK(mixed && mixed->front().runs.size() == 2 && mixed->front().runs[0].role == PrKitTextRole_Body &&
+          mixed->front().runs[0].text.starts_with("a b") && mixed->front().runs[1].role == PrKitTextRole_Mono &&
+          mixed->front().runs[1].text == "c");
+    CHECK(!chatAsPrompt(parseChatMarkdown("plain, **bold** and *italic*\nsecond line", true)));
+
+    // The person's bubble (bubbleParagraphs, which View::message draws): as the prompt by default; an AI's, a notice's
+    // and a bus message's as they parse; "headings" draws a person's as an AI's.
+    const auto stored = parseChatMarkdown("I'd like a new class of problem. Solve this problem, but do it in fixed point.\n=", true);
+    TranscriptStyle style;
+    CHECK(style.personHeadingsAsPrompt);
+    const auto drawn = bubbleParagraphs(style, EntryKind::Person, stored);
+    CHECK(drawn && drawn->front().runs.front().role == PrKitTextRole_Body);
+    CHECK(!bubbleParagraphs(style, EntryKind::AI, stored) && !bubbleParagraphs(style, EntryKind::Notice, stored) &&
+          !bubbleParagraphs(style, EntryKind::Bus, stored));
+    std::string why;
+    CHECK(readTranscriptStyleJson(R"({"person_headings":"headings"})", style, why) && !style.personHeadingsAsPrompt);
+    CHECK(!bubbleParagraphs(style, EntryKind::Person, stored));
+    CHECK(readTranscriptStyleJson(R"({"person_headings":"as_prompt"})", style, why) && style.personHeadingsAsPrompt);
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.personHeadingsAsPrompt);
+    CHECK(!readTranscriptStyleJson(R"({"person_headings":"big"})", style, why) && why.find("person_headings") != std::string::npos);
+}
+
 // The /info answer read as rows (chat_markdown.h chatSessionInfo), each fact exactly as the server wrote it.
 void sessionInfoRows() {
     const auto info = chatSessionInfo("**Session info**\n\n- **AI:** ada\n- **Harness:** claude\n"
@@ -197,13 +239,58 @@ void sessionInfoRows() {
     CHECK(chatSessionInfo("**Session info**\n\n").empty());
 }
 
+// A table cell written whole between `==` is highlighted, its markers gone, and a copy writes them back; `==` inside a
+// cell's words, a cell of `==` alone and code are text (/agents' total; ChatCell::highlight).
+void tableCellHighlight() {
+    const auto table = parseChatMarkdown("| Model | Agents |\n|:--|:-:|\n| a == b | ==**7**== |\n| ==== | `==x==` |\n"
+        "| ==6== | 6 |", true);
+    CHECK(table.size() == 1 && table.front().tableRows.size() == 4);
+    if (table.size() != 1 || table.front().tableRows.size() != 4) return;
+    const auto& rows = table.front().tableRows;
+    CHECK(!rows[1][0].highlight && rows[1][0].runs.size() == 1 && rows[1][0].runs[0].text == "a == b");
+    CHECK(rows[1][1].highlight && rows[1][1].runs.size() == 1 && rows[1][1].runs[0].text == "7" &&
+          rows[1][1].runs[0].role == PrKitTextRole_Strong);
+    CHECK(rows[1][1].align == PrKitTextAlign_Center);
+    CHECK(!rows[2][0].highlight && !rows[2][1].highlight);
+    CHECK(rows[3][0].highlight && rows[3][0].runs.size() == 1 && rows[3][0].runs[0].text == "6" && !rows[3][1].highlight);
+    CHECK(chatTableMarkdown(table.front()).find("| a == b | ==**7**== |") != std::string::npos);
+}
+
+// A local image in a table's cell is its text and " (path)", as a web image is there: a cell holds runs only, and the
+// image's own paragraph (a path image anywhere else) left the cell's end and the text after it on a paragraph with no
+// table rows (an empty vector's back(): a crash under _GLIBCXX_ASSERTIONS). Outside a table it is still its own
+// paragraph. Plant: drop `!inTable` from the Image case in chat_markdown.cpp.
+void tableCellLocalImage() {
+    const auto text = [](const ChatCell& cell) {
+        std::string out;
+        for (const auto& run : cell.runs) out += run.text;
+        return out;
+    };
+    for (const char* source : {"| a | b |\n|---|---|\n| ![x](/tmp/x.png) | y |\n",
+                               "| a | b |\n|---|---|\n| ![x](/tmp/x.png) after | y |\n"}) {
+        const auto table = parseChatMarkdown(source, true);
+        CHECK(table.size() == 1);
+        if (table.size() != 1) continue;
+        CHECK(table.front().image.empty() && table.front().tableRows.size() == 2);
+        if (table.front().tableRows.size() != 2 || table.front().tableRows[1].size() != 2) continue;
+        const auto& row = table.front().tableRows[1];
+        CHECK(text(row[0]).starts_with("x (/tmp/x.png)") && text(row[1]) == "y");
+    }
+    const auto alone = parseChatMarkdown("before\n\n![x](/tmp/x.png)\n\nafter", true);
+    CHECK(std::count_if(alone.begin(), alone.end(), [](const ChatParagraph& p) {
+        return p.image == "/tmp/x.png" && p.alt == "x"; }) == 1);
+}
+
 int main() {
+    tableCellHighlight();
+    tableCellLocalImage();
     quotes();
     busLines();
     finds();
     findKeepsUnits();
     findMakesUnitsOverFrames();
     blockGaps();
+    personHeadingsAsPrompt();
     sessionInfoRows();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);

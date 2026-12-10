@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace nexus::sync {
 
@@ -82,25 +83,46 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // false, which is the browser flow it always had.
 // SessionInfo.name, harness_name and prompt_name (a session's names, docs/formats.md "Session names") read through: an
 // older window skips them and labels the session from the prompts it holds; an older server leaves them empty.
-// Action.opening reads through: an older server skips it and names the session from Command-N's opening prompt (the
-// window then labels it from the prompts it holds, past that one), and an older window leaves it false.
-constexpr std::uint64_t kSchemaBuild = 0x5725ee0ee854c38eull;
+// SessionInfo.archived_ms and the action Load (Command-L, docs/formats.md "Archived sessions") read through: an older
+// window skips the time and never sends a load; a window sends Load only for a session a server's page of archived
+// sessions named (`nexus-server archived-page`), which an older server has no verb for, so it never reads one.
+// Action.opening reads through: an older server skips it, shows Command-N's opening prompt as the person's entry and
+// names the session from it (the window then labels it from the prompts it holds, past that one), and an older window
+// leaves it false.
+// SessionInfo.clean (a session with nothing in it yet but notices, docs/formats.md "Clean sessions") reads
+// through: an older window skips it and asks before it archives; an older server leaves it false.
+// Hello.version (the nexus build version that sent Hello, docs/formats.md "Agreeing on a format when the window
+// connects: the Hello") reads through: an older peer skips it, and a newer peer reads its absence as empty.
+constexpr std::uint64_t kSchemaBuild = 0x90696e6e3e7667b5ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
-// the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from
-// before it, which stated none). An end refuses the link only when the other's proto is below its own minPeer;
-// otherwise the link speaks the older of the two protos.
+// the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before
+// it, which stated none), and the nexus build version (version; empty: an end before 1.0.27). An end refuses the link
+// only when the other's proto is below its own minPeer; otherwise the link speaks the older of the two protos.
 struct Hello {
     std::uint32_t proto = 0;
     std::uint32_t minPeer = 0;
     std::uint64_t schema = 0;
+    std::string version = {};
+    // What this end does that an older end of the same proto may not, words separated by single spaces (kCapMerge);
+    // empty from an end before it. Read through (docs/formats.md, "Capabilities in the Hello").
+    std::string capabilities = {};
     bool operator==(const Hello&) const = default;
 };
 
+// A server that carries out /merge and /close all (docs/merge.md): a window sends neither to one whose Hello lacks it.
+inline constexpr char kCapMerge[] = "merge";
+// A server that makes the blank slate (Hub::blankSlate; Glenn, 2026-12-09): it takes a stop that says kStopAll
+// (sync/client.h). A window sends one only to a server whose Hello names it; to one known to lack it, a plain stop of
+// every session of the AI, as before.
+inline constexpr char kCapBlankSlate[] = "blank-slate";
+// Whether `capabilities` (a Hello's) names `word`.
+bool hasCapability(std::string_view capabilities, std::string_view word);
+
 // This build's Hello as a server says it: it serves every window from kMinPeer.
-constexpr Hello kHello{kStateFormat, kMinPeer, kSchemaBuild};
+extern const Hello kHello;
 // This build's Hello as a window says it: it works with a server from kOldestServer.
-constexpr Hello kWindowHello{kStateFormat, kOldestServer, kSchemaBuild};
+extern const Hello kWindowHello;
 
 // The Hello of an end that sent none but stated a format, as an end from before Hello did: it speaks that format (0:
 // it stated none, so 1) and works with every older one.

@@ -36,6 +36,9 @@ void kinds() {
     CHECK(checkImage(test::gifHeader(320, 200), &f, &why) && f.kind == ImageKind::Gif && f.width == 320 && f.height == 200);
     CHECK(checkImage(test::jpegHeader(640, 480), &f, &why) && f.kind == ImageKind::Jpeg && f.width == 640 && f.height == 480);
     CHECK(checkImage(test::webpHeader(100, 50), &f, &why) && f.kind == ImageKind::Webp && f.width == 100 && f.height == 50);
+    // Valid minimal 25-byte lossless WebP (VP8L) must be accepted.
+    CHECK(checkImage(test::webpHeader(1, 1).substr(0, 25), &f, &why) && f.kind == ImageKind::Webp && f.width == 1 &&
+          f.height == 1);
     CHECK(imageMediaType(ImageKind::Webp) == "image/webp" && imageMediaType(ImageKind::None).empty());
 }
 
@@ -53,6 +56,52 @@ void refusals() {
     big.resize(kMaxImageBytes + 1);
     CHECK(says(big, "past the 10 MiB"));
     CHECK(says(std::string("\xff\xd8\xff\xd9", 4), "header is damaged"));   // a JPEG that ends before a frame
+
+    // GIF decompression bomb: 1x1 logical screen with a 65535x65535 Image Descriptor (0x2C).
+    {
+        std::string gifBomb = "GIF89a";
+        gifBomb += std::string("\x01\x00\x01\x00\x00\x00\x00", 7);
+        gifBomb += '\x2c';
+        gifBomb += std::string("\x00\x00\x00\x00\xff\xff\xff\xff\x00", 9);
+        gifBomb += '\x02';
+        gifBomb += '\x00';
+        gifBomb += '\x3b';
+        CHECK(says(gifBomb, "65535 x 65535 pixels"));
+    }
+
+    // WebP VP8X bomb: 1x1 canvas header followed by a 16383x16383 VP8L chunk.
+    {
+        auto le32Bytes = [](std::uint32_t v) {
+            return std::string{char(v & 0xff), char((v >> 8) & 0xff), char((v >> 16) & 0xff), char((v >> 24) & 0xff)};
+        };
+        std::string vp8lChunk = "VP8L" + le32Bytes(5) + '\x2f';
+        const std::uint32_t bits = (16383u - 1u) | ((16383u - 1u) << 14);
+        vp8lChunk += le32Bytes(bits);
+        vp8lChunk += '\x00'; // pad to even
+        std::string webpBomb = "RIFF" + le32Bytes(4 + 18 + std::uint32_t(vp8lChunk.size())) + "WEBPVP8X";
+        webpBomb += le32Bytes(10);
+        webpBomb += std::string("\x00\x00\x00\x00", 4);
+        webpBomb += std::string("\x00\x00\x00\x00\x00\x00", 6); // 1x1 canvas
+        webpBomb += vp8lChunk;
+        CHECK(says(webpBomb, "16383 x 16383 pixels"));
+    }
+
+    // WebP VP8X + ANMF bomb: 1x1 canvas with an ANMF frame exceeding caps.
+    {
+        auto le32Bytes = [](std::uint32_t v) {
+            return std::string{char(v & 0xff), char((v >> 8) & 0xff), char((v >> 16) & 0xff), char((v >> 24) & 0xff)};
+        };
+        std::string anmfPayload(16, '\0');
+        anmfPayload[6] = char(8999 & 0xff);
+        anmfPayload[7] = char((8999 >> 8) & 0xff);
+        anmfPayload[9] = char(8999 & 0xff);
+        anmfPayload[10] = char((8999 >> 8) & 0xff);
+        std::string webpAnmf = "RIFF" + le32Bytes(4 + 18 + 8 + 16) + "WEBPVP8X";
+        webpAnmf += le32Bytes(10);
+        webpAnmf += std::string(10, '\0');
+        webpAnmf += "ANMF" + le32Bytes(16) + anmfPayload;
+        CHECK(says(webpAnmf, "9000 x 9000 pixels"));
+    }
 }
 
 const ImageRef kA{1, "/ai/rowan/a.png"}, kB{1, "/ai/rowan/b.png"}, kC{2, "/ai/rowan/a.png"};

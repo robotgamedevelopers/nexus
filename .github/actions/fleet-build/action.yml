@@ -4,10 +4,11 @@
 # what changed since.
 #
 # Where things live:
-#   the build directory  $RUNNER_WORKSPACE/fleet-build/<name>: beside the checkout ($GITHUB_WORKSPACE), never inside
+#   the build directory  $RUNNER_WORKSPACE/v1-build/<name>: beside the checkout ($GITHUB_WORKSPACE), never inside
 #                        it, so actions/checkout's clean leaves it; $RUNNER_WORKSPACE is this runner's own (each runner
-#                        has its own work directory), so two runners never share one. NEXUS_BUILD names it.
-#   cargo's target dir   $RUNNER_WORKSPACE/fleet-build/cargo-target-<name> (NEXUS_CARGO_TARGET_DIR, cmake/policy.cmake)
+#                        has its own work directory), so two runners never share one. NEXUS_BUILD names it, and
+#                        NEXUS_BUILD_ROOT the directory that holds this runner's v1 build directories.
+#   cargo's target dir   $RUNNER_WORKSPACE/v1-build/cargo-target-<name> (NEXUS_CARGO_TARGET_DIR, cmake/policy.cmake)
 #   ccache               one per machine (ccache locks its own files), with CCACHE_BASEDIR=$RUNNER_WORKSPACE: the
 #                        sources (../nexus) and the build directory sit at the same relative place on every runner, so a
 #                        runner whose build directory is new hits what its neighbours compiled
@@ -15,6 +16,14 @@
 #   Rust                 the pinned toolchain (1.98.1) in the machine's nexus-ci cache (RUSTUP_HOME, CARGO_HOME), never
 #                        the login's own ~/.rustup or ~/.cargo
 # The machine's nexus-ci cache is ~/.cache/nexus-ci on Linux and ~/Library/Caches/nexus-ci on macOS.
+#
+# v1 and v2 apart. The branch v2 runs its own ci.yml on the same runners, and until 2026-12-07 both lines built in
+# $RUNNER_WORKSPACE/fleet-build/<name>: v2 with another Prax pin and NEXUS_V1_LEGACY=ON, its sources about a thousand
+# tracked files apart. A runner whose last job was the other line's rebuilt the whole tree (linux-window: all 862 steps,
+# Prax's Slang shaders among them, which ccache does not hold: 52 s for draw_fragment.slang alone), and was cut off at
+# its 2 minutes (PR #1150, run 47972959024: vision-7, vision-4 and vision-8, one attempt each; 28 linux-window and
+# linux-window-program jobs cut off in the 61 pull-request runs before it). main's directories are now v1-build/<name>, never
+# fleet-build/<name>, which stays v2's.
 #
 # File times. The runner has one checkout and keeps several build directories beside it (mac-debug, ios-device,
 # ios-simulator, watch, ...), and every job moves the checkout's times, so no directory trusts them: before each
@@ -61,9 +70,10 @@ runs:
         # of TLC javas took its load to 367): a third of the cores there. Every other job keeps all of them.
         tests=$cores
         if [ "$RUNNER_OS" = macOS ] && [ "$GITHUB_WORKFLOW" = nightly ]; then tests=$(( (cores + 2) / 3 )); fi
-        build="$RUNNER_WORKSPACE/fleet-build/$NAME"
+        root="$RUNNER_WORKSPACE/v1-build"
+        build="$root/$NAME"
         case "$build" in "$GITHUB_WORKSPACE"/*) echo "::error::the build directory $build is inside the checkout"; exit 1 ;; esac
-        mkdir -p "$build" "$caches/ccache" "$caches/$RUNNER_NAME/prax-downloads" "$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
+        mkdir -p "$build" "$caches/ccache" "$caches/$RUNNER_NAME/prax-downloads" "$root/cargo-target-$NAME"
         # The runner this directory belongs to, written once: a directory that names another runner is not this one's.
         if [ -f "$build/.nexus-ci-runner" ] && [ "$(cat "$build/.nexus-ci-runner")" != "$RUNNER_NAME" ]; then
           echo "::error::$build belongs to runner $(cat "$build/.nexus-ci-runner"), not $RUNNER_NAME"
@@ -114,13 +124,14 @@ runs:
         fi
         {
           echo "NEXUS_BUILD=$build"
+          echo "NEXUS_BUILD_ROOT=$root"
           echo "NEXUS_CACHES=$caches"
           echo "PR_DOWNLOAD_DIR=$caches/$RUNNER_NAME/prax-downloads"
           echo "CCACHE_DIR=$caches/ccache"
           echo "CCACHE_BASEDIR=$RUNNER_WORKSPACE"
           echo "CCACHE_MAXSIZE=20G"
           echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
-          echo "NEXUS_CARGO_TARGET_DIR=$RUNNER_WORKSPACE/fleet-build/cargo-target-$NAME"
+          echo "NEXUS_CARGO_TARGET_DIR=$root/cargo-target-$NAME"
           echo "JOBS=$cores"
           echo "CARGO_BUILD_JOBS=$cores"
           echo "TEST_JOBS=$tests"

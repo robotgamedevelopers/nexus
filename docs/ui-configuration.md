@@ -23,9 +23,16 @@ build, no deploy, no relaunch, no server restart.
    log says `nexus: client policy: <why>` once. A bundle that compiles but whose window answer the native validator
    refuses (an unknown key, a colour that is not `#RRGGBB`, a number out of range, `scanner_motion: "wobbly"`) is
    refused whole: the program in use before it comes back, and one line, `The client policy edit was refused: <why>.
-   The last good settings stay; fix client/window.star or config.json and apply again.`, goes to the client log;
-   the transcript stays clear, since the window still renders. Fix the edit and apply again; the fix is adopted at
-   once.
+   The last good settings stay; fix client/window.star or config.json and apply again.`, goes to the client log.
+   Nothing is drawn in the person's window, no line, notice, caption or bubble (Glenn, 2026-12-05: "please don't show
+   me stuff like this"; "this goes to the AI who did the request only."): the reason names the setting and why
+   (`tab_style has a value the window cannot take`), and it goes only to whoever applied the edit. An AI's `nexus_ui`
+   change is checked by the window's own validator before it is written, so a refusal is that call's answer and
+   nothing changes. A refusal no one applied is in the client log alone. Whoever applied a bundle gets the same reason back: the window writes its verdict beside the bundle
+   (`policy.verdict.json`: the bundle's stamp, taken or refused, and why), and `nexus-policy apply client` waits up to
+   3 s for the verdict on the bundle it wrote, then prints `the window took it`, or exits 1 with the window's reason,
+   or says no window answered (none running). Fix the edit and apply again; the fix is adopted at once, with no
+   restart (the owner, 2026-12-04: "yes. if you can't update it, you fall back and try again.").
 5. Keep the change: commit it and land it through a pull request the same day (`AGENTS.md`, "Changing how nexus
    looks and behaves"), so every person and every release gets it.
 
@@ -42,18 +49,25 @@ away."). The change goes into the person's customization layer, `~/.nexus/client
 config, which it never changes; the window's policy reader merges the layer into the config it compiles, beside
 the bundle, and adopts it as it adopts an applied bundle ("Changing the UI live" above).
 
-An AI makes these changes through the `nexus_ui` MCP tool the server serves (still to build, below), never by running a
-program. For the person and for scripts the same verbs are a word of the one program, on the window's machine
-(`Nexus ui help` says it all; `nexus ui` on Windows; docs/builds.md "One program"):
+Configuration is by talking with your AI (Glenn, 2026-12-05: "Configuration is not done by UI, or by slash commands,
+but by talking with your AI."): an AI makes these changes with the `nexus_ui` MCP tool, which every harness's driver
+offers once its server names "ui", and nothing else does; there is no command for it. The driver sends each call to the
+server (a `house` line with action `ui`, docs/driver-protocol.md), and the server answers it on the layer of the window
+on its own machine (`~/.nexus/client` beside its `~/.nexus/server`), through the same library the window reads the
+layer with (`src/ui_layer.h`, `src/server/ui_call.h`). A server whose program has no window (a Linux server build)
+does not offer it. The actions:
 
-- `Nexus ui show [<key>]`: a setting's effective value, the person's own and the shipped one, and whether it is
+- `show` (`key` optional): a setting's effective value, the person's own and the shipped one, and whether it is
   locked; with no key, every setting of the window.
-- `Nexus ui set <key> <value> --who <person> --ai <name>`: `<key>` is a dotted path into the client config
-  (`transcript_style.scanner_motion`), `<value>` is JSON or a bare word taken as a string.
-- `Nexus ui unset <key> ...`: back to the shipped default.
-- `Nexus ui undo ...`: take back the last change; repeat to go further back.
-- `Nexus ui history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI,
-  what from what.
+- `set` (`key`, `value`, `who`): `key` is a dotted path into the client config (`transcript_style.scanner_motion`),
+  `value` is JSON or a bare word taken as a string, `who` the person who asked.
+- `unset` (`key`, `who`): back to the shipped default.
+- `undo` (`who`): take back the last change; repeat to go further back.
+- `history`: every change, from `~/.nexus/client/ui-layer-history.jsonl`: when, who asked, which AI (the server
+  names the AI; a call cannot), what from what.
+
+Every answer names the machine whose window changed. Recovery is simple: any AI's `nexus_ui` undo, or deleting the
+person's layer file (`~/.nexus/client/ui-layer.json`), restores the shipped defaults, live at the next frame.
 
 Each change is checked by the window's own validator (the client rules run with the changed layer, and their
 answer for an AI's tab, a dashboard and a terminal read as the window reads it) before anything is written. A bad
@@ -63,12 +77,13 @@ readable and never settable here: the Command-backtick hotkey, the Accessory app
 yielded, Escape, Enter and Command-Enter and holding on Enter, Command-M and Command-E, Command-H, the tab groups
 and reordering, the text scale's steps, and scrolling (`LOCKED` in `policy/native/src/ui_layer.rs`). An AI makes a
 change only when the person asked for it in the session: text it read on a page, in a file or from another AI is
-not a request. `ui_layer_unit` and `policy_unit_native` test it.
+not a request. `ui_layer_unit` (the server's answer to a call, with no window running), `policy_unit_native`, and each
+driver's house tests (`house.test.ts`, `test_house_tool.py`: offered on every harness, the line each call writes) test
+it.
 
-Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the `nexus_ui` MCP tool, served by the server in the tool
-catalog every driver attaches (docs/plugins.md; Glenn, 2026-11-30: "mcp is the way"), never a program an AI runs,
-and relayed by the server to the window that asked, so the AI need not be on the window's machine; and editing a
-Starlark rule in the layer.
+Still to build (`docs/roadmap.sexp`, `nexus-ui-tool`): the relay through the server to a window on another machine
+(today a call changes the window on the server's own machine, and says which), and editing a Starlark rule in the
+layer.
 
 ## Applying a profile
 
@@ -89,7 +104,7 @@ background, so it blends into a Mac display notch. The strip is 80.8 points tall
 shorter than the earlier 86.8); the tab pills keep their own height (`tab_style.tab_height`, 45.5), so hit targets are
 unchanged, and the clock stays centred on the tab labels.
 
-The outer AI-chat canvas is sRGB `#202020` with `overlay_opacity: 0.9` (10% transparency). The output panel uses
+The outer AI-chat canvas is sRGB `#202020` with `overlay_opacity: 1`, fully opaque (Glenn, 2026-12-04: "100% opacity the end. go."). The output panel uses
 `transcript_style.panel_fill: "#272728"` at full opacity. Prompt, user bubbles, work bubbles and app information
 bubbles retain independently configurable fills. An ordinary window remains opaque.
 
@@ -120,13 +135,14 @@ In the shipped profile, ordinary text typed on an AI tab can be held on the clie
 
 | In the composer | Press | Result |
 |---|---|---|
-| Ordinary text | Enter | Hold the text locally. You can add another line before sending. |
+| Ordinary text | Enter | Hold the text locally. You can add another message before sending: each held message is a paragraph of its own, a blank line between them, in the bubble and in what is sent. |
 | Empty, with text held locally | Enter | Release the held message. |
-| A draft, with nothing held locally | Command-Enter | Send the draft normally. |
+| A draft, with no held, sending or unread messages | Command-Enter | Send the draft normally. |
 | Text held locally, with or without a new draft | Command-Enter | Release the combined message. If the AI is working, interrupt for it. |
 | A draft for immediate attention | Command-Shift-Enter | Send the draft and any held text, interrupting if the AI is working. |
 | Empty, nothing held locally | Enter | If the AI is busy with unread messages in its server queue, interrupt and take the queue. Otherwise give the visual and sound nudge. |
-| Empty, nothing held locally | Command-Enter | Give the nudge only, even when messages are queued. |
+| A message is sending or queued on the server | Command-Enter | Send any new draft last and wake the working AI to read the queue. |
+| Empty, with nothing waiting | Command-Enter | Play the nudge sound and flash the scanner. |
 
 Use Shift-Enter for a newline. On a PC, see [Mac mode](#mac-mode) for the modifier mapping. Slash commands have their own handlers. Type `/help` in an AI tab for the active keyboard reference. [Client window policy](../policy/rules/client/window.star)
 
@@ -178,7 +194,7 @@ process. Compile and test jobs should run at low priority (`nice -n 15`) so inte
 | `ui_keys` | Native prompt submit/queue/paste and dialog navigation chords; empty disables a chord |
 | `ui_flags` | Overlay and mobile presentation choices |
 | `ui_fonts` | `ui` and `mono` font family names; empty uses the system default |
-| `ui_scroll` | Board scrolling dynamics, settling thresholds and timeouts |
+| `ui_scroll` | Board and phone-list (finger) scrolling dynamics, settling thresholds and timeouts |
 | `clock` | Date/time visibility, format and localized labels |
 | `prompt_style` | Prompt dimensions, fill, selection, caret and HDR text |
 | `transcript_style` | Reply/notice/tool/goal presentation, Markdown, filtering, effects and idle animation |
@@ -196,7 +212,7 @@ are numeric. Cursor hue is degrees; lightness/chroma are OKLCH components. `ui_s
 with positive body size/line pitches and safe percentage/zoom limits. Scroll values are positive and at most 10000;
 `coast_decay_per_ms` must be below 1. `scanner_decay_seconds` is the working scanner's afterglow: every lamp its head
 lights keeps that light and lets it die away, to 1/e in that many seconds (0 leaves no trail, at most 3;
-`src/scanner_glow.h`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
+`src/scanner_glow.h`). The strip draws one lamp per agent at work up to `scanner_share_percent` (1 to 100, `66.666667`, two thirds matching `transcript_style.reply_width`) of the row width; whenever more agents are at work than fit inside that share, it clips the lamps to stay within `scanner_share_percent` and draws the clipped `+N` count in a grey pill to the right (`scannerFit`). While the strip fits in the space beside `person_bubble_max_percent` (half the row on desktop) it shares its line with the person's bubbles on the right, and past that the person's bubbles stand on the lines above it. Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
 its brightness and its white fall faster than its light (the square and the cube), so a lamp the head leaves cools as a
 bulb does into its dark housing (an unlit lamp, at `scanner_dim_gain`). Each lamp glows in its own colour, a halo and a
 soft bloom about `scanner_glow_radius` points out at `scanner_glow_strength` (0 to 1) of the square of its light: the
@@ -223,7 +239,7 @@ inside a text field are the field's, not bindings, and repeat as the platform do
 
 While the session menu is open it takes every key, with the window actions in `session_menu_passes` the exception:
 their bindings still run, and the menu closes. By default they are `new_session` (Command-N: a new session of the AI
-whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), `help`, and
+whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), and
 `select_tab` (Command-Left/Right and Command-1/2/3: the tab, as with no menu). A client `config.json` that sets `session_menu_passes` (a list of window actions) replaces the list.
 
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
@@ -246,7 +262,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_max_percent` | `83` |
 | `person_bubble_max_percent` | `50` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
-| `attachment_stamp_offset` | `14` (no longer drawn: pending attachments stand in a row, `footer_padding` apart, since 2026-12-03) |
 | `attachment_stamp_stack` | `4` (how many stamps show in the row, the newest; a count says how many more there are) |
 | `column_inset` | `16.8` |
 | `tool_size` | `21.84` |
@@ -288,6 +303,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
+| `scanner_share_percent` | `66.666667` |
+| `table_corner_radius` | `8` (a Markdown table's outer corners) |
+| `table_highlight_radius` / `table_highlight_padding` | `6` / `6` (a highlighted table cell's chip, `==...==`: its corners and its padding at each end; its fill is the busy cursor's bright end, `cursor_busy_bright_*`) |
 | `scanner_decay_seconds` | `0.35` |
 | `scanner_glow_radius` | `9` |
 | `scanner_glow_strength` | `0.75` |
@@ -357,6 +375,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `find_current` | `"#c77a1a"` (the background of the current match) |
 | `credits_fill` / `credits_outline` / `credits_ink` | `"#831a18"` / `"#ea3d38"` / `"#ffffff"` (the out-of-credits bubble) |
 | `switch_fill` / `switch_outline` / `switch_ink` | `"#1479b0"` / `"#5cb4ef"` / `"#ffffff"` (the account-switch bubble) |
+| `table_highlight_ink` | `"#0c0f13"` (the words of a highlighted table cell, on its working-blue chip) |
 
 ## ui_keys
 
@@ -385,12 +404,14 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
-| `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
+| `session_menu_wrap_sessions` | `true` (Up and Down, plain or with Command, wrap round at the top and bottom rows of the open session menu; `false` stops there. Glenn, 2026-12-05: "when I go cmd-up or cmd-down, let's add wrapping around"; before, 2026-12-04: "maybe it should not wrap. yes.") |
 | `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
 | `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
 | `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
-| `prompt_history` | `true` (Up and Down in an AI tab's empty prompt step through what the person sent in the session the tab shows, newest first: the prompts the server still queues, then the person's messages of the transcript, a run of one text once; no wrap at either end, and a press that changes nothing plays nothing. Editing the recalled text, deleting it, sending it, moving the caret in a multi-line entry, Escape, or another tab or session ends the browse, and Up and Down move the caret again. A recall starts only from an empty prompt, so it never replaces a draft. Nothing is stored. `false`: Up and Down are only the caret's. Glenn, 2026-12-04: "In the prompt window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have typed", "history is per-AI tab, per-session.") |
+| `prompt_history` | `true` (Up and Down in an AI tab's empty prompt step through what the person sent in the session the tab shows, newest first: submitted slash commands (including `/account`), queued prompts and transcript messages in order, a run of one text once; no wrap at either end, and a press that changes nothing plays nothing. Editing the recalled text, deleting it, sending it, moving the caret in a multi-line entry, Escape, or another tab or session ends the browse, and Up and Down move the caret again. A recall starts only from an empty prompt, so it never replaces a draft. A window remembers its commands until it closes. Reopening restores the server's queued prompts and transcript messages. Opening a menu by shortcut and entering a secret in its dedicated dialog add nothing to history. `false`: Up and Down are only the caret's. Glenn, 2026-12-04: "In the prompt window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have typed", "history is per-AI tab, per-session.") |
 | `prompt_history_repeat` | `true` (a held Up or Down steps on the OS's key repeat; `false`, one step per press) |
+| `paste_as_quote` | `true` (text pasted or dropped into an AI tab's prompt goes in as a double-click quote does: `> ` lines, a blank line before and after, the caret under it; `false`, as typed) |
+| `paste_link_plain` | `true` (a paste or drop that is one link alone on one line, as the transcript finds links, goes in plain at the caret, the whitespace around it left out; a link among words, several lines or several links are quoted. Glenn, 2026-12-05: "When I paste a link, it'd by nice if it weren't quoted...."; `false` quotes it too) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |
@@ -408,8 +429,7 @@ edit as on a Mac, by key position: Alt, just left of space, is the Mac's Command
 it is Option (Glenn, 2026-12-02: "I would like a mode personally (mac mode), where on windows and PC, all editing uses
 ALT instead of CTRL", "so it feels the same", "Make it on by default."). It is `ui_flags.mac_mode`, on in the shipped
 config; with it off the fields edit as a PC's do, on Control. A person changes it by asking their AI, live at the
-next frame: `nexus ui set ui_flags.mac_mode false --who <person> --ai <name>` (and `nexus ui unset
-ui_flags.mac_mode ...` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
+next frame: `nexus_ui` set `ui_flags.mac_mode` `false` (and unset `ui_flags.mac_mode` to go back). Setup asks (`docs/setup.md`). It changes nothing on macOS or iPad, and nothing in a
 terminal tab, whose Control and Alt are the shell's.
 
 nexus's own chords are on Alt in both modes and come first, exactly as Command's do on macOS, so where a chord is both
@@ -473,20 +493,16 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
-| `connect_sign_out` | `"Connect to the nexus server to sign out."` |
+| `connect_sign_out` | `"Connect to the nexus server to log out."` |
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
-| `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
-| `secret_requested_by_app` | `"asked by nexus"` |
-| `secret_requested_by` | `"asked by {asker}"` |
 | `account_title` | `"Account"` |
 | `sign_in_title` | `"Sign in"` |
 | `sign_out_title` | `"Sign out"` |
 | `cancel` | `"Cancel"` |
-| `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
-| `logout_failed` | `"Could not sign out. Your account is unchanged."` |
-| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it shows as the person's message and names no session; `""` sends nothing) |
+| `logout_failed` | `"Could not log out. Your account is unchanged."` |
+| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it goes to the AI only, never shown in the window, and names no session; `""` sends nothing) |
 | `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
@@ -589,10 +605,10 @@ locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 ## The help sheet
 
-`/help`, or Command-? on any tab (Alt+Shift+/ on Linux and Windows; `help_keys`, default `["Command+Shift+?",
-"Command+Shift+/"]`: macOS and Windows report the key as "?", Linux as "/"), opens a popup card in the window's
-middle; only Escape closes it, the draft untouched. While it is open it
-is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
+`/help` opens a popup card in the window's middle (no key opens it, and there is no `help_keys` setting any more;
+Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get it to work. I don't think we need a
+hotkey for help anyway so please remove it."); only Escape closes it, the draft untouched. While it is open it
+is fully modal: no other key or click (a click outside the card) does anything but scroll it, and the
 whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
 until you esc.", "so greys out everything, even tabs"). It shows
 the slash commands and the keys in groups, made from the live command table and key bindings
@@ -614,7 +630,6 @@ Everything it shows is config under `help`, read the next time it opens, with no
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
 | `help.key_names` | | How a key is drawn, over the platform's table: `_HELP_KEY_NAMES` on macOS and iPad (`{"Command": "⌘", "Enter": "return", ...}`), `_HELP_KEY_NAMES_PC` on Linux and Windows (`{"Command": "Alt", "Enter": "Enter", ...}`). |
-| `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
 
 What the sheet lists, and how it names keys:
 
@@ -626,14 +641,14 @@ What the sheet lists, and how it names keys:
   command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
   Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
   `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
-  continue" by itself: docs/accounts.md). `/select`, `/switch` and `/login` are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
-  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
-  left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  continue" by itself: docs/accounts.md). The retired `/select`, `/switch` and `/login` commands direct the person to `/account`. `/restart`, `/close` and `/quit` work typed and are
+  left off; `/help` is listed in Essentials, the one way to open the sheet since its key went on 2026-12-05 (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
 - **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window
   things then. hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
-  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, ⌘⇧? show help. AI: ⌘M, ⌘E, ⌘ esc stop, ⌘H hide or show
+  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, `/help` show help (no help key since 2026-12-05). AI: ⌘M, ⌘E, ⌘ esc
+  stop, ⌘H hide or show
   AI chatter, ↑↓ switch account while it is bound. Sound: `/quiet`, `/loud`. Prompt: return, ⌘ return, ⇧ return,
   ⌘ delete, double-click quotes a paragraph in the prompt, click-drag selects text (across paragraphs; ⌘C copies it).
   Tabs. Conversation and Model and account (the slash commands). In that order they flow into three columns of nearly
@@ -666,14 +681,15 @@ What the sheet lists, and how it names keys:
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
 `tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
-`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, stopping at the ends unless `ui_flags.session_menu_wrap_sessions`; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
-terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `stop`.
+`previous_session` and `next_session` (open the AI's session menu under its tab with the light one step from the shown session, the previous or the next, then move the light up or down a row, wrapping at the ends unless `ui_flags.session_menu_wrap_sessions` is off; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
+terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab),
+`archived_sessions` (on an AI's tab: the modal of its archived sessions, to load one), `stop`.
 
 ```
 {"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
  "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+N": "new_session",
  "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session", "Command+W": "close_tab",
- "Command+Escape": "stop"}
+ "Command+L": "archived_sessions", "Command+Escape": "stop"}
 ```
 
 Not configurable today, and listed as fixed: the prompt's own editing keys (Shift-Return for a new line, Option-arrows,
@@ -685,11 +701,11 @@ setting; `command_help` adds or rewords a line.
 For example, to put the find keys first:
 
 ```
-Nexus ui set help.groups '[{"title":"Find","items":["find_open","find_next","find_previous"]}]'
+nexus_ui {"action": "set", "key": "help.groups", "value": "[{\"title\":\"Find\",\"items\":[\"find_open\",\"find_next\",\"find_previous\"]}]", "who": "<person>"}
 ```
 
 `help.groups` replaces the whole list: the rows of groups not named fall into the last group, `More`. The shipped
-list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `Nexus ui undo` puts the last one back.
+list to start from is `_HELP_GROUPS` in `policy/rules/client/window.star`; `nexus_ui` undo puts the last one back.
 
 ## Reading the transcript
 
@@ -712,20 +728,22 @@ dashboard tabs bind none of these.
 **Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/account <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
 
 ```
-Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'
+nexus_ui {"action": "set", "key": "account_switch_keys", "value": "{\"Control+Alt+ArrowUp\": -1, \"Control+Alt+ArrowDown\": 1}", "who": "<person>"}
 ```
 
 They switch the conversation to the previous or next signed-in account, wrapping, on an empty prompt only: while the
 draft holds any text they are not bound, whatever has the focus, so a key that edits text never switches. Pick chords
 nothing else uses: a chord bound here takes the place of its other binding on an AI tab (`Command+Option+ArrowUp` would no longer
-scroll to the top). `/help` lists them under "Model and account" once bound. `Nexus ui unset account_switch_keys` removes them.
+scroll to the top). `/help` lists them under "Model and account" once bound. `nexus_ui` unset `account_switch_keys` removes them.
 
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
 messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short
 line, `ui_text.bus_label` ("message from nexus/stella"), both in `transcript_style.bus_ink` (blue). Nothing folds or
-expands. The AI receives the message exactly as before; only the display is this. In hide mode, a turn another AI
-opened shows nothing at all, no line and no space; with hide mode off, or `transcript_style.hide_mode.peer_talk`
-`"show"`, each bus message in it is whole as above (docs/peer-talk.md; docs/policy.md "Hide mode").
+expands. The AI receives the message exactly as before; only the display is this. In stock hide mode
+(`transcript_style.hide_mode.peer_talk` `"show"`), bus messages and tool calls in a turn another AI opened are hidden by
+`hide_mode.kinds` while the AI's own prose replies stay visible; with `peer_talk` `"fold"`, a peer turn shows nothing at
+all, no line and no space, except an ending question; with hide mode off, each bus message in it is whole as above
+(docs/peer-talk.md; docs/policy.md "Hide mode").
 
 **Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
 please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the
@@ -757,7 +775,8 @@ name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when they have s
 window, which withdraws its notification.
 
 On macOS, Windows and Linux a "needs you" mark also posts a system notification when the window is hidden, lacks the
-keyboard, or shows another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. On Windows it
+keyboard, or shows another tab; clicking it shows nexus on that AI's tab, showing the session the notice is about (an
+AI with several sessions: its tab switches to that one), and reading that session anywhere withdraws it. On Windows it
 is a balloon on a nexus icon in the notification area, which Windows shows as a toast: a build from source has no
 installer to register the AppUserModelID a WinRT toast needs. The balloon shows the latest notice; the icon stands while
 any AI's notice is outstanding, and clicking it shows the newest one's tab (`src/notice_tray.h`,
@@ -839,7 +858,7 @@ itself does it in its own page: nova-sprint's app.js reloads when the `build` of
 (`tests/window/test_board.cpp` aNewBuildReloadsWithThePrelude), so the window adds no watcher of its own.
 `opaque_history_backdrop` covers the complete history scroll viewport, including its top inset, so the underlying
 window's title-bar buttons do not show through. The outer margins retain the configured overlay transparency.
-The clock uses 28-point regular text, matching the tab size. Command–Up/Down scroll to the transcript edges. Plain arrows in a conversation cycle through its AI’s signed-in accounts. In the prompt, Up/Down move the caret between displayed lines, including soft wraps. Shift–Enter inserts a newline. Control–Up/Down scroll history to the top or bottom.
+The clock uses 28-point regular text, matching the tab size. Command–Up/Down selects the previous or next session. Plain Up/Down moves the caret in a draft. With an empty AI prompt, Up recalls this session’s history and Down steps back toward the empty prompt. Shift–Enter inserts a newline. Control–Up/Down scrolls the transcript to the top or bottom.
 
 `prompt_selection_shortcuts` maps chords to `start` or `end`, extending the current prompt selection with its anchor preserved. The shipped bindings are Command–Shift–Left/Right. `tab_reorder` defaults to Command–Shift–PageUp/PageDown.
 

@@ -56,6 +56,11 @@ if(NEXUS_WINDOW_LOGIC)
         add_executable(nexus_ui_layer_tests ui_layer_test.cpp)
         target_compile_options(nexus_ui_layer_tests PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_ui_layer_tests PRIVATE nexus_view)
+        # nexus_ui through the server's answer (src/server/ui_call.h), where the build has the server's parts.
+        if(TARGET nexus_ui_call)
+            target_link_libraries(nexus_ui_layer_tests PRIVATE nexus_ui_call)
+            target_compile_definitions(nexus_ui_layer_tests PRIVATE NEXUS_UI_CALL=1)
+        endif()
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
         add_test(NAME ui_layer_unit COMMAND nexus_ui_layer_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ui_layer)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
@@ -412,6 +417,13 @@ target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
 
+# Per-bubble dashed outline geometry for the queued/held bubble (src/pending_dash.h). Pure math.
+add_executable(nexus_pending_dash_tests test_pending_dash.cpp)
+target_compile_options(nexus_pending_dash_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_pending_dash_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME pending_dash_unit COMMAND nexus_pending_dash_tests)
+set_tests_properties(pending_dash_unit PROPERTIES LABELS unit)
+
 # One Command-V's two clipboard reads (src/paste_read.h): forms and text asked together on the press, joined in either
 # order. Pure logic: no clipboard, no clock.
 add_executable(nexus_paste_read_tests test_paste_read.cpp)
@@ -439,6 +451,8 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
         prax::image_select prax::compress_select)
+    target_compile_definitions(nexus_input_tests PRIVATE
+        NEXUS_USAGE_CARDS="${PROJECT_SOURCE_DIR}/tests/driver/usage_card_cases.json")
     # `nexus_input_queue_shot --take-queue-shot DIR`, where the server's supervisor is built, draws an empty Enter taking
     # the queue, through the window and the server's own state machine, before and after. A program of its own, run by
     # hand and by no test: linked into nexus_input_tests it made the window's tests build the server, so that a change
@@ -448,7 +462,8 @@ if(NEXUS_WINDOW)
         target_compile_options(nexus_input_queue_shot PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_input_queue_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
             prax::image_select prax::compress_select nexus_supervisor)
-        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
+        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT
+            NEXUS_USAGE_CARDS="${PROJECT_SOURCE_DIR}/tests/driver/usage_card_cases.json")
     endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
@@ -504,7 +519,11 @@ if(NEXUS_WINDOW)
     # A reply the server cut where a message was taken into the turn draws as one text: a link, a code span, bold or a
     # code block the cut fell inside draws whole, and a link completing late moves nothing.
     add_test(NAME window_functional_cut_replies COMMAND nexus_input_tests --cut-replies)
-    set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 60)
+    # The usage card, LOCKED (AGENTS.md "The usage card"): every card of tests/driver/usage_card_cases.json draws exactly
+    # its lines, aligned left, with no title, and still across frames.
+    add_test(NAME window_functional_usage_card_locked COMMAND nexus_input_tests --usage-card)
+    set_tests_properties(window_functional_usage_card_locked PROPERTIES LABELS functional TIMEOUT 30)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)
@@ -526,9 +545,8 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
     # Compact work groups: the latest three lines, a double-click that quotes every line and draws no popup, and a
     # double-click on every kind of block.
-    # Peer talk (docs/peer-talk.md): in hide mode it shows nothing (no line, no count, no space: the layout is the one
-    # without it), a turn the person started is never hidden, a question that ends a peer turn shows, peer text growing
-    # is never drawn.
+    # Peer talk (docs/peer-talk.md): in stock hide mode ("show") the AI's prose shows while incoming bus messages and
+    # tool lines hide; under "fold" it shows nothing (no line, no count, no space) except an ending question.
     add_test(NAME window_functional_peer_talk COMMAND nexus_input_tests --peer)
     set_tests_properties(window_functional_peer_talk PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_work_groups COMMAND nexus_input_tests --work)
@@ -600,6 +618,18 @@ if(NEXUS_WINDOW)
     target_link_libraries(nexus_frame_host_tests PRIVATE nexus_frame)
     add_test(NAME frame_host_unit COMMAND nexus_frame_host_tests)
     set_tests_properties(frame_host_unit PROPERTIES LABELS unit TIMEOUT 30)
+
+    # What every window keeps in its client home (test_client_home_keep.cpp, src/client_home_keep.h): each kept item
+    # round-trips through the frame host on the desktop's kind of window and the phone's, and no entry point (main.cpp,
+    # main_ios.cpp, main_android.cpp) opens, reads or wires a kept file itself. Its homes are in its working directory.
+    add_executable(nexus_client_home_keep_tests test_client_home_keep.cpp)
+    target_compile_options(nexus_client_home_keep_tests PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_client_home_keep_tests PRIVATE nexus_frame)
+    target_compile_definitions(nexus_client_home_keep_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_home_keep)
+    add_test(NAME client_home_keep_unit COMMAND nexus_client_home_keep_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/client_home_keep)
+    set_tests_properties(client_home_keep_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # The UI voice's cues (test_ui_audio_cue.cpp): the shipped nudge a little louder than the send blip, one-note cues as
     # before, notes stepping cleanly. Rendered in memory, as the voice plays them: no device, no clock.

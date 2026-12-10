@@ -61,12 +61,43 @@ func TestRoadmapPathsInTheProject(t *testing.T) {
 		{Action: "check", DataPath: outside, project: project},
 		{Action: "check", DataPath: "link.sexp", project: project},
 		{Action: "check", DataPath: ".git/config", project: project},
+		{Action: "check", DataPath: ".GIT/config", project: project},
+		{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: ".mcp.json", project: project},
+		{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: ".MCP.JSON", project: project},
+		{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: ".claude/settings.json", project: project},
+		{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: ".CLAUDE/settings.json", project: project},
 		{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: "../escaped.md", project: project},
 		{Action: "check", DataPath: "docs/roadmap.sexp"},
 	} {
 		if said, err := bad.result(); err == nil {
 			t.Errorf("%+v accepted: %q", bad, said)
 		}
+	}
+
+	// Process wall: read-only project forbids render PagePath, allows check; keep_out (NEXUS_WALL_DENY) forbids read and write.
+	keepDir := filepath.Join(project, "keep")
+	if err := os.MkdirAll(keepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keepDir, "roadmap.sexp"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyEnv := []string{"HOME=/nonexistent", "NEXUS_WALL_READ=" + project, "NEXUS_WALL_WRITE=" + t.TempDir(), "NEXUS_WALL_DENY=" + keepDir}
+	if _, err := (request{Action: "check", DataPath: "docs/roadmap.sexp", PagePath: "ROADMAP.md", Evidence: evidence, project: project}).fromPathsWithEnv(readOnlyEnv); err != nil {
+		t.Fatalf("read-only check refused: %v", err)
+	}
+	if _, err := (request{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: "ROADMAP.md", Evidence: evidence, project: project}).fromPathsWithEnv(readOnlyEnv); err == nil {
+		t.Fatal("render wrote PagePath in read-only project")
+	}
+	writableEnv := []string{"HOME=/nonexistent", "NEXUS_WALL_READ=" + project, "NEXUS_WALL_WRITE=" + project, "NEXUS_WALL_DENY=" + keepDir}
+	if _, err := (request{Action: "check", DataPath: "keep/roadmap.sexp", Evidence: evidence, project: project}).fromPathsWithEnv(writableEnv); err == nil {
+		t.Fatal("check read inside NEXUS_WALL_DENY")
+	}
+	if _, err := (request{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: "keep/ROADMAP.md", Evidence: evidence, project: project}).fromPathsWithEnv(writableEnv); err == nil {
+		t.Fatal("render wrote inside NEXUS_WALL_DENY")
+	}
+	if _, err := (request{Action: "render", DataPath: "docs/roadmap.sexp", PagePath: "ROADMAP.md", Evidence: evidence, project: project}).fromPathsWithEnv(writableEnv); err != nil {
+		t.Fatalf("writable render inside wall refused: %v", err)
 	}
 }
 

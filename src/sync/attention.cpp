@@ -148,6 +148,13 @@ void AttentionReporter::sent(SessionId session, std::uint64_t num) {
     lastNum_ = num;
 }
 
+void AttentionNotifier::serverRun(std::uint64_t run) {
+    if (run == run_) return;
+    run_ = run;
+    seen_.clear();
+    primed_ = false;
+}
+
 NotifyStep AttentionNotifier::step(const std::vector<NotifySession>& sessions, SessionId attended, std::uint64_t now,
                                    const NotifyRules& rules) {
     NotifyStep out;

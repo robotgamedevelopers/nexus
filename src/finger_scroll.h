@@ -23,6 +23,8 @@
 #include <array>
 #include <cstddef>
 
+#include "ui_settings.h"
+
 namespace nexus {
 
 // A press that moves less than this is a tap (UIKit's touch slop is some 10 pt).
@@ -40,6 +42,9 @@ const char* fingerPhaseName(FingerPhase phase);
 
 class FingerScroll {
 public:
+    // The policy's ui_scroll (view.cpp beginWindowFrame sets it each frame, as the board's GlideScroller::tuning): the
+    // rubber band, the spring back, and when a spring is at rest.
+    UiScroll tuning;
     // The range: how far the content can scroll (its height less the view's, at least 0), and the view's height (for
     // the rubber band). At rest a shorter range pulls the offset in at once.
     void setRange(double max, double height);

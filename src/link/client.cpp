@@ -61,6 +61,8 @@ ClientLink::ClientLink(Options options) : options_(std::move(options)) {
         wakeWrite_ = fds[1];
         fcntl(wakeRead_, F_SETFL, O_NONBLOCK);
         fcntl(wakeWrite_, F_SETFL, O_NONBLOCK);
+        fcntl(wakeRead_, F_SETFD, FD_CLOEXEC);
+        fcntl(wakeWrite_, F_SETFD, FD_CLOEXEC);
     }
     thread_ = std::thread([this] { run(); });
 }
@@ -205,6 +207,7 @@ void ClientLink::run() {
                 static_cast<unsigned long long>(b.next));
         }
         s.loopback = ip == "127.0.0.1" || ip == "::1";
+        s.serverCapabilities = connect.hello.capabilities;
         session = std::move(made);   // the old one goes: its server ended it, or ends it for this one
         return true;
     };

@@ -21,7 +21,7 @@ pub const LAYER_VERSION: u64 = 1;
 pub const CLIENT_KEYS: &[&str] = &[
     "account_auto_label", "account_menu", "account_picker_keys", "account_picker_shortcuts", "account_shortcuts",
     "account_switch_keys", "centered_account_menu", "clear_draft_keys", "clock", "close_session", "command_help",
-    "copy_message_keys", "find_bar_keys", "find_keys", "help", "help_keys", "hide_mode_keys", "hide_when_apps_open",
+    "copy_message_keys", "find_bar_keys", "find_keys", "help", "hide_mode_keys", "hide_when_apps_open",
     "hold_on_enter", "limit_choice_keys", "lock_idle_minutes", "message_card", "modals", "model_effort_keys",
     "notification_quiet_ais",
     "output_selection_keys", "overlay_hotkey", "overlay_opacity", "phone", "prompt_commands",
@@ -415,12 +415,12 @@ mod tests {
 
     // The product's name is written "nexus" in every fixed text a person reads (owner, 2026-12-02: "Always go \"nexus\"
     // not \"Nexus\""): no string in the rules or the shipped config says "Nexus", but a path or a name a program matches
-    // on (~/NexusWorkspaces, Nexus.app, the `Nexus ui` command). Plant: "Show or hide Nexus" in window.star.
+    // on (~/NexusWorkspaces, Nexus.app). Plant: "Show or hide Nexus" in window.star.
     #[test]
     fn person_facing_text_says_nexus_lower_case() {
         let files: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
         let config = ("config.json", include_str!("../../rules/config.json"));
-        let allowed = ["NexusWorkspaces", "Nexus.app", "Nexus ui "];
+        let allowed = ["NexusWorkspaces", "Nexus.app"];
         for (name, text) in files.iter().copied().chain(std::iter::once(config)) {
             for (n, line) in text.lines().enumerate() {
                 let code = if name.ends_with(".star") { line.split(" #").next().unwrap() } else { line };

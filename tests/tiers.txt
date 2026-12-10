@@ -5,7 +5,7 @@
 
 # Unit tests run on every pull request only when they are fast. These took 1 s or more on a hosted runner (PR #114's
 # runs, 2026-11-25), so they run in the nightly.
-sync_unit_heavy                             nightly  ALWAYS              # format4_read_fuzz: 3.0 s macOS Debug (Studio, 2026-12-03); the rest of sync_test runs per PR in 12 shards
+sync_unit_heavy                             nightly  ALWAYS              # format4_read_fuzz: 3.0 s macOS Debug (Studio, 2026-12-03); the rest of sync_test runs per PR in 12 shards and its slow cases one test each
 accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 s macOS Debug
 
 # Android's unit tests run through qemu's user mode (cmake/android.cmake), several times slower than on the machine:
@@ -13,7 +13,10 @@ accounts_unit_ais_cap                       nightly  ALWAYS              # 1.05 
 scanner_glow_unit                           nightly  NEXUS_ANDROID       # 43.9 s through qemu
 sync_unit_queue_frames_ten_mib_to_a_reconnecting_window nightly NEXUS_ANDROID  # 11.8 s through qemu
 sync_unit_queue_frames_ten_mib_to_a_fresh_window nightly NEXUS_ANDROID  # 9.7 s through qemu
-sync_unit_shard_7                           nightly  NEXUS_ANDROID       # 12.8 s through qemu (format4_read_caps; PR #904)
+sync_unit_slow_format4_read_caps            nightly  NEXUS_ANDROID       # 12.8 s through qemu (PR #904, then shard 7)
+sync_unit_slow_every_command_answered_out_of_credits_and_signed_out nightly NEXUS_ANDROID  # 9 to 17 s through qemu (shard 3, 2026-12-05)
+sync_unit_slow_sessions_diff_apply_random_pairs nightly NEXUS_ANDROID   # 1.3 s macOS Debug; shard 11 at 6.8 s through qemu
+sync_unit_slow_actions_through_mosh_bookkeeping nightly NEXUS_ANDROID   # 0.5 s macOS Debug
 
 # The happy path of each feature, end to end, on every pull request.
 link_e2e_loopback                           pr       NEXUS_LINK          # connect: nexus-server over ssh, one round trip
@@ -25,9 +28,18 @@ ais_functional_steer_into_turn              pr       NEXUS_SERVER_PARTS  # a pro
 ais_functional_steer_place                  pr       NEXUS_SERVER_PARTS  # a steered message stands below the reply so far, stored and drawn
 ais_functional_isolation                    pr       NEXUS_SERVER_PARTS  # two AIs, three sessions on one account: each item in its own session, once
 ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usage limit with no account to take the work: out, once, nothing said; back when answered
+ais_functional_usage_card_claude            pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: Weekly and Fable
+ais_functional_usage_card_claude_no_fable   pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: Weekly alone
+ais_functional_usage_card_codex             pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_antigravity       pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_grok              pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_muse              pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_unknown           pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: nothing drawn, logged
+window_functional_usage_card_locked         pr       NEXUS_WINDOW        # the locked usage card draws exactly its lines, aligned left, still
 ais_functional_fable_auto_opus              pr       NEXUS_SERVER_PARTS  # out of Fable on Claude: the server switches to Opus and the work goes on; the account is not out
 claude_auth_verified                        pr       NEXUS_SERVER_PARTS  # the verified Claude login: enroll, access, and usage never renewing it
 claude_auth_renewal                         pr       NEXUS_SERVER_PARTS  # the server's renewer: journal, save before use, a lost reply never resent, a cut at every step, no token leaked
+claude_auth_settings                        pr       NEXUS_SERVER_PARTS  # the renewal's OAuth settings read from both CLI forms (2.1.339's string pool), and its refusals
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
 window_image_bubble_screenshot              pr       NEXUS_WINDOW+NEXUS_LINK  # a pasted image then text in a person's bubble
@@ -52,6 +64,13 @@ link_e2e_install_swap                       pr       NEXUS_LINK          # insta
 link_e2e_swap_keeps_work                    pr       NEXUS_LINK+NEXUS_LINK_PYTHON  # the swap keeps both kinds of AI's work: open turns, background agents and their wakes; the rpc driver retired at idle and started fresh from the target, the Claude one kept (3.4 s mini-m5 -O0, 5.2 s captain -O0 under load, 2026-12-04); its refused twin, swap_refused_keeps_work, stays nightly (install_stale_supervisor covers a deferral per PR)
 link_e2e_install_stale_supervisor           pr       NEXUS_LINK          # install under a supervisor from before the swap: no swap, nothing drained or killed, deferred (the studio, 2026-11-30)
 bus_listener_functional                     pr       NEXUS_LINK          # a bus hook released and waited for, never killed while it releases; a hung one killed and said
+merge_functional_merge                      pr       NEXUS_LINK          # /merge end to end: busy and down sessions, held mail, one pass, the opening, the name
+merge_functional_closeall                   pr       NEXUS_LINK          # /close all end to end: a background job lives on, on the ledger; one fresh session
+merge_functional_restart                    pr       NEXUS_LINK          # /merge across a server killed mid-merge: done once
+merge_functional_failure                    pr       NEXUS_LINK          # /merge whose pass fails: its sessions back, the failure said
+merge_functional_clear                      pr       NEXUS_LINK          # /clear in a merging session: the merge ends as /close all, no pass
+merge_functional_archived                   pr       NEXUS_LINK          # the Merging tab archived: the merge completes in it, its opening on load
+session_settings_functional                pr       NEXUS_LINK          # each tab's model and effort read by another AI: default, set, changed mid-session
 link_e2e_install_interrupt                  pr       NEXUS_LINK          # install --interrupt mid-turn: never a swap; the turn stopped as asked, the target started fresh, confirmed (the studio, 2026-11-30)
 link_e2e_install_rollback_supervised        nightly  NEXUS_LINK+APPLE    # 41 to 46 s on the Studio, alone as long as the rest of the job (PR #775 and #781, 2026-12-03: cut at the 2 minutes with a cold build before it, and a pass on the re-run); it holds the server for 6 s on purpose. A rollback under a real supervisor of the build before, its swap back's answer lost: the same server, its turn done, no start (the studio, 2026-12-02). The install's happy paths stay per pull request: link_e2e_install_swap, _stale_supervisor and _interrupt
 ais_functional_health                       pr       NEXUS_SERVER_PARTS  # each harness's start check, and a default AI ready
@@ -59,6 +78,14 @@ drivers_functional_jobs_end                 pr       NEXUS_SERVER_PARTS+LINUX  #
 server_log_functional                       pr       NEXUS_LINK          # every line of server.log stamped with its time, the server's and a driver's
 harness_update_functional                   pr       NEXUS_LINK          # a harness update on real files: kept, gone back by its links and by the copy kept, a stop recovered
 terminals_functional_create                 pr       NEXUS_SERVER_PARTS+UNIX  # a terminal on the server: a shell on a real pseudoterminal
+terminals_functional_drain                  pr       NEXUS_SERVER_PARTS+LINUX  # a shell's last output stands above the line that says how it ended
+server_functional_discord_loopback          pr       NEXUS_SERVER_PARTS+UNIX  # nexus_discord offline loopback HTTP REST v10 flow and non-bot/redirect refusals
+server_functional_mail_call                 pr       NEXUS_SERVER_PARTS+UNIX  # nexus_mail: Mox IMAP/SMTP broker via nova-secrets seat nexus-server
+server_functional_bsky_call                 pr       NEXUS_SERVER_PARTS+UNIX  # nexus_bsky offline loopback PDS + nova-secrets exec across all 5 verbs
+install_canary_functional_differs           pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: each build's Claude driver given its own build's helper, whichever program installs (0.7 s Studio Release, 2026-12-08)
+install_canary_functional_broken            pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: a target whose helper cannot read Claude's settings rolled back naming the AI (0.4 s)
+install_canary_functional_refused           pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: a target helper not its manifest's refused, never run, rolled back saying which (0.2 s)
+install_canary_functional_before_refused    pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: a build before whose helper is refused named, its AIs "not checked before" (0.3 s)
 
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison
@@ -80,7 +107,7 @@ window_functional_cursor_states            pr       NEXUS_WINDOW        # Lost i
 window_functional_out_of_credits           pr       NEXUS_WINDOW        # one dark red "Out of credits" bubble, in hide mode too, never stacked
 window_functional_cut_replies               pr       NEXUS_WINDOW        # a reply cut by a message taken in draws as one text: links, code, bold whole; nothing jumps
 window_functional_work_groups              pr       NEXUS_WINDOW        # work groups: latest three lines, a double-click quotes every line, no popup
-window_functional_peer_talk                pr       NEXUS_WINDOW        # peer talk: nothing at all in hide mode (no line, no space), the person's turn never hidden
+window_functional_peer_talk                pr       NEXUS_WINDOW        # peer talk: AI prose shown and bus/tools hidden by default in hide mode, fold policy tested too
 window_functional_prompt_quotes            pr       NEXUS_WINDOW        # the prompt's quotes rendered, each one unit; the same bytes sent; the transcript's quotes the same bar
 window_functional_prompt_markdown          pr       NEXUS_WINDOW        # Markdown renders in the prompt as typed, as the bubble draws it; no jump; the caret exact
 window_functional_prompt_markdown_shot     pr       NEXUS_WINDOW        # the owner's sentence in the bubble and the prompt, drawn offscreen at 2x

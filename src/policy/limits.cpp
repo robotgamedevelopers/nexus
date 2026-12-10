@@ -54,6 +54,7 @@ const std::vector<LimitKey>& limitKeys() {
         {"tool_head_bytes", &ServerLimits::toolHeadBytes, 512, 98304},
         {"tool_spill_file_bytes", &ServerLimits::toolSpillFileBytes, 65536, 1ull << 30},
         {"tool_spill_keep", &ServerLimits::toolSpillKeep, 1, 1000},
+        {"child_stall_ms", &ServerLimits::childStallMs, 60000, 86400000},
     };
     return keys;
 }

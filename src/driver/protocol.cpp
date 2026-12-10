@@ -191,6 +191,7 @@ struct ServerEncoder {
         w.str("kind", "send").turn(m.turn).str("prompt", m.prompt);
         if (m.wake) w.boolean("wake", true);
         if (m.goalCommand) w.boolean("goalCommand", true);
+        if (m.peer) w.boolean("peer", true);
     }
     void operator()(const Stop& m) { w.str("kind", "stop").turn(m.turn); }
     void operator()(const Settings& m) {
@@ -248,6 +249,7 @@ struct ServerEncoder {
     void operator()(const Steer& m) {
         w.str("kind", "steer").turn(m.turn).num("id", double(m.id)).str("text", m.text);
         if (m.goalCommand) w.boolean("goalCommand", true);
+        if (m.person) w.boolean("person", true);
     }
     void operator()(const FollowUp& m) {
         w.str("kind", "follow-up").turn(m.turn).num("id", double(m.id)).str("text", m.text);
@@ -275,9 +277,21 @@ struct DriverEncoder {
         w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
         if (!m.model.empty()) w.str("model", m.model);
     }
+    void operator()(const SessionUsage& m) {
+        w.str("kind", "session-usage");
+        count("context_used", m.contextUsed);
+        count("context_window", m.contextWindow);
+        count("input_tokens", m.inputTokens);
+        count("output_tokens", m.outputTokens);
+        count("cache_read_tokens", m.cacheReadTokens);
+        count("cache_write_tokens", m.cacheWriteTokens);
+        if (m.sessionCostUsd) w.num("session_cost_usd", *m.sessionCostUsd);
+    }
     void operator()(const ChildAgents& m) {
         w.str("kind", "child-agents").num("count", m.count);
         if (!m.labels.empty()) w.strings("labels", m.labels);
+        if (!m.models.empty()) w.strings("models", m.models);
+        if (!m.efforts.empty()) w.strings("efforts", m.efforts);
     }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
@@ -328,6 +342,23 @@ struct DriverEncoder {
         if (!m.state.empty()) w.str("state", m.state);
         if (!m.note.empty()) w.str("note", m.note);
     }
+    void operator()(const MailCall& m) {
+        w.str("kind", "mail").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.folder.empty()) w.str("folder", m.folder);
+        if (!m.uid.empty()) w.str("uid", m.uid);
+        if (!m.to.empty()) w.strings("to", m.to);
+        if (!m.subject.empty()) w.str("subject", m.subject);
+        if (!m.body.empty()) w.str("body", m.body);
+        if (m.limit) w.num("limit", double(*m.limit));
+    }
+    void operator()(const BskyCall& m) {
+        w.str("kind", "bsky").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.text.empty()) w.str("text", m.text);
+        if (!m.uri.empty()) w.str("uri", m.uri);
+        if (!m.cid.empty()) w.str("cid", m.cid);
+        if (!m.actor.empty()) w.str("actor", m.actor);
+        if (m.limit) w.num("limit", double(*m.limit));
+    }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
@@ -338,13 +369,18 @@ struct DriverEncoder {
     }
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
-        for (const auto& [key, value] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
-                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love}})
-            if (!value->empty()) w.str(key, *value);
+        for (const auto& [k, v] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
+                 {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love},
+                 {"verb", &m.verb}, {"key", &m.key}, {"value", &m.value}, {"who", &m.who},
+                 {"guild_id", &m.guildId}, {"channel_id", &m.channelId}, {"message_id", &m.messageId},
+                 {"text", &m.text}, {"emoji", &m.emoji}})
+            if (!v->empty()) w.str(k, *v);
+        if (m.limit) w.num("limit", double(*m.limit));
     }
     void operator()(const AskSecret& m) {
         w.str("kind", "ask-secret").num("ask", double(m.ask)).str("account", m.account).str("what", m.what)
             .str("why", m.why);
+        if (m.vault) w.boolean("vault", true);
     }
     void operator()(const Queue& m) {
         w.str("kind", "queue").turn(m.turn).numbers("steer", m.steer).numbers("follow_up", m.followUp);
@@ -362,6 +398,7 @@ struct DriverEncoder {
         if (!m.start)
             w.boolean("ok", m.ok);
     }
+    void operator()(const SessionName& m) { w.str("kind", "name").str("text", m.text); }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -639,6 +676,7 @@ std::string_view errorCodeName(ErrorCode code) {
         case ErrorCode::ModelLimit: return "model-limit";
         case ErrorCode::RateLimit: return "rate-limit";
         case ErrorCode::Unreachable: return "unreachable";
+        case ErrorCode::AccountVerification: return "account-verification";
         case ErrorCode::Other: break;
     }
     return "other";
@@ -686,6 +724,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         m.prompt = f.str("prompt", true);
         m.wake = f.boolean("wake", false);
         m.goalCommand = f.boolean("goalCommand", false);
+        m.peer = f.boolean("peer", false);
         if (m.wake && m.goalCommand) f.fail("a wake cannot be a native goal command");
         return result<ServerMessage>(std::move(m), f);
     }
@@ -728,7 +767,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         const std::uint64_t id = f.integer("id", true, 1, kMaxInteger).value_or(0);
         std::string text = f.str("text", true);
         if (p.kind == "steer") {
-            return result<ServerMessage>(Steer{turn, id, std::move(text), f.boolean("goalCommand", false)}, f);
+            return result<ServerMessage>(Steer{turn, id, std::move(text), f.boolean("goalCommand", false),
+                                               f.boolean("person", false)}, f);
         }
         return result<ServerMessage>(FollowUp{turn, id, std::move(text)}, f);
     }
@@ -787,6 +827,13 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         m.labels.resize(std::min<std::size_t>(m.labels.size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
         for (auto& label : m.labels)
             if (breaksTheLine(label) || label.size() > kMaxChildLabel) label.clear();
+        // Each child's model and effort (/agents), lenient the same way: a bad one reads as none ("—").
+        for (auto* field : {&m.models, &m.efforts}) {
+            *field = f.lenientStrings(field == &m.models ? "models" : "efforts");
+            field->resize(std::min<std::size_t>(field->size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
+            for (auto& value : *field)
+                if (breaksTheLine(value) || value.size() > kMaxChildModel) value.clear();
+        }
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "tool") {
@@ -798,6 +845,17 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             f.fail("has a \"name\" with a control character or a line break; a name is one line");
         if (breaksTheLine(m.summary))
             f.fail("has a \"summary\" with a control character or a line break; a summary is one line");
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "session-usage") {
+        SessionUsage m;
+        m.contextUsed = f.integer("context_used", false, 0, kMaxInteger);
+        m.contextWindow = f.integer("context_window", false, 1, kMaxInteger);
+        m.inputTokens = f.integer("input_tokens", false, 0, kMaxInteger);
+        m.outputTokens = f.integer("output_tokens", false, 0, kMaxInteger);
+        m.cacheReadTokens = f.integer("cache_read_tokens", false, 0, kMaxInteger);
+        m.cacheWriteTokens = f.integer("cache_write_tokens", false, 0, kMaxInteger);
+        m.sessionCostUsd = f.amount("session_cost_usd");
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "done") {
@@ -831,7 +889,7 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         const std::string code = f.str("code", false);
         for (ErrorCode c : {ErrorCode::Protocol, ErrorCode::NoCredential, ErrorCode::SessionNotFound,
                  ErrorCode::Harness, ErrorCode::UsageLimit, ErrorCode::ModelLimit, ErrorCode::RateLimit,
-                 ErrorCode::Unreachable})
+                 ErrorCode::Unreachable, ErrorCode::AccountVerification})
             if (code == errorCodeName(c))
                 m.code = c;
         m.resetsAt = f.integer("resets_at", false, 1, kMaxInteger);
@@ -854,13 +912,28 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "house") {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
                 f.str("expected", false), f.str("often", false), f.str("round", false), f.str("good", false),
-                f.str("comfortable", false), f.str("love", false)};
+                f.str("comfortable", false), f.str("love", false), f.str("verb", false), f.str("key", false),
+                f.str("value", false), f.str("who", false),
+                f.str("guild_id", false), f.str("channel_id", false), f.str("message_id", false),
+                f.str("text", false), f.str("emoji", false), f.integer("limit", false, 0, kMaxInteger)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ledger") {
         LedgerQuery m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("id", false),
                       f.str("what", false), f.str("until", false), f.str("how_to_stop", false), f.str("state", false),
                       f.str("note", false)};
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "mail") {
+        MailCall m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("folder", false),
+                   f.str("uid", false), f.strings("to", false), f.str("subject", false), f.str("body", false),
+                   f.integer("limit", false, 1, 50)};
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "bsky") {
+        BskyCall m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("text", false),
+                   f.str("uri", false), f.str("cid", false), f.str("actor", false),
+                   f.integer("limit", false, 1, 50)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-send") {
@@ -875,9 +948,10 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "ask-secret") {
         AskSecret m;
         m.ask = f.integer("ask", true, 1, kMaxInteger).value_or(0);
-        m.account = f.str("account", true, true);
+        m.vault = f.boolean("vault", false);
+        m.account = f.str("account", !m.vault, !m.vault);
         m.what = f.str("what", true, true);
-        m.why = f.str("why", true);
+        m.why = f.str("why", !m.vault);
         if (breaksTheLine(m.why)) {
             f.fail("has a \"why\" with a control character or a line break; a reason is one line");
         }
@@ -908,6 +982,8 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             f.fail("is a goal \"set\" with no \"text\"");
         return result<DriverMessage>(std::move(m), f);
     }
+    if (kind == "name")
+        return result<DriverMessage>(SessionName{f.str("text", true)}, f);
     if (kind == "compaction") {
         // A phase this version does not know is a later driver's: skipped as an unknown kind is (rule 8), not refused.
         const std::string phase = f.str("phase", true, true);

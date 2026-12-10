@@ -48,13 +48,40 @@ the ledger only once you declare it; see "Jobs on other machines" below.
   deadline: nexus never ends or drops a declaration at its time. When the time passes the ledger marks it "past its
   until time", and your next turn opens with the ledger (the return summary, below), once, so you can release it or
   declare it again.
-- `nexus_own` action `release`, `id`: you are done with it. Only a release takes a declaration off the ledger; a
-  restart, a swap, a driver that ends, an account switch, a compaction or the until time never does.
+- `nexus_own` action `release`, `id`: you are done with it. Only a release takes a declaration off the ledger,
+  besides the person's blank slate (below); a restart, a swap, a driver that ends, an account switch, a compaction or
+  the until time never does.
 - `nexus_own` action `list`: the whole ledger.
 
 A declaration belongs to you, the AI, not to one conversation: any of your sessions sees it and can release it. It
 is kept in the server's store, so it survives a restart, a swap to a new build and every driver restart. You may hold
 32 at a time.
+
+While an unreleased declaration is active on your ledger (including an automatic `nexus_ssh` job declaration), the
+session it belongs to—falling back to your continuing session if that conversation was closed—shows as waiting
+(pulsing blue cursor in the window, and `working` in `nexus_bus_status who`) rather than grey/stopped until you
+release it or the job completes. A conversation the person started fresh with `/clear`, or the fresh session `/close
+all` leaves, is held blue by no declaration made before it began: nothing of the old conversation follows the person in
+(Glenn, 2026-12-09: a stop ends grey). Those two keep the declaration on your ledger, and `nexus_own list` still shows
+it. Closing the AI's last session tab (Command-W or `/close` on it) and `/stop all` keep none: they are the blank slate
+below, which drops every declaration. A plain stop (Command-Escape, `/stop`) leaves a declaration of the current
+conversation holding it blue, as before, until it is released or its job completes (models/StopGrey.tla
+`StopMeansGrey` counts it live work).
+
+The blank slate (Glenn, 2026-12-09, 15:15 ET, "Yes fine" to the proposal; his words: "I want to get it back to a blank
+slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate after all
+tabs are closed."). When the person types `/stop all`, or closes every session tab of an AI (its last open session
+closed with Command-W or `/close`), one server action (`Hub::blankSlate`) gives that AI a blank slate: every turn of it
+ends at the harness; its queued prompts are dropped; its pending self-wakes, one-shot and repeating timers it set for
+itself, are cancelled (another AI's wake for it is kept); every declaration on its ledger is dropped, automatic
+`nexus_ssh` job declarations included; its sub-agents and background programs are stopped; the pip goes grey, and
+nothing re-arms a turn by itself. A remote job's declaration goes, but nexus_ssh has no verb that stops a remote job:
+the process keeps running on its machine, and nexus no longer tracks it. A message another AI already sent is never
+lost: with `/stop all` it stays in its session, and when the last tab is closed it is carried to the fresh session
+that remains; either way it goes as any new message would (Johnny's review of #1223, the coordinator's decision,
+2026-12-09; models/StopGrey.tla `MailKept`). Plain `/stop` and Command-Escape stop the session on screen only and keep its queue;
+`/close all` waits for busy sessions and carries their background programs to the ledger, as docs/merge.md says
+(models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`, `StopKeepsQueue`).
 
 ## The return summary
 
@@ -64,24 +91,44 @@ each time chose to leave the old one; nothing about it follows them in, not a re
 mail. (The AI in a fresh conversation can still ask with `nexus_own list`.)
 
 When your conversation resumes after an interruption, its next turn opens with one short block, before anything
-else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true:
+else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true (new
+requests before old history: after a long outage the list of what you sent can be long and old, and the request
+waiting for you must not be found under it; the AIs living in nexus, 2026-12-05):
 
 1. **What changed while you were away**: the nexus server started again (a restart or a swap ended your driver; your
-   harness started fresh, so the programs and sub-agents it ran then have ended); your account changed (from which to
-   which); your conversation was compacted by the person; how long it has been since your last turn.
-2. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
-   any past its until time marked so.
-3. **What you sent that is not yet given**, and why each waits.
-4. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
+   harness starts fresh from its saved conversation, and nexus restarted none of your background work: what it knows
+   of each piece is said in the block just before this summary); why your last turn ended, when nexus told you to go
+   on while it ran (the error your driver reported, such as an expired login's 401, as nexus recorded it; your driver's
+   failure; a usage limit whose wait is over); your account changed (from which to which); your conversation was
+   compacted by the person; how long it has been since your last turn.
+2. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
    more than one message waiting, each later one says which earlier one of theirs it follows ("follows emma's message
    of 14:03:07Z"). nexus lists them in order and never judges whether a later one replaces an earlier one: their own
    words say that. The person's queued prompts are counted.
-5. **Your presence.**
+3. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
+   any past its until time marked so, and each marked "unknown to nexus": nexus cannot see declared work, so its state
+   now is yours to check before you start it again. What an earlier return summary named and that has not changed
+   since (it has not passed its until time) is not named again: one line counts it (`- and 30 more you declared,
+   named in an earlier summary and unchanged since; nexus_own list names every one`). Whether one was named is kept in
+   the server's store for each conversation, so a restart keeps the count, and each of your conversations is told
+   what it was not told itself (after a restart every one is owed a summary); a new declaration, and one past its
+   until time since it was named, are named.
+4. **Your other conversations not working now**: each of your other conversations that has had a turn and has none
+   open, with its state as the server holds it (idle, stopped with its driver down, or out of credits until a time) and
+   how many prompts wait for its next turn, so one that stalled while you were away is seen; nexus starts nothing in
+   them for you. The summary names the newest five and counts the rest; `nexus_own list` names up to 20.
+5. **What you sent that is not yet given**, and why each waits. The summary names the newest three, with each one's id
+   and status as it is, and counts the rest; `nexus_own list` names up to 20, and `nexus_bus_status delivery` with an
+   id says where any one is. Reading the summary or the ledger sends nothing and marks nothing given; the summary's
+   one write is the mark of each declaration it named (above).
+6. **Your presence.**
 
 It lists what is in flight besides what the turn itself gives you: the messages that open the turn come right after
 the block, in the same prompt, and are not listed twice.
 
-An interruption is: the server started again (a restart, a crash, a swap to a new build); your session's account
+An interruption is: the server started again (a restart, a crash, a swap to a new build); nexus told you to go on
+after a turn that did not finish while it ran (a recovery after a turn's error or a driver's failure, or the end of a
+usage limit's wait, with "The session was interrupted. Please continue"); your session's account
 changed; the person compacted the conversation; you set yourself back on duty (the answer to that call is the
 summary); a gap of more than two hours since your last turn; or something you declared passed its until time.
 With nothing in flight and nothing waiting, an interruption gives no block unless something changed (a restart, an
@@ -89,9 +136,45 @@ account, a compaction): no block says "nothing". The harness's own automatic com
 so it gives no block; ask with `nexus_own list`.
 
 The block is a prefix of the turn's prompt, never a transcript entry: the person's window shows the turn as it always
-did. It is how nexus tells the AI what the person does not see (the server started again, its harness fresh and its
-sub-agents ended; a goal command its harness refused): the person sees none of it, and the server log has
+did. It is how nexus tells the AI what the person does not see (the server started again, its harness fresh; a goal
+command its harness refused): the person sees none of it, and the server log has
 each (AGENTS.md, "The server writes nothing of its own into a conversation"). It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
+
+## What became of your previous driver's background work
+
+When your driver ends (the server stops, a restart, a swap that drops it, a retirement, a crash of the harness), nexus
+writes down what became of each piece of the background work it ran, and tells you at the front of your next prompt,
+in a block headed `[nexus: notice ended-work-<n>, what became of your previous driver's background work. nexus started
+none of it again for you, and reading this starts nothing; ...]`. Each line is one process (by name and pid) or one
+sub-agent (by the name its harness gave), and says no more than nexus has evidence for:
+
+- **ended**: "nexus asked it to stop at <time>, and it was gone at <time>": nexus signalled it when the driver ended
+  (SIGTERM, then SIGKILL after the grace) and a later read of the process table showed that process (the same pid and
+  start time) gone;
+- **finished on its own before <time>**: a read showed it gone before the end, before nexus asked anything of it; nexus
+  does not know how it ended;
+- **asked, outcome unknown**: "nexus asked it to stop at <time> (SIGTERM); outcome unknown" until a read shows it gone.
+  It stays so when the server ended before that read, or the read failed. One still running after its SIGKILL is
+  "unknown: still running at <time>, after nexus asked it to stop ... and then killed it";
+- **unknown**: a process the end leaves running on purpose (it left its job's group, as a daemon or a batch started
+  with `setsid` does, or it is nexus's own program), named with its pid and "still running at <time>, left running by
+  nexus"; a sub-agent or task of your harness ("nexus ended its driver at <time>; outcome unknown", or "its driver
+  exited by itself at <time>; ..."), since the driver's end is the only observation of it; and a driver no server saw
+  end (the server crashed, was killed, lost power, or a swap failed): "your previous driver, and the background
+  programs and sub-agents it ran: unknown". nexus never says that such work ended.
+
+The notice is kept in the server's store (the driver record's tag `0xAE`, docs/formats.md) from the step that ends
+the driver until your driver confirms the turn that carried it (it says anything about that turn). A restart or a
+driver's end before that confirmation sends it again with your next prompt, with the same id, labelled "possibly
+repeated (nexus restarted before it was confirmed)" or "(its driver ended before it was confirmed)": it may reach you
+twice, never zero times. Until it is confirmed, `nexus_own list` shows it, and `nexus_own` action `release` with its
+id, `ended-work-<n>`, takes it off: the answer gives every line it clears, and newer evidence seen while it was in
+flight becomes the next notice, as a confirmation does (`Release` in `models/EndedWork.tla`). Newer evidence seen after the notice was written (a read that
+shows a process gone) is kept in the store at once, beside the notice: sent again, the notice carries it over the
+line it supersedes, marked "(an update: newer evidence than an earlier notice gave)"; confirmed, it is the next
+notice, marked the same; `nexus_own list` shows it over the old line meanwhile. At most 16 lines are kept; past that the oldest are counted,
+and the server log has every one. Nothing is restarted for you, and nothing of it is in the person's transcript
+(`models/EndedWork.tla`).
 
 ## On duty, available, off duty: `nexus_duty`
 
@@ -125,9 +208,16 @@ other AI's message alike; a sender who needs you now asks the person, whose prom
 ## Jobs on other machines
 
 Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
-a job on that machine. nexus does not put such jobs on the ledger: declare one yourself (`nexus_own declare`,
-with `nexus_ssh action wait job <id>` as how to look at it). Without `nexus_ssh` there are no such jobs, and nothing
-about them appears.
+a job on that machine. When the server keeps a ledger, nexus automatically declares it on your ledger (`nexus_ssh job
+<job> on <host>: ...`, with `nexus_ssh action wait, host <host>, job <job>` as how to look at it), keeping the
+session's cursor pulsing blue while the job runs, and releases it once the job has finished: when your own
+`nexus_ssh action wait` sees it, or when your driver's sweep does. The sweep runs at each turn's start and after each
+turn ends (a stopped turn included), and again every 10 minutes while any such declaration is held: a wait of no
+seconds on each job, at most 32 a sweep, one try a machine a sweep. A job still running, one the machine does not
+know, and one on a machine that cannot be reached stay held: nothing is guessed. A job whose wrapper died before it
+wrote an exit code (killed, or ended with its session) has ended: a wait finds no process naming its directory, says
+it ended with no exit code, and it is released. Without `nexus_ssh` there are no such jobs, and nothing about them
+appears.
 
 ## For the person
 
@@ -170,4 +260,6 @@ person's prompt always given (`PersonAlwaysGoes`), nothing steered into a turn w
 declaration leaves only by its release (`NeverDroppedSilently`), the ledger lists exactly what is declared and waiting
 (`LedgerTrue`), the return summary lists exactly what was in flight when it was given (`SummaryExact`) and is given at
 the first turn after each interruption (`SummaryAfterInterruption`), and presence changes only by the AI's own call
-(`OnlyTheAISetsPresence`), and a fresh conversation is never given a summary (`NoneWhenFresh`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.
+(`OnlyTheAISetsPresence`), a fresh conversation is never given a summary (`NoneWhenFresh`), and a summary counts in
+one line only declarations an earlier one in the same conversation named, unchanged since (`FoldOnlyTold`), and never
+names those again (`NoReprint`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.

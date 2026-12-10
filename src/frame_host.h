@@ -14,6 +14,7 @@
 #pragma once
 
 #include "signin_forward.h"
+#include <atomic>
 #include <future>
 
 #include <cstdint>
@@ -96,6 +97,7 @@ public:
     std::function<Binding()> activeVault;
     bool openVault(std::string_view action, std::string_view name) override;
     void closeVault();
+    void lock() { closeVault(); prompt.lost(); }
     const SecretAsk* showing() override;
     std::string_view typed() override;
     void type(std::string_view text) override;
@@ -210,6 +212,10 @@ public:
     static std::string providerName(const std::string& provider);
     // What a window off the server's machine says once it opened a device flow's vendor page: the code to enter there.
     static std::string deviceNotice(const std::string& provider, const sync::SecretValue& page);
+    // What the tab says when a code it sent did not finish the sign-in: the harness by its name, and whose sign-in page
+    // a click on the account opens fresh (Claude's own; Google's for Antigravity, whose login is a Google account's;
+    // else the harness's own, by its name).
+    static std::string codeNotTakenNotice(const std::string& provider);
 
 private:
     void pollGate();
@@ -264,6 +270,16 @@ inline constexpr size_t kAttachmentReaders = 4;
 // A load of an attachment's bytes, run off the frame thread (FrameHost::loadAttachment): the bytes, or empty with
 // `error` set to what went wrong and what to do.
 using AttachmentLoad = std::function<std::string(std::string* error)>;
+
+// The window's app, for a thread that may outlive the window to wake it (uploadWake): shared, and null once the window
+// has closed. A wake holds it by value, never the App that owns it, so a job that ends after the App is gone (an
+// attachment read at quit: startRead's thread is detached) wakes nothing.
+using AppHandle = std::shared_ptr<std::atomic<PrApp*>>;
+inline std::function<void()> appWake(AppHandle app) {
+    return [app = std::move(app)] {
+        if (PrApp* window = app->load()) prAppWake(window);
+    };
+}
 
 struct FrameHost {
     void finishUpload(); // also runs on wake when the overlay is hidden
@@ -409,6 +425,9 @@ struct FrameHost {
     void pollBackground();
     // The images replies name (reply_images.h): the asks that ended taken in, the next asks made, what is not drawn let go.
     void stepImages();
+    // Command-L's pages of archived sessions (View::archived): those that came taken in, the next asked when the list
+    // reached its last row.
+    void stepArchived();
     // The "Disconnected" card's notice, at the frame's `time` (seconds): View::disconnected from it.
     void stepDisconnect(double time);
 
@@ -431,6 +450,9 @@ struct FrameHost {
     // The person clicked a notification of `session`: its AI's tab is selected (the caller shows the window). False
     // when no tab shows it.
     bool showSession(sync::SessionId session);
+    // Tab i shows session `id`, complete in this frame (the state applied now; its older entries asked for). False when
+    // the tab cannot show it (Mirror::show).
+    bool switchSession(std::size_t i, sync::SessionId id);
 
     // The address the server gave for the dashboard tab named `name` (takeDashboards), or empty if it gave none the
     // window can show.
@@ -493,9 +515,11 @@ private:
         std::vector<Attachment> attachments;    // what the send took, listed again if the upload fails
         std::string typed;                      // the text typed with them, given back if it fails
         std::vector<std::pair<std::string, std::shared_ptr<const std::string>>> placed;  // incoming/ path, bytes
+        bool blipped = false;                   // its press blipped (blipped_): taken back if it fails
     };
     std::future<UploadResult> upload_;
     sync::Sessions accountState_;
+    std::optional<std::string> serverCapabilities_;   // what the server says it does (LinkState); none: not known
     sync::AttentionReporter viewReporter_;
     sync::AttentionNotifier notifier_;
     bool attentionChanged_ = true;          // a new state since the notifications were last worked out
@@ -509,6 +533,16 @@ private:
         std::string target;     // empty: nothing to show ahead of the server (a relative command, a sign-out)
     };
     std::map<sync::SessionId, AccountSelection> accountSelections_;
+    // Follow the person's most recent pick through the first provider reply. A receipt can still exist for
+    // a grant the provider has revoked. Each pick can start at most one sign-in.
+    struct PickedLogin {
+        sync::SessionId session;
+        std::string previous, target;
+        std::uint64_t action, nextEntry;
+        bool switched = false;
+    };
+    std::optional<PickedLogin> pickedLogin_;
+    void settlePickedLogin();
     // The account the window shows for `session`: the one a switch in flight goes to, else the server's.
     const std::string& shownAccount(const sync::SessionView& session) const;
     // /model and /effort sent and not yet answered: what the window shows for the session's model and effort from the
@@ -524,6 +558,7 @@ private:
     std::set<sync::SessionId> takes_;
     // Queued prompts whose send blip already played on the press (submit): their prompt shows later, silently.
     std::map<sync::SessionId, int> blipped_;
+    void unblip(sync::SessionId session);
     // Input shows at once, on the press, never after the server's round trip (Glenn, 2026-12-02: "everything driven by
     // the user from input, must have immediate change (visuals, sounds...)"), never grey ahead of the server (Glenn,
     // 2026-11-30: grey means stopped; GreyCursor.tla). The model of both is models/PressedLook.tla. Until the server's
@@ -541,16 +576,21 @@ private:
     CursorState cursorShown(std::size_t tabId) const;
     // Whether submit would refuse a send of `text` from tab `i` before anything reaches the link (View::sendRefused).
     bool sendRefused(std::size_t i, const std::string& text) const;
+    void sendTakeQueue(sync::SessionId session);
     void sendAfterChoice(const sync::Sessions& state);
     struct AfterChoice { std::size_t tab; sync::Action action; };
     std::map<sync::SessionId, std::vector<AfterChoice>> afterChoice_;   // sent while a limit choice is on its way
     // Entered on a new session's page before the server made it (Command-N), by Tab::id, behind the opening prompt
     // Command-N puts there first (queueOpening): sent once it is made (sendAfterCreate).
     sync::PageQueue afterCreate_;
+    // Of those, by Tab::id and text, the Nexus commands (prompt_command) pressed, which played no send blip: whether a
+    // press blipped is the command table's (window.star _nexus_command), never a leading "/" (sendAfterCreate).
+    std::multiset<std::pair<std::size_t, std::string>> unblipped_;
     sync::SessionWords sessionWords() const;    // ui_text session_unnamed and session_new_prompt
     void queueOpening(std::size_t tabId);
     void sendAfterCreate();
     void newPagesAfterApply();
+    void sendDue(std::size_t i);
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
     bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };
@@ -575,6 +615,7 @@ private:
     std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
                                bool offMachine);
     void startLogin(const std::string& account, bool select = false);
+    void startSessionLogin(sync::SessionId session, const std::string& account, bool select);
     void settleLogin();
     void settleLogin(sync::SessionId id);
     // The email a sign-in of this account asks Claude's page for before it authorizes, or empty for the address as it

@@ -249,6 +249,13 @@ void testEngine() {
         CHECK(!e.next("claude", 1000, daily, true));          // running: nothing more
         CHECK(contains(e.checked("claude", 1001, answer("2.1.333", "2.1.333")), "up to date at 2.1.333"));
         CHECK(!e.next("claude", 1000 + 23 * kHour, daily, true));
+        Engine manual = e;
+        CHECK(!manual.next("claude", 1001, Policy{0, {{"claude", "pinned"}}}, true, true));
+        const auto forced = manual.next("claude", 1001, daily, false, true);
+        CHECK(forced && forced->kind == StepKind::Check);
+        CHECK(!manual.next("claude", 1001, daily, false, true)); // same check in flight
+        manual.checked("claude", 1002, {true, "1.0.0", "2.0.0", {}});
+        CHECK(!manual.next("claude", 1003, daily, false, true)); // a manual check cannot cut a turn
         s = e.next("claude", 1000 + 24 * kHour, daily, true);
         CHECK(s && s->kind == StepKind::Check);
         e.checked("claude", 0, answer("2.1.333", "2.1.333"));
@@ -429,6 +436,30 @@ void testSteps() {
         CHECK(m.version("/home/bin/claude") == "2.1.289");
         CHECK(m.links["/home/bin/claude"] == "/home/versions/2.1.289");
     }
+    // Claude Code 2.1.339 (2026-12-07): the helper could not read the CLI's OAuth settings, so no verified login could
+    // be renewed on it, and the check before and after passed because the driver's --check never read them; it kept
+    // the version and the login ran out. The driver's --check reads them now (drivers/claude/src/check.ts
+    // checkRenewal), and a verified AI it finds unable to renew sends the version back, refused for good.
+    {
+        Machine m = claudeMachine("2.1.337");
+        Ports p = m.ports();
+        const std::string unread = "the Claude executable /home/bin/claude's OAuth settings could not be read, so nexus "
+                                   "could not renew main's login on it";
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, std::string*) {
+            const bool renewable = m.version("/home/bin/claude") != "2.1.339";
+            *ais = {Ready{"rowan", renewable, renewable ? "" : unread}, Ready{"ai2", true, ""}};
+            return true;
+        };
+        const Result r = update(claude, "/home/bin/claude", "2.1.339", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.backFailed);
+        CHECK(contains(r.why, "rowan was ready on 2.1.337 and is not on 2.1.339: " + unread));
+        CHECK(m.version("/home/bin/claude") == "2.1.337");
+        Engine book(table());
+        book.use("claude", "/home/bin/claude");
+        book.checked("claude", 0, CheckResult{true, "2.1.337", "", ""});
+        book.updated("claude", 0, r);
+        CHECK(book.book("claude")->refused.contains("2.1.339"));   // BrokenOnce: never installed again
+    }
     // An AI not ready before is no reason to go back.
     {
         Machine m = claudeMachine("2.1.289");
@@ -533,6 +564,20 @@ void testSteps() {
 // ---- the book's text -----------------------------------------------------------------------------------------------
 
 void testText() {
+    store::MemFs fs;
+    std::string marker;
+    CHECK(requestRefresh(fs, "catalogs", marker).is_ok() && marker == "1");
+    fs.crash({});
+    marker.clear();
+    CHECK(requestRefresh(fs, "catalogs", marker).is_ok() && marker == "2");
+    store::Bytes bytes;
+    CHECK(fs.read_all("catalogs/refresh-generation", bytes).is_ok());
+    CHECK((bytes == store::Bytes{'2', '\n'}));
+    CHECK(fs.write_new("catalogs/refresh-generation.new", bytes).is_ok());
+    CHECK(requestRefresh(fs, "catalogs", marker).is_ok() && marker == "3");
+    CHECK(fs.truncate("catalogs/refresh-generation", 0).is_ok());
+    CHECK(!requestRefresh(fs, "catalogs", marker).is_ok() && marker == "3");
+
     Policy daily;
     Engine e(table());
     begin(e, "claude", "/home/bin/claude", "2.1.289");
@@ -540,6 +585,7 @@ void testText() {
     e.checked("claude", 5, answer("2.1.289", "2.1.333"));
     e.next("claude", 6, daily, true);   // updating from 2.1.289
     e.use("grok", "/home/bin/grok");
+    e.book("claude")->refreshGeneration = marker;
     e.book("grok")->refused = {"1.0.93"};
     e.book("grok")->held = "1.0.92";
     e.book("grok")->installed = "1.0.92";
@@ -550,8 +596,10 @@ void testText() {
     CHECK(back.read(t, &why));
     const Book* c = back.book("claude");
     CHECK(c != nullptr && c->interrupted && c->from == "2.1.289" && c->lastCheck == 5u);
+    CHECK(c->refreshGeneration == "3");
     CHECK(c->installed == "2.1.289" && c->program == "/home/bin/claude");
     const Book* g = back.book("grok");
+    CHECK(g && g->refreshGeneration.empty());
     CHECK(g != nullptr && g->refused.contains("1.0.93") && g->held == "1.0.92" && !g->interrupted);
     CHECK(g->updateLine == "refused 1.0.93 and went back");
     // Read back mid-update: the next safe moment goes back, and only then.

@@ -182,6 +182,13 @@ struct Image {
     std::string harness = "claude";
     std::string driverLine;      // the drivers file's `driver` line for `harness`; "/fake/driver" when empty
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
+    std::function<Millis()> clockFn;
+    std::function<Millis()> wallFn;
+    std::function<bool(std::string*, std::string*)> tableReader;
+    std::string notesDir;
+    std::function<driver::BusResult(const driver::House&)> version;
+    std::function<driver::BusResult(const std::string&, const driver::House&)> discord;
+    std::function<void(std::function<void()>)> runFiles;
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
     // The harnesses retired at idle (Options::retireAtIdle): the default, without which claude (ada's) is kept.
@@ -205,10 +212,12 @@ struct Image {
         o.table = "/drivers";
         o.home = "/home";
         o.timing = Timing{kFar, kFar, kFar, kFar};
-        o.clock = [] { return kNow; };
+        o.clock = clockFn ? clockFn : [] { return kNow; };
+        o.wall = wallFn;
+        o.notesDir = notesDir;
         o.machine = "box";
         o.host = &host;
-        o.readTable = [this](std::string* text, std::string*) {
+        o.readTable = tableReader ? tableReader : [this](std::string* text, std::string*) {
             *text = "driver " + harness + " " + (driverLine.empty() ? "/fake/driver" : driverLine) + "\nai ada " + harness +
                     " /work\n";
             return true;
@@ -218,6 +227,9 @@ struct Image {
         o.busSpawn = busSpawn;
         o.build = build;
         o.toolkit = toolkit;
+        o.version = version;
+        o.discord = discord;
+        o.runFiles = runFiles;
         o.logged = [this](const std::string& line) { logged.push_back(line); };
         if (retireAtIdle) o.retireAtIdle = *retireAtIdle;
         o.swapFault = swapFault;

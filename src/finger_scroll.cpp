@@ -43,15 +43,15 @@ void FingerScroll::setRange(double max, double height) {
             phase_ = FingerPhase::Rest;
             return;
         }
-        springFrom(1, springSpeed(p0_, v0_, std::max(0.0, shown_ - start_)), shown_);
+        springFrom(1, springSpeed(p0_, v0_, std::max(0.0, shown_ - start_), tuning), shown_);
     }
 }
 
 double FingerScroll::raw(double y) const { return from_ - (y - y0_); }
 
 double FingerScroll::banded(double r) const {
-    if (r < 0) return -rubberBand(-r, height_);
-    if (r > max_) return max_ + rubberBand(r - max_, height_);
+    if (r < 0) return -rubberBand(-r, height_, tuning);
+    if (r > max_) return max_ + rubberBand(r - max_, height_, tuning);
     return r;
 }
 
@@ -70,7 +70,7 @@ void FingerScroll::down(double y, double t, double now) {
         double lo = 0, hi = past * 64 + height_;
         for (int i = 0; i < 60; ++i) {
             const double mid = (lo + hi) / 2;
-            (rubberBand(mid, height_) < past ? lo : hi) = mid;
+            (rubberBand(mid, height_, tuning) < past ? lo : hi) = mid;
         }
         from_ = top ? -lo : max_ + lo;
     }
@@ -188,10 +188,10 @@ void FingerScroll::frame(double now) {
     if (phase_ == FingerPhase::Spring) {
         const double s = std::max(0.0, now - start_);
         // Critically damped from past the end with no speed toward it (springFrom), it never crosses back inside.
-        const double e = springOffset(p0_, v0_, s);
-        const double v = springSpeed(p0_, v0_, s);
-        const bool settled =
-            s >= kSpringMaxSeconds || (std::fabs(e) < kSettlePixels && std::fabs(v) < UiScroll{}.settle_speed);
+        const double e = springOffset(p0_, v0_, s, tuning);
+        const double v = springSpeed(p0_, v0_, s, tuning);
+        const bool settled = s >= tuning.spring_max_seconds ||
+            (std::fabs(e) < tuning.settle_pixels && std::fabs(v) < tuning.settle_speed);
         offset_ = settled ? end_ : end_ + e;
         shown_ = std::max(shown_, now);
         if (settled) phase_ = FingerPhase::Rest;

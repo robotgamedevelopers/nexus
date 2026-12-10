@@ -29,6 +29,8 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
+from . import tls
+
 LIMIT = 1 << 30   # no vendor program is a gigabyte; anything larger is refused before it is kept
 TIMEOUT = 300
 
@@ -69,7 +71,7 @@ def get(url, limit=LIMIT):
     """The body at url over HTTPS, at most `limit` bytes."""
     if not url.startswith("https://"):
         raise Refused(f"{url} is not an HTTPS address")
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as response:
+    with urllib.request.urlopen(url, timeout=TIMEOUT, context=tls.context()) as response:
         body = response.read(limit + 1)
     if len(body) > limit:
         raise Refused(f"{url} is larger than {limit} bytes")

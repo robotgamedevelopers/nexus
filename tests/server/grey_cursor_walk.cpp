@@ -76,7 +76,6 @@ const char* cursorName(CursorState c) {
         case CursorState::Busy: return "busy";
         case CursorState::Working: return "working";
         case CursorState::Down: return "down";
-        case CursorState::CreditsCheck: return "creditscheck";  // never here: this walk runs no usage limit
         case CursorState::Lost: return "lost";
         case CursorState::None: return "none";
     }

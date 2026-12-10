@@ -146,21 +146,22 @@ void test('timeoutSeconds is the driver\'s: the default or the AI\'s own reaches
         const seen: number[] = [];
         const bodies: unknown[] = [];
         const run: NovaRun = (_argv, body, _line, timeoutMs) => { seen.push(timeoutMs); bodies.push(JSON.parse(body)); return Promise.resolve({code: 0, text: 'ok\n'}); };
-        const args = {action: 'x', timeoutSeconds: 3600};
+        const year = 365 * 24 * 3600;
+        const args = {action: 'x', timeoutSeconds: year};
         await callNova({helper: kHelper, sandbox: kWall}, name, args, undefined, run, () => undefined);
         await callNova({helper: kHelper, sandbox: kWall}, name, {action: 'x'}, undefined, run, () => undefined);
-        assert.deepEqual(seen, [3600000, servedLever(name).default * 1000], name);
+        assert.deepEqual(seen, [year * 1000, servedLever(name).default * 1000], name);
         assert.deepEqual(bodies, [{action: 'x'}, {action: 'x'}], name);
-        assert.equal(args.timeoutSeconds, 3600, 'the caller\'s arguments are not changed');
+        assert.equal(args.timeoutSeconds, year, 'the caller\'s arguments are not changed');
     }
 });
 
-void test('a timeoutSeconds outside the range is refused before the helper runs', async () => {
-    for (const bad of [0, -1, servedLever('nexus_fleet').max + 1, 1.5, '60', true]) {
+void test('a timeoutSeconds that is no whole number from 1 up is refused before the helper runs; no ceiling', async () => {
+    for (const bad of [0, -1, 1.5, '60', true]) {
         const {result, calls} = await call('nexus_fleet', {action: 'x', timeoutSeconds: bad});
         assert.equal(result.isError, true, String(bad));
         assert.equal(calls.length, 0, String(bad));
-        assert.match(result.content[0]?.text ?? '', /whole number of seconds from 1 to 14400/);
+        assert.match(result.content[0]?.text ?? '', /whole number of seconds, 1 or more \(any length you want; there is no upper limit\)/);
     }
 });
 
@@ -168,7 +169,7 @@ void test('a call that ran out is ended and says so, with the limit it had and h
     const {child, start} = fakeChild();
     const killed: number[] = [];
     let fire: () => void = () => undefined;
-    const timers = {set: ((f: () => void) => { fire = f; return undefined; }) as unknown as typeof setTimeout, kill: (group: number) => { killed.push(group); }};
+    const timers = {set: (f: () => void) => { fire = f; return undefined; }, kill: (group: number) => { killed.push(group); }};
     const running = runNovaOn(start, timers)(['/bin/nexus-nova'], '{}', () => Promise.resolve(), 120000);
     child.stdout.emit('data', Buffer.from('PLAY [join]\n'));
     fire();
@@ -180,7 +181,7 @@ void test('a call that ran out is ended and says so, with the limit it had and h
     const result = await callNova({helper: kHelper}, 'nexus_fleet', {action: 'up', timeoutSeconds: 120}, undefined, run, () => undefined);
     const text = result.content[0]?.text ?? '';
     assert.equal(result.isError, true);
-    assert.match(text, /^Exit timeout\nTimed out: nexus-nova fleet was ended when its timeoutSeconds of 120 s ran out\./);
-    assert.match(text, /up to 14400/);
+    assert.match(text, /^Exit timeout\nTimed out after 120 s \(the limit\), killed: nexus-nova fleet was ended when its timeoutSeconds ran out\./);
+    assert.match(text, /no upper limit/);
     assert.ok(text.endsWith('PLAY [join]\n'));
 });

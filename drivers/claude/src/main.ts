@@ -18,17 +18,17 @@
 // The SDK receives only the access token via a descriptor and its own isolated state as CLAUDE_CONFIG_DIR.
 // The driver checks the SDK's billing and credential source before handing it a prompt.
 
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
-import { kModelName, modelAfterStart, startModel } from './catalog.js';
+import { modelAfterStart, sdkModel, startModel, withSdkModels } from './catalog.js';
+import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } from './discovery.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
+import { brokerTmps, cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
+import { kDefaultMaxSubagents, withSubagentLimit } from './subagents.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
 import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } from './wall.js';
@@ -159,15 +159,18 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     if (start.sendMail || start.busSender) instructions.push(kPeerLine);
     const startupContext = instructions.filter(Boolean).join('\n');
     // On Claude's default, the catalog's first model as it was last read, given at the start (catalog.ts).
-    const catalogFile = join(homedir(), '.nexus', 'server', 'catalogs', 'claude.json');
-    let catalogText: string | undefined;
-    try {
-        catalogText = readFileSync(catalogFile, 'utf8');
-    } catch {
-        catalogText = undefined;
-    }
-    const model = startModel(start.model, catalogText);
+    const directory = process.env['NEXUS_CATALOG_DIR'] ?? join(homedir(), '.nexus', 'server', 'catalogs');
+    const captured = refreshGeneration(directory);
+    const catalogFolder = catalogAccount(directory, account.name);
+    const model = startModel(start.model, readAccountCatalog(catalogFolder));
+    // What Claude is given: the SDK value the catalog maps the name to ("fable" is "claude-fable-5-2[1m]"), else the name.
+    const harnessModel = model === undefined ? undefined : sdkModel(model, readAccountCatalog(catalogFolder));
     const memorySettings = withMemory(wall?.settings, start.memoryDir, start.noMemory === true);
+    const baseBroker = start.broker;
+    const tmps = wall && baseBroker ? brokerTmps(env['TMPDIR'] ?? tmpdir(), aiTmp()) : undefined;
+    const mcpStart: HarnessStart = tmps && baseBroker
+        ? { ...start, broker: () => { const c = baseBroker(); return c ? { ...c, tmp: tmps } : undefined; } }
+        : start;
     const stream = query({
         prompt: start.prompts,
         options: {
@@ -177,10 +180,11 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             }),
             // The whole environment the harness gets (it replaces, not merges): the scrubbed one, with the account's
             // directory. The token is not in it: the wall's spawn hands it over on a descriptor.
-            env: harnessEnv(childEnv, account),
+            // With the sub-agents it runs at once (ais.json max_subagents; subagents.ts).
+            env: withSubagentLimit(harnessEnv(childEnv, account), start.maxSubagents ?? kDefaultMaxSubagents),
             ...(start.sessionId === undefined ? {} : { sessionId: start.sessionId }),
             ...(start.resume === undefined ? {} : { resume: start.resume }),
-            ...(model === undefined ? {} : { model }),
+            ...(harnessModel === undefined ? {} : { model: harnessModel }),
             ...(start.effort === undefined ? {} : { effort: start.effort }),
             ...(start.claudePath === undefined ? {} : { pathToClaudeCodeExecutable: start.claudePath }),
             // No settings files, and so no hooks and no apiKeyHelper, unless the drivers file asks for them.
@@ -191,7 +195,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: nexusMcpServer(start) },
+            mcpServers: { nexus: nexusMcpServer(mcpStart) },
             toolAliases: {
                 [kSecretToolName]: kSecretMcpToolName,
                 ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}),
@@ -205,7 +209,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
                 ...(start.sprint ? {nexus_sprint: 'mcp__nexus__nexus_sprint'} : {}),
                 ...(start.vault ? {nexus_secrets: 'mcp__nexus__nexus_secrets'} : {}),
                 ...(start.cairn ? {nexus_cairn: 'mcp__nexus__nexus_cairn'} : {}),
-                ...(start.house ? {nexus_source: 'mcp__nexus__nexus_source', nexus_rough_edge: 'mcp__nexus__nexus_rough_edge', nexus_asked: 'mcp__nexus__nexus_asked'} : {}),
+                ...(start.house ? {nexus_source: 'mcp__nexus__nexus_source', nexus_rough_edge: 'mcp__nexus__nexus_rough_edge', nexus_asked: 'mcp__nexus__nexus_asked', nexus_ui: 'mcp__nexus__nexus_ui', nexus_version: 'mcp__nexus__nexus_version', nexus_discord: 'mcp__nexus__nexus_discord'} : {}),
+                ...(start.bsky ? {nexus_bsky: 'mcp__nexus__nexus_bsky'} : {}),
+                ...(start.mail ? {nexus_mail: 'mcp__nexus__nexus_mail'} : {}),
                 ...(start.sendMail || start.busSender ? {[sendName]: `mcp__nexus__${sendName}`} : {}),
             },
             // A limited AI (--limit cwd) reads and writes only its directory (wall.ts limitOf).
@@ -217,29 +223,11 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             ...(memorySettings === undefined ? {} : { settings: memorySettings }),
         },
     });
-    const catalogReady = stream.supportedModels().then(async (rows) => {
-        const valid = kModelName;
-        const models = Object.fromEntries(rows.filter(row => row.value !== "default" && valid.test(row.value))
-            .map(row => [row.value, row.supportedEffortLevels ?? []]));
-        if (Object.keys(models).length === 0) return;
-        const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && valid.test(row.resolvedModel) && row.value in models
-            ? [[row.value, row.resolvedModel]] : []));
-        const order = Object.keys(models);
-        const after = modelAfterStart(start.model, model, order);
+    const refreshCatalog = () => sessionModel(directory, account.name, captured, () => stream.supportedModels()).then(async first => {
+        const after = modelAfterStart(start.model, model, first === undefined ? [] : [first]);
         if (after !== undefined) await stream.setModel(after);
-        const data = JSON.stringify({ order, models, resolved });
-        if (data.length > 16384) return;
-        const directory = join(homedir(), '.nexus', 'server', 'catalogs');
-        await mkdir(directory, { recursive: true, mode: 0o700 });
-        const temp = join(directory, randomUUID());
-        try {
-            await writeFile(temp, data, { mode: 0o600, flag: 'wx' });
-            await rename(temp, join(directory, 'claude.json'));
-        } finally {
-            await rm(temp, { force: true });
-        }
     }).catch(() => process.stderr.write('Claude model discovery did not update the nexus catalog.\n'));
-    return Object.assign(stream, {catalogReady});
+    return Object.assign(withSdkModels(stream, () => readAccountCatalog(catalogFolder)), {refreshCatalog});
 }
 
 if (checking) {

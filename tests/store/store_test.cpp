@@ -11,6 +11,7 @@
 #include "store/fs.h"
 #include "store/journal.h"
 #include "store/store.h"
+#include "fixtures/entry_time_store.h"
 #include "fixtures/main_store.h"
 
 #include <algorithm>
@@ -1613,6 +1614,72 @@ void test_formats() {
     }
 }
 
+// An entry's time (Entry::at_ms, docs/formats.md "An entry's time"): the bytes the build that added it wrote (a record
+// and a snapshot, fixtures/entry_time_fixture.cpp) read back with every time and every other tail field; main's stores
+// from before it read every time as 0; and a store this build writes keeps them across recovery and a snapshot.
+void test_entry_time() {
+    const auto check = [](const Store& s) {
+        const Session* got = s.session(1);
+        CHECK(got != nullptr && got->transcript.size() == 6);
+        if (got == nullptr || got->transcript.size() != 6) return;
+        const auto& t = got->transcript;
+        CHECK(t[0].kind == 0 && t[0].text == "Why?" && t[0].at_ms == 1000);
+        CHECK(t[1].kind == 1 && t[1].continues && !t[1].peer && t[1].at_ms == 2000);
+        CHECK(t[2].kind == 2 && t[2].compaction && !t[2].answer && t[2].at_ms == 3000);
+        CHECK(t[3].kind == 3 && t[3].peer && t[3].at_ms == 4000);
+        CHECK(t[4].kind == 5 && t[4].bus_prompt == "Message from bo" && !t[4].peer && t[4].at_ms == 5000);
+        CHECK(t[5].kind == 1 && t[5].text == "untimed" && t[5].at_ms == 0 && !t[5].continues);
+    };
+    {
+        MemFs fs = journaled({fixture(kEntryTimeRecord)});
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        if (o.s != nullptr) check(*o.s);
+        CHECK(o.report.skipped == 0);
+    }
+    {
+        MemFs fs = journaled({}, fixture(kEntryTimeSnapshot));
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        if (o.s != nullptr) check(*o.s);
+    }
+    {
+        MemFs fs = journaled({fixture(kMainRecord2First), fixture(kMainRecord2Second)});
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        if (o.s != nullptr && o.s->session(1) != nullptr)
+            for (const auto& e : o.s->session(1)->transcript) CHECK(e.at_ms == 0);
+    }
+    for (bool compact : {false, true}) {
+        MemFs fs;
+        StoreOptions options;
+        if (compact) options.compact_bytes = 1;
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            if (o.s == nullptr) continue;
+            Change info;
+            info.kind = Change::Kind::SetInfo;
+            info.info = Info{"ada", "claude", "", "", ""};
+            std::vector<Change> step{info};
+            for (std::uint8_t kind : {0, 1, 2, 3, 5}) {
+                Change c = append("t" + std::to_string(kind), kind);
+                c.entry.at_ms = 1796762460000ull + kind;
+                step.push_back(c);
+            }
+            CHECK_OK(o.s->commit(1, step, "w1", 1));
+        }
+        Opened o = open_store(fs, options);
+        CHECK_OK(o.st);
+        const Session* got = o.s ? o.s->session(1) : nullptr;
+        CHECK(got != nullptr && got->transcript.size() == 5);
+        if (got != nullptr && got->transcript.size() == 5) {
+            std::size_t i = 0;
+            for (std::uint8_t kind : {0, 1, 2, 3, 5}) CHECK(got->transcript[i++].at_ms == 1796762460000ull + kind);
+        }
+    }
+}
+
 // A session's info and driver as main writes them in the framed formats, before the tails (store.h): an info of five
 // fields, and a driver of four.
 void put_main_info(Writer& w, std::initializer_list<const char*> fields) {
@@ -1780,6 +1847,120 @@ void test_instance() {
     }
 }
 
+// What ended with a session's last driver, owed to its AI, and whether a driver is alive that nexus has not seen end
+// (Driver::ended_work, driver_live; the trailing tag 0xAE): last in a SetDriver change, after every other tag, so a
+// reader from before skips it as any later field; absent, nothing owed and no driver alive. Kept across a crash, in the
+// journal and through a snapshot.
+void test_ended_work() {
+    MemFs fs;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada")));
+        Change d = setDriver(3, 0, "", {});
+        d.driver.working = true;
+        d.driver.driver_live = true;
+        d.driver.ended_work = {"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
+        d.driver.ended_work_id = 4;
+        d.driver.ended_work_repeat = 1;
+        CHECK_OK(o.s->commit(1, std::vector<Change>{d}, "w1", 1));
+    }
+    {
+        Writer want;
+        want.u8(3);
+        want.u8(3);
+        want.u64(1);
+        want.u32(1);
+        want.u8(std::uint8_t(Change::Kind::SetDriver));
+        Writer driverFrame;
+        put_main_driver(driverFrame, 3, "");
+        driverFrame.u8(0);
+        driverFrame.str("");
+        driverFrame.u8(0xA6);
+        driverFrame.u8(0xAE);     // after every other tag
+        driverFrame.u8(1);
+        driverFrame.u32(2);
+        driverFrame.str("zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z");
+        driverFrame.str("java (pid 106): unknown");
+        driverFrame.u64(4);       // the notice's id
+        driverFrame.u64(0);       // not yet written to a driver
+        driverFrame.u8(1);        // to be sent again: nexus restarted before it was confirmed
+        driverFrame.u32(0);       // no newer evidence beside it
+        want.bytes(driverFrame.out());
+        want.str("w1");
+        want.u64(1);
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        CHECK(!r.records.empty() && r.records.back() == want.out());
+    }
+    fs.crash(fs.plan_all(false));
+    const std::vector<std::string> lines{"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
+              o.s->session(1)->driver.working && o.s->session(1)->driver.ended_work_id == 4 &&
+              o.s->session(1)->driver.ended_work_turn == 0 && o.s->session(1)->driver.ended_work_repeat == 1);
+        // Told and cleared: no tag at all, as every older record.
+        CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(4, 0, "", {})}, "w1", 2));
+        CHECK(!o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work.empty());
+    }
+    // Through a snapshot.
+    StoreOptions small;
+    small.compact_bytes = 1;
+    MemFs fs2;
+    {
+        Opened o = open_store(fs2, small);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada")));
+        Change d = setDriver(3, 0, "s-2", {});
+        d.driver.driver_live = true;
+        d.driver.ended_work = lines;
+        d.driver.ended_work_id = 2;
+        d.driver.ended_work_turn = 3;   // written in turn 3, not yet confirmed
+        d.driver.ended_work_later = {"zsh (pid 102): ended: gone"};   // newer evidence, beside it
+        CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
+    }
+    fs2.crash(fs2.plan_all(false));
+    {
+        Opened o = open_store(fs2, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
+              o.s->session(1)->driver.session == "s-2" && o.s->session(1)->driver.ended_work_id == 2 &&
+              o.s->session(1)->driver.ended_work_turn == 3 &&
+              o.s->session(1)->driver.ended_work_later == std::vector<std::string>{"zsh (pid 102): ended: gone"});
+    }
+}
+
+// The open turn's messages (Driver::turn_mail, the trailing tag 0xAA): kept in a SetDriver record and in a snapshot,
+// through a crash; a record without it reads none.
+void test_turn_mail() {
+    for (const bool compact : {false, true}) {
+        StoreOptions options;
+        if (compact) options.compact_bytes = 1;
+        MemFs fs;
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            CHECK_OK(o.s->commit(1, made("ada")));
+            Change d = setDriver(3, 2, "s-1", {});
+            d.driver.working = true;
+            d.driver.turn_mail = {"nx-1-aa", "nx-1-bb"};
+            CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
+        }
+        fs.crash(fs.plan_all(false));
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            CHECK(o.s != nullptr && o.s->session(1)->driver.turn_mail == std::vector<std::string>({"nx-1-aa", "nx-1-bb"}) &&
+                  o.s->session(1)->driver.working && o.s->session(1)->driver.open_turn == 2);
+            CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(3, 0, "s-1", {})}));
+            CHECK(o.s->session(1)->driver.turn_mail.empty());
+        }
+    }
+}
+
 // A closed session (Info::closed, the trailing tag 0xA5): its SetInfo record is main's record with the tag after every
 // other, at the frame's end, so a reader from before skips it (and reads the session open) as it skips what any later
 // frame adds; neither format's number nor its reader byte changes. A frame without it reads open. The closed session is
@@ -1895,6 +2076,158 @@ void test_names() {
         CHECK(o.s != nullptr && o.s->session(1)->info.name == "Physics" &&
               o.s->session(1)->info.prompt_name == "Profile the physics step" &&
               o.s->session(2)->info.name.empty() && o.s->session(2)->info.prompt_name.empty());
+    }
+}
+
+// An archived session (Info::archived, archived_ms; the trailing tag 0xAC, written only beside the closed tag 0xA5):
+// the record carries 0xA5 then 0xAC and the time, so a reader from before, which skips the unknown tag, reads the
+// session as closed for good; across a crash and a compaction it reads back archived with its time; a load is the
+// info with neither tag, and the session reads back open; the tag without the closed one means nothing. Plants: drop
+// get_archived from the snapshot read (the compacted check fails); write the tag without 0xA5 (the record check fails).
+void test_archived() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada", {append("hello")})));
+        CHECK_OK(o.s->commit(2, made("ada")));
+        Change c = info("ada");
+        c.info.closed = true;
+        c.info.archived = true;
+        c.info.archived_ms = 1764892800123;
+        CHECK_OK(o.s->commit(1, std::vector<Change>{c}, "w1", 1));
+        CHECK(o.s->session(1)->info.closed && o.s->session(1)->info.archived);
+        // The tag alone, on an open session, is not written and reads as nothing.
+        Change open2 = info("ada");
+        open2.info.archived = true;
+        open2.info.archived_ms = 7;
+        CHECK_OK(o.s->commit(2, std::vector<Change>{open2}, "w1", 2));
+        CHECK(!o.s->session(2)->info.closed);
+    }
+    {
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        Writer tail;
+        tail.u8(0xA5);
+        tail.u8(0xAC);
+        tail.u64(1764892800123);
+        const auto& want = tail.out();
+        CHECK(r.records.size() >= 2);
+        if (r.records.size() >= 2) {
+            const auto& archive = r.records[r.records.size() - 2];
+            CHECK(std::search(archive.begin(), archive.end(), want.begin(), want.end()) != archive.end());
+        }
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.closed && o.s->session(1)->info.archived &&
+              o.s->session(1)->info.archived_ms == 1764892800123);
+        CHECK(o.s != nullptr && !o.s->session(2)->info.archived && o.s->session(2)->info.archived_ms == 0);
+        CHECK_OK(o.s->commit(3, made("cy")));    // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->info.archived && o.s->session(1)->info.archived_ms == 1764892800123 &&
+              o.s->session(1)->transcript.size() == 1 && o.s->session(1)->transcript[0].text == "hello");
+        // The load: the info with neither tag, the same id, the transcript kept.
+        CHECK_OK(o.s->commit(1, std::vector<Change>{info("ada")}, "w1", 3));
+        CHECK(!o.s->session(1)->info.closed && !o.s->session(1)->info.archived && o.s->next_session() == 4);
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && !o.s->session(1)->info.closed && !o.s->session(1)->info.archived &&
+              o.s->session(1)->transcript.size() == 1 && o.s->next_session() == 4);
+        CHECK_OK(o.s->commit(4, made("dee")));   // compacts again: the loaded session stays open
+    }
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && !o.s->session(1)->info.closed && !o.s->session(1)->info.archived);
+    }
+}
+
+// A session's clean tag (Info::clean 0xAB; AGENTS.md "Sessions": "so there is a dirty flag per-session, and if not
+// dirty, no confirm"). Only the info that makes a session sets clean; a later info that says clean keeps it as held; a
+// notice keeps it, and so do the AI's and its tools' entries (its answer to Command-N's opening prompt, which keeps no
+// entry; Glenn, 2026-12-05: "when I cmd-w on a session, "Let's begin" is marking it dirty, and it shouldn't :)"); the
+// person's prompt, after the AI's answer too, a bus message, a cleared context, or a queued prompt, clears it for good;
+// a close clears it. The same on commit, on replay of the log and from a snapshot. Plants: drop the `dirtied` clear in
+// Store::apply (the session with a prompt reads clean), let a later info set clean (the session reads clean again), or
+// let an AI's entry dirty it (session 7 reads dirty); each fails here.
+void test_clean() {
+    MemFs fs;
+    StoreOptions small;
+    small.compact_bytes = 1;
+    const auto clean = [](const std::string& ai) {
+        std::vector<Change> step = made(ai);
+        step[0].info.clean = true;
+        return step;
+    };
+    const auto check = [](const Store& s, const char* when) {
+        const bool ok = s.session(1)->info.clean && !s.session(2)->info.clean && !s.session(3)->info.clean &&
+            !s.session(4)->info.clean && !s.session(5)->info.clean && s.session(5)->info.closed &&
+            !s.session(6)->info.clean && s.session(7)->info.clean && !s.session(8)->info.clean &&
+            !s.session(9)->info.clean && !s.session(10)->info.clean;
+        if (!ok) std::fprintf(stderr, "clean: %s\n", when);
+        CHECK(ok);
+    };
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, clean("ada"))); // clean
+        CHECK_OK(o.s->commit(1, std::vector<Change>{append("Session made.", 2)})); // a notice: still clean
+        CHECK(o.s->session(1)->info.clean);
+        CHECK_OK(o.s->commit(2, clean("ada")));
+        CHECK_OK(o.s->commit(2, std::vector<Change>{append("hello", 0)})); // the person's prompt: dirty
+        CHECK_OK(o.s->commit(3, clean("ada")));
+        CHECK_OK(o.s->commit(3, std::vector<Change>{enqueue("later")})); // a queued prompt: dirty
+        Change again = info("ada");
+        again.info.clean = true;
+        CHECK_OK(o.s->commit(3, std::vector<Change>{again}));                   // a later info cannot make it clean
+        CHECK_OK(o.s->commit(4, made("ada")));                                  // made without the tag: not clean
+        CHECK_OK(o.s->commit(5, clean("ada")));
+        Change archived = info("ada");
+        archived.info.closed = true;
+        archived.info.clean = true;                                             // a close clears it whatever it says
+        CHECK_OK(o.s->commit(5, std::vector<Change>{append("This session was archived.", 2), archived}));
+        std::vector<Change> both = clean("ada");                                // made with a prompt in the step
+        both.push_back(append("first", 0));
+        CHECK_OK(o.s->commit(6, both));
+        // Command-N's opening prompt keeps no entry; the AI's answer to it, and its tools', leave the session clean.
+        CHECK_OK(o.s->commit(7, clean("ada")));
+        CHECK_OK(o.s->commit(7, std::vector<Change>{append("Hello.", 1), append("ls", 3), append("Ready.", 1)}));
+        CHECK(o.s->session(7)->info.clean);
+        CHECK_OK(o.s->commit(8, clean("ada")));                                 // answered, then the person types
+        CHECK_OK(o.s->commit(8, std::vector<Change>{append("Hello.", 1)}));
+        CHECK(o.s->session(8)->info.clean);
+        CHECK_OK(o.s->commit(8, std::vector<Change>{append("Fix the build", 0)}));
+        CHECK_OK(o.s->commit(9, clean("ada")));
+        CHECK_OK(o.s->commit(9, std::vector<Change>{append("bo\nhi", 5)}));    // a bus message: dirty
+        CHECK_OK(o.s->commit(10, clean("ada")));
+        CHECK_OK(o.s->commit(10, std::vector<Change>{append("Context cleared.", 4)}));  // a cleared context: dirty
+        check(*o.s, "on commit");
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        check(*o.s, "replayed from the log");
+        CHECK_OK(o.s->commit(11, made("cy")));   // compacts: the snapshot carries the tag
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        Opened o = open_store(fs, small);
+        CHECK_OK(o.st);
+        check(*o.s, "read from the snapshot");
     }
 }
 
@@ -2217,8 +2550,13 @@ const Group kGroups[] = {
     {"dequeue", test_dequeue},
     {"instance", test_instance},
     {"closed", test_closed},
+    {"turn_mail", test_turn_mail},
     {"names", test_names},
+    {"archived", test_archived},
+    {"clean", test_clean},
+    {"ended_work", test_ended_work},
     {"formats", test_formats},
+    {"entry_time", test_entry_time},
     {"lock", test_lock},
     {"start_order", test_start_order},
 };

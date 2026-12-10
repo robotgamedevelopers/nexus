@@ -1,12 +1,12 @@
 # Nova-tools in nexus
 
-Reference: [nova-tools at 07c6fed583](https://github.com/mas-bandwidth/nova-tools/tree/07c6fed583b731a8b2c285d771136d761da68002).
+Reference: [nova-tools at 07c6fed583](https://github.com/mas-bandwidth/nova-tools/tree/07c6fed583b731a8b2c285d771136d761da68002); the fleet plays at [2abea9be16](https://github.com/mas-bandwidth/nova-tools/tree/2abea9be161bab014bb4729eb3308743cffa054b) (tools/fleet/stage.py, held by tools/fleet/check_pin.py).
 
 The MCP catalog and this page use the same manifest. Available means the operation is exposed. Adapted means nexus supplies its own session, storage or delivery semantics. Partial means only the described subset works. Pending verbs have no qualified nexus equivalent.
 
 Shared infrastructure changes require a capability granted to the specific AI by the operator. Discovery and upstream manuals do not confer permissions. See [the driver protocol](driver-protocol.md).
 
-To compare the packaged catalog with upstream, build the eight pinned commands, then run `python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries`. The check compares manuals, verbs, all shipped fleet resources and the config schema.
+To compare the packaged catalog with upstream, build the eight pinned commands (nova-fleet at the fleet pin), then run `python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries [--fleet-bin-dir /path/to/nova-fleet-dir]`. The check compares manuals, verbs, all shipped fleet resources and the config schema.
 
 ## Adding a nova-* command as a nexus MCP tool
 
@@ -130,6 +130,8 @@ Primitives (`op` values a module returns), and what exists today:
 | `install` | available | nexus_fleet install | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `join` | available | nexus_fleet join | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `netwatch` | available | nexus_fleet netwatch | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `nexus-bwrap-apparmor` | available | nexus_fleet nexus-bwrap-apparmor | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `openssh` | available | nexus_fleet openssh | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `plays` | available | nexus_fleet plays | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `postgres` | available | nexus_fleet postgres | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `prompt` | available | nexus_fleet prompt | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
@@ -143,7 +145,10 @@ Primitives (`op` values a module returns), and what exists today:
 | `services` | available | nexus_fleet services | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `show` | available | nexus_fleet show | Every AI; runs the installed nova-fleet, its output streamed back | tools/nova/main_test.go |
 | `ssh-names` | available | nexus_fleet ssh-names | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `sshd` | available | nexus_fleet sshd | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `tailscale` | available | nexus_fleet tailscale | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `trial-assets` | available | nexus_fleet trial-assets | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
+| `trial-users` | available | nexus_fleet trial-users | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `up` | available | nexus_fleet up | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 | `windows-runners` | available | nexus_fleet windows-runners | The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server) | tools/nova/main_test.go |
 

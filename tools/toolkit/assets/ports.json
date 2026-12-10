@@ -553,6 +553,22 @@
   },
   {
     "tool": "fleet",
+    "verb": "nexus-bwrap-apparmor",
+    "status": "available",
+    "nexus": "nexus_fleet nexus-bwrap-apparmor",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "openssh",
+    "status": "available",
+    "nexus": "nexus_fleet openssh",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
     "verb": "plays",
     "status": "available",
     "nexus": "nexus_fleet plays",
@@ -657,25 +673,9 @@
   },
   {
     "tool": "fleet",
-    "verb": "tailscale",
+    "verb": "sshd",
     "status": "available",
-    "nexus": "nexus_fleet tailscale",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
-  },
-  {
-    "tool": "fleet",
-    "verb": "up",
-    "status": "available",
-    "nexus": "nexus_fleet up",
-    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
-    "evidence": "tools/nova/main_test.go"
-  },
-  {
-    "tool": "fleet",
-    "verb": "windows-runners",
-    "status": "available",
-    "nexus": "nexus_fleet windows-runners",
+    "nexus": "nexus_fleet sshd",
     "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   },
@@ -1213,6 +1213,46 @@
     "status": "available",
     "nexus": "nexus_go_cache_clean dry-run",
     "scope": "Every AI; runs the login's installed nova-go-cache-clean (macOS)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "tailscale",
+    "status": "available",
+    "nexus": "nexus_fleet tailscale",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "trial-assets",
+    "status": "available",
+    "nexus": "nexus_fleet trial-assets",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "trial-users",
+    "status": "available",
+    "nexus": "nexus_fleet trial-users",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "up",
+    "status": "available",
+    "nexus": "nexus_fleet up",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
+    "evidence": "tools/nova/main_test.go"
+  },
+  {
+    "tool": "fleet",
+    "verb": "windows-runners",
+    "status": "available",
+    "nexus": "nexus_fleet windows-runners",
+    "scope": "The admin, or an AI granted fleet.run; runs the installed nova-fleet, its output streamed back; reads the record as nexus_registry does (the registry's address and password from the server)",
     "evidence": "tools/nova/main_test.go"
   }
 ]

@@ -135,6 +135,16 @@ void theLockSilencesTheVoice() {
     view.model = &model;
     nexus::VoiceWindow none(model, view);
     none.silence();
+
+    // Silencing while listening cancels the active turn so late recognizer events never draft/send after unlock.
+    p.view.voice->press();
+    p.frames(3);
+    CHECK(p.view.voice->listening);
+    p.voice->silence();
+    CHECK(!p.view.voice->listening);
+    p.heard("secret spoken while locking", true);
+    p.frames(5);
+    CHECK(p.draft().empty());
 }
 
 } // namespace

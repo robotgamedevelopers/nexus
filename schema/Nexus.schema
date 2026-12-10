@@ -16,8 +16,9 @@
 package nexuswire
 
 // Sent first on a link, each way, before any state (src/link/bootstrap.h): the protocol this end speaks (its state
-// format, src/sync/formats.h), the oldest protocol of the other end it still works with, and schema's build version of
-// this file as this end was built from it (sync::kSchemaBuild; absent, 0, from an end before it). An end refuses the
+// format, src/sync/formats.h), the oldest protocol of the other end it still works with, schema's build version of
+// this file as this end was built from it (sync::kSchemaBuild; absent, 0, from an end before it), and the nexus
+// build version that sent it (NEXUS_VERSION; absent from older ends). An end refuses the
 // link only when the other's `proto` is below its `min_peer`; otherwise the link speaks the older of the two protos,
 // and two build versions that differ are compatible (schema's read rule), which each end logs.
 table Hello
@@ -25,6 +26,10 @@ table Hello
     proto    uint32
     min_peer uint32
     schema   uint64
+    version  *string
+    // What this end does that an older one of the same proto may not, as words separated by single spaces ("merge":
+    // /merge and /close all, docs/merge.md). Absent from ends before it: none.
+    capabilities *string
 }
 
 // ---- The sessions state, server to window (src/sync/sessions.h) ----
@@ -82,7 +87,11 @@ table AttentionMark
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
 // AI's default. `name` is the person's (/name), `harness_name` the harness's own for the session, `prompt_name` a short
 // one the server took from the person's first prompt in it; a window shows the first of them that is not empty. Appended fields: a reader from before them skips
-// them, a writer from before them leaves the session unnamed.
+// them, a writer from before them leaves the session unnamed. `clean`: made new and nothing in it yet but notices, so
+// Command-W archives it with no question; a writer from before it leaves it false, and the window judges by its entries.
+// them, a writer from before them leaves the session unnamed. `archived_ms` is an archived session's, in a page of them
+// (`nexus-server archived-page`): when it was archived, ms of the server's wall clock (0: not known); a live session's
+// is 0. Appended: a reader from before skips it.
 table SessionInfo
 {
     ai_name *string | was = "friend_name"
@@ -102,6 +111,8 @@ table SessionInfo
     name *string
     harness_name *string
     prompt_name *string
+    clean bool
+    archived_ms uint64
 }
 
 // One entry a sessions diff carries: its kind, whether it is closed, how many bytes of its text the state diffed from
@@ -347,7 +358,8 @@ enum ActionKind
     TerminalCreate,
     TerminalInput,
     TerminalResize,
-    TerminalClose
+    TerminalClose,
+    Load
 }
 
 // One action: its kind, the session it names (a create's to copy from; 0: none), a create's or an ensure's AI,
@@ -369,6 +381,10 @@ enum ActionKind
 // before leaves it false and gets the browser flow, as before. `opening` is a send's: the prompt a window sends by
 // itself to a session Command-N made (ui_text session_new_prompt), which names no session (SessionInfo.prompt_name);
 // a server from before skips it and names the session from it, and a window from before leaves it false.
+// Load (Command-L) names an archived session in `session`
+// and the session the window's tab showed in `request` (where a refusal is said); a window sends it only for a session
+// a server's page of archived sessions named, so a server from before it, which serves no such page, never reads one
+// (it would read None and count it).
 table Action
 {
     kind        ActionKind

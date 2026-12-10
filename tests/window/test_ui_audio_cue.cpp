@@ -377,6 +377,27 @@ void partsReadAsSaid() {
     }
 }
 
+// The generic selection sound, sounds.select (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in
+// archive session, it just plays the same \"bloop\" as tab selection? This is our generic \"selection\" sound see."):
+// shipped audible, and sounds.tab names it ("tab": "select"), so a tab selected and a yes whose accept_cue is "select"
+// are the one sound. A whole cue may name another entry that is an object; one naming nothing, or a name, is refused. A
+// table with no "select" takes the tab's.
+void selectIsTheTabsBloop() {
+    AccountSurface shipped;
+    CHECK(readSurfaceFrom(read("policy/rules/config.json"), shipped));
+    CHECK(shipped.selectChirp.gain > 0 && shipped.selectChirp.startHz == shipped.tabChirp.startHz &&
+          shipped.selectChirp.endHz == shipped.tabChirp.endHz && shipped.selectChirp.durationMs == shipped.tabChirp.durationMs &&
+          shipped.selectChirp.gain == shipped.tabChirp.gain);
+    AccountSurface older;
+    CHECK(readSurfaceFrom(R"({"sounds": {"tab": {"from_hz": 700, "to_hz": 500, "duration_ms": 40, "gain": 0.05}}})", older));
+    CHECK(older.selectChirp.startHz == 700 && older.selectChirp.gain == 0.05f);
+    for (const char* text : {R"({"sounds": {"tab": "nothing"}})",
+                             R"({"sounds": {"a": "b", "b": {"gain": 0.1}, "tab": "a"}})"}) {
+        AccountSurface surface;
+        check(!readSurfaceFrom(text, surface), std::string("refused: ") + text, __LINE__);
+    }
+}
+
 // The new-session cue (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "ah is up"; then "remove
 // the high click from the cmd-n session. rest is ok"): the "ah" alone, one short open note that rises from 500 Hz up,
 // 60 to 120 ms with a soft attack, no noise and no part before it; different from every other cue, and at least 3 of
@@ -515,6 +536,7 @@ int main(int argc, char** argv) {
     noTwoCuesAreTheSame();
     shapedPartsRenderAsSaid();
     partsReadAsSaid();
+    selectIsTheTabsBloop();
     sessionNewIsTheAhAlone();
     if (failures != 0) {
         std::fprintf(stderr, "ui_audio_cue_unit: %d failed\n", failures);

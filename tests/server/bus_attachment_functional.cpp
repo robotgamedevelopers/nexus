@@ -158,6 +158,9 @@ void staged(const fs::path& temp) {
     CHECK(prepareBusBody(workspace.string(), "ai", msg, out, why) && out.promptBody == first); // a replay: the same file
     std::string loaded;
     CHECK(loadBusBody(msg, loaded, why) && loaded == text);
+    loaded.clear();
+    CHECK(!loadBusBody(msg, loaded, why, kMaxSprintBodyBytes) && loaded.empty() &&
+          why.find("limit") != std::string::npos);
 
     const auto server = temp / "staged-server";
     fs::create_directory(server);

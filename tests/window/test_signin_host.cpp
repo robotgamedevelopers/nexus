@@ -267,6 +267,20 @@ void refusesALookalike() {
     CHECK(f.signIn.problem.empty() && f.opened.empty());    // once
 }
 
+// The refusal is said in the profile's words (ui_text sign_in_bad_address, as a reopen of the same offer says it), never
+// C++'s own sentence. Plant: step() words it "<account>'s sign-in address failed validation. Restart ...".
+void refusalSaysThePolicysSentence() {
+    Fixture f("studio.local", "laptop");
+    UiText words;
+    words.sign_in_bad_address = "That sign-in address is not one nexus opens (fixture).";
+    f.signIn.words = &words;
+    const std::string lookalike = "https://claude.com.evil.example/cai/oauth/authorize?redirect_uri=http%3A%2F%2F"
+                                  "localhost%3A54545%2Fcallback&state=fakeStHostXq7wP2";
+    f.signIn.received(offering("tokWindowA1", lookalike, "studio"));
+    f.signIn.step();
+    CHECK(f.opened.empty() && f.signIn.problem == "That sign-in address is not one nexus opens (fixture).");
+}
+
 void deliberateSwitchOnly() {
     Fixture f("studio", "laptop");
     f.signIn.received(offering("tokWindowA1", kUrl, "studio"));
@@ -552,6 +566,25 @@ void lockedClaimsNothing() {
 
 } // namespace
 
+// A code sent that did not finish its sign-in is told with the harness's own name and the page a click opens fresh:
+// Claude's for Claude, Google's for Antigravity (a Google account's login), the harness's own for any other; never
+// "Antigravity" or "Google" for another harness. Plant: every provider but claude worded as Antigravity's.
+void codeNotTakenNamesItsHarness() {
+    CHECK(nexus::LinkSignIn::codeNotTakenNotice("claude") ==
+          "Claude did not complete sign-in after you submitted the code. Click your account to open a fresh Claude "
+          "sign-in page.");
+    CHECK(nexus::LinkSignIn::codeNotTakenNotice("antigravity") ==
+          "Antigravity did not complete sign-in after you submitted the code. Click your account to open a fresh "
+          "Google sign-in page.");
+    for (const std::string provider : {"codex", "grok", "muse", "mock"}) {
+        const std::string said = nexus::LinkSignIn::codeNotTakenNotice(provider);
+        const std::string name = nexus::LinkSignIn::providerName(provider);
+        CHECK(said.find("Antigravity") == std::string::npos && said.find("Google") == std::string::npos);
+        CHECK(said.rfind(name + " did not complete sign-in", 0) == 0);
+        CHECK(said.find("a fresh " + name + " sign-in page.") != std::string::npos);
+    }
+}
+
 int main() {
     cancelsOwnedEnrollmentBeforeUrl();
     claimsOnceShown();
@@ -568,6 +601,8 @@ int main() {
     unrelatedSessionCannotCancelEnrollment();
     privateSignInPages();
     deliberateSwitchOnly();
+    codeNotTakenNamesItsHarness();
+    refusalSaysThePolicysSentence();
     if (failures != 0) {
         std::fprintf(stderr, "signin host: %d check(s) failed\n", failures);
         return 1;

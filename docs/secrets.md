@@ -376,8 +376,24 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   `credential` line says `api-key`) is no refused token, and is never renewed or asked to sign in; its driver is held
   until the person's next prompt, with the cause in the server's log. Paid extra usage is no refusal at all.
 - **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
-  (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
   and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.
+  The CLI holds them in one of two forms. Up to Claude Code 2.1.337 its file holds its JavaScript as source text, and
+  the helper reads them from the production OAuth object (the one that begins
+  `{BASE_API_URL:"https://api.anthropic.com"`): exactly one such object, with one `TOKEN_URL` and one `CLIENT_ID`.
+  From 2.1.339 the file holds it compiled: no such object is left, and its strings sit in a pool end to end with no
+  delimiter between them, so no byte says where one ends. A file is taken for that form only when it holds no
+  source-text key at all (no `TOKEN_URL:"` and no `CLIENT_ID:"` anywhere; 2.1.339 holds none); one that still holds
+  source text but no production object (its base, endpoint or id changed) is refused with exit 17, even if a stray
+  copy of the old values is elsewhere in it. There the helper takes the known production pair (the
+  token endpoint `https://platform.claude.com/v1/oauth/token` and the client id 2.1.337 holds, public constants of
+  the CLI) only when each value is in the file exactly once and not continued as a longer value (a path, query or
+  fragment after the endpoint; a dash beside the id). Either way the endpoint is on a Claude or Anthropic host, or
+  the helper refuses with exit 17, and a CLI that changes either value or holds a second copy of one is refused.
+  `nexus-claude-auth settings --claude <path>` runs this read alone (no account, no credential, no network: exit 0
+  or 17), and the Claude driver's `--check` runs it for a verified account, so a Claude nexus cannot renew on fails
+  the check, and a harness update to it is sent back (docs/harness-updates.md). Claude Code 2.1.339, installed by
+  the harness updater on 2026-12-07, was the CLI that changed form: before this read every renewal was refused with
+  17, and once the access token ended the verified AI's driver could not start for hours.
 - **A write-ahead journal.** The journal `.verified-claude-renew` names the stored grant by its digest, never the
   token, and a phase: `guard` at rest, `sending` before a first request, `resending` before the one resend, `revoked`
   after `invalid_grant`. Each phase is written and synced before the act it names. The reply is saved durably (a
@@ -927,7 +943,7 @@ machine already have (`wall.ts` `limitOf`), nothing of nexus's own:
    `.netrc` or `_netrc`, and never `.npmrc` or `.envrc`, which hold tokens). None of the allowed paths is `~/.ssh`,
    `~/.nexus`, a folder above either, or a credential store; the Claude state folders allowed are inside `~/.nexus`, the
    account's own and nothing else of it. Writes are allowed only in the working directory and the temporary directories
-   (the session's `TMPDIR` and `/tmp`, never one that holds HOME), less the files of layer 5.
+   (the session's own `TMPDIR` and Claude's short directory beside it, never `/tmp` and never one that holds HOME), less the files of layer 5.
 2. *The file tools* (Claude's own working-directory limit): `blockReadsOutsideWorkingDirectories` and
    `blockWritesOutsideWorkingDirectories`, which hold in every permission mode and which no allow rule lifts, with the
    project's memory folder exempt for reading; and Read and Edit deny rules on `~/.ssh`.
@@ -994,8 +1010,8 @@ person's, and a sandboxed VM or container (`real-isolation`, the roadmap; candid
   tokens in them. Keep tokens out of them on a machine with limited AIs.
 - The account's shell-snapshot and session-environment folders: per account, shared by every AI on that account,
   unlimited ones included; what one AI's shell left there, another reads.
-- The temporary folders (the session's `TMPDIR` and `/tmp`): readable **and writable**, and shared: a limited AI can
-  read what another program left there, and plant a file an unlimited AI (or the person) later runs or reads.
+- The AI's own temporary folder (its `TMPDIR` and Claude's short directory beside it): readable and writable by it, and
+  by no other AI; no shared temporary folder (`/tmp`) is granted in any harness's wall (docs/policy.md, the process wall).
 - The network is the wall's: unchanged, every other machine reachable through the driver's proxy, so a limited AI
   still fetches, pushes over https with credentials of its own, and reaches services on other machines.
 - A driver other than the Claude driver: it is given `--limit cwd` and must honour it itself; the server only requires
@@ -1087,4 +1103,42 @@ The `nexus_secrets` MCP tool can list secret names and registered seats. Its nam
 
 To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
 
-`nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment. That is the login's whole reach, so it needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.
+`nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment, inside the wall below for every AI but the admin. It needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.
+
+**nexus_secrets exec and the wall** (`tools/secrets/exec_wall.go`). For an AI that holds `secrets.exec` by a grant (any AI but the admin), the command runs inside the packaged wall, nova-sandbox (`nexus-sandbox`, beside `nexus-secrets` in the server build), the same kernel wall `nexus_sandbox` uses:
+
+- it writes only the AI's own directory (the session's work directory) and its own temporary directory (`nexus-ai-<dir>-<hash>` in the server's TMPDIR, the one its driver's wall gives it), and reads nothing else outside the system roots;
+- it never reaches `~/.nexus` (the accounts' logins, the harness state, `nexus-config/`, `tool-grants`), the server's directory wherever it is, the secrets store (`~/.config/nova-secrets`), `~/.config/nova-bus` or `~/.ssh`: each is a `--deny`, even inside a grant, and a work directory that holds one of them, or the login's home, is refused;
+- it starts in its own directory, or the `cwd` it gives inside its own directory or its own temporary directory; any other `cwd` is refused before anything is decrypted;
+- `HOME` and `TMPDIR` point at its own temporary directory (its work directory when it has none), and each value is passed to the command by name (`--env`), never as an argument;
+- the network is as it was: `gh` and `git` reach a forge with the token they are handed.
+
+The command must be under a system root (`/usr`, `/bin`, `/opt/homebrew` on macOS) or the AI's own directories. A machine where the wall cannot run refuses the command rather than running it unwalled: a server build with no `nexus-sandbox` refuses with `SECRETS EXEC REFUSED reason=wall`, and nova-sandbox refuses (exit 125, `SANDBOX REFUSED` lines) where its backend is missing (Linux below Landlock ABI 6). The admin AI's exec is unchanged: its driver runs unwalled by design ("The token wall"), so a wall around its exec would keep out nothing it cannot already reach. Named jobs the operator installs (`secrets.exec.JOB`) and the registry's nova-config are the operator's own programs and are not walled. Tested: `tools/secrets/exec_wall_test.go`, and `exec_wall_functional_test.go` with the real wall (a login token under a test home's `~/.nexus/server/accounts` is not read and `tool-grants` is not written; the AI's own directory is read and written).
+
+### Starting a fleet job with a vault secret
+
+An operator can bind one process on a trusted fleet machine to one named secret in
+an AI's active account. Create a named job and its grant as for a local vault job.
+In `vault-jobs/<AI>/<account>/<job>.json`, set `fleet` to true and include one
+key, and the absolute executable and arguments on that host. For example:
+
+```json
+{"fleet":true,"keys":["MODEL_API_KEY"],"argv":["/opt/bench/bin/probe"]}
+```
+
+Grant `<AI> secrets.exec.<job>` in `tool-grants`. Keep the job file owner-only
+(mode 0600) and the executable and its inputs under the operator's control. The
+AI calls `nexus_ssh` with `{"action":"run","host":"bench","vaultJob":"probe","secret":"MODEL_API_KEY"}`
+for a record named `probe.json`. The driver supplies the account binding. The
+vault helper checks the grant, fleet record and single key before writing the
+process arguments and value to SSH's private input. The caller may choose any
+registered fleet member for each run. On the server machine the broker starts
+the approved process locally through the same private pipe and keeps its job
+records in the active account's namespace under `fleet-jobs/`. The receiving Unix host
+needs Python 3 at `/usr/bin/python3` and a verified SSH host key.
+
+The process receives the value in its environment. A trusted executable must
+handle that value privately, including its own logs, files and child processes.
+Nexus discards its stdout and stderr before creating any job output. The reply
+includes the job ID and the usual wait operation returns the exit status. The
+remote job record contains the job name, PID and status.

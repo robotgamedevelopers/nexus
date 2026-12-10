@@ -100,7 +100,7 @@ class LinuxCommands(unittest.TestCase):
                                 "--write", str(self.home / ".gemini"), "--write", str(self.home / "tmp"),
                                 "--net-tcp", "443", "--net-tcp", "ephemeral"])
         self.assertEqual(rest, [str(self.binary), "acp", "--disable-telemetry", "--gemini-dir",
-                                str(self.home / ".gemini"), "--login"])
+                                str(self.home / ".gemini"), "--cli_dir_name=.", "--login"])
         room = self.home / "room" / "project-1"
         room.mkdir(parents=True)
         command = antigravity_account.chat_command(str(self.binary), self.home, str(room), project_socket="/s/sock",

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 from datetime import datetime
 import os
 import re
@@ -12,8 +13,11 @@ import uuid
 import logging
 
 from . import secret_tool
-from .catalog import acp_catalog, acp_option, acp_values, discover
+from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, catalog_root, generation,
+                      listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
+from .codex_images import CodexTurnImages
+from . import image_fit
 from .codex_account import PERSONAL_PAID_PLANS
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
@@ -21,9 +25,10 @@ from pathlib import Path
 
 
 class Failure(Exception):
-    def __init__(self, message, code="harness", *, revoked=False, resets_at=None):
+    def __init__(self, message, code="harness", *, revoked=False, resets_at=None, fix=None):
         super().__init__(message)
         self.code = code
+        self.fix = fix
         self.revoked = revoked
         self.resets_at = resets_at  # a usage limit's reset, Unix seconds, when the provider's failure said it
 
@@ -144,7 +149,7 @@ def turn_quota(provider, error):
 # Each harness's own words for its account's exhausted usage at the start of a failure's message (never of reply
 # text: turn_quota). Antigravity's account quota reads "Individual quota reached. ..." (agy 1.5.x).
 QUOTA_PHRASES = {
-    "antigravity": r"individual quota reached|out of (?:ai )?credits",
+    "antigravity": r"individual quota reached|out of (?:ai )?credits|your ai credits balance is too low to continue",
     "grok": r"usage limit reached|usage balance exhausted|out of credits",
     "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
     "muse": r"out of credits",
@@ -155,15 +160,58 @@ QUOTA_PHRASES = {
 # Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
 # Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
 # ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
+_ANTIGRAVITY_NOTICES = (
+    "individual quota reached. please upgrade your subscription to increase your limits.",
+    "your ai credits balance is too low to continue.",
+)
 QUOTA_NOTICES = {
-    "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
-                    r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
+    "antigravity": (r"(?:" + "|".join(re.escape(text) for text in _ANTIGRAVITY_NOTICES) +
+                    r")(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
 }
+_ANTIGRAVITY_NOTICE_TAIL = re.compile(
+    r"^(?:\s+(?:r(?:e(?:s(?:e(?:t(?:s(?:\s+(?:i(?:n(?:\s+(?:\d{1,5}\s*[dhms]?\s*){0,4}\.?)?)?)?)?)?)?)?)?)?)?)?\s*$",
+    re.I,
+)
+
+
+# Antigravity's notice that Google wants the account verified before it serves it, said as the turn's reply text:
+# "⚠ Verification Required" (agy 1.5.x, Emma's turns on 2026-12-09, every turn, after its Cloud Code calls answered
+# 403 PERMISSION_DENIED, reason VALIDATION_REQUIRED, whose details carry the verification link: fixtures/
+# antigravity-validation-required.json). Only with agy's warning sign before it, the whole reply at most
+# VERIFY_NOTICE_LIMIT characters: the model's own words are never read as one.
+VERIFY_NOTICE_HEADS = ("verification required", "verify your account to continue")
+VERIFY_NOTICE_LIMIT = 4096
+VERIFY_CODE = "account-verification"
 
 
 def _unmarked(said):
     """The words without the warning sign and spaces a harness puts before a notice ("⚠ Individual quota ...")."""
     return said.strip().lstrip("\u26a0\ufe0f").strip()
+
+
+def _may_be_antigravity_notice(said):
+    """True while buffered ACP reply chunks may still form Antigravity's whole quota notice (QUOTA_NOTICES)."""
+    stripped = said.lstrip()
+    if not stripped:
+        return len(said) <= 16
+    unmarked = stripped.lstrip("\u26a0\ufe0f").lstrip()
+    if not unmarked:
+        return len(said) <= 16
+    if len(said) - len(unmarked) > 16:
+        return False
+    low = unmarked.lower()
+    for head in VERIFY_NOTICE_HEADS:
+        if head.startswith(low):
+            return True
+        if low.startswith(head):
+            return len(said) <= VERIFY_NOTICE_LIMIT
+    for head in _ANTIGRAVITY_NOTICES:
+        if head.startswith(low):
+            return True
+        if low.startswith(head):
+            tail = low[len(head):]
+            return len(tail) <= 64 and bool(_ANTIGRAVITY_NOTICE_TAIL.fullmatch(tail))
+    return False
 
 
 def quota_notice(harness, said, at):
@@ -178,6 +226,100 @@ def quota_notice(harness, said, at):
     if not re.fullmatch(notice, words, re.I):
         return None
     return usage_limit(reset_in(words, at))
+
+
+def verification_notice(harness, said):
+    """Whether `said`, a whole reply as Antigravity gave it, is its notice that the account must be verified
+    (VERIFY_NOTICE_HEADS): its warning sign, then one of those heads, and no more than VERIFY_NOTICE_LIMIT."""
+    if harness != "antigravity" or not isinstance(said, str) or len(said) > VERIFY_NOTICE_LIMIT:
+        return False
+    stripped = said.strip()
+    if not stripped.startswith("\u26a0"):
+        return False
+    low = _unmarked(stripped).lower()
+    return any(low.startswith(head) for head in VERIFY_NOTICE_HEADS)
+
+
+_LINK_IN_TEXT = re.compile(r"https://[^\s<>\[\]()\"'`]+")
+
+
+def _verification_from(*texts):
+    """Validation details found in a harness's own words or error data (antigravity_account.validation_details), or a
+    google.com link in them, else None."""
+    from .antigravity_account import _google_link, validation_details
+    for said in texts:
+        if isinstance(said, (dict, str, bytes)):
+            found = validation_details(said)
+            if found is not None:
+                return found
+    for said in texts:
+        if isinstance(said, dict):
+            said = json.dumps(said)
+        if isinstance(said, str):
+            for candidate in _LINK_IN_TEXT.findall(said):
+                link = _google_link(candidate)
+                if link and "support.google.com" not in link:
+                    return {"url": link, "link_text": "Verify your account", "message": "Verify your account to continue.",
+                            "learn_more_url": None, "learn_more_text": "Learn more"}
+    return None
+
+
+def account_verification(details=None):
+    """The turn's failure when the provider wants the account verified: an account's state, like a sign-in or a usage
+    limit, never the harness failing. Its cause and fix name no link: they reach the server's log and `who`. The link
+    goes to the window alone, as the turn's text (tell_verification)."""
+    failure = Failure("Google requires this Antigravity account to be verified before it answers.", "account-verification",
+                      fix="Open the Verify your account link shown in this tab, finish the verification in the browser, "
+                          "then send your message again.")
+    failure.verification = details
+    return failure
+
+
+def _error_wants_verification(exc):
+    """The validation details when an ACP prompt's failure is Google's VALIDATION_REQUIRED, {} when it says so with no
+    details, else None."""
+    err = getattr(exc, "rpc_error", None)
+    texts = [str(exc)]
+    if isinstance(err, dict):
+        texts += [err.get("message"), err.get("data")]
+    words = " ".join(json.dumps(t) if isinstance(t, (dict, list)) else str(t or "") for t in texts).lower()
+    if "validation_required" not in words and "verify your account to continue" not in words:
+        return None
+    return _verification_from(*(t for t in texts[1:] if t is not None)) or {}
+
+
+def verification_text(details, account=None):
+    """What the person reads in the tab: why the AI does not answer, the verification link when Google gave one (a
+    google.com https link, as validation_details keeps it), and what to do. Shown in the window only: the link carries
+    a one-time sign-in token, so it is never logged nor said on the bus."""
+    details = details or {}
+    who = f"the account {account}" if account else "this account"
+    said = details.get("message") or "Verify your account to continue."
+    lines = [f"\u26a0 **Google requires {who} to be verified** before Antigravity will answer (Google says: \"{said}\")."]
+    if details.get("url"):
+        lines.append(f"[{details.get('link_text') or 'Verify your account'}]({details['url']})")
+        lines.append("Open the link, finish the verification in your browser, then send your message again.")
+    else:
+        lines.append("Google gave no link nexus could read: open Antigravity, or https://accounts.google.com, signed in "
+                     "as this account, finish the verification there, then send your message again.")
+    if details.get("learn_more_url"):
+        lines.append(f"[{details.get('learn_more_text') or 'Learn more'}]({details['learn_more_url']})")
+    return "\n\n".join(lines)
+
+
+async def tell_verification(turn, failure):
+    """Show the person the verification the provider wants (verification_text) as the turn's text, in the window: the
+    link from the failure's own words, else from the account's Cloud Code answer this turn read (antigravity_quota),
+    else from one more such read now."""
+    details = getattr(failure, "verification", None) or getattr(turn, "verification", None)
+    if not (details and details.get("url")):
+        try:
+            await antigravity_quota(turn)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        details = getattr(turn, "verification", None) or details
+    turn.end()
+    turn.block(verification_text(details, getattr(turn, "account", None)))
 
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
@@ -223,11 +365,18 @@ def text(value):
 
 # Images the person pasted (docs/driver-protocol.md "Pasted images"), as drivers/claude/src/images.ts reads them: each
 # `incoming/<24 hex>/<name>` the prompt names, from the real --cwd alone, a regular file of one name that is a PNG,
-# JPEG, GIF or WebP by its bytes, within the caps; the path stays in the text.
+# JPEG, GIF or WebP by its bytes; one past the limits scaled down to fit them (image_fit.py); the path stays in the text.
 INCOMING = re.compile(r"(?:^|[^A-Za-z0-9_./-])incoming/([0-9a-f]{24})/")
-IMAGE_BYTES = (5 * 1024 * 1024 * 3) // 4
-IMAGE_SIDE = 8000
+IMAGE_BYTES = image_fit.IMAGE_BYTES
 IMAGE_COUNT = 20
+_SCALER = []
+
+
+def host_scaler():
+    """The machine's image tool (image_fit.system_scaler), found once."""
+    if not _SCALER:
+        _SCALER.append(image_fit.system_scaler())
+    return _SCALER[0]
 
 
 def image_type(data):
@@ -282,19 +431,21 @@ def image_extent(data, kind):
     return None
 
 
-def pasted_images(prompt, cwd):
-    """[(relative path, media type, bytes)] of the images to give with `prompt`, and why each other pasted image is not.
-    The AI may change its workspace while this reads: each folder is held by descriptor, never through a link, and each
-    file opened once, never through a link, and checked and read (at most one byte past the cap) on that handle."""
-    images, refused = [], []
+def pasted_images(prompt, cwd, scale=None):
+    """[(relative path, media type, bytes)] of the images to give with `prompt`, why each other pasted image is not,
+    and what the AI is told of each given scaled. Each is fitted to every limit (image_fit.fit_image) by `scale`
+    (the machine's tool when None), its budget its share of image_fit.PROMPT_IMAGE_BYTES. The AI may change its
+    workspace while this reads: each folder is held by descriptor, never through a link, and each file opened once,
+    never through a link, and checked and read (at most one byte past the cap) on that handle."""
+    images, refused, scaled = [], [], []
     try:
         root = Path(cwd).resolve(strict=True)
     except OSError:
-        return images, refused
+        return images, refused, scaled
     starts = {}
     for m in INCOMING.finditer(prompt):
         starts.setdefault(m.group(1), []).append(m.start() + m.group(0).index("incoming/"))
-    named, folders = [], {}
+    named, folders, read = [], {}, []
     held = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         for hex_name, at in starts.items():
@@ -321,47 +472,61 @@ def pasted_images(prompt, cwd):
                     st = os.fstat(f.fileno())
                     if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                         continue
-                    data = f.read(IMAGE_BYTES + 1)
+                    data = f.read(image_fit.PASTE_BYTES + 1)
             except OSError:
                 continue
             kind = image_type(data)
             if kind is None:
                 continue
-            if len(data) > IMAGE_BYTES:
-                refused.append(f"{relative} is {st.st_size} bytes, past the {IMAGE_BYTES} an image may be")
+            if len(data) > image_fit.PASTE_BYTES:
+                refused.append(f"{relative} is {st.st_size} bytes, past the {image_fit.PASTE_BYTES} a pasted file may be")
                 continue
             size = image_extent(data, kind)
             if not size or not size[0] or not size[1]:
                 refused.append(f"{relative} is a damaged {kind[6:].upper()}: no size could be read")
-            elif max(size) > IMAGE_SIDE:
-                refused.append(f"{relative} is {size[0]} x {size[1]} pixels, past the {IMAGE_SIDE} a side an image may be")
-            elif len(images) >= IMAGE_COUNT:
+            elif len(read) >= IMAGE_COUNT:
                 refused.append(f"{relative} is past the {IMAGE_COUNT} images one prompt gives")
             else:
-                images.append((relative, kind, data))
+                read.append((relative, kind, data, size))
     finally:
         for fd in folders.values():
             os.close(fd)
-    return images, refused
+    if scale is None and any(max(size) > image_fit.FIT_SIDE or len(data) > image_fit.IMAGE_BYTES
+                             for _, _, data, size in read):
+        scale = host_scaler()
+    budget = min(image_fit.IMAGE_BYTES, image_fit.PROMPT_IMAGE_BYTES // max(1, len(read)))
+    for relative, kind, data, size in read:
+        fit = image_fit.fit_image(data, kind, size, budget, scale, image_type, image_extent)
+        if isinstance(fit, str):
+            refused.append(f"{relative} could not be given as an image: {fit}")
+            continue
+        out, out_kind, out_size, was_scaled = fit
+        if was_scaled:
+            scaled.append(f"{relative} is {size[0]} x {size[1]} pixels and {len(data)} bytes; it was attached scaled to "
+                          f"{out_size[0]} x {out_size[1]} ({out_kind[6:].upper()}, {len(out)} bytes), "
+                          "and the file is the original")
+        images.append((relative, out_kind, out))
+    return images, refused, scaled
 
 
-def with_images(turn, takes_images):
-    """The prompt's text, with a line for each pasted image not given as one; and the images to give. Each one not
-    given is also told to the person, as a notice (an error line with no turn)."""
-    images, refused = pasted_images(turn.prompt, turn.args.cwd)
+def with_images(turn, takes_images, prompt=None):
+    """The prompt's text, with a line for each pasted image given scaled and each not given as one; and the images to
+    give. Each one not given is also told to the person, as a notice (an error line with no turn)."""
+    source = turn.prompt if prompt is None else prompt
+    images, refused, scaled = pasted_images(source, turn.args.cwd)
     if images and not takes_images:
         refused += [f"{relative}: this harness takes no images from nexus" for relative, _, _ in images]
-        images = []
+        images, scaled = [], []
     for why in refused:
         emit_notice(f"A pasted image was not given to {turn.harness} as an image: {why}.")
-    notes = "".join(
+    notes = "".join(f"\n(nexus: {why}.)" for why in scaled) + "".join(
         f"\n(nexus: {why}; it was not attached as an image. Open the file to see it.)" for why in refused)
-    return turn.prompt + ("\n" + notes if notes else ""), images
+    return source + ("\n" + notes if notes else ""), images
 
 
 def emit_notice(cause):
     from .driver import emit
-    emit("error", code="other", cause=cause, fix="The AI was told the file's path; paste a smaller image to have it seen as one.")
+    emit("error", code="other", cause=cause, fix="The AI was told the file's path and why.")
 
 
 async def session(call, fresh, resume, session_id, notify, began=None):
@@ -397,11 +562,12 @@ def take_instructions(turn):
     return owed
 
 
-async def refresh_choices(rpc, provider):
+async def refresh_choices(rpc, provider, account):
     try:
-        return await discover(rpc, provider)
+        return await session_catalog(provider, account, lambda: listed_catalog(rpc, provider))
     except (Failure, OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", provider)
+        return next(iter(read_cache(account_path(provider, account)).get("order", [])), None)
 
 
 def _instant(value):
@@ -416,6 +582,45 @@ def _instant(value):
         except ValueError:
             return None
     return None
+
+
+async def antigravity_quota(turn):
+    """Best-effort Cloud Code quota lookup using the active account's OAuth token."""
+    home = getattr(turn, "account_home", None)
+    if not home:
+        return
+    from .antigravity_account import (
+        QuotaUnauthorized, ValidationRequired, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
+    )
+    token, expired = read_oauth_token(home)
+    if not token or expired:
+        return
+    use_g1 = use_g1_credits_enabled(home)
+    try:
+        info = await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=3.0, use_g1_credits=use_g1)
+    except ValidationRequired as exc:
+        # Google wants the account verified: its link is kept for the window (tell_verification), never logged.
+        turn.verification = exc.details
+        return
+    except (OSError, ValueError, KeyError, TypeError, QuotaUnauthorized, TimeoutError):
+        return
+    buckets = info.get("buckets", ())
+    for row in buckets:
+        turn.quota(row["minutes"], row["used_percent"], row.get("model", ""))
+    active_model = getattr(turn, "model", None) or ""
+    matched_reset = next(
+        (row["reset_at"] for row in buckets
+         if active_model and row.get("model") == active_model
+         and row.get("used_percent", 0) >= 100 and row.get("reset_at", 0) > 0),
+        0,
+    )
+    resets = matched_reset or int(info.get("reset_at") or 0)
+    if resets > 0 and (turn.resets_at is None or resets > turn.resets_at):
+        turn.resets_at = resets
+
+
+async def antigravity_reset_query(rpc, turn):
+    await antigravity_quota(turn)
 
 
 def grok_quota(turn, billing):
@@ -439,6 +644,9 @@ def grok_quota(turn, billing):
     turn.quota(minutes, used)
     # The period used up resets when it ends: that is when the credits come back. Nothing else is read as a reset.
     turn.resets_at = int(end) if used >= 100 and 0 < end <= 2**53 else None
+    # Used up with no on-demand billing to run on: the account is out of credits (Turn.grok_refused). With on-demand
+    # billing on, the owner pays for usage past the plan (AGENTS.md, extra usage), so nothing is claimed.
+    turn.credits_out = used >= 100 and billing.get("on_demand_enabled") is not True
 
 
 def codex_quota(turn, limits):
@@ -466,14 +674,30 @@ def uncached(total, *cached):
 
 def codex_usage(turn, usage):
     """A thread/tokenUsage/updated of the turn: `last` is one model call's counts, OpenAI's way, the cached input
-    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). Codex reports no cost."""
-    last = usage.get("last") if isinstance(usage, dict) else None
+    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). `total` is the thread's cumulative token sum, and
+    `modelContextWindow` is the active context window size. Codex reports no cost."""
+    if not isinstance(usage, dict):
+        return
+    meter = turn.current_meter()
+    last = usage.get("last")
+    total = usage.get("total")
+    last_inp = last_out = last_read = last_write = None
     if isinstance(last, dict):
-        read, write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
-        turn.tokens(uncached(last.get("inputTokens"), read, write), last.get("outputTokens"), read, write)
+        last_read, last_write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
+        last_inp = uncached(last.get("inputTokens"), last_read, last_write)
+        last_out = last.get("outputTokens")
+        turn.tokens(last_inp, last_out, last_read, last_write, meter=False)
+        meter.set_context(last.get("totalTokens"), usage.get("modelContextWindow"))
+    else:
+        meter.set_context(None, usage.get("modelContextWindow"))
+    if isinstance(total, dict):
+        read, write = total.get("cachedInputTokens"), total.get("cacheWriteInputTokens")
+        meter.set_total_tokens(uncached(total.get("inputTokens"), read, write), total.get("outputTokens"), read, write)
+    elif isinstance(last, dict):
+        meter.add_tokens(last_inp, last_out, last_read, last_write)
 
 
-def acp_usage(turn, usage):
+def acp_usage(turn, usage, *, replace_live=False):
     """The token counts of an ACP prompt's result: Antigravity's `usage` (cachedWriteTokens,
     fixtures/antigravity-1.5.16-subagent-cancel.json), Grok's `_meta.usage` (cacheCreationTokens, its turn_completed's
     `usage` alike). Each counts the cached input inside inputTokens (Grok's headless-mode guide: ACP
@@ -481,7 +705,38 @@ def acp_usage(turn, usage):
     if isinstance(usage, dict):
         read = usage.get("cachedReadTokens")
         write = usage.get("cachedWriteTokens", usage.get("cacheCreationTokens"))
-        turn.tokens(uncached(usage.get("inputTokens"), read, write), usage.get("outputTokens"), read, write)
+        inp = uncached(usage.get("inputTokens"), read, write)
+        out = usage.get("outputTokens")
+        turn.tokens(inp, out, read, write, meter=not replace_live)
+        if replace_live:
+            turn.current_meter().commit_live_tokens(inp, out, read, write)
+    elif replace_live:
+        turn.current_meter().finalize_live_tokens()
+
+
+def grok_models(turn, data, *, prefer_current=False):
+    """Captures Grok's per-model context window sizes from `models` or `_x.ai/models/update` payloads."""
+    if not isinstance(data, dict):
+        return
+    meter = turn.current_meter()
+    windows = {}
+    for row in data.get("availableModels") or ():
+        if not isinstance(row, dict):
+            continue
+        mid = row.get("modelId")
+        meta = row.get("_meta")
+        win = meta.get("totalContextTokens") if isinstance(meta, dict) else None
+        if isinstance(mid, str) and mid and type(win) is int and win > 0:
+            windows[mid] = win
+    if windows:
+        meter.set_model_windows(windows)
+    current = data.get("currentModelId")
+    if isinstance(current, str) and current:
+        turn.current_model_id = current
+    model_id = (current if prefer_current and isinstance(current, str) and current else None) or (
+        turn.model or getattr(turn, "session_model", None) or getattr(turn, "current_model_id", None))
+    if model_id:
+        meter.apply_model_window(model_id)
 
 
 class CodexAgents:
@@ -501,18 +756,27 @@ class CodexAgents:
         self.family = {root}
         self.running = set()
         self.named = {}     # each agent's path as Codex gave it at its spawn (agentPath, "/root/hostname"): its label
+        self.models = {}    # each agent's (model, reasoningEffort) as its spawn's subAgentActivity gave them (/agents)
         self.calls = set()  # (thread, item) of commands still in their exec_command call (codex_programs)
 
-    def mark(self, child, running, path=None):
+    def mark(self, child, running, path=None, model=None, effort=None):
         if isinstance(child, str) and child != self.root:
             self.family.add(child)
             (self.running.add if running else self.running.discard)(child)
             if running and isinstance(path, str) and path:
                 self.named.setdefault(child, path)
+            if running and (isinstance(model, str) and model or isinstance(effort, str) and effort):
+                was = self.models.get(child, ("", ""))
+                self.models[child] = (model if isinstance(model, str) and model else was[0],
+                                      effort if isinstance(effort, str) and effort else was[1])
 
     def labels(self):
         """What each running agent works on, as Codex named it: its agentPath; "" where it gave none."""
         return [self.named.get(child, "") for child in sorted(self.running)]
+
+    def runs(self):
+        """Each running agent's (model, effort), as its subAgentActivity gave them; "" where it gave none."""
+        return [self.models.get(child, ("", "")) for child in sorted(self.running)]
 
     def update(self, method, params):
         """Takes one notification from the app server; returns the number of agents running."""
@@ -523,7 +787,8 @@ class CodexAgents:
         if isinstance(item, dict) and item.get("type") == "subAgentActivity":
             kind = item.get("kind")
             if kind in ("started", "interacted", "completed", "interrupted"):
-                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"), item.get("agentPath"))
+                self.mark(item.get("agentThreadId"), kind in ("started", "interacted"), item.get("agentPath"),
+                          item.get("model"), item.get("reasoningEffort"))
         elif isinstance(item, dict) and item.get("type") == "collabAgentToolCall":
             states = item.get("agentsStates")
             for child, state in (states.items() if isinstance(states, dict) else ()):
@@ -582,7 +847,9 @@ class MuseAgents:
     counts while its status is "inProgress"; any other status, or its item/completed, ends it. A sub-agent's item
     also ends at its controlStatus: Muse 1.4.25 keeps the item inProgress once the child's result is ready
     (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running or closing
-    (Muse 1.4.25's SubagentControlStatus). A child Muse marks recoveryPending runs nothing: its runtime ended with the
+    (Muse 1.4.25's SubagentControlStatus), and ends when a sub-agent tool call naming it is answered target_missing:
+    Muse no longer knows it, so it runs nothing, whatever its item said last (spawn_slots.disowned). A child Muse marks
+    recoveryPending runs nothing: its runtime ended with the
     host it ran on (recovery_available, runtime_restarted_without_live_child_handle, wake_policy do_not_wake), Muse
     resumes it only when told to, and the driver closes it (muse_recovered, models/MuseRoster.tla). An end
     Muse never reports leaves it counted until the turn ends, when the driver reaps the host and every agent with it
@@ -593,12 +860,51 @@ class MuseAgents:
     METHODS = {"item/started", "item/updated", "item/completed"}
     RUNNING = {"accepted", "starting", "running", "closing"}
 
-    def __init__(self):
+    def __init__(self, *, model="", effort="", role_models=None):
         self.running = {}   # item id: its agentPath as Muse gave it ("main/hostname/1"), never its objective (a prompt)
+        self.ids = {}       # item id: the child's subagentId, where its item gave one
+        self.models = {}    # item id: (model, effort) from the item, its role definition, or the parent session
+        self.parent_model = model if isinstance(model, str) else ""
+        self.parent_effort = effort if isinstance(effort, str) else ""
+        from .muse_account import SUBAGENT_ROLES
+        self.role_models = dict(SUBAGENT_ROLES if role_models is None else role_models)
+
+    def set_parent(self, model="", effort=""):
+        if isinstance(model, str):
+            self.parent_model = model
+        if isinstance(effort, str):
+            self.parent_effort = effort
+
+    def _resolve_run(self, item, prev=("", "")):
+        rep_model = item.get("modelId") if isinstance(item.get("modelId"), str) and item.get("modelId") else (
+            item.get("model") if isinstance(item.get("model"), str) and item.get("model") else "")
+        rep_effort = (
+            item.get("reasoningEffort")
+            if isinstance(item.get("reasoningEffort"), str) and item.get("reasoningEffort")
+            else (item.get("effort") if isinstance(item.get("effort"), str) and item.get("effort") else "")
+        )
+        role = item.get("role") if isinstance(item.get("role"), str) and item.get("role") else ""
+        if not role and item.get("kind") == "subagent" and isinstance(item.get("agentPath"), str):
+            parts = [p for p in item["agentPath"].split("/") if p]
+            if len(parts) >= 2 and parts[-2] in self.role_models:
+                role = parts[-2]
+        if role in self.role_models:
+            role_model, role_effort = self.role_models[role]
+        else:
+            role_model, role_effort = self.parent_model, self.parent_effort
+        model = rep_model or prev[0] or role_model
+        effort = rep_effort or prev[1] or (role_effort if not rep_model or rep_model == role_model else "")
+        return (model, effort)
 
     def update(self, method, params):
         """Takes one notification on the turn's session; returns the number of agents running."""
         item = params.get("item")
+        gone = spawn_slots.disowned(method, item)
+        if gone is not None:
+            for key in [k for k, child in self.ids.items() if child == gone]:
+                self.running.pop(key, None)
+                self.models.pop(key, None)
+                self.ids.pop(key, None)
         if method in self.METHODS and isinstance(item, dict) and item.get("kind") in self.KINDS:
             key = item.get("itemId")
             if isinstance(key, str):
@@ -608,43 +914,63 @@ class MuseAgents:
                 if live:
                     path = item.get("agentPath")
                     self.running[key] = path if isinstance(path, str) else self.running.get(key, "")
+                    self.models[key] = self._resolve_run(item, self.models.get(key, ("", "")))
+                    if isinstance(item.get("subagentId"), str):
+                        self.ids[key] = item["subagentId"]
                 else:
                     self.running.pop(key, None)
+                    self.models.pop(key, None)
+                    self.ids.pop(key, None)
         return len(self.running)
 
     def labels(self):
         """What each running agent works on, as Muse named it: its agentPath; "" where it gave none."""
         return list(self.running.values())
 
+    def runs(self):
+        """Each running agent's (model, effort), in the order of labels()."""
+        return [self.models.get(key, ("", "")) for key in self.running]
+
 # Muse's control statuses that end a child: its result is ready, or it is closed. Every other status, a status this
 # driver does not know among them (the enum is open), is a child that holds one of the root's execution slots
 # (agents.execution_capacity, 8 with the root's own unless configured): Muse 1.4.25 refuses a spawn with
 # root_capacity_exhausted while they are full.
 MUSE_ENDED = {"resultReady", "closed"}
-MUSE_CLOSE_REASON = ("nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped (a restart). "
-                     "Spawn it again to run its work.")
+def muse_close_reason(ended=None):
+    """What a closed child's reason tells the AI (subagent/close): its host ended, and why, as this driver knows it
+    (Turn.host_ended); with none, the host was this driver's first, and before it nexus or this AI's driver was started
+    again: a real restart, and the only one that says so."""
+    why = f"nexus ended it because {ended}" if ended else "nexus or this AI's driver was started again"
+    return (f"nexus closed this sub-agent: its runtime ended when the Muse host it ran on stopped ({why}). "
+            "Spawn it again to run its work.")
 
 
-async def muse_close(rpc, sid, child):
+MUSE_CLOSE_REASON = muse_close_reason()
+
+
+async def muse_close(rpc, sid, child, reason=MUSE_CLOSE_REASON):
     """Owner-closes the child (subagent/close): its slot in the root's pool is freed and its item ends. A refusal is
     logged with its cause and the next host start tries again (muse_sweep); it never fails the AI's turn."""
     try:
         await rpc.call("subagent/close", {"commandId": uuid7(), "sessionId": sid, "subagentId": child,
-                                          "reason": MUSE_CLOSE_REASON})
+                                          "reason": reason})
     except Failure as error:
         logging.warning("muse: could not close the sub-agent %s, whose runtime ended with its host: %s", child, error)
         return False
     return True
 
 
-async def muse_sweep(rpc, sid, slots=None):
+async def muse_sweep(rpc, sid, slots=None, ended=None):
     """Run at every start of a Muse host, before any turn: closes each child the session's roster holds that has not
     ended (models/MuseRoster.tla Sweep). Muse runs its sub-agents in the host's own process, so at a host's start none
     is running, whatever the roster says. Muse 1.4.25 keeps holding a root slot for each of them: one still
     accepted, starting or running until its recovery scan, which runs after session/resume answers (and passes over a
     child that was never bound to a session), and then one recoveryPending until something waits on it. Aurora's
     spawns were refused root_capacity_exhausted all evening of 2026-11-30 by children of hosts that had stopped at
-    15:25 and 15:54. A child it cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
+    15:25 and 15:54. Before `muse serve` starts on a resumed session, `muse_account.settle_session_subagents` also
+    records `status_updated` (`"closed"`) in `session.jsonl` for unfinished children so `recoveryPending` rows whose
+    `owner_state` is already `"closed"` (`owner_already_closed`, re-f1cfac82) never stay counted against the root pool.
+    A child this sweep cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
     closed."""
     try:
         listed = await rpc.call("subagent/list", {"sessionId": sid})
@@ -659,7 +985,7 @@ async def muse_sweep(rpc, sid, slots=None):
     for row in rows:
         child = row.get("subagentId") if isinstance(row, dict) else None
         if isinstance(child, str) and row.get("controlStatus") not in MUSE_ENDED:
-            if await muse_close(rpc, sid, child):
+            if await muse_close(rpc, sid, child, muse_close_reason(ended)):
                 closed.append(child)
             elif slots is not None:
                 slots.update("item/updated", {"item": {**row, "kind": "subagent"}})
@@ -669,14 +995,14 @@ async def muse_sweep(rpc, sid, slots=None):
     return closed
 
 
-async def muse_recovered(rpc, sid, method, params):
+async def muse_recovered(rpc, sid, method, params, ended=None):
     """A child Muse reports recoveryPending is one whose host stopped under it (its recovery scan, which may come after
     muse_sweep read the roster): the driver closes it at once, so its slot is free for the next spawn
     (models/MuseRoster.tla NoticeClose). Returns whether it closed one."""
     item = params.get("item") if method in MuseAgents.METHODS else None
     if (isinstance(item, dict) and item.get("kind") == "subagent" and item.get("controlStatus") == "recoveryPending"
             and isinstance(item.get("subagentId"), str)):
-        return await muse_close(rpc, sid, item["subagentId"])
+        return await muse_close(rpc, sid, item["subagentId"], muse_close_reason(ended))
     return False
 
 
@@ -735,6 +1061,7 @@ class GrokAgents:
         self.root = root
         self.family = {root}
         self.running = {}   # child session: the description Grok gave it at its spawn
+        self.models = {}    # child session: the model Grok gave it at its spawn (/agents); Grok gives no effort
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running."""
@@ -747,59 +1074,576 @@ class GrokAgents:
                 self.family.add(child)
                 said = update.get("description")
                 self.running[child] = said if isinstance(said, str) else ""
+                model = update.get("model")
+                self.models[child] = model if isinstance(model, str) else ""
             elif kind == "subagent_finished":
                 self.running.pop(child, None)
+                self.models.pop(child, None)
         return len(self.running)
 
     def labels(self):
         """What each running sub-agent works on: the description Grok reported at its spawn; "" where none."""
         return list(self.running.values())
 
+    def runs(self):
+        """Each running sub-agent's (model, effort): the model Grok reported at its spawn; it reports no effort."""
+        return [(self.models.get(child, ""), "") for child in self.running]
+
+
+_INACTIVE_SUBAGENT_STATES = frozenset({
+    "idle", "stopped", "killed", "completed", "done", "failed", "terminated", "exited", "cancelled", "canceled",
+})
+
+
+def _antigravity_tool_output(update):
+    """Return (raw_output_obj, text_or_None) from an ACP tool_call / tool_call_update."""
+    raw_out = update.get("rawOutput")
+    parts = []
+    if isinstance(raw_out, str):
+        parts.append(raw_out)
+    content = update.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, dict):
+        inner = content.get("content") if isinstance(content.get("content"), dict) else content
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            parts.append(inner["text"])
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                inner = item.get("content") if isinstance(item.get("content"), dict) else item
+                if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+                    parts.append(inner["text"])
+    if not parts and isinstance(raw_out, (dict, list)):
+        return raw_out, json.dumps(raw_out)
+    if not parts:
+        return raw_out, None
+    text = parts[0] if len(set(parts)) == 1 else "\n".join(parts)
+    return raw_out, text
+
+
+def _parse_invoked_conversation_id(raw_out, text):
+    """Extract the spawned sub-agent's conversationId from invoke_subagent's output, or None."""
+    if isinstance(raw_out, dict):
+        cid = raw_out.get("conversationId")
+        if isinstance(cid, str) and cid.strip():
+            return cid.strip()
+    if isinstance(text, str):
+        brace = text.find("{")
+        if brace >= 0:
+            try:
+                obj, _ = json.JSONDecoder().raw_decode(text[brace:])
+                if isinstance(obj, dict) and isinstance(obj.get("conversationId"), str) and obj["conversationId"].strip():
+                    return obj["conversationId"].strip()
+            except ValueError:
+                pass
+        match = re.search(r'"conversationId"\s*:\s*"([^"]+)"', text)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
+    return None
+
+
+def _parse_managed_subagent_list(raw_out, text):
+    """Parse manage_subagents(Action='list') output into a list of sub-agent dicts, or None if no output is present."""
+    if isinstance(raw_out, list):
+        return [r for r in raw_out if isinstance(r, dict)]
+    if isinstance(raw_out, dict) and isinstance(raw_out.get("subagents"), list):
+        return [r for r in raw_out["subagents"] if isinstance(r, dict)]
+    if not isinstance(text, str) or not text.strip():
+        return None
+    bracket = text.find("[")
+    if bracket >= 0:
+        try:
+            arr, _ = json.JSONDecoder().raw_decode(text[bracket:])
+            if isinstance(arr, list):
+                return [r for r in arr if isinstance(r, dict)]
+        except ValueError:
+            pass
+    if re.search(r"\b0\s+active\b|\bno\s+active\s+(?:direct\s+)?subagents?\b", text, re.I):
+        return []
+    return None
+
+
+_KNOWN_EFFORT_SUFFIXES = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_SUBAGENT_CID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+_MAX_CHILD_TRANSCRIPT_SCAN = 32768
+
+
+def _split_antigravity_model_id(value, offered=()):
+    """Split an Antigravity runtime or config model string (e.g. 'gemini-4-hydrogen-tiered-high' or
+    'gemini-4-carbon-high') into (catalog_model_id, effort)."""
+    if not isinstance(value, str):
+        return "", ""
+    raw = value.strip()
+    if not raw:
+        return "", ""
+    offered_set = set(offered) if offered else set()
+    if raw in offered_set:
+        return raw, ""
+    for suffix in _KNOWN_EFFORT_SUFFIXES:
+        tail = "-" + suffix
+        if raw.endswith(tail) and len(raw) > len(tail):
+            stem = raw[:-len(tail)]
+            if stem.endswith("-tiered") and len(stem) > len("-tiered"):
+                stem = stem[:-len("-tiered")]
+            return stem, suffix
+    if raw.endswith("-tiered") and len(raw) > len("-tiered"):
+        return raw[:-len("-tiered")], ""
+    return raw, ""
+
+
+def _read_antigravity_transcript_run(brain_dir, cid, offered=()):
+    """Read (model, effort) from `<brain_dir>/<cid>/.system_generated/logs/transcript.jsonl` via O_NOFOLLOW, or None."""
+    if brain_dir is None or not isinstance(cid, str) or not _SUBAGENT_CID_RE.match(cid):
+        return None
+    from .account_runtime import DIRECTORY
+    uid = os.getuid()
+    fd = None
+    try:
+        fd = os.open(brain_dir, DIRECTORY)
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            return None
+        for part in (cid, ".system_generated", "logs"):
+            nxt = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+                return None
+        file_fd = os.open("transcript.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            finfo = os.fstat(file_fd)
+            if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != uid or finfo.st_size <= 0:
+                return None
+            raw = os.read(file_fd, _MAX_CHILD_TRANSCRIPT_SCAN)
+        finally:
+            os.close(file_fd)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    text = raw.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        if '"model"' not in line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("model"), str) and obj["model"].strip():
+            parsed = _split_antigravity_model_id(obj["model"], offered)
+            if parsed[0]:
+                return parsed
+    return None
+
+
+# A sub-agent that shows no step for this long is shown stalled, not live (server_limits child_stall_ms, which the
+# server gives every driver as NEXUS_CHILD_STALL_MS; docs/policy.md): agy can report a sub-agent running and thinking
+# while it does nothing (Emma, 2026-12-08: a child revived after a 401 sat "running, thinking" with its lastStepTime
+# frozen for 17 minutes and counted as a live pip until killed by hand). Never ended for it: only shown.
+CHILD_STALL_VARIABLE = "NEXUS_CHILD_STALL_MS"
+CHILD_STALL_DEFAULT_MS = 900_000
+# The clock a stall is measured on: the event loop's own in the driver (asyncio's loop.time() is time.monotonic), a
+# walk's or a test's where they set it.
+monotonic = time.monotonic
+_CHILD_TOOL_ENDS = frozenset({"completed", "failed", "cancelled", "canceled"})
+
+
+def child_stall_seconds(environ=None):
+    """server_limits child_stall_ms as the driver was started with it, in seconds; the default when absent or unreadable
+    (60000 to 86400000 ms, as the server bounds it)."""
+    value = (os.environ if environ is None else environ).get(CHILD_STALL_VARIABLE, "")
+    if value.isdigit() and 60_000 <= int(value) <= 86_400_000:
+        return int(value) / 1000
+    return CHILD_STALL_DEFAULT_MS / 1000
+
+
+def _transcript_size(brain_dir, cid):
+    """The size of a sub-agent's transcript.jsonl (its steps), reached as _read_antigravity_transcript_run reaches it;
+    None when it cannot be read."""
+    if brain_dir is None or not isinstance(cid, str) or not _SUBAGENT_CID_RE.match(cid):
+        return None
+    from .account_runtime import DIRECTORY
+    fd = None
+    try:
+        fd = os.open(brain_dir, DIRECTORY)
+        for part in (cid, ".system_generated", "logs"):
+            nxt = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        info = os.stat("transcript.jsonl", dir_fd=fd, follow_symlinks=False)
+        return info.st_size if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() else None
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
 
 class AntigravityAgents:
-    """The sub-agents an Antigravity turn started (models/RpcChildAgents.tla).
+    """The sub-agents an Antigravity turn started that are running (models/RpcChildAgents.tla).
 
-    Antigravity reports its invoke_subagent tool on the parent's session like any tool, with session/update
-    tool_call and tool_call_update; a call whose update is completed made a sub-agent, a failed one (a refused type)
-    made none (fixtures/antigravity-1.5.16-subagent-*.json). agy reports no end of a sub-agent on the parent's
-    session, and keeps the prompt open while one runs, so an agent counts until the prompt ends, when the driver parks
-    the host (driver.PARKS: the count goes to zero and the tracker starts afresh) or reaps it and every agent with it
-    (Turn.run then reports zero), or until a completed manage_subagents kill_all."""
+    Antigravity reports invoke_subagent, send_message, and manage_subagents on the parent's session with session/update
+    tool_call and tool_call_update:
+    - A completed invoke_subagent binds the returned conversationId (falling back to toolCallId when absent in legacy
+      1.5.16 updates) to rawInput.Role in running and roles, and resolves its (model, effort) from rawInput.Model /
+      TypeName against the session's model, effort and catalog (confirming from the child's transcript.jsonl once its
+      first model step writes one); a failed one made none.
+    - A completed manage_subagents(Action="kill", ConversationIds=[...]) removes those conversationIds from running,
+      roles, and models; Action="kill_all" clears all; Action="list" reconciles running against the reported live roster
+      (retaining roles and models for idle sub-agents while counting only active/running ones).
+    - A completed send_message(Recipient=<id>) to a known idle sub-agent marks it running again with its bound Role,
+      model, and effort.
+    - A running sub-agent that shows no step for child_stall_seconds (no completed invoke_subagent or send_message to
+      it, no tool call of its own, and its transcript.jsonl not grown) is stalled once check_stalls() runs (the
+      driver's timer, Turn._stall_check): still running here, but not live in the count (stalled_count) and labelled
+      stalled; a step of its brings it back (models/RpcChildAgents.tla Stall, Step)."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, model="", effort="", offered=(), efforts=None, default_efforts=None, brain_dir=None,
+                 stall_seconds=None, clock=None):
         self.root = root
-        self.running = {}   # tool call: the Role the AI gave the sub-agent (rawInput.Role), never its Prompt
-        self.invoked = {}   # tool call: its Role, for every invoke_subagent call seen and not yet ended
-        self.managing = {}  # tool call: its Action, for every manage_subagents call seen
+        self.stall_seconds = child_stall_seconds() if stall_seconds is None else stall_seconds
+        self.clock = clock          # the time now, seconds; None: monotonic, read at each call
+        self.progress = {}          # conversationId: when it last showed a step
+        self.sizes = {}             # conversationId: its transcript's size when last looked at
+        self.calls = {}             # conversationId: its own tool calls in flight
+        self.stalled = set()        # running conversationIds shown stalled
+        self.running = {}       # conversationId (or toolCallId fallback): Role label of each running sub-agent
+        self.roles = {}         # conversationId (or toolCallId fallback): Role label of each live (running or idle) sub-agent
+        self.models = {}        # conversationId (or toolCallId fallback): (model, effort) of each live sub-agent
+        self.verified = set()   # conversationIds whose (model, effort) was confirmed from transcript/list metadata
+        self.call_to_cid = {}   # invoke_subagent toolCallId: bound conversationId
+        self.invoked = {}       # toolCallId: (Role, Model, TypeName) for invoke_subagent calls not yet ended
+        self.managing = {}      # toolCallId: (Action, tuple of ConversationIds) for manage_subagents calls
+        self.messaged = {}      # toolCallId: Recipient conversationId for send_message calls
+        self.parent_model = model if isinstance(model, str) else ""
+        self.parent_effort = effort if isinstance(effort, str) else ""
+        self.offered = list(offered) if offered else []
+        self.efforts = {k: list(v) for k, v in efforts.items()} if isinstance(efforts, dict) else {}
+        self.default_efforts = dict(default_efforts) if isinstance(default_efforts, dict) else {}
+        self.brain_dir = Path(brain_dir) if brain_dir is not None else None
+
+    def set_parent(self, model="", effort="", *, offered=None, efforts=None, default_efforts=None):
+        if isinstance(model, str):
+            self.parent_model = model
+        if isinstance(effort, str):
+            self.parent_effort = effort
+        if offered is not None:
+            self.offered = list(offered)
+        if isinstance(efforts, dict):
+            self.efforts = {k: list(v) for k, v in efforts.items()}
+        if isinstance(default_efforts, dict):
+            self.default_efforts = dict(default_efforts)
+
+    def _default_effort_for(self, model):
+        if not model:
+            return ""
+        levels = self.efforts.get(model)
+        if levels == []:
+            return ""
+        default = self.default_efforts.get(model, "")
+        if default and (not levels or default in levels):
+            return default
+        if levels:
+            return "high" if "high" in levels else levels[0]
+        if model.startswith(("gemini-4-", "claude-")) and "orchestrator" not in model:
+            return "high"
+        return ""
+
+    def _effective_parent_effort(self):
+        return self.parent_effort or self._default_effort_for(self.parent_model)
+
+    def _tier_model(self, spec):
+        if not self.offered or "gemini-4-hydrogen" in self.offered:
+            return "gemini-4-hydrogen"
+        for candidate in self.offered:
+            if "hydrogen" in candidate:
+                return candidate
+        if spec == "flash_lite":
+            for candidate in self.offered:
+                if "flash-lite" in candidate or "flash_lite" in candidate:
+                    return candidate
+        if spec in ("flash_lite", "flash"):
+            for candidate in self.offered:
+                if "flash" in candidate:
+                    return candidate
+        if spec == "pro":
+            return self.offered[0]
+        return "gemini-4-hydrogen"
+
+    def _tier_effort(self, model, spec):
+        levels = self.efforts.get(model)
+        if levels == []:
+            return ""
+        preferred = ("low" if spec == "flash_lite"
+                     else "xhigh" if spec == "pro" and "hydrogen" in model and (not levels or "xhigh" in levels)
+                     else "high")
+        if levels:
+            if preferred in levels:
+                return preferred
+            default = self.default_efforts.get(model, "")
+            if default in levels:
+                return default
+            return "high" if "high" in levels else levels[-1]
+        return preferred
+
+    def _resolve_spawn(self, req_model, type_name):
+        spec = req_model.strip() if isinstance(req_model, str) else ""
+        tname = type_name.strip() if isinstance(type_name, str) else ""
+        if not spec:
+            spec = "flash" if tname.lower() == "browser" else "inherit"
+        if spec == "inherit":
+            return (self.parent_model, self._effective_parent_effort())
+        if spec in ("flash_lite", "flash", "pro"):
+            model = self._tier_model(spec)
+            return (model, self._tier_effort(model, spec))
+        base, suffix_effort = _split_antigravity_model_id(spec, self.offered)
+        if suffix_effort:
+            return (base, suffix_effort)
+        levels = self.efforts.get(base)
+        if levels == []:
+            return (base, "")
+        if base == self.parent_model and self.parent_effort:
+            return (base, self.parent_effort)
+        if self.default_efforts.get(base):
+            return (base, self.default_efforts[base])
+        if self.parent_effort and (not levels or self.parent_effort in levels):
+            return (base, self.parent_effort)
+        return (base, self._default_effort_for(base))
+
+    def _refresh_transcript_run(self, cid):
+        if cid in self.verified or self.brain_dir is None:
+            return False
+        parsed = _read_antigravity_transcript_run(self.brain_dir, cid, self.offered)
+        if parsed is None:
+            return False
+        t_model, t_effort = parsed
+        prev_model, prev_effort = self.models.get(cid, ("", ""))
+        effort = t_effort or ("" if self.efforts.get(t_model) == [] else (prev_effort or self._default_effort_for(t_model)))
+        self.models[cid] = (t_model, effort)
+        self.verified.add(cid)
+        return True
+
+    def _apply_manage(self, action, ids, update):
+        if action == "kill_all":
+            self.running.clear()
+            self.roles.clear()
+            self.models.clear()
+            self.verified.clear()
+        elif action == "kill":
+            for cid in ids:
+                self.running.pop(cid, None)
+                self.roles.pop(cid, None)
+                self.models.pop(cid, None)
+                self.verified.discard(cid)
+        elif action == "list":
+            rows = _parse_managed_subagent_list(*_antigravity_tool_output(update))
+            if rows is None:
+                return
+            active = {}
+            live_ids = set()
+            for row in rows:
+                cid = row.get("conversationId") or row.get("id")
+                if not isinstance(cid, str) or not cid.strip():
+                    continue
+                cid = cid.strip()
+                live_ids.add(cid)
+                role = row.get("role") if isinstance(row.get("role"), str) else row.get("Role")
+                if isinstance(role, str) and role:
+                    self.roles[cid] = role
+                elif cid not in self.roles:
+                    self.roles[cid] = ""
+                rep_model = row.get("model") if isinstance(row.get("model"), str) else row.get("modelId")
+                rep_effort = (row.get("effort") if isinstance(row.get("effort"), str)
+                              else row.get("thinkingLevel") if isinstance(row.get("thinkingLevel"), str)
+                              else row.get("reasoningEffort"))
+                if (isinstance(rep_model, str) and rep_model.strip()) or (isinstance(rep_effort, str) and rep_effort.strip()):
+                    base, suffix_eff = _split_antigravity_model_id(rep_model or "", self.offered)
+                    prev_m, prev_e = self.models.get(cid, (self.parent_model, self._effective_parent_effort()))
+                    new_m = base or prev_m
+                    new_e = (rep_effort.strip() if isinstance(rep_effort, str) and rep_effort.strip()
+                             else suffix_eff or (prev_e if new_m == prev_m else self._default_effort_for(new_m)))
+                    self.models[cid] = (new_m, new_e)
+                    self.verified.add(cid)
+                elif cid not in self.models:
+                    if not self._refresh_transcript_run(cid):
+                        self.models[cid] = (self.parent_model, self._effective_parent_effort())
+                state = row.get("state") or row.get("status")
+                if isinstance(state, str) and state.strip().lower() in _INACTIVE_SUBAGENT_STATES:
+                    continue
+                self._refresh_transcript_run(cid)
+                active[cid] = self.roles.get(cid, "")
+            self.roles = {cid: r for cid, r in self.roles.items() if cid in live_ids}
+            self.models = {cid: m for cid, m in self.models.items() if cid in live_ids}
+            self.verified.intersection_update(live_ids)
+            for cid in active:
+                if cid not in self.running:
+                    self._stepped(cid)      # newly active: a send_message the driver did not see, or a new start
+            self.running = active
+
+    def now(self):
+        return (self.clock or monotonic)()
+
+    def _stepped(self, cid):
+        """Sub-agent `cid` showed a step: live, measured from now."""
+        self.progress[cid] = self.now()
+        self.stalled.discard(cid)
+
+    def _prune(self):
+        for book in (self.progress, self.sizes, self.calls):
+            for cid in [c for c in book if c not in self.running]:
+                del book[cid]
+        self.stalled &= self.running.keys()
+
+    def check_stalls(self):
+        """Marks stalled each running sub-agent with no tool call in flight that has shown no step for stall_seconds;
+        one whose transcript grew since it was last looked at stepped, a stalled one too (and is live again). A stalled
+        one is looked at again each stall_seconds. Returns whether any changed."""
+        now, changed = self.now(), False
+        for cid in list(self.running):
+            if self.calls.get(cid):
+                continue
+            since = self.progress.setdefault(cid, now)
+            if now - since < self.stall_seconds:
+                continue
+            if cid in self.stalled:
+                self.progress[cid] = now    # looked at now: again in stall_seconds
+            size = _transcript_size(self.brain_dir, cid)
+            if size is not None and size != self.sizes.get(cid):
+                self.sizes[cid] = size
+                changed = changed or cid in self.stalled
+                self._stepped(cid)
+                continue
+            if cid not in self.stalled:
+                self.stalled.add(cid)
+                self.progress[cid] = now
+                changed = True
+        return changed
+
+    def next_stall_at(self):
+        """When the timer next looks (this clock): the next running sub-agent that would be stalled with no step
+        meanwhile, or the next look at a stalled one's transcript; None when none runs with no tool call in flight."""
+        due = [self.progress.get(cid, self.now()) + self.stall_seconds for cid in self.running
+               if not self.calls.get(cid)]
+        return min(due) if due else None
+
+    def stalled_count(self):
+        return len(self.stalled & self.running.keys())
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running. A call is known by what its
         first report said: an update may carry only its toolCallId and status (ACP's tool_call_update sends what
         changed), so the name and input of its tool_call stand for it."""
         update = params.get("update") if method == "session/update" and params.get("sessionId") == self.root else None
-        if not isinstance(update, dict) or update.get("sessionUpdate") not in ("tool_call", "tool_call_update"):
+        if not isinstance(update, dict):
+            return len(self.running)
+        su = update.get("sessionUpdate")
+        if su not in ("tool_call", "tool_call_update"):
+            if self.brain_dir is not None and su in ("usage_update", "agent_thought_chunk", "agent_message_chunk"):
+                for cid in list(self.running):
+                    self._refresh_transcript_run(cid)
             return len(self.running)
         key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
         if not isinstance(key, str):
             return len(self.running)
+        if ":" in key:
+            sub_cid = key.split(":", 1)[0]
+            if sub_cid in self.running:
+                # A tool call of the sub-agent's own is a step; while one is in flight it is never stalled.
+                calls = self.calls.setdefault(sub_cid, set())
+                (calls.discard if update.get("status") in _CHILD_TOOL_ENDS else calls.add)(key)
+                self._stepped(sub_cid)
+                if self.brain_dir is not None:
+                    self._refresh_transcript_run(sub_cid)
+        inp = raw if isinstance(raw, dict) else update.get("args") if isinstance(update.get("args"), dict) else None
         if name == "invoke_subagent":
-            role = raw.get("Role") if isinstance(raw, dict) else None
-            self.invoked[key] = role if isinstance(role, str) else self.invoked.get(key, "")
-        elif name == "manage_subagents" and isinstance(raw, dict):
-            self.managing[key] = raw.get("Action")
+            prev_role, prev_model, prev_type = self.invoked.get(key, ("", "", ""))
+            role = inp.get("Role", inp.get("role")) if isinstance(inp, dict) else None
+            req_model = inp.get("Model", inp.get("model")) if isinstance(inp, dict) else None
+            type_name = inp.get("TypeName", inp.get("typeName")) if isinstance(inp, dict) else None
+            self.invoked[key] = (
+                role if isinstance(role, str) and role else prev_role,
+                req_model if isinstance(req_model, str) and req_model else prev_model,
+                type_name if isinstance(type_name, str) and type_name else prev_type,
+            )
+        elif name == "manage_subagents":
+            prev_action, prev_ids = self.managing.get(key, (None, ()))
+            action = inp.get("Action", inp.get("action")) if isinstance(inp, dict) else None
+            raw_ids = inp.get("ConversationIds", inp.get("conversationIds")) if isinstance(inp, dict) else None
+            ids = (tuple(c.strip() for c in raw_ids if isinstance(c, str) and c.strip())
+                   if isinstance(raw_ids, list) else prev_ids)
+            self.managing[key] = (action if isinstance(action, str) else prev_action, ids)
+        elif name == "send_message":
+            recipient = inp.get("Recipient", inp.get("recipient")) if isinstance(inp, dict) else None
+            if isinstance(recipient, str) and recipient.strip():
+                self.messaged[key] = recipient.strip()
         status = update.get("status")
         if key in self.invoked and status == "completed":
-            self.running[key] = self.invoked.pop(key)
+            role, req_model, type_name = self.invoked.pop(key)
+            parsed_cid = _parse_invoked_conversation_id(*_antigravity_tool_output(update))
+            cid = parsed_cid or self.call_to_cid.get(key) or key
+            self.call_to_cid[key] = cid
+            if not role and cid in self.roles:
+                role = self.roles[cid]
+            self.roles[cid] = role
+            self.running[cid] = role
+            self._stepped(cid)
+            if req_model or type_name or cid not in self.models:
+                self.models[cid] = self._resolve_spawn(req_model, type_name)
+                self.verified.discard(cid)
+            self._refresh_transcript_run(cid)
         elif key in self.invoked and status == "failed":
             del self.invoked[key]
         elif key in self.managing and status in ("completed", "failed"):
-            if self.managing.pop(key) == "kill_all" and status == "completed":
-                self.running.clear()
+            action, ids = self.managing.pop(key)
+            if status == "completed":
+                self._apply_manage(action, ids, update)
+        elif key in self.messaged and status in ("completed", "failed"):
+            recipient = self.messaged.pop(key)
+            if status == "completed":
+                role = self.roles.setdefault(recipient, "")
+                self.running[recipient] = role
+                self._stepped(recipient)
+                if recipient not in self.models and not self._refresh_transcript_run(recipient):
+                    self.models[recipient] = (self.parent_model, self._effective_parent_effort())
+        self._prune()
         return len(self.running)
 
+    def _order(self):
+        """The running sub-agents, live first, then the stalled: the count the driver writes leaves the stalled out."""
+        return ([cid for cid in self.running if cid not in self.stalled]
+                + [cid for cid in self.running if cid in self.stalled])
+
     def labels(self):
-        """What each sub-agent works on: the Role invoke_subagent gave it; "" where none."""
-        return list(self.running.values())
+        """What each sub-agent works on: the Role invoke_subagent gave it; "" where none. Live ones first."""
+        return [self.running[cid] for cid in self._order()]
+
+    def stalled_labels(self):
+        """The Roles of the stalled sub-agents, for nexus_health."""
+        return [self.running[cid] for cid in self._order() if cid in self.stalled]
+
+    def runs(self):
+        """Each running sub-agent's (model, effort), in the order of labels()."""
+        return [self.models.get(cid, ("", "")) for cid in self._order()]
+
+    def park(self):
+        """End of a turn on a parked host: no sub-agent runs now, while live idle sub-agents keep their Role, model and
+        effort for send_message / manage_subagents on later turns of the same host."""
+        self.running.clear()
+        self.invoked.clear()
+        self.managing.clear()
+        self.messaged.clear()
+        self._prune()
 
 
 async def codex(rpc, turn):
@@ -809,8 +1653,6 @@ async def codex(rpc, turn):
         "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
-    first = await refresh_choices(rpc, "codex")
-    turn.model = turn.model or first
     auth = (await rpc.call("account/read", {"refreshToken": False}))["account"]
     if auth is None or auth.get("type") == "apiKey":
         raise Failure("Codex requires a ChatGPT subscription login.", "no-credential", revoked=True)
@@ -821,6 +1663,8 @@ async def codex(rpc, turn):
     if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
         raise Failure("Sign in to the Personal workspace for the selected ChatGPT email.", "no-credential", revoked=True)
     turn.credential(subscription("codex", auth.get("planType")))
+    first = await refresh_choices(rpc, "codex", turn.account)
+    turn.model = turn.model or first
     # Older app servers can decline the optional quota method. They can still serve the turn.
     snapshot = await rpc.call("account/rateLimits/read", {}, optional=True)
     if isinstance(snapshot, dict):
@@ -854,6 +1698,9 @@ async def codex(rpc, turn):
     ):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
+    names = getattr(turn, "names", None)
+    if names is not None:
+        names.thread(result["thread"])
     turn.sid = sid
     turn.session_model = turn.model
     turn.agents = CodexAgents(sid)
@@ -896,7 +1743,8 @@ async def codex_prompt(rpc, turn):
     results, turn.results = turn.results, {}
     if results:
         given = "\n\n".join(f"Sub-agent {path} finished. Its result:\n{text_}" for path, text_ in results.items())
-        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n" + given[:65536]
+        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n"
+                  + sentence_cut(given, 65536)
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
@@ -955,10 +1803,18 @@ async def codex_goal_turn_id(rpc, turn, *, check):
 async def codex_turn(rpc, turn, tid):
     sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
+    def codex_input(said):
+        body, imgs = with_images(turn, True, prompt=said)
+        return [text(body)] + [
+            {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"}
+            for _, kind, data in imgs
+        ]
+
     # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
     await turn.steering(rpc, "turn/steer",
-                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": [text(said)]})
+                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": codex_input(said)})
     failure_notice = None
+    images = CodexTurnImages(turn)
     while True:
         method, params = await rpc.event()
         codex_background(turn, method, params)
@@ -971,6 +1827,8 @@ async def codex_turn(rpc, turn, tid):
             item = params["item"]
             if item.get("type") == "agentMessage":
                 turn.block(item["text"])
+            elif item.get("type") == "imageGeneration":
+                images.handle(item)
             elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "wait":
                 turn.results.clear()
         if method == "error" and params.get("turnId") == tid and params.get("willRetry") is False:
@@ -979,12 +1837,23 @@ async def codex_turn(rpc, turn, tid):
             await turn.steered_end(rpc)
             # Turn.run reaps the app server, and its agents with it, then reports zero.
             completed = params["turn"]
-            if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
-                raise usage_limit()
-            if completed["status"] == "failed" and turn_throttle(completed.get("error") or failure_notice):
-                raise rate_limit("codex")
+            if completed["status"] == "failed":
+                error = completed.get("error") or failure_notice
+                if turn_quota("codex", error):
+                    raise usage_limit()
+                if turn_throttle(error):
+                    raise rate_limit("codex")
+                # Terminal provider metadata only. Never copy arbitrary error bodies into the health readout.
+                if isinstance(error, dict) and error.get("message") in (
+                    "Fatal error: application network permission was revoked",
+                    "application network permission was revoked",
+                ):
+                    raise Failure("Codex reported that application network permission was revoked.",
+                                  fix="Check the provider's access for this account before continuing.")
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
+            for item in completed.get("items") or ():
+                images.handle(item)
             return
 
 
@@ -1060,7 +1929,10 @@ async def acp_efforts(rpc, sid, configs):
     original = (model or {}).get("currentValue")
     if not isinstance((model or {}).get("id"), str) or not isinstance(original, str):
         return None, configs
-    efforts = {original: list(acp_values((acp_option(configs, "effort") or {}).get("options", [])))}
+    orig_eff = acp_option(configs, "effort") or {}
+    efforts = {original: list(acp_values(orig_eff.get("options", [])))}
+    defaults = ({original: orig_eff["currentValue"]}
+                if isinstance(orig_eff.get("currentValue"), str) and orig_eff["currentValue"] else {})
     last = configs
     for value in list(acp_values(model.get("options", [])))[:32]:
         if value in efforts or not isinstance(value, str):
@@ -1069,13 +1941,63 @@ async def acp_efforts(rpc, sid, configs):
         last = reply.get("configOptions") if isinstance(reply, dict) else None
         if not isinstance(last, list):
             raise ValueError("The ACP session did not report its options after a model change.")
-        efforts[value] = list(acp_values((acp_option(last, "effort") or {}).get("options", [])))
+        eff_opt = acp_option(last, "effort") or {}
+        efforts[value] = list(acp_values(eff_opt.get("options", [])))
+        if isinstance(eff_opt.get("currentValue"), str) and eff_opt["currentValue"]:
+            defaults[value] = eff_opt["currentValue"]
     if last is not configs:
         reply = await rpc.call("session/set_config_option", {"sessionId": sid, "configId": model["id"], "value": original})
         last = reply.get("configOptions") if isinstance(reply, dict) else None
         if not isinstance(last, list):
             raise ValueError("The ACP session did not report its options after a model change.")
+    if rpc is not None:
+        rpc._acp_default_efforts = defaults
     return efforts, last
+
+
+async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None, directory=None):
+    """Reuse this account's successful discovery for a day; ACP reports the available models on session open."""
+    model = acp_option(configs, "model") or {}
+    offered = list(acp_values(model.get("options", [])))
+    if not offered:
+        return await acp_efforts(rpc, sid, configs)
+    path = Path(home) / "nexus-model-efforts.json"
+    current = model.get("currentValue")
+    current_levels = list(acp_values((acp_option(configs, "effort") or {}).get("options", [])))
+
+    def recent():
+        try:
+            data = json.loads(path.read_text())
+            levels = data["levels"]
+            if (captured is not None and data.get("generation", "") == captured
+                    and 0 <= time.time() - data["checked"] < 86400 and data["offered"] == offered
+                    and isinstance(levels, dict) and levels.get(current) == current_levels
+                    and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
+                            for group in levels.values())):
+                defaults = data.get("defaults")
+                if rpc is not None and isinstance(defaults, dict):
+                    rpc._acp_default_efforts = {k: v for k, v in defaults.items()
+                                                if isinstance(k, str) and isinstance(v, str) and v}
+                return levels
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
+
+    # A second session waiting on the same account can reuse the first session's completed check.
+    async with account_lock(path.with_suffix(".lock")):
+        if captured is None:
+            captured = generation(directory)
+        cached = None if force else recent()
+        if cached is not None:
+            return cached, configs
+        levels, restored = await acp_efforts(rpc, sid, configs)
+        defaults = getattr(rpc, "_acp_default_efforts", None) if rpc is not None else None
+        if levels is not None and captured is not None and captured == generation(directory):
+            payload = {"checked": time.time(), "generation": captured, "offered": offered, "levels": levels}
+            if isinstance(defaults, dict) and defaults:
+                payload["defaults"] = defaults
+            write_json(path, json.dumps(payload))
+        return levels, restored
 
 
 def served_methods(turn):
@@ -1091,7 +2013,7 @@ def served_methods(turn):
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
         ledger=get("ledger_ask"),
-        source=get("source"), house=get("house"))}
+        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), discord=get("discord"), bsky=get("bsky"), mail=get("mox_mail"))}
 
 
 def serve_project_methods(rpc, turn, sid):
@@ -1122,21 +2044,36 @@ async def acp(rpc, turn):
             raise Failure("This Grok version cannot accept AI context.")
     # ACP load replays the conversation's whole history as notifications before its answer: drop each as it comes
     # rather than buffer it (a long conversation passed the buffer's 4096 and broke every turn, Johnny 2026-12-01).
-    async def replaying(method, params):
-        return await rpc.call(method, params, handle=lambda *_: None)
+    def capture_replay(method, params):
+        if turn.harness == "grok" and method == "_x.ai/models/update":
+            grok_models(turn, params)
 
+    async def replaying(method, params):
+        return await rpc.call(method, params, handle=capture_replay)
+
+    owed, opened = owe_instructions(turn), []
+
+    def began():
+        opened.append(True)
+        owed()
+
+    captured = generation()
+    observed_at = time.time()
     result = await session(
         replaying,
         ("session/new", options),
         ("session/load", {**options, "sessionId": turn.resume}),
         turn.resume,
         turn.missing,
-        owe_instructions(turn),
+        began,
     )
+    if turn.harness == "grok":
+        grok_models(turn, result.get("models"))
     # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
         if turn.harness != "antigravity":
-            first = acp_catalog(turn.harness, result)
+            first = await session_catalog(turn.harness, turn.account, None, observed=acp_models(result) or {},
+                                          captured=captured, observed_at=observed_at)
             turn.model = turn.model or first
     except (OSError, ValueError, KeyError, TypeError):
         logging.warning("%s did not provide a new model catalog", turn.harness)
@@ -1150,6 +2087,7 @@ async def acp(rpc, turn):
         # not report it (server/conversation.star).
         tier = result.get("_meta", {}).get("antigravity", {}).get("tier", {})
         turn.credential(subscription("antigravity", tier.get("name"), tier.get("id")))
+        await antigravity_quota(turn)
     else:
         # Grok loads this account's subscription during session/new or session/load.
         billing = await rpc.call("_x.ai/billing", {})
@@ -1160,11 +2098,18 @@ async def acp(rpc, turn):
     serve_project_methods(rpc, turn, sid)
     configs = result.get("configOptions", [])
     known = True
+    efforts = None
+    default_efforts = None
     if turn.harness == "antigravity":
         try:
-            efforts, configs = await acp_efforts(rpc, sid, configs)
+            efforts, configs = await account_efforts(rpc, sid, configs, turn.account_home, captured=captured)
+            default_efforts = getattr(rpc, "_acp_default_efforts", None)
             # The first model listed is the catalog's default, as for the other harnesses.
-            first = acp_catalog(turn.harness, result, efforts)
+            first = await session_catalog(
+                turn.harness, turn.account, None,
+                observed=acp_models(result, efforts, default_efforts) or {},
+                captured=captured, observed_at=observed_at,
+            )
             turn.model = turn.model or first
         except (Failure, OSError, ValueError, KeyError, TypeError):
             # The catalog stays as last written. The session may be left on any model it was selecting, so the
@@ -1174,13 +2119,52 @@ async def acp(rpc, turn):
             known = False
     await acp_select(rpc, turn, sid, configs, known)
     turn.sid, turn.caps = sid, caps
-    turn.agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
+    if turn.harness == "grok":
+        turn.agents = GrokAgents(sid)
+    else:
+        offered_models = list(acp_values((acp_option(turn.configs, "model") or {}).get("options", [])))
+        home = getattr(turn, "account_home", None)
+        brain_dir = (Path(home) / ".gemini/antigravity-cli/brain") if home else None
+        turn.agents = AntigravityAgents(
+            sid,
+            model=getattr(turn, "effective_model", turn.model or ""),
+            effort=getattr(turn, "effective_effort", turn.effort or ""),
+            offered=offered_models,
+            efforts=efforts,
+            default_efforts=default_efforts,
+            brain_dir=brain_dir,
+        )
+    note = reload_note(turn, loaded=not opened)
+    if note:
+        turn.prompt = note + "\n\n" + turn.prompt
     await acp_prompt(rpc, turn)
+
+
+def host_ended(turn):
+    """Why the last host of this driver ended (driver.ENDED_*), or None: none has, in this driver's life."""
+    return getattr(getattr(turn, "args", None), "host_ended", None)
+
+
+def reload_note(turn, loaded):
+    """What the driver tells the AI with the first prompt of a new host, when its harness tells it, on loading the
+    conversation into a new process, that a server restart stopped its work (agy 1.5.20, driver.RELOAD_NOTICE: every
+    load of a conversation with a step), and there was none: the old host ended within this driver's life, for the reason it
+    keeps (Turn.host_ended). None on the first host of a driver's life, which follows a real restart (the server's, or
+    this AI's driver's), on a new conversation (no load, no notice), and on every harness that says no such thing.
+    models/RpcChildAgents.tla NoteOwed, NoFalseNotice; docs/driver-protocol.md, "Antigravity's parked host"."""
+    from .driver import RELOAD_NOTICE
+    ended = host_ended(turn)
+    if turn.harness not in RELOAD_NOTICE or not loaded or not ended:
+        return None
+    return (f"(nexus: if Antigravity told you just now that your subagents and background tasks were stopped due to a "
+            f"server restart, there was no restart. nexus started Antigravity again for this conversation because "
+            f"{ended}; what ran in its old process ended with it.)")
 
 
 async def acp_select(rpc, turn, sid, configs, known, model=True):
     """Selects the turn's model on the ACP session (unless `model` is false: it runs it already), then its effort.
     `known`: the configs say which model the session runs. The session then runs what the turn names."""
+    effective_model = turn.model or ""
     if model and turn.model:
         choice = acp_option(configs, "model")
         if choice:
@@ -1192,7 +2176,9 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
                 and isinstance(current, str)
                 and current.startswith(turn.model + "-")
             )
-            if current != turn.model and not uses_family_default:
+            if uses_family_default:
+                effective_model = current
+            elif current != turn.model:
                 reply = await rpc.call(
                     "session/set_config_option",
                     {"sessionId": sid, "configId": choice["id"], "value": turn.model},
@@ -1202,6 +2188,10 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
                     configs = reply["configOptions"]
         else:
             await rpc.call("session/set_model", {"sessionId": sid, "modelId": turn.model})
+    elif not effective_model:
+        cur_m = (acp_option(configs, "model") or {}).get("currentValue")
+        if isinstance(cur_m, str):
+            effective_model = cur_m
     if turn.effort:
         config = acp_option(configs, "effort")
         name = "Antigravity" if turn.harness == "antigravity" else "This ACP session"
@@ -1212,10 +2202,22 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
         if levels and turn.effort not in levels:
             raise Failure(f"{name} offers {', '.join(levels)} effort for {turn.model or 'this model'}, not {turn.effort}.",
                           "other")
-        await rpc.call(
+        reply = await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
+        if isinstance(reply, dict) and isinstance(reply.get("configOptions"), list):
+            configs = reply["configOptions"]
     turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
+    eff_opt = acp_option(configs, "effort")
+    cur_eff = eff_opt.get("currentValue") if isinstance(eff_opt, dict) else None
+    effective_effort = turn.effort or (cur_eff if isinstance(cur_eff, str) else "")
+    turn.effective_model, turn.effective_effort = effective_model, effective_effort
+    agents = getattr(turn, "agents", None)
+    if hasattr(agents, "set_parent"):
+        offered_models = list(acp_values((acp_option(configs, "model") or {}).get("options", [])))
+        agents.set_parent(effective_model, effective_effort, offered=offered_models or None)
+    if turn.harness == "grok":
+        turn.current_meter().apply_model_window(turn.model or getattr(turn, "current_model_id", None))
 
 
 def grok_goal(method, params):
@@ -1247,6 +2249,65 @@ def grok_goal(method, params):
 # advertises an invalid parameter schema: ... is not valid regex: ... unsupported Perl syntax: `(?!`" (agy 1.5.16 on
 # 2026-11-30, Emma's turns, after a lookahead in nexus_sprint's schema). No turn can run until the cause is fixed.
 EXECUTOR_ERROR = "agent executor error:"
+SILENT_TURN_ERROR = "model output must contain either output text or tool calls"
+
+
+def _strip_nexus_lead(prompt):
+    """Strips leading (nexus: ...) or [nexus: ...] system notes to inspect the turn's opening envelope."""
+    s = (prompt or "").lstrip()
+    while True:
+        if s.startswith("(nexus:") and ")\n\n" in s:
+            s = s.split(")\n\n", 1)[1].lstrip()
+        elif s.startswith("[nexus:") and "]\n\n" in s:
+            s = s.split("]\n\n", 1)[1].lstrip()
+        else:
+            break
+    return s
+
+
+def is_wake_or_peer_turn(turn):
+    """Whether `turn` opened for a wake (driver wake, Note/Timer nw-* wake) or peer bus message, with no human steer."""
+    if getattr(turn, "had_person_steer", False):
+        return False
+    if getattr(turn, "wake", False) or getattr(turn, "peer", False):
+        return True
+    body = _strip_nexus_lead(getattr(turn, "prompt", ""))
+    line = body.split("\n", 1)[0]
+    if (line.startswith("Nexus message from ") or line.startswith("Message from ")) and " (id " in line and line.endswith(")"):
+        return line.startswith("Nexus ") or " on the message bus (id " in line
+    if re.match(r"^\d+ messages from other AIs waited for you\.", line):
+        return True
+    if (line.startswith("Note from ") or line.startswith("Timer from ")) and "; id nw-" in line and line.endswith(")"):
+        return True
+    if line.startswith("Sub-agents finished") or re.match(r"^\d+ sub-agents? finished\b", line):
+        return True
+    return False
+
+
+def antigravity_silent_completion(turn, exc):
+    """Antigravity's empty-model-step ACP error as a clean end_turn result when allowed (wake/peer or post-tool), else None."""
+    if getattr(turn, "harness", None) != "antigravity":
+        return None
+    err = getattr(exc, "rpc_error", None)
+    candidates = [str(exc)]
+    if isinstance(err, dict):
+        candidates.append(str(err.get("message", "")))
+        if err.get("data") is not None:
+            candidates.append(str(err.get("data")))
+    if not any(SILENT_TURN_ERROR in c.lower() for c in candidates):
+        return None
+    if not (bool(getattr(turn, "tools_used", False)) or is_wake_or_peer_turn(turn)):
+        return None
+    result = {"stopReason": "end_turn"}
+    if isinstance(err, dict):
+        usage = err.get("usage")
+        if not isinstance(usage, dict) and isinstance(err.get("data"), dict):
+            usage = err["data"].get("usage")
+        if isinstance(usage, dict):
+            result["usage"] = usage
+    return result
+
+
 REFUSED_TOOL = re.compile(r'building toolbox: tool "?([^"\s]+)"? advertises an invalid parameter schema')
 SERVED_PREFIX = "mcp_nexus_project_"
 
@@ -1271,6 +2332,9 @@ def acp_update(turn):
     held = []
 
     def said(chunk):
+        nonlocal held
+        if turn.harness == "antigravity" and held is None and chunk.lstrip().startswith("⚠"):
+            held = []
         if turn.harness != "antigravity" or held is None:
             turn.delta(chunk)
             return
@@ -1279,7 +2343,7 @@ def acp_update(turn):
         if text.startswith(EXECUTOR_ERROR):
             if REFUSED_TOOL.search(text):
                 raise executor_failure(text)
-        elif not EXECUTOR_ERROR.startswith(text):
+        elif not EXECUTOR_ERROR.startswith(text) and not _may_be_antigravity_notice(text):
             release()
 
     def release():
@@ -1287,12 +2351,25 @@ def acp_update(turn):
         text, held = "".join(held or []), None
         if text.startswith(EXECUTOR_ERROR):
             raise executor_failure(text)
+        if verification_notice(turn.harness, text):
+            raise account_verification(_verification_from(text))
         if text:
             turn.delta(text)
+
+    def end_step():
+        nonlocal held
+        if held:
+            release()
+        if getattr(turn, "writing", False):
+            turn.end()
+        if turn.harness == "antigravity":
+            held = []
 
     def update(method, params):
         if agents:
             turn.child_agents(agents.update(method, params))
+        if turn.harness == "grok" and method == "_x.ai/models/update":
+            grok_models(turn, params, prefer_current=True)
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid and grok_quota_kind(params)):
             raise usage_limit()
@@ -1300,23 +2377,78 @@ def acp_update(turn):
         if report:
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
+        if method == "session/update" and params.get("sessionId") == sid and isinstance(u, dict):
+            su = u.get("sessionUpdate")
+            if su in ("tool_call", "tool_call_update"):
+                turn.tools_used = True
+                subagent_tool = (turn.harness == "antigravity"
+                                 and isinstance(u.get("toolCallId"), str) and ":" in u["toolCallId"])
+                if not subagent_tool:
+                    end_step()
+                if turn.harness == "antigravity" and isinstance(u.get("toolCallId"), str):
+                    turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
+            elif su in ("agent_thought_chunk", "plan", "user_message_chunk"):
+                end_step()
+                if su in ("agent_thought_chunk", "plan") and turn.harness == "antigravity":
+                    if hasattr(turn, "note_acp_step_activity"):
+                        turn.note_acp_step_activity()
         if (
             method == "session/update"
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
+            if turn.harness == "antigravity" and u["content"]["text"]:
+                turn.clear_parent_tools(push=False)
+                if hasattr(turn, "note_acp_step_activity"):
+                    turn.note_acp_step_activity()
             said(u["content"]["text"])
+        if turn.harness == "grok" and params.get("sessionId") == sid:
+            if method == "session/update":
+                meta = params.get("_meta")
+                total = meta.get("totalTokens") if isinstance(meta, dict) else None
+                if type(total) is int and total > 0:
+                    turn.current_meter().set_context(used=total)
+            elif (method == "_x.ai/session_notification" and isinstance(u, dict)
+                    and u.get("sessionUpdate") in ("response_completed", "turn_completed", "tool_call_delta_chunk")):
+                end_step()
+                if u.get("sessionUpdate") == "response_completed":
+                    usage = u.get("usage")
+                    if isinstance(usage, dict):
+                        read = usage.get("cache_read_input_tokens")
+                        write = usage.get("cache_creation_input_tokens")
+                        # response_completed.usage.input_tokens is already uncached input (grok-1.0.92-goal-pause.json).
+                        turn.current_meter().add_live_tokens(
+                            usage.get("input_tokens"), usage.get("output_tokens"), read, write)
         if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
+            turn.current_meter().set_context(used=u.get("used"), window=u.get("size"))
             # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
             # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
             cost = u.get("cost")
             if isinstance(cost, dict) and cost.get("currency") == "USD":
                 turn.cost(cost.get("amount"))
+            turn.emit_meter()
     update.release = release
+    update.end_step = end_step
     return update
 
 
 async def acp_prompt(rpc, turn):
+    """One nexus turn on an ACP host (_acp_prompt). A turn the provider refused until the account is verified shows the
+    person the verification link in the tab (tell_verification) and ends as that account's state (account_verification)."""
+    try:
+        await _acp_prompt(rpc, turn)
+    except Failure as exc:
+        if turn.harness == "antigravity" and exc.code != VERIFY_CODE:
+            details = _error_wants_verification(exc)
+            if details is not None:
+                exc = account_verification(details or None)
+        if exc.code == VERIFY_CODE:
+            await tell_verification(turn, exc)
+            raise exc from None
+        raise
+
+
+async def _acp_prompt(rpc, turn):
     """One nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""
@@ -1331,16 +2463,24 @@ async def acp_prompt(rpc, turn):
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
-            acp_usage(turn, u.get("usage"))
+            update.end_step()
+            acp_usage(turn, u.get("usage"), replace_live=True)
             break
-    if turn.wake:
+    if turn.wake and own:
         return
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
         # A model or effort chosen since the host started.
         await acp_select(rpc, turn, sid, turn.configs, False, model=turn.model != turn.session_model)
-    prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
-    parts = [text(prompt)] + [
-        {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
+    takes_image = bool(caps.get("promptCapabilities", {}).get("image"))
+
+    def acp_parts(said):
+        body, imgs = with_images(turn, takes_image, prompt=said)
+        return [text(body)] + [
+            {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")}
+            for _, kind, data in imgs
+        ]
+
+    parts = acp_parts(turn.prompt)
     if turn.harness == "grok" and take_instructions(turn):
         parts.insert(
             0,
@@ -1360,16 +2500,34 @@ async def acp_prompt(rpc, turn):
     if turn.harness == "grok":
         into = ("_x.ai/interject", lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
     else:
-        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": [text(said)]})
-    result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
-                            quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
+        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": acp_parts(said)})
+    if turn.harness == "antigravity":
+        turn._acp_live = True
+        if hasattr(turn, "note_acp_step_activity"):
+            turn.note_acp_step_activity()
+    try:
+        result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
+                                quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
+    except Failure as exc:
+        result = antigravity_silent_completion(turn, exc)
+        if result is None:
+            raise
     await turn.steered_end(rpc, update)
     update.release()
     metadata = result.get("_meta")
     if turn.harness == "grok":
-        acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
+        if isinstance(metadata, dict):
+            total = metadata.get("totalTokens")
+            if type(total) is int and total > 0:
+                turn.current_meter().set_context(used=total)
+            acp_usage(turn, metadata.get("usage"), replace_live=True)
+        else:
+            turn.current_meter().finalize_live_tokens()
     else:
         acp_usage(turn, result.get("usage"))
+        if turn.harness == "antigravity":
+            await antigravity_quota(turn)
+    turn.emit_meter()
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
     if result.get("stopReason") != "end_turn":
@@ -1420,7 +2578,12 @@ async def grok_reset_query(rpc, turn):
     grok_quota(turn, await rpc.call("_x.ai/billing", {}))
 
 
-RESET_QUERIES = {"muse": muse_reset_query, "codex": codex_reset_query, "grok": grok_reset_query}
+RESET_QUERIES = {
+    "muse": muse_reset_query,
+    "codex": codex_reset_query,
+    "grok": grok_reset_query,
+    "antigravity": antigravity_reset_query,
+}
 
 
 def muse_usage(turn, params):
@@ -1430,10 +2593,40 @@ def muse_usage(turn, params):
     usage = params.get("usage") if isinstance(params.get("usage"), dict) else {}
     read, write = usage.get("cacheReadTokens"), usage.get("cacheWriteTokens")
     turn.tokens(uncached(params.get("promptTokens"), read, write), usage.get("outputTokens"), read, write)
+    total = params.get("totalTokens")
+    if type(total) is not int:
+        pt, ot = params.get("promptTokens"), usage.get("outputTokens")
+        total = pt + ot if type(pt) is int and type(ot) is int else None
+    if type(total) is int and total >= 0:
+        turn.current_meter().set_context(used=total)
     cumulative = params.get("cumulative")
     cost = cumulative.get("cost") if isinstance(cumulative, dict) else None
     if isinstance(cost, dict) and cost.get("partial") is False:
         turn.cost(cost.get("usd"))
+
+
+def _muse_default_effort(account, model):
+    if not isinstance(model, str) or not model:
+        return ""
+    paths = []
+    if isinstance(account, str) and account:
+        try:
+            paths.append(account_path("muse", account))
+        except ValueError:
+            pass
+    paths.append(catalog_root() / "muse.json")
+    for path in paths:
+        cached = read_cache(path).get("default_efforts", {}).get(model)
+        if isinstance(cached, str) and cached:
+            return cached
+    return "high" if model.startswith("muse-") else ""
+
+
+def muse_model(model):
+    """session/setModel's model: Muse's WireModelTarget struct (MSP schema ModelSelection: modelId required, providerId,
+    profileId and displayLabel optional). Muse 1.4.7 and 1.4.25 both refuse a bare string with -32602 "expected struct
+    WireModelTarget"; session/start's modelId stays a string."""
+    return {"modelId": model}
 
 
 async def muse(rpc, turn):
@@ -1443,7 +2636,7 @@ async def muse(rpc, turn):
         "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]},
     })
     await rpc.notify("initialized", {})
-    first = await refresh_choices(rpc, "muse")
+    first = await refresh_choices(rpc, "muse", turn.account)
     turn.model = turn.model or first
     turn.credential(await turn.provider.subscription_tier(rpc, lambda usage: muse_quota(turn, usage)))
     # promptUnmatched: an action no rule allows comes to the driver as approval/request, which allows once only a tool
@@ -1477,24 +2670,33 @@ async def muse(rpc, turn):
         # A conversation started before keeps the mode it started with: select this one again.
         await rpc.call("session/setApprovalMode", {"commandId": uuid7(), "sessionId": sid, "mode": MUSE_APPROVAL})
     if turn.model and result["session"].get("modelId") != turn.model:
-        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
+        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": muse_model(turn.model)})
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
     # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
-    turn.slots = getattr(turn, "slots", None) or SpawnSlots()
+    # Their limit is the capacity the driver gave Muse (subagent_limit: ais.json max_subagents and the root's own slot).
+    from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, muse_capacity
+    turn.slots = getattr(turn, "slots", None) or SpawnSlots(muse_capacity(getattr(turn, "max_subagents", SUBAGENTS_DEFAULT)))
     turn.slots.restart()
-    await muse_sweep(rpc, sid, turn.slots)
+    await muse_sweep(rpc, sid, turn.slots, host_ended(turn))
     turn.sid = sid
-    turn.agents = MuseAgents()
+    session_model = turn.model or (result["session"].get("modelId") if isinstance(result.get("session"), dict)
+                                   and isinstance(result["session"].get("modelId"), str) else "")
+    turn.agents = MuseAgents(model=session_model, effort=turn.effort or _muse_default_effort(turn.account, session_model))
     await muse_prompt(rpc, turn)
 
 
-async def muse_turn(rpc, turn, tid):
+async def muse_turn(rpc, turn, tid, *, steer=True):
     """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
     server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
-    await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
-                                                         "expectedTurnId": tid, "input": [text(said)]})
+    def muse_input(said):
+        body, imgs = with_images(turn, True, prompt=said)
+        return [text(body)] + [muse_image(kind, data) for _, kind, data in imgs]
+
+    if steer:
+        await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
+                                                             "expectedTurnId": tid, "input": muse_input(said)})
     await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()
@@ -1506,7 +2708,7 @@ async def muse_turn(rpc, turn, tid):
         if method == "session/tokenUsage" and params.get("turnId") == tid:
             muse_usage(turn, params)
         turn.child_agents(agents.update(method, params))
-        await muse_recovered(rpc, sid, method, params)
+        await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params, tid)
         if method == "item/completed":
             item = params["item"]
@@ -1536,7 +2738,7 @@ async def muse_prompt(rpc, turn):
     if own:
         rpc.interrupt = {"id": -1, "method": "turn/interrupt",
                          "params": {"commandId": uuid7(), "sessionId": sid, "turnId": own}}
-        await muse_turn(rpc, turn, own)
+        await muse_turn(rpc, turn, own, steer=turn.wake)
     if turn.wake:
         return
     prompt, images = with_images(turn, True)
@@ -1551,10 +2753,13 @@ async def muse_prompt(rpc, turn):
     }
     if turn.model and turn.model != turn.session_model:
         # A model chosen since the host started.
-        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
+        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": muse_model(turn.model)})
         turn.session_model = turn.model
     if turn.effort:
         opts["reasoningEffort"] = turn.effort
+    if hasattr(turn.agents, "set_parent"):
+        eff_model = turn.session_model or turn.model or getattr(turn.agents, "parent_model", "") or ""
+        turn.agents.set_parent(eff_model, turn.effort or _muse_default_effort(getattr(turn, "account", ""), eff_model))
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turnId"]
     rpc.interrupt = {
@@ -1582,7 +2787,7 @@ async def muse_idle(rpc, turn):
         if params.get("sessionId") != sid:
             continue
         turn.child_agents(agents.update(method, params))
-        await muse_recovered(rpc, sid, method, params)
+        await muse_recovered(rpc, sid, method, params, host_ended(turn))
         await muse_slots(rpc, turn, method, params)
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         if item.get("kind") == "subagent" and item.get("controlStatus") == "resultReady":
@@ -1619,9 +2824,23 @@ async def grok_idle(rpc, turn):
             return woke(list(done.values()))
 
 
+def sentence_cut(text, limit):
+    """`text` whole when it fits in `limit` characters; else its start within the limit, ended at the last sentence end
+    there (., ! or ? before a space or the end), else at the last word boundary, else at the limit: never mid-sentence
+    when a sentence ends in time (rough edge 5, 2026-12-08)."""
+    if len(text) <= limit:
+        return text
+    for i in range(limit - 1, -1, -1):
+        if text[i] in ".!?" and (i + 1 == len(text) or text[i + 1].isspace()):
+            return text[:i + 1]
+    space = max(text.rfind(" ", 0, limit + 1), text.rfind("\n", 0, limit + 1))
+    return text[:space].rstrip() if space > 0 and text[:space].strip() else text[:limit]
+
+
 def woke(results):
-    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result."""
-    lines = [r if len(r) <= 400 else r[:400] + "…" for r in results[:16]]
+    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result, cut at a
+    sentence's end, the whole line within 400 characters (sentence_cut)."""
+    lines = [r if len(r) <= 400 else sentence_cut(r, 398) + " …" for r in results[:16]]
     head = (f"{len(results)} sub-agent{'s' if len(results) != 1 else ''} finished" if results
             else "Sub-agents finished")
     return head + (":\n" + "\n".join(f"- {line}" for line in lines) if lines else ".")

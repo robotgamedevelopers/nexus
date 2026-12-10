@@ -1,13 +1,14 @@
 // The driver as a process: its arguments, standard input and output, and its exit, around a way to start the harness.
 // main.ts gives it the Claude Agent SDK; the conformance test's fake-main.ts a scripted query.
 
-import { closeSync, fstatSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 
 import { isAccount, openConfigDir, readAccount, type Account, type AccountRefusal } from './account.js';
 import { claudeArgumentRefusal, claudeToRun, claudeVersionRefusal, findClaudeHere, runVersionSync, type VersionRun } from './claude.js';
 import { Driver, newSessionId, parseArguments, type Arguments, type Harness, type HarnessStart, type Host } from './driver.js';
 import { openMemoryDir } from './memory.js';
 import { encode, kProtocolVersion, type DriverMessage } from './protocol.js';
+import { SessionTitle, type TitleFiles } from './session-title.js';
 import { verifiedAccess, verifiedAccessWaiting } from './verified.js';
 import { kDataRoots, limitRefusal } from './wall.js';
 
@@ -230,6 +231,14 @@ export function runProcess(startHarness: (start: HarnessStart, account: Account)
         host.exit(2);
         return;
     }
+    // Claude names its transcripts' folder from the directory it runs in, as getcwd gives it: the path resolved.
+    let cwd = ready.args.cwd;
+    try {
+        cwd = realpathSync(cwd);
+    } catch {
+        // the driver's own checks refuse a directory that is not there; the name is then only not found
+    }
+    host.title = new SessionTitle(kTitleFiles, `${ready.account.configDir}/projects`, cwd);
     const driver = new Driver(host, ready.args);
     process.stdout.on('error', () => { host.exit(1); });
     driver.start();
@@ -237,3 +246,36 @@ export function runProcess(startHarness: (start: HarnessStart, account: Account)
     process.stdin.on('end', () => { driver.end(); });
     process.stdin.on('error', () => { driver.end(); });
 }
+
+/** The real files, for SessionTitle: a file that cannot be opened or read is not there. */
+const kTitleFiles: TitleFiles = {
+    read(path, from, max) {
+        let fd: number;
+        try {
+            fd = openSync(path, 'r');
+        } catch {
+            return undefined;
+        }
+        try {
+            const out = Buffer.alloc(max);
+            let got = 0;
+            while (got < max) {
+                const n = readSync(fd, out, got, max - got, from + got);
+                if (n === 0) break;
+                got += n;
+            }
+            return out.subarray(0, got);
+        } catch {
+            return undefined;
+        } finally {
+            closeSync(fd);
+        }
+    },
+    list(dir) {
+        try {
+            return readdirSync(dir);
+        } catch {
+            return [];
+        }
+    },
+};

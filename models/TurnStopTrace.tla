@@ -72,4 +72,5 @@ DeliveredOnce == T!DeliveredOnce
 KeepsAgents == T!KeepsAgents
 NotHeldBehindAgents == T!NotHeldBehindAgents
 StopKeepsQueue == T!StopKeepsQueue
+NoSteerDuringQueueTool == T!NoSteerDuringQueueTool
 =============================================================================

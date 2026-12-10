@@ -324,6 +324,26 @@ void commands() {
         House again(dir.string(), posixDisk(), build("b1"));
         CHECK(again.load(kT0, nullptr) && again.edges().size() == 2 && again.edges().at(edgeId("x", "y")).reports[0].ai == "bo");
     }
+    // A crash cut the file's first write before its header's newline: the cut leaves nothing, and the next write by
+    // the real disk starts it again with its header, so the file still loads.
+    {
+        const fs::path torn = dir / "torn";
+        fs::create_directories(torn);
+        std::FILE* f = std::fopen((torn / "edges").c_str(), "w");
+        std::fputs("nexus-house-ed", f);
+        std::fclose(f);
+        House h(torn.string(), posixDisk(), build("b1"));
+        CHECK(h.report("cy", "codex", "x", "y", "z", "", kT0).error.empty());
+        House again(torn.string(), posixDisk(), build("b1"));
+        std::string why;
+        CHECK(again.load(kT0, &why) && why.empty() && again.edges().size() == 1);
+    }
+    // A read that fails part way (here: a directory, which opens but whose read is refused) is false, never a partial
+    // or empty file read as whole.
+    {
+        std::string text = "before";
+        CHECK(!posixDisk().read(dir.string(), &text));
+    }
     CHECK((fs::status(dir / "edges").permissions() & fs::perms::group_all) == fs::perms::none);
     std::string out;
     CHECK(edgesCommand(dir.string(), false, &out) == 0 && contains(out, "2 open, 0 fixed") && contains(out, "it broke"));

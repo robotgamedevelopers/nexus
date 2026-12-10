@@ -2,8 +2,8 @@
 // tree just built, in one command. A person's own AI runs it; the person does only the sign-in, in Nexus's own window.
 //
 //   nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]
-//                      [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]
-//                      [--dir DIR]
+//                      [--workspace DIR] [--binary PATH] [--window PATH] [--sandboxed] [--no-login-item]
+//                      [--dry-run] [--dir DIR]
 //
 // The steps, each one done only when it is not done already, so that a second run changes nothing:
 //   check      not WSL1 (Windows needs WSL2: refused, exit 3, before anything else, naming `wsl --set-version`); on
@@ -25,7 +25,9 @@
 //              workspace (default ~/NexusWorkspaces/<harness>; the Claude driver with `--claude` the person's own
 //              claude), and the server config's `claude` program, the same path; a file already there is left as it
 //              is and said. --name: the name the installing AI goes by, which its tab shows (primary-name); none,
-//              the tab shows its harness's product (Claude, ChatGPT, Gemini, Grok, Muse)
+//              the tab shows its harness's product (Claude, ChatGPT, Gemini, Grok, Muse). The installing AI is admin
+//              (`primary-admin`: no sandbox, docs/setup.md "Admin or sandboxed"); --sandboxed: it is sandboxed and
+//              limited to its workspace, as every AI added later is
 //   links      ~/.local/bin/nexus-server and ~/.local/bin/nexus-receive (default directory only); inside WSL also
 //              ~/.local/bin/nexus-link-relay, which the Windows window runs through wsl.exe
 //   login item the launch agent (macOS, and the window's own at login) or the systemd user unit (Linux), written
@@ -50,6 +52,10 @@
 #pragma once
 
 #include "server/drain.h"
+
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 #include <cstdint>
 #include <functional>
@@ -89,6 +95,7 @@ struct Options {
     std::string workspace;   // empty: ~/NexusWorkspaces/<harness>
     std::string binary;      // the harness program for codex, antigravity, grok, muse (empty: found on the PATH); mock: none
     std::string window;      // WSL: the Windows build's nexus.exe, a Windows path (C:\...) or one under /mnt
+    bool sandboxed = false;  // --sandboxed: the installing AI is sandboxed; else admin (the drivers file's primary-admin)
     bool loginItem = true;   // false: --no-login-item
     bool dryRun = false;
     bool autoSignIn = false; // --auto-sign-in, mock only: its sign-in completes with no click (unattended runs)
@@ -197,8 +204,22 @@ std::size_t testsPassed(const std::string& ctestOutput, std::string* why);
 // as wide as the machine there times out the window's unit tests (the cold run of 2026-12-04: -j 64 on 12 cores).
 unsigned testJobs(long online, long allowed);
 
+// The calls that finish a file setup writes, a seam the unit test fails (setup_unit_write).
+struct FinishCalls {
+    int (*fchmod)(int fd, mode_t mode) = ::fchmod;
+    int (*fsync)(int fd) = ::fsync;
+};
+// Writes `text` to `path` through a file beside it (`path`.setup-tmp) renamed over it, with `mode`. False with why;
+// then the file beside it is closed and gone.
+bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why,
+               const FinishCalls& calls = {});
+
 // The build tree and the checkout of a build tree's program (`self`): false with why when it is not one.
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why);
+
+// The confirm: waits up to ports.confirmMs for the server to serve, not draining (as handover's and install's
+// confirms ask). True when it does; `*last` is the status it last read.
+bool confirmServing(Ports& ports, ServerSeen* last);
 
 // Setup with these ports.
 int run(const Context& ctx, const Options& options, Ports& ports, Result& r);

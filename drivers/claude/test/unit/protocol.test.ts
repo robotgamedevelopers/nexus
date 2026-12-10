@@ -6,7 +6,8 @@ import { test } from 'node:test';
 
 import { isApiKeyVariable, scrub } from '../../src/env.js';
 import {
-    cut, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes, LineReader, oneLine,
+    cut, cutAtSentence, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes,
+    LineReader, oneLine,
 } from '../../src/protocol.js';
 
 function decode(text: string): ReturnType<typeof decodeServerLine> {
@@ -149,16 +150,33 @@ void test('the lines the driver writes', () => {
     }
 });
 
-void test('the environment loses every API-key and inherited login variable', () => {
+void test('a long sub-agent summary is cut at a sentence end within its limit, never mid-sentence (rough edge 5)', () => {
+    // Plant: cut at the limit as cut does, and the summary ends mid-word.
+    const summary = 'worker: ' + 'The build passed on every bench. '.repeat(11) + 'Then the docs were checked and updated too';
+    const shown = cutAtSentence(summary, 400);
+    assert.ok(shown.length <= 400);
+    assert.ok(shown.endsWith('bench. …'), shown);
+    assert.ok(summary.startsWith(shown.slice(0, -2)));
+    assert.equal(cutAtSentence('Is it? Yes! ' + 'z'.repeat(500), 400), 'Is it? Yes! …');
+    assert.equal(cutAtSentence('v1.2 is out ' + 'q'.repeat(500), 400), 'v1.2 is out …');
+    assert.equal(cutAtSentence('word '.repeat(100), 400).slice(-6), 'word …');
+    assert.equal(cutAtSentence('x'.repeat(500), 400), cut('x'.repeat(500), 400));
+    assert.equal(cutAtSentence('done. More', 400), 'done. More');
+});
+
+void test('the environment loses every API-key, inherited login, and ssh-agent variable', () => {
     const { env, removed } = scrub({
         ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_BASE_URL: 'u', CLAUDE_CODE_USE_BEDROCK: '1',
         AWS_BEARER_TOKEN_BEDROCK: 'b', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', VERTEX_API_KEY: 'v',
-        CLAUDE_CODE_OAUTH_TOKEN: 'o', CLAUDE_CONFIG_DIR: '/c', PATH: '/bin', HOME: '/h', SSH_AUTH_SOCK: '/s',
+        CLAUDE_CODE_OAUTH_TOKEN: 'o', CLAUDE_CONFIG_DIR: '/c', PATH: '/bin', HOME: '/h',
+        SSH_AUTH_SOCK: '/s', SSH_AGENT_PID: '123',
     });
-    assert.deepEqual(env, { PATH: '/bin', HOME: '/h', SSH_AUTH_SOCK: '/s' });
+    assert.deepEqual(env, { PATH: '/bin', HOME: '/h' });
     assert.deepEqual(removed, ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'AWS_BEARER_TOKEN_BEDROCK',
         'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CONFIG_DIR',
-        'VERTEX_API_KEY']);
+        'SSH_AGENT_PID', 'SSH_AUTH_SOCK', 'VERTEX_API_KEY']);
     assert.ok(isApiKeyVariable('ANTHROPIC_FOUNDRY_API_KEY'));
+    assert.ok(isApiKeyVariable('SSH_AUTH_SOCK'));
+    assert.ok(isApiKeyVariable('SSH_AGENT_PID'));
     assert.ok(!isApiKeyVariable('GITHUB_TOKEN'));
 });

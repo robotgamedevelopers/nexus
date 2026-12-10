@@ -133,6 +133,16 @@
 (*                  wait was held): NothingSentWhileHeld rejects it.      *)
 (*   WCreditsWaitStuck what came during the wait was kept and never went  *)
 (*                  once it passed: HeldDeliversAfterWait rejects it.     *)
+(*                                                                         *)
+(* /usage never answers with a wait (Glenn, 2026-12-07, of "Looking up    *)
+(* usage now (up to 15 s); ask /usage again in a moment": "that's also    *)
+(* not OK"; and "as long as it doesn't block me"). asking: the accounts   *)
+(* a /usage waits on, asked with no reading to show while its lookup runs *)
+(* (Hub::pendingUsage_): answered when that lookup ends (ResultWith), or  *)
+(* past its time limit (TimeWith), and by nothing else; nothing waits on  *)
+(* it.                                                                     *)
+(*   WCreditsUnanswered a lookup's end left the /usage waiting on it      *)
+(*                  unanswered: AnswerWaitsOnLookup rejects it.           *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -144,14 +154,14 @@ Verdicts == {"unknown", "have", "out"}
 Models == {"fable", "opus"}
 
 VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due
 
 waitVars == <<waits, due>>
 supVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits, due>>
-hubVars == <<known, kreset, fresh, watch, shownOn, flying>>
+hubVars == <<known, kreset, fresh, watch, shownOn, flying, asking>>
 modelVars == <<model, pending, modelOut>>
 vars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due>>
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due>>
 
 TypeOK ==
     /\ credits \in {"have", "out"} /\ held \in BOOLEAN /\ open \in BOOLEAN /\ errored \in BOOLEAN
@@ -160,24 +170,38 @@ TypeOK ==
     /\ blockedOn \in Accounts \cup {"none"}
     /\ known \in [Accounts -> Verdicts] /\ kreset \in [Accounts -> Resets] /\ fresh \subseteq Accounts
     /\ watch \in Accounts \cup {"none"} /\ shownOn \in Accounts \cup {"none"} /\ flying \subseteq Accounts
+    /\ asking \subseteq Accounts
     /\ model \in Models /\ pending \in BOOLEAN /\ modelOut \in Nat
     /\ waits \in BOOLEAN /\ due \in BOOLEAN
 
-\* The session shows the bubble: its own turn's limit (the supervisor's), or the answer about the account it watches.
-ShowsOut == credits = "out" \/ shownOn # "none"
+\* The session shows the bubble while no turn runs: its own turn's limit (the supervisor's), or the answer about the
+\* account it watches. While a turn runs (`open`), the bubble hides and the cursor pulses blue as it tries (the owner,
+\* 2026-12-06: TryingIsBlue; witness WCreditsTrying, "trying", is the earlier rule that kept the bubble up with no
+\* cursor while checking).
+ShowsOutWith(mode) ==
+    IF mode = "trying" THEN credits = "out" \/ shownOn # "none"
+    ELSE ~open /\ (credits = "out" \/ shownOn # "none")
+ShowsOut == ShowsOutWith("fixed")
 
-\* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while out, none at all, the check
-\* included; the bubble is the one status display (Glenn, 2026-11-30: "I don't need to see a red cursor when out of
-\* credits. No cursor is fine." and "red prompt is just a convenient way to signal ai is broken somehow"); otherwise
-\* as GreyCursor.tla draws it (busy pulses, an error is red, idle is grey). This model has no crash: a driver that is
-\* broken while out stays red (Supervisor::shownActivity), which supervisor_unit_credits_cursor checks. `c` is "out"
-\* whichever way the bubble shows.
-LookOf(c, o, e) ==
-    IF c = "out" THEN (IF ~o /\ e THEN "red" ELSE "none")
+\* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while a turn runs (`o`), the
+\* blue strip pulses ("pulse"); at rest while out, none at all, the bubble being the one status display (Glenn,
+\* 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine." and "red prompt is just a
+\* convenient way to signal ai is broken somehow"); otherwise as GreyCursor.tla draws it (an error is red, idle is
+\* grey). This model has no crash: a driver that is broken while out stays red (Supervisor::shownActivity), which
+\* supervisor_unit_credits_cursor checks.
+LookOfWith(mode, c, o, e) ==
+    IF mode = "trying"
+    THEN IF c = "out" THEN (IF ~o /\ e THEN "red" ELSE "none")
+         ELSE IF o THEN "pulse"
+         ELSE IF e THEN "red"
+         ELSE "grey"
     ELSE IF o THEN "pulse"
-    ELSE IF e THEN "red"
-    ELSE "grey"
-Look == LookOf(IF ShowsOut THEN "out" ELSE "have", open, errored)
+         ELSE IF e THEN "red"
+         ELSE IF c = "out" THEN "none"
+         ELSE "grey"
+LookOf(c, o, e) == LookOfWith("fixed", c, o, e)
+LookWith(mode) == LookOfWith(mode, IF ShowsOutWith(mode) THEN "out" ELSE "have", open, errored)
+Look == LookWith("fixed")
 
 \* Nothing of the credits: what the credits being back, a restart or a switch leaves.
 Cleared ==
@@ -211,7 +235,7 @@ Init ==
     /\ credits = "have" /\ held = FALSE /\ open = FALSE /\ errored = FALSE /\ bubbles = 0 /\ said = 0 /\ sent = 0
     /\ reset = "none" /\ given = "none" /\ account \in Accounts /\ outOn = "none" /\ blockedOn = "none"
     /\ known = [a \in Accounts |-> "unknown"] /\ kreset = [a \in Accounts |-> "none"] /\ fresh = {}
-    /\ watch = "none" /\ shownOn = "none" /\ flying = {}
+    /\ watch = "none" /\ shownOn = "none" /\ flying = {} /\ asking = {}
     /\ model = "fable" /\ pending = FALSE /\ modelOut = 0
     /\ waits = FALSE /\ due = FALSE
 
@@ -231,7 +255,7 @@ Prompt ==
     /\ Opens
     /\ due' \in {due, FALSE}
     /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, waits>>
-    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying>>
+    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
     /\ UNCHANGED modelVars
 
 \* A turn the person did not ask for opens (a wake, a bus message, a goal reminder, a recovery): only while not held
@@ -245,7 +269,7 @@ ServerTurnWith(mode) ==
     /\ due' \in IF mode = "stuck" THEN {due} ELSE {due, FALSE}
     /\ Opens
     /\ UNCHANGED <<credits, held, bubbles, said, reset, given, account, outOn, waits>>
-    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying>>
+    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking>>
     /\ UNCHANGED modelVars
 
 \* What was kept goes: the turn the person did not ask for, once nothing holds.
@@ -268,16 +292,18 @@ Arrive ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
-\* Time passes. The reset time the harness gave the supervisor comes (h): nothing is held any more (the credits are
-\* still out until a turn is answered). The wait the provider stated passes (w): it holds nothing any more. The reset
+\* Time passes. The reset time the harness gave the supervisor comes (h): the credit hold lifts and interrupted work
+\* or a kept wake may resume once ticked (ServerTurnWith / DeliverWith / LiftCreditHold), while credits remain out
+\* until a turn is answered. The wait the provider stated passes (w): it holds nothing any more. The reset
 \* times of the "out" answers in S arrive: those answers stand no more and their bubble goes, inside the reuse time or
 \* not. The answers in F leave the reuse time: they are asked for again at the next switch, and a bubble already shown
-\* stays. What was kept stays kept: it goes by Deliver.
+\* stays. The /usage in A waited past its lookup's time limit: each is answered. What was kept stays kept: it goes by
+\* Deliver.
 TimeWith(mode) ==
-    \E h \in BOOLEAN, w \in BOOLEAN, S \in SUBSET AheadKnown, F \in SUBSET fresh :
+    \E h \in BOOLEAN, w \in BOOLEAN, S \in SUBSET AheadKnown, F \in SUBSET fresh, A \in SUBSET asking :
         /\ h => held
         /\ w => waits
-        /\ h \/ w \/ S # {} \/ F # {}
+        /\ h \/ w \/ S # {} \/ F # {} \/ A # {}
         /\ IF h THEN /\ held' = FALSE /\ reset' = "past"
                      /\ given' = IF given = reset THEN "past" ELSE given
                 ELSE UNCHANGED <<held, reset, given>>
@@ -285,8 +311,24 @@ TimeWith(mode) ==
         /\ Expire(S, mode)
         /\ fresh' = IF mode = "pastreset" THEN fresh \ F ELSE (fresh \ S) \ F
         /\ Unwatch
+        \* A /usage that waited past its lookup's time limit and a margin is answered without it (Hub::creditsTick):
+        \* the lookup still runs, and its end answers no one.
+        /\ asking' = asking \ A
         /\ UNCHANGED <<credits, open, errored, bubbles, said, sent, account, outOn, blockedOn, flying, due>>
         /\ UNCHANGED modelVars
+
+\* Real turn progress (text, tool use, or sub-agents spawned) proves the account has credits while the turn still runs:
+\* the credits are back, the bubble goes, and a stated wait is over. "stays": the window before it kept the bubble.
+ProgressWith(mode) ==
+    /\ open /\ open' = TRUE /\ ~errored /\ errored' = FALSE
+    /\ IF mode = "stays"
+       THEN /\ credits' = "have" /\ held' = FALSE /\ reset' = "none" /\ given' = "none" /\ outOn' = "none"
+            /\ blockedOn' = "none" /\ waits' = FALSE /\ UNCHANGED bubbles
+       ELSE Cleared
+    /\ Learn(account, "have", "none")
+    /\ watch' = "none" /\ shownOn' = "none"
+    /\ UNCHANGED <<said, sent, account, flying, asking, due>>
+    /\ UNCHANGED modelVars
 
 \* The turn is answered with no error: the credits are back, and the bubble goes, and a stated wait is over. "stays":
 \* the window before it kept the bubble. The account has credits, whatever was known, and the watch is over.
@@ -298,7 +340,7 @@ AnsweredWith(mode) ==
        ELSE Cleared
     /\ Learn(account, "have", "none")
     /\ watch' = "none" /\ shownOn' = "none"
-    /\ UNCHANGED <<errored, said, sent, account, flying, due>>
+    /\ UNCHANGED <<errored, said, sent, account, flying, asking, due>>
     /\ UNCHANGED modelVars
 
 \* The turn ends in an error that is not a usage limit: red after it; the credits are as they were.
@@ -345,7 +387,7 @@ OutOnAccount(mode) ==
     /\ bubbles' = IF mode = "stack" THEN bubbles + 1 ELSE 1
     /\ said' = IF mode = "said" /\ credits = "out" THEN said + 1 ELSE said
     /\ watch' = "none" /\ shownOn' = "none"
-    /\ UNCHANGED <<sent, account, flying, waits, due>>
+    /\ UNCHANGED <<sent, account, flying, asking, waits, due>>
 
 LimitWith(mode) == OutOnAccount(mode) /\ UNCHANGED modelVars
 
@@ -373,7 +415,7 @@ AutoSwitch ==
     /\ Opens
     /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
     /\ due' \in {due, FALSE}
-    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, modelOut>>
+    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking, modelOut>>
 
 \* The person's /model to the other model while no turn runs. Held by a model limit, it is their choice of model: the
 \* hold ends and the work goes on on the new model at once. "modelkept": the server before it, which kept the hold
@@ -386,7 +428,7 @@ SwitchModelWith(mode) ==
        ELSE UNCHANGED <<pending, open, errored, watch>>
     /\ UNCHANGED <<credits, held, bubbles, said, sent, reset, given, account, outOn, blockedOn, waits>>
     /\ due' \in {due, FALSE}
-    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, modelOut>>
+    /\ UNCHANGED <<known, kreset, fresh, shownOn, flying, asking, modelOut>>
 
 \* The person stops the work a model limit holds: the hold ends, nothing goes on (Supervisor::stop, clearContinuation).
 \* The red the hold alone carried (after a restart, when the limit's error is gone) goes with it: stopped, nothing
@@ -417,15 +459,16 @@ SwitchWith(mode) ==
            THEN /\ watch' = a
                 /\ IF a \in fresh
                    THEN /\ shownOn' = IF known[a] = "out" /\ mode # "blind" THEN a ELSE "none"
-                        /\ UNCHANGED flying
+                        /\ UNCHANGED <<flying, asking>>
                    ELSE \/ /\ shownOn' = "none"
                            /\ flying' \in {flying, flying \cup {a}}
+                           /\ UNCHANGED asking
                         \/ /\ known[a] = "out" /\ kreset[a] = "ahead" /\ mode # "blind"
                            /\ shownOn' = a
-                           /\ UNCHANGED flying
+                           /\ UNCHANGED <<flying, asking>>
            ELSE /\ ~(known[a] = "out" /\ kreset[a] = "ahead")
                 /\ watch' = "none" /\ shownOn' = "none"
-                /\ UNCHANGED flying
+                /\ UNCHANGED <<flying, asking>>
     /\ IF mode = "kept"
        THEN UNCHANGED <<credits, held, bubbles, reset, given, outOn, blockedOn, errored, waits>>
        ELSE /\ Cleared
@@ -434,9 +477,13 @@ SwitchWith(mode) ==
     /\ UNCHANGED <<open, said, sent, known, kreset, fresh>>
     /\ UNCHANGED modelVars
 
-\* The person asks for the account's usage (/usage): a lookup of it starts, when the rule lets it.
+\* The person asks for the account's usage (/usage): a lookup of it starts, when the rule lets it, or one runs already.
+\* With no reading to show, the answer waits for that lookup (asking: Hub::pendingUsage_), never a line that says to
+\* ask again (Glenn, 2026-12-07: "that's also not OK"); with one, it is answered at once. Nothing waits on it: no
+\* action of the session's turns reads asking (Glenn, 2026-12-07: "as long as it doesn't block me").
 Usage ==
-    /\ account \notin flying /\ flying' = flying \cup {account}
+    /\ flying' = flying \cup {account}
+    /\ asking' \in {asking, asking \cup {account}}
     /\ UNCHANGED supVars
     /\ UNCHANGED <<known, kreset, fresh, watch, shownOn>>
     /\ UNCHANGED modelVars
@@ -448,17 +495,26 @@ Usage ==
 \* failed lookup painted the bubble. "blind": the server before the check.
 ResultWith(a, mode) ==
     /\ a \in flying /\ flying' = flying \ {a}
+    \* Each /usage waiting on it is answered now (Hub::answerPendingUsage). "unanswered": the hub that forgot them.
+    /\ asking' = IF mode = "unanswered" THEN asking ELSE asking \ {a}
     /\ \E v \in Verdicts, r \in {"none", "ahead"} :
         IF v = "unknown"
         THEN /\ shownOn' = IF mode = "unknownpaints" /\ watch = a THEN a ELSE shownOn
              /\ UNCHANGED <<known, kreset, fresh>>
+             /\ UNCHANGED supVars
         ELSE /\ Learn(a, v, r)
              /\ shownOn' = IF v = "have" THEN (IF shownOn = a THEN "none" ELSE shownOn)
                            ELSE IF mode = "blind" THEN shownOn
                            ELSE IF watch = a \/ mode = "stale" THEN a
                            ELSE shownOn
-    /\ Unwatch
-    /\ UNCHANGED supVars
+             /\ IF v = "have" /\ a = account /\ credits = "out" /\ mode # "blind"
+                THEN /\ credits' = "have" /\ held' = FALSE /\ bubbles' = 0 /\ reset' = "none" /\ given' = "none"
+                     /\ outOn' = "none" /\ blockedOn' = "none"
+                     /\ open' \in IF ~open /\ ~pending /\ ~waits THEN {FALSE, TRUE} ELSE {open}
+                     /\ due' \in IF open' /\ ~open THEN {due, FALSE} ELSE {due}
+                     /\ UNCHANGED <<errored, said, sent, account, waits>>
+                ELSE UNCHANGED supVars
+    /\ watch' = IF (open \/ open') /\ shownOn' = "none" THEN "none" ELSE watch
     /\ UNCHANGED modelVars
 
 \* The server restarts: what it held in memory is gone, the error with it, a stated wait, and all the hub knew, watched,
@@ -475,15 +531,22 @@ RestartWith(mode) ==
             /\ UNCHANGED <<credits, held, bubbles, reset, given, outOn>>
        ELSE Cleared
     /\ known' = [a \in Accounts |-> "unknown"] /\ kreset' = [a \in Accounts |-> "none"] /\ fresh' = {}
-    /\ watch' = "none" /\ shownOn' = "none" /\ flying' = {}
+    /\ watch' = "none" /\ shownOn' = "none" /\ flying' = {} /\ asking' = {}
     /\ due' \in {due, FALSE}
     /\ UNCHANGED <<said, sent, account>>
     /\ UNCHANGED modelVars
 Restart == RestartWith("fixed")
 
+\* Once the supervisor's limit hold has passed its reset time, tick() lifts blockedOn even if no turn waits to open.
+LiftCreditHold ==
+    /\ ~held /\ blockedOn # "none" /\ blockedOn' = "none"
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, waits, due>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+
 NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ AnsweredWith(mode) \/
-    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
+    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
+    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
 Spec == Init /\ [][NextWith("fixed")]_vars
@@ -546,8 +609,11 @@ AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => out
 \* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
 BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
-\* While out, no cursor: the check and the wait after it alike; the bubble alone says it.
+\* At rest while out, no cursor: the bubble alone says it. While a turn runs (`open`), the bubble hides and the blue
+\* working strip pulses (TryingIsBlue).
 NoCursorWhileOut == ShowsOut /\ ~errored => Look = "none"
+TryingIsBlueWith(mode) == open => LookWith(mode) = "pulse" /\ ~ShowsOutWith(mode)
+TryingIsBlue == TryingIsBlueWith("fixed")
 
 \* Red is for a break (Glenn, 2026-11-30: "red prompt is just a convenient way to signal ai is broken somehow"): a
 \* turn that ended in an error besides the limit is red, out of credits or not.
@@ -572,7 +638,7 @@ WatchingTurnShows == open /\ watch # "none" => shownOn = watch
 \* It is drawn only from an "out" answer that stands: Unknown never shows the bubble, and a session on an account
 \* known to have credits is never shown out.
 ShownIsKnownOut == shownOn # "none" => known[shownOn] = "out"
-NeverOutWithCredits == known[account] = "have" => shownOn = "none"
+NeverOutWithCredits == known[account] = "have" => shownOn = "none" /\ credits = "have"
 
 \* No bubble for an account whose reset time has passed, and no "out" answer kept past it: it is used again only
 \* while its reset time is ahead.
@@ -588,6 +654,12 @@ OneBubbleInAll == ~(credits = "out" /\ shownOn # "none")
 
 \* Only an answer that claims something is fresh.
 FreshIsKnown == \A a \in fresh : known[a] # "unknown"
+
+\* A /usage waits only on a lookup in flight: the end of each lookup answers every /usage waiting on it.
+AnswerWaitsOnLookup == asking \subseteq flying
+
+\* Every /usage waiting is answered.
+UsageAnswered == \A a \in Accounts : (a \in asking) ~> (a \notin asking)
 
 \* A check ends: every lookup in flight is answered.
 CheckEnds == \A a \in Accounts : (a \in flying) ~> (a \notin flying)
@@ -616,9 +688,9 @@ WaitInstance == flying = {} /\ ~pending
 NoWait == ~waits /\ ~due
 
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
-\* The hold ends only when its reset time comes, the check is answered, or the account changes: never by a restart
-\* (the credits book).
-HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account]_vars
+\* The hold ends only when its reset time comes, a turn runs, a lookup proves the account has credits, or the account
+\* changes: never by a restart (the credits book).
+HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account \/ known'[account] = "have"]_vars
 
 Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
 

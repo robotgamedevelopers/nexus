@@ -281,6 +281,44 @@ void names() {
 
 } // namespace
 
+// The motion is the policy's ui_scroll, as the board's is (GlideScroller::tuning), never the built-in values: the
+// rubber band past an end, the spring back and when it is at rest all follow `tuning`. A list dragged 300 px past the
+// top with a stiffer band shows less far past it; a slower spring is still further out after the same time; and with
+// spring_max_seconds of 0.25 the spring is at rest at the end after a quarter second, where the shipped second has it
+// still moving. Plant: FingerScroll reads UiScroll{} (the defaults) in place of its tuning.
+void theMotionIsThePolicys() {
+    const auto pastTheTop = [](const nexus::UiScroll& tuning) {
+        FingerScroll s;
+        s.tuning = tuning;
+        s.setRange(1000, 500);
+        s.down(100, 0, 0);
+        s.move(110, 0.01);
+        s.move(410, 0.5);
+        return s;
+    };
+    const nexus::UiScroll shipped;
+    nexus::UiScroll stiff = shipped;
+    stiff.rubber_band_coefficient = shipped.rubber_band_coefficient / 4;
+    CHECK(pastTheTop(stiff).offset() > pastTheTop(shipped).offset());       // less far past the top (offset < 0)
+    nexus::UiScroll slow = shipped;
+    slow.spring_omega = shipped.spring_omega / 4;
+    auto a = pastTheTop(shipped), b = pastTheTop(slow);
+    a.up(2.0, 2.0);
+    b.up(2.0, 2.0);
+    a.frame(2.1);
+    b.frame(2.1);
+    CHECK(b.offset() < a.offset());                                         // the slower spring is further out
+    nexus::UiScroll brief = slow;
+    brief.spring_max_seconds = 0.25;
+    auto c = pastTheTop(brief), d = pastTheTop(slow);
+    c.up(2.0, 2.0);
+    d.up(2.0, 2.0);
+    c.frame(2.3);
+    d.frame(2.3);
+    CHECK(c.phase() == FingerPhase::Rest && c.offset() == 0);
+    CHECK(d.phase() == FingerPhase::Spring && d.offset() < 0);
+}
+
 int main() {
     aPressThatStaysIsATap();
     theContentFollowsTheFinger();
@@ -295,6 +333,7 @@ int main() {
     aPressCatchesAMovingListAndIsNoTap();
     aListThatFitsDoesNotScroll();
     aShorterRangeAtRestPullsIn();
+    theMotionIsThePolicys();
     names();
     if (failures) {
         std::fprintf(stderr, "%d finger-scroll check(s) failed\n", failures);

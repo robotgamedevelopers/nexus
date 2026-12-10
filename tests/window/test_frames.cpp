@@ -145,13 +145,14 @@ struct FakeLink final : LinkPort {
     std::vector<sync::Action> sent;
 
     std::string vaultAction, vaultName;
-    sync::SecretValue vaultReply;
+    sync::SecretValue vaultReply, vaultSubmitted;
     bool vaultReady = false;
     bool startVault(sync::SessionId, const std::string& ai, const std::string& slot, const std::string& action,
-                    const std::string& name, sync::SecretValue) override {
+                    const std::string& name, sync::SecretValue value) override {
         if (ai != "fixture" || slot != "slot") return false;
         vaultAction = action;
         vaultName = name;
+        vaultSubmitted = std::move(value);
         vaultReply = sync::SecretValue(action == "names" ? "EXAMPLE" : "synthetic-popup-value");
         vaultReady = true;
         return true;
@@ -1145,8 +1146,9 @@ void secretDialog(Window& w) {
     paste.input.text = PrStringView{pasted.data(), pasted.size()};
     w.push(paste);
     w.frame();
-    // Given at once, the line break left out, and the card gone in that frame; nothing of it reached the prompt or
-    // any node of the window.
+    // Paste displays masked bullets cleanly without auto-submitting; Enter submits and closes.
+    CHECK(w.link.sent.size() == sent && w.view.secretShown == 7 && !w.host.secrets.typed().empty());
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     CHECK(w.link.sent.size() == sent + 1);
     if (w.link.sent.size() == sent + 1) {
         const sync::Action& a = w.link.sent.back();
@@ -1229,6 +1231,22 @@ void storedVault(Window& w) {
     w.frames(2);
     CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty());
     CHECK(w.link.sent.size() == sent);
+    bound = true;
+    for (const auto name : {"MINIMAX_API_KEY", "API_KEY", "PASSPHRASE"}) {
+        CHECK(w.host.secrets.openVault("set", name));
+        w.frames(3);
+        constexpr std::string_view padded = "  disposable-value  ";
+        PrAppEvent paste{};
+        paste.kind = PrAppEventKind_Paste;
+        paste.input.text = PrStringView{padded.data(), padded.size()};
+        w.push(paste);
+        w.frame();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(3);
+        CHECK(w.link.vaultName == name && w.link.vaultAction == "set");
+        CHECK(w.link.vaultSubmitted.bytes() ==
+              (std::string_view(name) == "PASSPHRASE" ? "  disposable-value  " : "disposable-value"));
+    }
     w.host.secrets.activeVault = {};
 }
 
@@ -1480,7 +1498,8 @@ void findInALongTranscript(Window& w) {
     w.frames(5);
 }
 
-// The help sheet (/help and Command-?) over a long history at the studio's size, opened, scrolled and closed.
+// The help sheet (/help) over a long history at the studio's size, opened, scrolled and closed; then the old help key
+// (Command-?, which opens nothing since 2026-12-05) pressed twice.
 void helpSheet(Window& w) {
     atTheStudiosSize(w);
     history(w.model, 1, 3000);

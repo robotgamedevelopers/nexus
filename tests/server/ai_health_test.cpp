@@ -474,6 +474,52 @@ health::ProbeResult output(std::vector<std::string> lines, bool timedOut = false
 // t-fa-subagent-cwd (Johnny): an AI whose directory is on another volume, before nexus has macOS privacy's grant, is
 // not ready with the grant to make, and nothing there is opened, so no prompt comes up: not for the server's check, nor
 // for the driver, its shell or a sub-agent, which macOS holds the server responsible for. With the grant, as before.
+// A verified Claude account (an email configured) whose build's helper was refused (World::verifiedHelperRefused, the
+// studio 2026-12-08): never checked without its verified login; not ready, check `helper`, the reason the refusal
+// itself, which names the helper, its digest and whose digest it was held to. A signed-out AI with a refused helper
+// says `helper` too, not `account`: signing in runs the same helper (the enrollment), so the sign-in the `account` fix
+// asks for could not work until the build is placed again. Another account's AI is untouched, and a helper given
+// passes the verified arguments as before.
+void verifiedHelper() {
+    accounts::Registry r = registry();
+    r.accounts[1].email = "rowan@example.test";
+    health::World w = world(r, kDrivers);
+    w.signedIn = {"grok-main", "claude-main"};
+    w.authClaude = "/usr/local/bin/claude";
+    const std::string refusal = "/srv/builds/aaa/bin/nexus-claude-auth (sha256 d1a817c4) is not the helper build aaa's "
+                                "manifest lists (sha256 3b9f66a8): refused, never run; place that build again (nexus "
+                                "builds place)";
+    w.verifiedHelperRefused = refusal;
+    FakeFiles files;
+    const auto s = health::subjects(w);
+    CHECK(s[1].helperRefused == refusal && s[0].helperRefused.empty());
+    std::string args;
+    for (const auto& a : health::probeArgv(s[1])) args += a + " ";
+    CHECK(!has(args, "--verified-helper") && !has(args, "--account-email"));
+    auto v = health::before(s[1], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->state == Readiness::NotReady && v->check == "helper");
+    CHECK(v && has(v->reason, "rowan's account claude-main signs in with a verified Claude login"));
+    CHECK(v && has(v->reason, "sha256 d1a817c4") && has(v->reason, "build aaa's manifest lists (sha256 3b9f66a8)"));
+    CHECK(v && has(v->fix, "nexus builds place"));
+    CHECK(!health::before(s[0], files, "/Users/me", w.tablePath, ""));
+    // Signed out: still `helper`, the cause a sign-in cannot fix.
+    health::World out = w;
+    out.signedIn = {"grok-main"};
+    v = health::before(health::subjects(out)[1], files, "/Users/me", w.tablePath, "");
+    CHECK(v && v->check == "helper");
+    // The refusal is a change the readiness book is told of.
+    health::World fixed = w;
+    fixed.verifiedHelperRefused.clear();
+    fixed.verifiedHelper = "/srv/builds/aaa/bin/nexus-claude-auth";
+    const auto f = health::subjects(fixed);
+    CHECK(health::fingerprint(f[1]) != health::fingerprint(s[1]));
+    CHECK(f[1].helperRefused.empty() && !health::before(f[1], files, "/Users/me", w.tablePath, ""));
+    std::string fixedArgs;
+    for (const auto& a : health::probeArgv(f[1])) fixedArgs += a + " ";
+    CHECK(has(fixedArgs, "--account-email rowan@example.test --verified-helper /srv/builds/aaa/bin/nexus-claude-auth "
+                         "--auth-claude /usr/local/bin/claude"));
+}
+
 void privacyAskedFirst() {
     const accounts::Registry r = registry();
     health::World w = world(r, kDrivers);
@@ -736,6 +782,7 @@ int main() {
     providerChecks();
     subjects();
     before();
+    verifiedHelper();
     privacyAskedFirst();
     judge();
     probes();

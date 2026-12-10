@@ -8,6 +8,8 @@
 //   close    a close ends a running shell and removes its terminal; a second close is refused
 //   env      the shell's environment holds no NEXUS_ variable, and TERM is xterm-256color
 //   owner    a link that is not the owner's gets no shell
+//   drain    what a shell writes just before it ends is shown above the line that says how it ended (Linux: the
+//            preloaded tests/fs_fault_shim.c ends the shell between the host's read and its waitpid)
 //
 //   terminals_functional <group> <work dir>
 
@@ -204,6 +206,29 @@ void testClose() {
     CHECK(gone);
     CHECK(host.apply(on(ActionKind::TerminalClose, id), true).find("no terminal") != std::string::npos);
     CHECK(!host.apply(on(ActionKind::TerminalInput, id, "x"), true).empty());
+
+    // BUG-04: a process trapping SIGHUP and SIGTERM is still escalated to SIGKILL and reaped, leaving waitMs() == -1.
+    const sync::TerminalId stubborn = start(host);
+    CHECK(host.apply(on(ActionKind::TerminalInput, stubborn,
+                        "trap '' HUP TERM; echo $$ > " + work + "/stubborn; echo stubborn-$((40+2)); sleep 60\r"),
+                     true)
+              .empty());
+    CHECK(until(host, stubborn, [](const sync::TerminalView& t) {
+              return screen(t).find("stubborn-42") != std::string::npos;
+          }) != nullptr);
+    FILE* sf = std::fopen((work + "/stubborn").c_str(), "r");
+    int spid = 0;
+    CHECK(sf != nullptr && std::fscanf(sf, "%d", &spid) == 1);
+    if (sf) std::fclose(sf);
+    CHECK(host.apply(on(ActionKind::TerminalClose, stubborn), true).empty());
+    const auto send = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool sgone = false;
+    while (!sgone && std::chrono::steady_clock::now() < send) {
+        host.serve();
+        sgone = spid > 0 && ::kill(spid, 0) != 0 && host.waitMs() == -1;
+        ::usleep(20 * 1000);
+    }
+    CHECK(sgone);
 }
 
 void testEnv() {
@@ -223,6 +248,44 @@ void testOwner() {
     TerminalHost host(1, shell());
     CHECK(host.apply(make(), false).find("owner") != std::string::npos);
     CHECK(host.views().empty() && host.fds().empty());
+}
+
+// The shell writes its last bytes and ends after the host's read found nothing more and before its waitpid (the
+// shim's NEXUS_SHIM_WAITPID_RELEASE: the host's first waitpid releases the shell, then waits for it to end). Those
+// bytes stand above the line that says how it ended, never below it.
+void testDrain() {
+    const char* preload = std::getenv("LD_PRELOAD");
+    CHECK(preload != nullptr && std::strstr(preload, "fs_fault_shim") != nullptr);
+    if (preload == nullptr || std::strstr(preload, "fs_fault_shim") == nullptr) {
+        return;
+    }
+    const std::string fifo = work + "/release";
+    ::unlink(fifo.c_str());
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    TerminalHost host(1, shell());
+    const sync::TerminalId id = start(host);
+    CHECK(host.apply(on(ActionKind::TerminalInput, id, "read x < " + fifo + "; printf 'last-%s' $((6*7)); exit 5\r"),
+                     true).empty());
+    ::setenv("NEXUS_SHIM_WAITPID_RELEASE", fifo.c_str(), 1);
+    auto v = until(host, id, [](const sync::TerminalView& t) { return !t.ended.empty(); });
+    ::unsetenv("NEXUS_SHIM_WAITPID_RELEASE");
+    CHECK(v && v->ended == "exited with code 5");
+    // Whatever is read after it ended is read now, so that a byte read late shows where it lands.
+    for (int i = 0; i < 5; ++i) {
+        host.serve();
+    }
+    for (const auto& view : host.views()) {
+        if (view->id == id) {
+            v = view;
+        }
+    }
+    const std::string s = v ? screen(*v) : std::string();
+    const std::size_t last = s.find("last-42");
+    const std::size_t line = s.find("[exited with code 5]");
+    CHECK(last != std::string::npos && line != std::string::npos && last < line);
+    if (!(last != std::string::npos && line != std::string::npos && last < line)) {
+        std::fprintf(stderr, "the screen:\n%s", s.c_str());
+    }
 }
 
 } // namespace
@@ -245,6 +308,7 @@ int main(int argc, char** argv) {
     else if (group == "close") testClose();
     else if (group == "env") testEnv();
     else if (group == "owner") testOwner();
+    else if (group == "drain") testDrain();
     else {
         std::fprintf(stderr, "unknown group %s\n", group.c_str());
         return 2;

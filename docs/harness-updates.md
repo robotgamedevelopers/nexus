@@ -7,11 +7,24 @@ itself, so a person never has to know that an AI needs a newer harness. It is on
 The owner, 2026-12-01: "OK I think i would like nexus to do the claude update (and equivalent updates for command line
 harnesses automatically)."
 
+## Checking from a conversation
+
+Type `/update` once in any conversation to mark all harnesses due. The request survives a server restart.
+The next session on each harness requests a binary check and refreshes the models available to its account.
+A successful discovery is reused for up to 24 hours, and only by a Claude driver that names models the same way: one
+written by an older driver (its `format` stamp, `drivers/claude/src/discovery.ts` `kCatalogFormat`) is refreshed at the
+next session. A failed discovery leaves the last successful list available
+and the next session can retry. Antigravity can also refresh earlier when the session advertises changed offerings.
+
+The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
+apply. Grok and Antigravity run their binary updaters at a safe moment. Muse reports its installed version and
+requires a manual install.
+
 ## What it does
 
-- **A check at most once a day.** For each harness an AI uses, the server reads the version installed (its program's
+- **A scheduled check once a day.** For each harness an AI uses, the server reads the version installed (its program's
   `--version`, which asks no vendor) and, once a day, asks the vendor for the newest version (one small request). It
-  asks once more, before the day is out, when an AI's start is refused for a version too old (the Claude driver's
+  can also check on the first start after `/update`, or when an AI's start is refused for a version too old (the Claude driver's
   floor), but only once for each version installed. A check asks nothing else of the vendor and installs nothing.
 - **An install only at a safe moment.** A newer version is installed only when no AI on that harness has a turn open or
   background work running. While the install runs, every start of that harness's driver runs the version that was
@@ -26,7 +39,12 @@ harnesses automatically)."
   on that harness (each driver's `--check` with its tools step, the install canary of PR #588). An AI that was ready
   before and is not after sends the harness back to the version before, at once: its links flipped back, or the copy
   nexus kept put back. That version is refused and never installed again. A harness whose updater can only install its
-  newest is held on the version it went back to until that version changes by other hands.
+  newest is held on the version it went back to until that version changes by other hands. For an AI on a verified
+  Claude account the check includes the read of the OAuth settings that nexus renews its login with
+  (`nexus-claude-auth settings`: the installed CLI's file read, no provider asked, no credential read;
+  docs/secrets.md, "Renewing a Claude login"), so a Claude version whose login nexus could not renew is sent back. Claude
+  Code 2.1.339 (2026-12-07) was kept before this: the check passed, every renewal was refused, and the AI stopped once
+  its token ended.
 - **A ceiling.** Nothing newer than a version a driver declares it works with is installed (none is declared today).
 - **A stop in the middle.** The server keeps its book (`harness-updates` in its directory). Read back in the middle of an
   update (a stop, a crash), the next safe moment sends the harness back to the version before: the version tried was

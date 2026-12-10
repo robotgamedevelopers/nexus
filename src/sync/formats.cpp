@@ -7,6 +7,24 @@
 
 namespace nexus::sync {
 
+#ifndef NEXUS_VERSION
+#define NEXUS_VERSION ""
+#endif
+
+const Hello kHello{kStateFormat, kMinPeer, kSchemaBuild, NEXUS_VERSION,
+                   std::string(kCapMerge) + " " + kCapBlankSlate};
+
+bool hasCapability(std::string_view capabilities, std::string_view word) {
+    while (!capabilities.empty()) {
+        const auto space = capabilities.find(' ');
+        if (capabilities.substr(0, space) == word) return true;
+        if (space == std::string_view::npos) break;
+        capabilities.remove_prefix(space + 1);
+    }
+    return false;
+}
+const Hello kWindowHello{kStateFormat, kOldestServer, kSchemaBuild, NEXUS_VERSION};
+
 // The link's format and the schema cannot drift apart: an edit of schema/Nexus.schema moves the generated build
 // version, and this build stops here until formats.h says what the edit is (its kStateFormat comment).
 static_assert(kSchemaBuild == nexuswire::BuildVersion,
@@ -118,6 +136,17 @@ std::string helloText(const Hello& hello) {
     b.GetRoot()->proto = hello.proto;
     b.GetRoot()->min_peer = hello.minPeer;
     b.GetRoot()->schema = hello.schema;
+    if (!hello.version.empty()) {
+        nexuswire::TableStringEmplace(b.main, b.GetRoot()->version, hello.version.data(),
+            static_cast<int64_t>(hello.version.size()));
+    }
+    if (!hello.capabilities.empty()) {
+        nexuswire::TableStringEmplace(b.main, b.GetRoot()->capabilities, hello.capabilities.data(),
+            static_cast<int64_t>(hello.capabilities.size()));
+    }
+    if (!b.Lock()) {
+        return std::string();
+    }
     const int64_t need = nexuswire::HelloMeasure(b);
     if (need <= 0) {
         return std::string();
@@ -172,7 +201,11 @@ bool readHello(const std::string& text, Hello* out, std::string* why, int* unkno
     if (unknown != nullptr) {
         *unknown = report.unknown;
     }
-    *out = Hello{h->proto, h->min_peer, h->schema};
+    const nexuswire::TableStringView ver = nexuswire::TableStringAt(h->version);
+    const nexuswire::TableStringView caps = nexuswire::TableStringAt(h->capabilities);
+    *out = Hello{h->proto, h->min_peer, h->schema,
+                 ver.data == nullptr ? std::string() : std::string(ver.data, static_cast<std::size_t>(ver.length)),
+                 caps.data == nullptr ? std::string() : std::string(caps.data, static_cast<std::size_t>(caps.length))};
     return true;
 }
 

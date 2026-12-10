@@ -36,6 +36,7 @@ public:
     void setReply(Reply reply);
     void replied(const std::string& aiName, const std::string& text);
     void turnEnded(const std::string& aiName) { turn_.turnEnded(aiName); }
+    void silence() { carry(turn_.silence()); }
 
 private:
     void carry(const std::vector<Act>& acts);

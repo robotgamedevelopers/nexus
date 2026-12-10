@@ -43,7 +43,9 @@
 // default instance, no summary owed, and the directory not known. A driver record or session snapshot frame may
 // end with 0xA1 and str session account. An absent owner makes a harness ID ineligible for resume. An info (a SetInfo
 // change, or a session's frame in the snapshot) of a closed session ends with the tag 0xA5, after every other tag; an
-// older reader skips it (the session reads as open there), and a frame without it is a session still open.
+// older reader skips it (the session reads as open there), and a frame without it is a session still open. An archived
+// session's info ends, after the names (0xA9), with 0xAC and u64 when it was archived: written only with 0xA5, so an
+// older reader holds it closed and writes it no more, and this build may load it with an info that has neither.
 //
 // Across versions (docs/formats.md): a reader skips, in a framed format, what a later one adds at the end of a frame
 // or of the record (a change of a kind it does not know is skipped whole), keeps an entry kind it does not know as it
@@ -82,6 +84,9 @@ struct Entry {
     bool continues = false;   // an AI entry's tail: its text goes on the block of the AI entry before it (sync::SessionEntry)
     bool peer = false;        // the AI's text's, a tool line's or a bus message's: peer talk (sync::SessionEntry::peer)
     bool compaction = false;  // a notice's: it says the AI's context was compacted (sync::SessionEntry::compaction)
+    // When it was stored, in ms of the server's wall clock (0: not known, as in every entry from before it): the last
+    // field of each kind's tail (docs/formats.md, "An entry's time"), which /merge orders sessions' entries by.
+    std::uint64_t at_ms = 0;
     bool operator==(const Entry&) const = default;
 };
 
@@ -102,6 +107,15 @@ struct Driver {
     std::vector<std::uint64_t> waiting_goals{};
     bool goal_turn = false;
     std::vector<std::uint64_t> queued_goals{};
+    std::vector<std::string> turn_mail{};   // the Nexus AIs' messages written in the open turn (tag 0xAA)
+    // What ended with the session's last driver, owed to the AI once (tag 0xAE), and whether a driver was started that
+    // nexus has not yet seen end (sync::DriverState::endedWork, driverLive).
+    std::vector<std::string> ended_work{};
+    bool driver_live = false;
+    std::uint64_t ended_work_id = 0;        // the notice's stable id, the turn that carried it, why it is sent again
+    std::uint64_t ended_work_turn = 0;
+    std::uint8_t ended_work_repeat = 0;
+    std::vector<std::string> ended_work_later{};  // newer evidence about lines of the notice in flight
     bool operator==(const Driver&) const = default;
 };
 
@@ -120,6 +134,17 @@ struct Info {
     std::string name{};         // the person's name for it (/name), the harness's own, and one from the first
     std::string harness_name{}; // prompt (tag 0xA9)
     std::string prompt_name{};
+    // Clean: made new and nothing in it yet the person typed (tag 0xAB); Command-W archives it with no question. Only
+    // the SetInfo that makes a session sets it; a later SetInfo keeps it as held, and a step with an append of any kind
+    // but a notice, an AI's or a tool's (the AI's answer to Command-N's opening prompt; Glenn, 2026-12-05), or an
+    // enqueue, clears it, on commit and replay alike (Store::apply). An older session, written without it, reads as not
+    // clean.
+    bool clean = false;
+    // Archived (Command-W), with `closed`: kept, read-only to an older build, and loaded by this one (Command-L), which
+    // writes the info again with neither. When, in ms of the server's wall clock (0: not known). Tag 0xAC (0xAA is the
+    // turn mail), after 0xA9.
+    bool archived = false;
+    std::uint64_t archived_ms = 0;
     bool operator==(const Info&) const = default;
 };
 

@@ -54,9 +54,8 @@ int main() {
     CHECK(is(launchModeOf("/Users/me/.local/bin/nexus-server", "serve"), LaunchMode::Server, 0));
     CHECK(is(launchModeOf("nexus-server", ""), LaunchMode::Server, 0));
     CHECK(is(launchModeOf("/x/nexus-server-old", "serve"), LaunchMode::Client, 0));
-    // The customization layer's verbs: the ui word, never a program of its own.
-    CHECK(is(launchModeOf(app, "ui"), LaunchMode::Ui, 1));
-    CHECK(is(launchModeOf("/srv/current/bin/nexus", "ui"), LaunchMode::Ui, 1));
+    // No ui word: the customization layer is nexus_ui's, by talking with your AI (Glenn, 2026-12-05), never a command.
+    CHECK(is(launchModeOf(app, "ui"), LaunchMode::Client, 0));
     CHECK(is(launchModeOf("nexus-server", "ui"), LaunchMode::Server, 0));
     CHECK(is(launchModeOf("nexus-ui", "show"), LaunchMode::Client, 0));
     // In-app sign-in's helper, under its name or a browser's, as the sign-in's PATH links it.
@@ -77,7 +76,8 @@ int main() {
     CHECK((seen({"nexus-server", "status"}) == std::vector<std::string>{"nexus-server", "status"}));
     CHECK((seen({app, "--windowed"}) == std::vector<std::string>{app, "--windowed"}));
     CHECK((seen({app}) == std::vector<std::string>{app}));
-    CHECK((seen({app, "ui", "show", "ui_style.body_size"}) == std::vector<std::string>{app, "show", "ui_style.body_size"}));
+    // No ui word any more: the window sees what it was given, untouched.
+    CHECK((seen({app, "ui", "show"}) == std::vector<std::string>{app, "ui", "show"}));
 
     if (failures != 0) {
         std::fprintf(stderr, "launch_mode_test: %d failed\n", failures);

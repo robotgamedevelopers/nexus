@@ -12,6 +12,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "pr/font_set.h"
@@ -603,9 +604,19 @@ void accountCommandOpensTheSelector() {
     card.command("/account");
     CHECK(card.view.accounts.dialog == AccountMenuView::Dialog::Select);
     CHECK(card.model.tab(card.model.active()).draft.empty());
+    const auto sent = card.link.sent.size();
+    card.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
+    card.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
+    card.frame();
+    card.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Up, PrAppKeyCode_ArrowUp));
+    card.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Up, PrAppKeyCode_ArrowUp));
+    card.frame();
+    CHECK(card.model.tab(card.model.active()).draft == "/account");
+    CHECK(card.view.accounts.dialog == AccountMenuView::Dialog::None && card.link.sent.size() == sent);
     Window w;
     CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
     CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Account);
+    CHECK(w.view.promptCommands.entries(w.model.tab(w.model.active()), kRowan).empty());
     const auto& rows = w.view.accounts.dialogRows;
     CHECK(rows.size() == 3 && rows[0].account == "a1" && rows[0].current && rows[1].account == "a2" && rows[2].signIn);
     CHECK(w.model.tab(w.model.active()).draft.empty());
@@ -625,6 +636,47 @@ void accountCommandOpensTheSelector() {
     walk(prLayoutTreeRoot(w.tree));
     CHECK(cut);
     CHECK(w.switches().empty());
+}
+
+// The signed-in accounts dialog's rows stay inside its card at an iPad's and an iPhone's size: a long email is cut with "…" to the
+// card's room (the checkmark's column and the card's padding taken off), never run out past its edge (the iPad golden
+// showed "a.person.with.a.long.work.address@r…" crossing the right border). Plant: the cut ignores the card (room =
+// dialog_text_em alone).
+void accountDialogRowsStayInTheCard() {
+    // At the desktop's text scale and at the one an iOS window starts at (style.h kDefaultTextSteps, -2 there).
+    constexpr int kIosSteps = -2;
+    for (const auto& [extent, idiom, steps] : {std::tuple{PrVec2{1032, 1376}, "pad", 0}, std::tuple{PrVec2{402, 874}, "phone", 0},
+                                               std::tuple{PrVec2{1032, 1376}, "pad", kIosSteps},
+                                               std::tuple{PrVec2{402, 874}, "phone", kIosSteps}}) {
+        Window w(extent);
+        w.view.askedTextSteps = steps;
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+        w.frame();
+        for (int i = 0; i < 3; ++i) w.frame();
+        CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Account);
+        PrLayoutNode card = kPrLayoutNodeNone;
+        for (const auto& p : w.view.popups)
+            if (std::string_view(p.kind) == "account_dialog") card = p.card;
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const PrRect box = w.bounds(card);
+        int texts = 0;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+                const PrRect t = w.bounds(n);
+                ++texts;
+                if (t.right > box.right + 0.5f || t.left < box.left - 0.5f)
+                    std::fprintf(stderr, "%s: text %.1f..%.1f outside the card %.1f..%.1f\n", idiom, t.left, t.right,
+                                 box.left, box.right);
+                CHECK(t.left >= box.left - 0.5f && t.right <= box.right + 0.5f);
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+                walk(c);
+        };
+        walk(card);
+        CHECK(texts >= 4);
+    }
 }
 
 // The menu's last row opens the /account card: it lists all linked accounts, signed in or not, the current one marked.
@@ -982,7 +1034,7 @@ void selectWithAnAccountStartsItsSignIn() {
 // the generic was-not-sent answer in window.star prompt_key, or bind /account only alone.
 void windowCommandsTakeAWordAfterThem() {
     for (const char* text : {"/help me", "/account x", "/select x", "/switch x", "/login x", "/logout x", "/quiet x",
-                             "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/close x", "/restart x", "/quit x"}) {
+                             "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/terminal x", "/close x", "/restart x", "/quit x"}) {
         Window w;
         int quits = 0, restarts = 0;
         w.view.quit = [&] { ++quits; };
@@ -1021,7 +1073,7 @@ void windowCommandsTakeAWordAfterThem() {
 // every_command_answered_out_of_credits_and_signed_out), and nothing opens sign-in in a command's place. Plant: make
 // prompt_command false (window.star), and the signed-out rows go red: Enter brings the sign-in card back instead.
 void everyCommandRunsOutOfCreditsAndSignedOut() {
-    enum class Does { Server, Help, Picker, Secrets, Dialog, Switch, Quiet, Stop, Close, Restart, Quit };
+    enum class Does { Server, Help, Picker, Secrets, Dialog, Switch, Quiet, Stop, New, Terminal, Close, Restart, Quit };
     struct Row {
         const char* text;
         Does does;
@@ -1032,6 +1084,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/help", Does::Help},
         {"/info", Does::Server},
         {"/usage", Does::Server},
+        {"/agents", Does::Server},
         {"/model", Does::Picker},
         {"/model m1", Does::Server},
         {"/effort", Does::Picker},
@@ -1050,7 +1103,10 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/quiet off", Does::Quiet},
         {"/loud", Does::Quiet},
         {"/stop", Does::Stop},
-        {"/close", Does::Close},
+        {"/new", Does::New},
+        {"/new the plan", Does::New},
+        {"/terminal", Does::Terminal},
+        {"/close", Does::Close},        // rowan's one session: what /clear does (Glenn, 2026-12-08)
         {"/restart", Does::Restart},
         {"/quit", Does::Quit},
     };
@@ -1111,7 +1167,19 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
             case Does::Stop:
                 ok = ok && !sendsText && draft.empty() && sent.size() == 1 && sent[0].kind == sync::ActionKind::Stop;
                 break;
-            case Does::Close: ok = ok && !sendsText && draft == "/close confirm"; break;
+            case Does::New: {
+                // Command-N's create, nothing sent as text (the name waits on the new page for the session).
+                bool create = false;
+                for (const auto& a : sent) create |= a.kind == sync::ActionKind::Create;
+                ok = ok && !sendsText && draft.empty() && create;
+                break;
+            }
+            case Does::Terminal: ok = ok && !sendsText && draft.empty() && sent.empty(); break;
+            case Does::Close:
+                // The last session: /clear, as typed; signed out, the window's own copy cleared.
+                ok = ok && draft.empty() && (signedOut ? !sendsText : sent.size() == 1 &&
+                     sent[0].kind == sync::ActionKind::Send && sent[0].text == "/clear");
+                break;
             case Does::Restart: ok = ok && !sendsText && draft.empty() && restarts == 1; break;
             case Does::Quit: ok = ok && !sendsText && draft.empty() && quits == 1; break;
             }
@@ -1181,9 +1249,11 @@ void rowsFromTheRoster() {
 
 } // namespace
 
-// The sign-in card is a new person's first screen, and help opens over it (the cold runs, 2026-12-02: Command-? did
-// nothing there). Escape closes help and leaves the card up; Enter on the card then still starts the sign-in, and
-// Escape still puts the card aside.
+// The sign-in card is a new person's first screen, and help opens over it (the cold runs, 2026-12-02). No key opens help
+// any more (Glenn, 2026-12-05: "I don't think we need a hotkey for help anyway so please remove it."): the old Command-?,
+// in either spelling, does nothing over the card, its keys staying its own. Opened (as /help's plan opens it), Escape
+// closes help and leaves the card up; Enter on the card then still starts the sign-in, and Escape still puts the card
+// aside.
 void helpOpensOverTheSignInCard() {
     constexpr auto kCommandShift = PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift);
     auto key = [](Window& w, PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
@@ -1195,6 +1265,10 @@ void helpOpensOverTheSignInCard() {
         w.send(up);
         w.frame();
     };
+    auto open = [](Window& w) {
+        CHECK(openHelp(w.view));
+        w.frame();
+    };
     for (const PrAppKey help : {PrAppKey('?'), PrAppKey('/')}) {
         Window w;
         w.rowan[0].needsSignIn = true;
@@ -1202,14 +1276,16 @@ void helpOpensOverTheSignInCard() {
         for (int i = 0; i < 3; ++i) w.frame();
         CHECK(w.view.selectorVisible());
         key(w, help, PrAppKeyCode_Slash, kCommandShift);
-        if (!w.view.help.open) std::fprintf(stderr, "help did not open over the sign-in card (key '%c')\n", char(help));
+        if (w.view.help.open) std::fprintf(stderr, "a key opened help over the sign-in card (key '%c')\n", char(help));
+        CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
+        open(w);
         CHECK(w.view.help.open);
         CHECK(w.switches().empty());
         // Escape closes help, and the card is still there, its keys its own.
         key(w, PrAppKey_Escape, PrAppKeyCode_Escape);
         CHECK(!w.view.help.open && w.view.selectorVisible() && w.switches().empty());
-        // Help again: modal until Escape (the help key again does nothing), Enter not reaching the card under it.
-        key(w, help, PrAppKeyCode_Slash, kCommandShift);
+        // Help again: modal until Escape (the old help key does nothing), Enter not reaching the card under it.
+        open(w);
         CHECK(w.view.help.open);
         key(w, help, PrAppKeyCode_Slash, kCommandShift);
         w.enter();
@@ -1245,6 +1321,7 @@ int main() {
     theLabelNeverChanges();
     stillFramesWhileTheMenuIsOpen();
     accountCommandOpensTheSelector();
+    accountDialogRowsStayInTheCard();
     signInRowRunsLogin();
     loginCardUsesTheOriginalLayout();
     overlayKeepsDialogsInsideItsWindow();

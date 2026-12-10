@@ -73,6 +73,19 @@ bool isPathPart(const std::string& name) {
         std::none_of(name.begin(), name.end(), [](char c) { return c == '/' || static_cast<unsigned char>(c) < 0x20; });
 }
 
+sync::Kept AccountFiles::keepVault(const std::string& ai, const std::string& account, const std::string& name,
+                                   const sync::SecretValue& value, std::string* why) {
+    auto fail = [&](const std::string& text) {
+        if (why != nullptr) *why = text;
+        return sync::Kept::Failed;
+    };
+    if (!vaultWriter_) return fail("vault storage is unavailable on this server");
+    if (!isPathPart(ai) || !isPathPart(account) || !sync::isVaultSecretName(name)) {
+        return fail("the AI, account, or secret name is not valid for a vault entry");
+    }
+    return vaultWriter_(ai, account, name, value, why);
+}
+
 std::string AccountFiles::path(const std::string& account, const std::string& what) const {
     return accounts_ + "/" + account + "/" + what;
 }
@@ -140,7 +153,7 @@ sync::Kept AccountFiles::keep(const std::string& account, const std::string& wha
 std::string AccountFiles::forgetClaude(const std::string& account) {
     if (!isPathPart(account)) return "Invalid account name.";
     const auto failed = [&account](const std::string& reason) {
-        return "Could not sign out of " + account + ": " + reason;
+        return "Could not log out of " + account + ": " + reason;
     };
     const std::string path = accounts_ + "/" + account;
     ScopedFd dir(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));

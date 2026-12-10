@@ -82,6 +82,61 @@ class QuotaCases(unittest.TestCase):
                 self.assertIn(case["said"], said, events)
                 self.assertTrue((home / test_driver.account_runtime.RECEIPT).exists())
 
+    def test_antigravity_split_chunk_quota_notice_never_emits_text_while_normal_warning_flushes(self):
+        chunks = [
+            "\u26a0 ",
+            "Individual quota reached. Please upgrade your subscription to increase your limits.",
+            " Resets in 1h29m53s.",
+        ]
+        split_limit = {
+            "events": [
+                {"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}}
+                for chunk in chunks
+            ],
+            "response": {"result": {"stopReason": "end_turn"}},
+        }
+        with mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), self.driver("antigravity") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps(split_limit))
+            events = self.reply(p, 1)
+            errors = [e for e in events if e["kind"] == "error"]
+            self.assertEqual(len(errors), 1, events)
+            self.assertEqual(errors[0]["code"], "usage-limit", events)
+            self.assertEqual(errors[0].get("resets_at"), NOW + 5393, events)
+            self.assertEqual([e for e in events if e["kind"] == "text"], [], events)
+            self.assertEqual(events[-1]["outcome"], "error", events)
+
+        # The balance notice can arrive after real work in the same ACP step.
+        for chunks in (["⚠ Your AI credits balance is too low to continue."],
+                       ["Work finished.", "⚠ ", "Your AI credits balance ", "is too low to continue."]):
+            split_limit["events"] = [
+                {"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}}
+                for chunk in chunks
+            ]
+            with self.driver("antigravity") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps(split_limit))
+                events = self.reply(p, 1)
+                self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["usage-limit"])
+                self.assertEqual("".join(e["delta"] for e in events if e["kind"] == "text"),
+                                 "Work finished." if len(chunks) > 1 else "")
+
+        normal_warning = {
+            "events": [
+                {"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}}
+                for chunk in ("\u26a0 ", "Warning: foo")
+            ],
+            "response": {"result": {"stopReason": "end_turn"}},
+        }
+        with mock.patch.dict(os.environ, {"NEXUS_TEST_NOW": str(NOW)}), self.driver("antigravity") as (p, home):
+            (home / "prompt-errors.json").write_text(json.dumps(normal_warning))
+            events = self.reply(p, 1)
+            self.assertEqual([e for e in events if e["kind"] == "error"], [], events)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            said = "".join(e.get("delta", "") for e in events if e["kind"] == "text")
+            self.assertEqual(said, "\u26a0 Warning: foo", events)
+
 
 class ResetIn(unittest.TestCase):
     """backends.reset_in and quota_notice: the time now is an argument."""

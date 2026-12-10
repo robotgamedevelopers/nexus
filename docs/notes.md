@@ -5,7 +5,7 @@ There are two pieces, both on tools every nexus AI already has. No binary is add
 
 The pure rules are in `src/sync/notes.h`. Storage is `src/server/note_store.h`. The server's side is `Drivers::postWake`,
 `serveWakes` and `notesQuery`, plus `Hub::deliverNote`. The model is `models/Notes.tla`, bound to the code by
-`tests/server/notes_walk`.
+`tests/server/notes_walk.cpp`.
 
 ## Wakes: a message that arrives later
 
@@ -36,6 +36,16 @@ Subject: <subject>
 --- <mark> ---
 ```
 
+Overdue wakes come together (the owner, 2026-12-07). One-time wakes that came due while their AI was away (its driver
+down, the server stopped, its account signed out or out of credits, off duty) are not given one turn each, days late:
+when two or more are due for one session and each is at least a minute past its time, they go in one turn, earliest
+first (at most 32, and as many as fit the prompt limit; the rest go in the turn after). The prompt says how many came
+due while the AI was away, then each one, marked with nexus's line `[1 of 3] OVERDUE: due <time> (<how late> ago)`,
+followed by its own envelope (its author, subject and text, framed as above). The turn's one receipt names every wake
+it gave (`nw-…-1+nw-…-2`), committed with the turn, so a crash before the notes file is written gives none of them
+again. One alone, or one that comes due while its AI is up and idle, comes by itself as above. Timers never batch:
+their missed times are already one delivery (below).
+
 While an AI has a wake of its own pending, it is waiting rather than stopped:
 
 - Its pip glows as working.
@@ -43,8 +53,25 @@ While an AI has a wake of its own pending, it is waiting rather than stopped:
 
 A wake set for another AI does not change the sender's pip.
 
-`nexus_bus_status scheduled` lists the wakes an AI set and the ones set for it. `cancel` with an id takes one back; the
-sender or the recipient can cancel it.
+`nexus_bus_status scheduled` lists the wakes an AI set and the ones set for it. A wake the AI set for itself in another
+of its sessions says `set in another session`: it comes back there, not to the session asking. `cancel` with an id
+takes one back; the sender or the recipient can cancel it.
+
+What is kept per session and what per AI, with several sessions of one AI:
+
+| | Kept per | Why |
+|---|---|---|
+| A wake an AI set for itself: where it comes back, and the pip that glows for it | session | it continues that conversation |
+| A wake's delivered entry ("Note, set for ...") and the turn it starts | session | it is in the session the wake goes to |
+| `scheduled`'s "set in another session" | session | two sessions' timers of one key are two timers |
+| A wake from another AI | AI | it is addressed to the AI; it goes to the continuing session, where messages go |
+| `who`'s `waiting until` | AI | `who` lists AIs for friends, who address the AI |
+| The board | AI | notes are posted to an AI, and every session of it reads the same board |
+| `wake-from-others` | AI | it is the AI's choice about other AIs |
+
+The window's attention marks are per session (`src/sync/attention.h`, `models/Attention.tla`): a turn's end marks the
+session it ended in, the window views the session its tab shows, and a click on a notification shows that session in its
+AI's tab. A notification's interval stays per AI (AGENTS.md: at most one per AI in `notification_interval_seconds`).
 
 A wake can carry a `key`, a slug such as `ci-watch` (a-z, 0-9 and -, at most 64). Posting a wake with the key of one
 the same sender has pending replaces that one, and the receipt names the wake replaced. A timer set again is then one
@@ -106,7 +133,7 @@ Times are UTC only. A driver sends `every` only to a server that lists `repeat-w
 ([driver protocol](driver-protocol.md)); against an older server it refuses `every` in words and asks for an update,
 rather than letting that server hold the first time as a one-time wake. The rules are `wakeSchedule`, `nextDue`,
 `deliveryId` and `wakeDelivered` in `src/sync/notes.h`; the model is `models/RepeatWakes.tla`, bound to the code by
-`tests/server/notes_walk`'s timer walk (`RepeatWakesTrace.tla`), and checked in the nightly with its reversed
+the timer walk in `tests/server/notes_walk.cpp` (`RepeatWakesTrace.tla`), and checked in the nightly with its reversed
 witnesses.
 
 ## The board: put on, take off
@@ -137,9 +164,11 @@ A take is atomic: of any number of takers, exactly one wins, and each other take
 enables swarm work too"). The taker gets the note's files.
 
 A note can carry up to 20 files, each at most 10 MB and at most 50 MB in all; more than 20 paths are refused before any
-is opened. Files come only from the posting AI's work directory or the temporary directory, less what the wall keeps
-from it: the same scope a reply's images use (the home's credential folders, ais.json's `limit_keeps_out`, and another
-AI's instance directory inside this one). nexus's file rule is the work dir and tmp, never home.
+is opened. Files come only from the posting AI's work directory or its own temporary directory (the one its wall
+gives it as TMPDIR, `nexus-ai-<dir>-<hash>` in the server's TMPDIR), less what the wall keeps from it: the same scope a
+reply's images use (the home's credential folders, ais.json's `limit_keeps_out`, and another AI's instance directory
+inside this one). Never `/tmp` or the server's whole TMPDIR, where other AIs' own temporary directories are. nexus's
+file rule is the work dir and the AI's own tmp, never home.
 
 Each path is checked first by its text alone: an absolute path with no `.`, `..` or empty part, under a root and under
 no denied folder. A path that fails this is refused with the same words whether or not it exists ("outside your work

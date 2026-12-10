@@ -61,6 +61,14 @@ public:
     // A turn answered with no error: the credits are back, and the bubble goes; a provider's stated wait is over too.
     void answered() { clear(); }
 
+    // Another session on the account answered, or a usage lookup reported credits available: the out-of-credits state
+    // clears, while any stated rate-limit wait (`waitUntil_`) on this session stays until its time or an answered turn.
+    void available() {
+        shown_ = {};
+        reported_ = 0;
+        account_.clear();
+    }
+
     // The provider throttled the open turn or was overloaded (a driver's rate-limit, after the harness's own retries),
     // and said when to come back (Unix seconds), or did not. A stated wait holds what the person did not ask for until
     // it passes (waits), as a reset time holds out of credits, with no bubble and nothing in the transcript (the owner,
@@ -79,6 +87,24 @@ public:
     // Out, and the reset time the harness gave (Unix seconds) is after `wallMs` (milliseconds since 1970).
     bool heldOut(std::uint64_t wallMs) const {
         return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 > wallMs;
+    }
+    // Out, and the reset time the harness gave (Unix seconds) has come (`wallMs >= resetAt * 1000`).
+    bool resetExpired(std::uint64_t wallMs) const {
+        return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 <= wallMs;
+    }
+    // Milliseconds remaining until an active hold (`resetAt` or `waitUntil`) expires, or none when none is ahead.
+    std::optional<std::uint64_t> holdRemainingMs(std::uint64_t wallMs) const {
+        std::optional<std::uint64_t> rem;
+        const auto consider = [&](std::uint64_t unixSec) {
+            if (unixSec == 0 || unixSec > kMaxResetAt) return;
+            const std::uint64_t atMs = unixSec * 1000;
+            if (atMs <= wallMs) return;
+            const std::uint64_t d = atMs - wallMs;
+            if (!rem || d < *rem) rem = d;
+        };
+        if (shown_.out) consider(shown_.resetAt);
+        consider(waitUntil_);
+        return rem;
     }
     // The wait the provider stated with a rate limit or an overload is after `wallMs`.
     bool waits(std::uint64_t wallMs) const { return waitUntil_ != 0 && waitUntil_ * 1000 > wallMs; }

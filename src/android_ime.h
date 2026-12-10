@@ -24,8 +24,10 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nexus::android {
@@ -80,5 +82,10 @@ private:
 // What a key pressed with the character `unicode` (KeyEvent.getUnicodeChar: 0 for none) types, as UTF-8: the
 // character, or nothing for none, a control character, or a key held with Control, Alt or Meta.
 std::string keyText(uint32_t unicode, bool control, bool alt, bool meta);
+
+// Standard RFC 3629 UTF-8 <-> UTF-16 conversions (never Modified UTF-8): supplementary code points pair/split UTF-16
+// surrogates cleanly, and ill-formed sequences map to U+FFFD.
+std::string utf8FromUtf16(const uint16_t* chars, std::size_t length);
+std::vector<uint16_t> utf16FromUtf8(std::string_view utf8);
 
 } // namespace nexus::android

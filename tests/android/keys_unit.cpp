@@ -204,6 +204,21 @@ void keyCharacters() {
     expect(keyText(0xd800, false, false, false).empty(), "a lone surrogate types nothing");
 }
 
+void utfConversion() {
+    using nexus::android::utf16FromUtf8;
+    using nexus::android::utf8FromUtf16;
+    const std::string mixed = "https://ja.wikipedia.org/wiki/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e/\xf0\x9f\x9a\x80";
+    const std::vector<uint16_t> u16 = utf16FromUtf8(mixed);
+    // U+1F680 (🚀) is UTF-16 surrogate pair D83D DE80.
+    expect(u16.size() >= 2 && u16[u16.size() - 2] == 0xd83d && u16[u16.size() - 1] == 0xde80, "emoji to surrogate pair");
+    expect(utf8FromUtf16(u16.data(), u16.size()) == mixed, "UTF-8 <-> UTF-16 roundtrip");
+    // Lone surrogates and ill-formed UTF-8 map to U+FFFD rather than emitting invalid CESU-8.
+    const uint16_t lone[] = {0xd83d, 'x', 0xdc00};
+    expect(utf8FromUtf16(lone, 3) == "\xef\xbf\xbdx\xef\xbf\xbd", "lone surrogates become U+FFFD");
+    const std::vector<uint16_t> bad = utf16FromUtf8("\xff\xc0\x80");
+    expect(bad == std::vector<uint16_t>{0xfffd, 0xfffd, 0xfffd}, "invalid UTF-8 bytes become U+FFFD");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -213,6 +228,7 @@ int main(int argc, char** argv) {
         {"commitAndCompose", commitAndCompose},
         {"returnAndDelete", returnAndDelete},
         {"keyCharacters", keyCharacters},
+        {"utfConversion", utfConversion},
     };
     int ran = 0;
     for (const auto& [name, run] : cases) {

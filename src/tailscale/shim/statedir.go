@@ -35,8 +35,13 @@ func ensureDir(dir string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("the state directory %q is not an absolute path; pass an absolute directory", dir)
 	}
-	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
-		return fmt.Errorf("the state directory %s is not a directory; remove what is there or give another path", dir)
+	if info, err := os.Lstat(dir); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("the state directory %s is a symbolic link; remove it or give another path", dir)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("the state directory %s is not a directory; remove what is there or give another path", dir)
+		}
 	}
 	// The directories MkdirAll will create, outermost first, so each is made owner-only once it exists.
 	var created []string
@@ -60,9 +65,12 @@ func ensureDir(dir string) error {
 			return err
 		}
 	}
-	info, err := os.Stat(dir)
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("cannot read the state directory %s: %v", dir, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("the state directory %s is a symbolic link; remove it or give another path", dir)
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("the state directory %s is not a directory; remove what is there or give another path", dir)
@@ -117,7 +125,7 @@ func writeRecord(dir, path, text string, writing func()) error {
 	if err := os.Remove(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("cannot remove %s, left by an earlier start: %v", temp, err)
 	}
-	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollowFlag, 0o600)
 	if err != nil {
 		return fmt.Errorf("cannot write %s: %v; the state directory must be writable by this user", temp, err)
 	}

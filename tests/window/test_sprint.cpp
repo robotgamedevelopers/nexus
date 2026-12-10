@@ -143,6 +143,13 @@ void onlyWebLinksOpen() {
     CHECK(!webLink("javascript:void(0)"));
     CHECK(!webLink("//example.test/"));
     CHECK(!webLink(" https://example.test/"));
+    CHECK(!webLink("https://example.test/a b"));
+    CHECK(!webLink("https://example.test/a\"--gpu-launcher=calc"));
+    CHECK(!webLink("https://example.test/a\\b"));
+    CHECK(!webLink("https://example.test/<x>"));
+    CHECK(!webLink("https://example.test/\t"));
+    CHECK(!webLink("https://example.test/\x7f"));
+    CHECK(webLink("https://ja.wikipedia.org/wiki/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e"));
     CHECK(!webLink(""));
 }
 

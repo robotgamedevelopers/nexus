@@ -206,4 +206,20 @@ std::vector<Act> VoiceTurn::setReply(Reply reply) {
     return {{Act::Kind::StopSpeaking}};
 }
 
+std::vector<Act> VoiceTurn::silence() {
+    std::vector<Act> acts;
+    if (phase_ == Phase::Listening || phase_ == Phase::Finishing)
+        acts.push_back({Act::Kind::StopListening});
+    if (phase_ == Phase::Listening || phase_ == Phase::Finishing || phase_ == Phase::Asking) {
+        phase_ = Phase::Idle;
+        heard_.clear();
+    }
+    queue_.clear();
+    if (speaking_) {
+        speaking_ = false;
+        acts.push_back({Act::Kind::StopSpeaking});
+    }
+    return acts;
+}
+
 } // namespace nexus::voice

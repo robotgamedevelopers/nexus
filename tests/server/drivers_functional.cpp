@@ -55,8 +55,10 @@
 #include <string>
 #include <vector>
 
+#include "../image_fixtures.h"
 #include "leak_scan.h"
 #include "server/drivers.h"
+#include "server/reply_image.h"
 #include "server/durable.h"
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
@@ -102,6 +104,13 @@ bool has(const std::string& text, const std::string& part) {
 // Any of `lines` holds `part`.
 bool has(const std::vector<std::string>& lines, const std::string& part) {
     return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return has(l, part); });
+}
+
+// A delivery notice of the kind builds 1.0.54 and before wrote before a reply that reached the server while the person's
+// latest message was unconfirmed (Glenn, 2026-12-07: "I don't want to see this"): none is ever in a transcript.
+bool deliveryNotice(const std::vector<std::string>& lines) {
+    return has(lines, "awaiting confirmation") || has(lines, "began before your message") ||
+           has(lines, "before delivery of your latest message");
 }
 
 void writeFile(const std::string& path, const std::string& text) {
@@ -478,8 +487,8 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
         "send\nemit {\"kind\":\"text\",\"delta\":\"Reading the CLA\"}\nawait-steer\n"
-        "emit {\"kind\":\"text\",\"delta\":\"Skipping it.\"}\nawait-steer\n"
-        "emit {\"kind\":\"text\",\"delta\":\"Done.\"}\nemit {\"kind\":\"text-end\"}\nboundary\n"
+        "emit {\"kind\":\"text\",\"delta\":\"The CLA says…\"}\nawait-steer\n"
+        "boundary\nemit {\"kind\":\"text\",\"delta\":\"Skipping it now.\"}\nemit {\"kind\":\"text-end\"}\nboundary\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
     Model live({{"ada", "m"}});
@@ -504,10 +513,13 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) == std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA."}));
     writeState(s, "steer_2_taken_in");
-    CHECK(s.serveUntil([&] { return s.sup().gathered() == "Skipping it."; }, 10));
+    // The fake received the steer but the model has not reached its tool boundary: the text after it streams as the
+    // AI's reply, with no notice of the server's own before it (Glenn, 2026-12-07, of "This reply arrived while your
+    // latest message was still awaiting confirmation.": "I don't want to see this").
+    CHECK(s.serveUntil([&] { return s.sup().gathered() == "The CLA says…"; }, 10));
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) ==
-           std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA.", "F Skipping it. (growing)"}));
+           std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA.", "F The CLA says… (growing)"}));
     writeState(s, "steer_3_after");
     // Another AI's message over the bus, taken into the turn the same way, stands below the reply so far too.
     std::string why;
@@ -517,8 +529,8 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
         CHECK(false);
     }
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
-    const std::vector<std::string> expect = {"P go", "F Reading the CLA", "P Ignore the CLA.", "F Skipping it.",
-                                             "N bea\nand the licence", "F Done."};
+    const std::vector<std::string> expect = {"P go", "F Reading the CLA", "P Ignore the CLA.", "F The CLA says…",
+                                             "N bea\nand the licence", "F Skipping it now."};
     if (s.transcript() != expect) dump(s);
     CHECK(s.transcript() == expect);
     liveMirror.apply(live, s.hub->state());
@@ -532,6 +544,7 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     sync::Mirror freshMirror;
     freshMirror.apply(fresh, s.hub->state());
     CHECK(drawn(fresh, freshMirror) == expect);
+    CHECK(!deliveryNotice(s.transcript()) && !deliveryNotice(drawn(fresh, freshMirror)));
     CHECK(s.driver().waiting.empty());
 }
 
@@ -914,6 +927,45 @@ void primaryRoute(Server& s, const std::string& dir, const std::string& fake) {
           retained->transcript.back()->kind == EntryKind::Notice);
 }
 
+// The installing AI made admin by setup (the drivers file's primary-admin, docs/setup.md "Admin or sandboxed"): the
+// primary conversation's driver starts with --no-sandbox and no limit, on a subscription account (an API-billed one is
+// never admin: setup_unit_admin). ais.json gains no AI for it.
+void primaryAdmin(Server& s, const std::string& dir, const std::string& fake) {
+    const std::string workspace = dir + "/installer-workspace";
+    std::filesystem::create_directory(workspace);
+    const std::string script = dir + "/primary.script";
+    writeFile(script, "record " + dir + "/starts.log\n" + kHello +
+        "send\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nexit 0\n");
+    std::ostringstream text;
+    text << "primary-driver codex [" << std::quoted(fake) << ",\"--script\"," << std::quoted(script) << "]\n"
+         << "primary codex personal " << workspace << "\nprimary-admin\n";
+    writeFile(dir + "/drivers", text.str());
+    const DriverTable table = parseDriverTable(text.str(), dir);
+    CHECK(table.errors.empty() && table.primary && table.primary->admin);
+    if (!table.primary) return;
+
+    auto registry = adaRegistry();
+    registry.accounts.push_back({"personal", "codex"});
+    CHECK(s.hub->useAccounts(registry, nullptr).empty());
+    s.hub->reportSignedIn("personal", true);
+    const sync::SessionInfo binding{std::string(kPrimaryChat), "codex", "personal", {}, {}, table.primary->instance()};
+    std::string why;
+    CHECK(s.hub->ensurePrimary(binding, &why));
+    const auto id = s.hub->primarySession();
+    CHECK(id.has_value());
+    if (!id) return;
+    sync::Action a = s.action(sync::ActionKind::Send, "first");
+    a.session = *id;
+    CHECK(s.hub->apply(a));
+    CHECK(s.serveUntil([&] {
+        return s.drivers->pid(*id) < 0 && s.store.find(*id)->driver.nextTurn == 2;
+    }, 10));
+    const std::string starts = readFile(dir + "/starts.log");
+    CHECK(has(starts, "cwd=" + workspace + "\n"));
+    CHECK(has(starts, "sandbox=none\n") && !has(starts, "limit="));
+    CHECK(s.hub->accounts()->aiNamed(kPrimaryChat) == nullptr);
+}
+
 // The session id a driver reports is the next start's --resume, and the directory is its --cwd.
 void resume(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "record " + dir + "/starts.log\n" + kHello + "send\nemit {\"kind\":\"session\",\"id\":\"s-9\"}\n"
@@ -978,6 +1030,21 @@ void held(Server& s, const std::string& dir, const std::string& fake) {
 }
 
 void account(Server& s, const std::string& dir, const std::string& fake) {
+    // A picker for another account on the same harness must never reuse the first account's answer.
+    const std::string root = dir + "/catalogs";
+    std::filesystem::create_directories(root + "/accounts/work");
+    const std::string work = R"({"models":{"work-only":[]},"account":"work"})";
+    const std::string play = R"({"models":{"play-only":[]},"account":"play"})";
+    writeFile(root + "/accounts/work/sample.json", work);
+    writeFile(root + "/sample.json", play);
+    sync::SessionInfo picker;
+    picker.harness = "sample";
+    picker.account = "work";
+    CHECK(s.drivers->catalog(picker) == work);
+    picker.account = "play";
+    CHECK(s.drivers->catalog(picker) == play);
+    picker.account = "other";
+    CHECK(s.drivers->catalog(picker).empty());
     // each start runs the script from the top: the first answers with text until stopped, the second at once
     setUp(dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/starts.log\n" + kHello +
         "send\non-start 1 emit {\"kind\":\"session\",\"id\":\"s-1\"}\n"
@@ -1218,6 +1285,8 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     setUpAccounts(s, dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Thanks.\"}\n"
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\n" + limit + "send\n" + limit +
         "send\nemit {\"kind\":\"text\",\"delta\":\"Back at it.\"}\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\n" + limit +
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Recovered.\"}\nemit {\"kind\":\"text-end\"}\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nhang\n");
     s.hub->reportSignedIn("a1", true);
     CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
@@ -1251,6 +1320,50 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.activity() != sync::Activity::Down);
     CHECK(s.transcript().back() == "F Back at it.");
     writeState(s, "credits_back");
+    // Sibling session sharing the same account `a1`: when both sessions hit `a1`'s limit and one session answers,
+    // the sibling session clears `Out of credits` and lifts its credit hold in the same pass without needing its own
+    // prompt.
+    {
+        sync::Action create;
+        create.kind = sync::ActionKind::Create;
+        create.aiName = "ada";
+        CHECK(s.hub->apply(create));
+        sync::SessionId kSibling = 0;
+        for (const auto& sv : s.hub->state().sessions())
+            if (sv->id != kAda && sv->info.aiName == "ada") kSibling = sv->id;
+        CHECK(kSibling != 0);
+        sync::Action pinSibling;
+        pinSibling.kind = sync::ActionKind::SetAccount;
+        pinSibling.session = kSibling;
+        pinSibling.text = "a1";
+        CHECK(s.hub->apply(pinSibling));
+        const auto creditsOf = [&](sync::SessionId id) {
+            const sync::SessionView* v = s.hub->state().find(id);
+            return v != nullptr ? v->credits : sync::Credits{};
+        };
+        const auto siblingIdle = [&] {
+            const sync::SessionView* v = s.hub->state().find(kSibling);
+            return v != nullptr && v->activity == sync::Activity::Idle;
+        };
+        sync::Action sib1;
+        sib1.kind = sync::ActionKind::Send;
+        sib1.session = kSibling;
+        sib1.text = "sib hello";
+        CHECK(s.hub->apply(sib1));
+        CHECK(s.serveUntil([&] { return siblingIdle() && s.hub->state().find(kSibling)->entries.size() >= 2; }, 10));
+        sync::Action sib2;
+        sib2.kind = sync::ActionKind::Send;
+        sib2.session = kSibling;
+        sib2.text = "sib hits limit";
+        CHECK(s.hub->apply(sib2));
+        CHECK(s.serveUntil([&] { return siblingIdle() && creditsOf(kSibling).out; }, 10));
+        s.send("ada hits limit too");
+        CHECK(s.serveUntil([&] { return creditsOf(kAda).out && idle(s); }, 10));
+        CHECK(creditsOf(kSibling).out && creditsOf(kAda).out);
+        s.send("ada answers now");
+        CHECK(s.serveUntil([&] { return idle(s) && !creditsOf(kAda).out; }, 10));
+        CHECK(!creditsOf(kSibling).out);
+    }
     if (failures != 0) dump(s);
 }
 
@@ -1364,7 +1477,8 @@ std::string noAutoSwitchBundle(const std::string& dir) {
     std::string sources;
     for (const std::string name : {"server.star", "server/conversation.star", "server/sessions.star",
                                    "server/wall.star", "server/fleet.star", "server/github.star",
-                                   "server/credentials.star", "server/housekeeping.star"})
+                                   "server/credentials_services.star", "server/credentials.star",
+                                   "server/housekeeping.star"})
         sources += std::string(sources.empty() ? "" : ",") + json(name) + ":" + json(readFile(rules + name));
     std::string config = readFile(rules + "config.json");
     const auto brace = config.find('{');
@@ -1508,6 +1622,42 @@ void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool 
     CHECK(s.store.find(kAda)->info.model == "sonnet" && s.sup().model() == "sonnet");
     const auto after = s.transcript();
     CHECK(std::count(after.begin(), after.end(), "F Third.") == 1);
+}
+
+// The usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."), end to end per
+// harness: ada's driver (the fake driver speaking as `harness`) reports its account's usage windows in a turn, as that
+// harness's driver does (Quota lines), and the person's /usage in the session is answered with exactly the locked card:
+// "Usage x% used" on every harness, Claude's "Weekly x% used" and its Fable line only when supplied. With no window
+// reported, nothing is drawn and the server log says so. `quota` is the driver's lines; `card` the lines drawn.
+void usageCard(Server& s, const std::string& dir, const std::string& fake, const std::string& harness,
+               const std::string& quota, const std::string& card) {
+    std::vector<std::string> quiet;
+    s.hub->quietLogWith([&](const std::string& line) { quiet.push_back(line); });
+    setUpAccounts(s, dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"" + harness + "\",\"features\":[\"limit\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"pro\"}\n"
+        "send\n" + quota + "emit {\"kind\":\"text\",\"delta\":\"Done.\"}\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n", harness);
+    s.hub->reportSignedIn("a1", true);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
+    s.send("hello");
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 2; }, 10));
+    const std::size_t before = s.store.find(kAda)->transcript.size();
+    s.send("/usage");
+    s.serveUntil([] { return false; }, 0.2);
+    const auto& transcript = s.store.find(kAda)->transcript;
+    if (card.empty()) {
+        CHECK(transcript.size() == before);
+        CHECK(std::any_of(quiet.begin(), quiet.end(), [](const std::string& line) {
+            return has(line, "/usage: no usage percentage known, nothing shown"); }));
+    } else {
+        CHECK(transcript.size() == before + 1);
+        const std::string drawn = transcript.back()->text;
+        if (drawn != "**Usage**\n" + card)
+            std::fprintf(stderr, "  %s: /usage drew [%s], want [**Usage**\n%s]. LOCKED: AGENTS.md \"The usage card\" (owner, "
+                         "2026-12-08: \"never change this again.\")\n", harness.c_str(), drawn.c_str(), card.c_str());
+        CHECK(drawn == "**Usage**\n" + card && transcript.back()->answer);
+    }
+    // Nothing went to the AI: /usage is nexus's own, answered in the session.
+    CHECK(s.driver().nextTurn == 2 && s.store.find(kAda)->queue.empty());
 }
 
 // A session on no account, whose AI's driver takes one: no driver starts, and the session is told how to link an
@@ -1975,8 +2125,23 @@ void instanceDir(Server& s, const std::string& dir, const std::string& fake) {
 // server does not hold or whose instance is on another machine.
 void imageScope(Server& s, const std::string& dir, const std::string& fake) {
     std::filesystem::create_directories(dir + "/checkout/bo");
+    const std::string staged = dir + "/checkout/incoming/generated/exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+    std::filesystem::create_directories(std::filesystem::path(staged).parent_path());
+    writeFile(staged, nexus::test::onePixelPng());
+    const std::string script = std::string(kHello) + "send\n"
+        "emit {\"kind\":\"text\",\"turn\":1,\"delta\":\"![a poster](" + staged + ")\"}\n"
+        "emit {\"kind\":\"text-end\",\"turn\":1}\n"
+        "emit {\"kind\":\"text\",\"turn\":1,\"delta\":\"Here is your poster.\"}\n"
+        "emit {\"kind\":\"text-end\",\"turn\":1}\n"
+        "emit {\"kind\":\"done\",\"turn\":1,\"outcome\":\"ok\"}\n";
     const accounts::Instance here{"here", "testhost", dir + "/checkout"};
-    setUpInstance(s, dir, fake, kHello, here);
+    setUpInstance(s, dir, fake, script, here);
+    s.send("draw");
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 2; }, 10));
+    const std::vector<std::string> expected = {"P draw", "F ![a poster](" + staged + ")", "F Here is your poster."};
+    const auto t = s.transcript();
+    CHECK(t.size() >= expected.size() && std::vector<std::string>(t.end() - 3, t.end()) == expected);
+
     accounts::Registry r = withInstance(here);
     r.ais.push_back({"bo", {"a1"}, "a1", {accounts::Instance{"b", "testhost", dir + "/checkout/bo"}}});
     r.keepsOut = {dir + "/checkout/private"};
@@ -1991,6 +2156,10 @@ void imageScope(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(denied(dir + "/checkout/bo") && denied(dir + "/checkout/private"));
     CHECK(denied(s.home + "/.ssh") && denied(s.home + "/.nexus") && denied(s.home + "/Library") &&
           denied(s.home + "/.config"));
+    std::string bytes;
+    ImageFacts facts;
+    CHECK(readReplyImage(scope, staged, &bytes, &facts, &why));
+    CHECK(bytes == nexus::test::onePixelPng() && facts.kind == ImageKind::Png);
     CHECK(!s.drivers->imageScope(99, &scope, &why) && has(why, "holds no session 99"));
     s.hub->useAccounts(withInstance({"here", "macbook", dir + "/checkout"}), nullptr);
     CHECK(!s.drivers->imageScope(kAda, &scope, &why) && has(why, "another machine"));
@@ -2489,15 +2658,19 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     stop3.kind = sync::ActionKind::Stop;
     stop3.session = kAda3;
     CHECK(apply(stop3));
+    const std::vector<std::string> adaReplies = {
+        "P a1", "F reply to a1", "P a2", "F reply to a2"
+    };
     CHECK(s.serveUntil([&] {
-        return transcriptOf(kAda).size() == 4 && activity(kAda) == sync::Activity::Idle &&
+        return transcriptOf(kAda).size() == adaReplies.size() && activity(kAda) == sync::Activity::Idle &&
                activity(kAda3) == sync::Activity::Idle && transcriptOf(kAda3).size() >= 4;
     }, 10));
     receive();
     reconnect();     // and once more, with nothing new: nothing is shown again
 
     // The server: each prompt in the session it named, once; each reply after its own prompt; bob's error his alone.
-    CHECK((transcriptOf(kAda) == std::vector<std::string>{"P a1", "F reply to a1", "P a2", "F reply to a2"}));
+    CHECK(transcriptOf(kAda) == adaReplies);
+    CHECK(!deliveryNotice(transcriptOf(kAda)) && !deliveryNotice(transcriptOf(kAda3)));
     CHECK((transcriptOf(kBob) == std::vector<std::string>{"P b1"}));
     CHECK(activity(kBob) == sync::Activity::Down && activity(kAda) == sync::Activity::Idle &&
           activity(kAda3) == sync::Activity::Idle);
@@ -2580,6 +2753,32 @@ int main(int argc, char** argv) {
             if (failures != 0) {
                 dump(s);
             }
+        } else if (name == "image_scope") {
+            const std::string staged = dir + "/checkout/incoming/generated/exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+            {
+                Server s(dir);
+                imageScope(s, dir, fake);
+                s.end();
+                if (failures != 0) dump(s);
+            }
+            // Server restart / chat reopen: persisted Markdown image block and staged PNG remain readable.
+            Server s2(dir, false, false);
+            const accounts::Instance here{"here", "testhost", dir + "/checkout"};
+            accounts::Registry r = withInstance(here);
+            r.ais.push_back({"bo", {"a1"}, "a1", {accounts::Instance{"b", "testhost", dir + "/checkout/bo"}}});
+            r.keepsOut = {dir + "/checkout/private"};
+            s2.hub->useAccounts(r, nullptr);
+            const std::vector<std::string> expected = {"P draw", "F ![a poster](" + staged + ")", "F Here is your poster."};
+            const auto t2 = s2.transcript();
+            CHECK(t2.size() >= expected.size() && std::vector<std::string>(t2.end() - 3, t2.end()) == expected);
+            ImageScope scope2;
+            std::string why, bytes;
+            ImageFacts facts;
+            CHECK(s2.drivers->imageScope(kAda, &scope2, &why));
+            CHECK(readReplyImage(scope2, staged, &bytes, &facts, &why));
+            CHECK(bytes == nexus::test::onePixelPng() && facts.kind == ImageKind::Png);
+            s2.end();
+            if (failures != 0) dump(s2);
         } else if (name == "restart") {
 
             // The server dies mid-turn (its drivers killed, nothing ended in order) and starts again on the store.
@@ -2667,7 +2866,7 @@ int main(int argc, char** argv) {
             const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed}, {"isolation", isolation},
                 {"silent", silent}, {"turn_error", turnError}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
-                {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
+                {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"primary_admin", primaryAdmin}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
                 {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"steer_place", steerPlace}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},
@@ -2678,11 +2877,25 @@ int main(int argc, char** argv) {
                 {"fable_auto_opus", [](Server& s, const std::string& d, const std::string& f) { fableAuto(s, d, f, false); }},
                 {"fable_reading_opus", [](Server& s, const std::string& d, const std::string& f) { fableAuto(s, d, f, true); }},
                 {"limit_unsupported", limitUnsupported}, {"no_account", noAccount},
+                {"usage_card_claude", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "claude", "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":42}\n" "emit {\"kind\":\"quota\",\"minutes\":10080,\"model\":\"Fable\",\"used_percent\":74}\n" "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":8}\n", "Weekly 42% used\nFable 74% used"); }},
+                {"usage_card_claude_no_fable", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "claude", "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":63}\n" "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":12}\n", "Weekly 63% used"); }},
+                {"usage_card_codex", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "codex", "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":12}\n" "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":48}\n", "Usage 48% used"); }},
+                {"usage_card_antigravity", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "antigravity", "emit {\"kind\":\"quota\",\"minutes\":300,\"model\":\"gemini-4-carbon\",\"used_percent\":41}\n" "emit {\"kind\":\"quota\",\"minutes\":300,\"model\":\"claude-opus-5-5\",\"used_percent\":12}\n", "Usage 41% used"); }},
+                {"usage_card_grok", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "grok", "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":37}\n", "Usage 37% used"); }},
+                {"usage_card_muse", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "muse", "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":20}\n" "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":55}\n", "Usage 55% used"); }},
+                {"usage_card_unknown", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "grok", "", ""); }},
                 {"ai_removed", aiRemoved}, {"ai_back_limited", aiBackLimited},
                 {"ai_removed_starting", aiRemovedStarting}, {"ai_back_before_stop", aiBackBeforeStop},
                 {"ai_back_limited_queue", aiBackLimitedQueue}, {"ai_back_moved", aiBackMoved},
                 {"ai_back_account", aiBackAccount},
-                {"instance_dir", instanceDir}, {"image_scope", imageScope},
+                {"instance_dir", instanceDir},
                 {"instance_elsewhere", instanceElsewhere}, {"instance_moved", instanceMoved},
                 {"instance_removed", instanceRemoved}, {"instance_default", instanceDefault}, {"held", held}};
             auto it = std::find_if(cases.begin(), cases.end(), [&](const auto& c) { return c.first == name; });

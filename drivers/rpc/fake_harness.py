@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -51,11 +52,22 @@ elif mode == "muse":
     assert os.environ["TBH_CREDENTIAL_BACKEND"] == "file"
 elif mode == "antigravity":
     assert os.environ["TMPDIR"] == str(home / "tmp")
+# The sub-agent limit as the driver handed it (nexus_rpc.subagent_limit): each -c setting of it on the command line and
+# each variable of it in the environment, for a test to read.
+_limit_args = [part for i, part in enumerate(sys.argv[1:], 1)
+               if any(k in part for k in ("max_concurrent_threads_per_session", "execution_capacity"))
+               or (part == "-c" and i + 1 < len(sys.argv)
+                   and any(k in sys.argv[i + 1] for k in ("max_concurrent_threads_per_session", "execution_capacity")))]
+(home / "subagent-limit.json").write_text(json.dumps({
+    "args": _limit_args, "env": {k: v for k, v in os.environ.items() if k.endswith("MAX_CONCURRENT_SUBAGENTS")}}))
 session = "provider-session" if home.name == "sample" else "provider-second-session"
 pending = []
 held = None         # a steered turn's end, until its steers came (turn/steer)
 steers_left, refuse = 0, False
 acp_held = None     # the id of an ACP prompt held open until its steers came
+agy_lock = threading.Lock()
+agy_generating_id = None
+agy_cancelled = set()
 session_open = False
 began = False      # this process began the conversation, and no prompt has gone to it yet
 bad = (home / "signed-out").exists()
@@ -76,8 +88,46 @@ def check_context(instructions):
     assert "https://github.com/mas-bandwidth/nova and its docs/SEED-CORE.md" in instructions
 
 
+def write_out(obj):
+    with agy_lock:
+        print(json.dumps(obj), flush=True)
+
+
 def event(method, **params):
-    print(json.dumps({"method": method, "params": params}), flush=True)
+    write_out({"method": method, "params": params})
+
+
+def agy_async_step(req_id, label, delay_s, finish_when_done):
+    global agy_generating_id, acp_held
+    step_s = max(delay_s / 3.0, 0.01)
+    event("session/update", sessionId=session,
+          update={"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": f"think:{label}"}})
+    time.sleep(step_s)
+    with agy_lock:
+        if req_id in agy_cancelled:
+            return
+    tc_id = f"parent-tc-{req_id}"
+    event("session/update", sessionId=session,
+          update={"sessionUpdate": "tool_call", "toolCallId": tc_id, "name": "nexus_bus_send", "status": "in_progress"})
+    time.sleep(step_s)
+    with agy_lock:
+        if req_id in agy_cancelled:
+            return
+    event("session/update", sessionId=session,
+          update={"sessionUpdate": "tool_call_update", "toolCallId": tc_id, "name": "nexus_bus_send", "status": "completed"})
+    time.sleep(step_s)
+    with agy_lock:
+        if req_id in agy_cancelled:
+            return
+        print(json.dumps({"method": "session/update", "params": {
+            "sessionId": session,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ack:{label}\n"}},
+        }}), flush=True)
+        if agy_generating_id == req_id:
+            agy_generating_id = None
+        if finish_when_done and acp_held == req_id:
+            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            acp_held = None
 
 
 # Antigravity's ACP lists the effort levels of the session's current model only.
@@ -324,6 +374,8 @@ for line in sys.stdin:
         assert p["sessionId"] == session and isinstance(p["commandId"], str) and isinstance(p["reason"], str)
         with open(home / "closed.jsonl", "a") as f:
             f.write(json.dumps(p["subagentId"]) + "\n")
+        with open(home / "close-reasons.jsonl", "a") as f:
+            f.write(json.dumps(p["reason"]) + "\n")
         result = {"commandId": p["commandId"], "status": "accepted"}
     elif m == "mcpServer/reconnect" and mode == "muse":
         # The driver's answer to a forfeit (tool_link): recorded for the test; refused while reconnect-refuse exists.
@@ -335,7 +387,16 @@ for line in sys.stdin:
                   flush=True)
             continue
         result = {"reconnected": True}
-    elif m == "session/set_model" or m == "session/setModel":
+    elif m == "session/setModel":
+        # Muse takes a WireModelTarget struct ({"modelId", ...}, schema ModelSelection), never a bare string: 1.4.7 and
+        # 1.4.25 both refuse one with -32602 (probed 2026-12-08, Aurora down on muse-spark-1.3).
+        if not isinstance(p.get("model"), dict) or not isinstance(p["model"].get("modelId"), str):
+            print(json.dumps({"id": msg["id"], "error": {"code": -32602, "message": "Invalid params: session/setModel "
+                  f"invalid params: invalid type: {json.dumps(p.get('model'))}, expected struct WireModelTarget"}}),
+                  flush=True)
+            continue
+        chose(p["model"]["modelId"])
+    elif m == "session/set_model":
         chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
         # Into the running prompt, recorded for the test: Grok's interject answers at once
@@ -343,20 +404,44 @@ for line in sys.stdin:
         # on in this one, which it answers when that turn ends
         # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). The held prompt ends once the expected steers came.
         assert p["sessionId"] == session
-        said = p["text"] if m == "_x.ai/interject" else [x["text"] for x in p["prompt"]]
+        said = p["text"] if m == "_x.ai/interject" else [x["text"] for x in p["prompt"] if x.get("type") == "text"]
+        if m == "session/prompt":
+            imgs = [f"{x.get('mimeType')};{x.get('data')}" for x in p["prompt"] if x.get("type") == "image"]
+            if imgs:
+                with open(home / "steered-images.jsonl", "a") as f:
+                    f.write(json.dumps(imgs) + "\n")
+        if m == "session/prompt" and mode == "antigravity" and (home / "agy-inflight-ms").exists():
+            delay_s = int((home / "agy-inflight-ms").read_text()) / 1000.0
+            with agy_lock:
+                if agy_generating_id is not None:
+                    agy_cancelled.add(agy_generating_id)
+                    with open(home / "preempted.jsonl", "a") as pf:
+                        pf.write(json.dumps(agy_generating_id) + "\n")
+                    print(json.dumps({"id": agy_generating_id,
+                                      "error": {"code": -32603, "message": "prompt cancelled mid-flight"}}), flush=True)
+                else:
+                    print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+                with open(home / "steered.jsonl", "a") as f:
+                    f.write(json.dumps(said) + "\n")
+                acp_held = msg["id"]
+                agy_generating_id = msg["id"]
+                steers_left -= 1
+                done_after = steers_left <= 0
+            threading.Thread(target=agy_async_step, args=(msg["id"], said[0], delay_s, done_after), daemon=True).start()
+            continue
         with open(home / "steered.jsonl", "a") as f:
             f.write(json.dumps(said) + "\n")
         if m == "_x.ai/interject":
             assert mode == "grok" and isinstance(p["interjectionId"], str)
-            print(json.dumps({"id": msg["id"], "result": {"result": {"status": "queued"}}}), flush=True)
+            write_out({"id": msg["id"], "result": {"result": {"status": "queued"}}})
         else:
-            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            write_out({"id": acp_held, "result": {"stopReason": "end_turn"}})
             acp_held = msg["id"]
         steers_left -= 1
         if steers_left == 0:
             event("session/update", sessionId=session,
                   update={"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Steered ✅"}})
-            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            write_out({"id": acp_held, "result": {"stopReason": "end_turn"}})
             acp_held = None
         continue
     elif m == "turn/steer" and mode in {"codex", "muse"}:
@@ -365,7 +450,7 @@ for line in sys.stdin:
         assert p["expectedTurnId"] == "t" and p.get("threadId" if mode == "codex" else "sessionId") == session
         assert held is not None
         with open(home / "steered.jsonl", "a") as f:
-            f.write(json.dumps([x["text"] for x in p["input"]]) + "\n")
+            f.write(json.dumps([x["text"] for x in p["input"] if x.get("type") == "text"]) + "\n")
         steers_left -= 1
         if steers_left == 0:
             pending, held = held, None
@@ -396,6 +481,9 @@ for line in sys.stdin:
             began = False
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
+        if prompt.startswith("(nexus: if Antigravity told you"):
+            # The driver's note on agy's restart notice (backends.reload_note), ahead of the server's prompt.
+            prompt = prompt.split("\n\n", 1)[1]
         assert prompt in ("Example?", "hold", "hold-tool", "steer-wait", "steer-refuse") or (home / "any-prompt").exists()
         prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.
@@ -433,8 +521,15 @@ for line in sys.stdin:
                 scripted = home / "acp-events.json"
                 for e in json.loads(scripted.read_text()) if scripted.exists() else []:
                     event(e["method"], **e["params"])
-                acp_held = msg["id"]
                 steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
+                if mode == "antigravity" and (home / "agy-inflight-ms").exists():
+                    delay_s = int((home / "agy-inflight-ms").read_text()) / 1000.0
+                    with agy_lock:
+                        acp_held = msg["id"]
+                        agy_generating_id = msg["id"]
+                    threading.Thread(target=agy_async_step, args=(msg["id"], "P0", delay_s, False), daemon=True).start()
+                    continue
+                acp_held = msg["id"]
                 continue
             # A test's notifications for the prompt (a Grok turn's sub-agents, say), sent before its result.
             scripted = home / "acp-events.json"

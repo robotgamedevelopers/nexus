@@ -32,6 +32,11 @@ public:
     // Go back to the program in use before the last one adopted, when the window finds the new one's answer invalid:
     // a bad edit is refused whole and the last good program stays. False when there is none to go back to.
     bool reject();
+    // The window's verdict on the program in use: taken, or refused and why. Written beside its bundle as
+    // policy.verdict.json, with the bundle's stamp, so `nexus-policy apply client` tells whoever made the edit (the owner,
+    // 2026-12-04: "yes. if you can't update it, you fall back and try again."). Call it before reject(). Empty, or why
+    // the file could not be written; nothing when the program is the packaged rules.
+    std::string verdict(bool applied, const std::string& why);
 
     // Returns a JSON value, or an empty string and an actionable error on failure.
     std::string decide(const std::string& bundlePath, const char* event, const std::string& context, std::string& why);
@@ -80,6 +85,24 @@ struct HarnessUpdates {
 };
 HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& why);
 
+// /merge (docs/merge.md, sync/merge.h): the server policy's decide("merge"), config.json "merge". `ranking`, per
+// harness, its model patterns and effort levels, each lowest to highest (sync::merge::Ranking); a harness it does not
+// name has none, and a merge on it is refused. `inputBytes`, the most bytes of merged transcript the one summary pass
+// is given (cut from the oldest end), a whole number from 4096 to 900000 (under the driver protocol's line limit). A
+// policy that fails reads no rankings and the default budget, and says why.
+struct MergeRanking {
+    std::vector<std::string> models;
+    std::vector<std::string> efforts;
+    std::vector<std::string> variants{};    // substrings that rank a model above its plain self ("[1m]"), lowest first
+    std::string defaultModel{};             // what a session with no model of its own runs, when the catalog does not say
+    std::string defaultEffort{};            // likewise its effort
+};
+struct MergeSettings {
+    std::map<std::string, MergeRanking> ranking;
+    std::uint64_t inputBytes = 480000;
+};
+MergeSettings mergeSettings(Host& host, const std::string& path, std::string& why);
+
 // An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
 // decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text
 // that joins the queued prompts (config.json take_queue_join, a blank line by default). True with `join` set: take the
@@ -124,7 +147,7 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 // anywhere but its server's builds and harness directories, or is ~/.config/nova-bus, in it or above it (nova-bus's mark there says its
 // caller is nexus-server). Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped = nullptr);
+    std::vector<std::string>* dropped = nullptr, bool forWrite = false);
 // The temporary directory of the AI working in `cwd`, inside `tmpRoot` (the server's TMPDIR, resolved): a directory of
 // its own, `nexus-ai-<cwd's name>-<8 hex of cwd>`, never /tmp, /private/tmp or the login's whole temporary directory,
 // which every process of the login writes and other AIs' and the person's files sit in (owner's security sweep,

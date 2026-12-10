@@ -154,13 +154,28 @@ public:
 using HandoverRun = std::function<int(const std::string& hash, bool allowSwap, bool interrupt,
                                       std::vector<std::string>* out, std::vector<std::string>* err)>;
 
-// One AI's readiness by the canary: its name, whether its driver of the build checked is ready, and why not.
+// One AI's readiness by the canary: its name, whether its driver of the build checked is ready, and why not; and,
+// when its check could not be run at all on that build (a verified Claude AI whose build's helper was refused:
+// server/ai_check.h canaryOfBuild), why, naming the build. Such an AI is not ready, and install names it in its
+// output ("not checked before on <build>", uncheckedLines), never drops it from the comparison silently.
 struct AIReady {
     std::string name;
     bool ready = false;
     std::string reason;
+    std::string unchecked{};
     bool operator==(const AIReady&) const = default;
 };
+
+// The lines install writes for the AIs a canary could not check on `build` (AIReady::unchecked), one per cause:
+// "canary: <ai>, <ai> not checked <when> on <build>: <why>"; none when every AI was checked. `when` is "before" for
+// the build that served before the install, "after" for the target.
+std::vector<std::string> uncheckedLines(const std::vector<AIReady>& ais, const std::string& build, const std::string& when);
+
+// The line install writes when the canary's pass on the build before found no AI ready, so nothing is compared and the
+// target cannot be refused by the canary (a 0-of-0 pass is said, never silent): "canary: no AI was ready before on
+// <build>, so nothing was compared: <ai>: <why>; ..." or, with none configured, "canary: no AI is configured on
+// <build>, so nothing was compared". Empty when an AI was ready before. The install's exit is unchanged by it.
+std::string nothingComparedLine(const std::vector<AIReady>& before, const std::string& build);
 
 // The canary's port: each AI's driver of the placed build (its hash) started fresh (from <dir>/builds/<build>/, never
 // a running driver), its tools listed and its health check passed, with no provider call; each AI's readiness in

@@ -12,7 +12,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
+import { busSendFailureText, busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
 import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
@@ -108,7 +108,30 @@ void test('each child agent carries its task\'s own description, for nexus_bus_s
     assert.ok(!said.flat().some((label) => label.includes('\n')));
 });
 
-void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
+void test('each agent carries the model it runs, for /agents: its Agent call\'s, then its own messages\'', async () => {
+    // The Agent call names a model (an alias): the child-agents line at its start says it; the agent's own first message
+    // (parent_tool_use_id) names the model it runs, which replaces it, once; a shell and an agent with neither say "".
+    // Claude Code reports no sub-agent's effort.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    host.harness.emit(toolUse(S, 'm1', 'Agent', { description: 'probe', prompt: 'x', model: 'sonnet' }),
+        { ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a1', tool_use_id: 'tool-m1', description: 'probe' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['sonnet']}]);
+    const own = { type: 'assistant', parent_tool_use_id: 'tool-m1', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
+        message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage;
+    host.harness.emit(own, own);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 1, labels: ['probe'], models: ['claude-sonnet-5-5']}]);
+    host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: 'a2', description: 'plain' } as const);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'),
+        [{kind: 'child-agents', count: 2, labels: ['probe', 'plain'], models: ['claude-sonnet-5-5', '']}]);
+});
+
+void test('a shell is labelled only by a description its call named, and at most 1024 labels go', async () => {
     // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
     const { host } = await started();
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
@@ -116,14 +139,29 @@ void test('a shell is labelled only by a description its call named, and at most
         tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
-    // Seventy agents: the count is seventy, the labels the first sixty-four.
+    // 1050 agents: the count stays 1050, and the labels and models carry the first 1024.
     const { host: many } = await started();
-    for (let i = 0; i < 70; i++)
+    for (let i = 0; i < 1050; i++)
         many.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
     await settle();
     const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
-    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 70);
-    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 64);
+    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 1050);
+    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 1024);
+});
+
+void test('with more than 64 agents, a sub-agent\'s model that changes no agent\'s line writes no child-agents line', async () => {
+    // The line goes only when what it says changes: it is compared over the same 1024 agents it carries.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    for (let i = 0; i < 65; i++)
+        host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
+    await settle();
+    assert.equal(host.take().filter((m) => m.kind === 'child-agents').length, 65);
+    // A message from a sub-agent no running task is linked to: the models of the 65 stay as they were.
+    host.harness.emit({ type: 'assistant', parent_tool_use_id: 'tool-none', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
+        message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), []);
 });
 
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
@@ -231,7 +269,10 @@ void test('wake: Claude Code 2.1.322 recorded end to end, a background agent fin
     await settle();
     host.harness.emit(...rec.slice(0, end));
     await settle();
-    assert.deepEqual(host.take().map((m) => m.kind), ['tool', 'child-agents', 'text', 'text-end', 'done']);
+    // The agent's start, then its first message, which names the model it runs (/agents).
+    const firstTurn = host.take();
+    assert.deepEqual(firstTurn.map((m) => m.kind), ['tool', 'child-agents', 'child-agents', 'text', 'text-end', 'done']);
+    assert.deepEqual(firstTurn[2], {kind: 'child-agents', count: 1, labels: ['wait a while'], models: ['claude-opus-5-5']});
     host.harness.emit(...rec.slice(end));
     await settle();
     const prompt = '1 sub-agent finished:\n- wait a while: done';
@@ -347,6 +388,30 @@ function errorOf(messages: DriverMessage[]): Extract<DriverMessage, { kind: 'err
     assert.ok(e !== undefined, `no error in ${JSON.stringify(messages)}`);
     return e;
 }
+
+void test('only a subscription session discovers models, before its first prompt', async () => {
+    for (const allowed of [false, true]) {
+        const host = new TestHost();
+        let discoveries = 0;
+        let release: () => void = () => undefined;
+        host.prepare = h => {
+            h.account = allowed ? kSubscription : { ...kSubscription, apiKeySource: 'ANTHROPIC_API_KEY' };
+            Object.assign(h, { refreshCatalog: () => {
+                discoveries++;
+                return new Promise<void>(resolve => { release = resolve; });
+            } });
+        };
+        const driver = new Driver(host, { account: 'main', cwd: '/work', settingSources: [] });
+        driver.start();
+        driver.feed(line({ kind: 'send', turn: 3, prompt: 'hello' }));
+        await settle();
+        assert.equal(discoveries, allowed ? 1 : 0);
+        assert.deepEqual(host.harness.prompts, []);
+        release();
+        await settle();
+        assert.deepEqual(host.harness.prompts, allowed ? ['hello'] : []);
+    }
+});
 
 void test('an API key is refused before any prompt reaches Claude', async () => {
     const host = await refusedAtStart({ ...kSubscription, apiKeySource: 'ANTHROPIC_API_KEY' });
@@ -507,6 +572,44 @@ void test('a --resume id Claude does not know: a notice, a new session, and the 
     await settle();
     assert.equal(host.harnesses.length, 2);
     assert.equal(host.harness.start.sessionId, 'session-1');
+    assert.equal(host.harness.start.resume, undefined);
+    const out = host.take();
+    const e = errorOf(out);
+    assert.equal(e.code, 'session-not-found');
+    assert.equal(e.turn, 5);
+    assert.deepEqual(out.slice(out.indexOf(e) + 1), [
+        { kind: 'credential', billing: 'subscription', plan: 'Claude Ultra' },
+        { kind: 'session', id: 'session-1' },
+    ]);
+    assert.deepEqual(host.harness.prompts, ['go on']);
+    host.harness.emit(...streamedText('session-1', 'm1', ['fresh']), result('session-1'));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['text', 'text-end', 'done']);
+    assert.equal(host.exitCode, undefined);
+});
+
+void test('a --resume id Claude does not know, found after the first send began on a query with mcpServerStatus: the turn goes on', async () => {
+    // The SDK's real query has mcpServerStatus, and its accountInfo can answer after the server's first send arrived:
+    // the start waited on the check with the old harness in hand, and its prompt goes into the new one all the same.
+    const host = new TestHost();
+    let lose: (() => void) | undefined;
+    host.prepare = (h) => {
+        Object.assign(h, {mcpServerStatus: () => Promise.resolve([{name: 'nexus', status: 'connected'}])});
+        if (h.start.resume !== undefined) {
+            const lost = new Error('Claude Code returned an error result: No conversation found with session ID: gone-1');
+            h.accountInfo = () => new Promise((_, reject) => { lose = () => { reject(lost); }; });
+        }
+    };
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-1', settingSources: [] });
+    driver.start();
+    driver.feed(line({ kind: 'send', turn: 5, prompt: 'go on' }));
+    await settle();
+    assert.equal(host.harnesses.length, 1);
+    assert.deepEqual(host.take(), [{ kind: 'hello', protocol: 1, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled', 'check'] }]);
+    assert.ok(lose !== undefined);
+    lose();
+    await settle();
+    assert.equal(host.harnesses.length, 2);
     assert.equal(host.harness.start.resume, undefined);
     const out = host.take();
     const e = errorOf(out);
@@ -1740,6 +1843,14 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
     assert.equal(legacyCalls.length, 1);
 });
 
+void test('transient legacy bus-send failures report sanitized diagnostics instead of blaming presence', () => {
+    const diag = busSendFailureText(1, null, 'secret=abc\nnova-bus send: redis connection refused\n');
+    assert.match(diag, /nova-bus send: redis connection refused/);
+    assert.ok(!diag.includes('abc'));
+    assert.match(busSendFailureText(null, 'SIGTERM', ''), /stopped by SIGTERM/);
+    assert.match(busSendFailureText(2, null, 'noise\n'), /transient failure/);
+});
+
 void test('nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave', async () => {
     const asked: string[] = [];
     const status = nativeBusStatus(q => {
@@ -1772,11 +1883,14 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
     assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
-    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy']);
+    // Both in one call (rough edge 14), each checked as it is alone.
+    assert.ok(!(await status.handler({...none, action: 'status', text: 'Reviewing PRs', taking: 'open'}, {})).isError);
+    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy', 'status open text Reviewing PRs']);
     for (const bad of [{...none, action: 'pending', name: 'ada'}, {...none, action: 'status'},
-        {...none, action: 'status', text: 'x', taking: 'open'}, {...none, action: 'who', text: 'x'}] as const)
+        {...none, action: 'status', text: ' ', taking: 'open'}, {...none, action: 'who', text: 'x'},
+        {...none, action: 'who', taking: 'open'}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
-    assert.equal(asked.length, 3);
+    assert.equal(asked.length, 4);
     assert.ok(status.description.includes('pips'));
 });
 
@@ -1869,4 +1983,135 @@ void test('nexus_own and nexus_duty check their fields before asking', async () 
     await duty.handler({state: 'available', until: undefined, note: undefined}, {});
     assert.deepEqual(asked, [{action: 'list', id: undefined, what: undefined, until: undefined, how_to_stop: undefined},
         {action: 'duty', state: 'available', until: undefined, note: undefined}]);
+});
+
+void test('nexus_health status meter tracks real Claude fixture shapes, sub-agents, process replacement, and lost resume reset', async () => {
+    const bgshell = readFileSync(join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures', 'claude-2.1.322-bgshell.jsonl'), 'utf8')
+        .trim().split('\n').map((l) => JSON.parse(l) as SDKMessage);
+    const { host, driver } = await started();
+    const health = host.harness.start.health;
+    assert.ok(health);
+
+    // 1. Before any usage event arrives.
+    assert.ok((await health()).endsWith('\nMeter: no usage reported yet.'));
+
+    // 2. Replay init, quota events, root assistant messages (with msg_id deduplication and sub-agent exclusion),
+    //    then result with multi-model modelUsage.
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Inspect usage' }));
+    await settle();
+    for (const msg of bgshell.slice(0, 6)) {
+        host.harness.emit({ ...(msg as unknown as Record<string, unknown>), session_id: S } as unknown as SDKMessage);
+    }
+    host.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.22 }));
+    host.harness.emit(rateLimit(S, { rateLimitType: 'seven_day', utilization: 0.39 }));
+    host.harness.emit(rateLimit(S, { rateLimitType: 'seven_day_fable', utilization: 0.18 }));
+    // Root assistant call (deduped by message.id) + sub-agent call (excluded from root context_used/live tokens).
+    host.harness.emit({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        session_id: S,
+        uuid: '00000000-0000-0000-0000-000000000101',
+        message: {
+            id: 'msg_live',
+            model: 'claude-opus-5-5',
+            content: [{ type: 'text', text: 'working' }],
+            usage: { input_tokens: 18000, output_tokens: 2000, cache_read_input_tokens: 120000, cache_creation_input_tokens: 4000 },
+        },
+    } as unknown as SDKMessage);
+    host.harness.emit({
+        type: 'assistant',
+        parent_tool_use_id: 'tool-sub',
+        session_id: S,
+        uuid: '00000000-0000-0000-0000-000000000102',
+        message: {
+            id: 'msg_sub',
+            model: 'claude-haiku-4-5',
+            content: [{ type: 'text', text: 'child' }],
+            usage: { input_tokens: 999999, output_tokens: 50000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+    } as unknown as SDKMessage);
+    await settle();
+    assert.ok((await health()).endsWith('\nMeter: context 144k; tokens 18k in (124k cached), 2k out; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.'));
+
+    // Result updates authoritative multi-model process totals, keeps primary model window (1M vs subagent 200k), and sets cost.
+    host.harness.emit({
+        ...(result(S, { cost: 0.42 }) as unknown as Record<string, unknown>),
+        modelUsage: {
+            'claude-opus-5-5': { inputTokens: 18000, outputTokens: 2000, cacheReadInputTokens: 120000, cacheCreationInputTokens: 4000, contextWindow: 1000000 },
+            'claude-haiku-4-5': { inputTokens: 1200, outputTokens: 300, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200000 },
+        },
+    } as unknown as SDKMessage);
+    await settle();
+    assert.ok((await health()).endsWith(
+        '\nMeter: context 144k/1M (14%); tokens 19.2k in (124k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.',
+    ));
+
+    // 3. Process replacement (newProcess on unrecoverable tool drop) folds prior process cost/tokens cleanly.
+    const replacedHost = new TestHost();
+    replacedHost.untraced = 'The model does not carry tool status or telemetry.';
+    let failTools = false;
+    let procCount = 0;
+    replacedHost.prepare = (h) => {
+        const idx = procCount++;
+        Object.assign(h, {
+            mcpServerStatus: () => Promise.resolve([{
+                name: 'nexus',
+                status: idx === 0 && failTools ? 'failed' : 'connected',
+                error: 'drop',
+            }]),
+        });
+    };
+    const replacedDriver = new Driver(replacedHost, { account: 'main', cwd: '/work', settingSources: [] });
+    replacedDriver.start();
+    await settle();
+    replacedDriver.feed(line({ kind: 'send', turn: 1, prompt: 'first proc' }));
+    await settle();
+    replacedHost.harness.emit(init(S));
+    replacedHost.harness.emit({
+        ...(result(S, { cost: 0.1 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    failTools = true;
+    replacedDriver.feed(line({ kind: 'send', turn: 2, prompt: 'second proc' }));
+    await settle();
+    assert.equal(replacedHost.harnesses.length, 2);
+    replacedHost.harness.emit(init(S));
+    replacedHost.harness.emit({
+        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 20, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    const replacedHealth = replacedHost.harness.start.health;
+    assert.ok(replacedHealth);
+    assert.ok((await replacedHealth()).endsWith('\nMeter: context window 1M; tokens 120 in, 60 out; cost $0.15.'));
+    replacedDriver.end();
+
+    // 4. Lost --resume id resets conversation meter while keeping quota.
+    const lost = new TestHost();
+    const lostDriver = new Driver(lost, { account: 'main', cwd: '/work', resume: 'gone-meter', settingSources: [] });
+    lostDriver.start();
+    await settle();
+    lost.take();
+    lostDriver.feed(line({ kind: 'send', turn: 1, prompt: 'warm' }));
+    await settle();
+    lost.harness.emit(init(S));
+    lost.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.25 }));
+    lost.harness.emit({
+        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    const lostHealthBefore = lost.harness.start.health;
+    assert.ok(lostHealthBefore);
+    assert.match(await lostHealthBefore(), /cost \$0\.05; quota 5h 75% left\.$/u);
+
+    lost.harness.finish(new Error('Claude Code returned an error result: No conversation found with session ID: gone-meter'));
+    await settle();
+    const lostHealthAfter = lost.harness.start.health;
+    assert.ok(lostHealthAfter);
+    assert.ok((await lostHealthAfter()).endsWith('\nMeter: quota 5h 75% left.'));
+
+    lostDriver.end();
+    driver.end();
 });

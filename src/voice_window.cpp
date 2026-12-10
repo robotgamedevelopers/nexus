@@ -32,9 +32,16 @@ VoiceWindow::~VoiceWindow() {
 }
 
 void VoiceWindow::silence() {
+    const bool wasListening = host_.turn().phase() == voice::Phase::Listening ||
+        host_.turn().phase() == voice::Phase::Finishing;
+    const bool wasSpeaking = host_.turn().speaking();
+    host_.silence();
+    dictating_ = false;
+    panel_.listening = false;
+    panel_.speaking = false;
     if (!speech_) return;
-    speech_->stopListening();
-    speech_->stopSpeaking();
+    if (!wasListening) speech_->stopListening();
+    if (!wasSpeaking) speech_->stopSpeaking();
 }
 
 void VoiceWindow::setSpeech(std::unique_ptr<voice::Speech> speech) {

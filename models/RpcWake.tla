@@ -18,7 +18,11 @@
 \* The server (src/server/supervisor.cpp, Supervisor::receive's Wake and Supervisor::stop) opens a turn for a wake at
 \* once, ahead of what waits, only with the driver up, no turn open and nothing waiting; any other wake crossed a send
 \* on the way and is dropped, the turn that send opened carrying the results. Its stop with no turn open goes to the
-\* driver only while it counts child agents. It writes one send per turn, after the open turn's done (rule 3).
+\* driver only while it counts child agents. It writes one send per turn, after the open turn's done (rule 3). Friend
+\* notes ready when a wake's turn opens ride on it (Supervisor::writeNext), and a wake's send takes no prompt, so that
+\* send goes plain, and the driver gives it what the wake held before its prompt; the prompt is the notes alone. Each
+\* send carries `r`, the agents whose results its prompt's own words give: none, for the server's sends. The server of
+\* 2026-12-05 to 12-08 kept the wake's words before the notes, which named those results again (WWakeRepeated).
 \*
 \* The lines go in order both ways (the pipes). The harness's notifications are read as they come (RpcChildAgents.tla
 \* models that queue and the count's arithmetic; here the driver's count is its set of running agents).
@@ -76,7 +80,7 @@ Init ==
 Count(n) == [k |-> "count", n |-> n]
 Done == [k |-> "done", n |-> 0]
 WakeLine == [k |-> "wake", n |-> 0]
-SendLine(w) == [k |-> "send", w |-> w]
+SendLine(w, r) == [k |-> "send", w |-> w, r |-> r]
 StopLine == [k |-> "stop", w |-> FALSE]
 
 \* The count's line, when its number changes (Turn.child_agents).
@@ -170,7 +174,7 @@ HostCloses(say) ==
     /\ UNCHANGED <<up, gave, lost, spawned, sq, sOpen, sCount, sBusy, prompts, waiting, stops>>
 
 \* The driver reads the server's next line (serve). A send on a kept host renews the turn on it and gives the AI the
-\* results it holds; on none it starts a host. A stop ends the open turn, or, with none open, the kept host.
+\* results it holds, and its prompt gives those its words name (r); on none it starts a host. A stop ends the open turn, or, with none open, the kept host.
 DRead(say) ==
     /\ up /\ sq # <<>>
     /\ sq' = Tail(sq)
@@ -178,7 +182,7 @@ DRead(say) ==
        IF m.k = "send" THEN
           /\ d # "turn"         \* serve refuses a send while a turn is open (OneTurn says it never comes)
           /\ d' = "turn"
-          /\ gave' = [a \in Agents |-> IF a \in pend THEN gave[a] + 1 ELSE gave[a]]
+          /\ gave' = [a \in Agents |-> gave[a] + (IF a \in pend THEN 1 ELSE 0) + (IF a \in m.r THEN 1 ELSE 0)]
           /\ pend' = {}
           /\ UNCHANGED <<run, cut, children, dq, busy>>
        ELSE IF d = "none" THEN UNCHANGED <<d, run, pend, gave, cut, children, dq, busy>>
@@ -204,7 +208,7 @@ Type ==
 \* The server writes the waiting prompt to an idle driver (Supervisor::writeNext).
 Write ==
     /\ up /\ ~sOpen /\ waiting = 1
-    /\ sOpen' = TRUE /\ waiting' = 0 /\ sq' = Append(sq, SendLine(FALSE))
+    /\ sOpen' = TRUE /\ waiting' = 0 /\ sq' = Append(sq, SendLine(FALSE, {}))
     /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, dq, sCount, busy, sBusy, prompts, stops>>
 
 \* The person's stop: of the open turn, or, with none open, of the last while the driver counts child agents or says
@@ -222,8 +226,14 @@ Takes(mode) ==
       [] mode = "always" -> up
       [] OTHER           -> FALSE
 
-\* The server reads the driver's next line; a wake it takes opens the next turn at once.
-SReadWith(mode) ==
+\* What the prompt of a wake's turn that carries notes says of the results. "fixed": nothing, the notes alone.
+\* "repeat": the wake's own words before the notes, naming the results the wake held (pend, unchanged while the driver
+\* is woke: the server of 2026-12-05 to 12-08).
+Words(words) == IF words = "repeat" THEN pend ELSE {}
+
+\* The server reads the driver's next line; a wake it takes opens the next turn at once, a wake's send, or, with friend
+\* notes ready (notes), a plain one.
+SReadNotes(mode, words, notes) ==
     /\ dq # <<>>
     /\ dq' = Tail(dq)
     /\ LET m == Head(dq) IN
@@ -231,9 +241,15 @@ SReadWith(mode) ==
          [] m.k = "busy"  -> sBusy' = (m.n = 1) /\ UNCHANGED <<sOpen, sCount, sq>>
          [] m.k = "done"  -> sOpen' = FALSE /\ UNCHANGED <<sCount, sq, sBusy>>
          [] OTHER         -> IF Takes(mode)
-                             THEN sOpen' = TRUE /\ sq' = Append(sq, SendLine(TRUE)) /\ UNCHANGED <<sCount, sBusy>>
+                             THEN /\ sOpen' = TRUE /\ UNCHANGED <<sCount, sBusy>>
+                                  /\ sq' = Append(sq, IF notes THEN SendLine(FALSE, Words(words))
+                                                            ELSE SendLine(TRUE, {}))
                              ELSE UNCHANGED <<sOpen, sCount, sq, sBusy>>
     /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, busy, prompts, waiting, stops>>
+
+SReadAll(mode, words) == \E notes \in BOOLEAN : SReadNotes(mode, words, notes)
+
+SReadWith(mode) == SReadAll(mode, "fixed")
 
 \* The server sees the driver's exit, once it has read what it wrote: the open turn is cut, the count reset, and the
 \* driver started again.
@@ -242,10 +258,12 @@ Restart ==
     /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE /\ sq' = <<>>
     /\ UNCHANGED <<d, run, pend, gave, cut, lost, spawned, children, dq, busy, prompts, waiting, stops>>
 
-NextAll(keep, take, say) ==
+NextFull(keep, take, say, words) ==
     \/ \E a \in Agents : Spawn(a) \/ Finish(a) \/ Interrupted(a)
     \/ Taken \/ TurnEndWith(keep, say) \/ TurnFail(say) \/ Wake \/ Timeout(say) \/ HostCloses(say) \/ DRead(say)
-    \/ Crash \/ Type \/ Write \/ Stop \/ SReadWith(take) \/ Restart
+    \/ Crash \/ Type \/ Write \/ Stop \/ SReadAll(take, words) \/ Restart
+
+NextAll(keep, take, say) == NextFull(keep, take, say, "fixed")
 
 FairAll(keep, take, say) ==
     /\ WF_vars(TurnEndWith(keep, say)) /\ WF_vars(Wake) /\ WF_vars(DRead(say)) /\ WF_vars(SReadWith(take))
@@ -320,4 +338,7 @@ NeverTakenSpec == Init /\ [][NextWith("fixed", "never")]_vars /\ FairWith("fixed
 IntoTurnSpec == Init /\ [][NextWith("fixed", "always")]_vars /\ FairWith("fixed", "always")
 \* The driver before the busy line: a kept host goes unsaid, and the AI shows grey while it runs (GreyMeansStopped).
 NoBusySpec == Init /\ [][NextAll("fixed", "idle", "never")]_vars /\ FairAll("fixed", "idle", "never")
+\* The server of 2026-12-05 to 12-08: a wake's turn with friend notes kept the wake's words before them, so the AI was
+\* given each result twice, by the driver and by the prompt (GivenOnce).
+RepeatedSpec == Init /\ [][NextFull("fixed", "idle", "fixed", "repeat")]_vars
 =============================================================================

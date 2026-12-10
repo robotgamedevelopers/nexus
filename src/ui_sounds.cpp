@@ -16,7 +16,8 @@ void UiSounds::keep(const std::string& home, const std::string& server) {
     server_ = server;
     std::string defaults, sessions, error;
     if (!fileTabOrderStore(home + "/quiet.txt").read(&defaults, &error)) defaults.clear();
-    store_ = fileTabOrderStore(home + "/session-quiet.txt");
+    if (!writer_) writer_ = std::make_unique<StoreWriter>();
+    store_ = writer_->wrap(fileTabOrderStore(home + "/session-quiet.txt"));
     if (!store_.read(&sessions, &error)) sessions.clear();
     choices_.load(defaults, sessions);
     kept_ = true;

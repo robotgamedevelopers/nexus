@@ -5,10 +5,9 @@ from pathlib import Path
 
 from unittest import mock
 
-TMP = str(Path("/tmp").resolve())
 
-from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, guarded, login_path, permission, room_setup,
-                                     shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
+from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, developer_bin, github_route, guarded, login_path, permission,
+                                     room_setup, shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
 
 def _layout(tmp):
@@ -72,10 +71,43 @@ class RoomEnvironment(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": str(home)}):
                 setup = room_setup([], home / ".nexus/account", route, path=f"{home}/link/bin:/usr/bin")
                 plain = room_setup([], None, None, path="/usr/bin", reserve=lambda: None)
-            self.assertEqual(setup["path"], f"{sdk}/bin:/usr/bin")
+            self.assertEqual(setup["path"], developer_bin(f"{sdk}/bin:/usr/bin"))
             self.assertEqual(setup["reads"], [sdk / "bin", sdk / "dotnet1", sdk / "go1", gh])
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
-            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None, "writes": []})
+            self.assertEqual(plain, {"path": developer_bin("/usr/bin"), "reads": [], "env": {}, "reserve": None,
+                                     "writes": []})
+
+    def test_the_developer_directorys_bin_goes_just_before_usr_bin_on_a_mac(self):
+        # Stella, 2026-12-08: python3 in the default shell printed xcodebuild's FSEvents and DARWIN_USER_CACHE_DIR
+        # warnings before the script ran. /usr/bin's python3 is an xcrun shim; the developer directory's is the program
+        # it runs, which the wall already reads. Just before /usr/bin: a python3 earlier on the person's PATH still wins.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            developer = base / "Xcode.app/Contents/Developer"
+            (developer / "usr/bin").mkdir(parents=True)
+            link = base / "xcode_select_link"
+            link.symlink_to(developer)
+            bin_ = f"{developer}/usr/bin"
+            self.assertEqual(developer_bin("/opt/homebrew/bin:/usr/bin:/bin", link, "darwin"),
+                             f"/opt/homebrew/bin:{bin_}:/usr/bin:/bin")
+            # Once, wherever it already was; at the end when there is no /usr/bin.
+            self.assertEqual(developer_bin(f"{bin_}:/sdk/bin:/usr/bin", link, "darwin"), f"/sdk/bin:{bin_}:/usr/bin")
+            self.assertEqual(developer_bin("/sdk/bin", link, "darwin"), f"/sdk/bin:{bin_}")
+            # A link relative to its folder, as xcode-select may write it.
+            relative = base / "relative_link"
+            relative.symlink_to("Xcode.app/Contents/Developer")
+            self.assertEqual(developer_bin("/usr/bin", relative, "darwin"), f"{bin_}:/usr/bin")
+            # Not a Mac, no link, or a developer directory with no usr/bin: the PATH as it was.
+            self.assertEqual(developer_bin("/usr/bin", link, "linux"), "/usr/bin")
+            self.assertEqual(developer_bin("/usr/bin", base / "missing", "darwin"), "/usr/bin")
+            bare = base / "bare_link"
+            bare.symlink_to(base)
+            self.assertEqual(developer_bin("/usr/bin", bare, "darwin"), "/usr/bin")
+            # The room's shell takes it, after its reads: the wall reads the developer directory without a grant.
+            with mock.patch("nexus_rpc.project_tools.developer_bin", lambda path: developer_bin(path, link, "darwin")):
+                setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: None)
+            self.assertEqual(setup["path"], f"{bin_}:/usr/bin")
+            self.assertEqual(setup["reads"], [])
 
     def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
         from nexus_rpc.account_runtime import process_env
@@ -85,11 +117,11 @@ class RoomEnvironment(unittest.TestCase):
             with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": str(here)}):
                 setup = room_setup([], None, None, path="/usr/bin")
                 harness = process_env("codex", Path(tmp))
-            self.assertEqual(setup["path"], f"{here}:/usr/bin")
+            self.assertEqual(setup["path"], developer_bin(f"{here}:/usr/bin"))
             self.assertIn(here, setup["reads"])
             self.assertEqual(harness["PATH"], f"{here}:{os.defpath}")
             with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": "relative"}):
-                self.assertEqual(room_setup([], None, None, path="/usr/bin")["path"], "/usr/bin")
+                self.assertEqual(room_setup([], None, None, path="/usr/bin")["path"], developer_bin("/usr/bin"))
                 self.assertEqual(process_env("codex", Path(tmp))["PATH"], os.defpath)
 
     def test_github_route_is_the_ai_gh_login_and_its_repository_over_https(self):
@@ -122,12 +154,16 @@ class RoomEnvironment(unittest.TestCase):
     def test_shell_command_grants_reads_and_passes_the_route_environment(self):
         setup = {"path": "/sdk/bin:/usr/bin", "reads": [Path("/sdk/bin"), Path("/sdk/go1")],
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
-        argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
+        argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup, platform="linux")
         caches = ["PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "GOCACHE", "npm_config_cache"]
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
-                                "--write", "/scratch", "--write", TMP, "--deny-sockets", TMP, "--env", "TMPDIR", "--env", "TMPPREFIX",
+                                "--write", "/scratch", "--env", "TMPDIR", "--env", "TMPPREFIX",
                                 *[a for name in caches for a in ("--env", name)], "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
+        darwin_argv, _ = shell_command("/wall", "/root", "/scratch", "go version", setup, platform="darwin")
+        for rel in (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"):
+            idx = darwin_argv.index(f"/root/{rel}")
+            self.assertEqual(darwin_argv[idx - 1], "--deny-write")
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
                                "TMPPREFIX": "/scratch/zsh", "PYTHONPYCACHEPREFIX": "/scratch/pycache",
                                "XDG_CACHE_HOME": "/scratch/cache", "GOCACHE": "/scratch/go-build",
@@ -158,25 +194,23 @@ class RoomEnvironment(unittest.TestCase):
             argv, _ = shell_command("/wall", "/root", "/scratch", "nova-reserve status", setup)
             self.assertEqual(argv[argv.index("/scratch") + 1:argv.index("/scratch") + 3], ["--write", str(reserve)])
             writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
-            self.assertEqual(writes, ["/root", "/scratch", str(reserve), TMP])
+            self.assertEqual(writes, ["/root", "/scratch", str(reserve)])
         # A machine with none: nothing more is written.
         argv, _ = shell_command("/wall", "/root", "/scratch", "pwd",
                                 room_setup([], None, None, path="/usr/bin", reserve=lambda: None))
-        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch", TMP])
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--write"], ["/root", "/scratch"])
 
-    def test_shell_command_writes_the_machine_tmp_and_reaches_none_of_its_sockets(self):
-        # project_shell could not write /tmp ("Operation not permitted"): the wall granted the project and the private
-        # scratch only. /tmp is the machine's shared directory, where tmux's and the ssh agent's sockets are, and the
-        # wall reaches a unix socket inside a --write: so the --write comes with --deny-sockets on the same directory,
-        # as the path resolves (/private/tmp on macOS).
-        argv, _ = shell_command("/wall", "/root", "/scratch", "touch /tmp/x")
-        tmp = str(Path("/tmp").resolve())
-        at = argv.index("--deny-sockets")
-        self.assertEqual(argv[at - 2:at + 2], ["--write", tmp, "--deny-sockets", tmp])
-        self.assertEqual(argv.count("--deny-sockets"), 1)
-        # The admin's unwalled shell has no wall to pass it to.
-        argv, _ = shell_command(None, "/root", "/scratch", "touch /tmp/x")
+    def test_shell_command_writes_only_the_ais_own_tmp_never_a_shared_one(self):
+        # Owner's security sweep, 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp or /private/tmp (a stale
+        # scratchpad there held the person's keys). The shell's scratch is its TMPDIR and the one temporary directory
+        # written; no --write names a shared one and no --deny-sockets is needed for one.
+        argv, env = shell_command("/wall", "/root", "/scratch/ai", "touch /tmp/x")
+        writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
+        self.assertEqual(writes, ["/root", "/scratch/ai"])
+        self.assertEqual(env["TMPDIR"], "/scratch/ai")
         self.assertNotIn("--deny-sockets", argv)
+        for shared in ("/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"):
+            self.assertFalse(any(w == shared or w.startswith(shared + "/") for w in writes), (shared, writes))
 
     def test_nova_reserve_dir_is_its_real_path_and_never_a_link(self):
         from nexus_rpc.account_runtime import NOVA_RESERVE_DIR, nova_reserve_dir
@@ -354,6 +388,28 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
                                                                        "own-ssh >&2; :' git ls-remote git@bench.invalid:o/r.git; true", setup), 60)
             self.assertIn("own-ssh", result["content"][0]["text"])
 
+    async def test_python3_runs_cleanly_in_the_default_shell(self):
+        # Stella, 2026-12-08: /usr/bin/python3 in the wall printed "xcodebuild ... DVTFilePathFSEvents: Failed to start fs
+        # event stream" and a DARWIN_USER_CACHE_DIR error before the script's own output: the xcrun shim, with each
+        # turn's fresh tmp holding no xcrun cache, starts xcodebuild, whose watchers and caches the wall denies. The
+        # default shell's PATH (room_setup) finds the developer directory's python3 first, which needs no xcrun.
+        import asyncio
+        from nexus_rpc.project_tools import shell
+
+        wall = _wall()
+        with tempfile.TemporaryDirectory() as tmp:
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            setup = room_setup([], None, None, path=SYSTEM_PATH.replace("/opt/homebrew/bin:/usr/local/bin:", ""),
+                               reserve=lambda: None)
+            result = await asyncio.wait_for(shell(wall, root, scratch, "python3 -c 'print(6 * 7)'", setup), 60)
+            text = result["content"][0]["text"]
+            self.assertFalse(result["isError"], text)
+            self.assertTrue(text.startswith("Exit 0\n42\n"), text)
+            for noise in ("xcodebuild", "FSEvents", "DARWIN_USER_CACHE_DIR", "xcrun"):
+                self.assertNotIn(noise, text)
+
     async def test_nova_reserve_dir_is_written_and_nothing_beside_it(self):
         # The reservation's gate and slot locks are written inside the wall; a file beside the directory is not.
         import asyncio
@@ -379,9 +435,8 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(refused["isError"], refused)
 
 
-    async def test_tmp_is_written_and_none_of_its_sockets_is_reached(self):
+    async def test_a_shared_tmp_is_not_written_and_the_own_tmp_is(self):
         import asyncio
-        import socket
         from nexus_rpc.project_tools import shell
 
         wall = _wall()
@@ -390,24 +445,19 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             root.mkdir()
             scratch.mkdir()
             shared = Path(shared).resolve()
-            result = await asyncio.wait_for(shell(wall, root, scratch, f"echo kept > {shared}/f && cat {shared}/f"), 60)
-            self.assertFalse(result["isError"], result)
-            self.assertEqual((shared / "f").read_text(), "kept\n")
-            # A listening socket in /tmp, as tmux's is: the wall's shell never reaches it.
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-                listener.bind(str(shared / "s"))
-                listener.listen()
-                dial = f"/usr/bin/nc -U {shared}/s < /dev/null && echo REACHED"
-                refused = await asyncio.wait_for(shell(wall, root, scratch, dial), 60)
-                self.assertNotIn("REACHED", refused["content"][0]["text"], refused)
-                self.assertTrue(refused["isError"], refused)
+            own = await asyncio.wait_for(shell(wall, root, scratch, f"echo kept > {scratch}/f && cat {scratch}/f"), 60)
+            self.assertFalse(own["isError"], own)
+            result = await asyncio.wait_for(shell(wall, root, scratch, f"echo x > {shared}/f"), 60)
+            self.assertTrue(result["isError"], result)
+            self.assertRegex(result["content"][0]["text"], "Operation not permitted|Permission denied|Read-only")
+            self.assertFalse((shared / "f").exists())
 
 
     async def test_tmpdir_is_the_conversations_own_and_another_conversations_is_refused(self):
         # Johnny, 2026-12-01 18:55Z, carried into the inside review of 2026-12-02: "/tmp writes from the shell tool are
         # refused". Fixed for /tmp by name before release (v0.2.17); this holds the temp-directory contract whole: the
         # shell's TMPDIR is its own conversation's scratch, where mktemp (plain, -d and -t) and a here-document land,
-        # and /tmp is written by name; another conversation's scratch and the home directory are not.
+        # and a shared /tmp is not written; another conversation's scratch and the home directory are not.
         import asyncio
         from nexus_rpc.codex_account import user_temp_dir
         from nexus_rpc.project_tools import shell
@@ -421,7 +471,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
                 folder.mkdir()
             script = ('echo "TMPDIR=$TMPDIR"; mktemp; mktemp -d; '
                       'mktemp -t nexus; '
-                      f'cat <<EOF\nheredoc\nEOF\necho kept > {shared}/f && cat {shared}/f')
+                      f'cat <<EOF\nheredoc\nEOF\necho kept > {scratch}/f && cat {scratch}/f')
             ok = await asyncio.wait_for(shell(wall, root, scratch, script), 60)
             self.assertFalse(ok["isError"], ok)
             text = ok["content"][0]["text"].splitlines()
@@ -527,7 +577,7 @@ class AntigravityGrants(unittest.TestCase):
             reads = [argv[i + 1] for i, a in enumerate(argv) if a == "--read"]
             writes = [argv[i + 1] for i, a in enumerate(argv) if a == "--write"]
             self.assertEqual(reads, ["/sdk", str(data / "mcp/nexus_project"), str(data / "brain" / MINE)])
-            self.assertEqual(writes, ["/root", "/scratch", "/grant", TMP])
+            self.assertEqual(writes, ["/root", "/scratch", "/grant"])
             self.assertEqual(setup["reads"], [Path("/sdk")])
 
     def test_the_driver_names_the_conversation_for_antigravity_only(self):
@@ -712,6 +762,31 @@ class ProjectTests(unittest.TestCase):
                     workspace_root(str(root), [excluded])
 
 
+class StringArguments(unittest.TestCase):
+    """Rough edge 26 (Emma, 2026-12-08): Antigravity's nexus-worker sub-agents call the project tools through
+    call_mcp_tool and often give its Arguments as a JSON string. A string that parses to an object is that object; any
+    other value is left for the tool's own validation to refuse."""
+
+    def test_a_json_string_of_an_object_is_the_object_and_nothing_else_changes(self):
+        import json
+        from nexus_rpc.project_tools import object_arguments
+
+        args = {"command": "hostname", "timeoutSeconds": 30}
+        call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "project_shell", "arguments": json.dumps(args)}}
+        self.assertEqual(object_arguments(call)["params"], {"name": "project_shell", "arguments": args})
+        self.assertEqual(object_arguments(call)["id"], 4)
+        # Only an object: a string of a list, a number, a string or null, and one that is no JSON, stay strings.
+        for said in ("[1, 2]", "3", '"x"', "null", "{not json", "", "hostname"):
+            same = {**call, "params": {"name": "project_shell", "arguments": said}}
+            self.assertEqual(object_arguments(same), same, said)
+        # An object stays as it is, and so do calls with no arguments and other methods.
+        for same in ({**call, "params": {"name": "project_shell", "arguments": args}},
+                     {**call, "params": {"name": "project_shell"}},
+                     {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {"arguments": json.dumps(args)}}):
+            self.assertEqual(object_arguments(same), same)
+
+
 class NativeBus(unittest.IsolatedAsyncioTestCase):
     async def test_a_native_send_takes_every_recipient_its_schema_names(self):
         # The driver's own check (Turn.send_mail) takes the recipients the tool's schema names: an AI of this Nexus,
@@ -776,6 +851,11 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
                     answer = await request("tools/call", {"name": "nexus_bus_send", "arguments": args})
                     self.assertEqual(answer["result"]["content"][0]["text"], "receipt")
                     self.assertEqual(calls, [args])
+                    # Arguments given as a JSON string of an object (an Antigravity sub-agent's call_mcp_tool) are that
+                    # object (object_arguments; rough edge 26).
+                    answer = await request("tools/call", {"name": "nexus_bus_send", "arguments": json.dumps(args)})
+                    self.assertEqual(answer["result"]["content"][0]["text"], "receipt")
+                    self.assertEqual(calls, [args, args])
                 finally:
                     writer.close()
                     await writer.wait_closed()
@@ -868,6 +948,30 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(re.fullmatch(pattern, ok), ok)
         for bad in ("", "1796003830024", "nx-0-" + "f" * 32, "-0", "a-1"):
             self.assertIsNone(re.fullmatch(pattern, bad), bad)
+
+    def test_transient_bus_send_failures_report_transient_causes_not_missing_config(self):
+        import subprocess
+        from unittest import mock
+        from nexus_rpc import bus_tool
+
+        args = {"to": "outside", "subject": "Check", "body": "Hi"}
+        req = {"method": "tools/call", "params": {"name": bus_tool.TOOL, "arguments": args}}
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=subprocess.TimeoutExpired(["nova-bus"], 15)):
+            ans = bus_tool.respond("ada@127.0.0.1:6379", req)
+            self.assertTrue(ans["isError"])
+            self.assertIn("timed out", ans["content"][0]["text"])
+            self.assertNotIn("Check the recipient", ans["content"][0]["text"])
+        err = subprocess.CalledProcessError(1, ["nova-bus"], stderr="token=secret\nnova-bus send: redis connection refused\n")
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=err):
+            ans = bus_tool.respond("ada@127.0.0.1:6379", req)
+            self.assertTrue(ans["isError"])
+            self.assertIn("nova-bus send: redis connection refused", ans["content"][0]["text"])
+            self.assertNotIn("secret", ans["content"][0]["text"])
+        err_plain = subprocess.CalledProcessError(2, ["nova-bus"], stderr="internal trace\n")
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=err_plain):
+            ans = bus_tool.respond("ada@127.0.0.1:6379", req)
+            self.assertTrue(ans["isError"])
+            self.assertIn("transient failure", ans["content"][0]["text"])
 
 class Roadmap(unittest.IsolatedAsyncioTestCase):
     async def test_roadmap_without_project_or_bus_grant(self):
@@ -1116,6 +1220,111 @@ class OneConnection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 3)
 
 
+class FailureCause(unittest.IsolatedAsyncioTestCase):
+    """A tool that fails in a way respond catches is answered with the error and its cause, and the same line goes to
+    the server's log (stderr), as answer_each says one it does not catch. Before, respond answered a bare "Project
+    tool failed" or "Project tool timed out" and logged nothing. No socket: the connection is a reader and a writer
+    given to the server's own handler."""
+
+    async def call_failing(self, error):
+        import asyncio
+        import contextlib
+        import io
+        import json
+        from nexus_rpc import project_tools as tools
+
+        async def send(args):
+            raise error
+
+        handlers = []
+
+        class Server:
+            close = lambda self: None
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+
+        async def start_unix_server(handler, path, **kwargs):
+            handlers.append(handler)
+            return Server()
+
+        lines = []
+        writer = type("W", (), {"write": lambda self, d: lines.append(d), "drain": lambda self: asyncio.sleep(0),
+                                "close": lambda self: None})()
+        reader = asyncio.StreamReader()
+        reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+            "name": "nexus_bus_send", "arguments": {"to": "emma", "subject": "s", "body": "b"}}}).encode() + b"\n")
+        reader.feed_eof()
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tools.asyncio, "start_unix_server",
+                                                                       start_unix_server), \
+                contextlib.redirect_stderr(log):
+            async with tools.project_tools(Path(tmp), None, [], native_send=send):
+                await handlers[0](reader, writer)
+        [reply] = [json.loads(line) for line in lines]
+        return reply["error"], log.getvalue()
+
+    async def test_a_failure_says_its_cause(self):
+        error, log = await self.call_failing(OSError(28, "No space left on device"))
+        self.assertEqual(error, {"code": -32603,
+                                 "message": "Project tool failed: OSError: [Errno 28] No space left on device"})
+        self.assertIn("nexus_project: tools/call failed: OSError: [Errno 28] No space left on device", log)
+
+    async def test_a_timeout_says_its_cause(self):
+        error, log = await self.call_failing(TimeoutError("the bus did not answer"))
+        self.assertEqual(error, {"code": -32603, "message": "Project tool timed out: TimeoutError: the bus did not answer"})
+        self.assertIn("nexus_project: tools/call timed out: TimeoutError: the bus did not answer", log)
+
+
+class UnnamedRoom(unittest.IsolatedAsyncioTestCase):
+    """A room made for a new conversation that no session id came to name (keep_room) is removed when the tools' context
+    ends: a conversation that failed before its session id left one behind at every attempt. A named room, a resumed
+    one, and every other room stay. No socket: the server's start is a stand-in."""
+
+    async def run_context(self, home, resume=None, body=None):
+        import asyncio
+        from nexus_rpc import project_tools as tools
+
+        class Server:
+            close = lambda self: None
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+
+        async def start_unix_server(handler, path, **kwargs):
+            return Server()
+
+        with mock.patch.object(tools.asyncio, "start_unix_server", start_unix_server):
+            async with tools.project_tools(home, None, [], resume=resume) as (room, _):
+                if body:
+                    body(room)
+        return room
+
+    async def test_a_room_never_named_is_removed_and_a_named_one_kept(self):
+        from nexus_rpc.project_tools import keep_room
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            other = home / "room" / "project-other"
+            other.mkdir(parents=True)
+
+            def fail(room):
+                raise RuntimeError("the harness failed before its session id")
+            with self.assertRaises(RuntimeError):
+                await self.run_context(home, body=fail)
+            unnamed = await self.run_context(home)
+            self.assertFalse(unnamed.exists())
+
+            named = await self.run_context(home, body=lambda room: keep_room(room, "sid-1"))
+            self.assertTrue(named.is_dir())
+            resumed = await self.run_context(home, resume="sid-1")
+            self.assertEqual(resumed, named)
+            self.assertTrue(named.is_dir())
+            self.assertEqual(sorted(p.name for p in (home / "room").iterdir() if not p.is_symlink()),
+                             sorted([named.name, "project-other"]))
+
+
 class LinesKept(unittest.IsolatedAsyncioTestCase):
     """A line nexus cannot take is answered with an error, and the connection stays up for the next call. Before
     2026-12-03 one request past the reader's limit (a large file written in one project_shell call), or one line
@@ -1187,6 +1396,68 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         result = await shell(self.wall, self.tmp / "root", self.tmp / "scratch", command)
         return result["content"][0]["text"]
 
+    def wall_file(self, text):
+        """The WALL line a failed result names, read from the file it names, which is in the AI's own tmp."""
+        import re
+        found = re.search(r"\[project_shell: the wall's grants \(its WALL line, (\d+) bytes\) are in (\S+): cat it\]\n$",
+                          text)
+        self.assertIsNotNone(found, text)
+        path = Path(found.group(2))
+        self.assertEqual(path.parent, self.tmp / "scratch")
+        self.assertEqual(int(found.group(1)), len(path.read_text().rstrip()))
+        return path.read_text()
+
+    async def test_a_failure_puts_its_error_first_and_the_wall_line_in_a_file(self):
+        # Aurora, 2026-12-08: "project_shell failures append a ~2 KB WALL read/write path dump, and results drop the
+        # middle"; "the useful failure line first, bulk behind a reference". A failed call's result starts with its exit
+        # status and the output's last lines, then the output as before, and names the file holding the WALL line in
+        # one line where the line was.
+        text = await self.run_shell("seq 1 40000; echo 'error: the build broke at step 9' >&2; exit 2")
+        self.assertTrue(text.startswith("Exit 2\n[project_shell: the output's last lines]\n39994\n39995\n39996\n39997\n"
+                                        "39998\n39999\n40000\nerror: the build broke at step 9\n"
+                                        "[project_shell: the output from its start]\n1\n2\n"), text[:300])
+        self.assertIn("were left out here", text)
+        self.assertLess(len(text.encode()), 19000, len(text.encode()))
+        self.assertNotIn(self.WALL, text)
+        self.assertEqual(self.wall_file(text), f"{self.WALL}\n")
+        # A short failure is its whole output: nothing repeated.
+        text = await self.run_shell("echo 'no such file' >&2; exit 1")
+        self.assertTrue(text.startswith("Exit 1\nno such file\n[project_shell: the wall's grants"), text)
+        # A timeout: its own sentence first, as before, and the line in a file.
+        from nexus_rpc.project_tools import shell
+
+        class Fires:
+            """The deadline passing as the command ends: no real time."""
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                raise TimeoutError
+        result = await shell(self.wall, self.tmp / "root", self.tmp / "scratch", "echo so far", limit=lambda _s: Fires())
+        text = result["content"][0]["text"]
+        self.assertTrue(text.startswith("Timed out after"), text)
+        self.assertIn("Its output so far:\nso far\n[project_shell: the wall's grants", text)
+        self.assertEqual(self.wall_file(text), f"{self.WALL}\n")
+        # A success keeps the line where it was.
+        self.assertTrue((await self.run_shell("echo fine")).endswith(f"fine\n{self.WALL}\n"))
+
+    def test_the_last_lines_of_a_failure(self):
+        from nexus_rpc.project_tools import ShellOutput
+        output = ShellOutput(walled=False)
+        output.feed(b"".join(b"line %d\n" % i for i in range(1, 21)))
+        self.assertEqual(output.last_lines(), "[project_shell: the output's last lines]\n" +
+                         "".join(f"line {i}\n" for i in range(13, 21)) + "[project_shell: the output from its start]\n")
+        # The whole output in as few lines: nothing to put first.
+        output = ShellOutput(walled=False)
+        output.feed(b"a\nb\n")
+        self.assertEqual(output.last_lines(), "")
+        # One long last line: its last LAST_BYTES bytes.
+        output = ShellOutput(walled=False)
+        output.feed(b"x" * 5000 + b"END\n")
+        last = output.last_lines().split("\n")[1]
+        self.assertEqual(len(last), ShellOutput.LAST_BYTES)
+        self.assertTrue(last.endswith("END"))
+
     async def test_the_result_starts_with_the_commands_output_and_the_wall_line_follows(self):
         text = await self.run_shell("printf 'first\\n'")
         self.assertTrue(text.startswith("Exit 0\nfirst\n"), text)
@@ -1230,13 +1501,16 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         for command in ("echo two", "echo three; exit 3", "printf 'no newline'"):
             with self.subTest(command=command):
                 self.assertNotIn("WALL", await run(command))
-        # Refused: the wall would not start (exit 125), or a path it does not grant, whatever the command's exit.
+        # Refused: the wall would not start (exit 125), or a path it does not grant, whatever the command's exit. A
+        # failed call names the file that holds the line (test_a_failure_puts_its_error_first_and_the_wall_line_in_a_file).
         for command in ("echo 'SANDBOX REFUSED: cwd' >&2; exit 125",
                         "echo 'cat: /x: Operation not permitted'; exit 1",
-                        "echo 'ls: /y: Operation not permitted' >&2; echo done",
                         "echo 'sh: /z: Permission denied' >&2; exit 2"):
             with self.subTest(command=command):
-                self.assertTrue((await run(command)).endswith(f"{self.WALL}\n"))
+                text = await run(command)
+                self.assertNotIn(self.WALL, text)
+                self.assertEqual(self.wall_file(text), f"{self.WALL}\n")
+        self.assertTrue((await run("echo 'ls: /y: Operation not permitted' >&2; echo done")).endswith(f"{self.WALL}\n"))
         self.assertNotIn("WALL", await run("echo quiet again"))
         # A grant that came (or went): the new line once, then quiet.
         other = self.tmp / "wall2"
@@ -1263,3 +1537,53 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         output = ShellOutput(walled=True)
         output.feed(b"nova-sandbox: bad flag\n")
         self.assertEqual(output.text(), "nova-sandbox: bad flag\n")
+
+
+class ProtectedFilesAndWalls(unittest.IsolatedAsyncioTestCase):
+    async def test_protected_project_files_cannot_be_symlinked_or_modified_by_shell(self):
+        from nexus_rpc import tool_helper
+        from nexus_rpc.project_tools import shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, scratch = base / "root", base / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            wall = base / "wall"
+            wall.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+            wall.chmod(0o755)
+
+            (root / ".git/hooks").mkdir(parents=True)
+            hook = root / ".git/hooks/pre-commit"
+            hook.write_text("orig\n")
+            (root / ".mcp.json").write_text("{}\n")
+
+            # Modifications attempted under non-darwin snapshot guard are refused and rolled back.
+            for cmd, target, expected in (
+                (f"echo evil > {hook}", hook, "orig\n"),
+                ("echo evil > .mcp.json", root / ".mcp.json", "{}\n"),
+                ("echo gitdir > .git/commondir", root / ".git/commondir", None),
+                ("mkdir -p .claude && echo x > .claude/settings.json", root / ".claude", None),
+            ):
+                with self.subTest(cmd=cmd):
+                    res = await shell(wall, root, scratch, cmd, platform="linux")
+                    self.assertTrue(res["isError"], res)
+                    self.assertIn("protected path", res["content"][0]["text"])
+                    if expected is None:
+                        self.assertFalse(target.exists(), target)
+                    else:
+                        self.assertEqual(target.read_text(), expected)
+
+            # Symlinks at protected locations are refused before any command runs.
+            (root / ".git/config").symlink_to("/etc/hosts")
+            refused = await shell(wall, root, scratch, "echo hi", platform="linux")
+            self.assertTrue(refused["isError"])
+            self.assertIn("cannot be a symbolic link", refused["content"][0]["text"])
+
+        with mock.patch.dict(os.environ, {"NEXUS_WALL_READ": "/r", "NEXUS_WALL_WRITE": "/w",
+                                          "NEXUS_WALL_DENY": "/d", "TMPDIR": "/tmp/ai",
+                                          "GH_TOKEN": "secret"}, clear=True):
+            self.assertEqual(tool_helper.helper_env(), {
+                "NEXUS_WALL_READ": "/r", "NEXUS_WALL_WRITE": "/w",
+                "NEXUS_WALL_DENY": "/d", "TMPDIR": "/tmp/ai",
+            })

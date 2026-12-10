@@ -14,7 +14,7 @@ import {
     configDirOf, isAccount, kClaudeStateFiles, kMaxStateFileBytes, openConfigDir, readAccount,
 } from '../../src/account.js';
 import {
-    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, kSystemReads, hasWildcard, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, widenToWall,
+    bothForms, configFiles, folded, hardenedGitEnv, kClaudeSandboxProtects, kGitHardening, kCredentialNames, kCredentialStores, kGitNameRules, kLimitedReadsUnderHome, kLoginVariables, kNoSettingsHooks, kSystemReads, hasWildcard, limitedRefusal, limitOf, nexusOutsideState, novaReserveDir, kNovaReserveDir, processWallDirs, programsOf, projectStateOf, realOf, toolRefusal, wallDenyRules, wallHooks, wallOf, wallOptions, wallSandbox, wayOut, widenToWall,
     type Wall, type WallFs,
 } from '../../src/wall.js';
 import { kSocketRoot } from '../../src/git-grant.js';
@@ -657,6 +657,26 @@ void test('a limited AI\'s sandbox, deny rules and settings', () => {
         assert.ok(rules.includes(r), r);
     }
     assert.ok(!wallDenyRules(wall).includes('Read(//h/.ssh/**)'));
+});
+
+// The refusal is no dead end: where the file tools reach, the shell's own tmp, and who grants another directory, in the
+// way out's words (tests/policy/refusal_cases.json, site way-out).
+void test('a limited AI\'s refused path says where it can work and who grants another directory', () => {
+    const cases = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', '..', '..', 'tests',
+        'policy', 'refusal_cases.json'), 'utf8')) as { cases: { site: string; how: string; what: string; line: string }[] };
+    const way = cases.cases.filter((c) => c.site === 'way-out');
+    assert.ok(way.length > 0);
+    for (const c of way) {
+        assert.equal(wayOut(c.how, c.what), c.line);
+    }
+    const limit = { roots: ['/w', '/w/memory', '/w'], reads: ['/shared'] };
+    const write = limitedRefusal('/elsewhere/x', true, limit, '/w');
+    assert.match(write, /^nexus limits this AI to its directory, \/w: \/elsewhere\/x is outside it/);
+    assert.match(write, /Its file tools write \/w, \/w\/memory only; its shell also writes its own temporary directory, \$TMPDIR \(never \/tmp\)/);
+    assert.match(write, /startup\.writable_dirs \(to write\) or startup\.readable_dirs \(to read only\) in nova-config/);
+    assert.ok(write.endsWith(wayOut('adding it to this AI\'s startup.writable_dirs (to write) or startup.readable_dirs (to read '
+        + 'only) in nova-config, which its next start takes', 'the directory')));
+    assert.match(limitedRefusal('/elsewhere/x', false, limit, '/w'), /Its file tools read \/w, \/w\/memory, \/shared only/);
 });
 
 void test('the hook refuses a limited AI\'s file tools every path outside its directory, by where it resolves', () => {

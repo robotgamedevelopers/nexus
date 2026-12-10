@@ -38,6 +38,10 @@
 # A darwin machine skips 2 (it has no root login: its login and sudo are set up at its console) and takes age and
 # sops from Homebrew. A Windows machine gets 1 and 3 only.
 #
+# A managed machine (a tailnet name to ssh to and nothing more: a row with no roles, no runners, no runner_scopes and
+# no Windows runners, so the inventory puts it in the group managed) gets 1, 2, 3, 5 and 8 only: no seat tools, no
+# seat, no grant and no store, so it never holds the fleet's secrets. Join one with -e nova_join_roles= (empty).
+#
 # The machine is the argument (nova_join_host), never -l (a machine with no row yet is in no inventory):
 #
 #   nova-secrets exec --only TAILSCALE_AUTHKEY,NOVA_PG_PASSWORD --store S --key K --as SEAT -- \
@@ -264,6 +268,10 @@
       ansible.builtin.meta: end_host
       when: ansible_facts['os_family'] == 'Windows'
 
+    - name: a managed machine has no seat, so no seat tools
+      ansible.builtin.meta: end_host
+      when: inventory_hostname in groups['managed'] | default([])
+
     - name: the bin directory
       ansible.builtin.file: { path: "{{ nova_bin_dir }}", state: directory, mode: "0755" }
       register: join_bin_dir
@@ -399,6 +407,7 @@
     grant_seat: "{{ hostvars[nova_join_host].nova_seat | default(nova_join_host) if nova_join_host in hostvars else nova_join_host }}"
     # the machine's key as seat.yml read it on the machine: grant pins it, or checks it against the pin
     grant_pub: "{{ hostvars[nova_join_host].seat_pub | default('') if nova_join_host in hostvars else '' }}"
+    grant_managed: "{{ nova_join_host in groups['managed'] | default([]) }}"   # no seat, so nothing is granted
   tasks:
     - name: nova_join_grant is a list of names
       ansible.builtin.assert:
@@ -408,7 +417,7 @@
 
     - name: granting is asked for
       ansible.builtin.set_fact:
-        grant_asked: "{{ nova_seal_seat is defined and nova_seal_key is defined and (nova_join_grant | length) > 0 }}"
+        grant_asked: "{{ nova_seal_seat is defined and nova_seal_key is defined and (nova_join_grant | length) > 0 and not grant_managed }}"
 
     # grant reads the values from the control seat and writes the new seat's grants file in memory, sealed to the pinned
     # machine key and the pinned recovery key: no value is an argument or an output, so the task needs no no_log, and a
@@ -436,7 +445,8 @@
       ansible.builtin.debug:
         msg: >-
           JOIN GRANT {{ grant_seat }}
-          {%- if not grant_asked %} not asked (give nova_seal_seat, the control seat, and nova_seal_key, its key)
+          {%- if grant_managed %} none (a managed machine: no seat, nothing granted)
+          {%- elif not grant_asked %} not asked (give nova_seal_seat, the control seat, and nova_seal_key, its key)
           {%- elif ansible_check_mode %} would run grant {{ nova_join_grant | join(',') }} from {{ nova_seal_seat }} (check: nothing written; grant decides what changes)
           {%- else %} {{ join_grant.stdout | trim | regex_replace('^SECRETS GRANT OK ', '') | regex_replace(';.*$', '') }}{% endif %}
 
@@ -448,6 +458,10 @@
     - name: a Windows machine has no store here
       ansible.builtin.meta: end_host
       when: ansible_facts.os_family == 'Windows'
+
+    - name: a managed machine has no store
+      ansible.builtin.meta: end_host
+      when: inventory_hostname in groups['managed'] | default([])
 
     - name: the control node's recovery pin
       ansible.builtin.stat: { path: "{{ nova_seal_pins }}/recovery.pub" }
@@ -514,7 +528,7 @@
 
     - name: the check's receipt
       ansible.builtin.debug:
-        msg: "JOIN CHECK {{ inventory_hostname }} peer={{ 'online' if check_peer.Online | default(false) else ('WOULD-CHECK' if ansible_check_mode else 'missing') }} seat={{ {'present': 'present', 'add': ('WOULD-ADD' if ansible_check_mode else 'added'), 'no-key': 'WOULD-MAKE'}.get(seat_state | default(''), 'none') }}"
+        msg: "JOIN CHECK {{ inventory_hostname }} peer={{ 'online' if check_peer.Online | default(false) else ('WOULD-CHECK' if ansible_check_mode else 'missing') }} seat={{ 'managed (none)' if inventory_hostname in groups['managed'] | default([]) else {'present': 'present', 'add': ('WOULD-ADD' if ansible_check_mode else 'added'), 'no-key': 'WOULD-MAKE'}.get(seat_state | default(''), 'none') }}"
 
 # a bench or runner joins with everything runner-requirements.tsv names, and the audit stops the join by name on a gap
 - name: the packages the runners' tests need (a bench or runner)

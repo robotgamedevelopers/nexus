@@ -115,7 +115,7 @@ std::string writeTables(const SessionsChange& change) {
     // secret this writer ever puts in a table: the builder then wipes its memory as an actions diff with a value does.
     bool url = false;
     for (const SignInOffer& o : change.offers) {
-        url = url || !o.url.empty();
+        url = url || !o.url.empty() || !o.pasteUrl.empty();
     }
     const wire::TableAllocator wipes = wiping();
     wire::SessionsDiffBuilder b(url ? wipes : wire::TableDefaultAllocator());
@@ -147,8 +147,10 @@ std::string writeTables(const SessionsChange& change) {
         putText(b.main, x->info.name, s.info.name, scratch);
         putText(b.main, x->info.harness_name, s.info.harnessName, scratch);
         putText(b.main, x->info.prompt_name, s.info.promptName, scratch);
+        x->info.archived_ms = s.info.archivedMs;
         putText(b.main, x->info.limit_model, s.info.limitModel, scratch);
         x->info.auto_account = s.info.autoAccount;
+        x->info.clean = s.info.clean;
         putText(b.main, x->primary_name, s.info.primaryName, scratch);
         if (s.info.primaryAccount) {
             auto* choice = added(wire::AccountChoiceEmplace(b.main, x->primary_account));
@@ -334,8 +336,10 @@ SessionsChange readTables(const std::string& diff, int* unknown) {
             s.info.name = textOf(x.info.name);
             s.info.harnessName = textOf(x.info.harness_name);
             s.info.promptName = textOf(x.info.prompt_name);
+            s.info.archivedMs = x.info.archived_ms;
             s.info.limitModel = textOf(x.info.limit_model);
             s.info.autoAccount = x.info.auto_account;
+            s.info.clean = x.info.clean;
             s.info.primaryName = textOf(x.primary_name);
             if (const auto* choice = wire::AccountChoiceAt(x.primary_account))
                 s.info.primaryAccount = AccountChoice{textOf(choice->name), textOf(choice->label), choice->needs_sign_in,

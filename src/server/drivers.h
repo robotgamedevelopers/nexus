@@ -39,6 +39,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "driver/protocol.h"
@@ -90,6 +91,10 @@ constexpr std::size_t kMaxDriverInput = 2 * (driver::kMaxQueued + 2) * driver::k
 // Claude: Claude Code keeps Monitor watchers (ambient tasks) and session schedules (CronCreate, ScheduleWakeup, /loop)
 // alive between turns, and its driver reports neither.
 inline constexpr std::array<std::string_view, 4> kRetireAtIdleHarnesses{"codex", "muse", "grok", "antigravity"};
+
+// How long after its SIGKILL a driver's end reads the process table again, for evidence that what it killed is gone
+// (Drivers::sweep). A judgement: a SIGKILL takes effect at once, and the read costs about a millisecond.
+constexpr Millis kKillLookMs = 100;
 
 class Drivers : public sync::Responder {
 public:
@@ -185,6 +190,20 @@ public:
         std::function<driver::BusResult(sync::SessionId, const std::string& ai, const std::string& harness,
                                         const driver::House&)> house{};
         std::function<void(const std::string& ai, bool ok)> turnEnded{};
+        // nexus_ui (server/ui_call.h): an AI's call on the person's customization layer, a `house` line with action
+        // "ui", answered with the layer's answer or why not. Empty: no driver is told "ui" and every such line is
+        // refused.
+        std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
+        // nexus_version: a `house` line with action "version", answered with the server and client build versions.
+        std::function<driver::BusResult(const driver::House&)> version{};
+        // nexus_discord (server/discord_call.h): a `house` line with action "discord", run off the loop via
+        // startFileJob with the AI's own Discord bot credential. Empty: no driver is told "discord" and every such line
+        // is refused.
+        std::function<driver::BusResult(const std::string& ai, const driver::House&)> discord{};
+        // nexus_bsky (server/bsky_call.h): prepares an AT Protocol call synchronously (validating and checking
+        // credentials.json) and returns either an immediate BusResult refusal or an off-loop worker returning BusResult.
+        std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
+            const std::string& ai, bool admin, const driver::BskyCall&)> bsky{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
@@ -208,9 +227,13 @@ public:
         // rest, docs/policy.md): the NEXUS_TOOL_ANSWER value each driver is started with (toolAnswerEnv). Empty: the
         // defaults' value (policy::ServerLimits{}).
         std::string toolAnswer{};
+        // How long a sub-agent shows no step before its driver shows it stalled (policy server_limits child_stall_ms):
+        // the NEXUS_CHILD_STALL_MS value each driver is started with.
+        std::uint64_t childStallMs = policy::ServerLimits{}.childStallMs;
         // The accounts out of credits with a reset time ahead, kept across a start (server/credits_book.h; the server's
         // <dir>/credits). Read at start(), each session's supervisor taking its account's entry (Config::outAtStart),
         // and written as a session's credits run out with a reset time and come back (keepBook). Empty: in memory only.
+        std::function<void(const std::string&)> sessionStarted{};
         std::string creditsBook{};
         // A planted fault for the swap record's reversed witnesses (models/SwapAdopt.tla, tests/server/swap_adopt_walk):
         // the code before 2026-12-05. RecordClosed names a closed session's supervisor in the record; AllOrNone refuses
@@ -219,11 +242,18 @@ public:
         // DroppedIdle leaves a dropped entry's session, still in the store, with no supervisor.
         enum class SwapFault { None, RecordClosed, AllOrNone, ClosedLive, DropEarly, DroppedIdle };
         SwapFault swapFault = SwapFault::None;
+        // nexus_mail (server/mail_call.h, roadmap t-v1-mail-min): called on-loop to validate and resolve the calling
+        // AI's own Mox mailbox credential, returning either an immediate BusResult refusal or an off-loop closure.
+        std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
+            const std::string& ai, bool admin, const driver::MailCall&)> mail{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
     Drivers(const sync::SessionStore& store, Options options);
     ~Drivers() override;            // ends every driver still running: input closed, SIGKILL, collected
+    // Whether the session `info` runs as admin (isAdmin, server/driver_table.h, over the drivers file and the accounts
+    // and AIs held now): the one answer the server gives every admin check, the hub's `who` seat among them.
+    bool admin(const sync::SessionInfo& info) const { return adminOf(info); }
     Drivers(const Drivers&) = delete;
     Drivers& operator=(const Drivers&) = delete;
 
@@ -262,6 +292,13 @@ public:
     std::string aiInfo(const std::string&) const override;
     std::string catalog(const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> stop(sync::SessionId id) override;
+    // The blank slate of session `id` (sync::Hub::blankSlate): its supervisor's (Supervisor::blankSlate), logged like
+    // a stop with what it did; with no driver, the queue and what waits dropped as the hub's default does.
+    std::vector<sync::SessionChange> blankSlate(sync::SessionId id, std::size_t queued,
+                                                const sync::DriverState& state) override;
+    // Every wake `ai` set for itself cancelled, the notes saved (sync::cancelSelfWakes); how many.
+    std::size_t cancelSelfWakes(const std::string& ai) override;
+    std::vector<sync::SessionChange> flushGrowing(sync::SessionId id) override;
     std::vector<sync::SessionChange> takeQueue(sync::SessionId id, const std::string& join) override;
     void sent(sync::SessionId id, bool committed) override;
     // sync::Responder: what a new session with an AI is (its harness; no default account, model or effort yet), and
@@ -276,6 +313,9 @@ public:
     // sync::Responder: the login of `account` arrived (the secret dialog stored it): each session on it whose starting
     // is held back goes on (Supervisor::signedIn), without a restart.
     void signedIn(const std::string& account) override;
+    // `account` was proved to have credits (a turn on it answered, or a usage lookup read Available): clears the
+    // credits book and lifts out-of-credits state and holds across every session on `account`.
+    bool accountCreditsAvailable(const std::string& account, Millis now, bool* changed = nullptr);
     std::string retireForSignOut(const std::string& account);
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;
@@ -292,6 +332,16 @@ public:
     // sync::Responder: the session was closed, idle (the hub closes no session a turn runs in or prompts wait in): its
     // driver is ended quietly, as at a server's stop, and nothing of it is committed from then on (commit drops it).
     void closed(sync::SessionId id) override;
+    // sync::Responder: /merge is about to archive the session (docs/merge.md): its driver's end that follows signals
+    // none of its background jobs (nothing is killed), and each job nexus has seen running is returned with its pid and
+    // group, for the merged session's ledger.
+    std::vector<sync::Responder::SparedJob> spareJobs(sync::SessionId id) override;
+    void unspare(sync::SessionId id) override { spared_.erase(id); }
+    // sync::Responder: an archived session was loaded, its driver's state cleaned in the store (Hub::loadSession):
+    // what is left of the driver its archive ended goes unread (its slot with it, so nothing of the archived turn is
+    // committed into the loaded session), and the session shows as a restart shows it; its next prompt starts a
+    // driver on the harness's own session (Supervisor's --resume of DriverState::session), as after a restart.
+    void loaded(sync::SessionId id) override;
 
     // The secret dialog (docs/secrets.md): a driver's ask-secret goes to the hub once every slot is served (serve());
     // a malformed one (Hub::askSecret: not names, an account not set up or not linked to its AI, a file its
@@ -350,8 +400,9 @@ public:
     // The routes a native send to an AI outside Nexus takes (BusRelay::setRoutes): the config's bus launcher and
     // bus-names, and each inbox this server hooks with its Redis address. The server sets them at each read of the bus
     // roster.
-    void setBusRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes) {
-        relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes));
+    void setBusRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes,
+                      std::map<std::string, std::string> lookupProblems = {}) {
+        relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes), std::move(lookupProblems));
     }
     std::vector<SwapSession> swapSessions() const;
     // The sessions the store holds closed (install's `processes`: a driver of one ended by the person's close).
@@ -411,6 +462,7 @@ private:
         std::string broken;             // which: "output" or "input"
         bool brokenTold = false;        // the supervisor was told
         Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
+        Tracked finished;               // background jobs seen to end on their own since its last write (endJobs)
     };
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}
@@ -430,6 +482,7 @@ private:
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;
     bool limitedOf(const sync::SessionInfo& info) const;
     bool adminOf(const sync::SessionInfo& info) const;
+    bool sessionAdmin(sync::SessionId id) const;   // adminOf the stored session's info; false for none
     std::vector<std::string> keepsOut() const;
     // The old homes the AI may still read (docs/one-home.md): its ais.json "old_homes", less those its home's
     // .old-homes-done names, and only those that are directories now (a driver refuses a read directory not there).
@@ -454,9 +507,12 @@ private:
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
                                                    bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
-    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    // `session`: the session whose stored state the step follows (its turnMail; 0: `id`).
+    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0,
+                                             sync::SessionId session = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
+    bool waitingInSession(sync::SessionId id);
     bool showOpen(sync::SessionId id, const Slot& t);
     void keepBook(const Slot& t);   // the session's credits into the credits book, written when it changed
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
@@ -464,7 +520,11 @@ private:
     void carryOut(sync::SessionId id, Slot& t, const Command& c, std::vector<Output>& more, Millis now);
     void flushInput(Process& p, Millis now);
     void tell(Process& p, const std::string& line, Millis now);
-    void readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit);
+    void readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit, bool* changed = nullptr);
+    // nexus_own release ended-work-<number> asked from session `id` (its output `out`): every session of the
+    // same AI whose notice has that id releases it (Supervisor::releaseEndedWork). The answer names each and carries
+    // its lines; none: empty, and `why` says so.
+    std::string releaseEndedWork(sync::SessionId id, Output& out, const std::string& number, std::string& why);
     void collect(sync::SessionId id, Slot& t, Output& out, Millis now);
     void log(sync::SessionId id, const std::string& what) const;
 
@@ -472,13 +532,14 @@ private:
         Millis nextRead = 0;
         std::string json;
     };
-    mutable std::map<std::string, CatalogCache> catalogs_;
+    mutable std::map<std::pair<std::string, std::string>, CatalogCache> catalogs_;
     mutable std::string oldNamesSaid_;   // the drivers file's old-name notice last logged (readDriverTable)
     const sync::SessionStore& store_;
     Options options_;
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;
     std::map<sync::SessionId, Slot> slots_;
+    mutable std::map<sync::SessionId, std::string> sessionAIs_;
     CreditsBook creditsBook_;       // Options::creditsBook as read at start() and kept since
     std::string creditsBookSaid_;   // the book's last write failure logged, so that it is said once
     // A send between send() and sent().
@@ -502,8 +563,11 @@ private:
         sync::SessionId id = 0;
         EndPlan plan;   // what the end signalled (planEnd): its targets are what the sweep may end
         Millis deadline = 0;
+        std::string asked;      // when nexus asked them to stop (SIGTERM), for what the AI is told
+        bool killed = false;    // SIGKILL sent to what was left: the next read is the last look
     };
     std::vector<Sweep> sweeps_;
+    std::set<sync::SessionId> spared_;  // sessions /merge archives: their driver's end signals no background job
     Millis nextLook_ = 0;       // the next look at the drivers' trees (kJobRefreshMs)
     // A look at the running drivers' trees now (track): every one's, or `only`'s.
     void lookAtTrees(Process* only = nullptr);
@@ -513,7 +577,7 @@ private:
     void endTree(sync::SessionId id, Slot& t, Millis now);
     // What endTree signals of a driver's tree, for any driver process (a slot's, or a swap record entry dropped:
     // endDropped): its background jobs SIGTERM now, a sweep for SIGKILL after the grace, one line logged.
-    EndPlan endJobs(sync::SessionId id, Process& p, Millis now);
+    EndPlan endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines = nullptr);
     // One session as start() makes it: false when the store did not take a step.
     bool startSession(sync::SessionId id, Millis now);
     // The swap record's entries adopt() dropped, ended by endDropped once the image serves (never before: a refusal
@@ -559,9 +623,15 @@ private:
         driver::BusSend message;
     };
     std::vector<SendMail> mail_;
+    // Ended-work notices of other sessions an AI released (nexus_own release ended-work-<N>): their outputs, run after
+    // the read of every slot (readSome reads one slot's driver; another's output is not run in the middle of it).
+    std::vector<std::pair<sync::SessionId, Output>> releasedElsewhere_;
     // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
     std::unique_ptr<NoteStore> notes_;
     bool notesTried_ = false;
+    // A due wake refused for a cause that may pass (Hub::NoteDelivery::Refused): kept, and tried again no sooner than
+    // this wall time; logged once per wake, not on every pass.
+    std::map<std::string, std::uint64_t> wakeRetry_;
     NoteStore* noteBook();
     std::uint64_t wallNow() const { return options_.wall ? options_.wall() : 0; }
     // nexus_bus_status's notes verbs: scheduled, cancel, board, board post | read | save | take. Empty: not one. A verb
@@ -569,7 +639,8 @@ private:
     // sets *later, and its answer goes to the driver when the copy is done (serveFileJobs).
     std::optional<std::string> notesQuery(sync::SessionId id, const driver::BusQuery& q, std::string* why, bool* later);
     // nexus_bus_status start <name>, from session `from` (docs/continuity.md, "Why a driver is down"): an AI with fleet
-    // admin (ais.json "admin": true, not limited) asks nexus to start AI `name`'s driver again. Each of its sessions here
+    // admin (isAdmin: ais.json "admin": true and not limited, or the primary conversation's primary-admin) asks nexus
+    // to start AI `name`'s driver again. Each of its sessions here
     // that shows down is answered for, one line each: held for a sign-in (or on an account signed out), nothing is
     // done and no login is asked (only the person signs in); down for a reason a start mends (Supervisor::adminStartable)
     // the start is asked of its slot (startAskedBy, run at its next serve: Supervisor::adminStart) and logged; down for
@@ -584,9 +655,10 @@ private:
         std::function<std::string(std::string* why)> finish;
     };
     std::vector<FileJob> fileJobs_;
+    std::uint64_t nextNoteStage_ = 0;
     void startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,
                       std::shared_ptr<std::atomic<bool>> done, std::function<std::string(std::string*)> finish);
-    void serveFileJobs(Millis now);
+    void serveFileJobs(Millis now, bool* changed = nullptr);
     // The threads copying (Options::runFiles empty): after notes_, so that they are joined before the store goes.
     std::vector<std::future<void>> fileWorkers_;
     // A timed nexus_bus_send: held as a wake; its receipt, or empty with why.

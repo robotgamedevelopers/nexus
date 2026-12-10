@@ -145,10 +145,15 @@ int nexusLinkRelayMain(int argc, char** argv) {
         for (auto& r : requests) {
             if (r.kind == relay::RelayServer::Request::Kind::Action) {
                 port->send(std::move(r.action));
+            } else if (r.kind == relay::RelayServer::Request::Kind::Archived) {
+                port->requestArchived(r.ai, r.before);
             } else {
                 port->requestHistory(r.session, r.epoch, r.before);
             }
         }
+        // Each ask for archived sessions answered, in order (link/client_port.h requestArchived).
+        for (const auto& page : port->takeArchived())
+            if (!windowGone && !writeAll(ends.archived(page))) windowGone = true;
         LinkState state;
         if (port->poll(&state) && !writeAll(ends.state(state))) {
             windowGone = true;

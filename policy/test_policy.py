@@ -36,6 +36,25 @@ class PersonalPolicy(unittest.TestCase):
     def write(self, source):
         (self.profile / "policy.star").write_text(source)
 
+    def test_primary_harness_inherits_open_file_budget(self):
+        import resource
+        # Set the launcher to the small limit seen on Studio, leaving this test runner alone.
+        launcher = ("import os,resource,sys;"
+                    "s,h=resource.getrlimit(resource.RLIMIT_NOFILE);"
+                    "resource.setrlimit(resource.RLIMIT_NOFILE,(min(256,s) if s>=0 else 256,h));"
+                    "os.execv(sys.executable,sys.argv[1:])")
+        probe = "import json,resource;print(json.dumps(resource.getrlimit(resource.RLIMIT_NOFILE)))"
+        command = [sys.executable, "-c", launcher, *self.command, "primary-driver", "codex",
+                   sys.executable, "-c", probe]
+        soft, hard = json.loads(subprocess.check_output(command, text=True))
+        inherited_hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        expected = 256 * 1024
+        if inherited_hard != resource.RLIM_INFINITY:
+            expected = min(expected, inherited_hard)
+        if sys.platform == "darwin":
+            expected = min(expected, int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.maxfilesperproc"])))
+        self.assertEqual((soft, hard), (expected, inherited_hard))
+
     def test_primary_driver_starts_without_identity(self):
         home = self.profile.parent / "empty-home"
         home.mkdir()
@@ -288,6 +307,25 @@ class PersonalPolicy(unittest.TestCase):
             run = launch("muse")
             self.assertNotEqual(run.returncode, 0)
             self.assertIn("no one else can change", run.stdout)
+        # primary-driver also gets the push guard and strips SSH_AUTH_SOCK / SSH_AGENT_PID across walled and admin sessions.
+        (installed / "git-hooks").chmod(0o755)
+        ssh_capture = root / "ssh_capture.py"
+        ssh_capture.write_text("import json, os\nprint(json.dumps(dict(os.environ)))\n")
+        for extra_args in ([], ["--no-sandbox"]):
+            with self.subTest(primary=extra_args):
+                run = subprocess.run(
+                    [*self.command, "primary-driver", "claude", sys.executable, str(ssh_capture), "--cwd", str(root),
+                     *extra_args],
+                    env={**os.environ, "HOME": str(home), **inherited,
+                         "SSH_AUTH_SOCK": "/tmp/agent.sock", "SSH_AGENT_PID": "9999"},
+                    text=True, capture_output=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                got_env = json.loads(run.stdout.splitlines()[-1])
+                self.assertNotIn("SSH_AUTH_SOCK", got_env)
+                self.assertNotIn("SSH_AGENT_PID", got_env)
+                self.assertEqual(got_env["GIT_CONFIG_COUNT"], "2")
+                self.assertEqual(got_env["GIT_CONFIG_KEY_1"], "core.hooksPath")
+                self.assertEqual(got_env["GIT_CONFIG_VALUE_1"], str((installed / "git-hooks").resolve()))
 
     def test_ai_identity_reaches_the_selected_driver(self):
         root = self.profile.parent

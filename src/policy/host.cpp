@@ -19,6 +19,7 @@ char* nexus_star_watch_v1(NexusPolicyHost*, const char* path);
 uint64_t nexus_star_refresh_v1(NexusPolicyHost*);
 uint64_t nexus_star_adopt_v1(NexusPolicyHost*, const char* path, const char* layer, char** error);
 bool nexus_star_reject_v1(NexusPolicyHost*);
+char* nexus_star_verdict_v1(NexusPolicyHost*, bool applied, const char* why);
 void nexus_star_close_v1(NexusPolicyHost*);
 void nexus_star_free_v1(char*);
 char* nexus_star_stale_v1(const char* side, const char* path);
@@ -30,6 +31,13 @@ namespace {
 std::string take(char* text) {
     std::unique_ptr<char, decltype(&nexus_star_free_v1)> owned(text, nexus_star_free_v1);
     return text ? std::string(text) : std::string();
+}
+// One of the prompt's three send keys (view.cpp submitPromptKey). A slash command runs the same on each (window.star
+// _slash_command), so the window's own command ops that once needed Enter itself (sign_out on /logout, close_session
+// on its confirming words) take any of them.
+bool sendKey(const char* intent) {
+    const std::string_view key(intent);
+    return key == "Enter" || key == "Command+Enter" || key == "Command+Shift+Enter";
 }
 PrStringView pr(std::string_view s) { return {s.data(), s.size()}; }
 void strings(PrJsonWriter* w, const char* key, const std::vector<std::string>& values) {
@@ -81,6 +89,10 @@ uint64_t Host::adoptLayer(const std::string& path, const std::string& layer, std
 }
 
 bool Host::reject() { return host_ && nexus_star_reject_v1(host_); }
+
+std::string Host::verdict(bool applied, const std::string& why) {
+    return host_ ? take(nexus_star_verdict_v1(host_, applied, why.c_str())) : std::string("no policy host");
+}
 
 std::string Host::decide(const std::string& path, const char* event, const std::string& context, std::string& why) {
     if (!host_) {
@@ -138,6 +150,7 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
     if (!client) {
         field("account_email", state.accountEmail);
         field("login_state", state.loginState);
+        field("session_name", state.sessionName);
         prJsonWriterKey(w.get(), pr("credits_available"));
         prJsonWriterBool(w.get(), state.creditsAvailable);
         prJsonWriterKey(w.get(), pr("usage"));
@@ -154,6 +167,56 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
                 prJsonWriterKey(w.get(), pr(key));
                 prJsonWriterNumber(w.get(), value);
             }
+            prJsonWriterEndObject(w.get());
+        }
+        prJsonWriterEndArray(w.get());
+        if (state.usageLookup) {
+            const auto& lookup = *state.usageLookup;
+            prJsonWriterKey(w.get(), pr("usage_lookup"));
+            prJsonWriterBeginObject(w.get());
+            field("state", lookup.state);
+            field("why", lookup.why);
+            for (const auto& [key, value] : {std::pair{"code", double(lookup.code)},
+                    std::pair{"ago_seconds", double(lookup.agoSeconds)},
+                    std::pair{"next_seconds", double(lookup.nextSeconds)},
+                    std::pair{"limit_seconds", double(lookup.limitSeconds)}}) {
+                prJsonWriterKey(w.get(), pr(key));
+                prJsonWriterNumber(w.get(), value);
+            }
+            prJsonWriterEndObject(w.get());
+        }
+        if (state.sessionUsage) {
+            const auto& su = *state.sessionUsage;
+            prJsonWriterKey(w.get(), pr("session_usage"));
+            prJsonWriterBeginObject(w.get());
+            if (su.contextUsed) {
+                prJsonWriterKey(w.get(), pr("context_used"));
+                prJsonWriterNumber(w.get(), double(*su.contextUsed));
+            }
+            if (su.contextWindow) {
+                prJsonWriterKey(w.get(), pr("context_window"));
+                prJsonWriterNumber(w.get(), double(*su.contextWindow));
+            }
+            if (su.hasTokens) {
+                prJsonWriterKey(w.get(), pr("input_tokens"));
+                prJsonWriterNumber(w.get(), double(su.inputTokens));
+                prJsonWriterKey(w.get(), pr("output_tokens"));
+                prJsonWriterNumber(w.get(), double(su.outputTokens));
+                prJsonWriterKey(w.get(), pr("cached_tokens"));
+                prJsonWriterNumber(w.get(), double(su.cachedTokens));
+            }
+            if (su.costTenThousandths) {
+                prJsonWriterKey(w.get(), pr("cost_ten_thousandths"));
+                prJsonWriterNumber(w.get(), double(*su.costTenThousandths));
+            }
+            prJsonWriterEndObject(w.get());
+        }
+        prJsonWriterKey(w.get(), pr("agents"));
+        prJsonWriterBeginArray(w.get());
+        for (const auto& [model, effort] : state.agents) {
+            prJsonWriterBeginObject(w.get());
+            field("model", model);
+            field("effort", effort);
             prJsonWriterEndObject(w.get());
         }
         prJsonWriterEndArray(w.get());
@@ -228,14 +291,26 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (client && name == "clear_local" && !text.data && state.signedOut) {
             plan.delivery = Delivery::ClearLocal;
         } else if (name == "sign_out" && client && !text.data && prJsonCount(d, 0) == 1 &&
-                   std::string_view(intent) == "Enter" && state.text == "/logout") {
+                   sendKey(intent) && state.text == "/logout") {
             plan.delivery = Delivery::SignOut;
+        } else if (!client && name == "update_harness" && !text.data) {
+            const auto first = state.text.find_first_not_of(" \t\r\n");
+            const auto last = state.text.find_last_not_of(" \t\r\n");
+            if (first == std::string::npos || std::string_view(state.text).substr(first, last - first + 1) != "/update") {
+                why = "update_harness requires an explicit /update";
+                return false;
+            }
+            plan.delivery = Delivery::UpdateHarness;
         } else if (!client && name == "name" && text.data && text.size <= 1024) {
             plan.delivery = Delivery::Name;
             plan.text.emplace(text.data, text.size);
         } else if (!client && name == "goal") {
             plan.delivery = Delivery::Goal;
             if (text.data) plan.text.emplace(text.data, text.size);
+        } else if (!text.data && name == "merge" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Merge;        // /merge: every session of the AI made one (docs/merge.md)
+        } else if (!text.data && name == "close_all" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::CloseAll;     // /close all: every session archived, one fresh one left
         } else if (!client && !text.data && (name == "clear_context" || name == "compact_context")) {
             plan.delivery = name == "clear_context" ? Delivery::Clear : Delivery::Compact;
         } else if (!client && text.data && (name == "set_model" || name == "set_effort")) {
@@ -247,7 +322,10 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = name == "quiet" ? Delivery::Quiet : Delivery::Loud;
         } else if (client && !text.data && name == "stop") {
             plan.delivery = Delivery::Stop;
-        } else if (client && !text.data && name == "take_queue" && std::string_view(intent) == "Enter") {
+        } else if (client && !text.data && name == "stop_all") {
+            plan.delivery = Delivery::StopAll;  // /stop all: a stop of every live session of the tab's AI
+        } else if (client && !text.data && name == "take_queue" &&
+                   (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter")) {
             plan.delivery = Delivery::TakeQueue;
         } else if (client && !text.data && name == "nudge" &&
                    (std::string_view(intent) == "Enter" || std::string_view(intent) == "Command+Enter" ||
@@ -258,9 +336,18 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.interrupt = true;  // after the release: take the queue at once (the full send)
         } else if (client && !text.data && name == "help" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Help;     // the help sheet over the whole window (help_sheet.h)
+        } else if (client && !text.data && name == "load" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Load;     // the Load modal, as Command-L opens it (view.cpp openArchivedSessions)
+        } else if (client && name == "new_session" && prJsonCount(d, 0) == 1 && (!text.data || text.size <= 1024)) {
+            plan.delivery = Delivery::NewSession;   // /new [name]: Command-N's session, named as /name names it
+            if (text.data) plan.text.emplace(text.data, text.size);
+        } else if (client && !text.data && name == "open_terminal" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::OpenTerminal; // /terminal: Command-T's terminal tab
+        } else if (client && !text.data && name == "close" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Close;        // /close: Command-W's close, never asking (view.cpp closeShownSession)
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
-        } else if (client && !text.data && name == "close_session" && std::string_view(intent) == "Enter") {
+        } else if (client && !text.data && name == "close_session" && sendKey(intent)) {
             plan.delivery = Delivery::CloseSession;
         } else if (client && !text.data && (name == "hold" || name == "release")) {
             plan.delivery = name == "hold" ? Delivery::Hold : Delivery::Release;
@@ -358,6 +445,71 @@ HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& 
         }
     } else if (pins != kPrJsonMissing) {
         why = "harness_updates' pins must be an object of harness to version";
+    }
+    return out;
+}
+
+MergeSettings mergeSettings(Host& host, const std::string& path, std::string& why) {
+    MergeSettings out;
+    why.clear();
+    const auto answer = host.decide(path, "merge", "{}", why);
+    if (!why.empty()) return out;
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Object) {
+        why = "merge must return {ranking, input_bytes}";
+        return out;
+    }
+    const auto bytes = prJsonMember(d, 0, pr("input_bytes"));
+    if (bytes != kPrJsonMissing) {
+        const double n = prJsonNumber(d, bytes, -1);
+        if (prJsonKind(d, bytes) == PrJsonKind_Number && n >= 4096 && n <= 900000 && n == std::floor(n))
+            out.inputBytes = static_cast<std::uint64_t>(n);
+        else why = "merge's input_bytes must be a whole number of bytes from 4096 to 900000";
+    }
+    const auto strings = [&](PrJsonValueIndex list, std::vector<std::string>& into) {
+        if (list == kPrJsonMissing || prJsonKind(d, list) != PrJsonKind_Array) return false;
+        for (std::uint32_t i = 0; i < prJsonCount(d, list); ++i) {
+            const auto item = prJsonElement(d, list, i);
+            const auto text = prJsonString(d, item);
+            if (prJsonKind(d, item) != PrJsonKind_String || text.size == 0 || text.size > 128) return false;
+            into.emplace_back(text.data, text.size);
+        }
+        return !into.empty();
+    };
+    const auto ranking = prJsonMember(d, 0, pr("ranking"));
+    if (ranking != kPrJsonMissing && prJsonKind(d, ranking) == PrJsonKind_Object) {
+        for (PrJsonValueIndex k = prJsonFirst(d, ranking); k != kPrJsonMissing; k = prJsonAfter(d, ranking, k)) {
+            const auto key = prJsonString(d, k);
+            const auto v = prJsonMember(d, ranking, key);
+            MergeRanking r;
+            if (v == kPrJsonMissing || prJsonKind(d, v) != PrJsonKind_Object ||
+                    !strings(prJsonMember(d, v, pr("models")), r.models) ||
+                    !strings(prJsonMember(d, v, pr("efforts")), r.efforts)) {
+                why = "merge's ranking of " + std::string(key.data, key.size) + " must be {\"models\": [patterns, "
+                      "lowest first], \"efforts\": [levels, lowest first]}";
+                continue;
+            }
+            const auto variants = prJsonMember(d, v, pr("variants"));
+            if (variants != kPrJsonMissing && !strings(variants, r.variants)) {
+                why = "merge's ranking of " + std::string(key.data, key.size) + ": variants must be a list of substrings";
+                continue;
+            }
+            for (const auto& [field, into] : {std::pair{"default_model", &r.defaultModel},
+                                             std::pair{"default_effort", &r.defaultEffort}}) {
+                const auto f = prJsonMember(d, v, pr(field));
+                if (f == kPrJsonMissing) continue;
+                const auto t = prJsonString(d, f);
+                if (prJsonKind(d, f) != PrJsonKind_String || t.size == 0 || t.size > 128) {
+                    why = "merge's ranking of " + std::string(key.data, key.size) + ": " + field + " must be a name";
+                    continue;
+                }
+                into->assign(t.data, t.size);
+            }
+            out.ranking[std::string(key.data, key.size)] = std::move(r);
+        }
+    } else if (ranking != kPrJsonMissing) {
+        why = "merge's ranking must be an object of harness to {models, efforts}";
     }
     return out;
 }
@@ -509,10 +661,22 @@ std::string accountAfterLimit(Host& host, const std::string& path, const std::st
 
 namespace nexus::policy {
 namespace {
-bool under(const std::string& path, const std::string& root) {
-    return path == root || (path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
-        (root == "/" || path[root.size()] == '/'));
+std::string foldCase(std::string_view s) {
+#if defined(__APPLE__)
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+#else
+    return std::string(s);
+#endif
 }
+
+bool under(const std::string& path, const std::string& root) {
+    const std::string p = foldCase(path);
+    const std::string r = foldCase(root);
+    return p == r || (p.size() > r.size() && p.compare(0, r.size(), r) == 0 && (r == "/" || p[r.size()] == '/'));
+}
+
 bool plain(const std::string& path) {
     if (path.size() < 2 || path[0] != '/' || path.back() == '/') return false;
     std::size_t start = 1;
@@ -524,21 +688,43 @@ bool plain(const std::string& path) {
     }
     return true;
 }
+
+std::string canonicalOrPlain(const std::string& path) {
+#ifdef _WIN32
+    std::string s = std::filesystem::path(path).lexically_normal().generic_string();
+#else
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
+    if (ec) p = std::filesystem::path(path).lexically_normal();
+    std::string s = p.string();
+#endif
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
 } // namespace
 
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped) {
+    std::vector<std::string>* dropped, bool forWrite) {
     std::vector<std::string> kept;
     const bool homeOK = plain(home);
-    for (const auto& path : paths) {
-        const bool nexus = homeOK && under(path, home + "/.nexus");
-        const std::string builds = home + "/.nexus/server/builds";
-        const bool allowedNexus = homeOK && ((under(path, builds) && path != builds) ||
-            under(path, home + "/.nexus/server/harness"));
+    const std::string realHome = homeOK ? canonicalOrPlain(home) : std::string();
+    auto floorViolated = [forWrite](const std::string& p, const std::string& h) {
+        const std::string builds = h + "/.nexus/server/builds";
+        const std::string harness = h + "/.nexus/server/harness";
         // nova-bus's settings: its mark there says its caller is nexus-server, so no AI's wall reaches or holds them.
-        const std::string bus = home + "/.config/nova-bus";
-        const bool bad = !homeOK || !plain(path) || path.find(':') != std::string::npos || under(home, path) ||
-            under(path, home + "/.ssh") || (nexus && !allowedNexus) || under(path, bus) || under(bus, path);
+        const std::string bus = h + "/.config/nova-bus";
+        const bool nexus = under(p, h + "/.nexus");
+        const bool allowedNexus = (!forWrite && under(p, builds) && !under(builds, p)) || under(p, harness);
+        return under(h, p) || under(p, h + "/.ssh") || (nexus && !allowedNexus) || under(p, bus) || under(bus, p);
+    };
+    for (const auto& path : paths) {
+        bool bad = !homeOK || !plain(path) || path.find(':') != std::string::npos || floorViolated(path, home);
+        if (!bad) {
+            const std::string realPath = canonicalOrPlain(path);
+            if (!plain(realPath) || floorViolated(realPath, home) ||
+                (!realHome.empty() && floorViolated(realPath, realHome)))
+                bad = true;
+        }
         if (bad) {
             if (dropped) dropped->push_back(path);
         } else if (std::find(kept.begin(), kept.end(), path) == kept.end()) {
@@ -596,7 +782,7 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
             raw.emplace_back(text.data, text.size);
         }
         std::vector<std::string> dropped;
-        *out = wallFloor(raw, context.home, &dropped);
+        *out = wallFloor(raw, context.home, &dropped, std::string_view(key) == "write");
         for (const auto& p : dropped)
             std::fprintf(stderr, "nexus-server: the process wall leaves out %s (%s): no policy grants the root, the "
                 "home directory or above it, ~/.ssh, ~/.config/nova-bus, or ~/.nexus but its builds and harness state\n", p.c_str(), key);

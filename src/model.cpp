@@ -135,7 +135,7 @@ bool Model::queue(std::size_t i) {
 bool Model::hold_draft(std::size_t i) {
     if (!sendable(i)) return false;
     auto& tab = tabs_[i];
-    if (!tab.held.empty()) tab.held += '\n';
+    if (!tab.held.empty()) tab.held += kHeldJoin;
     tab.held += tab.draft;
     tab.draft.clear();
     return true;
@@ -150,7 +150,7 @@ void Model::clear_composer(std::size_t i) {
 void Model::restore_held(std::size_t i, std::string text) {
     if (!ai_tab(i)) return;
     auto& held = tabs_[i].held;
-    held = held.empty() ? std::move(text) : text + "\n" + held;
+    held = held.empty() ? std::move(text) : text + std::string(kHeldJoin) + held;
 }
 
 void Model::pop_held(std::size_t i) {

@@ -493,6 +493,84 @@ void enterSendsTheRecalledText() {
     CHECK(w.ai().held == "third" || (!w.link.sent.empty() && w.link.sent.back().text == "third"));
 }
 
+// Submit an actual server command between two messages. Its answer does not add a Person entry. Recall may
+// edit the draft only: it must neither send the command again nor add another history entry.
+void submittedCommandStaysBetweenMessages() {
+    Window w({{kFirst, {"before"}}, {kSecond, {"elsewhere"}}});
+    w.model.set_draft(w.model.active(), "/info");
+    w.view.prompted = ~std::size_t(0);
+    w.frames(2);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(w.ai().draft.empty());
+    CHECK(!w.link.sent.empty() && w.link.sent.back().text == "/info");
+    w.sessions[kFirst].push_back("after");
+    w.publish();
+    w.frames(3);
+    const auto sent = w.link.sent.size();
+    w.up();
+    CHECK(w.ai().draft == "after");
+    w.up();
+    CHECK(w.ai().draft == "/info" && w.shown() == "/info");
+    w.up();
+    CHECK(w.ai().draft == "before");
+    w.down();
+    CHECK(w.ai().draft == "/info" && w.link.sent.size() == sent);
+    w.view.showSession(kSecond);
+    w.frames(3);
+    w.up();
+    CHECK(w.ai().draft == "elsewhere");
+    w.up();
+    CHECK(w.ai().draft == "elsewhere");
+    w.view.showSession(kFirst);
+    w.frames(3);
+    CHECK(w.ai().draft == "/info" && !w.view.promptHistory.browsing());
+}
+
+void secretDialogSubmissionStaysOutOfHistory() {
+    struct TestSecrets final : Secrets {
+        SecretAsk ask{1, "fixture", "fixture", "", ""};
+        bool open = false, submitted = false;
+        bool openVault(std::string_view action, std::string_view name) override {
+            open = action == "set" && name == "fixture";
+            return open;
+        }
+        const SecretAsk* showing() override { return open ? &ask : nullptr; }
+        std::string_view typed() override { return "fixture-only"; }
+        void type(std::string_view) override {}
+        void submit() override { submitted = true; open = false; }
+        void cancel() override { open = false; }
+    } secrets;
+    Window w(twoSessions());
+    w.view.secrets = &secrets;
+    w.model.set_draft(w.model.active(), "/secrets set fixture");
+    w.view.prompted = ~std::size_t(0);
+    w.frames(2);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(secrets.open);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(secrets.submitted && w.ai().draft.empty());
+    const auto history = w.view.promptCommands.entries(w.ai(), kFirst);
+    CHECK(history == (std::vector<std::string>{"/secrets set fixture", "third", "second", "first"}));
+}
+
+void commandsKeepTheirPlaceAcrossQueueDelivery() {
+    Tab tab{};
+    tab.transcript = {{EntryKind::Person, "first", 0, 10}};
+    tab.queue = {"queued"};
+    PromptCommands commands;
+    commands.add(tab.id, kFirst, PromptCommands::position(tab, 1), "/account");
+    // A previously undisplayed older page and the queued and in-flight messages arrive, then a newer prompt.
+    tab.queue.clear();
+    tab.transcript = {{EntryKind::Person, "old page", 0, 2}, {EntryKind::Person, "first", 0, 10},
+                      {EntryKind::Person, "queued", 0, 12}, {EntryKind::Person, "sending", 0, 14},
+                      {EntryKind::Person, "new", 0, 16}};
+    commands.add(tab.id, kFirst, PromptCommands::position(tab, 0), "/goal investigate", "investigate");
+    tab.queue = {"investigate"};
+    CHECK(commands.entries(tab, kFirst) == (std::vector<std::string>{
+        "/goal investigate", "new", "/account", "sending", "queued", "first", "old page"}));
+    CHECK(commands.entries(tab, kSecond) == promptHistoryOf(tab));
+}
+
 // ui_flags prompt_history off: Up in the empty prompt recalls nothing. And the keys are config's: bound to Page Up/Down
 // the arrows recall nothing and Page Up does. Plants: ignore the flag; read the arrows from code.
 void flagAndKeysAreConfig() {
@@ -524,6 +602,9 @@ int main() {
     eachSessionHasItsOwnHistory();
     escapeEndsTheBrowse();
     enterSendsTheRecalledText();
+    submittedCommandStaysBetweenMessages();
+    commandsKeepTheirPlaceAcrossQueueDelivery();
+    secretDialogSubmissionStaysOutOfHistory();
     flagAndKeysAreConfig();
     if (failures) {
         std::fprintf(stderr, "%d failure(s)\n", failures);

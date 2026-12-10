@@ -51,6 +51,10 @@ struct Send {
     // The turn opens for the driver's own `wake` (docs/driver-protocol.md, "Waking the AI"): its prompt is the wake's.
     bool wake = false;
     bool goalCommand = false;  // the hub explicitly requested a native Codex goal
+    // The turn opens for another AI's message (peer talk, models/PeerTalk.tla Open): a driver may let such a turn end
+    // with no text (docs/driver-protocol.md, "Driver to server": a clean `done` with no `text`); a driver that does
+    // not know it skips it.
+    bool peer = false;
     bool operator==(const Send&) const = default;
 };
 
@@ -116,6 +120,7 @@ struct Steer {
     std::uint64_t id = 0;
     std::string text;
     bool goalCommand = false;
+    bool person = false;
     bool operator==(const Steer&) const = default;
 };
 
@@ -186,15 +191,32 @@ struct Quota {
     bool operator==(const Quota&) const = default;
 };
 
+// Live session context window and cumulative token/cost telemetry reported by the driver.
+struct SessionUsage {
+    std::optional<std::uint64_t> contextUsed{};
+    std::optional<std::uint64_t> contextWindow{};
+    std::optional<std::uint64_t> inputTokens{};
+    std::optional<std::uint64_t> outputTokens{};
+    std::optional<std::uint64_t> cacheReadTokens{};
+    std::optional<std::uint64_t> cacheWriteTokens{};
+    std::optional<double> sessionCostUsd{};
+    bool operator==(const SessionUsage&) const = default;
+};
+
 // The harness's running child agents and background programs. `labels`, optional (older drivers send none), is each
 // child's own short description as its harness reported it when the child started (a Claude task's description, a
 // Grok sub-agent's description, ...), one line of at most kMaxChildLabel bytes each, at most `count` of them; a
-// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative.
+// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative. `models` and
+// `efforts`, optional the same way and in the same order, are each child's model and effort as its harness reported
+// them at its start ("" where it reported none: /agents shows "—"), at most kMaxChildModel bytes each.
 inline constexpr std::size_t kMaxChildLabel = 480;
-inline constexpr std::size_t kMaxChildLabels = 64;
+inline constexpr std::size_t kMaxChildLabels = 1024;
+inline constexpr std::size_t kMaxChildModel = 128;
 struct ChildAgents {
     std::uint32_t count;
     std::vector<std::string> labels{};
+    std::vector<std::string> models{};
+    std::vector<std::string> efforts{};
     bool operator==(const ChildAgents&) const = default;
 };
 
@@ -228,10 +250,11 @@ struct Done {
 
 // What kind of error: a broken protocol rule, no usable credential, a --resume id the harness does not know, the
 // harness's own failure, a provider the harness could not reach (Unreachable: its login could not be checked, and is
-// kept; a transient failure, never a missing credential), or anything else (also what a code this version does not
-// know reads as).
+// kept; a transient failure, never a missing credential), an account its provider wants verified in a browser before
+// it serves it (AccountVerification: the account's state, like a sign-in, never retried by the server), or anything
+// else (also what a code this version does not know reads as).
 enum class ErrorCode { Protocol, NoCredential, SessionNotFound, Harness, UsageLimit, ModelLimit, RateLimit, Unreachable,
-                       Other };
+                       AccountVerification, Other };
 
 // Something went wrong: what, and what a person does about it. `turn` when it belongs to one. A driver started with
 // `--check` (docs/driver-protocol.md, "Checking that a driver can start") also says what failed: `check` (arguments,
@@ -267,6 +290,7 @@ struct AskSecret {
     std::string account;
     std::string what;
     std::string why;
+    bool vault = false;
     bool operator==(const AskSecret&) const = default;
 };
 
@@ -336,10 +360,15 @@ struct GoalReport {
 
 // An AI's nexus_rough_edge or nexus_asked (docs/house.md; docs/driver-protocol.md "The house"): `action` is edge,
 // edges, asked or answer, with the strings the AI gave; answered by a bus-result with the same nonce. The turn is as a
-// bus-send's: the session's last turn.
+// bus-send's: the session's last turn. An AI's nexus_ui (docs/ui-configuration.md) is the same line with `action` ui
+// and `verb` (show, set, unset, undo or history), `key`, `value` (JSON, or a bare word taken as a string) and `who`
+// (the person who asked) as the call gave them. nexus_discord uses `action` "discord" with `verb` and its target/text
+// fields (`guild_id`, `channel_id`, `message_id`, `text`, `emoji`, `limit`).
 struct House {
     std::uint64_t turn = 0;
-    std::string nonce, action, did, happened, expected, often, round, good, comfortable, love;
+    std::string nonce, action, did, happened, expected, often, round, good, comfortable, love, verb, key, value, who;
+    std::string guildId{}, channelId{}, messageId{}, text{}, emoji{};
+    std::optional<std::uint64_t> limit{};
     bool operator==(const House&) const = default;
 };
 
@@ -352,6 +381,37 @@ struct LedgerQuery {
     bool operator==(const LedgerQuery&) const = default;
 };
 
+// The AI's nexus_mail call (docs/roadmap.sexp t-v1-mail-min): written only after a `server` line naming "mail",
+// answered by one bus-result with the same nonce. The server resolves the AI's own Mox mailbox from
+// credentials.json and executes IMAP/SMTP off-loop; no credential or AI selector is passed here.
+struct MailCall {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string action;
+    std::string folder{};
+    std::string uid{};
+    std::vector<std::string> to{};
+    std::string subject{};
+    std::string body{};
+    std::optional<std::uint64_t> limit{};
+    bool operator==(const MailCall&) const = default;
+};
+
+// The AI's nexus_bsky call (docs/roadmap.sexp t-v1-bsky-min): written only after a `server` line naming "bsky",
+// answered by one bus-result with the same nonce. The server resolves the AI's own Bluesky credential from
+// credentials.json and executes AT Protocol calls off-loop; no credential or AI selector is passed here.
+struct BskyCall {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string action;
+    std::string text{};
+    std::string uri{};
+    std::string cid{};
+    std::string actor{};
+    std::optional<std::uint64_t> limit{};
+    bool operator==(const BskyCall&) const = default;
+};
+
 // The harness compacts the AI's context (docs/driver-protocol.md, "Compaction"; docs/compaction.md): `start` when it
 // begins, `end` when it is over, `ok` false when it failed or was cut off (then it is logged, never shown). Written
 // with or without a turn open (Claude Code compacts an idle conversation too); it names no turn. A phase this version
@@ -362,8 +422,17 @@ struct Compaction {
     bool operator==(const Compaction&) const = default;
 };
 
-using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, Unknown>;
+// The harness's own name for its session, when it changes (docs/driver-protocol.md `name`; AGENTS.md "Sessions";
+// models/HarnessName.tla): Claude Code's session title, Codex's thread name, Muse's session name, an ACP harness's
+// session title. Empty: the harness holds no name for it now. Any time, in a turn or not; it names no turn. The server
+// keeps it as the session's harness name (Hub::harnessNamed), which the window's label shows after the person's own.
+struct SessionName {
+    std::string text;
+    bool operator==(const SessionName&) const = default;
+};
+
+using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, SessionUsage, Done, Error, AskSecret,
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
 
 // ---- Encoding and decoding ----
 

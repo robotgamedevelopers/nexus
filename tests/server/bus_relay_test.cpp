@@ -201,6 +201,21 @@ void testRefusals() {
         relay.ask(1, 100, kNonce, mail(), notes.of(kNonce));
         CHECK(relay.answers().size() == 1 && bus.held.empty());
     }
+    // A transient bus-roster lookup failure must say so rather than blaming missing nova-config inbox configuration.
+    {
+        BusRelay relay("/home/r", bus.runner(), bus.spawn());
+        relay.setRoutes({}, false, {{"bo", "127.0.0.1:6380"}},
+                        {{"ada", "Cannot read the message bus roster."}});
+        relay.ask(1, 100, kNonce, mail(), notes.of(kNonce));
+        const auto answers = relay.answers();
+        CHECK(answers.size() == 1 && !answers.empty() &&
+              contains(answers[0].why, "temporary message bus lookup failure for ada") &&
+              contains(answers[0].why, "Cannot read the message bus roster.") &&
+              contains(answers[0].why, "Send it again shortly.") &&
+              !contains(answers[0].why, "has no message bus inbox") &&
+              !contains(answers[0].why, "nova-config row"));
+        CHECK(bus.held.empty() && notes.noted.empty());
+    }
     // The store does not take the note: not sent, since a later image could not tell it was.
     {
         notes.fail = true;

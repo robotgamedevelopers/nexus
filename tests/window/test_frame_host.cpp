@@ -421,6 +421,40 @@ void logoutUsesTheConfirmedAccountAndReturnsToSignIn() {
     CHECK(!w.view.signOut() && w.link.sent.size() == 5);
 }
 
+// The sign-in and sign-out sentences the window says are the profile's (ui_text), never C++ near-copies of them: a
+// sign-out with no link to the server says connect_sign_out (from /logout and from the account card alike), and a
+// sign-in that only a window on the server's machine can open (a mock harness's private page, from a window off that
+// machine) says sign_in_server_machine, from the card's row and from Enter alike. Plant: "Reconnect to the nexus server
+// before signing out." and "Open nexus on the server machine to sign in to <account>." worded in C++.
+void signInSentencesAreThePolicys() {
+    {
+        Window w("chat");
+        w.view.windowApp.surface.words.connect_sign_out = "Sign-out needs the server (fixture).";
+        CHECK(!w.view.signOut() && w.view.problem == "Sign-out needs the server (fixture).");
+        w.view.problem.clear();
+        std::string account, shown, next;
+        CHECK(!w.view.logoutTarget(account, shown, next) && w.view.problem == "Sign-out needs the server (fixture).");
+    }
+    Window w("chat");
+    w.view.windowApp.surface.words.sign_in_server_machine = "Sign in from the server's machine (fixture).";
+    auto session = std::make_shared<sync::SessionView>();
+    session->id = 10;
+    session->info = {"chat", "mock", "personal", "", ""};
+    w.link.state.phase = sync::LinkPhase::Connected;
+    w.link.state.sessions = sync::Sessions({session});
+    w.link.state.sessions.setAIs({{"chat", {{"personal", "Personal", true}}}});
+    w.link.state.sessions.setNextAction(1);
+    w.link.changed = true;
+    w.host.pollLink();
+    const auto tab = w.model.tab(w.model.active()).id;
+    w.link.sent.clear();
+    w.view.accountAction("sign_in:personal");
+    CHECK(w.link.sent.empty() && w.view.signInFeedback(tab) == "Sign in from the server's machine (fixture).");
+    w.view.windowApp.surface.words.sign_in_server_machine = "Only on the server's machine (fixture).";
+    CHECK(w.view.activateSignIn() && w.link.sent.empty());
+    CHECK(w.view.signInFeedback(tab) == "Only on the server's machine (fixture).");
+}
+
 void remoteSignInCardClaimsTheSelectedAccount() {
     for (const std::string harness : {"codex", "antigravity"}) {
         Window w("chat");
@@ -799,6 +833,46 @@ void signInCardSwitchesToASignedInAccount() {
         w.view.selectAccount("codex-space");
         CHECK(switched(w));
     }
+    {   // The picker was open before the server discovered the target had lost its login.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        CHECK(switched(w));
+        auto publish = [&](bool needs, unsigned next) {
+            w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", true}, {"codex-space", "", needs}}}});
+            w.link.state.sessions.setNextAction(next);
+            w.link.changed = true;
+            w.host.pollLink();
+        };
+        publish(true, 2);
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-space" && w.link.sent.back().session == 2);
+        publish(true, 2);
+        CHECK(w.link.sent.size() == 2);
+        publish(false, 3);
+        CHECK(w.link.sent.size() == 3 && w.link.sent.back().kind == sync::ActionKind::SetAccount &&
+              w.link.sent.back().text == "codex-space" && w.link.sent.back().account == "codex-main");
+    }
+    {   // A saved login switched immediately, then ChatGPT refused its first turn.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        auto session = std::make_shared<sync::SessionView>(*w.link.state.sessions.find(2));
+        session->info.account = "codex-space";
+        w.link.state.sessions = sync::Sessions({session});
+        auto publish = [&](bool refused) {
+            w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", false}, {"codex-space", "", refused}}}});
+            w.link.state.sessions.setNextAction(2);
+            w.link.changed = true;
+            w.host.pollLink();
+        };
+        publish(false);
+        CHECK(w.link.sent.size() == 1);
+        publish(true);
+        publish(true);
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-space" && w.link.sent.back().session == 2);
+    }
     {   // A signed-out other account: signed in first, and the conversation moves once it is.
         Window w("stella");
         start(w);
@@ -1165,7 +1239,7 @@ void cutActionsAreShown() {
     w.link.state = s;
     w.link.changed = true;
     w.host.pollLink();
-    CHECK(w.model.tab(i).held == "again\nhello across");
+    CHECK(w.model.tab(i).held == "again\n\nhello across");
     CHECK(w.view.problem.find("acknowledged 1 action from") != std::string::npos);
     CHECK(w.view.problem.find("The message is back in its tab") != std::string::npos);
 }
@@ -1263,6 +1337,63 @@ void attentionReportsViewsAndNotifies() {
     looking = false;
     w.host.stepAttention(3000);
     CHECK(views().back() == 0);
+}
+
+// A notification of another of an AI's sessions (Command-N, AGENTS.md "Sessions") than the one its tab shows: the click
+// makes the tab show that session (Mirror::show) and the window views it, so its mark clears; it never lands on the
+// AI's other session, whose View would leave the mark standing. Plant: drop the Mirror::show pass in showSession.
+void notificationClickShowsItsSession() {
+    Window w("ada");
+    w.host.attending = [] { return true; };
+    std::vector<FrameHost::Notice> posted;
+    w.host.notify = [&](const FrameHost::Notice& n) { posted.push_back(n); };
+    sync::AttentionMark secondMark;
+    sync::SessionId believed = 0;
+    auto publish = [&] {
+        auto first = std::make_shared<sync::SessionView>();
+        first->id = 11;
+        first->info.aiName = "ada";
+        auto bo = std::make_shared<sync::SessionView>();
+        bo->id = 12;
+        bo->info.aiName = "bo";
+        auto second = std::make_shared<sync::SessionView>();
+        second->id = 13;
+        second->info.aiName = "ada";
+        second->attention = secondMark;
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({first, bo, second});
+        w.link.state.sessions.setAIs({{"ada"}, {"bo"}});
+        w.link.state.sessions.setViewing(believed);
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollBackground();
+    };
+    const auto views = [&] {
+        std::vector<sync::SessionId> out;
+        for (const auto& a : w.link.sent) if (a.kind == sync::ActionKind::View) out.push_back(a.session);
+        return out;
+    };
+    publish();
+    w.host.stepAttention(1000);
+    believed = 11;
+    publish();
+    const std::size_t ada = w.tabOf("ada");
+    CHECK(w.host.mirror.session(w.model.tab(ada).id) == 11);
+    // ada's second session asks something, and the person is on bo's tab.
+    w.model.select_tab(w.tabOf("bo"));
+    w.host.stepAttention(1500);
+    believed = 12;
+    secondMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Question, 4, "Which branch?"};
+    publish();
+    CHECK(posted.size() == 1 && posted[0].session == 13);
+    // The click: ada's tab, showing the session that asked, and the window views that session.
+    CHECK(w.host.showSession(13));
+    CHECK(w.model.active() == ada);
+    CHECK(w.host.mirror.session(w.model.tab(ada).id) == 13);
+    w.host.stepAttention(2000);
+    CHECK(views().back() == 13);
+    // A session no tab of its AI can show is no click.
+    CHECK(!w.host.showSession(99));
 }
 
 // The notification's sound and whether it shows while nexus is active are the profile's (ui_flags notification_sound,
@@ -1579,7 +1710,56 @@ void aQuietLinkDrawsNoCaption() {
     CHECK(w.view.status == "Connecting to studio");
 }
 
+// Sending a prompt on an out-of-credits session turns the cursor blue and hides the "Out of credits" bubble on the
+// press itself, ahead of the server's round trip; if the turn ends still out of credits, the bubble returns at once.
+void outOfCreditsClearsAndTurnsBlueOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 41;
+    chat->info = {"chat", "antigravity", "first", "", ""};
+    const auto publish = [&](sync::Activity activity, sync::Credits credits) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->activity = activity;
+        current->credits = std::move(credits);
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    const sync::Credits out{true, 1796090400, "person@example.test"};
+    publish(sync::Activity::Idle, out);
+    const std::size_t idx = w.tabOf("chat");
+    const std::size_t tabId = w.model.tab(idx).id;
+    CHECK(w.view.cursor(tabId) == CursorState::None);
+    CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
+    // Frame 1 on the press, before pollLink hears the server: blue working cursor, no "Out of credits" bubble.
+    w.model.set_draft(idx, "HI!");
+    w.view.submit(idx, false);
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "HI!");
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && cursorLook(w.view.cursor(tabId)) == CursorLook::Pulse);
+    CHECK(!w.view.outOfCredits(tabId).has_value());
+    // While the server runs the turn (cold trajectory load + tools): stays blue with no bubble.
+    publish(sync::Activity::Busy, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
+    publish(sync::Activity::Working, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Working && !w.view.outOfCredits(tabId).has_value());
+    // Still out of credits: the turn ends at the limit, and the bubble returns immediately.
+    publish(sync::Activity::Idle, out);
+    CHECK(w.view.cursor(tabId) == CursorState::None);
+    CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
+    // Try again -> answered: stays cleared and settles to Idle (grey).
+    w.model.set_draft(idx, "HI again!");
+    w.view.submit(idx, false);
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
+    publish(sync::Activity::Idle, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Idle && cursorLook(w.view.cursor(tabId)) == CursorLook::Grey);
+    CHECK(!w.view.outOfCredits(tabId).has_value());
+}
+
 int main() {
+    signInSentencesAreThePolicys();
     accountSwitchShowsOnThePress();
     modelShowsOnThePress();
     signInShowsOnThePress();
@@ -1589,6 +1769,7 @@ int main() {
     attentionReportsViewsAndNotifies();
     touchAttendingIsActiveAndUnlocked();
     notificationFlagsAreCarried();
+    notificationClickShowsItsSession();
     dismissedAIRemainsLocal();
     lockedHostDropsInput();
     cutActionsAreShown();
@@ -1620,6 +1801,7 @@ int main() {
     theFirstStateWithNoDashboardsLeavesNoTab();
     removedTabIsNoChoice();
     savedTabArrivingIsNoChoice();
+    outOfCreditsClearsAndTurnsBlueOnThePress();
     waitOutlastsOtherAIs();
     loggableEscapesAndCuts();
     if (failures != 0) {

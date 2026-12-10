@@ -259,6 +259,10 @@ void frames() {
     const std::string whole = encode(WatchFrame{1, "w", 1, 0, {{1, "a", "b"}}, Audio{1, "m4a", "xyz"}, std::nullopt});
     for (std::size_t n = 0; n < whole.size(); ++n)
         CHECK(!decode(whole.substr(0, n), &w2, &why));
+    // Audio.format must be [a-z0-9]{1,8}: reject path traversal, empty, uppercase, and overlong extensions.
+    for (const std::string badFmt : {"", "../etc/passwd", "m4a/x", "caf\\y", "M4A", "m4a.txt", "123456789"}) {
+        CHECK(!decode(encode(WatchFrame{1, "w", 1, 0, {}, Audio{1, badFmt, "xyz"}, std::nullopt}), &w2, &why));
+    }
 }
 
 void watchlink() {
@@ -773,6 +777,54 @@ void capi() {
     nw_client_free(c);
     nw_client_free(d);
     nw_client_free(e);
+
+    // Restoring a non-empty outbox across nw_client_new seeds VoiceTurn::unapplied_ and current_, so uncertain
+    // prompts emit the "may not have arrived" notice and applied prompts transition to NW_WAITING.
+    {
+        WatchLink outboxLink{"watch-out"};
+        outboxLink.add(Prompt{1, "Emma", "first"});
+        outboxLink.add(Prompt{2, "Rowan", "second"});
+        const std::string outboxSaved = outboxLink.save();
+        nw_client* r1 = nw_client_new("watch-out", outboxSaved.data(), outboxSaved.size());
+        char* cur = nw_current(r1);
+        CHECK(std::strcmp(cur, "Rowan") == 0);
+        nw_free(cur);
+        PhoneFrame uncertain;
+        uncertain.epoch = 1;
+        uncertain.link = LinkPhase::Connected;
+        uncertain.uncertain = 1;
+        uncertain.applied = 2;
+        uncertain.aisKnown = true;
+        uncertain.ais = {"Emma", "Rowan"};
+        const std::string uBytes = encode(uncertain);
+        CHECK(nw_take(r1, uBytes.data(), uBytes.size()) == 1);
+        CHECK(nw_phase(r1) == NW_WAITING);
+        bool sawVouchNotice = false;
+        while (nw_next_say(r1, &kind, &text) == 1) {
+            if (kind == NW_NOTICE && std::string(text).find("may not have arrived") != std::string::npos)
+                sawVouchNotice = true;
+            nw_free(text);
+        }
+        CHECK(sawVouchNotice);
+        nw_client_free(r1);
+
+        // nw_record_failed exits NW_LISTENING with the microphone's notice.
+        nw_client* r2 = nw_client_new("watch-rec", nullptr, 0);
+        nw_unlock(r2);
+        const std::string upConn = encode(up);
+        CHECK(nw_take(r2, upConn.data(), upConn.size()) == 1);
+        CHECK(nw_press(r2, 1000, 1) == 1 && nw_phase(r2) == NW_LISTENING);
+        nw_record_failed(r2, "the microphone would not start: busy");
+        CHECK(nw_phase(r2) == NW_IDLE);
+        bool sawMicNotice = false;
+        while (nw_next_say(r2, &kind, &text) == 1) {
+            if (kind == NW_NOTICE && std::string(text).find("busy") != std::string::npos)
+                sawMicNotice = true;
+            nw_free(text);
+        }
+        CHECK(sawMicNotice);
+        nw_client_free(r2);
+    }
 }
 
 // The screen (screen.h) and the still-frames rule: a fresh launch whose phone reaches nexus-server settles at once, so

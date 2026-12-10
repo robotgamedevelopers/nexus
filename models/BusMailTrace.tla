@@ -12,16 +12,21 @@
 (* answered and what each id says when its sender asks (Hub::busDelivery), *)
 (* the failed starts each message met, the time each header says, the     *)
 (* account, the person's queue and whether a turn is open. The driver's    *)
-(* harness (the startup text, how it ends, restarts) is the model's alone *)
-(* here: drivers/rpc's tests check it. TraceMatches holds on every state,  *)
-(* and the model's invariants are checked on the trace.                    *)
+(* harness (the startup text, how it ends) is the model's alone here:     *)
+(* drivers/rpc's tests check it. A server restart with a turn open         *)
+(* (`restart`: the store opened again, a new hub, and the supervisor made  *)
+(* again over its state as Drivers::startSession makes it, after           *)
+(* Hub::cutTurnMail; its own turn to go on, which carries no message,   *)
+(* run to its end in the same record) is the model's Crash. TraceMatches   *)
+(* holds on every state, and the model's invariants are checked on the     *)
+(* trace.                                                                  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, BusMailTraceData
 
 VARIABLES sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, busy, turn, steers,
-          turns, left, context, clean, notices, crashes, i
+          turns, left, context, clean, notices, crashes, inTurn, cutOnly, i
 
-Q == INSTANCE BusMail WITH Msgs <- TraceMsgs, MaxTurns <- TraceTurns, MaxCrashes <- 0, Fault <- "none"
+Q == INSTANCE BusMail WITH Msgs <- TraceMsgs, MaxTurns <- TraceTurns, MaxCrashes <- TraceCrashes, Fault <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -35,6 +40,7 @@ Step(r) ==
       [] r.op = "drain"    -> Q!Drain
       [] r.op = "wakefail" -> Q!WakeFail
       [] r.op = "end"      -> Q!End
+      [] r.op = "restart"  -> Q!Crash
       [] OTHER             -> FALSE
 
 \* The model's recipient is the code's in record r.
@@ -45,7 +51,7 @@ Is(r) == /\ sent = r.sent /\ held = r.held /\ waiting = r.waiting /\ delivered =
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<sent, held, waiting, delivered, lost, receipt, status, wakeFailed, stamp, signedIn, busy, turn, steers,
-               turns, left, context, clean, notices, crashes, i>>
+               turns, left, context, clean, notices, crashes, inTurn, cutOnly, i>>
 
 TraceInit == Q!Init /\ signedIn = TraceSignedIn /\ i = 1
 
@@ -69,4 +75,5 @@ OneTurnForTheBacklog == Q!OneTurnForTheBacklog
 SentStamped == Q!SentStamped
 StatusTrue == Q!StatusTrue
 ReceiptTrue == Q!ReceiptTrue
+NoneOnlyInACutTurn == Q!NoneOnlyInACutTurn
 =============================================================================

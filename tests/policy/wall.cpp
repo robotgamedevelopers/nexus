@@ -215,6 +215,20 @@ int main() {
     check(kept == std::vector<std::string>{home + "/Music", home + "/.nexus/server/builds/x",
         home + "/.nexus/server/harness/codex", "/tmp", home + "/.config/nova-busy"}, "the floor keeps only plain paths below home, never nova-bus's settings", text(kept));
     check(dropped.size() == 18, "the floor names each path it drops", text(dropped));
+    // SEC-09: builds/<id> is read-only (disallowed when forWrite == true); Darwin case-folds protected home subdirs.
+    std::vector<std::string> writeDropped;
+    check(wallFloor({home + "/.nexus/server/builds/x", home + "/NexusWorkspaces/emma"}, home, &writeDropped, true) ==
+              std::vector<std::string>{home + "/NexusWorkspaces/emma"} &&
+              writeDropped == std::vector<std::string>{home + "/.nexus/server/builds/x"},
+          "builds/<id> is refused when forWrite == true", text(writeDropped));
+#if defined(__APPLE__)
+    std::vector<std::string> caseDropped;
+    check(wallFloor({home + "/.SSH", home + "/.NEXUS", home + "/.Config/Nova-Bus"}, home, &caseDropped).empty() &&
+              caseDropped.size() == 3,
+          "on Darwin case variants of ~/.ssh, ~/.nexus, and ~/.config/nova-bus are refused", text(caseDropped));
+    check(wallFloor({home + "/.nexus/server/BUILDS"}, home).empty(),
+          "on Darwin ~/.nexus/server/BUILDS itself is refused", "");
+#endif
     check(wallFloor({"/tmp"}, "relative").empty(), "a home that is not absolute grants nothing");
     check(joinWall({"/a", "/b c"}) == "/a:/b c", "the lists are colon-joined", joinWall({"/a", "/b c"}));
 

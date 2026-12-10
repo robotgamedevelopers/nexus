@@ -215,6 +215,7 @@ void ClientReload::start(std::function<void()> wake) {
     };
     dispatch_source_set_event_handler(watcher, check);
     dispatch_source_set_cancel_handler(watcher, ^{
+        check = nil;
         ::close(directory);
         dispatch_semaphore_signal(stopped);
     });

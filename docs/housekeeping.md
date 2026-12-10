@@ -79,7 +79,11 @@ process inside. nexus makes those directories again when it needs them.
 
 The run is a separate process, `nexus-server housekeep-run`, at nice 10, in its own process group. It inherits no
 descriptors, so it never holds the store's lock. The server reaps it and logs its exit. Only one run happens at a
-time.
+time, across swaps too: a swap is an exec of the same process, so the run its image before started is still its child,
+and the image swapped to adopts it by the process its status names (`housekeeping.status`, the line `process <pid>
+started <time> reason <why>`) rather than start a second beside it. While the adopted run goes nothing more is started;
+after it, the timer and the pressure repeat count from its start (2026-12-05: four runs at once on the Studio, one
+left by each swap of the day). A run from before this, whose status names no process, is not adopted.
 
 No run outlives what started it. When the server stops, it ends the run going and reaps it (it says so in its log).
 A run whose parent goes away some other way (a server killed outright, or a play's shell gone) ends itself at once.

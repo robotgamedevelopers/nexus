@@ -9,16 +9,19 @@ ROOT = Path(__file__).resolve().parent
 ASSETS = ROOT / "assets"
 PAGE = ROOT.parents[1] / "docs" / "nova-tools.md"
 REV = "07c6fed583b731a8b2c285d771136d761da68002"
+# The fleet plays follow their own pin, tools/fleet/stage.py's REV (tools/fleet/check_pin.py holds the packaged copies
+# to it); nova-fleet's manual, plays and files are compared against a nova-fleet built at that commit.
+FLEET_REV = re.search(r'^REV = "([0-9a-f]{40})"$', (ROOT.parents[1] / "tools/fleet/stage.py").read_text(), re.M).group(1)
 
 
 def output(binary, *args):
     return subprocess.check_output([binary, *args]).decode()
 
 
-def reference(bin_dir, rows):
+def reference(bin_dir, rows, fleet_bin_dir=None):
     manuals = json.loads((ASSETS / "help.json").read_text())
     for tool, topics in manuals.items():
-        binary = bin_dir / ("nova-" + tool)
+        binary = ((fleet_bin_dir or bin_dir) if tool == "fleet" else bin_dir) / ("nova-" + tool)
         help_text = output(binary, "help")
         if help_text != topics[""]:
             raise ValueError(f"{tool} manual changed")
@@ -58,10 +61,10 @@ def reference(bin_dir, rows):
 
 
 def page(rows):
-    lines = ["# Nova-tools in nexus", "", f"Reference: [nova-tools at {REV[:10]}](https://github.com/mas-bandwidth/nova-tools/tree/{REV}).",
+    lines = ["# Nova-tools in nexus", "", f"Reference: [nova-tools at {REV[:10]}](https://github.com/mas-bandwidth/nova-tools/tree/{REV}); the fleet plays at [{FLEET_REV[:10]}](https://github.com/mas-bandwidth/nova-tools/tree/{FLEET_REV}) (tools/fleet/stage.py, held by tools/fleet/check_pin.py).",
              "", "The MCP catalog and this page use the same manifest. Available means the operation is exposed. Adapted means nexus supplies its own session, storage or delivery semantics. Partial means only the described subset works. Pending verbs have no qualified nexus equivalent.",
              "", "Shared infrastructure changes require a capability granted to the specific AI by the operator. Discovery and upstream manuals do not confer permissions. See [the driver protocol](driver-protocol.md).",
-             "", "To compare the packaged catalog with upstream, build the eight pinned commands, then run \x60python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries\x60. The check compares manuals, verbs, all shipped fleet resources and the config schema.", "",
+             "", "To compare the packaged catalog with upstream, build the eight pinned commands (nova-fleet at the fleet pin), then run \x60python3 tools/toolkit/check_ports.py --bin-dir /path/to/binaries [--fleet-bin-dir /path/to/nova-fleet-dir]\x60. The check compares manuals, verbs, all shipped fleet resources and the config schema.", "",
              "## Adding a nova-* command as a nexus MCP tool", "",
              "Inside nexus the nexus MCP tools replace the nova-* commands, the same for every harness. Each command moves in one PR with these parts:", "",
              "1. The helper: \x60tools/<name>\x60, a Go program built beside nexus-server that answers \x60mcp-call <context>\x60 with a JSON request on standard input, calling the pinned nova-tools code rather than rewriting it, and keeping its exit codes and messages. Run a nova-* command only through the one indirection, \x60novaCommand\x60 (tools/secrets/registry.go), and reach a helper only through the shared callers below: never a path written into a tool. nexus is becoming one executable (Glenn: \"nexus is the app. It's the OS\"), and its own verbs will replace the helpers and the nova-* programs there alone.",
@@ -101,6 +104,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path)
     parser.add_argument("--write-page", action="store_true")
+    parser.add_argument("--fleet-bin-dir", type=Path, help="nova-fleet built at the fleet pin, when not in --bin-dir")
     args = parser.parse_args()
     rows = json.loads((ASSETS / "ports.json").read_text())
     if len({(r["tool"],r["verb"]) for r in rows}) != len(rows):
@@ -112,7 +116,7 @@ def main():
         if not row["scope"] or (evidence != "Inventory only" and not (ROOT.parents[1] / evidence).exists()):
             raise ValueError(f"missing scope or evidence: {row}")
     if args.bin_dir:
-        reference(args.bin_dir, rows)
+        reference(args.bin_dir, rows, args.fleet_bin_dir)
     expected = page(rows)
     if args.write_page:
         PAGE.write_text(expected)

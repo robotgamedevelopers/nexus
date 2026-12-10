@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "link_port.h"
@@ -57,6 +58,11 @@ public:
     // An action for the server: queued for the relay, in order. Its number in the window's numbering.
     std::uint64_t send(const sync::Action& action);
     void history(sync::SessionId id, std::uint64_t epoch, std::uint64_t before);
+    // Command-L: a page of AI `ai`'s archived sessions below `before`, asked of the relay in order with the actions;
+    // its answer comes from takeArchived. An ask the relay that ends took with it, or one waiting when the window stops,
+    // is answered failed, with why: none is left unanswered.
+    void archived(const std::string& ai, sync::SessionId before);
+    std::vector<ArchivedPage> takeArchived();
     // The latest state, with the window's next unapplied action and the actions cut since the last poll; true if it
     // changed since the last call that returned true.
     bool poll(LinkState* out);
@@ -96,6 +102,7 @@ public:
 private:
     struct Out {
         bool action = false;
+        bool ask = false;           // an ask for archived sessions (asks_ holds it until its answer)
         std::uint64_t number = 0;   // with action: its window number
         std::string bytes;
     };
@@ -115,6 +122,9 @@ private:
     LifeMs backoff_ = kFirstBackoffMs;
     std::vector<std::uint64_t> cut_;
     std::vector<std::uint64_t> untold_;     // cut, not yet in a poll
+    std::deque<std::pair<std::string, sync::SessionId>> asks_;  // asked, not yet answered, in order
+    std::size_t asksWritten_ = 0;           // of asks_, those written to the live relay
+    std::vector<ArchivedPage> answered_;    // answered (or failed), not yet taken
     bool changed_ = false;                  // cut or acked moved since the last poll
 };
 

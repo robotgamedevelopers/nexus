@@ -145,6 +145,17 @@ public:
         if (!rest.starts_with(std::string(key) + " ")) return true;
         return flag(key, out);
     }
+    // Whether the next line is `key` (an optional line: nothing read).
+    bool next(std::string_view key) const {
+        return why_.empty() && pos_ < text_.size() && text_.substr(pos_).starts_with(std::string(key) + " ");
+    }
+    // A list written only when it has items (an older build writes none): read when the next line is its count.
+    bool listIfThere(std::string_view key, std::vector<std::string>* out) {
+        out->clear();
+        if (!why_.empty() || pos_ >= text_.size()) return why_.empty();
+        if (!text_.substr(pos_).starts_with(std::string(key) + "s ")) return true;
+        return list(key, out);
+    }
     bool fd(std::string_view key, int* out) {
         std::string v;
         if (!get(key, &v)) return false;
@@ -381,6 +392,22 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
         w.flag("sign-in-held", true);
         w.put("sign-in-account", s.signInAccount);
     }
+    // The same: what ended with the session's last driver, still owed to its AI (Supervisor::noteEndedWork). Whether a
+    // driver is alive is not written: the adopting image takes it from the phase (Supervisor::adopt).
+    if (!s.state.endedWork.empty()) w.list("ended-work", s.state.endedWork);
+    if (!s.state.endedWorkLater.empty()) w.list("ended-work-later", s.state.endedWorkLater);
+    if (s.state.endedWorkId != 0) {
+        w.num("ended-work-id", s.state.endedWorkId);
+        w.num("ended-work-turn", s.state.endedWorkTurn);
+        w.num("ended-work-repeat", s.state.endedWorkRepeat);
+    }
+    if (!s.driverReads.empty()) w.list("driver-read", s.driverReads);
+    if (s.creditsHold) w.flag("credits-hold", true);
+    if (s.limitWake) w.flag("limit-wake", true);
+    if (s.limitInterrupted) w.flag("limit-interrupted", true);
+    if (s.turnAnswered) w.flag("turn-answered", true);
+    if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
+    if (s.lastNow != 0) w.num("last-now", s.lastNow);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -408,6 +435,7 @@ bool getStage(Reader& r, Stage* s) {
 }
 
 bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
+    bool retired = false;
     bool joining = false;
     std::string join;
     if (!(getState(r, &s->state, version) && r.list("queued", &s->queue) && getPhase(r, &s->phase) && getStage(r, &s->stage) &&
@@ -457,7 +485,22 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.num("forget-at", &s->forgetAt) && r.flag("owed", &s->owed) && r.flag("owed-work", &s->owedWork) &&
            r.num("recover-at", &s->recoverAt) && r.flagIfThere("continuing", &s->continuing) &&
            r.flagIfThere("sign-in-held", &s->signInHeld) &&
-           (!s->signInHeld || r.str("sign-in-account", &s->signInAccount));
+           (!s->signInHeld || r.str("sign-in-account", &s->signInAccount)) &&
+           r.listIfThere("ended-work", &s->state.endedWork) &&
+           r.listIfThere("ended-work-later", &s->state.endedWorkLater) &&
+           (!r.next("ended-work-id") ||
+            (r.num("ended-work-id", &s->state.endedWorkId) && r.num("ended-work-turn", &s->state.endedWorkTurn) &&
+             r.small("ended-work-repeat", &s->state.endedWorkRepeat, 2))) &&
+           r.listIfThere("driver-read", &s->driverReads) &&
+           r.flagIfThere("credits-hold", &s->creditsHold) &&
+           r.flagIfThere("limit-wake", &s->limitWake) &&
+           r.flagIfThere("limit-interrupted", &s->limitInterrupted) &&
+           r.flagIfThere("turn-answered", &s->turnAnswered) &&
+           (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
+           (!r.next("last-now") || r.num("last-now", &s->lastNow)) &&
+           // An older server's record may still carry the flags of the removed delivery notice: read and set aside
+           // (docs/formats.md, "The removed delivery notice").
+           r.flagIfThere("delivery-status-shown", &retired) && r.flagIfThere("person-waits", &retired);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {
@@ -586,6 +629,13 @@ std::string encodeSwapRecord(const SwapRecord& record) {
     }
     w.num("services", record.services.size());
     for (const SwapService& s : record.services) putService(w, s);
+    if (!record.clients.empty()) {
+        w.num("clients", record.clients.size());
+        for (const SwapClient& c : record.clients) {
+            w.put("client-id", c.id);
+            w.put("client-version", c.version);
+        }
+    }
     return w.take() + "end\n";
 }
 
@@ -640,6 +690,15 @@ bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why) 
         ok = getService(r, &s);
         if (ok && !names.insert(s.name).second) ok = r.fail("service " + escape(s.name) + " is named twice");
         if (ok) rec.services.push_back(std::move(s));
+    }
+    if (ok && r.next("clients")) {
+        std::size_t clientCount = 0;
+        ok = r.count("clients", &clientCount);
+        for (std::size_t i = 0; ok && i < clientCount; ++i) {
+            SwapClient c;
+            ok = r.str("client-id", &c.id) && r.str("client-version", &c.version);
+            if (ok) rec.clients.push_back(std::move(c));
+        }
     }
     ok = ok && r.end();
     if (ok) {

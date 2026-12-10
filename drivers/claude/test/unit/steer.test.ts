@@ -45,11 +45,20 @@ const isForegroundSleep = (m: SDKMessage): boolean => m.type === 'assistant' && 
     && m.message.content.some((b) => b.type === 'tool_use' && (b.input as { command?: string }).command === 'sleep 6');
 const isResult = (m: SDKMessage): boolean => m.type === 'result';
 
-/** What the server reads, in a form a test compares: the queue's ids, text, a count, the end. */
+/** What the server reads, in a form a test compares: the queue's ids, text, a count, the end. A child-agents line
+ * that only tells a model (/agents: the agent's own first message names the model it runs) repeats the count before
+ * it, and is left out. */
 function wire(out: DriverMessage[]): string[] {
-    return out.flatMap((m) => m.kind === 'queue' ? [`queue ${m.steer.join(',')}`]
-        : m.kind === 'text' ? [`text ${m.delta}`] : m.kind === 'child-agents' ? [`count ${String(m.count)}`]
-        : m.kind === 'done' ? [`done ${m.outcome}`] : m.kind === 'wake' ? ['wake'] : []);
+    let count = -1;
+    return out.flatMap((m) => {
+        if (m.kind === 'child-agents') {
+            const same = m.count === count;
+            count = m.count;
+            return same ? [] : [`count ${String(m.count)}`];
+        }
+        return m.kind === 'queue' ? [`queue ${m.steer.join(',')}`] : m.kind === 'text' ? [`text ${m.delta}`]
+            : m.kind === 'done' ? [`done ${m.outcome}`] : m.kind === 'wake' ? ['wake'] : [];
+    });
 }
 
 void test('steer (recorded): a message written into a turn with a background agent folds in at the next tool boundary; nothing is stopped', async () => {

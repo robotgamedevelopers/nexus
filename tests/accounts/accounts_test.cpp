@@ -76,6 +76,16 @@ void layout() {
     // Writing what was read gives the same text: a save never reshuffles the lists.
     CHECK(accounts::accountsText(back) == a);
     CHECK(accounts::aisText(back) == f);
+    Registry limited = r;
+    limited.accounts.front().provider = "codex";
+    limited.accounts.front().maxConcurrentTurns = 32;
+    CHECK(accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
+    CHECK(back.accounts == limited.accounts);
+    limited.accounts.front().provider = "claude";
+    CHECK(!accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
+    limited.accounts.front().provider = "codex";
+    limited.accounts.front().maxConcurrentTurns = 1;
+    CHECK(!accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
     Registry labeled = r;
     auto& account = labeled.accounts.front();
     account.label = "Work";
@@ -212,6 +222,38 @@ void retireAtIdle() {
     const accounts::Read rd = accounts::readAIs(
         "{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"retire_at_idle\": \"no\"}]}", "f", &back);
     CHECK(!rd.ok && has(rd.errors, "retire_at_idle"));
+}
+
+// ais.json's "max_subagents" (docs/accounts.md, "How many sub-agents an AI runs"): 1024 when absent, and then not
+// written; the file's top-level value for every AI that does not say, the AI's own over it; each written back, read
+// back and named in a reload's report; anything but a whole number from 1 to 1024 refused with its line.
+void maxSubagents() {
+    Registry r = sample();
+    CHECK(r.maxSubagents(r.ais[0].name) == 1024);
+    CHECK(accounts::aisText(r).find("max_subagents") == std::string::npos);
+    Registry set = r;
+    set.maxSubagentsDefault = 16;
+    set.ais[0].maxSubagents = 48;
+    CHECK(set.maxSubagents(set.ais[0].name) == 48);
+    if (set.ais.size() > 1) CHECK(set.maxSubagents(set.ais[1].name) == 16);
+    const std::string f = accounts::aisText(set);
+    CHECK(f.find("  \"max_subagents\": 16,\n") != std::string::npos);
+    CHECK(f.find(",\n      \"max_subagents\": 48,\n      \"accounts\": [") != std::string::npos);
+    Registry back;
+    CHECK(accounts::readAIs(f, "ais.json", &back).ok && back.ais == set.ais && back.maxSubagentsDefault == 16);
+    CHECK(accounts::aisText(back) == f);
+    CHECK(has(accounts::changes(r, set), "AI " + r.ais[0].name + "'s max_subagents the file's -> 48"));
+    CHECK(has(accounts::changes(r, set), "max_subagents 1024 -> 16 for every AI that does not say"));
+    for (const char* bad : {"0", "1025", "2.5", "\"32\"", "true"}) {
+        const accounts::Read rd = accounts::readAIs(
+            std::string("{\"version\": 2, \"ais\": [{\"name\": \"ada\", \"max_subagents\": ") + bad + "}]}", "f", &back);
+        CHECK(!rd.ok && has(rd.errors, "the AI \"ada\"'s \"max_subagents\" is"));
+        const accounts::Read top = accounts::readAIs(
+            std::string("{\"version\": 2, \"max_subagents\": ") + bad + ", \"ais\": []}", "f", &back);
+        CHECK(!top.ok && has(top.errors, "the file's \"max_subagents\" is"));
+    }
+    CHECK(accounts::readAIs("{\"version\": 2, \"max_subagents\": 1024, \"ais\": [{\"name\": \"ada\", \"max_subagents\": 1}]}",
+                            "f", &back).ok && back.maxSubagents("ada") == 1 && back.maxSubagents("other") == 1024);
 }
 
 // ais.json's "memory" (docs/accounts.md, "Where an AI's memory lives"): absent is nexus's own place for it, and the
@@ -1385,6 +1427,7 @@ const Group kGroups[] = {
     {"memory", memory},
     {"one_home", oneHome},
     {"no_memory", noMemory},
+    {"max_subagents", maxSubagents},
     {"hub_instances", hubInstances},
     {"limits", limits},
     {"keeps_out", keepsOut},

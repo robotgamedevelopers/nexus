@@ -70,14 +70,23 @@ int main(int argc, char **argv) {
     def test_dialogue_and_vendor_permissions(self):
         home = self.home("example")
         room = home / "room"
+        for command in (agy.chat_command("/bin/cat", home, str(self.root)), agy.login_command("/bin/cat", home)):
+            self.assertIn("--cli_dir_name=.", command)
+            self.assertEqual(command[command.index("--gemini-dir") + 1], str(home / ".gemini"))
         command = agy.chat_command("/bin/cat", home, str(self.root))
         self.assertEqual(command[command.index("--agent") + 1], "nexus-dialogue")
         self.assertIn("--sandbox", command)
         agent = (room / ".agents/agents/nexus-dialogue/agent.md").read_text()
         self.assertEqual(agent.split("\ntools:\n")[1].split("---")[0].splitlines(), ["  - send_message"])
         self.assertIn("inheritMcp: false", agent)
-        rules = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())["permissions"]
+        settings = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
+        self.assertTrue(settings["useG1Credits"] is True)
+        rules = settings["permissions"]
         self.assertTrue({"read_file(*)", "write_file(*)", "command(*)", "mcp(*)"} <= set(rules["deny"]))
+        user_config = json.loads((home / ".gemini/config/config.json").read_text())
+        self.assertIs(user_config["userSettings"]["useAiCredits"], True)
+        self.assertEqual((home / ".gemini/config/config.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((home / ".gemini/config").stat().st_mode & 0o777, 0o700)
 
     def test_symlinked_config_directory_is_refused(self):
         home = self.home("example")
@@ -178,6 +187,60 @@ int main(int argc, char **argv) {
         self.assertIn("read_file(*)", json.loads((data / "settings.json").read_text())["permissions"]["deny"])
 
     @unittest.skipUnless(shutil.which("agy"), "requires the installed Antigravity binary")
+    def test_real_vendor_loads_cli_settings(self):
+        home = self.home("cli-settings")
+        cmd = agy.chat_command(shutil.which("agy"), home, str(self.root))
+        self.assertIn("--cli_dir_name=.", cmd)
+        data = home / ".gemini/antigravity-cli"
+        # Malformed JSON distinguishes loading <data>/settings.json from skipping settings when cliDir is empty.
+        (data / "settings.json").write_text("{malformed cli settings fixture")
+        (data / "antigravity-oauth-token").write_text("Z synthetic invalid token fixture")
+        room = home / "room"
+        with subprocess.Popen(cmd, cwd=room, env=process_env("antigravity", home), text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+            try:
+                for i, (method, params) in enumerate([
+                    ("initialize", {"protocolVersion": 1, "clientCapabilities": {}}),
+                    ("session/new", {"cwd": str(room), "mcpServers": []}),
+                ]):
+                    p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n")
+                    p.stdin.flush()
+                    self.assertTrue(select.select([p.stdout], [], [], 12)[0])
+                    p.stdout.readline()
+            finally:
+                p.terminate()
+        logs = "".join(f.read_text(errors="replace") for f in (data / "log").glob("*.log"))
+        self.assertIn("failed to load cli settings", logs.lower())
+
+    @unittest.skipUnless(shutil.which("agy"), "requires the installed Antigravity binary")
+    def test_real_vendor_accepts_user_config_ai_credits_and_preserves_plugins(self):
+        home = self.home("user-config")
+        for _ in range(2):
+            cmd = agy.chat_command(shutil.which("agy"), home, str(self.root))
+            data = home / ".gemini/antigravity-cli"
+            (data / "antigravity-oauth-token").write_text("Z synthetic invalid token fixture")
+            room = home / "room"
+            with subprocess.Popen(cmd, cwd=room, env=process_env("antigravity", home), text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+                try:
+                    for i, (method, params) in enumerate([
+                        ("initialize", {"protocolVersion": 1, "clientCapabilities": {}}),
+                        ("session/new", {"cwd": str(room), "mcpServers": []}),
+                    ]):
+                        p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n")
+                        p.stdin.flush()
+                        self.assertTrue(select.select([p.stdout], [], [], 12)[0])
+                        p.stdout.readline()
+                finally:
+                    p.terminate()
+        cfg = json.loads((home / ".gemini/config/config.json").read_text())
+        self.assertIs(cfg["userSettings"]["useAiCredits"], True)
+        self.assertIn("plugins", cfg)
+        logs = "".join(f.read_text(errors="replace") for f in (data / "log").glob("*.log"))
+        self.assertNotIn("failed to parse user config", logs.lower())
+        self.assertNotIn("proto: syntax error", logs.lower())
+
+    @unittest.skipUnless(shutil.which("agy"), "requires the installed Antigravity binary")
     def test_real_vendor_login_in_clean_home(self):
         home = self.home("fresh")
         result = subprocess.run(without_browser(agy.login_command(shutil.which("agy"), home)), cwd=home,
@@ -188,6 +251,80 @@ int main(int argc, char **argv) {
         self.assertTrue(b"https://accounts.google.com/" in text)
         self.assertTrue(b"paste the authorization code" in text.lower())
         self.assertNotEqual(result.returncode, 0)
+
+
+class AntigravityCommandFlags(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+
+    def test_command_passes_cli_dir_name_for_linux_and_macos(self):
+        fake_bin = self.root / "agy"
+        fake_bin.touch()
+        fake_bin.chmod(0o755)
+        fake_wall = self.root / "nexus-sandbox"
+        fake_wall.touch()
+        fake_wall.chmod(0o755)
+        with patch.object(agy, "LINUX", True), patch.object(agy, "linux_wall", lambda: fake_wall):
+            for cmd in (agy.login_command(fake_bin, self.home), agy.chat_command(fake_bin, self.home, str(self.root))):
+                self.assertIn("--cli_dir_name=.", cmd)
+                self.assertEqual(cmd[cmd.index("--gemini-dir") + 1], str(self.home / ".gemini"))
+        with patch.object(agy, "LINUX", False), patch.object(agy, "SUPPORTS_LIMIT", True):
+            for cmd in (agy.login_command(fake_bin, self.home), agy.chat_command(fake_bin, self.home, str(self.root))):
+                self.assertIn("--cli_dir_name=.", cmd)
+                self.assertEqual(cmd[cmd.index("--gemini-dir") + 1], str(self.home / ".gemini"))
+                self.assertIn("/usr/bin/sandbox-exec", cmd)
+
+    def test_user_config_seeds_ai_credits_and_preserves_existing_keys(self):
+        fake_bin = self.root / "agy"
+        fake_bin.touch()
+        fake_bin.chmod(0o755)
+        fake_wall = self.root / "nexus-sandbox"
+        fake_wall.touch()
+        fake_wall.chmod(0o755)
+        with patch.object(agy, "LINUX", True), patch.object(agy, "linux_wall", lambda: fake_wall):
+            agy.chat_command(fake_bin, self.home, str(self.root))
+            cfg_dir = self.home / ".gemini" / "config"
+            cfg_file = cfg_dir / "config.json"
+            self.assertEqual(cfg_dir.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(cfg_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(cfg_file.read_text()), {"userSettings": {"useAiCredits": True}})
+
+            # Simulate vendor-created 0755 config directory and existing plugins/userSettings/legacy keys.
+            cfg_dir.chmod(0o755)
+            cfg_file.write_text(json.dumps({
+                "plugins": {"swarm": {"enabled": True}},
+                "userSettings": {"themeMode": 1, "useAiCredits": False},
+                "user_settings": {"fontSize": 14, "use_ai_credits": False},
+            }))
+            cfg_file.chmod(0o600)
+            agy.chat_command(fake_bin, self.home, str(self.root))
+            self.assertEqual(cfg_dir.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(cfg_file.stat().st_mode & 0o777, 0o600)
+            merged = json.loads(cfg_file.read_text())
+            self.assertEqual(merged, {
+                "plugins": {"swarm": {"enabled": True}},
+                "userSettings": {"fontSize": 14, "themeMode": 1, "useAiCredits": True},
+            })
+
+            # Malformed or non-object config.json self-heals instead of bricking launches.
+            for bad in ("{corrupt json", "[1, 2, 3]"):
+                cfg_file.write_text(bad)
+                cfg_file.chmod(0o600)
+                agy.chat_command(fake_bin, self.home, str(self.root))
+                self.assertEqual(json.loads(cfg_file.read_text()), {"userSettings": {"useAiCredits": True}})
+
+            # Symlinked config.json or config directory is refused.
+            outside = self.root / "outside.json"
+            outside.write_text("{}")
+            cfg_file.unlink()
+            cfg_file.symlink_to(outside)
+            with self.assertRaises(OSError):
+                agy.chat_command(fake_bin, self.home, str(self.root))
+            self.assertEqual(outside.read_text(), "{}")
 
 
 if __name__ == "__main__":

@@ -14,9 +14,10 @@
 // twice, and no swap while it runs.
 //
 //   drivers_swap_test           runs every group
-//   drivers_swap_test <group>   runs one: midturn refusals relay archived ...
+//   drivers_swap_test <group>   runs one: midturn refusals relay archived loaded_held ...
 
 #include <errno.h>
+#include <signal.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -839,6 +840,511 @@ void testPinnedClaude() {
     CHECK(std::find(other.begin(), other.end(), "--claude") == other.end());
 }
 
+// An archived session loaded again in the batch whose pass held its driver's signal (Drivers::loaded, release): the
+// session archived (its driver's input close held), the pass's serve past the end grace (its SIGTERM held), then the
+// load, which kills and collects that driver. Nothing kept for it is carried out at release(): the pid is collected and
+// may name another group by then. Plant: drop the erase of held_ in loaded(), and release() signals the pid again.
+void testLoadedHeld() {
+    Run r;
+    r.begin();   // ada's first session, its driver in a turn
+    std::string why;
+    sync::Action create;
+    create.num = ++r.num;
+    create.kind = sync::ActionKind::Create;
+    create.aiName = "ada";
+    CHECK(r.image.hub->apply(create, &why, "window"));
+    CHECK(r.image.serve());
+    const std::vector<sync::SessionId> ids = r.image.store->ids();
+    CHECK(ids.size() == 2);
+    if (ids.size() != 2) return;
+    const sync::SessionId archived = ids[0] == r.id ? ids[1] : ids[0];
+    sync::Action prompt;
+    prompt.num = ++r.num;
+    prompt.kind = sync::ActionKind::Send;
+    prompt.session = archived;
+    prompt.text = "hello";
+    CHECK(r.image.hub->apply(prompt, &why, "window"));
+    CHECK(r.image.serve());
+    const pid_t archivedPid = r.image.drivers->pid(archived);
+    CHECK(archivedPid > 0 && archivedPid != r.pid);
+    FakeHost::Proc* ap = r.host.find(archivedPid);
+    CHECK(ap != nullptr);
+    if (ap == nullptr) return;
+    ap->out += driver::encode(driver::Hello{1, r.image.harness, {"limit"}}).line;
+    CHECK(r.image.serve());
+    const std::uint64_t at = r.image.drivers->supervisor(archived)->state().openTurn;
+    ap->out += driver::encode(driver::Done{at, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->supervisor(archived)->phase() == Phase::Idle);
+
+    // One held pass: the archive, the serve past the end grace, the load.
+    r.image.drivers->hold();
+    sync::Action close;
+    close.num = ++r.num;
+    close.kind = sync::ActionKind::Close;
+    close.session = archived;
+    close.text = "archive";   // sync/client.h kArchiveClose
+    CHECK(r.image.hub->apply(close, &why, "window"));
+    CHECK(r.image.store->closed(archived));
+    bool changed = false;
+    CHECK(r.image.drivers->serve(kNow + kFar, &changed));
+    CHECK(ap->alive && ap->inOpen);     // the close and the SIGTERM are held
+    sync::Action load;
+    load.num = ++r.num;
+    load.kind = sync::ActionKind::Load;
+    load.session = archived;
+    CHECK(r.image.hub->apply(load, &why, "window"));
+    CHECK(!ap->alive);                  // killed and collected by loaded()
+    CHECK(r.image.drivers->pid(archived) <= 0);
+    const auto signalled = [&] {
+        return std::count(r.host.groupsSignalled.begin(), r.host.groupsSignalled.end(), archivedPid);
+    };
+    const auto before = signalled();
+    CHECK(before > 0);
+    r.image.drivers->release(kNow + kFar);
+    CHECK(signalled() == before);       // nothing signalled to the collected pid
+    CHECK(r.proc().alive);              // the other session's driver goes on
+}
+
+void testVersionFeatureAndRouting() {
+    auto collectBusResults = [](const FakeHost::Proc& proc) {
+        std::vector<driver::BusResult> out;
+        for (const auto& m : proc.got) {
+            if (const auto* b = std::get_if<driver::BusResult>(&m)) out.push_back(*b);
+        }
+        return out;
+    };
+    auto serverFeatures = [](const FakeHost::Proc& proc) {
+        for (const auto& m : proc.got) {
+            if (const auto* s = std::get_if<driver::ServerInfo>(&m)) return s->features;
+        }
+        return std::vector<std::string>{};
+    };
+
+    // The nonce is 32 lowercase hex characters, as Drivers requires of every house line (a nonce outside 0-9a-f is
+    // refused before the handler runs). The reply is an opaque stand-in for the real build's two lines, carried back
+    // unchanged: this group tests the routing, not the version, so no version number is written here.
+    const std::string reply = "server: S\nclient: C (w1)";
+
+    // With Drivers::Options::version set (even without source/house/ui), "version" is advertised and answered.
+    {
+        Run r;
+        int calls = 0;
+        r.image.version = [&](const driver::House& h) {
+            ++calls;
+            CHECK(h.action == "version");
+            return driver::BusResult{h.nonce, reply, ""};
+        };
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "version") != feats.end());
+        const std::string nonce(32, 'a');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "version";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        CHECK(calls == 1);
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0] == (driver::BusResult{nonce, reply, ""}));
+    }
+
+    // Without Drivers::Options::version, "version" is not advertised and a house version request is refused cleanly.
+    {
+        Run r;
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "version") == feats.end());
+        const std::string nonce(32, 'b');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "version";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0].nonce == nonce && got[0].receipt.empty() && !got[0].error.empty());
+    }
+}
+
+void testDiscordFeatureAndAsyncRouting() {
+    auto collectBusResults = [](const FakeHost::Proc& proc) {
+        std::vector<driver::BusResult> out;
+        for (const auto& m : proc.got) {
+            if (const auto* b = std::get_if<driver::BusResult>(&m)) out.push_back(*b);
+        }
+        return out;
+    };
+    auto serverFeatures = [](const FakeHost::Proc& proc) {
+        for (const auto& m : proc.got) {
+            if (const auto* s = std::get_if<driver::ServerInfo>(&m)) return s->features;
+        }
+        return std::vector<std::string>{};
+    };
+
+    // With Drivers::Options::discord set, "discord" is advertised, dispatched asynchronously via startFileJob (so
+    // swappable stays false while running), and answered with BusResult once complete.
+    {
+        Run r;
+        std::vector<std::function<void()>> held;
+        int calls = 0;
+        r.image.runFiles = [&](std::function<void()> work) { held.push_back(std::move(work)); };
+        r.image.discord = [&](const std::string& ai, const driver::House& h) {
+            ++calls;
+            CHECK(ai == "ada" && h.action == "discord" && h.verb == "guilds");
+            return driver::BusResult{h.nonce, "100\tNexus HQ", ""};
+        };
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "discord") != feats.end());
+        const std::string nonce(32, 'd');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "discord";
+        req.verb = "guilds";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        CHECK(calls == 0 && held.size() == 1);
+        r.proc().out += driver::encode(req).line;   // duplicate nonce while in flight stays one job
+        CHECK(r.image.serve());
+        CHECK(calls == 0 && held.size() == 1);
+        std::string why;
+        CHECK(!r.image.drivers->swappable(&why) && contains(why, "discord call"));
+        held[0]();
+        CHECK(calls == 1);
+        CHECK(r.image.serve());
+        CHECK(r.image.drivers->swappable(&why));
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0] == (driver::BusResult{nonce, "100\tNexus HQ", ""}));
+    }
+
+    // Without Drivers::Options::discord, "discord" is not advertised and a discord house request is refused cleanly.
+    {
+        Run r;
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "discord") == feats.end());
+        const std::string nonce(32, 'e');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "discord";
+        req.verb = "guilds";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0].nonce == nonce && got[0].receipt.empty() && !got[0].error.empty());
+    }
+}
+
+void testCollaboratorAvailability() {
+    using namespace driver;
+    store::MemFs fs;
+    FakeHost host;
+    Image img;
+    Millis nowMs = 1'796'000'000'000ULL;
+    img.clockFn = [&] { return nowMs; };
+    img.wallFn = [&] { return nowMs; };
+    img.registry = [] {
+        accounts::Registry r;
+        r.accounts.push_back(accounts::Account{"acct-stella", "claude", accounts::Billing::Subscription});
+        r.accounts.push_back(accounts::Account{"acct-emma", "claude", accounts::Billing::Subscription});
+        r.ais.push_back(accounts::AI{"stella", {"acct-stella"}, "acct-stella", {}});
+        r.ais.push_back(accounts::AI{"emma", {"acct-emma"}, "acct-emma", {}});
+        return r;
+    }();
+    img.tableReader = [](std::string* text, std::string*) {
+        *text = "driver claude /fake/driver\nai stella claude /work/stella\nai emma claude /work/emma\n";
+        return true;
+    };
+
+    std::string why;
+    CHECK(img.open(fs, host, nullptr, &why));
+    img.hub->goalsWith([&] { return nowMs; });
+    const auto serveAll = [&] {
+        CHECK(img.drivers->serve(nowMs, nullptr));
+        img.hub->deliverHeld();
+        img.hub->serveFriendNotes();
+        img.hub->creditsTick();
+    };
+    const auto lastSend = [&](pid_t pid) -> std::optional<Send> {
+        FakeHost::Proc* p = host.find(pid);
+        if (!p) return std::nullopt;
+        for (auto it = p->got.rbegin(); it != p->got.rend(); ++it) {
+            if (const auto* s = std::get_if<Send>(&*it)) return *s;
+        }
+        return std::nullopt;
+    };
+    std::uint64_t num = 0;
+    const auto ensureAi = [&](const std::string& ai) -> sync::SessionId {
+        sync::Action a;
+        a.num = ++num;
+        a.kind = sync::ActionKind::Ensure;
+        a.aiName = ai;
+        CHECK(img.hub->apply(a, &why, "window"));
+        serveAll();
+        for (sync::SessionId sid : img.store->ids()) {
+            const auto* s = img.store->find(sid);
+            if (s && s->info.aiName == ai) return sid;
+        }
+        return 0;
+    };
+    const auto finishTurn = [&](pid_t pid, std::uint64_t turn, const std::string& text = {}) {
+        auto* p = host.find(pid);
+        CHECK(p != nullptr);
+        if (!p) return;
+        if (!text.empty()) p->out += encode(Text{turn, text}).line + encode(TextEnd{turn}).line;
+        p->out += encode(Settled{turn, false}).line +
+                  encode(Done{turn, Outcome::Ok, std::nullopt, std::nullopt}).line;
+    };
+    const auto sendHuman = [&](sync::SessionId sid, const std::string& text) {
+        sync::Action a;
+        a.num = ++num;
+        a.kind = sync::ActionKind::Send;
+        a.session = sid;
+        a.text = text;
+        CHECK(img.hub->apply(a, &why, "window"));
+        serveAll();
+    };
+
+    const sync::SessionId stella = ensureAi("stella");
+    const sync::SessionId emma = ensureAi("emma");
+    CHECK(stella != 0 && emma != 0);
+    CHECK(img.hub->notifyOff("stella") == 0);   // all friend notifications enabled
+
+    // Establish Stella as an active conversation (!fresh) and declare open reviews assigned to emma.
+    sendHuman(stella, "bootstrap");
+    const pid_t stellaPid1 = img.drivers->pid(stella);
+    CHECK(stellaPid1 > 0);
+    host.find(stellaPid1)->out += encode(Hello{1, "claude", {"limit", "steer", "settled"}}).line +
+                                  encode(Credential{Billing::Subscription, "max"}).line;
+    serveAll();
+    finishTurn(stellaPid1, 1, "Ready.");
+    serveAll();
+
+    CHECK(img.hub->ledgerAsk(stella, {"declare", {}, "38 reviews assigned to emma", {}, "nexus_own release", {}, {}},
+                             why).starts_with("Declared own-1:"));
+
+    // Put Stella mid-turn (turn 2) and Emma mid-turn (turn 1).
+    sendHuman(stella, "coordinating PR queue");
+    sendHuman(emma, "start reviews");
+    const pid_t emmaPid = img.drivers->pid(emma);
+    CHECK(emmaPid > 0);
+    host.find(emmaPid)->out += encode(Hello{1, "claude", {"limit"}}).line +
+                               encode(Credential{Billing::Subscription, "max"}).line;
+    serveAll();
+    const std::uint64_t emmaTurn1 = img.drivers->supervisor(emma)->state().openTurn;
+    CHECK(emmaTurn1 != 0);
+    CHECK(img.drivers->supervisor(stella)->state().openTurn == 2);
+
+    // 1. Emma goes offline for credits mid-turn with zero children running and a predicted reset 1h ahead.
+    const std::uint64_t resetAtSec = nowMs / 1000 + 3600;
+    Error limitErr{"Out of credits", "Wait for reset", emmaTurn1, ErrorCode::UsageLimit, resetAtSec};
+    host.find(emmaPid)->out += encode(limitErr).line +
+                               encode(Done{emmaTurn1, Outcome::Error, std::nullopt, std::nullopt}).line;
+    serveAll();
+    CHECK(img.drivers->supervisor(emma)->credits().out);
+    CHECK(contains(img.hub->busStatus(stella, "who emma"), "offline\tout of credits"));
+    CHECK(contains(img.hub->busStatus(stella, "who emma"), "0 children running now"));
+
+    // 2. Restart Stella's driver mid-turn (process crashes and Supervisor recovers onto a fresh driver).
+    host.killGroup(stellaPid1, SIGKILL);
+    serveAll();
+    CHECK(img.drivers->supervisor(stella)->crashed());
+    nowMs += 5000;
+    serveAll();
+    const pid_t stellaPid2 = img.drivers->pid(stella);
+    CHECK(stellaPid2 > 0 && stellaPid2 != stellaPid1);
+    host.find(stellaPid2)->out += encode(Hello{1, "claude", {"limit", "steer", "settled"}}).line +
+                                  encode(Credential{Billing::Subscription, "max"}).line;
+    serveAll();
+
+    // Verify Stella's resumed turn sees "Emma offline for credits; zero children running" AND own-1 stays open!
+    const auto resumeSend = lastSend(stellaPid2);
+    CHECK(resumeSend.has_value());
+    if (resumeSend) {
+        CHECK(contains(resumeSend->prompt, "Emma offline for credits; zero children running"));
+        CHECK(contains(resumeSend->prompt, "own-1: 38 reviews assigned to emma"));
+    }
+    CHECK(contains(img.hub->ledgerAsk(stella, {"list", {}, {}, {}, {}, {}, {}}, why),
+                   "own-1: 38 reviews assigned to emma"));
+
+    // Finish turn 3 on Stella's restarted driver.
+    const std::uint64_t resumeTurn = img.drivers->supervisor(stella)->state().openTurn;
+    finishTurn(stellaPid2, resumeTurn, "Noted.");
+    serveAll();
+
+    // 3. Advance clock past Emma's predicted resetAt: v1.0.34 resetAt auto-wakeup may open a retry turn, yet
+    // Emma MUST stay offline for credits and emit NO recovery update until a turn actually succeeds (Outcome::Ok).
+    nowMs = (resetAtSec + 120) * 1000;
+    serveAll();
+    CHECK(img.drivers->supervisor(emma)->credits().out);
+    CHECK(contains(img.hub->busStatus(stella, "who emma"), "offline\tout of credits"));
+    sendHuman(stella, "check before real recovery");
+    const auto preRecoverySend = lastSend(stellaPid2);
+    CHECK(preRecoverySend.has_value());
+    if (preRecoverySend) {
+        CHECK(!contains(preRecoverySend->prompt, "back online"));
+        CHECK(!contains(preRecoverySend->prompt, "has credits again"));
+    }
+    const std::uint64_t t4 = img.drivers->supervisor(stella)->state().openTurn;
+    // Stella finishes turn 4 while leaving 2 background sub-agents running between turns (Bug A!).
+    host.find(stellaPid2)->out += encode(ChildAgents{2, {"sub-a", "sub-b"}}).line;
+    finishTurn(stellaPid2, t4, "Waiting.");
+    serveAll();
+    CHECK(img.drivers->supervisor(stella)->activity() == sync::Activity::Working);
+    CHECK(!img.drivers->supervisor(stella)->turnOpen());
+
+    // 4. Answer Emma's post-reset turn cleanly (-> Credits::answered()).
+    std::uint64_t emmaTurn2 = img.drivers->supervisor(emma)->state().openTurn;
+    if (emmaTurn2 == 0) {
+        sendHuman(emma, "try again after reset");
+        emmaTurn2 = img.drivers->supervisor(emma)->state().openTurn;
+    }
+    CHECK(emmaTurn2 != 0);
+    host.find(emmaPid)->out += encode(Text{emmaTurn2, "Back online."}).line + encode(TextEnd{emmaTurn2}).line +
+                               encode(Done{emmaTurn2, Outcome::Ok, std::nullopt, std::nullopt}).line;
+    serveAll();
+    CHECK(!img.drivers->supervisor(emma)->credits().out);
+
+    // 5. Deliver a Wake / nw-* timed wake while Stella has ChildAgents{2} running between turns:
+    // she MUST receive the online recovery immediately AND exactly once (even across sub-agents / queued mail!).
+    nowMs += 1000;
+    CHECK(img.hub->deliverNote("stella", "nw-check-1", "stella", "Scheduled check", "Check review queue", &why,
+                               stella) == sync::Hub::NoteDelivery::Delivered);
+    serveAll();
+    const auto wakeTurnSend = lastSend(stellaPid2);
+    CHECK(wakeTurnSend.has_value());
+    if (wakeTurnSend) {
+        CHECK(contains(wakeTurnSend->prompt, "Check review queue"));
+        CHECK(contains(wakeTurnSend->prompt, "Emma is back online (has credits again)."));
+    }
+    const std::uint64_t t5 = img.drivers->supervisor(stella)->state().openTurn;
+    host.find(stellaPid2)->out += encode(ChildAgents{0}).line;
+    finishTurn(stellaPid2, t5, "Sending reviews.");
+    serveAll();
+
+    // Subsequent turn sees NO duplicate recovery, and own-1 remains open until explicitly released.
+    sendHuman(stella, "next turn");
+    const auto afterRecoverySend = lastSend(stellaPid2);
+    CHECK(afterRecoverySend.has_value());
+    if (afterRecoverySend) {
+        CHECK(!contains(afterRecoverySend->prompt, "back online"));
+        CHECK(!contains(afterRecoverySend->prompt, "has credits again"));
+    }
+    const std::uint64_t t6 = img.drivers->supervisor(stella)->state().openTurn;
+    finishTurn(stellaPid2, t6);
+    serveAll();
+    CHECK(contains(img.hub->ledgerAsk(stella, {"list", {}, {}, {}, {}, {}, {}}, why),
+                   "own-1: 38 reviews assigned to emma"));
+    CHECK(img.hub->ledgerAsk(stella, {"release", "own-1", {}, {}, {}, {}, {}}, why) ==
+          "Released own-1: 38 reviews assigned to emma.");
+
+    // 6. Queued bus mail arrival during a turn + harness Wake between turns with background sub-agents:
+    sendHuman(stella, "start turn before queued mail");
+    const std::uint64_t t7 = img.drivers->supervisor(stella)->state().openTurn;
+    // Emma hits usage limit again while Stella is mid-turn and sends Stella a bus message while Stella's turn is open.
+    sendHuman(emma, "turn hitting limit again");
+    const std::uint64_t emmaTurn3 = img.drivers->supervisor(emma)->state().openTurn;
+    host.find(emmaPid)->out += encode(Error{"Out of credits", "Wait", emmaTurn3, ErrorCode::UsageLimit,
+                                            nowMs / 1000 + 3600}).line +
+                               encode(Done{emmaTurn3, Outcome::Error, std::nullopt, std::nullopt}).line;
+    // Queued bus message from emma arrives while Stella's turn 7 is open (queued in waiting without notes).
+    CHECK(!img.hub->sendBus(emma, std::string(32, 'a'), "stella", "Queued work", "Please review.", {}, why).empty());
+    serveAll();
+    // Finish turn 7 -> writeNext pops queued bus message and injects friend notes on turn start (Bug B!).
+    finishTurn(stellaPid2, t7);
+    serveAll();
+    const auto queuedBusSend = lastSend(stellaPid2);
+    CHECK(queuedBusSend.has_value());
+    if (queuedBusSend) {
+        CHECK(contains(queuedBusSend->prompt, "Subject: Queued work"));
+        CHECK(contains(queuedBusSend->prompt, "Emma offline for credits; zero children running"));
+    }
+    const std::uint64_t t8 = img.drivers->supervisor(stella)->state().openTurn;
+    finishTurn(stellaPid2, t8, "Queued work received.");
+    serveAll();
+
+    // 7. Harness sub-agent Wake between turns with childAgents > 0 delivers Emma's recovery update on turn start!
+    sendHuman(emma, "recover again");
+    const std::uint64_t emmaTurn4 = img.drivers->supervisor(emma)->state().openTurn;
+    host.find(emmaPid)->out += encode(Text{emmaTurn4, "Online."}).line + encode(TextEnd{emmaTurn4}).line +
+                               encode(Done{emmaTurn4, Outcome::Ok, std::nullopt, std::nullopt}).line;
+    serveAll();
+    CHECK(!img.drivers->supervisor(emma)->credits().out);
+    host.find(stellaPid2)->out += encode(ChildAgents{1, {"bg-worker"}}).line +
+                                  encode(Wake{"Sub-agents finished."}).line;
+    serveAll();
+    const auto bgWakeSend = lastSend(stellaPid2);
+    CHECK(bgWakeSend.has_value());
+    if (bgWakeSend) {
+        // The notes alone: the driver gives this plain send what its wake held, so the wake's own words would give
+        // the AI the same results twice (models/RpcWake.tla GivenOnce).
+        CHECK(!contains(bgWakeSend->prompt, "Sub-agents finished."));
+        CHECK(contains(bgWakeSend->prompt, "Emma is back online (has credits again)."));
+    }
+    const std::uint64_t t9 = img.drivers->supervisor(stella)->state().openTurn;
+    // Also verify queued human prompt (ActionKind::Queue) while mid-turn receives offline push on turn start (Bug B).
+    host.find(stellaPid2)->out += encode(ChildAgents{0}).line;
+    {
+        sync::Action q;
+        q.num = ++num;
+        q.kind = sync::ActionKind::Queue;
+        q.session = stella;
+        q.text = "queued follow-up prompt";
+        CHECK(img.hub->apply(q, &why, "window"));
+        serveAll();
+    }
+    sendHuman(emma, "limit again for queue test");
+    const std::uint64_t emmaTurn5 = img.drivers->supervisor(emma)->state().openTurn;
+    host.find(emmaPid)->out += encode(Error{"Out of credits", "Wait", emmaTurn5, ErrorCode::UsageLimit,
+                                            nowMs / 1000 + 3600}).line +
+                               encode(Done{emmaTurn5, Outcome::Error, std::nullopt, std::nullopt}).line;
+    serveAll();
+    finishTurn(stellaPid2, t9, "Wake handled.");
+    serveAll();
+    const auto queuedHumanSend = lastSend(stellaPid2);
+    CHECK(queuedHumanSend.has_value());
+    if (queuedHumanSend) {
+        CHECK(contains(queuedHumanSend->prompt, "queued follow-up prompt"));
+        CHECK(contains(queuedHumanSend->prompt, "Emma offline for credits; zero children running"));
+    }
+
+    // 8. Mid-turn progress while sub-agents keep the turn open clears OutOfCredits immediately in both Supervisor and
+    //    Hub, and a single pipe chunk with Text followed by Error(UsageLimit) preserves causal order (`Out` wins).
+    const std::string emmaAccount = img.store->find(emma)->info.account;
+    CHECK(img.drivers->supervisor(emma)->credits().out && img.hub->state().find(emma)->credits.out);
+    sendHuman(emma, "wake with subagents");
+    const std::uint64_t emmaTurn6 = img.drivers->supervisor(emma)->state().openTurn;
+    CHECK(emmaTurn6 != 0);
+    host.find(emmaPid)->out += encode(Text{emmaTurn6, "Quota just reset!"}).line +
+                               encode(ChildAgents{2, {"w1", "w2"}}).line;
+    serveAll();
+    CHECK(img.drivers->supervisor(emma)->state().openTurn == emmaTurn6);
+    CHECK(!img.drivers->supervisor(emma)->credits().out);
+    CHECK(!img.hub->state().find(emma)->credits.out);
+    CHECK(img.hub->creditChecks().known(emmaAccount).verdict == sync::CreditVerdict::Available);
+
+    // Finish emmaTurn6 cleanly, then send emmaTurn7 where FIRST Text (setting `answeredOn`) + UsageLimit + Done(Error)
+    // arrive together in one single `serveAll()` pipe read — proving `Drivers::append` preserves causal order (`Out` wins).
+    host.find(emmaPid)->out += encode(ChildAgents{0}).line +
+                               encode(Done{emmaTurn6, Outcome::Ok, std::nullopt, std::nullopt}).line;
+    serveAll();
+    sendHuman(emma, "same-chunk text then limit");
+    const std::uint64_t emmaTurn7 = img.drivers->supervisor(emma)->state().openTurn;
+    CHECK(emmaTurn7 != 0);
+    host.find(emmaPid)->out += encode(Text{emmaTurn7, "First step ok..."}).line +
+                               encode(Error{"Out of credits", "Wait", emmaTurn7, ErrorCode::UsageLimit,
+                                            nowMs / 1000 + 7200}).line +
+                               encode(Done{emmaTurn7, Outcome::Error, std::nullopt, std::nullopt}).line;
+    serveAll();
+    CHECK(img.drivers->supervisor(emma)->credits().out);
+    CHECK(img.hub->state().find(emma)->credits.out);
+    CHECK(img.hub->creditChecks().known(emmaAccount).verdict == sync::CreditVerdict::Out);
+}
+
 int main(int argc, char** argv) {
     struct Group {
         const char* name;
@@ -848,7 +1354,10 @@ int main(int argc, char** argv) {
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
-                            {"pinned_claude", testPinnedClaude}, {"archived", testArchived}};
+                            {"pinned_claude", testPinnedClaude}, {"archived", testArchived},
+                            {"loaded_held", testLoadedHeld},
+                            {"version", testVersionFeatureAndRouting}, {"discord", testDiscordFeatureAndAsyncRouting},
+                            {"availability", testCollaboratorAvailability}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

@@ -1,7 +1,7 @@
 // What one Nexus AI's friends are told of it without asking (Glenn, 2026-12-02: "Perfect! This is big I think. Let's
 // add this now."): the changes of a friend's state (Hub::friends, the one place it is read) that matter to the others,
 // one line each, held for each recipient and given it at the start of its next turn, never in one that runs; a burst
-// within kCoalesceMs goes as one note. A new AI joining is its own note, at once, and wakes every AI that is not
+// within kCoalesceMs goes as one note, a friend's flips between working and idle as one line. A new AI joining is its own note, at once, and wakes every AI that is not
 // working (Glenn: "adding a new AI is a big deal"). Each AI chooses which kinds it gets, every one on unless it turned it
 // off (Glenn: "OK so each AI can filter them then"); filtering comes before coalescing. Never a note about a child
 // agent's pip coming or going, and never one to the AI it is about. models/FriendPush.tla, bound by
@@ -26,6 +26,7 @@ struct FriendStatus {
     std::string state = "configured";      // working, idle, down (red: broken), or configured (no session yet)
     std::uint32_t pips = 0;                // cells of the working strip the window draws: the AI's turn and each child
     std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
+    std::vector<std::uint64_t> childSessions;  // in children's order: the session of the AI that started each one
     std::optional<std::uint64_t> forMs;    // how long it has been in that state, when the hub saw it change
     std::string goal, model, effort;
     std::string harness;                   // the harness its sessions run (its default one before it has any)
@@ -40,8 +41,10 @@ struct FriendStatus {
     unsigned restartsToday = 0;            // recoveries of its sessions since 00:00 UTC (Supervisor, kMaxRecoveries)
     std::string note;                      // what it says it works on (status text), "" for nothing said
     std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
-    std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
+    std::vector<std::string> seat;         // what its seat grants, by name only: admin (Hub::adminWith), limited
+    unsigned maxSubagents = 1024;          // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
+    bool blocked = false;                  // a prompt to the person (secret, sign-in, model-limit) holds it now
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
     // "driver down since <UTC>: <why>", "signed out of <account>", "out of credits, back <time>".
@@ -50,6 +53,7 @@ struct FriendStatus {
     // build"), "" when none has in this server's run (who <name>, docs/continuity.md).
     std::string lastEnd;
     std::optional<std::uint64_t> lastOnlineMs;   // when this server last saw it online (in memory: since its start)
+    bool offDuty = false;                  // Nexus presence is off duty (Hub::presenceOf)
     bool operator==(const FriendStatus&) const = default;
 };
 
@@ -77,7 +81,7 @@ inline constexpr unsigned kLowCreditsPercent = 10;
 // work reads (whether timed notes from others wake it); no change is told by it.
 enum class NoteKind : std::uint8_t {
     Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
-    Restart, Delivery, WakeFromOthers, Count
+    Restart, Delivery, WakeFromOthers, Blocked, Count
 };
 const char* kindName(NoteKind kind);
 std::optional<NoteKind> kindNamed(const std::string& name);
@@ -85,12 +89,26 @@ std::optional<NoteKind> kindNamed(const std::string& name);
 using KindsOff = std::uint32_t;
 constexpr KindsOff bit(NoteKind kind) { return KindsOff(1) << static_cast<unsigned>(kind); }
 
-// One change to tell: its kind, the AI it is about, its line, and, for a delivery, the one AI it goes to.
+// One change to tell: its kind, the AI it is about, its line, and, for a delivery, the one AI it goes to. A flip (an AI
+// starting or stopping work: any child agent or background program counts as working, so it can flip all day) is held
+// once per friend for each recipient, its latest, with when that came and how many came since the recipient's last
+// turn: the note says where the friend is now, never fifty alternating lines (the cold reader's audit, 2026-12-05).
+// Every other kind is real news and is held as it comes.
 struct FriendEvent {
     NoteKind kind;
     std::string about;
     std::string line;
     std::string only{};
+    bool flip = false;
+    bool immediate = false;                // hard availability changes (credits, blocked, recovery) go without delay
+    std::uint64_t since = 0;               // held: when its latest flip came
+    std::size_t flips = 0;                 // held: the flips it stands for
+    std::size_t returned = 0;              // a removal: the recipient's messages to it returned (FriendNotes::returned)
+    // Held: when it came. Going offline (driver down, signed out, off duty): why, as `who` says it (FriendStatus::offline),
+    // so that a friend that goes down and comes back again and again is one line with its first and last cause
+    // (FriendNotes::ready; 2026-12-07: six restarts were 18 lines).
+    std::uint64_t at = 0;
+    std::string cause{};
     bool operator==(const FriendEvent&) const = default;
 };
 
@@ -100,6 +118,15 @@ struct Undelivered {
     bool operator==(const Undelivered&) const = default;
 };
 
+// Shared collaborator availability helpers (used by FriendNotes and Ledger/returnSummary).
+std::string displayAiName(std::string_view name);
+std::string childrenCountText(std::size_t count);
+bool friendSignedOut(const FriendStatus& f);
+bool friendDownOrSignedOut(const FriendStatus& f);
+bool friendZeroCredits(const FriendStatus& f);
+bool friendUnavailable(const FriendStatus& f);
+std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText = {});
+
 class FriendNotes {
 public:
     // The changes between two readings of every AI, in their order: what each kind says (the coordinator's list,
@@ -108,11 +135,18 @@ public:
 
     // A reading of every AI at `now`, and the messages not yet in a turn: each change goes to every AI in `after` but
     // the one it is about (a delivery only to its sender), that has not turned its kind off (`off`), held for it.
+    // `landed`: messages told stuck that have since reached their turn; each sender is told so, once (Johnny,
+    // 2026-12-05: notes "sat queued for hours with no signal when they landed").
+    // `reliesOn(recipient, about)`: when true, hard offline changes (`down`, signed out, off duty) still deliver even if
+    // routine `stopped` fleet chatter was turned off.
     void observe(std::uint64_t now, const std::vector<FriendStatus>& after, const std::vector<Undelivered>& stuck,
-                 const std::function<KindsOff(const std::string&)>& off);
+                 const std::function<KindsOff(const std::string&)>& off, const std::vector<Undelivered>& landed = {},
+                 const std::function<bool(const std::string&, const std::string&)>& reliesOn = {});
 
     // What `recipient` would be given now: the new AIs first (each its own note), then the changes held since at least
-    // kCoalesceMs as one note. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):
+    // kCoalesceMs as one note. A friend that went offline twice or more, or had its driver restarted twice or more, is
+    // one line in it, where its last such change stands: how often it went offline and came back, its first and last
+    // cause with their times, how often it was restarted, and whether it is online now; its other news as it came. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):
     // nothing here gives into a turn. Nothing is removed: `given` does that once they are delivered.
     std::vector<std::string> ready(const std::string& recipient, std::uint64_t now) const;
     // What `ready` gave at `now` was delivered to `recipient` (committed with the turn it rides on): it goes. A
@@ -124,6 +158,9 @@ public:
     void turnedOff(const std::string& recipient, KindsOff off);
     // An AI removed: what it holds goes.
     void forget(const std::string& recipient);
+    // One more of `sender`'s messages to `to`, an AI removed, was returned (Hub::returnCutMail: marked once, so counted
+    // once): held for `sender` as the removal's note, which says how many, one line however many there are.
+    void returned(std::uint64_t now, const std::string& sender, const std::string& to);
 
     struct Held {
         std::uint64_t first = 0;               // when the oldest held change came
@@ -141,6 +178,8 @@ private:
     std::map<std::string, Held> held_;                       // by recipient: changes held for its next turn
     std::map<std::string, std::vector<FriendEvent>> joined_; // by recipient: new AIs to tell at once, each alone
     std::set<std::pair<std::string, std::string>> lowSaid_;  // (AI, account) told low until back above
+    std::set<std::pair<std::string, std::string>> zeroSaid_; // (AI, account) at 0% until back above
+    std::set<std::pair<std::string, std::string>> zeroTold_; // (AI, account) told 0% directly (suppresses outOfCredits double-fire)
     std::set<std::string> stuckSaid_;                        // message ids told stuck
 };
 

@@ -6,14 +6,12 @@
 
 import {spawn} from 'node:child_process';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
-import {served, servedLever, servedTimeout} from './served.js';
+import {later, served, servedLever, servedSeconds, timeoutWords} from './served.js';
 import {logLine} from './tool-helper.js';
 
-/** A play or a sandboxed build can run for hours: the call's own timeoutSeconds, tools.json's timeoutArg for each of these
- * tools (default and ceiling; roadmap t-fh-own-timeout). The helper never sees the argument. */
-const kNovaNames = ['nexus_fleet', 'nexus_sandbox', 'nexus_go_cache_clean'] as const;
-/** The longest a call of these may take (ms): the ceiling and a margin, tools.json's timeoutSeconds, what the MCP server waits. */
-export const kNovaTimeoutMs = Math.max(...kNovaNames.map(n => servedTimeout(n))) * 1000;
+/** A play or a sandboxed build can run for hours: the call's own timeoutSeconds, of any length (no ceiling), or
+ * tools.json's timeoutArg default for each of these tools (roadmap t-fh-own-timeout). The helper never sees the
+ * argument. */
 /** What the result keeps: the end of a long play (its recap and its failure) matters most. */
 export const kNovaKeep = 131072;
 /** Output lines waiting to stream as progress, at most: a flood of short lines holds no more than this in memory. */
@@ -37,7 +35,7 @@ export function novaArgv(context: NovaContext, name: NovaName): string[] {
 export type NovaRun = (argv: string[], body: string, line: (text: string) => Promise<void>, timeoutMs: number) => Promise<{code: number | string; text: string}>;
 
 /** runNova with `start` in place of spawn: a seam for the unit tests. */
-export const runNovaOn = (start: typeof spawn, timers: {set: typeof setTimeout; kill: (group: number) => void} = {set: setTimeout, kill: group => process.kill(group, 'SIGKILL')}): NovaRun => (argv, body, line, timeoutMs) => new Promise(resolve => {
+export const runNovaOn = (start: typeof spawn, timers: {set: (f: () => void, ms: number) => unknown; kill: (group: number) => void} = {set: setTimeout, kill: group => process.kill(group, 'SIGKILL')}): NovaRun => (argv, body, line, timeoutMs) => new Promise(resolve => {
     const [program, ...args] = argv;
     const child = start(program ?? '', args, {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
     let kept = '', cut = false, partial = '', pending = Promise.resolve(), waiting = 0, skipped = 0;
@@ -74,10 +72,11 @@ export const runNovaOn = (start: typeof spawn, timers: {set: typeof setTimeout; 
     child.stdout.on('data', take);
     child.stderr.on('data', take);
     let timedOut = false;
-    const timer = timers.set(() => { timedOut = true; try { timers.kill(-(child.pid ?? 0)); } catch { /* gone */ } }, timeoutMs);
-    child.on('error', error => { clearTimeout(timer); resolve({code: 'error', text: `nexus-nova: ${error.message}\n`}); });
+    // Any length: `later` sets the timer again past what one JavaScript timer holds.
+    const cancel = later(() => { timedOut = true; try { timers.kill(-(child.pid ?? 0)); } catch { /* gone */ } }, timeoutMs, timers.set);
+    child.on('error', error => { cancel(); resolve({code: 'error', text: `nexus-nova: ${error.message}\n`}); });
     child.on('close', (code, signal) => {
-        clearTimeout(timer);
+        cancel();
         if (partial) stream(partial);
         notice();
         void pending.then(() => { resolve({code: timedOut ? 'timeout' : code ?? signal ?? 'error', text: (cut ? '[earlier output cut]\n' : '') + kept}); });
@@ -103,11 +102,9 @@ export async function callNova(context: NovaContext, name: NovaName, args: unkno
     if (typeof args === 'object' && args !== null && 'timeoutSeconds' in args) {
         const {timeoutSeconds, ...rest} = args as Record<string, unknown>;
         args = rest;
-        if (timeoutSeconds !== undefined && timeoutSeconds !== null) {
-            if (typeof timeoutSeconds !== 'number' || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > lever.max)
-                return {isError: true, content: [{type: 'text' as const, text: `timeoutSeconds is a whole number of seconds from 1 to ${lever.max}.`}]};
-            seconds = timeoutSeconds;
-        }
+        const given = servedSeconds(timeoutSeconds, lever.default);
+        if (given === undefined) return {isError: true, content: [{type: 'text' as const, text: timeoutWords()}]};
+        seconds = given;
     }
     const body = JSON.stringify(args);
     if (Buffer.byteLength(body) > 1024 * 1024)
@@ -122,7 +119,7 @@ export async function callNova(context: NovaContext, name: NovaName, args: unkno
     const {code, text} = await run(novaArgv(context, name), body, line, seconds * 1000);
     log(logLine(`${context.helper} ${kTool[name]}`, args, code) + '\n');
     const said = code === 'timeout'
-        ? `Timed out: nexus-nova ${kTool[name]} was ended when its timeoutSeconds of ${seconds} s ran out. Run it again with a higher timeoutSeconds (up to ${lever.max}).\n` : '';
+        ? `Timed out after ${seconds} s (the limit), killed: nexus-nova ${kTool[name]} was ended when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds (any length; there is no upper limit).\n` : '';
     return {isError: code !== 0, content: [{type: 'text' as const, text: `Exit ${code}\n${said}${text}`}]};
 }
 

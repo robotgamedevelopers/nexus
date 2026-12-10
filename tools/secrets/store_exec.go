@@ -4,7 +4,8 @@ package main
 // login, against that login's own store and seat (the defaults nova-secrets exec takes: ~/.config/nova-secrets/store,
 // the machine's seat), with only the named values added to its environment. What it prints comes back with every
 // value it was handed and printed as-is replaced by the value's name: hygiene, not a wall (a command can encode or send a
-// value), so only the admin AI or one granted secrets.exec may call it (mcp.go).
+// value), so only the admin AI or one granted secrets.exec may call it (mcp.go); a granted AI's command runs inside the
+// packaged wall (exec_wall.go).
 
 import (
 	"bytes"
@@ -12,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -24,10 +27,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// The command's timeoutSeconds is the AI's to set, of any length (Glenn, 2026-12-05: "A tool timeout should be whatever
+// length of time you want to set. There doesn't need to be a limit."). It was at most 600 s, to stay under a driver's
+// wait; the drivers now wait for the call's own seconds and a margin (served.wait, helperWait). What keeps a value from
+// outliving the command is runCommand ending its process group when it exits or runs out, whatever the length.
 const (
 	storeExecDefaultSeconds = 120
-	storeExecMaxSeconds     = 600 // under the Claude driver's 11 minutes for a tool call
 	storeExecOutput         = 1 << 20
+	// storeExecForever is the longest time.Duration can count in seconds (about 292 years): a timeoutSeconds past it
+	// is the same as none, never an overflow into a negative deadline.
+	storeExecForever = int(math.MaxInt64 / int64(time.Second))
 )
 
 // storeExecRequest is the part of a vault request exec reads.
@@ -36,6 +45,10 @@ type storeExecRequest struct {
 	Command        []string
 	Cwd            string
 	TimeoutSeconds int
+	// Walled runs the command inside the wall (exec_wall.go): for every AI but the admin. Server is the server's
+	// directory, which the wall denies.
+	Walled bool
+	Server string
 }
 
 // storeExecHost is what storeExec needs from the machine; tests give it a fake one.
@@ -49,6 +62,12 @@ type storeExecHost struct {
 	// sopsPath is the sops exec decrypts with: the server build's own (nexus-sops beside this helper), so the host
 	// needs no sops of its own; "" for sops on the PATH.
 	sopsPath string
+	// sandboxPath is the packaged wall a walled exec runs in (nexus-sandbox beside this helper), "" when there is none;
+	// tempRoots are where the server may have made the AI's own temporary directory (its TMPDIR, as resolved).
+	sandboxPath string
+	tempRoots   []string
+	wallEnv     []string
+	goos        string
 }
 
 // limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams. Write is its
@@ -126,15 +145,31 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	if info, err := os.Stat(dir); dir == "" || !filepath.IsAbs(dir) || err != nil || !info.IsDir() {
 		return fmt.Sprintf("SECRETS EXEC REFUSED reason=other: the working directory %q is not an absolute directory\n", dir), 125
 	}
+	var wall *execWall
+	var snap *protectedSnapshot
+	if q.Walled {
+		w, why := wallFor(h, project, dir, q.Server)
+		if why != "" {
+			return why, 125
+		}
+		wall = w
+		if wall.goos != "darwin" {
+			var err error
+			snap, err = snapshotProtected(wall.own)
+			if err != nil {
+				return fmt.Sprintf("SECRETS EXEC REFUSED reason=wall: %v\n", err), 125
+			}
+		}
+	}
 	seconds := q.TimeoutSeconds
 	if seconds <= 0 {
 		seconds = storeExecDefaultSeconds
 	}
-	seconds = min(seconds, storeExecMaxSeconds)
 	var diag bytes.Buffer
 	var out limitedBuffer
 	handed := map[string]string{}
 	status := 0
+	protectedErr := ""
 	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath, renameSynced}
 	t.become = func(argv, env []string) error {
 		for _, kv := range env {
@@ -142,11 +177,24 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 				handed[k] = v
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+		if wall != nil {
+			argv, env = wall.wrap(argv, env)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		if seconds < storeExecForever {
+			ctx, cancel = context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+		}
 		defer cancel()
 		code, err := h.run(ctx, argv, env, dir, &out)
-		if ctx.Err() != nil {
-			fmt.Fprintf(&out, "\nnexus_secrets exec: stopped after %d s (timeoutSeconds)\n", seconds)
+		if wall != nil && wall.goos != "darwin" {
+			if mod := verifyAndRestoreProtected(wall.own, snap); mod != "" {
+				protectedErr = fmt.Sprintf("protected path %s cannot be modified inside the sandbox", mod)
+				status = 125
+				return errors.New(protectedErr)
+			}
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			fmt.Fprintf(&out, "\nnexus_secrets exec: timed out after %d s (the limit, timeoutSeconds), killed\n", seconds)
 		}
 		status = code
 		return err
@@ -157,6 +205,9 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	}
 	if code := t.main(append(append(flags, "--"), q.Command...)); code != 0 && status == 0 {
 		status = code
+	}
+	if protectedErr != "" {
+		return "SECRETS EXEC REFUSED reason=wall: " + protectedErr + "\n", 125
 	}
 	kept := out.String()
 	if out.dropped > 0 {
@@ -219,13 +270,43 @@ func serverHost() (storeExecHost, error) {
 		return storeExecHost{}, err
 	}
 	environ := []string{"HOME=" + home, "PATH=" + path, "LANG=en_US.UTF-8", "USER=" + login.Username, "LOGNAME=" + login.Username}
-	host := storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram, ""}
+	host := storeExecHost{
+		home:      home,
+		path:      path,
+		environ:   environ,
+		run:       runCommand,
+		lookPath:  exec.LookPath,
+		sops:      runProgram,
+		tempRoots: tempRoots(),
+		wallEnv:   extractWallEnv(os.Environ()),
+		goos:      runtime.GOOS,
+	}
 	if self, err := os.Executable(); err == nil {
 		if self, err = filepath.EvalSymlinks(self); err == nil {
 			if bundled := filepath.Join(filepath.Dir(self), "nexus-sops"); unix.Access(bundled, unix.X_OK) == nil {
 				host.sopsPath = bundled
 			}
+			if wall := filepath.Join(filepath.Dir(self), "nexus-sandbox"); unix.Access(wall, unix.X_OK) == nil {
+				host.sandboxPath = wall
+			}
 		}
 	}
 	return host, nil
+}
+
+// tempRoots are where nexus-server makes an AI's own temporary directory (its TMPDIR): this helper starts with an
+// empty environment, so the login's own temporary directory (macOS: the one launchd gives it as TMPDIR), then /tmp.
+func tempRoots() []string {
+	var roots []string
+	if t := os.Getenv("TMPDIR"); filepath.IsAbs(t) {
+		roots = append(roots, t)
+	}
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/bin/getconf", "DARWIN_USER_TEMP_DIR").Output(); err == nil {
+			if t := strings.TrimSpace(string(out)); filepath.IsAbs(t) {
+				roots = append(roots, t)
+			}
+		}
+	}
+	return append(roots, "/tmp")
 }

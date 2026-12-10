@@ -148,6 +148,13 @@ void testDecisions() {
     CHECK(!askSwap(&pendingTarget, &pendingBinary, "h4", ""));
     CHECK(pendingTarget.empty() && pendingBinary.empty());
 
+    // drainRefusal: taken with no swap pending; refused, naming the target, while one is (Handover.tla SwapNotDraining).
+    CHECK(drainRefusal("").empty());
+    const std::string refusedDrain = drainRefusal("abc123");
+    CHECK(refusedDrain.rfind("ERROR ", 0) == 0);
+    CHECK(refusedDrain.find("abc123") != std::string::npos);
+    CHECK(refusedDrain.find('\n') == std::string::npos);
+
     // swapArgv.
     CHECK((swapArgv("/s/builds/h/bin/nexus-server", "/s", 7, false) ==
            std::vector<std::string>{"/s/builds/h/bin/nexus-server", "serve", "--dir", "/s", "--swap", "7"}));
