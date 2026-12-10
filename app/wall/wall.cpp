@@ -351,7 +351,8 @@ bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::stri
     };
     for (const auto& r : plan.rules) {
         if (r.path.empty() || r.path[0] != '/') return fail("plan rule path is not absolute");
-        for (unsigned char c : r.path) {
+        for (char ch : r.path) {
+            const auto c = static_cast<unsigned char>(ch);
             if (c < 0x20 || c == 0x7f) return fail("plan rule path holds a control character");
         }
     }
