@@ -224,7 +224,8 @@ bool is_valid_https_base_url(const std::string& url, std::string& why) {
         why = "api_base_url must use https:// with a non-empty host";
         return false;
     }
-    for (unsigned char c : url) {
+    for (char ch : url) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c <= 0x20 || c == 0x7f) {
             why = "api_base_url contains whitespace or control characters";
             return false;
