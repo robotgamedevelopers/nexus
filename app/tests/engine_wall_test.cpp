@@ -1,4 +1,4 @@
-// Functional & unit regression test for drivers.md C5 (production PlatformWallEnforcer + nexus-wall-exec):
+// Functional regression test (real processes, the real wall, real sleeps) for drivers.md C5 (production PlatformWallEnforcer + nexus-wall-exec):
 // Covers all 7 security invariants:
 //  1. Helper trust (nexus-wall-exec owned by root/euid, non-writable, safe ancestor dirs)
 //  2. Plan passed via --plan-fd (never --plan on argv)
@@ -119,6 +119,15 @@ void test_walled_job_and_driver_enforcement() {
         jobs::JobRecord rec;
         const auto st = eng.jobs().submit(spec, rec);
         CHECK(st.ok());
+#if defined(__linux__)
+        if (st.ok()) {
+            // Linux lends a fourth channel, the wall plan memfd; the engine's copy is closed at lend, and only
+            // stdout and stderr are outputs (PR #1270 review, findings 1 and 2).
+            const auto lent = eng.jobs().lent_handles(rec.id);
+            CHECK(lent.size() == 4 && !lent[3]->valid());
+            CHECK(eng.jobs().output_handles(rec.id).size() == 2);
+        }
+#endif
         if (st.ok()) {
             for (int i = 0; i < 400; ++i) {
                 (void)eng.jobs().poll(rec.id, rec);
@@ -131,6 +140,31 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(out.find("BLOCKED_OUTSIDE") != std::string::npos);
             CHECK(out.find("OUTSIDE_CANARY_SECRET_998877") == std::string::npos);
         }
+    }
+
+    // 1b. edges::run_walled_command (GitEngine's and PlaysRunner's runner) under the real wall: it drains only
+    //     stdout and stderr, so nexus-wall-exec reads its whole plan (an eaten plan exits 126 "missing wall plan"),
+    //     and the plan's text never reaches the job log.
+    {
+        jobs::ManualClock clock(1700000000);
+        jobs::WallSpec ws;
+        ws.admin_unwalled = false;
+        ws.profile_id = "emma";
+        ws.rw_paths = {allowed_dir.string()};
+        nexus::app::edges::CommandResult cr;
+        const auto st = nexus::app::edges::run_walled_command(
+            eng.jobs(), clock, "emma", "wall-edge-probe", "s-wall",
+            {"/bin/sh", "-c", "cat \"$1\"; cat \"$2\" 2>/dev/null || echo BLOCKED_OUTSIDE", "sh",
+             inside_file.string(), outside_canary.string()},
+            allowed_dir.string(), ws, {}, 30, nullptr, cr);
+        CHECK(st.ok());
+        CHECK(!cr.timed_out);
+        CHECK(cr.exit_code == 0);
+        CHECK(cr.output.find("INSIDE_ALLOWED_OK") != std::string::npos);
+        CHECK(cr.output.find("BLOCKED_OUTSIDE") != std::string::npos);
+        CHECK(cr.output.find("OUTSIDE_CANARY_SECRET_998877") == std::string::npos);
+        CHECK(cr.output.find("NXWALL1") == std::string::npos);
+        if (cr.exit_code != 0) std::fprintf(stderr, "run_walled_command output: %s\n", cr.output.c_str());
     }
 
     // 2. [Item 6] allow_network=true MUST be refused without jobs.network, and allowed with jobs.network!
