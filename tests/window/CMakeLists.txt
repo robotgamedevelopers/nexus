@@ -981,6 +981,15 @@ if(NEXUS_WINDOW AND APPLE)
     add_test(NAME window_functional_foreground_priority COMMAND nexus_platform_priority_tests)
     set_tests_properties(window_functional_foreground_priority PROPERTIES LABELS functional TIMEOUT 15)
 
+    # Issue #1098 on the real clipboard: Copy Image and a selection across an image written by clip_write.h and read
+    # back by another process (osascript) as another app pastes: the original PNG byte for byte, its full-size pixels,
+    # the HTML in reading order, the words in place. It saves the person's clipboard first and puts it back.
+    add_executable(nexus_clipboard_roundtrip clipboard_roundtrip_mac.mm)
+    target_compile_options(nexus_clipboard_roundtrip PRIVATE ${NEXUS_WARNINGS} -fobjc-arc)
+    target_link_libraries(nexus_clipboard_roundtrip PRIVATE nexus_view prax::app_select prax::png "-framework AppKit")
+    add_test(NAME window_functional_clipboard_roundtrip COMMAND nexus_clipboard_roundtrip)
+    set_tests_properties(window_functional_clipboard_roundtrip PROPERTIES LABELS functional TIMEOUT 30)
+
     # The system hotkey's zoom and fade measured on the window server (src/toggle_motion.h, platform.h scaleOverlay):
     # frames between hidden and whole, rising and ending exactly whole, nexus's own frame on each, a hide that leaves
     # nothing behind, and nothing else animated (Glenn, 2026-12-04: "get it back, and lock that in.").
