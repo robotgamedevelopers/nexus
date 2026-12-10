@@ -887,6 +887,53 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+void test_no_factory_fallback_scrubs_structural_secrets() {
+    TempDir tmp("nofactory-redact");
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    // Deliberately do NOT install a TurnRedactorFactory — structural fallback must scrub!
+    CHECK(DriverSessionManager::open(*store, host, "nf-guid", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-nf";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const std::string fake_tok = "sk-ant-api03-fictionalSecretToken9988776655";
+    const std::string fake_pem_body = "MIIFAKENOFACTORYKEYBODY99887766";
+    CHECK(mgr->submit_prompt("s-nf", "key " + fake_tok).is_ok());
+    proto::Text tx;
+    tx.turn = 1;
+    tx.delta = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.fakesig_nf_9988 "
+               "-----BEGIN PRIVATE KEY-----\n" + fake_pem_body + "\n-----END PRIVATE KEY----- ok_tail";
+    proto::Done dn;
+    dn.turn = 1;
+    host.enqueue_stdout_all(proto::encode_driver_message(tx));
+    host.enqueue_stdout_all(proto::encode_driver_message(dn));
+    CHECK(mgr->poll_session("s-nf", 0, 1000ULL).is_ok());
+
+    const auto* snap = mgr->session("s-nf");
+    CHECK(snap != nullptr);
+    bool saw_ok_tail = false;
+    for (const auto& ti : snap->transcript) {
+        CHECK(ti.text.find(fake_tok) == std::string::npos);
+        CHECK(ti.text.find("fakesig_nf_9988") == std::string::npos);
+        CHECK(ti.text.find(fake_pem_body) == std::string::npos);
+        if (ti.text.find("ok_tail") != std::string::npos) saw_ok_tail = true;
+    }
+    CHECK(saw_ok_tail);
+    std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
+}
+
 
 std::string test_b64_encode(const std::vector<std::uint8_t>& bytes) {
     static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -2601,6 +2648,7 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_no_factory_fallback_scrubs_structural_secrets();
     }
 
     CHECK(g_checks.load() > 0);

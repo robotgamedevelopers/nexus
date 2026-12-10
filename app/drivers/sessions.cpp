@@ -145,6 +145,144 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     return Status::ok();
 }
 
+// Standalone structural-only fallback redactor used when no Vault TurnRedactorFactory is installed,
+// so driver transcripts, prompts, and metadata never persist raw structural secrets silently.
+class StructuralTurnRedactor final : public TurnStreamRedactor {
+public:
+    std::string feed(std::string_view chunk) override {
+        buf_.append(chunk.data(), chunk.size());
+        return drain(false);
+    }
+    std::string finish() override { return drain(true); }
+
+private:
+    static bool is_tok_char(unsigned char c) noexcept {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '-' || c == '.' || c == '+' || c == '/' || c == '=';
+    }
+
+    static bool ci_eq(std::string_view a, std::string_view b) noexcept {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    }
+
+    static void scrub_structural(std::string& s) {
+        // 1. PEM / PGP private key blocks
+        std::size_t pos = 0;
+        while ((pos = s.find("-----BEGIN ", pos)) != std::string::npos) {
+            const std::size_t nl = s.find('\n', pos);
+            const std::string_view hdr =
+                (nl == std::string::npos) ? std::string_view(s).substr(pos) : std::string_view(s).substr(pos, nl - pos);
+            if (hdr.find("PRIVATE KEY") != std::string_view::npos && hdr.find("-----", 11) != std::string_view::npos) {
+                std::size_t end_pos = s.find("-----END ", pos + 11);
+                if (end_pos != std::string::npos) {
+                    const std::size_t end_dash = s.find("-----", end_pos + 9);
+                    const std::size_t span_end = (end_dash != std::string::npos) ? (end_dash + 5) : s.size();
+                    s.replace(pos, span_end - pos, "[REDACTED:PEM_KEY]");
+                    pos += 18;
+                    continue;
+                }
+                s.replace(pos, s.size() - pos, "[REDACTED:PEM_KEY]");
+                break;
+            }
+            pos += 11;
+        }
+        // 2. Bearer tokens
+        for (std::size_t i = 0; i + 7 < s.size(); ++i) {
+            if (ci_eq(std::string_view(s).substr(i, 7), "bearer ")) {
+                std::size_t tok_start = i + 7;
+                while (tok_start < s.size() && s[tok_start] == ' ') ++tok_start;
+                std::size_t tok_end = tok_start;
+                while (tok_end < s.size() && is_tok_char(static_cast<unsigned char>(s[tok_end]))) ++tok_end;
+                if (tok_end > tok_start + 5) {
+                    s.replace(tok_start, tok_end - tok_start, "[REDACTED]");
+                    i = tok_start + 10;
+                }
+            }
+        }
+        // 3. High-confidence API key / secret token prefixes
+        static constexpr std::string_view kPrefixes[] = {
+            "sk-ant-", "sk-proj-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AKIA", "AGE-SECRET-KEY-",
+        };
+        for (std::string_view pfx : kPrefixes) {
+            std::size_t p = 0;
+            while ((p = s.find(pfx, p)) != std::string::npos) {
+                std::size_t end = p + pfx.size();
+                while (end < s.size() && is_tok_char(static_cast<unsigned char>(s[end]))) ++end;
+                if (end >= p + pfx.size() + 6) {
+                    s.replace(p, end - p, "[REDACTED:TOKEN]");
+                    p += 16;
+                } else {
+                    p += pfx.size();
+                }
+            }
+        }
+    }
+
+    static bool is_ws(char c) noexcept {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
+    static bool could_be_secret_word(std::string_view word) noexcept {
+        if (word.empty()) return false;
+        static constexpr std::string_view kMarkers[] = {
+            "-----BEGIN", "bearer", "sk-ant-", "sk-proj-", "ghp_", "gho_", "ghu_", "ghs_",
+            "github_pat_", "glpat-", "AKIA", "AGE-SECRET-KEY-",
+        };
+        for (std::string_view m : kMarkers) {
+            const std::size_t n = std::min(word.size(), m.size());
+            if (ci_eq(word.substr(0, n), m.substr(0, n))) return true;
+        }
+        return false;
+    }
+
+    std::string drain(bool final_flush) {
+        if (buf_.empty()) return {};
+        if (!final_flush) {
+            // Hold while an incomplete PEM/PGP private key block is open.
+            if (buf_.find("-----BEGIN ") != std::string::npos && buf_.find("-----END ") == std::string::npos &&
+                buf_.size() < 65536) {
+                return {};
+            }
+            // Hold trailing token ONLY if it could be a structural secret prefix or follows "Bearer ".
+            std::size_t emit_len = buf_.size();
+            std::size_t tail_start = emit_len;
+            while (tail_start > 0 && !is_ws(buf_[tail_start - 1])) --tail_start;
+            const std::string_view tail_word(buf_.data() + tail_start, emit_len - tail_start);
+            bool hold_tail = could_be_secret_word(tail_word);
+            // Check word before the whitespace preceding tail_word for "Bearer".
+            std::size_t prev_end = tail_start;
+            while (prev_end > 0 && is_ws(buf_[prev_end - 1])) --prev_end;
+            std::size_t prev_start = prev_end;
+            while (prev_start > 0 && !is_ws(buf_[prev_start - 1])) --prev_start;
+            const bool after_bearer =
+                (prev_end > prev_start) &&
+                ci_eq(std::string_view(buf_.data() + prev_start, prev_end - prev_start), "bearer");
+            if (after_bearer) {
+                emit_len = prev_start;
+            } else if (hold_tail) {
+                emit_len = tail_start;
+            }
+            if (emit_len == 0) return {};
+            std::string head = buf_.substr(0, emit_len);
+            buf_.erase(0, emit_len);
+            scrub_structural(head);
+            return head;
+        }
+        std::string all = std::move(buf_);
+        buf_.clear();
+        scrub_structural(all);
+        return all;
+    }
+
+    std::string buf_;
+};
+
 } // namespace
 
 DriverSessionManager::~DriverSessionManager() {
@@ -154,6 +292,19 @@ DriverSessionManager::~DriverSessionManager() {
 void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
     for (auto& kv : sessions_) flush_turn_redactor(kv.second);
     redactor_factory_ = std::move(factory);
+}
+
+std::unique_ptr<TurnStreamRedactor> DriverSessionManager::make_turn_redactor() const {
+    if (redactor_factory_) return redactor_factory_();
+    return std::make_unique<StructuralTurnRedactor>();
+}
+
+std::string DriverSessionManager::scrub_text(std::string_view in) const {
+    if (in.empty()) return {};
+    auto r = make_turn_redactor();
+    std::string out = r->feed(in);
+    out += r->finish();
+    return out;
 }
 
 void DriverSessionManager::flush_turn_redactor(Runtime& rt) {
@@ -519,7 +670,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.turn_errored = false;
     rt.snap.turn_answered = false;
     flush_turn_redactor(rt);
-    if (redactor_factory_) rt.turn_redactor = redactor_factory_();
+    rt.turn_redactor = make_turn_redactor();
     rt.snap.growing_continuing = false;
     rt.snap.pending_steers.clear();
     rt.snap.in_flight_steers.clear();
@@ -535,7 +686,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.adapter->begin_turn_context(p0_req_id, full_prompt, is_wake, is_peer, now_ms);
     if (!is_wake && !prompt.empty()) {
         rt.snap.transcript.push_back(
-            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, prompt});
+            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, scrub_text(prompt)});
     }
     if (is_wake) rt.snap.wake_pending = false;
 
@@ -563,7 +714,7 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     Runtime& rt = it->second;
 
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
-        rt.snap.queue.push_back(std::move(prompt));
+        rt.snap.queue.push_back(scrub_text(prompt));
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
     }
@@ -577,7 +728,7 @@ Status DriverSessionManager::begin_mcp_wait(const std::string& session_id, std::
     Runtime& rt = it->second;
     rt.snap.mcp_wait_active = true;
     rt.snap.mcp_wait_nonce = std::move(call_id);
-    rt.snap.mcp_wait_tool = std::move(tool_name);
+    rt.snap.mcp_wait_tool = scrub_text(tool_name);
     rt.adapter->set_tools_used(true);
     return persist_session(rt.snap);
 }
@@ -662,6 +813,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.mcp_wait_tool.clear();
         rt.adapter->note_mcp_preempted();
         ++rt.snap.mcp_preempt_count;
+        notice = scrub_text(notice);
         rt.snap.last_mcp_yield_notice = notice;
         if (yield_notice_out) *yield_notice_out = std::move(notice);
 
@@ -807,13 +959,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (rt.snap.open_turn != 0 && !tx->delta.empty() && !rt.snap.turn_errored) {
             mark_turn_answered(rt, now_ms);
         }
-        if (rt.turn_redactor || redactor_factory_) {
-            if (!rt.turn_redactor) rt.turn_redactor = redactor_factory_();
-            const std::string scrubbed = rt.turn_redactor->feed(tx->delta);
-            if (!scrubbed.empty()) rt.snap.growing_text += scrubbed;
-        } else {
-            rt.snap.growing_text += tx->delta;
-        }
+        if (!rt.turn_redactor) rt.turn_redactor = make_turn_redactor();
+        const std::string scrubbed = rt.turn_redactor->feed(tx->delta);
+        if (!scrubbed.empty()) rt.snap.growing_text += scrubbed;
         return Status::ok();
     }
     if (std::get_if<proto::TextEnd>(&msg) != nullptr) {
@@ -828,7 +976,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
              tl->name.rfind("nexus_", 0) == 0)) {
             rt.snap.mcp_wait_active = true;
-            rt.snap.mcp_wait_tool = tl->name;
+            rt.snap.mcp_wait_tool = scrub_text(tl->name);
         }
         return Status::ok();
     }
@@ -837,7 +985,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (rt.snap.open_turn != 0) {
             rt.snap.mcp_wait_active = true;
             rt.snap.mcp_wait_nonce = bq->nonce;
-            rt.snap.mcp_wait_tool = "nexus_bus_status:" + bq->action;
+            rt.snap.mcp_wait_tool = scrub_text("nexus_bus_status:" + bq->action);
         }
         return Status::ok();
     }
@@ -1104,7 +1252,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     rt.snap.return_carried = false;
     if (had_work && !faults_.drop_turn_return_on_crash) {
         if (had_open || rt.snap.return_owed == 0) ++rt.snap.return_owed;
-        rt.snap.last_return_notice = "RETURNED: " + reason + ".";
+        rt.snap.last_return_notice = scrub_text("RETURNED: " + reason + ".");
     } else if (faults_.drop_turn_return_on_crash) {
         rt.snap.return_owed = 0;
     }
@@ -1217,7 +1365,7 @@ Status DriverSessionManager::append_mid_turn_notice(const std::string& session_i
         seal_growing_internal(rt, rt.snap.open_turn != 0);
     }
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
-        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(notice_text)});
+        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, scrub_text(notice_text)});
     return persist_session(rt.snap);
 }
 
@@ -1231,7 +1379,7 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
         notice = usage_report(session_id);
     } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {
         if (command_text.size() > 7) {
-            rt.snap.config.model = command_text.substr(7);
+            rt.snap.config.model = scrub_text(command_text.substr(7));
             if (rt.adapter) rt.adapter->set_parent_model_effort(rt.snap.config.model, rt.snap.config.effort);
             notice = "Model set to `" + rt.snap.config.model + "`";
         } else {
@@ -1245,6 +1393,7 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     } else {
         notice = "Executed `" + command_text + "`";
     }
+    notice = scrub_text(notice);
     Status as = append_mid_turn_notice(session_id, notice);
     if (!as.is_ok()) return as;
     if (notice_out) *notice_out = std::move(notice);
