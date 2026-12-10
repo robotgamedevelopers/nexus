@@ -42,6 +42,7 @@ core_test(core_supervisor_functional_test supervisor_functional_test.cpp functio
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
+core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)
@@ -69,6 +70,50 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_
 add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integration_test
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
 set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
+
+# The real daemon, `core run`, as the launcher starts it (core/supervisor/daemon.h), with the stub application, a
+# broken one, and a hung one (the stub built to stop answering once ready; for these tests only).
+if(NOT IOS)
+    add_library(core_test_hang_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
+    target_compile_definitions(core_test_hang_module PRIVATE NEXUS_STUB_HANG_AFTER_READY=1)
+    target_link_libraries(core_test_hang_module PRIVATE nexus_core_interface)
+    target_compile_options(core_test_hang_module PRIVATE ${core_warnings})
+    set_target_properties(core_test_hang_module PROPERTIES PREFIX "" OUTPUT_NAME "application_hang")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(core_test_hang_module)
+    endif()
+    add_library(core_test_stub_b_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
+    target_compile_definitions(core_test_stub_b_module PRIVATE NEXUS_STUB_VARIANT="b")
+    target_link_libraries(core_test_stub_b_module PRIVATE nexus_core_interface)
+    target_compile_options(core_test_stub_b_module PRIVATE ${core_warnings})
+    set_target_properties(core_test_stub_b_module PROPERTIES PREFIX "" OUTPUT_NAME "application_b")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(core_test_stub_b_module)
+    endif()
+    add_executable(core_daemon_functional_test daemon_functional_test.cpp)
+    target_compile_definitions(core_daemon_functional_test PRIVATE ${test_definitions}
+        NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>"
+        NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
+        NEXUS_HANG_MODULE_BIN="$<TARGET_FILE:core_test_hang_module>"
+        NEXUS_STUB_B_MODULE_BIN="$<TARGET_FILE:core_test_stub_b_module>")
+    target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_daemon)
+    target_include_directories(core_daemon_functional_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
+    add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module
+                     core_test_stub_b_module)
+    foreach(case broken healthy hung shell swap reset lifeline)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
+        add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
+        set_tests_properties(core_daemon_functional_${case} PROPERTIES LABELS functional TIMEOUT 90)
+    endforeach()
+    # On Windows, process starts are slow enough that the cases which wait on a running daemon in real time do not
+    # fit beside the rest in a per-commit job's 2 minutes: there they run in the nightly tier, with no time limit.
+    if(WIN32)
+        set_property(TEST core_daemon_functional_broken core_daemon_functional_healthy core_daemon_functional_hung
+                     APPEND PROPERTY LABELS nightly)
+    endif()
+endif()
 
 if(NOT IOS)
     add_executable(nexus_bad_core_v201 bad_core_v201.cpp)
@@ -165,7 +210,7 @@ target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()

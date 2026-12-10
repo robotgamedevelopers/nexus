@@ -1,7 +1,9 @@
 ---------------------------- MODULE CoreRecordTrace ----------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that one run of the real core::record      *)
-(* implementation is a behaviour of CoreRecord.tla (Mode "record").        *)
+(* implementation, on its two slots, is a behaviour of CoreRecord.tla      *)
+(* (Mode "record"): each record carries both slots as they lie on disk     *)
+(* (kind and generation) and the ballast, as inspect_storage reads them.   *)
 (***************************************************************************)
 EXTENDS CoreRecord, CoreRecordTraceData, TLC
 
@@ -23,7 +25,10 @@ Step(r) ==
       [] r.op = "commit"       -> WriteCommit(1)
       [] r.op = "crash"        -> WriteCrash(1)
       [] r.op = "upgrade"      -> ExternalUpgradeMinor
-      [] r.op = "corrupt"      -> ExternalCorrupt(r.state)
+      [] r.op = "corrupt"      -> ExternalCorrupt
+      [] r.op = "reset"        -> ResetRecord
+      [] r.op = "release"      -> ReleaseBallast
+      [] r.op = "start"        -> Start
       [] OTHER                 -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -34,6 +39,9 @@ TraceNext == IF cursor < Len(Trace)
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches == LET r == Trace[cursor] IN
+    /\ slotA.kind = r.akind /\ slotA.gen = r.agen
+    /\ slotB.kind = r.bkind /\ slotB.gen = r.bgen
+    /\ ballast = r.ballast
     /\ disk.state = r.state
     /\ (r.state \in {"missing", "ok"} =>
         /\ disk.minor = r.minor

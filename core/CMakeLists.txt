@@ -184,7 +184,7 @@ target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core
 target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
 # ---- Layer 7: application supervisor & CLI ----
 
-add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp supervisor/cli.cpp)
+add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp supervisor/cli.cpp supervisor/control.cpp)
 target_link_libraries(nexus_core_supervisor PUBLIC nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_crypto)
 target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
@@ -238,6 +238,12 @@ if(MSVC)
     target_compile_definitions(nexus_core_rescue PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 
+# ---- The daemon, `core run`: the supervisor, the window and the rescue view joined (supervisor/daemon.h) ----
+
+add_library(nexus_core_daemon STATIC supervisor/daemon.h supervisor/daemon.cpp supervisor/peer.h supervisor/peer.cpp)
+target_link_libraries(nexus_core_daemon PUBLIC nexus_core_boot nexus_core_supervisor nexus_core_rescue)
+target_compile_options(nexus_core_daemon PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
@@ -255,13 +261,14 @@ core_check_link_libraries(nexus_core_supervisor)
 core_check_link_libraries(nexus_core_window)
 core_check_link_libraries(nexus_core_rescue_font)
 core_check_link_libraries(nexus_core_rescue)
+core_check_link_libraries(nexus_core_daemon)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(cmake/macos_signing.cmake)
 endif()
 
 # The core executable (production daemon `core run <root> <id>` + boot & recovery CLI subcommands).
-set(nexus_core_exe_libs nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
+set(nexus_core_exe_libs nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)
 add_executable(nexus_core supervisor/cli_main.cpp)
 set_target_properties(nexus_core PROPERTIES OUTPUT_NAME core)
 target_link_libraries(nexus_core PRIVATE ${nexus_core_exe_libs})
@@ -299,7 +306,10 @@ endif()
 
 # Minimal signed cutover application shared module (`application.{dylib,so,dll}`), loaded dynamically by `core app <role>`.
 if(NOT IOS)
+    # It speaks the interface through core's own interface library, linked in: position-independent code for that.
+    set_target_properties(nexus_core_platform nexus_core_schema nexus_core_interface PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(nexus_application_module SHARED cmake/application_stub.cpp)
+    target_link_libraries(nexus_application_module PRIVATE nexus_core_interface)
     set_target_properties(nexus_application_module PROPERTIES PREFIX "" OUTPUT_NAME "application")
     target_compile_options(nexus_application_module PRIVATE ${core_warnings})
     if(MSVC)

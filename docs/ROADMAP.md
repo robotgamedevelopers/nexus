@@ -84,7 +84,7 @@ possible in Starlark.
 | (a) v1 -> v2 cutover: fix cutover review findings C1-C5, H1-H4, N1 before enabling -DNEXUS_ENABLE_CUTOVER=ON (on v2, default off) | ❌ |
 | complete | 1% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:v2:end -->
 
@@ -145,7 +145,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
 | complete | 31% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:nexus-2:end -->
 
@@ -185,7 +185,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | An automated first run on macOS, Windows and Linux, nightly, on the Mock provider: a fresh user, setup by docs/setup.md (`--harness mock --auto-sign-in`), first launch, sign-in, a prompt sent, its reply, quit, with the screenshots kept | ❌ |
 | complete | 32% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:layers:end -->
 
@@ -211,7 +211,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | 14. On Linux the deploy verb reads the job's supervisor's build: the server and the supervisor are not dumpable (src/no_core.h), so /proc/<pid>/exe is unreadable to it, the supervisor is taken as one that runs a file it cannot read, and every deploy on Linux drains rather than swaps | ❌ |
 | complete | 71% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:takeover:end -->
 
@@ -231,7 +231,7 @@ The window and the server on Linux desktops.
 | First ten minutes on a Linux desktop: libdecor plugins, nova-config noise in the log, ssh host as a terminal's title, stacked sign-in notices, x86 frame budget, a real GPU | ❌ |
 | complete | 33% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:linux:end -->
 
@@ -275,7 +275,7 @@ The window and the server on Linux desktops.
 | The compaction bubble for Muse, Grok and Antigravity, once one recording of each harness compacting establishes its wire form (docs/compaction.md, "Per harness") | ❌ |
 | complete | 56% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:window-features:end -->
 
@@ -315,7 +315,7 @@ The window and the server on Linux desktops.
 | v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy | ❌ |
 | complete | 17% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:configuration:end -->
 
@@ -340,7 +340,7 @@ The window and the server on Linux desktops.
 | The Mac and Windows windows' terminal tabs on server terminals too, so that one terminal shows in every window: Command-T asks the server, the tab draws through remote_terminals.h, and a terminal the window started locally stays for a machine with no server (docs/terminals.md, the desktop) (later) | ❌ |
 | complete | 7% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:tab-kinds:end -->
 
@@ -365,7 +365,7 @@ The layers of nexus's own Tailscale node (docs/tailscale.md), bottom up, each se
 | Later, not built: use your own control server (headscale). An option for people who want to run their own server: they set headscale up themselves, they give its address, and our embedded nodes use it instead of Tailscale's hosted service | ❌ |
 | complete | 27% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:tailscale:end -->
 
@@ -384,7 +384,7 @@ Mechanisms taken from pi (earendil-works/pi, MIT), bottom up, each secured befor
 | 5. A pi driver for one AI who is not on Claude, through pi's RPC mode (pi --mode rpc, strict LF-delimited JSONL, an id on each command, a prompt's acceptance not its end, done at agent_settled): only after that provider's subscription sign-in is checked against its terms (pi's Claude sign-in presents itself as Claude Code, so Claude AIs never go through pi); and pi's lists of retryable, non-retryable and context-overflow errors taken into every driver, a usage limit reported as usage-limit | ❌ |
 | complete | 20% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:lessons-from-pi:end -->
 
@@ -403,7 +403,7 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | 5. Safety stays in the environment; audit prompt text for rules that only restate those walls, and cut them | ❌ |
 | complete | 60% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:lessons-from-freehand:end -->
 
@@ -416,7 +416,7 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | Bind the lock trace check to the view's real lock screen and input gate: the walk drives WindowLock and FrameHost::event, not ClientLock alone. | ❌ |
 | complete | 0% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:client-lock:end -->
 
@@ -443,7 +443,7 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 | A long email stays inside the account dialog's box on iPad and iPhone | ❌ |
 | complete | 20% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:ios-parity:end -->
 
@@ -488,7 +488,7 @@ Every harness the same under nexus, proven by one conformance suite; then nova-s
 | The Claude driver runs the person's own claude; no bundled copy: setup names it (--claude, the same path as the config's), installs the driver without the Agent SDK's optional per-platform Claude (318 of the 379 MiB), and the driver refuses a start without it or on one older than the version its walls were measured on; a drivers file without --claude runs the claude found on the PATH or in its standard places | ✅ |
 | complete | 19% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:meta-harness:end -->
 
@@ -510,7 +510,7 @@ Items from the 2026-11-30 provider-load review that were not done, each its own 
 | Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline | ❌ |
 | complete | 25% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:provider-load:end -->
 
@@ -553,7 +553,7 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 | A supervisor that re-execs itself in place | ❌ |
 | complete | 13% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:fleet-nexus:end -->
 
@@ -578,7 +578,7 @@ Nexus fleet management owns the resource inventory, tags, discovery queries, res
 | Validate routing policies on unseen problems and replay a week of demand | ❌ |
 | complete | 0% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:post-v2-fleet:end -->
 
@@ -615,7 +615,7 @@ Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everyth
 | No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop a running nexus; CI refuses a build that loads a library outside the system's | ✅ |
 | complete | 4% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:minimal-nexus:end -->
 
@@ -671,7 +671,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | complete | 88% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:friends-asked:end -->
 
@@ -689,7 +689,7 @@ What the 2026-11-30 audit left of the swap's low findings, each checked on main.
 | SWAP-19: a full disk or a failed store ends the server with exit 1, which the supervisor counts as the build crashing, so a good build is rolled back and shunned for a fault of the machine; a distinct exit for a failed store, not counted as a crash, with Supervision.tla's Reap taking it | ❌ |
 | complete | 0% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:swap-lows:end -->
 
@@ -732,7 +732,7 @@ Windows is parked until nexus is feature complete on macOS (Glenn, 2026-11-30). 
 | Windows: windows.yml back on every pull request inside its 2 minutes, warm on captain; the shaders no longer rebuild (#822), and the tests' first run after a link takes 35 to 57 s | ❌ |
 | complete | 24% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:parked:end -->
 
@@ -755,6 +755,6 @@ Talk with your AIs while you are about: from the wrist, pick one of the AIs the 
 | W8. The watch app released inside the iPhone app (needs the owner: App Store and the release) (later) | ❌ |
 | complete | 0% |
 
-[Source data](docs/roadmap.sexp)
+[Source data](roadmap.sexp)
 
 <!-- nova-work:watch-voice:end -->
