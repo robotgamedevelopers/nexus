@@ -130,19 +130,20 @@ SetFallback(s, val) ==
 
 OpenHumanTurn(s) ==
     /\ turnsTotal < MaxTurns
-    /\ ~driverDown[s]
     /\ ~signInHeld[s]
     /\ ~IsHeld(s)
+    /\ ~(quotaZero[s] /\ ~hasFallback[s])
     /\ IF Fault = "overlappingturns" THEN openTurns[s] <= 1 ELSE openTurns[s] = 0
     /\ turnsTotal' = turnsTotal + 1
     /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
+    /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
     /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
     /\ openTurns' = [openTurns EXCEPT ![s] = @ + 1]
     /\ turnSeq' = [turnSeq EXCEPT ![s] = @ + 1]
     /\ returnCarried' = [returnCarried EXCEPT ![s] = (returnOwed[s] > 0)]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ UNCHANGED <<clock, crashes, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
-                 wakePending, driverDown, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
+                 wakePending, signInHeld, returnOwed, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait>>
 
 QueuePrompt(s) ==

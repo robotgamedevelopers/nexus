@@ -2652,6 +2652,148 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
     std::printf("  PASS test_v1_0_44_max_subagents_child_models_and_swap_credits\n");
 }
 
+
+void test_h2_person_prompt_wakes_down_driver_and_respects_holds() {
+    // 1. Server restart (recover_from_store sets driver_down=true): person prompt wakes driver cleanly.
+    {
+        st::MemFs mem;
+        {
+            std::unique_ptr<st::Store> store;
+            CHECK(st::Store::open(mem, "h2-restart", st::OpenOptions{}, store).is_ok());
+            MockProcessHost host;
+            std::unique_ptr<DriverSessionManager> mgr;
+            CHECK(DriverSessionManager::open(*store, host, "g-h2", "/srv", mgr).is_ok());
+            SessionConfig cfg;
+            cfg.session_id = "s-restart";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt("s-restart", "before-restart").is_ok());
+            store->abandon_lock_for_test();
+        }
+        mem.clean_reboot();
+        std::unique_ptr<st::Store> store2;
+        CHECK(st::Store::open(mem, "h2-restart", st::OpenOptions{}, store2).is_ok());
+        MockProcessHost host2;
+        std::vector<std::string> sent;
+        host2.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr2;
+        CHECK(DriverSessionManager::open(*store2, host2, "g-h2", "/srv", mgr2).is_ok());
+        CHECK(mgr2->session("s-restart")->driver_down);
+
+        // Peer prompt MUST still be refused while driver_down is set.
+        CHECK(mgr2->submit_prompt("s-restart", "peer-ping", nullptr, /*is_peer=*/true).code() ==
+              st::Status::Code::Refused);
+
+        // Person prompt MUST wake the driver, clear driver_down, and open the turn!
+        std::uint64_t turn = 0;
+        CHECK(mgr2->submit_prompt("s-restart", "person-after-restart", &turn, /*is_peer=*/false).is_ok());
+        CHECK(turn > 0);
+        CHECK(!mgr2->session("s-restart")->driver_down);
+        CHECK(mgr2->session("s-restart")->driver_alive);
+        CHECK(mgr2->session("s-restart")->open_turn == turn);
+        CHECK(!sent.empty() && sent.back().find("person-after-restart") != std::string::npos);
+    }
+
+    // 2. UsageLimit with NO resets_at (reset_at == 0): person prompt is allowed as the probe check (v1 OutOfCredits).
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-limit-noreset", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h2", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-ul0";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-ul0", "first").is_ok());
+
+        proto::Error ue;
+        ue.cause = "usage limit (no reset time)";
+        ue.turn = 1;
+        ue.code = proto::ErrorCode::UsageLimit; // resets_at == std::nullopt
+        host.enqueue_stdout_all(proto::encode_driver_message(ue));
+        CHECK(mgr->poll_session("s-ul0", 0, 1000ULL).is_ok());
+        CHECK(mgr->session("s-ul0")->driver_down);
+        CHECK(mgr->session("s-ul0")->credits.out());
+        CHECK(mgr->session("s-ul0")->credits.reset_at() == 0);
+
+        std::uint64_t t2 = 0;
+        CHECK(mgr->submit_prompt("s-ul0", "person-probe", &t2, /*is_peer=*/false).is_ok());
+        CHECK(t2 == 2 && !mgr->session("s-ul0")->driver_down && mgr->session("s-ul0")->open_turn == 2);
+    }
+
+    // 3. Done{outcome = Error}: driver process is still alive; person MUST NOT be locked out.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-done-err", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h2", "/srv", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-derr";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("s-derr", "first").is_ok());
+
+        proto::Done dn;
+        dn.turn = 1;
+        dn.outcome = proto::Outcome::Error;
+        host.enqueue_stdout_all(proto::encode_driver_message(dn));
+        CHECK(mgr->poll_session("s-derr", 0, 1000ULL).is_ok());
+        CHECK(!mgr->session("s-derr")->driver_down);
+
+        std::uint64_t t2 = 0;
+        CHECK(mgr->submit_prompt("s-derr", "after-done-error", &t2).is_ok());
+        CHECK(t2 == 2 && mgr->session("s-derr")->open_turn == 2);
+    }
+
+    // 4. Genuine holds (sign_in_held and UsageLimit WITH known resets_at > 0 without fallback) MUST still refuse!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "h2-holds", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-h2", "/srv", mgr).is_ok());
+
+        for (int kind = 0; kind < 2; ++kind) {
+            SessionConfig cfg;
+            cfg.session_id = kind == 0 ? "s-signin" : "s-ul-held";
+            cfg.ai_name = "emma";
+            cfg.harness = Harness::Mock;
+            cfg.binary = "/bin/mock";
+            cfg.account = kind == 0 ? "acct-si" : "acct-ul";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+            CHECK(mgr->submit_prompt(cfg.session_id, "first").is_ok());
+
+            proto::Error er;
+            er.turn = 1;
+            er.cause = kind == 0 ? "no credential" : "usage limit";
+            er.code = kind == 0 ? proto::ErrorCode::NoCredential : proto::ErrorCode::UsageLimit;
+            if (kind == 1) er.resets_at = 5000ULL;
+            host.enqueue_stdout_all(proto::encode_driver_message(er));
+            CHECK(mgr->poll_session(cfg.session_id, 0, 1000ULL).is_ok());
+
+            CHECK(mgr->submit_prompt(cfg.session_id, "blocked-person").code() == st::Status::Code::Refused);
+            CHECK(mgr->session(cfg.session_id)->open_turn == 0);
+            CHECK(mgr->session(cfg.session_id)->driver_down);
+        }
+    }
+
+    std::printf("  PASS test_h2_person_prompt_wakes_down_driver_and_respects_holds\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2684,6 +2826,7 @@ int main(int argc, char** argv) {
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
+        test_h2_person_prompt_wakes_down_driver_and_respects_holds();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

@@ -537,7 +537,25 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
     }
-    return open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
+    // A person's own prompt wakes a down driver unless genuinely held (sign-in hold or
+    // out-of-credits with a known reset_at and no fallback). With no reset_at (0), the
+    // person's prompt is the probe check (v1 OutOfCredits parity).
+    bool cleared_down = false;
+    if (!is_peer && rt.snap.driver_down && !rt.snap.sign_in_held) {
+        const bool has_fallback =
+            account_has_fallback_credits(rt.snap.config.harness, rt.snap.config.account_has_fallback);
+        const bool held_until_reset =
+            rt.snap.credits.out() && !has_fallback && rt.snap.credits.reset_at() > 0;
+        if (!held_until_reset) {
+            rt.snap.driver_down = false;
+            cleared_down = true;
+        }
+    }
+    Status os = open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
+    if (!os.is_ok() && cleared_down) {
+        rt.snap.driver_down = true;
+    }
+    return os;
 }
 
 Status DriverSessionManager::begin_mcp_wait(const std::string& session_id, std::string call_id,
@@ -962,7 +980,6 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             }
         } else {
             rt.snap.return_carried = false; // Must re-deliver if still owed.
-            if (dn->outcome == proto::Outcome::Error) rt.snap.driver_down = true;
         }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
