@@ -14,6 +14,8 @@
 #endif
 
 #include <algorithm>
+#include <limits>
+#include <sstream>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -332,6 +334,111 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     if (observer != nullptr) observer->on_step(WallStep::finish, &res.plan);
     return res;
 #endif
+}
+
+
+std::string serialize_linux_plan(const LinuxWallPlan& plan) {
+    std::ostringstream oss;
+    oss << "NXWALL1\n";
+    oss << "abi=" << plan.abi << "\n";
+    oss << "hfs=" << plan.handled_fs << "\n";
+    oss << "hnet=" << plan.handled_net << "\n";
+    oss << "scp=" << plan.scoped << "\n";
+    for (const auto& r : plan.rules) {
+        oss << "R\t" << r.access << "\t" << (r.must ? 1 : 0) << "\t" << r.path << "\n";
+    }
+    for (std::uint16_t p : plan.connect_ports) {
+        oss << "P\t" << p << "\n";
+    }
+    for (const auto& b : plan.seccomp_program) {
+        oss << "B\t" << b.code << "\t" << static_cast<unsigned>(b.jt) << "\t"
+            << static_cast<unsigned>(b.jf) << "\t" << b.k << "\n";
+    }
+    oss << "END\n";
+    return oss.str();
+}
+
+bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::string* err) {
+    out = LinuxWallPlan{};
+    auto fail = [&](const char* msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    std::istringstream iss{std::string(encoded)};
+    std::string line;
+    if (!std::getline(iss, line) || line != "NXWALL1") return fail("missing NXWALL1 header");
+    bool saw_end = false;
+    auto parse_u64 = [](const std::string& s, std::uint64_t& v) -> bool {
+        if (s.empty()) return false;
+        std::uint64_t acc = 0;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+            const std::uint64_t d = static_cast<std::uint64_t>(c - '0');
+            if (acc > (std::numeric_limits<std::uint64_t>::max() - d) / 10) return false;
+            acc = acc * 10 + d;
+        }
+        v = acc;
+        return true;
+    };
+    while (std::getline(iss, line)) {
+        if (line == "END") {
+            saw_end = true;
+            break;
+        }
+        if (line.rfind("abi=", 0) == 0) {
+            std::uint64_t v = 0;
+            if (!parse_u64(line.substr(4), v) || v > 1000) return fail("invalid abi");
+            out.abi = static_cast<int>(v);
+        } else if (line.rfind("hfs=", 0) == 0) {
+            if (!parse_u64(line.substr(4), out.handled_fs)) return fail("invalid hfs");
+        } else if (line.rfind("hnet=", 0) == 0) {
+            if (!parse_u64(line.substr(5), out.handled_net)) return fail("invalid hnet");
+        } else if (line.rfind("scp=", 0) == 0) {
+            if (!parse_u64(line.substr(4), out.scoped)) return fail("invalid scp");
+        } else if (line.rfind("R\t", 0) == 0) {
+            const std::size_t t1 = line.find('\t', 2);
+            const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
+            if (t1 == std::string::npos || t2 == std::string::npos) return fail("malformed R rule");
+            LandlockRule r;
+            std::uint64_t must_v = 0;
+            if (!parse_u64(line.substr(2, t1 - 2), r.access) ||
+                !parse_u64(line.substr(t1 + 1, t2 - t1 - 1), must_v) || must_v > 1) {
+                return fail("invalid R rule values");
+            }
+            r.must = (must_v == 1);
+            r.path = line.substr(t2 + 1);
+            if (r.path.empty() || r.path[0] != '/') return fail("non-absolute R rule path");
+            out.rules.push_back(std::move(r));
+        } else if (line.rfind("P\t", 0) == 0) {
+            std::uint64_t p = 0;
+            if (!parse_u64(line.substr(2), p) || p == 0 || p > 65535) return fail("invalid P port");
+            out.connect_ports.push_back(static_cast<std::uint16_t>(p));
+        } else if (line.rfind("B\t", 0) == 0) {
+            const std::size_t t1 = line.find('\t', 2);
+            const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
+            const std::size_t t3 = (t2 != std::string::npos) ? line.find('\t', t2 + 1) : std::string::npos;
+            if (t1 == std::string::npos || t2 == std::string::npos || t3 == std::string::npos) {
+                return fail("malformed B insn");
+            }
+            std::uint64_t code = 0, jt = 0, jf = 0, k = 0;
+            if (!parse_u64(line.substr(2, t1 - 2), code) || code > 0xFFFFu ||
+                !parse_u64(line.substr(t1 + 1, t2 - t1 - 1), jt) || jt > 0xFFu ||
+                !parse_u64(line.substr(t2 + 1, t3 - t2 - 1), jf) || jf > 0xFFu ||
+                !parse_u64(line.substr(t3 + 1), k) || k > 0xFFFFFFFFu) {
+                return fail("invalid B insn values");
+            }
+            out.seccomp_program.push_back(BpfInsn{
+                static_cast<std::uint16_t>(code),
+                static_cast<std::uint8_t>(jt),
+                static_cast<std::uint8_t>(jf),
+                static_cast<std::uint32_t>(k),
+            });
+        } else {
+            return fail("unknown plan line");
+        }
+    }
+    if (!saw_end) return fail("missing END trailer");
+    return true;
 }
 
 }  // namespace nexus::app::wall

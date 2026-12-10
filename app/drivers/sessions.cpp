@@ -442,6 +442,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
     if (!ls.is_ok()) return ls;
+    if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && wall_wrapper_) {
+        Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv);
+        if (!ws.is_ok()) return ws;
+    }
 
     // EndedWork.tla StartDriver: commit durable_live BEFORE spawning the child process!
     rt.snap.durable_live = true;

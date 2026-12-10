@@ -1,4 +1,5 @@
 #include "app/engine/engine.h"
+#include "app/engine/wall_enforcer.h"
 
 #include "app/starlark/json_lite.h"
 #include "core/crypto/pq_sign.h"
@@ -553,10 +554,16 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
     held_mgr_ = std::make_unique<core::held::Manager>();
     if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
+    std::uint64_t app_epoch = 0;
+    if (Status bs = held_mgr_->begin_app(app_epoch); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_);
+    auto platform_wall = std::make_unique<PlatformWallEnforcer>(cfg_.state_dir, cfg_.wall_exec_bin);
+    PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
+    wall_enforcer_ = std::move(platform_wall);
+    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_,
+                                                  nullptr, nullptr, wall_enforcer_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
     (void)owned_ledger_->load();
     edges::GitPolicy git_pol;
@@ -572,6 +579,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    drivers_->set_wall_wrapper(
+        [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
+                            std::vector<std::string>& argv) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv);
+        });
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
@@ -644,6 +656,11 @@ void UnifiedServerEngine::close() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    if (drivers_) {
+        drivers_->set_wall_wrapper(nullptr);
+    }
+    job_mgr_.reset();
+    wall_enforcer_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
     }

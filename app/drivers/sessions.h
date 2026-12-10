@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -118,6 +119,10 @@ enum class SessionActivity { Working, Busy, Idle, Down };
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
+
+    using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
+                                             std::vector<std::string>&)>;
+    void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
@@ -246,6 +251,7 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    WallWrapper wall_wrapper_;
     HarnessUpdaterEngine updater_;
 };
 

@@ -46,6 +46,7 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    std::string wall_exec_bin;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
     float scale = 1.0f;
@@ -102,8 +103,10 @@ public:
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
+    drivers::MockProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
@@ -145,6 +148,7 @@ private:
     std::unique_ptr<jobs::Clock> jobs_clock_;
     std::unique_ptr<jobs::MemoryAuditSink> jobs_audit_sink_;
     std::unique_ptr<jobs::AuditLog> jobs_audit_;
+    std::unique_ptr<jobs::WallEnforcer> wall_enforcer_;
     std::unique_ptr<jobs::JobManager> job_mgr_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
     std::unique_ptr<edges::GitEngine> git_engine_;

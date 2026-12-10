@@ -921,5 +921,33 @@ int main(int argc, char** argv) {
 
         fs::remove_all(sb_root);
     }
+
+    // LinuxWallPlan serialize/deserialize round-trip & malformed rejection (drivers.md C5).
+    {
+        LinuxWallPlan lp;
+        lp.abi = 5;
+        lp.handled_fs = 0x1fffull;
+        lp.handled_net = 2ull;
+        lp.scoped = 1ull;
+        lp.rules.push_back({"/usr", 5ull, true});
+        lp.rules.push_back({"/tmp/work", 7ull, false});
+        lp.connect_ports.push_back(8080);
+        lp.seccomp_program.push_back({0x20, 0, 0, 4});
+        lp.seccomp_program.push_back({0x06, 0, 0, 0x7fff0000u});
+        const std::string enc = serialize_linux_plan(lp);
+        LinuxWallPlan dec;
+        std::string perr;
+        CHECK(deserialize_linux_plan(enc, dec, &perr));
+        CHECK(dec.abi == 5 && dec.handled_fs == 0x1fffull && dec.handled_net == 2ull && dec.scoped == 1ull);
+        CHECK(dec.rules.size() == 2 && dec.rules[0].path == "/usr" && dec.rules[0].must);
+        CHECK(dec.connect_ports.size() == 1 && dec.connect_ports[0] == 8080);
+        CHECK(dec.seccomp_program.size() == 2 && dec.seccomp_program[1].k == 0x7fff0000u);
+
+        LinuxWallPlan bad;
+        CHECK(!deserialize_linux_plan("GARBAGE\n", bad, &perr));
+        CHECK(!deserialize_linux_plan("NXWALL1\nR\t5\t1\trelative/path\nEND\n", bad, &perr));
+        CHECK(!deserialize_linux_plan("NXWALL1\nabi=5\n", bad, &perr));
+    }
+
     return wall_check::finish("app_wall_test");
 }

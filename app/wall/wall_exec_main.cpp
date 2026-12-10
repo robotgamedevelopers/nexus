@@ -1,0 +1,129 @@
+// nexus-wall-exec: minimal Linux Landlock + PR_SET_NO_NEW_PRIVS + seccomp-BPF wrapper binary.
+// Invoked as:
+//   nexus-wall-exec --plan <NXWALL1...> -- <abs_binary> [args...]
+//   nexus-wall-exec --plan-fd <fd>      -- <abs_binary> [args...]
+// Fails closed (exit 126) on any invalid argument, corrupt plan, non-absolute target, or kernel lockdown failure.
+#include "internal.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#if defined(__linux__)
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+
+extern char** environ;
+
+namespace {
+
+bool read_all_fd(int fd, std::string& out) {
+    out.clear();
+    char buf[4096];
+    constexpr std::size_t kMaxPlanBytes = 1024u * 1024u;
+    while (true) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) break;
+        if (out.size() + static_cast<std::size_t>(n) > kMaxPlanBytes) return false;
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string plan_text;
+    bool have_plan = false;
+    int plan_fd = -1;
+    int sep = -1;
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--") == 0) {
+            sep = i;
+            break;
+        }
+        if (std::strcmp(argv[i], "--plan") == 0 && i + 1 < argc) {
+            plan_text = argv[++i];
+            have_plan = true;
+        } else if (std::strcmp(argv[i], "--plan-fd") == 0 && i + 1 < argc) {
+            char* endp = nullptr;
+            const long fd_val = std::strtol(argv[++i], &endp, 10);
+            if (!endp || *endp != '\0' || fd_val < 3 || fd_val > 100000) {
+                std::fprintf(stderr, "nexus-wall-exec: invalid --plan-fd\n");
+                return 126;
+            }
+            plan_fd = static_cast<int>(fd_val);
+        } else {
+            std::fprintf(stderr, "nexus-wall-exec: unknown argument '%s'\n", argv[i]);
+            return 126;
+        }
+    }
+
+    if (sep < 0 || sep + 1 >= argc) {
+        std::fprintf(stderr, "nexus-wall-exec: missing '-- <abs_binary>'\n");
+        return 126;
+    }
+
+    if (plan_fd >= 0) {
+        const bool ok = read_all_fd(plan_fd, plan_text);
+        ::close(plan_fd);
+        if (!ok) {
+            std::fprintf(stderr, "nexus-wall-exec: failed reading --plan-fd\n");
+            return 126;
+        }
+        have_plan = true;
+    }
+
+    if (!have_plan || plan_text.empty()) {
+        std::fprintf(stderr, "nexus-wall-exec: missing wall plan\n");
+        return 126;
+    }
+
+    const char* target = argv[sep + 1];
+    if (target == nullptr || target[0] != '/') {
+        std::fprintf(stderr, "nexus-wall-exec: target binary must be an absolute path\n");
+        return 126;
+    }
+
+    nexus::app::wall::WallPlan plan;
+    plan.os = nexus::app::wall::TargetOS::linux_os;
+    plan.unwalled = false;
+    std::string perr;
+    if (!nexus::app::wall::deserialize_linux_plan(plan_text, plan.linux_plan, &perr)) {
+        std::fprintf(stderr, "nexus-wall-exec: invalid plan: %s\n", perr.c_str());
+        return 126;
+    }
+
+    if (!nexus::app::wall::detail::apply_kernel_wall_in_child(plan, STDERR_FILENO)) {
+        std::fprintf(stderr, "nexus-wall-exec: failed to apply Linux Landlock/seccomp wall\n");
+        return 126;
+    }
+
+    struct sigaction sa_pipe{};
+    sa_pipe.sa_handler = SIG_DFL;
+    sigemptyset(&sa_pipe.sa_mask);
+    sa_pipe.sa_flags = 0;
+    (void)::sigaction(SIGPIPE, &sa_pipe, nullptr);
+
+    std::vector<char*> target_argv;
+    for (int i = sep + 1; i < argc; ++i) target_argv.push_back(argv[i]);
+    target_argv.push_back(nullptr);
+
+    ::execve(target_argv[0], target_argv.data(), environ);
+    std::fprintf(stderr, "nexus-wall-exec: execve('%s') failed: errno %d\n", target_argv[0], errno);
+    return 126;
+}
+#else
+int main() {
+    std::fprintf(stderr, "nexus-wall-exec: Linux-only helper binary\n");
+    return 126;
+}
+#endif

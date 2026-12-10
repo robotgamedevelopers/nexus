@@ -228,4 +228,7 @@ struct [[nodiscard]] RunResult {
 [[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
                      bool capture_output = true, WallObserver* observer = nullptr);
 
+[[nodiscard]] std::string serialize_linux_plan(const LinuxWallPlan& plan);
+[[nodiscard]] bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::string* err = nullptr);
+
 }  // namespace nexus::app::wall
