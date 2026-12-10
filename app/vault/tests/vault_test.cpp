@@ -895,7 +895,7 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
         CHECK(out_c.view_utf8() == "gamma");
 
         // 3. Fail mint_identity_keys at save_registry() AFTER emma.nv2 was replaced (intent remains pending):
-        //    accept_secret MUST refuse while an intent is pending, then succeed after reload/recovery.
+        //    accept_secret MUST recover the pending intent inline and succeed (never wedge in held_pending_durability!).
         fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
             if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
                 return Status::fail(ErrorCode::io_error, "simulated crash at registry.nvmeta during mint");
@@ -905,14 +905,35 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
         CHECK_REFUSED(vs3.mint_identity_keys("emma", id3), ErrorCode::io_error);
         fs::set_fault_hook_for_test({});
 
-        CHECK_REFUSED(vs3.accept_secret("emma", "SECRET_D", SecretBytes("delta"), id3, 256), ErrorCode::held_pending_durability);
+        CHECK_OK(vs3.accept_secret("emma", "SECRET_D", SecretBytes("delta"), id3, 256));
     }
+    // 4. Corrupt/missing staged blob during recover_intents MUST roll back (keep old recipient & secrets + audit).
     {
+        PqIdentity bad_id;
+        CHECK_OK(generate_pq_identity(bad_id));
+        const std::string bad_intent = "OP=rekey\nSEAT=emma\nNEW_REC=" + bad_id.pub.bech32 + "\nHAS_KEY=1\n";
+        CHECK_OK(fs::ensure_private_dir((root / "intents").string()));
+        CHECK_OK(fs::durable_replace((root / "intents" / "emma.intent").string(), bad_intent.data(), bad_intent.size()));
+        const std::string garbage = "CORRUPT_STAGED_DATA";
+        CHECK_OK(fs::durable_replace((root / "seats" / "emma.nv2.staged").string(), garbage.data(), garbage.size()));
+
         VaultStore vs4(root.string());
         CHECK_OK(vs4.load());
+        const SeatRecord* rec4 = vs4.find_seat("emma");
+        CHECK(rec4 != nullptr && rec4->pq_recipient == id.pub.bech32);
         PqIdentity id4;
         CHECK_OK(vs4.load_local_identity("emma", id4));
-        CHECK_OK(vs4.accept_secret("emma", "SECRET_D", SecretBytes("delta"), id4, 256));
+        SecretBytes out_a4, out_d4;
+        CHECK_OK(vs4.unwrap_secret("emma", "emma", "SECRET_A", id4, out_a4));
+        CHECK_OK(vs4.unwrap_secret("emma", "emma", "SECRET_D", id4, out_d4));
+        CHECK(out_a4.view_utf8() == "alpha");
+        CHECK(out_d4.view_utf8() == "delta");
+        bool saw_rollback = false;
+        for (const AuditEvent& ae : vs4.audit_log()) {
+            if (ae.action == "recover_intent_rollback" && ae.outcome == "rolled_back") saw_rollback = true;
+        }
+        CHECK(saw_rollback);
+        CHECK(!fs_std::exists(root / "intents" / "emma.intent", ec));
     }
     {
         VaultStore vs5(root.string());

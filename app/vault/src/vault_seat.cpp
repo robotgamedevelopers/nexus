@@ -209,7 +209,6 @@ Status VaultStore::recover_intents() {
     namespace fs_std = std::filesystem;
     std::error_code ec;
     const fs_std::path intent_dir(root_dir_ + "/intents");
-    std::set<std::string> committed_seats;
 
     if (fs_std::is_directory(intent_dir, ec)) {
         for (const auto& entry : fs_std::directory_iterator(intent_dir, ec)) {
@@ -255,31 +254,30 @@ Status VaultStore::recover_intents() {
                 fs_std::remove(ip, ec);
                 continue;
             }
-            committed_seats.insert(seat);
             const std::string staged_nv2 = seat_file_path(seat) + ".staged";
             const std::string staged_key = key_file_path(seat) + ".staged";
 
-            SecretBytes nv2_bytes;
-            if (fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok()) {
-                Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size());
-                if (!sws.ok()) return sws;
+            SecretBytes nv2_bytes, key_bytes;
+            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
+                                nv2_bytes.size() >= 40 &&
+                                std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
+            const bool key_ok = !(op == "rekey" && has_key) ||
+                                (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
+            if (!nv2_ok || !key_ok) {
+                fs_std::remove(staged_nv2, ec);
+                fs_std::remove(staged_key, ec);
+                fs_std::remove(ip, ec);
+                record_audit({"recover_intent_rollback", sit->second.ai_name, seat, owner_name(sit->second.owner),
+                              {op}, "rolled_back", "staged payload missing or corrupt"});
+                continue;
             }
+            if (Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size()); !sws.ok()) return sws;
             sit->second.has_vault_file = true;
-            if (op == "rekey" && !new_rec.empty()) {
-                sit->second.pq_recipient = new_rec;
-            } else if (op == "mint") {
-                sit->second.minted_keys = std::move(minted);
-            }
-            Status rws = save_registry();
-            if (!rws.ok()) return rws;
-
-            // Only AFTER both .nv2 and registry.nvmeta durably reference the new key do we replace .nxkey!
+            if (op == "rekey" && !new_rec.empty()) sit->second.pq_recipient = new_rec;
+            else if (op == "mint") sit->second.minted_keys = std::move(minted);
+            if (Status rws = save_registry(); !rws.ok()) return rws;
             if (op == "rekey" && has_key) {
-                SecretBytes key_bytes;
-                if (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok()) {
-                    Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size());
-                    if (!kws.ok()) return kws;
-                }
+                if (Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size()); !kws.ok()) return kws;
             }
             fs_std::remove(staged_nv2, ec);
             fs_std::remove(staged_key, ec);
@@ -585,8 +583,10 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
 
     std::error_code iec;
     if (std::filesystem::exists(intent_file_path(seat), iec)) {
-        return Status::fail(ErrorCode::io_error, "pending rekey/mint intent for seat; reload vault to recover",
-                            std::string(seat));
+        if (Status rs_int = recover_intents(); !rs_int.ok()) return rs_int;
+        if (std::filesystem::exists(intent_file_path(seat), iec)) {
+            return Status::fail(ErrorCode::io_error, "pending intent could not be cleared", std::string(seat));
+        }
     }
     if (is_key_seed) {
         payload.key_seeds[std::string(name)] = value;
