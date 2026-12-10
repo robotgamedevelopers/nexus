@@ -46,6 +46,9 @@ class BusEngine {
 public:
     using ReliesOnFn = std::function<bool(const std::string&, const std::string&)>;
     using OutsideRelayFn = std::function<Status(const std::string& endpoint, const SendRequest& req)>;
+    // Optional live A3 redactor hook (e.g. backed by engine's shared vault::Redactor).
+    // Returns scrubbed text (equal to input iff no registered/structural secret matched).
+    using RedactorFn = std::function<std::string(std::string_view)>;
 
     BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, WakeSink& sink, BusOptions opts = {});
 
@@ -81,6 +84,7 @@ public:
     void on_driver_state(std::uint64_t session_id, DriverSessionState st);
     void set_relies_on_fn(ReliesOnFn fn);
     void set_outside_relay_fn(OutsideRelayFn fn);
+    void set_redactor(RedactorFn fn);
     void update_friends(const std::vector<FriendStatus>& friends,
                         const std::vector<Undelivered>& landed = {});
     std::vector<std::string> take_ready_friend_notes(std::string_view ai_name);
@@ -109,6 +113,7 @@ public:
                       BoardNote& note_out, std::string& formatted_out) const;
     BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
 
+    // Raw stored BusState for tests and migration (app/migration/handover.cpp) only — not an AI/user read surface.
     BusState snapshot() const;
     Status snapshot_checked(BusState& out) const;
     std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
@@ -126,6 +131,7 @@ private:
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
     void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
+    ScanResult scan_text(std::string_view text, SecretPolicy policy, const RedactorFn& redactor) const;
 
     StoreBackend& store_;
     Clock& clock_;
@@ -140,6 +146,7 @@ private:
     FriendNotes friend_notes_;
     ReliesOnFn relies_on_fn_;
     OutsideRelayFn outside_relay_fn_;
+    RedactorFn redactor_;
     BusFault fault_ = BusFault::None;
 };
 

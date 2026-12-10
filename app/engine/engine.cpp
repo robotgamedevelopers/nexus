@@ -18,6 +18,7 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <signal.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -661,6 +662,20 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
 Status UnifiedServerEngine::open(bool is_restart_recovery) {
+#if !defined(_WIN32)
+    // nexus-engine installs SIG_IGN in main() before any threads start. A library embedder that calls
+    // UnifiedServerEngine::open() after threads already exist has a race window until this runs and must
+    // install SIG_IGN for SIGPIPE before spawning threads.
+    {
+        struct sigaction sa{};
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+            return Status{Code::os, errno, "UnifiedServerEngine: sigaction(SIGPIPE, SIG_IGN) failed"};
+        }
+    }
+#endif
     if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
@@ -785,6 +800,21 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
             return std::make_unique<VaultTurnStreamRedactor>(*r);
         });
+    if (!drivers_->corrupt_sessions().empty()) {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& bad : drivers_->corrupt_sessions()) {
+            const std::string safe_key = scrub_str(bad.key);
+            const std::string safe_err = scrub_str(bad.error);
+            std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
+                         safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "driver_session:" + safe_key, "quarantined", safe_err);
+            }
+        }
+    }
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
@@ -798,6 +828,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
+    bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
     if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
         return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
     }
@@ -876,6 +907,9 @@ void UnifiedServerEngine::close() {
     }
     if (drivers_) {
         drivers_->set_turn_redactor_factory(nullptr);
+    }
+    if (bus_) {
+        bus_->set_redactor(nullptr);
     }
     if (vault_) {
         vault_->set_secret_observer(nullptr);
@@ -1415,9 +1449,39 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     };
 
     if (op == "engine.status" || op == "starlark.status") {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        constexpr std::size_t kMaxListedCorruptSessions = 20;
+        std::string corrupt_arr = "[";
+        std::size_t corrupt_n = 0;
+        if (drivers_) {
+            const auto& cs = drivers_->corrupt_sessions();
+            corrupt_n = cs.size();
+            std::vector<std::size_t> order(cs.size());
+            for (std::size_t i = 0; i < cs.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                if (cs[a].quarantined_at_ms != cs[b].quarantined_at_ms) {
+                    return cs[a].quarantined_at_ms > cs[b].quarantined_at_ms;
+                }
+                return cs[a].quarantined_key > cs[b].quarantined_key;
+            });
+            const std::size_t list_n = std::min(order.size(), kMaxListedCorruptSessions);
+            for (std::size_t i = 0; i < list_n; ++i) {
+                const auto& rec = cs[order[i]];
+                if (i > 0) corrupt_arr += ",";
+                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(rec.key)) +
+                               ",\"error\":" + jl::json_escape(scrub_str(rec.error)) +
+                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(rec.quarantined_key)) +
+                               ",\"quarantined_at_ms\":" + std::to_string(rec.quarantined_at_ms) + "}";
+            }
+        }
+        corrupt_arr += "]";
         return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
                ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
-               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+               ",\"starlark_retention\":" + format_starlark_retention() +
+               ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
+               ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }
 
     if (op == "bus.status") {

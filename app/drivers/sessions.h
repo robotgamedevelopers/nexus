@@ -125,9 +125,17 @@ public:
 
 using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
 
+struct CorruptSessionRecord {
+    std::string key;
+    std::string error;
+    std::string quarantined_key;
+    std::uint64_t quarantined_at_ms = 0;
+};
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
+    static inline constexpr std::string_view kQuarantinedSessionKind = "driver_session_quarantined";
 
     ~DriverSessionManager();
     void set_turn_redactor_factory(TurnRedactorFactory factory);
@@ -150,6 +158,7 @@ public:
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
     std::vector<std::string> session_ids() const;
+    const std::vector<CorruptSessionRecord>& corrupt_sessions() const { return corrupt_sessions_; }
 
     // Loads standing instructions strictly from HEAD^{commit} + safe MEMORY.md; configures Antigravity room if needed.
     Status load_instructions_and_room(const std::string& session_id, const CommittedInstructionsRequest& req,
@@ -263,6 +272,7 @@ private:
     std::map<std::string, Runtime> sessions_;
     TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
+    std::vector<CorruptSessionRecord> corrupt_sessions_;
 };
 
 } // namespace nexus::app::drivers

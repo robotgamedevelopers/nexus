@@ -442,6 +442,86 @@ void test_rpc_and_mcp_exit_redaction() {
 }
 
 
+void test_bus_engine_exit_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_bus";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string open_secret = "mk_bus_open_secret_112233";
+    const std::string live_secret = "mk_bus_live_secret_445566";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "BUS_OPEN_SECRET", to_secret(open_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    CHECK(eng.vault().accept_secret("emma", "BUS_LIVE_SECRET", to_secret(live_secret), emma_id).ok());
+
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check";
+        req.body = "leaked " + open_secret + " here";
+        CHECK(!eng.bus().send(req).status.ok);
+    }
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "check-live";
+        req.body = "leaked " + live_secret + " here";
+        CHECK(!eng.bus().send(req).status.ok);
+    }
+    {
+        nexus::app::bus::ScheduleRequest req;
+        req.author_ai = "emma";
+        req.to = "rowan";
+        req.subject = "sched-live";
+        req.body = "sched " + live_secret;
+        req.in = "60s";
+        CHECK(!eng.bus().schedule(req).status.ok);
+    }
+    {
+        nexus::app::bus::BoardPostRequest req;
+        req.author_ai = "emma";
+        req.to_ai = "rowan";
+        req.text = "board " + live_secret;
+        CHECK(!eng.bus().board_post(req).status.ok);
+    }
+    const auto st = eng.bus().snapshot();
+    for (const auto& m : st.messages) {
+        CHECK(m.body.find(open_secret) == std::string::npos);
+        CHECK(m.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& sc : st.wakes) {
+        CHECK(sc.body.find(live_secret) == std::string::npos);
+    }
+    for (const auto& b : st.board) {
+        CHECK(b.text.find(live_secret) == std::string::npos);
+    }
+    {
+        nexus::app::bus::SendRequest req;
+        req.from_ai = "emma";
+        req.to = "rowan";
+        req.subject = "clean";
+        req.body = "all clear";
+        CHECK(eng.bus().send(req).status.ok);
+    }
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
 void test_driver_turn_stream_redaction() {
     const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_drivers";
     std::error_code ec;
@@ -659,6 +739,7 @@ int main() {
     test_concurrent_redactor_add_and_scrub();
     test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
     test_rpc_and_mcp_exit_redaction();
+    test_bus_engine_exit_redaction();
     test_driver_turn_stream_redaction();
     test_driver_prompts_metadata_notices_and_cut_seal();
     // Parity check: vault::Redactor, edges::Redactor, and drivers' structural fallback must agree on borderline ghp_!
