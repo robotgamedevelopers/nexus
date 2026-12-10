@@ -1001,13 +1001,18 @@ void test_claude_steer_emits_stream_json() {
         CHECK(!doc.get_str("kind").has_value());
         CHECK(doc.get_str("method").has_value());
     }
-    // Case A (timeout): boundary result with NO command_lifecycle ack must close turn after timeout
-    // and requeue the untaken steer so the turn never wedges open forever.
+    // Case A (timeout): boundary result with NO command_lifecycle ack must close turn after timeout,
+    // requeue the untaken steer, and drain it immediately as turn 2 in that same poll_session call.
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-timeout", st::OpenOptions{}, store).is_ok());
         MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
         std::unique_ptr<DriverSessionManager> mgr;
         CHECK(DriverSessionManager::open(*store, host, "g-cl-to", "/srv/claude-steer-timeout", mgr, {}, 1000).is_ok());
 
@@ -1020,26 +1025,36 @@ void test_claude_steer_emits_stream_json() {
         CHECK(mgr->submit_prompt("s-cl-to", "initial prompt").is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
         CHECK(mgr->steer_open_turn("s-cl-to", "untaken-timeout-steer", true, nullptr, 1500).is_ok());
+        const std::size_t sent_before_close = sent.size();
 
         // Feed pre-steer boundary result (no command_lifecycle ack, no matching user_message_uuid).
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part1"})");
         CHECK(mgr->poll_session("s-cl-to", 0, 2000).is_ok());
         CHECK(mgr->session("s-cl-to")->open_turn == 1);
 
-        // Advance past steer-ack timeout (20,000 ms >= 15,000 ms) and poll -> turn closes and steer requeues!
+        // Advance past steer-ack timeout (20,000 ms >= 15,000 ms) and poll -> turn 1 closes and
+        // untaken-timeout-steer is immediately drained as turn 2 in the same call!
         CHECK(mgr->poll_session("s-cl-to", 0, 22000).is_ok());
         const auto* snap = mgr->session("s-cl-to");
-        CHECK(snap->open_turn == 0);
-        CHECK(snap->queue.size() == 1 && snap->queue.front() == "untaken-timeout-steer");
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(sent.size() > sent_before_close);
+        CHECK(sent.back().find("untaken-timeout-steer") != std::string::npos);
     }
 
     // Case B (second result without ack): a second result arriving while still awaiting ack for an
-    // untaken steer must NOT suppress Done a second time; it closes the turn and requeues the steer.
+    // untaken steer must NOT suppress Done a second time; it closes turn 1 and immediately drains
+    // the requeued steer as turn 2 in that same poll_session call.
     {
         st::MemFs mem;
         std::unique_ptr<st::Store> store;
         CHECK(st::Store::open(mem, "/srv/claude-steer-res2", st::OpenOptions{}, store).is_ok());
         MockProcessHost host;
+        std::vector<std::string> sent;
+        host.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+            sent.emplace_back(line);
+            return {};
+        });
         std::unique_ptr<DriverSessionManager> mgr;
         CHECK(DriverSessionManager::open(*store, host, "g-cl-r2", "/srv/claude-steer-res2", mgr, {}, 1000).is_ok());
 
@@ -1052,18 +1067,21 @@ void test_claude_steer_emits_stream_json() {
         CHECK(mgr->submit_prompt("s-cl-r2", "initial prompt").is_ok());
         CHECK(mgr->session("s-cl-r2")->open_turn == 1);
         CHECK(mgr->steer_open_turn("s-cl-r2", "untaken-second-result-steer", true, nullptr, 1500).is_ok());
+        const std::size_t sent_before_close = sent.size();
 
         // Boundary result #1: suppressed while awaiting ack.
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part1"})");
         CHECK(mgr->poll_session("s-cl-r2", 0, 2000).is_ok());
         CHECK(mgr->session("s-cl-r2")->open_turn == 1);
 
-        // Result #2 with no matching user_message_uuid: closes turn and requeues untaken steer!
+        // Result #2 with no matching user_message_uuid: closes turn 1 and drains steer as turn 2 immediately!
         host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false,"result":"part2"})");
         CHECK(mgr->poll_session("s-cl-r2", 0, 2500).is_ok());
         const auto* snap = mgr->session("s-cl-r2");
-        CHECK(snap->open_turn == 0);
-        CHECK(snap->queue.size() == 1 && snap->queue.front() == "untaken-second-result-steer");
+        CHECK(snap->open_turn == 2);
+        CHECK(snap->queue.empty());
+        CHECK(sent.size() > sent_before_close);
+        CHECK(sent.back().find("untaken-second-result-steer") != std::string::npos);
     }
 
     std::printf("  PASS test_claude_steer_emits_stream_json\n");

@@ -965,15 +965,14 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
             if (dn->outcome == proto::Outcome::Error) rt.snap.driver_down = true;
         }
         auto untaken = rt.adapter->take_untaken_steers();
-        const bool had_untaken = !untaken.empty();
         for (auto uit = untaken.rbegin(); uit != untaken.rend(); ++uit) {
             rt.snap.queue.push_front(std::move(*uit));
         }
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
 
-        // Pop next queued prompt now that turn has closed cleanly (leave untaken steers queued on timeout/boundary close).
-        if (!had_untaken && !rt.snap.queue.empty() && !rt.snap.driver_down &&
+        // Pop next queued prompt (including any steer requeued on timeout or second unacked result) at once.
+        if (!rt.snap.queue.empty() && !rt.snap.driver_down &&
             rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
             std::string next_p = std::move(rt.snap.queue.front());
             rt.snap.queue.pop_front();
