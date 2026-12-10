@@ -383,4 +383,18 @@ SchemaSafe ==
 MidCorruptRefused ==
     ~openedWithMidCorrupt
 
+HistoryFloor ==
+    IF Len(memHistory) = 0 THEN memSeq ELSE memHistory[1].seq
+
+EvalHistoryAt(s) ==
+    LET base == IF HistoryFloor > 1 THEN EvalUpTo(truthTx, HistoryFloor - 1, EmptyState) ELSE EmptyState
+        kept == SelectSeq(memHistory, LAMBDA h : h.seq <= s)
+    IN EvalUpTo(kept, Len(kept), base)
+
+HistoryFloorSafe ==
+    openProc # "none" =>
+        /\ HistoryFloor <= memSeq
+        /\ \A s \in HistoryFloor..memSeq :
+             (s = 0 \/ EvalHistoryAt(s) = EvalUpTo(truthTx, s, EmptyState))
+
 =============================================================================
