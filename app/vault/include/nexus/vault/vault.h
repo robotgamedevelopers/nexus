@@ -165,6 +165,7 @@ private:
     std::string recovery_recipient_;
     std::map<std::string, SeatRecord, std::less<>> seats_;
     SecretObserver secret_observer_;
+    Status check_seat_usable(std::string_view seat) const;
     std::map<std::string, std::string, std::less<>> unusable_seats_;
     std::vector<PendingSecret> pending_;
     std::vector<AuditEvent> audit_;
