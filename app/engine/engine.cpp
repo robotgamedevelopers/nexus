@@ -1899,16 +1899,17 @@ Status run_ssp_client_e2e(
     // 6. C3 check: broken .star at startup does NOT brick server/window open(), live edits reload, broken live edit keeps last-good.
     {
         namespace fs = std::filesystem;
-        const fs::path c3_root = fs::path(scratch_dir) / "c3_broken_repo";
+        const fs::path c3_base = fs::path(client_cfg.state_dir.empty() ? "." : client_cfg.state_dir) / "c3_check";
+        const fs::path c3_root = c3_base / "repo";
         std::error_code ec;
-        fs::remove_all(c3_root, ec);
+        fs::remove_all(c3_base, ec);
         fs::create_directories(c3_root / "game" / "tools", ec);
         {
             std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
             f << "def ping(:\n    return 1\n";
         }
-        UnifiedServerConfig c3_scfg;
-        c3_scfg.data_dir = (fs::path(scratch_dir) / "c3_srv_data").string();
+        EngineConfig c3_scfg;
+        c3_scfg.state_dir = (c3_base / "srv_data").string();
         c3_scfg.repo_root = c3_root.string();
         c3_scfg.server_guid = "c3-srv";
         UnifiedServerEngine c3_srv(c3_scfg);
@@ -1916,7 +1917,8 @@ Status run_ssp_client_e2e(
         if (c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
         }
-        UnifiedWindowConfig c3_wcfg;
+        EngineConfig c3_wcfg;
+        c3_wcfg.state_dir = (c3_base / "win_data").string();
         c3_wcfg.repo_root = c3_root.string();
         UnifiedWindowEngine c3_win(c3_wcfg);
         if (Status ws = c3_win.open(); !ws.ok()) return ws;
