@@ -77,7 +77,7 @@ possible in Starlark.
 | (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
 | (d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8) | ❌ |
 | (d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging) | ❌ |
-| (a) v1 -> v2 cutover: fix cutover review findings C1-C5, H1-H4, N1 (work/v2-review/window-cutover.md) before enabling -DNEXUS_ENABLE_CUTOVER=ON (guarded off in PR #1228) | ❌ |
+| (a) v1 -> v2 cutover: fix cutover review findings C1-C5, H1-H4, N1 before enabling -DNEXUS_ENABLE_CUTOVER=ON (on v2, default off) | ❌ |
 | complete | 1% |
 
 [Source data](roadmap.sexp)
@@ -109,7 +109,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ✅ |
 | Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal, the vendor's AI CLI in a terminal with its own login in its own config directory (core holds no credential), and four recovery verbs: status, logs, rollback, last-good (proposed) | ❌ |
 | Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
-| Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ✅ |
+| Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
 | Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ✅ |
 | Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
 | Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
@@ -131,7 +131,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-bus hooks dropped as replaced: an AI in nexus is woken by its driver | ❌ |
 | nova-cairn from scratch in Starlark (S4), notes as store records | ✅ |
 | nova-config from scratch in Starlark (S5): records with history in the application store (A2); no PostgreSQL | ❌ |
-| nova-fleet from scratch: verbs and checks in Starlark (S6) over nexus_ssh exec (A7) and the plays runner (A12); Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ✅ |
+| nova-fleet from scratch: verbs and checks in Starlark (S6) over nexus_ssh exec (A7) and the plays runner (A12); Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ❌ |
 | nova-reserve from scratch: slots in C++ (A6), policy in Starlark (S4) | ✅ |
 | nova-sandbox into the application layer: C++, merged into nexus's process wall | ✅ |
 | nova-secrets into the application layer: the C++ vault, no sops or age | ✅ |
@@ -139,11 +139,10 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-worker from scratch: the headless application server on each bench runs dealt work in a wall (A12), the playbook in Starlark (S8) | ❌ |
 | nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ✅ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
-| Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ✅ |
-| complete | 39% |
+| Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
+| complete | 32% |
 
 [Source data](roadmap.sexp)
-
 <!-- nova-work:nexus-2:end -->
 
 ## Layers
