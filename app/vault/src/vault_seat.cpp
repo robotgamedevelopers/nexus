@@ -486,8 +486,22 @@ std::vector<SeatRecord> VaultStore::list_seats() const {
     return out;
 }
 
+void VaultStore::mark_seat_unusable(std::string_view seat, std::string reason) {
+    unusable_seats_[std::string(seat)] = reason;
+    record_audit({"seat_unusable", std::string(seat), std::string(seat), "", {}, "refused", std::move(reason)});
+}
+
+bool VaultStore::is_seat_unusable(std::string_view seat) const noexcept {
+    return unusable_seats_.find(seat) != unusable_seats_.end();
+}
+
 Status VaultStore::verify_seat_identity(std::string_view caller_ai, std::string_view target_seat,
                                         const PqIdentity& identity, SeatRecord* record_out) const {
+    if (auto uit = unusable_seats_.find(target_seat); uit != unusable_seats_.end()) {
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "seat '" + std::string(target_seat) + "' is unusable: " + uit->second,
+                            std::string(target_seat));
+    }
     const SeatRecord* rec = find_seat(target_seat);
     if (!rec) {
         std::string known;

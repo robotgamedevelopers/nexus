@@ -2,7 +2,8 @@
 
 #include <cstddef>
 #include <map>
-#include <shared_mutex>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,6 +45,7 @@ struct RedactorConfig {
 class Redactor {
 public:
     explicit Redactor(RedactorConfig cfg = {});
+    Redactor(const Redactor& o) : cfg_(o.cfg_), table_(o.snapshot()) {}
     ~Redactor();
 
     void add_secret(std::string_view name, const SecretBytes& value);
@@ -58,16 +60,20 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
-        bool is_pem = false;
+    };
+    struct NeedleTable {
+        std::vector<Candidate> rules;
+        ~NeedleTable();
     };
 
-    void rebuild_order();
-    std::size_t max_holdback_len(std::string_view tail) const;
+    std::shared_ptr<const NeedleTable> snapshot() const;
+    void scrub_into_with(const NeedleTable& tbl, std::string_view input, RedactScratch& scratch,
+                         std::string& out) const;
+    std::size_t max_holdback_len_with(const NeedleTable& tbl, std::string_view tail) const;
 
-    mutable std::shared_mutex mu_;
+    mutable std::mutex mu_;
     RedactorConfig cfg_;
-    std::vector<Candidate> rules_;
-    std::size_t max_literal_len_ = 0;
+    std::shared_ptr<const NeedleTable> table_;
 };
 
 // Streaming wrapper with safe suffix holdback so neither split exact secrets, encoded variants, nor multi-line

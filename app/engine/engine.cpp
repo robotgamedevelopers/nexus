@@ -550,12 +550,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         shared_redactor_->add_secret(sname, sval);
     };
     vault_->set_secret_observer(feed_redactor);
-    unusable_seats_.clear();
     std::vector<std::pair<std::string, std::string>> bad_seat_reasons;
     for (const auto& seat_rec : vault_->list_seats()) {
         vault::PqIdentity seat_id;
         if (const auto ls = vault_->load_local_identity(seat_rec.seat, seat_id); !ls.ok()) {
-            unusable_seats_.insert(seat_rec.seat);
+            vault_->mark_seat_unusable(seat_rec.seat, "load_local_identity failed: " + ls.message);
             bad_seat_reasons.emplace_back(seat_rec.seat, "load_local_identity failed: " + ls.message);
             std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_local_identity failed: %s)\n",
                          seat_rec.seat.c_str(), ls.message.c_str());
@@ -566,7 +565,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         feed_redactor(seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
         vault::VaultPayload payload;
         if (const auto ps = vault_->load_seat_payload({}, seat_rec.seat, seat_id, payload, true); !ps.ok()) {
-            unusable_seats_.insert(seat_rec.seat);
+            vault_->mark_seat_unusable(seat_rec.seat, "load_seat_payload failed: " + ps.message);
             bad_seat_reasons.emplace_back(seat_rec.seat, "load_seat_payload failed: " + ps.message);
             std::fprintf(stderr, "nexus: redactor: seat '%s' marked unusable (load_seat_payload failed: %s)\n",
                          seat_rec.seat.c_str(), ps.message.c_str());
@@ -695,7 +694,6 @@ void UnifiedServerEngine::close() {
         shared_redactor_->clear();
         shared_redactor_.reset();
     }
-    unusable_seats_.clear();
     if (store_) {
         (void)store_->close();
     }
