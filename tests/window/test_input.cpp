@@ -6514,8 +6514,11 @@ void outOfCreditsBubbleShowsInHideMode() {
         const auto none = rowsWith(CursorState::None);
         CHECK(rowsWith(CursorState::Idle) == none + 1);
         CHECK(rowsWith(CursorState::Down) == none + 1);
+        // At rest on the grey pip: once the strip has settled from the looks drawn above (its own pause and fade,
+        // never the bubble's), nothing breathes, and the bubble stands once.
         state = CursorState::Idle;
         h.frame();
+        for (int i = 0; i < 600 && h.view.breathing; ++i) h.frame();
         CHECK(!h.view.breathing && count(first) == 1);
         // No reset time: the first two lines, none made up.
         credits = CreditsShown{0, account};
@@ -9594,7 +9597,8 @@ void cursorsGlow() {
     CHECK(red.alpha > 0.3 && red.blur > 0);
     GlowWindow lost(1, 0, {}, CursorState::Lost);
     CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);
-    // Out of credits at rest: no cursor, so no glow and nothing breathing (Glenn, 2026-11-30: "No cursor is fine.").
+    // No cursor (a tab whose state draws none): no glow and nothing breathing. Out of credits at rest now draws the grey
+    // pip (Glenn, 2026-12-10), as the stopped cursor above.
     {
         Harness h;
         h.model.append(0, Entry{EntryKind::AI, "Hello."});

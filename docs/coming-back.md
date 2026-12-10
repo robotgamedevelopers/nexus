@@ -117,7 +117,9 @@ blue. The pip and the waking read one rule, in one place (`src/sync/stop_rule.h`
 `Hub::refresh`; re-d8dd5c9e), which also keeps an AI out of credits from showing what is only pending as work: grey
 under the out-of-credits card (Glenn, 2026-12-10, re-5627d95c: "I always want to see the grey pip, even if out of
 credits."). The person's own queue, typed before the stop, still goes once the stopped turn is done, as the locked queue
-contract keeps it (models/TurnStop.tla `StopKeepsQueue`), and the AI stays stopped through that turn. Models:
+contract keeps it (models/TurnStop.tla `StopKeepsQueue`), and the AI stays stopped through that turn; so do the
+person's own words written into the stopped turn that the harness never took in (TurnStop.tla: given back as the next
+turn's prompt, started at once; `ais_functional_steer_into_turn`). Another AI's message given back that way is held. Models:
 models/StopGrey.tla `NoTurnWhileStopped`, `StoppedGreyIffNotLive`, `BlankIsStopped`, `MailKept`, `HeldMailGiven`,
 with reversed witnesses for a self-wake firing, a peer's message opening a turn, a held declaration keeping the pip
 blue and an AI out of credits shown working; tests `server_unit_notes` `stopStaysStopped`, `stopKeepsLiveWorkBlue`,

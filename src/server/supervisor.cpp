@@ -1649,9 +1649,11 @@ std::vector<std::pair<std::string, std::optional<Millis>>> Supervisor::held(Mill
 void Supervisor::giveBack() {
     std::vector<std::string> back;
     std::vector<std::uint64_t> goals;
+    bool personFirst = false;
     for (const Written& w : written_) {
         if (!taken(w.id)) {
             if (w.goalCommand) goals.push_back(back.size());
+            if (back.empty()) personFirst = peerWritten_.count(w.id) == 0;
             back.push_back(w.text);
             if (peerWritten_.count(w.id) != 0) {
                 peerWaiting_.push_back(w.text);
@@ -1664,7 +1666,10 @@ void Supervisor::giveBack() {
         state_.waitingGoals.insert(state_.waitingGoals.begin(), goals.begin(), goals.end());
         state_.waiting.insert(state_.waiting.begin(), std::make_move_iterator(back.begin()),
             std::make_move_iterator(back.end()));
-        personNext_ = false;    // what goes first now is what the harness did not take in, not the person's queue
+        // What goes first now is what the harness did not take in. The person's own words, written into the turn
+        // before the stop, go as their queue does (the next turn's prompt, started at once: models/TurnStop.tla);
+        // another AI's message written into it is held while the AI is stopped (deliverable).
+        personNext_ = personFirst;
         out_.durable = true;
     }
     clearSteering();
