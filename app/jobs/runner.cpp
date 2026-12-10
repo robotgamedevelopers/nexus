@@ -157,7 +157,11 @@ void terminate_orphan_job(const JobRecord& rec) noexcept {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     std::uint64_t recheck_start = 0;
-    if (read_process_start_time(rec.pid, recheck_start) && recheck_start == rec.proc_start_time) {
+    bool still_ours = read_process_start_time(rec.pid, recheck_start) && recheck_start == rec.proc_start_time;
+#if defined(__linux__)
+    if (still_ours) still_ours = linux_proc_has_held_token(rec.pid, rec.held_token);
+#endif
+    if (still_ours) {
         (void)::kill(sig_target, SIGKILL);
     }
     (void)::waitpid(target, nullptr, WNOHANG);
