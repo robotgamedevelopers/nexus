@@ -25,7 +25,7 @@ possible in Starlark.
 | (b) security github/nexus-own-login: AI GitHub work through the broker's central login config, never Glenn's login (A7) | ❌ |
 | (b) security identity/id-keys: per-AI ssh and signing keys minted into that AI's seat of the vault (A3) | ❌ |
 | (b) security identity/id-children: children walled, agent socket and credential helpers stripped (A5) | ❌ |
-| (b) security identity/id-studio-seat: a seat survives reboots and key changes, or fails loudly naming the fix (A3) | ✅ |
+| (b) security identity/id-studio-seat: a seat survives reboots and key changes, or fails loudly naming the fix (A3) | ❌ |
 | (b) security identity2/id-main-seat: the main session is the admin seat and is not walled; every child is, decided by nexus (A4, A5) | ❌ |
 | (b) security identity2/id-remote-exec: remote exec built into nexus, the server holding the credential, by policy, audited (A7); its first piece, the fleet walk, is open v1 PR #1220 | ❌ |
 | (b) security fleet-workers/fw-wall: every worker on a bench walled to its own work dir and tmp (A5, A12) | ❌ |
