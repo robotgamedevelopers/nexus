@@ -439,6 +439,7 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
 }
 
 Status VaultStore::load_local_identity(std::string_view seat, PqIdentity& identity_out) const {
+    if (Status us = check_seat_usable(seat); !us.ok()) return us;
     if (!is_valid_seat_name(seat)) {
         return Status::fail(ErrorCode::invalid_argument, "invalid seat name", std::string(seat));
     }
@@ -495,13 +496,17 @@ bool VaultStore::is_seat_unusable(std::string_view seat) const noexcept {
     return unusable_seats_.find(seat) != unusable_seats_.end();
 }
 
+Status VaultStore::check_seat_usable(std::string_view seat) const {
+    if (auto uit = unusable_seats_.find(seat); uit != unusable_seats_.end()) {
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "seat '" + std::string(seat) + "' is unusable: " + uit->second, std::string(seat));
+    }
+    return Status::success();
+}
+
 Status VaultStore::verify_seat_identity(std::string_view caller_ai, std::string_view target_seat,
                                         const PqIdentity& identity, SeatRecord* record_out) const {
-    if (auto uit = unusable_seats_.find(target_seat); uit != unusable_seats_.end()) {
-        return Status::fail(ErrorCode::tampered_or_corrupt,
-                            "seat '" + std::string(target_seat) + "' is unusable: " + uit->second,
-                            std::string(target_seat));
-    }
+    if (Status us = check_seat_usable(target_seat); !us.ok()) return us;
     const SeatRecord* rec = find_seat(target_seat);
     if (!rec) {
         std::string known;
@@ -770,6 +775,7 @@ Status VaultStore::list_secret_names(std::string_view caller_ai, std::string_vie
 Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_recovery_identity,
                               std::string_view new_pq_recipient, bool update_local_key,
                               const PqIdentity* new_identity) {
+    if (Status us = check_seat_usable(seat); !us.ok()) return us;
     const SeatRecord* rec = find_seat(seat);
     if (!rec) {
         return Status::fail(ErrorCode::unknown_seat, "unknown seat for rekey: " + std::string(seat), std::string(seat));

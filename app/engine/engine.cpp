@@ -590,7 +590,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
     held_mgr_ = std::make_unique<core::held::Manager>();
-    if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
+    if (Status hs = held_mgr_->open(); !hs.ok()) {
+        for (const auto& bad : bad_seat_reasons) {
+            std::fprintf(stderr, "nexus: audit(unflushed): seat '%s' unusable: %s\n",
+                         bad.first.c_str(), bad.second.c_str());
+        }
+        return hs;
+    }
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());

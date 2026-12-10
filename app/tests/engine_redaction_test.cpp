@@ -204,6 +204,15 @@ void test_corrupt_seat_marks_unusable_without_bricking_open() {
     const auto direct_unwrap = eng.vault().unwrap_secret("emma", "emma", "ANY", emma_id, dummy_val);
     CHECK(!direct_unwrap.ok());
     CHECK(direct_unwrap.message.find("unusable") != std::string::npos);
+    vault::PqIdentity dummy_id;
+    const auto direct_lli = eng.vault().load_local_identity("emma", dummy_id);
+    CHECK(!direct_lli.ok());
+    CHECK(direct_lli.message.find("unusable") != std::string::npos);
+    vault::PqIdentity rekey_target;
+    CHECK(vault::generate_pq_identity(rekey_target).ok());
+    const auto direct_rk = eng.vault().rekey_seat("emma", emma_id, rekey_target.pub.bech32, false, nullptr);
+    CHECK(!direct_rk.ok());
+    CHECK(direct_rk.message.find("unusable") != std::string::npos);
 
     // Queued unusable-seat audit entry must have flushed into jobs_audit_.
     bool saw_queued_audit = false;
@@ -258,6 +267,13 @@ void test_stream_redactor_concurrent_snapshot_and_json_escaped_needles() {
         const std::string out2 = red.scrub(esc_hex);
         CHECK(out1.find("mk_q") == std::string::npos && out1.find("end_9988") == std::string::npos);
         CHECK(out2.find("mk_q") == std::string::npos && out2.find("end_9988") == std::string::npos);
+        // UTF-8 non-ASCII (U+00E9 'é' and U+1F511 '🔑' surrogate pair) in lowercase and uppercase \uXXXX hex.
+        const std::string utf8_sec = "mk_caf\xC3\xA9_\xF0\x9F\x94\x91_key";
+        red.add_secret("UTF8_SECRET", to_secret(utf8_sec));
+        const std::string u_lo = red.scrub("json=\"mk_caf\\u00e9_\\ud83d\\udd11_key\"");
+        const std::string u_hi = red.scrub("json=\"mk_caf\\u00E9_\\uD83D\\uDD11_key\"");
+        CHECK(u_lo.find("mk_caf") == std::string::npos && u_lo.find("udd11") == std::string::npos);
+        CHECK(u_hi.find("mk_caf") == std::string::npos && u_hi.find("uDD11") == std::string::npos);
     }
 
     // 2. 2-thread StreamRedactor::feed() with immutable NeedleTable snapshot while writer adds needles.
