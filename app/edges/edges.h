@@ -210,6 +210,8 @@ struct PushResult {
     DomainDecision domain;
 };
 
+struct CommitIdentityRunner;  // edges/commit_identity.h
+
 class GitEngine {
 public:
     GitEngine(JobManager& jobs, Clock& clock, AuditLog& audit, GitPolicy policy, const Redactor* redactor = nullptr);
@@ -245,6 +247,8 @@ private:
     Status prepare_env(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
                        bool with_push_guard, std::vector<std::string>& out_env,
                        std::vector<std::string>& extra_ro_paths) const;
+    Status identity_runner(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
+                           CommitIdentityRunner& out) const;
     Status workspace_objects_dir(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_dir);
     Status list_remote_heads(const CallerIdentity& caller, const PushRequest& req, const DomainDecision& decision,
                              const std::string& scratch_git_dir,

@@ -26,6 +26,15 @@
 (*               from the workspace through alternates (15e14a16/fc9622e3). *)
 (*   CopyReuse   the copy is kept across pushes and never pruned.          *)
 (*   AtomicLease the push leases every remote head the guard saw, atomic. *)
+(*                                                                         *)
+(* Assumed here, enforced by the code beneath: Guard reads every commit in *)
+(* its set with its true identity. The read (edges/commit_identity.h) is   *)
+(* stateless, so it is checked by tests and fuzzing, not by this model:   *)
+(* plain rev-list into a file, its line count equal to rev-list --count,  *)
+(* cat-file --batch into a file, each object a commit hashing back to its *)
+(* name, its header parsed as bytes (one author, one committer, UTF-8     *)
+(* only); nothing passes through the job log ring. A read that is not   *)
+(* whole refuses, which is the model's "readable" being false.           *)
 (***************************************************************************)
 EXTENDS FiniteSets, TLC
 

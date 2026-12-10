@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "edges/commit_identity.h"
 
 #include <algorithm>
 #include <cctype>
@@ -518,6 +519,28 @@ Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_na
     return Status{};
 }
 
+// How the engine runs a git read whose output has no size bound: the same pinned git, wall and environment as run_git,
+// but stdout goes to a file in the store (edges/commit_identity.h), never into the job's 64 KiB log ring.
+Status GitEngine::identity_runner(const CallerIdentity& caller, const DomainDecision* decision,
+                                  const std::string& remote_url, CommitIdentityRunner& out) const {
+    out = CommitIdentityRunner{};
+    if (!is_absolute_executable_path(policy_.pinned_git_path)) {
+        return Status{Code::invalid, 0, "git: pinned_git_path must be an exact absolute path"};
+    }
+    std::vector<std::string> ro;
+    Status es = prepare_env(caller, decision, remote_url, false, out.env, ro);
+    if (!es.ok()) return es;
+    out.jobs = &jobs_;
+    out.clock = &clock_;
+    out.principal = caller.principal;
+    out.session_id = caller.session_id;
+    out.git_path = policy_.pinned_git_path;
+    out.wall = policy_.wall;
+    for (const std::string& p : ro) out.wall.ro_paths.push_back(p);
+    out.deadline_seconds = policy_.default_deadline_seconds;
+    return Status{};
+}
+
 Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out) {
     out = CloneResult{};
     if (!is_absolute_executable_path(req.dest_dir) || !is_safe_remote_url(req.remote_url)) {
@@ -681,46 +704,58 @@ Status GitEngine::merge(const CallerIdentity& caller, const std::string& repo_di
     return run_git(caller, "merge", repo_dir, args, {repo_dir}, {}, nullptr, {}, false, cr);
 }
 
+namespace {
+
+// Parses "<40-hex><sep><refs/heads/...>\n" lines, every one of them: a line that is not exactly that refuses, so no head
+// the remote or the copy has is silently left out of the guard's negatives or the push's leases.
+Status parse_head_listing(const std::string& bytes, char sep, std::vector<std::pair<std::string, std::string>>& out) {
+    out.clear();
+    std::size_t at = 0;
+    while (at < bytes.size()) {
+        const std::size_t nl = bytes.find('\n', at);
+        if (nl == std::string::npos) return Status{Code::invalid, 0, "git: head listing is not newline-terminated"};
+        const std::string line = bytes.substr(at, nl - at);
+        at = nl + 1;
+        if (line.size() <= 41 || line[40] != sep || !is_hex40(line.substr(0, 40)) ||
+            line.compare(41, 11, "refs/heads/") != 0 || line.find_first_of(std::string("\t \0", 3), 41) != std::string::npos) {
+            return Status{Code::invalid, 0, "git: malformed head listing line"};
+        }
+        out.emplace_back(lower_ascii(line.substr(0, 40)), line.substr(41));
+    }
+    return Status{};
+}
+
+}  // namespace
+
 Status GitEngine::list_remote_heads(const CallerIdentity& caller, const PushRequest& req,
                                     const DomainDecision& dec, const std::string& scratch_git_dir,
                                     std::vector<std::pair<std::string, std::string>>& out_sha_ref) {
     out_sha_ref.clear();
     // Ask the remote itself (never local refs/remotes/*), from the scratch GIT_DIR, so no workspace config can
-    // rewrite the URL that is listed.
-    std::vector<std::string> args = {"--git-dir=" + scratch_git_dir, "-c", "protocol.ext.allow=never",
-                                     "ls-remote", "--heads", "--", req.remote_url};
-    CommandResult cr;
-    Status st = run_git(caller, "push-guard-ls-remote", scratch_git_dir, args, {}, {scratch_git_dir}, &dec,
-                        req.remote_url, false, cr);
-    if (!st.ok()) return st;
-    for (const std::string& line : split_lines(cr.output)) {
-        const std::size_t sep = line.find_first_of("\t ");
-        if (sep == std::string::npos) continue;
-        const std::string sha = line.substr(0, sep);
-        std::string ref = line.substr(sep + 1);
-        while (!ref.empty() && (ref[0] == '\t' || ref[0] == ' ')) ref.erase(0, 1);
-        if (is_hex40(sha) && !ref.empty()) out_sha_ref.emplace_back(sha, std::move(ref));
-    }
-    return Status{};
+    // rewrite the URL that is listed. The listing goes to a file: a remote with many branches is longer than 64 KiB.
+    CommitIdentityRunner runner;
+    Status rs = identity_runner(caller, &dec, req.remote_url, runner);
+    if (!rs.ok()) return rs;
+    std::string listing;
+    Status st = run_git_capture(runner, scratch_git_dir, "push-guard-ls-remote",
+                                {"-c", "protocol.ext.allow=never", "ls-remote", "--heads", "--", req.remote_url},
+                                listing);
+    if (!st.ok()) return Status{st.code, st.os_error, redactor_->redact(st.what)};
+    return parse_head_listing(listing, '\t', out_sha_ref);
 }
 
 // The guard. It reads exactly the commits pack-objects will send: rev-list <pinned> --not <the remote heads the copy
 // saw>, run in the scratch, whose stores are the verified ingest and the copy fetched from the remote (never the
 // workspace). The atomic lease in push() makes the push's own negatives at least those heads, so the push sends a
-// subset of this set (app/edges/models/AppEdgesPushGuard.tla, PushedSubsetChecked). Identities come NUL-separated
-// and each record must have exactly three fields, a 40-hex SHA, and appear once; anything else refuses the push.
+// subset of this set (app/edges/models/AppEdgesPushGuard.tla, PushedSubsetChecked). Who each commit names comes from
+// its object's own bytes (edges/commit_identity.h): plain rev-list into a file, count-checked, then cat-file --batch
+// into a file, each object hashed back to its name and its header parsed as bytes, so neither an encoding header nor
+// the job log ring's 64 KiB can hide an identity. Any commit that cannot be read that way refuses the push.
 Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const std::string& scratch_git_dir,
                                             const std::string& pinned_sha,
                                             const std::vector<std::pair<std::string, std::string>>& remote_heads,
                                             std::size_t& out_checked) {
     out_checked = 0;
-    std::vector<std::string> args = {"--git-dir=" + scratch_git_dir, "-c", "core.commitGraph=false",
-                                     "-c", "log.showSignature=false", "log", "--no-color",
-                                     "--format=%H%x00%ae%x00%ce%x00", pinned_sha};
-    if (!remote_heads.empty()) {
-        args.push_back("--not");
-        for (const auto& sr : remote_heads) args.push_back(sr.first);
-    }
     auto refuse = [&](const std::string& why) {
         (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard", "refused", why);
         return Status{Code::invalid, 0, "push_guard: " + why};
@@ -730,50 +765,51 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
     if (std::filesystem::exists(scratch_git_dir + "/shallow", sec) || sec) {
         return refuse("the ingest left a shallow scratch");
     }
-    CommandResult cr;
-    Status rs = run_git(caller, "push-guard-inspect", scratch_git_dir, args, {}, {scratch_git_dir}, nullptr, {}, false,
-                        cr);
-    // A commit the walk cannot read (a workspace that hid it behind .git/shallow) is a commit the guard did not check.
-    if (!rs.ok()) return refuse("cannot read every commit the push would send: " + rs.what);
-    std::vector<std::string> seen;
-    for (const std::string& line : split_lines(cr.output)) {
-        std::vector<std::string> fields;
-        std::size_t at = 0;
-        for (;;) {
-            const std::size_t nul = line.find('\0', at);
-            if (nul == std::string::npos) {
-                fields.push_back(line.substr(at));
-                break;
-            }
-            fields.push_back(line.substr(at, nul - at));
-            at = nul + 1;
-        }
-        // "%H\0%ae\0%ce\0" -> four fields, the last empty.
-        if (fields.size() != 4 || !fields[3].empty() || !is_hex40(fields[0])) {
-            return refuse("malformed guard record (" + std::to_string(fields.size()) + " fields)");
-        }
-        const std::string& sha = fields[0];
-        if (std::find(seen.begin(), seen.end(), sha) != seen.end()) return refuse("duplicate guard record " + sha);
-        seen.push_back(sha);
-        auto norm = [](std::string e) {
-            e = lower_ascii(std::move(e));
-            const std::size_t b = e.find_first_not_of(" \t");
-            const std::size_t f = e.find_last_not_of(" \t");
-            return b == std::string::npos ? std::string{} : e.substr(b, f - b + 1);
-        };
-        const std::string ae = norm(fields[1]);
-        const std::string ce = norm(fields[2]);
-        for (const std::string& guarded_raw : policy_.push_guard.guarded_author_emails) {
-            const std::string guarded = norm(guarded_raw);
-            if (ae == guarded || ce == guarded) {
-                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha,
-                                    "refused", "guarded email " + guarded);
-                return Status{Code::invalid, 0,
-                              "push_guard: refusing commit " + sha + " authored/committed as guarded address"};
+    std::vector<std::string> revs = {lower_ascii(pinned_sha)};
+    if (!remote_heads.empty()) {
+        revs.push_back("--not");
+        for (const auto& sr : remote_heads) revs.push_back(lower_ascii(sr.first));
+    }
+    CommitIdentityRunner runner;
+    Status rr = identity_runner(caller, nullptr, {}, runner);
+    if (!rr.ok()) return rr;
+    std::vector<CommitIdentity> ids;
+    Status ls = list_commit_identities(runner, scratch_git_dir, revs, ids);
+    // A commit the read cannot take whole (hidden behind .git/shallow, a non-UTF-8 encoding, a second author line, an
+    // object that does not hash to its name) is a commit the guard did not check.
+    if (!ls.ok()) return refuse("cannot read every commit the push would send: " + redactor_->redact(ls.what));
+
+    auto norm = [](std::string e) {
+        e = lower_ascii(std::move(e));
+        const std::size_t b = e.find_first_not_of(" \t");
+        const std::size_t f = e.find_last_not_of(" \t");
+        return b == std::string::npos ? std::string{} : e.substr(b, f - b + 1);
+    };
+    std::vector<std::string> guarded;
+    for (const std::string& g : policy_.push_guard.guarded_author_emails) {
+        const std::string n = norm(g);
+        if (!n.empty()) guarded.push_back(n);
+    }
+    auto refuse_commit = [&](const std::string& sha, const std::string& g, const char* as) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha, "refused",
+                            std::string("guarded email ") + g + " as " + as);
+        return Status{Code::invalid, 0,
+                      "push_guard: refusing commit " + sha + ": " + as + " is a guarded address"};
+    };
+    for (const CommitIdentity& id : ids) {
+        const std::string ae = norm(id.author.email);
+        const std::string ce = norm(id.committer.email);
+        for (const std::string& g : guarded) {
+            if (ae == g) return refuse_commit(id.sha, g, "author");
+            if (ce == g) return refuse_commit(id.sha, g, "committer");
+            // A Co-authored-by trailer is held to the same policy. Its value is free text, so the match is on the
+            // whole value, lower-cased: a guarded address anywhere in it refuses, well-formed or not.
+            for (const CoAuthorTrailer& t : id.co_authors) {
+                if (lower_ascii(t.raw).find(g) != std::string::npos) return refuse_commit(id.sha, g, "co-author");
             }
         }
     }
-    out_checked = seen.size();
+    out_checked = ids.size();
     return Status{};
 }
 
@@ -969,31 +1005,37 @@ Status GitEngine::fetch_remote_copy(const CallerIdentity& caller, const PushRequ
                            false, fc);
     if (!fs_st.ok()) return fs_st;
 
-    std::vector<std::string> ra = copy;
-    for (const char* a : {"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"}) ra.push_back(a);
-    CommandResult rc;
-    Status rs = run_git(caller, "push-copy-heads", out_copy_dir, ra, {}, {out_copy_dir}, nullptr, {}, false, rc);
+    // Every head the copy holds, read through a file: a remote with ~800+ branches lists more than the job log ring's
+    // 64 KiB, and a head left out would be neither a negative of the guard's walk nor leased by the push.
+    CommitIdentityRunner runner;
+    Status ir = identity_runner(caller, nullptr, {}, runner);
+    if (!ir.ok()) return ir;
+    std::string listing;
+    Status rs = run_git_capture(runner, out_copy_dir, "push-copy-heads",
+                                {"-c", "gc.auto=0", "-c", "maintenance.auto=false", "for-each-ref",
+                                 "--format=%(objectname) %(refname)", "refs/heads/"},
+                                listing);
     if (!rs.ok()) return rs;
-    for (const std::string& line : split_lines(rc.output)) {
-        const std::size_t sp = line.find(' ');
-        if (sp == 40 && is_hex40(line.substr(0, 40)) && line.size() > 41) {
-            out_heads.emplace_back(line.substr(0, 40), line.substr(41));
-        }
-    }
-    return Status{};
+    return parse_head_listing(listing, ' ', out_heads);
 }
 
 Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40) {
     out_sha40.clear();
     CommandResult cr;
-    Status rs = run_git(caller, "rev-parse", repo_dir, {"-C", repo_dir, "rev-parse", "HEAD"}, {}, {repo_dir}, nullptr,
-                        {}, false, cr);
+    // HEAD must name a commit itself: a detached HEAD at an annotated tag (or any non-commit) is refused, not peeled,
+    // so the SHA the push pins, ingests, guards and sends is one object, and that object is a commit.
+    Status rs = run_git(caller, "rev-parse", repo_dir,
+                        {"-C", repo_dir, "rev-parse", "HEAD", "HEAD^{commit}"}, {}, {repo_dir},
+                        nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     const auto lines = split_lines(cr.output);
-    if (lines.empty() || !is_hex40(lines.back())) {
+    if (lines.size() != 2 || !is_hex40(lines[0]) || !is_hex40(lines[1])) {
         return Status{Code::invalid, 0, "git head_sha: expected 40-hex commit SHA"};
     }
-    out_sha40 = lines.back();
+    if (lower_ascii(lines[0]) != lower_ascii(lines[1])) {
+        return Status{Code::invalid, 0, "git head_sha: HEAD is not a commit (" + lines[0] + ")"};
+    }
+    out_sha40 = lower_ascii(lines[0]);
     return Status{};
 }
 
