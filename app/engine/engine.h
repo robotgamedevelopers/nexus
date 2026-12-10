@@ -212,6 +212,11 @@ private:
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
 [[nodiscard]] const NexusAppManifest* unified_engine_manifest() noexcept;
 
+// The server's durable state dir: `given` (--state-dir), else NEXUS_ENGINE_STATE_DIR, else the parent of core's
+// NEXUS_APP_ROOT; refused when none is set or the one chosen is relative or a filesystem root.
+[[nodiscard]] core::platform::Status resolve_state_dir(
+    const std::string& given, const char* env_dir, const char* app_root, std::string& out);
+
 [[nodiscard]] int run_unified_l6_side(
     core::interface::Side side,
     NexusAppRunOptions* options,
