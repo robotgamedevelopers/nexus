@@ -1322,6 +1322,8 @@ def handle(event, state, config):
         # How long a terminal Command-W closed keeps its shell, for Command-Shift-T to bring it back; 0 ends it at once,
         # as before (src/terminal_undo.h; Rex holds a closed block for at most 600 s, its undoable_for_secs).
         window["terminal_undo_close_seconds"] = config.get("terminal_undo_close_seconds", 600)
+        # How many of those are kept at once; a close past it ends the oldest kept shell. 0 keeps none.
+        window["terminal_undo_close_kept"] = config.get("terminal_undo_close_kept", 16)
         return window
     if event == "prompt_key":
         # A slash command runs the same on every send key: Command-Enter and Command-Shift-Enter on one are Enter

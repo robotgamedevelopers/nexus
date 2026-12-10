@@ -684,7 +684,8 @@ What the sheet lists, and how it names keys:
 `previous_session` and `next_session` (open the AI's session menu under its tab with the light one step from the shown session, the previous or the next, then move the light up or down a row, wrapping at the ends unless `ui_flags.session_menu_wrap_sessions` is off; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
 terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `reopen_terminal` (the newest
 terminal `close_tab` closed comes back in its place, its shell as it was, while `terminal_undo_close_seconds` have not
-passed: 600 by default, `0` ends a closed terminal's shell at once),
+passed: 600 by default, `0` ends a closed terminal's shell at once; at most `terminal_undo_close_kept` are kept, 16 by
+default, a close past it ending the oldest; on the desktop only, a server terminal closing at once),
 `archived_sessions` (on an AI's tab: the modal of its archived sessions, to load one), `stop`.
 
 ```

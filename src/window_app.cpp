@@ -1197,6 +1197,15 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         }
         surface.terminalUndoCloseSeconds = seconds;
     }
+    surface.terminalUndoCloseKept = 0;
+    if (const auto kept = prJsonMember(d, 0, {"terminal_undo_close_kept", 24}); kept != kPrJsonMissing) {
+        const double n = prJsonNumber(d, kept, -1);
+        if (prJsonKind(d, kept) != PrJsonKind_Number || !std::isfinite(n) || n < 0 || n > 1024 || n != std::floor(n)) {
+            why = "terminal_undo_close_kept must be a whole number from 0 to 1024";
+            return false;
+        }
+        surface.terminalUndoCloseKept = static_cast<std::size_t>(n);
+    }
     centered = signInOnSelect = false;
     if (!readFlag(d, 0, {"centered_account_menu", 21}, centered) ||
         !readFlag(d, 0, {"sign_in_on_select", 17}, signInOnSelect)) {

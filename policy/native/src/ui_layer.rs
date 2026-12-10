@@ -29,7 +29,7 @@ pub const CLIENT_KEYS: &[&str] = &[
     "prompt_style", "quote_style", "reload_dashboard_keys", "reorder_tabs", "repeating_keys", "session_menu_passes",
     "show_tabs", "sign_in_on_select", "sounds",
     "tab_groups", "tab_labels", "tab_navigation", "tab_navigation_wrap", "tab_reorder", "tab_style", "tab_types",
-    "terminal_undo_close_seconds",
+    "terminal_undo_close_kept", "terminal_undo_close_seconds",
     "transcript_scroll_keys", "transcript_style", "ui_colors", "ui_flags", "ui_fonts", "ui_keys", "ui_palette",
     "ui_scroll", "ui_style", "ui_text", "window_keys",
 ];

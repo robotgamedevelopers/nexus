@@ -180,6 +180,9 @@ struct AccountSurface {
     // Command-Shift-T (terminal_undo.h; Glenn, 2026-12-05: "Let's learn what we can from rex and incorporate its good
     // ideas"). 0, and an answer that names none: ended at once, as before. 600 in the shipped policy.
     double terminalUndoCloseSeconds = 0;
+    // terminal_undo_close_kept: how many of those shells are kept at once; a close past it ends the oldest. 0, and an
+    // answer that names none: none kept. 16 in the shipped policy.
+    std::size_t terminalUndoCloseKept = 0;
 };
 
 struct MessageCardStyle {

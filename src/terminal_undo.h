@@ -28,15 +28,12 @@ struct ClosedTerminal {
 
 class ClosedTerminals {
 public:
-    // The most kept at once: a close past it ends the oldest kept shell (the server runs at most 16 terminals,
-    // sync::kMaxTerminals; a desktop keeps no more).
-    static constexpr std::size_t kMost = 16;
-
-    // Keeps `c` as the newest. Returns the ids of the shells to end now: the oldest, while more than kMost are kept.
-    std::vector<std::size_t> keep(ClosedTerminal c) {
+    // Keeps `c` as the newest. Returns the ids of the shells to end now: the oldest, while more than `most` are kept
+    // (the window answer's terminal_undo_close_kept, 16 as shipped; 0 ends `c` at once).
+    std::vector<std::size_t> keep(ClosedTerminal c, std::size_t most) {
         std::vector<std::size_t> ends;
         kept_.push_back(std::move(c));
-        while (kept_.size() > kMost) {
+        while (kept_.size() > most) {
             ends.push_back(kept_.front().id);
             kept_.pop_front();
         }

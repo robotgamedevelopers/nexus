@@ -12583,6 +12583,29 @@ void undoCloseOffEndsAtOnce() {
     CHECK((h.terminals.closed == std::vector<std::size_t>{2}) && h.view.closedTerminals.empty());
 }
 
+// How many closed terminals are kept is the window answer's terminal_undo_close_kept (16 as shipped): past it, a close
+// ends the oldest kept shell at once.
+void theKeptCountIsTheAnswers() {
+    Harness h;
+    h.terminals.reopens = true;
+    CHECK(h.view.windowApp.surface.terminalUndoCloseKept == 16);
+    auto host = std::make_shared<policy::Host>("client");
+    std::string why;
+    CHECK(host->adoptLayer("./input-test.bundle.json", R"({"version":1,"settings":{"terminal_undo_close_kept":1}})",
+        why) != 0 && why.empty());
+    h.view.application = host;
+    h.frame();
+    CHECK(h.view.windowApp.surface.terminalUndoCloseKept == 1);
+    h.commandT();   // 2
+    h.commandT();   // 3
+    h.commandW();   // 3 kept
+    CHECK(h.terminals.closed.empty() && h.view.closedTerminals.size() == 1);
+    h.commandW();   // 2 kept, 3 ends
+    CHECK((h.terminals.closed == std::vector<std::size_t>{3}) && h.view.closedTerminals.size() == 1);
+    h.commandShiftT();
+    CHECK(h.ids() == "0 1 4" && (h.terminals.rekeys == std::vector<std::pair<std::size_t, std::size_t>>{{2, 4}}));
+}
+
 // A terminal that closes while another tab shows (its shell ended) leaves the selection where it is.
 void anEndedTerminalElsewhereKeepsTheSelection() {
     Harness h = withSprint();
@@ -14653,6 +14676,7 @@ const InputCase kInputCases[] = {
     {"aClosedTerminalEndsAfterItsGrace", [] { aClosedTerminalEndsAfterItsGrace(); }},
     {"aKeptShellThatEndsIsNotReopened", [] { aKeptShellThatEndsIsNotReopened(); }},
     {"undoCloseOffEndsAtOnce", [] { undoCloseOffEndsAtOnce(); }},
+    {"theKeptCountIsTheAnswers", [] { theKeptCountIsTheAnswers(); }},
     {"commandWDrainsTheConsoleGroup", [] { commandWDrainsTheConsoleGroup(); }},
     {"anEndedTerminalElsewhereKeepsTheSelection", [] { anEndedTerminalElsewhereKeepsTheSelection(); }},
     {"escapeOnATerminalHidesNothing", [] { escapeOnATerminalHidesNothing(); }},

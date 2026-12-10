@@ -8921,8 +8921,11 @@ struct Builder {
                 model.dismiss_tab(closing);
                 if (terminal && view.terminals) {
                     HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
-                    if (view.windowApp.surface.terminalUndoCloseSeconds > 0 && view.terminals->reopenable(id)) {
-                        for (const std::size_t end : view.closedTerminals.keep(ClosedTerminal{id, group, slot, view.time}))
+                    const AccountSurface& surface = view.windowApp.surface;
+                    if (surface.terminalUndoCloseSeconds > 0 && surface.terminalUndoCloseKept > 0 &&
+                        view.terminals->reopenable(id)) {
+                        for (const std::size_t end : view.closedTerminals.keep(ClosedTerminal{id, group, slot, view.time},
+                                 surface.terminalUndoCloseKept))
                             view.terminals->close(end);
                     } else {
                         view.terminals->close(id);
