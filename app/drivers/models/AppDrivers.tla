@@ -27,7 +27,7 @@ CONSTANTS
     MaxCrashes,   \* max sudden restarts
     Fault,        \* "none" or one of 11 reversed witness bugs
     OpenFailures  \* BOOLEAN: take TakeQueued, OpenFails, SteerWrite and SteerSettled (their own configuration,
-                  \* AppDriversOpenFailures.cfg, at smaller clock and crash bounds, keeps each check under its cap)
+                  \* AppDriversOpenFailures.cfg, at smaller turn, clock and crash bounds, keeps each check under its cap)
 
 ASSUME Fault \in {"none", "overlappingturns", "wakewhilethrottled", "adminstartzero",
                   "unverifiedcli", "concurrentsteer", "losequeued", "openwipessteers", "phantomsteer",
