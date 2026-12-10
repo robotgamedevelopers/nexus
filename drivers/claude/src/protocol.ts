@@ -512,6 +512,26 @@ export function oneLine(s: string): string {
     return whole(s).replace(lineBreakers, ' ').trim();
 }
 
+/** A background program's label for who, when its call named no description of its own: what it is and the name of the
+ * program its command runs, never the command's arguments, paths or anything else it holds (a shell's command can hold a
+ * secret: `cat ~/.ssh/config`). The program is the command's first word, past `VAR=value` settings, a leading
+ * `cd <dir> &&` or `;`, and `env`, `nohup`, `exec`, `time`, with its directory left out; a word of anything but letters,
+ * digits and `._+-` names none (re-d1ab5645: 13 "unlabelled" children said nothing of what they were). */
+export function programLabel(command: string): string {
+    const words = oneLine(command).split(/\s+/).filter((w) => w !== '');
+    let i = 0;
+    for (;;) {
+        const w = words[i];
+        if (w === undefined) break;
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || ['env', 'nohup', 'exec', 'time'].includes(w)) i++;
+        else if (w === 'cd' && words[i + 2] !== undefined && ['&&', ';'].includes(words[i + 2] ?? '')) i += 3;
+        else if (w === 'cd' && words[i + 1]?.endsWith(';')) i += 2;
+        else break;
+    }
+    const program = (words[i] ?? '').split('/').pop() ?? '';
+    return /^[A-Za-z0-9._+-]{1,40}$/.test(program) ? `background program: ${program}` : 'background program';
+}
+
 /** `s` cut to at most `max` UTF-16 units without splitting a character, with an ellipsis when cut. */
 export function cut(s: string, max: number): string {
     if (s.length <= max) {

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { isApiKeyVariable, scrub } from '../../src/env.js';
 import {
     cut, cutAtSentence, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes,
-    LineReader, oneLine,
+    LineReader, oneLine, programLabel,
 } from '../../src/protocol.js';
 
 function decode(text: string): ReturnType<typeof decodeServerLine> {
@@ -179,4 +179,15 @@ void test('the environment loses every API-key, inherited login, and ssh-agent v
     assert.ok(isApiKeyVariable('SSH_AUTH_SOCK'));
     assert.ok(isApiKeyVariable('SSH_AGENT_PID'));
     assert.ok(!isApiKeyVariable('GITHUB_TOKEN'));
+});
+
+void test('a background program is labelled by its program\'s name alone, never its arguments', () => {
+    assert.equal(programLabel('cat ~/.ssh/config | grep Host'), 'background program: cat');
+    assert.equal(programLabel('GH_TOKEN=secret FOO=1 /opt/homebrew/bin/gh pr checks 12 --watch'), 'background program: gh');
+    assert.equal(programLabel('cd /tmp/build && nohup cmake --build . -j4'), 'background program: cmake');
+    assert.equal(programLabel('cd /tmp; sleep 600'), 'background program: sleep');
+    assert.equal(programLabel('env time python3 -I run.py'), 'background program: python3');
+    // A first word of anything else (a quote, a substitution) names none; nothing names none.
+    assert.equal(programLabel('"$(cat key)" --x'), 'background program');
+    assert.equal(programLabel(''), 'background program');
 });

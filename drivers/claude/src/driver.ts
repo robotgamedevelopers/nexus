@@ -77,6 +77,7 @@ import {
     kProtocolVersion,
     LineReader,
     oneLine,
+    programLabel,
     whole,
     type Billing,
     type BusQueryArgs,
@@ -603,7 +604,8 @@ export class Driver {
     private readonly toolModels = new Map<string, string>();
     private readonly taskTools = new Map<string, string>();
     // The tool calls whose input named its own description (a Bash call's `description`): a shell task's label only
-    // then, since Claude Code otherwise labels it with the command itself, which friends never read (who).
+    // then, since Claude Code otherwise labels it with the command itself, which friends never read (who): else
+    // programLabel, what it is and the name of the program it runs.
     private readonly explicit = new Set<string>();
     // And the descriptions those calls named, for a background task the SDK's level reports before its task_started
     // (background_tasks_changed carries no tool_use_id): a shell's label then only when its call named those words.
@@ -2083,8 +2085,9 @@ export class Driver {
                 if (m.subtype === 'task_started' && m.ambient !== true) {
                     const agent = m.task_type === 'local_agent' || Boolean(m.subagent_type) || Boolean(m.spawn_depth);
                     // An agent's description is its own (the Agent tool requires one); a shell's only where its call named one.
+                    // Else what it is and the program it runs (programLabel): never the command Claude labels it with.
                     const label = agent || (m.tool_use_id !== undefined && this.explicit.has(m.tool_use_id))
-                        ? oneLine(m.description) : '';
+                        ? oneLine(m.description) : programLabel(m.description);
                     if (m.tool_use_id !== undefined) this.explicit.delete(m.tool_use_id);
                     if (m.tool_use_id !== undefined) this.taskTools.set(m.task_id, m.tool_use_id);
                     this.foreground.delete(m.task_id);
@@ -2153,9 +2156,10 @@ export class Driver {
                         this.children.set(id, t.run_id);
                         this.described.set(id, (agent ? 'a' : 'c') + oneLine(t.description));
                         // An agent's description is its own label; a shell's only where a call named those words, else
-                        // the one its start gave, if any (who).
+                        // the one its start gave, else what it is and the program it runs (programLabel; who).
                         const words = oneLine(t.description);
                         if (agent || this.explicitWords.has(words)) this.labels.set(id, words);
+                        else if (!this.labels.get(id)) this.labels.set(id, programLabel(words));
                         if (t.parent_task_id) this.nested.add(id); else this.background.add(id);
                     }
                 }
