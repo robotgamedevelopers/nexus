@@ -282,7 +282,7 @@ at the end (R064, R065; gesture in 04). Pasted and dropped text goes in by the s
 in the muted ink, one quote gap above and below (R067, R068), one unit the caret steps over and Backspace or Delete
 removes whole (R066). A copy or cut of a selection holding a quote gives the draft's `> ` Markdown.
 
-**Build this (quoting a transcript image, R237, #1098):** Double-clicking a displayed reply image in the transcript (4.4.8) or pressing `Enter` while that image is the output selection quotes the actual picture into the current draft as its own ready image attachment in the tray/bubble above the prompt, preserving all existing draft text, caret placement (or appending the picture quote cleanly without clobbering typed text), and the system clipboard untouched. On send (`Enter` or `Command-Enter`), the recipient receives the image itself alongside the draft's text.
+**Build this (quoting a transcript image, R237, #1098; v1 PR #1298 `89992205`):** Double-clicking a displayed reply image in the transcript (4.4.8) — or double-tapping it on touch (`ui_flags.image_quote`) — **attaches** the image's original file bytes (as the server read them, never the display copy) to the current draft the same way a paste does (not a `> ` text line). Draft text and the system clipboard are untouched, the prompt takes focus, and the transcript does not move; on send (`Enter` or `Command-Enter`), the recipient receives the image itself alongside the draft's text. (Known platform gap: iOS cannot attach files yet.)
 
 ### Paste and attachments
 

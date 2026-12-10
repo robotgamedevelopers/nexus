@@ -33,7 +33,7 @@ jobs:
             core
             app
             .github
-      - name: Build app A1, with hygiene and size checks
+      - name: Build app A1, with runtime hygiene checks
         run: |
           v2env=$(bash .github/v2-build-env.sh "app-${{ matrix.target }}")
           eval "$v2env"
@@ -58,7 +58,7 @@ jobs:
             core
             app
             .github
-      - name: Build app A1, with hygiene and size checks
+      - name: Build app A1, with runtime hygiene checks
         run: |
           v2env=$(bash .github/v2-build-env.sh "app-${{ matrix.target }}")
           eval "$v2env"
@@ -85,7 +85,7 @@ jobs:
             core
             app
             .github
-      - name: Build app A1, with hygiene and size checks
+      - name: Build app A1, with runtime hygiene checks
         env:
           COMPILER: ${{ matrix.compiler }}
         run: |

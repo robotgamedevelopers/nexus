@@ -39,7 +39,7 @@ EXTENDS Naturals, FiniteSets, Sequences
 CONSTANTS Builds, Procs, HeldIds, Handovers, MaxMinor, MaxCrashes, MaxGen, Mode
 
 ASSUME Mode \in {"record", "nolock", "nodurable", "clobbercorrupt", "shunlastgood",
-                 "dropheld", "badcompat", "badring", "noballast", "tornfirstbrick", "regrowfull"}
+                 "dropheld", "badcompat", "badring", "noballast", "tornfirstbrick", "regrowfull", "resetfull"}
 
 None == 0
 
@@ -60,10 +60,11 @@ VARIABLES
     enospcFailed,   \* ghost: emergency save bricked under ENOSPC
     crashes,        \* world faults so far
     lastCommitted,  \* ghost: the record the last finished write wrote (or a minor upgrade, or a reset left)
-    startFailed     \* ghost: a start failed growing the ballast back on a full disk
+    startFailed,     \* ghost: a start failed growing the ballast back on a full disk
+    resetFailed     \* H1: reset_storage failed on ENOSPC / oversized corrupt slot (Mode "resetfull" only)
 
 vars == <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-          everUnreadable, rejectedCompat, diskFull, ballast, enospcFailed, crashes, lastCommitted, startFailed>>
+          everUnreadable, rejectedCompat, diskFull, ballast, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 EmptyRec == [
     state |-> "missing", minor |-> 0, lastGood |-> None, goodRing |-> <<>>, shun |-> {},
@@ -126,7 +127,7 @@ EnterWrite(p, nextRec, tag, arg) ==
     /\ opTag' = [opTag EXCEPT ![p] = tag]
     /\ opArg' = [opArg EXCEPT ![p] = arg]
     /\ UNCHANGED <<slotA, slotB, committedShun, committedHeld, everUnreadable, rejectedCompat,
-                   diskFull, ballast, enospcFailed, crashes, lastCommitted, startFailed>>
+                   diskFull, ballast, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 AcquireSetLastGood(p, b) ==
     LET base == IF disk.state \in {"missing", "corrupt"} THEN EmptyRec ELSE disk
@@ -218,7 +219,7 @@ WriteCommit(p) ==
     /\ opTag' = [opTag EXCEPT ![p] = "none"]
     /\ opArg' = [opArg EXCEPT ![p] = None]
     /\ lockHolder' = IF lockHolder = p THEN None ELSE lockHolder
-    /\ UNCHANGED <<everUnreadable, rejectedCompat, crashes, startFailed>>
+    /\ UNCHANGED <<everUnreadable, rejectedCompat, crashes, startFailed, resetFailed>>
 
 \* The power fails part way through the write: the target slot holds part of the new frame over the old one, which
 \* the next load finds corrupt.
@@ -232,34 +233,34 @@ WriteCrash(p) ==
     /\ lockHolder' = IF lockHolder = p THEN None ELSE lockHolder
     /\ crashes' = crashes + 1
     /\ UNCHANGED <<committedShun, committedHeld, everUnreadable, rejectedCompat, diskFull, ballast, enospcFailed,
-                   lastCommitted, startFailed>>
+                   lastCommitted, startFailed, resetFailed>>
 
 ExternalDiskFill ==
     /\ ~diskFull /\ (ballast \/ Mode = "noballast") /\ crashes < MaxCrashes
     /\ diskFull' = TRUE
     /\ UNCHANGED <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, rejectedCompat, ballast, enospcFailed, crashes, lastCommitted, startFailed>>
+                   everUnreadable, rejectedCompat, ballast, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 \* The disk fills again after the ballast was given up for a save.
 ExternalDiskRefill ==
     /\ ~diskFull /\ ~ballast
     /\ diskFull' = TRUE
     /\ UNCHANGED <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, rejectedCompat, ballast, enospcFailed, crashes, lastCommitted, startFailed>>
+                   everUnreadable, rejectedCompat, ballast, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 \* Space is freed (a person deletes files).
 ExternalDiskFreed ==
     /\ diskFull
     /\ diskFull' = FALSE
     /\ UNCHANGED <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, rejectedCompat, ballast, enospcFailed, crashes, lastCommitted, startFailed>>
+                   everUnreadable, rejectedCompat, ballast, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 \* The ballast is given up (release_ballast: an ENOSPC elsewhere spent it).
 ReleaseBallast ==
     /\ ballast
     /\ ballast' = FALSE
     /\ UNCHANGED <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, rejectedCompat, diskFull, enospcFailed, crashes, lastCommitted, startFailed>>
+                   everUnreadable, rejectedCompat, diskFull, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 \* A start (init_survival_storage): the ballast is grown back only with room to spare; on a full disk the start goes
 \* on without it. Mode "regrowfull", the old code, tried anyway, and the start failed.
@@ -272,7 +273,7 @@ Start ==
          ELSE /\ ballast' = TRUE
               /\ UNCHANGED startFailed
     /\ UNCHANGED <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, rejectedCompat, diskFull, enospcFailed, crashes, lastCommitted>>
+                   everUnreadable, rejectedCompat, diskFull, enospcFailed, crashes, lastCommitted, resetFailed>>
 
 \* A newer core writes the record with an additive minor: a whole frame, the next generation, in the target slot.
 ExternalUpgradeMinor ==
@@ -281,13 +282,13 @@ ExternalUpgradeMinor ==
     /\ WriteSlot([kind |-> "valid", gen |-> MaxValidGen + 1, rec |-> [disk EXCEPT !.minor = disk.minor + 1]])
     /\ lastCommitted' = [disk EXCEPT !.minor = disk.minor + 1]
     /\ UNCHANGED <<lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, rejectedCompat, diskFull, ballast, enospcFailed, crashes, startFailed>>
+                   everUnreadable, rejectedCompat, diskFull, ballast, enospcFailed, crashes, startFailed, resetFailed>>
 
 RejectCompat ==
     /\ Mode = "badcompat" /\ disk.state = "ok" /\ disk.minor > 0 /\ ~rejectedCompat
     /\ rejectedCompat' = TRUE
     /\ UNCHANGED <<slotA, slotB, lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   everUnreadable, diskFull, ballast, enospcFailed, crashes, lastCommitted, startFailed>>
+                   everUnreadable, diskFull, ballast, enospcFailed, crashes, lastCommitted, startFailed, resetFailed>>
 
 \* Both slots go bad from outside (the disk rots, or a newer major core wrote both): unreadable.
 ExternalCorrupt ==
@@ -297,17 +298,22 @@ ExternalCorrupt ==
     /\ everUnreadable' = TRUE
     /\ crashes' = crashes + 1
     /\ UNCHANGED <<lockHolder, pc, staged, opTag, opArg, committedShun, committedHeld,
-                   rejectedCompat, diskFull, ballast, enospcFailed, lastCommitted, startFailed>>
+                   rejectedCompat, diskFull, ballast, enospcFailed, lastCommitted, startFailed, resetFailed>>
 
 \* `core reset-record`: a person moves an unreadable record aside (its bytes kept) and the root starts with none.
 ResetRecord ==
     /\ lockHolder = None /\ \A p \in Procs : pc[p] = "idle"
     /\ disk.state = "corrupt"
-    /\ slotA' = EmptySlot /\ slotB' = EmptySlot
-    /\ everUnreadable' = FALSE
-    /\ lastCommitted' = EmptyRec
-    /\ committedShun' = {} /\ committedHeld' = {}
-    /\ UNCHANGED <<lockHolder, pc, staged, opTag, opArg, rejectedCompat, diskFull, ballast, enospcFailed, crashes,
+    /\ IF Mode = "resetfull" /\ diskFull /\ ~ballast
+         THEN /\ resetFailed' = TRUE
+              /\ UNCHANGED <<slotA, slotB, everUnreadable, lastCommitted, committedShun, committedHeld, ballast>>
+         ELSE /\ slotA' = EmptySlot /\ slotB' = EmptySlot
+              /\ everUnreadable' = FALSE
+              /\ lastCommitted' = EmptyRec
+              /\ committedShun' = {} /\ committedHeld' = {}
+              /\ ballast' = IF diskFull /\ ballast THEN FALSE ELSE ballast
+              /\ UNCHANGED resetFailed
+    /\ UNCHANGED <<lockHolder, pc, staged, opTag, opArg, rejectedCompat, diskFull, enospcFailed, crashes,
                    startFailed>>
 
 Init ==
@@ -327,6 +333,7 @@ Init ==
     /\ crashes = 0
     /\ lastCommitted = EmptyRec
     /\ startFailed = FALSE
+    /\ resetFailed = FALSE
 
 Next ==
     \/ \E p \in Procs :
@@ -372,6 +379,8 @@ AtomicDurable == (~everUnreadable /\ disk.state # "corrupt") => disk = lastCommi
 FirstTearReadable == (~everUnreadable /\ crashes <= 1) => disk.state \in {"missing", "ok"}
 \* A start on a full disk goes on.
 StartSurvivesFullDisk == ~startFailed
+\* H1: reset_storage recovers an unreadable record even on a full disk with no ballast.
+ResetRecoversFullDisk == ~resetFailed
 NoClobberUnreadable == everUnreadable => disk.state = "corrupt"
 LastGoodNotShunned == disk.state = "ok" => (disk.lastGood = None \/ disk.lastGood \notin disk.shun)
 RingConsistent == disk.state = "ok" =>
