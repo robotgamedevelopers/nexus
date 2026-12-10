@@ -20,8 +20,10 @@
 //   - The push guard's rule (names_guarded_address) compares in identity_match_form: ASCII lower case, every byte
 //     0x00-0x20 and 0x7f removed. Author and committer emails must differ from each guarded address; a Co-authored-by
 //     value must not contain one anywhere. A GitHub noreply entry (login@users.noreply.github.com, with or without an
-//     "<id>+") stands for the login and matches both forms. This rule is app/edges' own: the fleet's commit guards
-//     (tools/config/guard.go, nova-fleet) are separate code and are being brought level separately.
+//     "<id>+") stands for the login and matches both forms; an entry with an id also stands for that id, which GitHub
+//     credits to the account whatever login follows it, so any "<id>+...@users.noreply.github.com" matches. This rule
+//     is app/edges' own: the fleet's commit guards (tools/config/guard.go, nova-fleet) are separate code and are being
+//     brought level separately.
 //
 // Any departure refuses with Code::invalid; the caller learns nothing it could mistake for a clean read.
 #pragma once
