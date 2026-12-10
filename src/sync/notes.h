@@ -141,8 +141,9 @@ std::string deliveryId(const Wake& w);
 // stopped, signed out, out of credits, off duty) are delivered together, in one turn, never one turn each, days late.
 // A wake delivered once is overdue when its due time is at least kOverdueMs before now; a timer never is (its missed
 // times are one delivery already). Two or more overdue for one session go as one batch (Drivers::serveWakes): its
-// prompt says how many, then each, earliest first, marked OVERDUE with its due time and how late, in its own envelope.
-// One alone, or one due while its AI is live, comes as it always has.
+// prompt says how many, then each, earliest first, marked OVERDUE with its due time, how late, and when it was set, in
+// its own envelope. One overdue alone comes by itself, marked OVERDUE the same way (overduePrompt of one), so its
+// lateness is never left for the AI to work out; one due while its AI is live comes as it always has.
 inline constexpr std::uint64_t kOverdueMs = 60'000;
 inline constexpr std::size_t kMaxOverdueBatch = 32;    // the most wakes one batch gives; the rest go in the next turn
 bool overdue(const Wake& w, std::uint64_t now);
@@ -150,7 +151,7 @@ bool overdue(const Wake& w, std::uint64_t now);
 // them (models/Notes.tla DeliverOverdue, FiresOnce). Whether `receipt` (such an id, or one wake's own) names `id`.
 std::string batchId(const std::vector<Wake>& ws);
 bool receiptNames(const std::string& receipt, const std::string& id);
-// The prompt and the transcript's text of a batch of overdue wakes, earliest first.
+// The prompt and the transcript's text of a batch of overdue wakes, earliest first, or of one overdue wake alone.
 std::string overduePrompt(const std::vector<Wake>& ws, std::uint64_t now);
 std::string overdueDisplay(const std::vector<Wake>& ws, std::uint64_t now);
 // Remove a wake (delivered, or its recipient gone): false when it was not pending.
