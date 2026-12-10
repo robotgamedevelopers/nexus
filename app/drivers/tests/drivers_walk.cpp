@@ -60,6 +60,13 @@ std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t r
     return proto::encode_driver_message(e);
 }
 
+std::string make_meter_quota_json(bool is_zero) {
+    proto::Quota q;
+    q.minutes = 300;
+    q.used_percent = is_zero ? 100 : 0;
+    return proto::encode_driver_message(q);
+}
+
 std::string make_done_ok_json(Harness h, std::uint64_t turn) {
     if (h == Harness::Antigravity) {
         return R"({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})";
@@ -182,7 +189,9 @@ int main(int argc, char** argv) {
         ts.open_turns = (snap->open_turn != 0) ? 1 : 0;
         ts.children = snap->child_count;
         ts.credits_out = snap->credits.out();
-        ts.quota_zero = snap->credits.out();
+        ts.quota_zero = snap->meter.has_value() &&
+                        !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
+                                           snap->meter->quota, snap->config.model).empty();
         ts.has_fallback = snap->config.account_has_fallback;
         ts.reset_at = snap->credits.reset_at();
         ts.wake_pending = snap->wake_pending;
@@ -215,6 +224,15 @@ int main(int argc, char** argv) {
             return true;
         }
         if (mgr->session("s1")->driver_alive) {
+            const SessionSnapshot* cur = mgr->session("s1");
+            if (cfg.harness == Harness::Mock && cur->meter.has_value() &&
+                !zero_quota_window(cur->config.harness, cur->config.account_has_fallback,
+                                   cur->meter->quota, cur->config.model).empty()) {
+                host.enqueue_stdout_all(make_meter_quota_json(false));
+                if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+                trace.push_back(emit_state("meter_quota", false));
+                return true;
+            }
             if (!mgr->handle_driver_crash("s1", "harness switch").is_ok()) return 1;
                         trace.push_back(emit_state("crash"));
             return true;
@@ -418,6 +436,14 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
                                     trace.push_back(emit_state("complete_ok"));
+        } else if (c < 42 && snap->driver_alive && snap->open_turn == 0 && children_shadow == 0 && cfg.harness == Harness::Mock && !has_fallback && !snap->credits.out()) {
+            const bool cur_qz = snap->meter.has_value() &&
+                                !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
+                                                   snap->meter->quota, snap->config.model).empty();
+            const bool next_qz = !cur_qz;
+            host.enqueue_stdout_all(make_meter_quota_json(next_qz));
+            if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
+            trace.push_back(emit_state("meter_quota", next_qz));
         } else if (c < 46 && snap->open_turn != 0 && !snap->credits.out() && !has_fallback) {
             host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "usage limit"));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
@@ -461,7 +487,8 @@ int main(int argc, char** argv) {
             if (!mgr->handle_driver_crash("s1", "simulated crash").is_ok()) return 1;
                                     children_shadow = 0;
             trace.push_back(emit_state("crash"));
-        } else if (c < 90 && snap->open_turn == 0 && children_shadow == 0 && !snap->driver_alive) {
+        } else if (c < 90 && snap->open_turn == 0 && children_shadow == 0 && !snap->driver_alive &&
+                   !(snap->meter.has_value() && !zero_quota_window(snap->config.harness, false, snap->meter->quota, snap->config.model).empty())) {
             has_fallback = !has_fallback;
             cfg.account_has_fallback = has_fallback;
             cfg.harness = has_fallback ? Harness::Antigravity : Harness::Mock;

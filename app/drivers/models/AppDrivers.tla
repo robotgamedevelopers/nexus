@@ -29,7 +29,7 @@ VARIABLES
     queueLen,           \* [s -> 0..2]: queued human prompts (SessionSnapshot::queue.size())
     children,           \* [s -> 0..2]: background child agents (SessionSnapshot::child_count)
     creditsOut,         \* [s -> BOOLEAN]: out of credits (SessionCredits::exhausted)
-    quotaZero,          \* [s -> BOOLEAN]: included quota window hit 0% left (SessionCredits::quota_zero)
+    quotaZero,          \* [s -> BOOLEAN]: included quota window hit 0% left (!zero_quota_window(snap).empty() from SessionSnapshot::meter)
     hasFallback,        \* [s -> BOOLEAN]: fallback credits available (SessionCredits::fallback_available)
     resetAt,            \* [s -> 0..MaxTime]: reset time (0: none)
     wakePending,        \* [s -> BOOLEAN]: automated resetAt wake or bus wake owed (SessionSnapshot::wake_pending)
@@ -121,9 +121,10 @@ Tick ==
 SetFallback(s, val) ==
     /\ openTurns[s] = 0
     /\ hasFallback' = [hasFallback EXCEPT ![s] = val]
-    /\ driverDown' = [driverDown EXCEPT ![s] = IF (~val /\ creditsOut[s] /\ quotaZero[s]) THEN TRUE ELSE @]
+    /\ quotaZero' = [quotaZero EXCEPT ![s] = IF val THEN FALSE ELSE @]
+    /\ driverDown' = [driverDown EXCEPT ![s] = IF (~val /\ (quotaZero[s] \/ creditsOut[s]) /\ ~driverAlive[s]) THEN TRUE ELSE @]
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
-                 children, creditsOut, quotaZero, resetAt, wakePending,
+                 children, creditsOut, resetAt, wakePending,
                  signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
                  cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
 
@@ -177,7 +178,7 @@ CompleteTurnOk(s) ==
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
     /\ resetAt' = [resetAt EXCEPT ![s] = 0]
-    /\ quotaZero' = [quotaZero EXCEPT ![s] = FALSE]
+    /\ UNCHANGED quotaZero
     /\ mcpWait' = [mcpWait EXCEPT ![s] = FALSE]
     /\ inFlightSteers' = [inFlightSteers EXCEPT ![s] = 0]
     /\ returnOwed' = [returnOwed EXCEPT ![s] = IF returnCarried[s] THEN 0 ELSE @]
@@ -191,7 +192,7 @@ HitQuotaLimit(s) ==
     /\ clock < MaxTime
     /\ openTurns' = [openTurns EXCEPT ![s] = 0]
     /\ creditsOut' = [creditsOut EXCEPT ![s] = ~hasFallback[s]]
-    /\ quotaZero' = [quotaZero EXCEPT ![s] = TRUE]
+    /\ UNCHANGED quotaZero
     /\ resetAt' = [resetAt EXCEPT ![s] = IF hasFallback[s] THEN 0 ELSE clock + 1]
     /\ wakePending' = [wakePending EXCEPT ![s] = TRUE]
     /\ driverDown' = [driverDown EXCEPT ![s] = ~hasFallback[s]]
@@ -227,7 +228,7 @@ LiftCreditHoldWake(s) ==
             /\ wakePending' = [wakePending EXCEPT ![s] = FALSE]
             /\ driverDown' = [driverDown EXCEPT ![s] = FALSE]
             /\ creditsOut' = [creditsOut EXCEPT ![s] = FALSE]
-            /\ quotaZero' = [quotaZero EXCEPT ![s] = FALSE]
+            /\ UNCHANGED quotaZero
             /\ resetAt' = [resetAt EXCEPT ![s] = 0]
             /\ driverAlive' = [driverAlive EXCEPT ![s] = TRUE]
             /\ durableLive' = [durableLive EXCEPT ![s] = TRUE]
@@ -236,9 +237,20 @@ LiftCreditHoldWake(s) ==
     /\ UNCHANGED <<clock, crashes, queueLen, children, hasFallback, signInHeld, returnOwed,
                  cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, mcpWait>>
 
+MeterUpdate(s, isZero) ==
+    /\ driverAlive[s]
+    /\ openTurns[s] = 0
+    /\ quotaZero' = [quotaZero EXCEPT ![s] = isZero /\ ~hasFallback[s]]
+    /\ creditsOut' = [creditsOut EXCEPT ![s] = isZero /\ ~hasFallback[s]]
+    /\ driverDown' = [driverDown EXCEPT ![s] = IF ~(isZero /\ ~hasFallback[s]) /\ ~signInHeld[s] THEN FALSE ELSE @]
+    /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
+                 queueLen, children, hasFallback, resetAt, wakePending,
+                 signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified,
+                 cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
+
 AdminStart(s) ==
     /\ driverDown[s]
-    /\ IF creditsOut[s] /\ quotaZero[s] /\ ~hasFallback[s]
+    /\ IF (creditsOut[s] \/ quotaZero[s]) /\ ~hasFallback[s]
        THEN IF Fault = "adminstartzero"
             THEN driverDown' = [driverDown EXCEPT ![s] = FALSE]
             ELSE UNCHANGED driverDown
@@ -333,6 +345,8 @@ Next ==
         \/ FinishChild(s)
         \/ CompleteTurnOk(s)
         \/ HitQuotaLimit(s)
+        \/ MeterUpdate(s, TRUE)
+        \/ MeterUpdate(s, FALSE)
         \/ LiftCreditHoldWake(s)
         \/ AdminStart(s)
         \/ CrashOrCutDriver(s)
@@ -347,7 +361,7 @@ Spec == Init /\ [][Next]_vars
 \* Pure real-state safety invariants (zero shadow fields, zero fault flags):
 OneTurn == \A s \in Sessions: openTurns[s] <= 1
 NothingSentWhileHeld == \A s \in Sessions: IsHeld(s) => openTurns[s] = 0
-AdminStartRespectsZeroQuota == \A s \in Sessions: (creditsOut[s] /\ quotaZero[s] /\ ~hasFallback[s]) => driverDown[s]
+AdminStartRespectsZeroQuota == \A s \in Sessions: ((quotaZero[s] \/ creditsOut[s]) /\ ~hasFallback[s] /\ ~driverAlive[s]) => driverDown[s]
 VerifiedCliOnly == cliVerified[cliActive] /\ cliCanaryOk[cliActive]
 SteersSerializedFifo == \A s \in Sessions: inFlightSteers[s] <= 1
 ReturnCarriedRequiresOwed == \A s \in Sessions: returnCarried[s] => returnOwed[s] > 0
