@@ -609,6 +609,38 @@ void hub_merge_survives_a_restart() {
     CHECK(g.store.find(a) != nullptr);
 }
 
+// Glenn, 2026-12-09: "I tried to merge 3 sessions before, and then when I closed them they were still logically
+// linked or something and then they came back individually." A merge waits on a busy session for hours, its new
+// session archived, across a restart; the person archives the busy one, then the summary pass's session that appears
+// in the tab: no real error (docs/merge.md 7), so nothing archived comes back. Command-L alone loads one.
+void hub_closing_the_pass_revives_nothing() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session(), three = f.session();
+    f.prompt(three, "working");                                         // three's turn runs on
+    f.prompt(one, "/merge");
+    const SessionId made = f.hub.mergeOf("ada")->made;
+    CHECK(f.store.archived(one) && f.store.archived(two) && f.store.find(three) != nullptr);
+    const auto archive = [](Hub& hub, SessionId id) {                   // Command-W, yes: the close that says archive
+        Action a;
+        a.kind = ActionKind::Close;
+        a.session = id;
+        a.text = std::string(kArchiveClose);
+        CHECK(hub.apply(a));
+    };
+    archive(f.hub, made);
+    Hub& again = f.restart();
+    CHECK(again.mergePhase("ada") == "waiting");
+    archive(again, three);
+    CHECK(again.serveMerges() && again.mergeOf("ada") && again.mergeOf("ada")->summary != 0);
+    if (!again.mergeOf("ada")) return;
+    archive(again, again.mergeOf("ada")->summary);
+    (void)again.serveMerges();
+    CHECK(f.store.find(one) == nullptr && f.store.archived(one));        // not back: only Command-L brings one back
+    CHECK(f.store.find(two) == nullptr && f.store.archived(two));
+    CHECK(!again.mergeOf("ada") && again.mergePhase("ada") != "failed");
+    for (const SessionId id : f.store.ids()) CHECK(f.store.find(id)->info.aiName != "ada");    // ada has no session open
+}
+
 // The opening that cannot go out fails the merge, and its sessions come back; a restore that would pass the limit on
 // open sessions archives the new session first and says so in a session that came back.
 void hub_failures_restore_everything() {
@@ -1267,6 +1299,8 @@ int main() {
     hub_holds_what_comes_before_the_opening();
     std::fprintf(stderr, "- hub_merge_survives_a_restart\n");
     hub_merge_survives_a_restart();
+    std::fprintf(stderr, "- hub_closing_the_pass_revives_nothing\n");
+    hub_closing_the_pass_revives_nothing();
     std::fprintf(stderr, "- hub_failures_restore_everything\n");
     hub_failures_restore_everything();
     std::fprintf(stderr, "- hub_waits_and_carries\n");
