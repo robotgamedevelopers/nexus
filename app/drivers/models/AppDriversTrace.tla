@@ -10,14 +10,16 @@ CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
 VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
-          cliUpdating, mcpWait, inFlightSteers, cursor
+          cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
+          ackAwait, steerLive, cursor
 
 M == INSTANCE AppDrivers WITH Fault <- "none"
 
 allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
-                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
+                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
+                  steerKept, steerKeptHist, ackAwait, steerLive>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
@@ -72,4 +74,7 @@ TraceVerifiedCliOnly == M!VerifiedCliOnly
 TraceSteersSerializedFifo == M!SteersSerializedFifo
 TraceReturnCarriedRequiresOwed == M!ReturnCarriedRequiresOwed
 TraceNoChildrenWhenDown == M!NoChildrenWhenDown
+TraceNoQueuedPromptLost == M!NoQueuedPromptLost
+TraceSteerRecordsKept == M!SteerRecordsKept
+TraceNoPhantomSteer == M!NoPhantomSteer
 =============================================================================
