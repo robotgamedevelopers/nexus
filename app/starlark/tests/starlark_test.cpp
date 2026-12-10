@@ -8,6 +8,9 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -680,6 +683,26 @@ def div_zero(ctx):
 
 void test_full_game_s1_s9_tree_and_ui_surfaces() {
     CapabilityHost caps;
+    // Explicit test-only read-only stub for empty sprint store (no silent fallback in live mode).
+    caps.set_custom_dispatcher(
+        [](const std::string& cap, const std::string& /*args*/, std::string& out, bool& ok) -> bool {
+            if (cap == "sprint_store_get") {
+                out = R"({"exists":false,"version":0,"value":null})";
+                ok = true;
+                return true;
+            }
+            if (cap == "sprint_store_prefix") {
+                out = "[]";
+                ok = true;
+                return true;
+            }
+            if (cap == "host_clock_now") {
+                out = "1796000000000";
+                ok = true;
+                return true;
+            }
+            return false;
+        });
     StarlarkHost host(caps);
     std::filesystem::path repo_root = std::filesystem::path(NEXUS_S1_PRELUDE_DIR).parent_path().parent_path();
     ReloadResult rep = host.load_game_tree(repo_root.string());
@@ -717,6 +740,818 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+void test_unhandled_capability_fails_closed_no_silent_mock() {
+    const std::string probe_src = R"STAR(
+def call_gate():
+    return edges_run_gate("fictional-stream", "0123456789abcdef", "echo ok")
+
+def call_merge():
+    return edges_fetch_and_merge("fictional-repo", "main", "0123456789abcdef")
+
+def call_clock():
+    return host_clock_now()
+
+def call_sprint_get():
+    return store_get("sprint/meta")
+
+def call_fault_mode():
+    return host_fault_mode()
+
+def test_unit_mock_still_works():
+    r = edges_run_gate("fictional-stream", "0123456789abcdef", "echo ok")
+    assert_true(r["ok"])
+    assert_true(host_fault_mode() == "")
+)STAR";
+
+    const std::string regular_store_src = R"STAR(
+def call_regular_store_get():
+    return store_get("regular/key")
+)STAR";
+
+    // Live host with partial custom dispatcher (like app/engine/engine.cpp):
+    // unhandled capabilities MUST fail closed, never silently fall back to DryRunGameState.
+    CapabilityHost caps;
+    caps.set_custom_dispatcher(
+        [](const std::string& cap, const std::string& /*args*/, std::string& out, bool& ok) -> bool {
+            if (cap == "fictional_handled_only") {
+                out = "{\"ok\":true}";
+                ok = true;
+                return true;
+            }
+            return false;
+        });
+    StarlarkHost host(caps);
+    ReloadResult rep = host.load_modules({
+        ModuleSource{"probe.star", probe_src},
+        ModuleSource{"previews/foo.star", regular_store_src},
+        ModuleSource{"xsprint/bar.star", regular_store_src},
+    });
+    if (!rep.ok) {
+        std::fprintf(stderr, "c4 load_modules error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+    CHECK(rep.test_count == 1u);
+
+    auto g = host.call("probe.star", "call_gate", "[]");
+    if (g.ok) {
+        std::fprintf(stderr, "C4 FAIL: edges_run_gate silently succeeded via mock: %s\n", g.result_json.c_str());
+    }
+    CHECK(!g.ok);
+    CHECK(g.error.find("not permitted by host policy") != std::string::npos);
+
+    auto m = host.call("probe.star", "call_merge", "[]");
+    if (m.ok) {
+        std::fprintf(stderr, "C4 FAIL: edges_fetch_and_merge silently succeeded via mock: %s\n", m.result_json.c_str());
+    }
+    CHECK(!m.ok);
+    CHECK(m.error.find("not permitted by host policy") != std::string::npos);
+
+    auto c = host.call("probe.star", "call_clock", "[]");
+    if (c.ok) {
+        std::fprintf(stderr, "C4 FAIL: host_clock_now silently succeeded via mock: %s\n", c.result_json.c_str());
+    }
+    CHECK(!c.ok);
+    CHECK(c.error.find("unknown host capability") != std::string::npos);
+
+    auto sg = host.call("probe.star", "call_sprint_get", "[]");
+    if (sg.ok) {
+        std::fprintf(stderr, "C4 FAIL: store_get(sprint/meta) silently succeeded via mock: %s\n", sg.result_json.c_str());
+    }
+    CHECK(!sg.ok);
+    CHECK(sg.error.find("unknown host capability") != std::string::npos);
+
+    auto fm = host.call("probe.star", "call_fault_mode", "[]");
+    if (fm.ok) {
+        std::fprintf(stderr, "C4 FAIL: host_fault_mode silently succeeded without host: %s\n", fm.result_json.c_str());
+    }
+    CHECK(!fm.ok);
+    CHECK(fm.error.find("unknown host capability") != std::string::npos);
+
+    auto pv = host.call("previews/foo.star", "call_regular_store_get", "[]");
+    if (!pv.ok) {
+        std::fprintf(stderr, "C4 FAIL: previews/foo.star wrongly matched views/ segment: %s\n", pv.error.c_str());
+    }
+    CHECK(pv.ok);
+
+    auto xs = host.call("xsprint/bar.star", "call_regular_store_get", "[]");
+    if (!xs.ok) {
+        std::fprintf(stderr, "C4 FAIL: xsprint/bar.star wrongly matched sprint/ segment: %s\n", xs.error.c_str());
+    }
+    CHECK(xs.ok);
+
+    std::printf("[PASS] test_unhandled_capability_fails_closed_no_silent_mock\n");
+}
+
+void test_heap_limit_no_overshoot_or_oom_abort() {
+    // 1. Compile-time constant-fold guard (strrep.star): compiling an uncalled def with
+    //    "x" * 400000000 must NOT allocate 400 MB at compile time, and calling it must fail closed.
+    const std::string c2_src = R"STAR(
+def huge_oom():
+    s = "x" * 1000000
+    return len(s * 2000000000)
+
+def huge_list():
+    return len([0] * 50000000)
+
+def huge_str_fold():
+    return len("x" * 400000000)
+
+def huge_imul():
+    s = "x" * 1000
+    s *= 1000000
+    return len(s)
+
+def math_and_syntax():
+    def helper(a, *args, k=2, **kw):
+        return a + len(args) * k + len(kw)
+    x = 2 + 3 * 4
+    y = (2 + 3) * 4
+    z = -2 * 3
+    w = 2 * 3
+    w *= 5
+    s = "a * b"
+    return [x, y, z, w, helper(1, 10, 20, k=3, m=9), s]
+)STAR";
+
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    EvalLimits lim;
+    lim.max_heap_bytes = 16u * 1024u * 1024u;
+    lim.max_steps = 200000u;
+    lim.max_duration_ms = 5000u;
+
+    ReloadResult rep = host.load_modules({ModuleSource{"c2.star", c2_src}}, lim);
+    if (!rep.ok) {
+        std::fprintf(stderr, "c2 load_modules error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+
+    // Normal math, precedence, *=, *args/**kwargs, and "*" inside string literals must be preserved.
+    auto ok_res = host.call("c2.star", "math_and_syntax", "[]", lim);
+    if (!ok_res.ok) {
+        std::fprintf(stderr, "c2 math_and_syntax error: %s\n", ok_res.error.c_str());
+    }
+    CHECK(ok_res.ok);
+    CHECK(ok_res.result_json == "[14,20,-6,30,8,\"a * b\"]");
+
+    // Runtime huge list multiply: must return clean Starlark error without 50x overshoot.
+    auto lr = host.call("c2.star", "huge_list", "[]", lim);
+    CHECK(!lr.ok);
+    CHECK(lr.error.find("heap limit") != std::string::npos);
+
+    // Compile-time constant-fold string multiply called at runtime: must fail closed cleanly.
+    auto sr = host.call("c2.star", "huge_str_fold", "[]", lim);
+    CHECK(!sr.ok);
+    CHECK(sr.error.find("heap limit") != std::string::npos);
+
+    // Augmented *= multiply: must fail closed cleanly.
+    auto im = host.call("c2.star", "huge_imul", "[]", lim);
+    CHECK(!im.ok);
+    CHECK(im.error.find("heap limit") != std::string::npos);
+
+    // OOM multiply (2 PB String::with_capacity in unfixed starlark-rust): must return clean error, NOT abort!
+    auto oom = host.call("c2.star", "huge_oom", "[]", lim);
+    CHECK(!oom.ok);
+    CHECK(oom.error.find("heap limit") != std::string::npos);
+
+    // Semantic preservation tests (Johnny PR #1251 review):
+    //   (a) operator precedence: unary/subscript/additive vs `*`
+    //   (b) `x[f()] *= 2` evaluates `f()` EXACTLY ONCE
+    //   (c) single-line `if True: x *= 2` and `if True: x[f()] *= 2` parse and run cleanly
+    //   (d) `f"{'a' * 100_000_000}"` is caught by the AST-level heap guard!
+    const std::string sem_src =
+        "def check_semantics():\n"
+        "    # (a) precedence\n"
+        "    assert_true(2 * -3 == -6)\n"
+        "    assert_true(2 * ~3 == -8)\n"
+        "    assert_true(2 + 3 * 4 == 14)\n"
+        "    assert_true((2 + 3) * 4 == 20)\n"
+        "    arr = [5, 7]\n"
+        "    assert_true(2 * arr[1] == 14)\n"
+        "    # (b) x[f()] *= 2 evaluates f() exactly once\n"
+        "    calls = [0]\n"
+        "    def idx():\n"
+        "        calls[0] = calls[0] + 1\n"
+        "        return 0\n"
+        "    xs = [3, 9]\n"
+        "    xs[idx()] *= 4\n"
+        "    assert_true(calls[0] == 1)\n"
+        "    assert_true(xs[0] == 12)\n"
+        "    # (c) single-line if with *= and indexed *=\n"
+        "    v = 5\n"
+        "    if True: v *= 3\n"
+        "    assert_true(v == 15)\n"
+        "    if True: xs[idx()] *= 2\n"
+        "    assert_true(calls[0] == 2)\n"
+        "    assert_true(xs[0] == 24)\n"
+        "    return True\n"
+        "def fstring_bomb():\n"
+        "    return f\"{'a' * 100000000}\"\n"
+        "def dot_imul_bomb():\n"
+        "    calls = [0]\n"
+        "    def get_obj():\n"
+        "        calls[0] = calls[0] + 1\n"
+        "        return struct(f = \"x\")\n"
+        "    if True: get_obj().f *= 100000000\n"
+        "    return calls[0]\n"
+        "def dot_imul_eval_once():\n"
+        "    def get_obj():\n"
+        "        trace_emit(\"dot_call\", {})\n"
+        "        return struct(f = 3)\n"
+        "    get_obj().f *= 3\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"sem_c2.star", sem_src}}, lim);
+        if (!rep.ok) {
+            std::fprintf(stderr, "C2 semantic load failed: %s\n", rep.error.c_str());
+        }
+        CHECK(rep.ok);
+        const auto ok_res = host.call("sem_c2.star", "check_semantics", "[]", lim);
+        if (!ok_res.ok) {
+            std::fprintf(stderr, "C2 semantic check failed: %s\n", ok_res.error.c_str());
+        }
+        CHECK(ok_res.ok && ok_res.result_json == "true");
+        const auto fs_res = host.call("sem_c2.star", "fstring_bomb", "[]", lim);
+        if (fs_res.ok) {
+            std::fprintf(stderr, "C2 FAIL: fstring_bomb escaped heap guard!\n");
+        }
+        CHECK(!fs_res.ok && fs_res.error.find("heap limit") != std::string::npos);
+        const auto dot_bomb = host.call("sem_c2.star", "dot_imul_bomb", "[]", lim);
+        if (dot_bomb.ok) {
+            std::fprintf(stderr, "C2 FAIL: dot_imul_bomb escaped heap guard!\n");
+        }
+        CHECK(!dot_bomb.ok && dot_bomb.error.find("heap limit") != std::string::npos);
+        const size_t before_traces = caps.trace_records().size();
+        const auto dot_once = host.call("sem_c2.star", "dot_imul_eval_once", "[]", lim);
+        CHECK(!dot_once.ok);
+        CHECK(caps.trace_records().size() == before_traces + 1u);
+    }
+
+    std::printf("[PASS] test_heap_limit_no_overshoot_or_oom_abort\n");
+}
+
+void test_capability_host_bounded_retention_h4() {
+    CapabilityHost host;
+    host.register_secret("k1", "net", "super-secret-value");
+    std::string out;
+
+    // 1. Audits must stay bounded (<= 4096) under continuous live dispatch (e.g. 60fps window renders).
+    for (int i = 0; i < 6000; ++i) {
+        CHECK(host.dispatch("store_get", "{\"key\":\"k\"}", out));
+    }
+    if (host.audit_count() > 4096u) {
+        std::fprintf(stderr, "H4 FAIL: audit_count grew without bound (%zu > 4096)\n", host.audit_count());
+    }
+    CHECK(host.audit_count() <= 4096u);
+    {
+        uint64_t dropped = 0;
+        uint64_t first_seq = 0;
+        const auto log = host.audit_log(&dropped, &first_seq);
+        CHECK(log.size() == 4096u);
+        CHECK(dropped == 6000u - 4096u);
+        CHECK(host.dropped_audits() == 6000u - 4096u);
+        CHECK(first_seq == 6000u - 4096u + 1u);
+        CHECK(log.front().seq == first_seq);
+        CHECK(log.back().seq == 6000u);
+    }
+
+    // 2. Traces must stay bounded (<= 4096) with strictly monotonic seq.
+    for (int i = 0; i < 5000; ++i) {
+        CHECK(host.dispatch("trace_emit", "{\"action\":\"tick\",\"fields\":{}}", out));
+    }
+    CHECK(host.trace_records().size() <= 4096u);
+    CHECK(host.trace_records().back().seq == 5000u);
+    CHECK(host.trace_records().front().seq == 5000u - 4096u + 1u);
+    CHECK(host.dropped_traces() == 5000u - 4096u);
+
+    // 3. Jobs must stay bounded (<= 4096) with strictly monotonic seq.
+    for (int i = 0; i < 5000; ++i) {
+        CHECK(host.dispatch("job_request", "{\"kind\":\"noop\",\"payload\":{}}", out));
+    }
+    CHECK(host.jobs().size() <= 4096u);
+    CHECK(host.jobs().back().seq == 5000u);
+    CHECK(host.jobs().front().seq == 5000u - 4096u + 1u);
+    CHECK(host.dropped_jobs() == 5000u - 4096u);
+
+    {
+        const auto rs = host.retention_stats();
+        CHECK(rs.dropped_audits == (6000u + 5000u + 5000u) - 4096u);
+        CHECK(rs.dropped_traces == 5000u - 4096u);
+        CHECK(rs.dropped_jobs == 5000u - 4096u);
+        CHECK(rs.audit_first_retained_seq == host.audit_log().front().seq);
+    }
+
+    // 4. Secret handles must stay bounded (<= 1024), evicting oldest handles while keeping newest valid.
+    std::string first_handle;
+    std::string last_handle;
+    for (int i = 0; i < 2000; ++i) {
+        CHECK(host.dispatch("vault_secret_ref", "{\"secret_id\":\"k1\"}", out));
+        const auto pos = out.find("\"handle\":\"");
+        CHECK(pos != std::string::npos);
+        const auto hstart = pos + 10;
+        const auto hend = out.find('\"', hstart);
+        CHECK(hend != std::string::npos);
+        std::string h = out.substr(hstart, hend - hstart);
+        if (i == 0) first_handle = h;
+        last_handle = std::move(h);
+    }
+    CHECK(!host.resolve_secret_for_host_only(first_handle).has_value());
+    const auto resolved = host.resolve_secret_for_host_only(last_handle);
+    CHECK(resolved.has_value() && *resolved == "super-secret-value");
+
+    std::printf("[PASS] test_capability_host_bounded_retention_h4\n");
+}
+
+
+void test_custom_dispatcher_enforces_capability_policy_h2() {
+    CapabilityHost host;
+    int custom_calls = 0;
+    host.set_custom_dispatcher([&](const std::string& cap, const std::string&, std::string& out, bool& handled) {
+        ++custom_calls;
+        handled = true;
+        out = "{\"ok\":true,\"cap\":\"" + cap + "\"}";
+        return true;
+    });
+
+    // 1. store_get = false must block BOTH store_get and sprint_store_get / host_store_get BEFORE custom_dispatcher_ runs
+    {
+        CapabilitySet pol;
+        pol.store_get = false;
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("store_get", "{\"key\":\"cards/1\"}", out));
+        CHECK(!host.dispatch("sprint_store_get", "{\"key\":\"sprint/cards/1\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"key\":\"fleet/nodes/1\"}", out));
+        CHECK(custom_calls == 0);
+    }
+
+    // 2. denied_key_prefixes must block __internal/ and system/ on custom store capabilities
+    {
+        CapabilitySet pol;
+        pol.denied_key_prefixes = {"__internal/", "system/"};
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("sprint_store_get", "{\"key\":\"__internal/secret\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"prefix\":\"system/\"}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"key\":\"system/cfg\",\"op\":\"set\",\"value\":1}]}", out));
+        CHECK(!host.dispatch("sprint_store_get", "{\"key\":\"cards/../secret\"}", out));
+        CHECK(custom_calls == 0);
+    }
+
+    // 3. store_txn = false must block sprint_store_cas_tx and host_store_commit
+    {
+        CapabilitySet pol;
+        pol.store_txn = false;
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"ops\":[]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[]}", out));
+        CHECK(custom_calls == 0);
+    }
+
+    // 4. job_request policy and allowed_job_kinds must block disallowed custom job_request calls
+    {
+        CapabilitySet pol;
+        pol.allowed_job_kinds = {"build"};
+        host.set_policy(pol);
+        std::string out;
+        CHECK(!host.dispatch("job_request", "{\"kind\":\"deploy\",\"payload\":{}}", out));
+        CHECK(custom_calls == 0);
+        // Permitted job kind passes through to custom_dispatcher_
+        CHECK(host.dispatch("job_request", "{\"kind\":\"build\",\"payload\":{}}", out));
+        CHECK(custom_calls == 1);
+    }
+
+    // 5. Default-deny allowlist: unlisted names and test-only mutation hooks MUST be refused before custom_dispatcher_
+    {
+        CapabilitySet pol;
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
+        CHECK(!host.dispatch("fictional_unlisted_cap", "{}", out));
+        CHECK(!host.dispatch("jobs_set_now_ms", "{\"ms\":12345}", out));
+        CHECK(!host.dispatch("host_clock_set", "{\"ms\":12345}", out));
+        CHECK(!host.dispatch("host_grants_set", "{\"actor\":\"emma\",\"grants\":[\"admin\"]}", out));
+        CHECK(!host.dispatch("host_store_reset", "{}", out));
+        CHECK(custom_calls == before);
+    }
+
+    // 6. Real-field key validation on actual engine payload shapes (kind/name, expected/writes maps)
+    {
+        CapabilitySet pol;
+        pol.denied_key_prefixes = {"__internal/", "system/"};
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":\"__internal\",\"name\":\"secret\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":\"cards\",\"name\":\"../escape\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"kind\":\"system\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"kind\":\"cards/..\"}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"kind\":\"system\",\"name\":\"cfg\"}]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"kind\":\"cards\",\"name\":\"../x\"}]}", out));
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"expected\":{\"__internal/k\":null},\"writes\":{}}", out));
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"expected\":{},\"writes\":{\"system/k\":1}}", out));
+        CHECK(!host.dispatch("sprint_store_cas_tx", "{\"expected\":{},\"writes\":{\"cards/../x\":1}}", out));
+        CHECK(custom_calls == before);
+    }
+
+    // 7. Permitted custom capabilities (including valid kind/name & writes maps) pass through cleanly
+    {
+        CapabilitySet pol;
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
+        CHECK(host.dispatch("sprint_store_get", "{\"key\":\"sprint/cards/42\"}", out));
+        CHECK(host.dispatch("host_store_get", "{\"kind\":\"cards\",\"name\":\"42\"}", out));
+        CHECK(host.dispatch("host_store_list", "{\"kind\":\"cards\"}", out));
+        CHECK(host.dispatch("sprint_store_cas_tx", "{\"expected\":{\"sprint/c1\":null},\"writes\":{\"sprint/c1\":1}}", out));
+        CHECK(host.dispatch("bus_who", "{}", out));
+        CHECK(host.dispatch("host_has_grant", "{\"actor\":\"emma\",\"grant\":\"admin\"}", out));
+        CHECK(custom_calls == before + 6);
+    }
+
+    // 8. Malformed host_store_* shapes are refused loudly and audited (never skipped)
+    {
+        CapabilitySet pol;
+        host.set_policy(pol);
+        std::string out;
+        const int before = custom_calls;
+        CHECK(!host.dispatch("host_store_get", "{}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":\"cards\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"name\":\"42\"}", out));
+        CHECK(!host.dispatch("host_store_get", "{\"kind\":123,\"name\":\"42\"}", out));
+        CHECK(!host.dispatch("host_store_list", "{}", out));
+        CHECK(!host.dispatch("host_store_list", "{\"kind\":123}", out));
+        CHECK(!host.dispatch("host_store_commit", "{}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[123]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"kind\":\"cards\"}]}", out));
+        CHECK(!host.dispatch("host_store_commit", "{\"ops\":[{\"op\":\"put\",\"name\":\"42\"}]}", out));
+        CHECK(custom_calls == before);
+    }
+
+    // Audit log recorded the policy refusals with allowed == false
+    const auto audits = host.audit_log();
+    int refused = 0;
+    for (const auto& a : audits) {
+        if (!a.allowed) ++refused;
+    }
+    CHECK(refused >= 10);
+    std::printf("[PASS] test_custom_dispatcher_enforces_capability_policy_h2\n");
+}
+
+void test_c1_stack_overflow_guards() {
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+
+    // 1. Compile-time vector A: 5000 chained `+` terms (e5000.star from game.md C1) must return a clean error, never abort.
+    std::string e5000 = "def f():\n    x = 1";
+    for (int i = 0; i < 5000; ++i) e5000 += " + 1";
+    e5000 += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000.star", e5000}});
+        CHECK(!rep.ok);
+        CHECK(!rep.error.empty());
+    }
+
+    // 2. Compile-time vector B: 8000 nested parentheses must return a clean error, never abort.
+    std::string parens = "def g():\n    return " + std::string(8000, '(') + "1" + std::string(8000, ')') + "\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"parens8000.star", parens}});
+        CHECK(!rep.ok);
+        CHECK(!rep.error.empty());
+    }
+
+    // 3. Runtime vector A: json.encode on 300-deep nested dict (d300.star from game.md C1) must return a clean error, never abort.
+    const std::string d300 =
+        "def h_dict():\n"
+        "    a = {}\n"
+        "    for i in range(300):\n"
+        "        a = {\"k\": a}\n"
+        "    return json.encode(a)\n"
+        "def h_list():\n"
+        "    a = []\n"
+        "    for i in range(300):\n"
+        "        a = [a]\n"
+        "    return json.encode(a)\n"
+        "def h_ok():\n"
+        "    return json.decode(json.encode({\"a\": [1, 2, True, None]}))\n"
+        "def h_rec(n):\n"
+        "    return h_rec(n + 1)\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"d300.star", d300}});
+        CHECK(rep.ok);
+        const auto r_ok = host.call("d300.star", "h_ok", "[]");
+        CHECK(r_ok.ok);
+        const auto r_dict = host.call("d300.star", "h_dict", "[]");
+        CHECK(!r_dict.ok && !r_dict.error.empty());
+        const auto r_list = host.call("d300.star", "h_list", "[]");
+        CHECK(!r_list.ok && !r_list.error.empty());
+        const auto r_rec = host.call("d300.star", "h_rec", "[0]");
+        CHECK(!r_rec.ok && !r_rec.error.empty());
+    }
+
+    // 4. Compile-time vector C: 5000 backslash-continued `+ 1` lines & parenthesized chain must not bypass op limit.
+    std::string e5000_bs = "def f_bs():\n    x = 1";
+    for (int i = 0; i < 5000; ++i) e5000_bs += " \\\n + 1";
+    e5000_bs += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000_bs.star", e5000_bs}});
+        CHECK(!rep.ok && !rep.error.empty());
+    }
+    std::string e5000_paren = "def f_p():\n    x = (1)";
+    for (int i = 0; i < 5000; ++i) e5000_paren += " + (1)";
+    e5000_paren += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000_paren.star", e5000_paren}});
+        CHECK(!rep.ok && !rep.error.empty());
+    }
+
+    // 5. Runtime vector B: json.decode on 10,000-deep JSON must fail cleanly BEFORE serde_json overflows.
+    // 6. Runtime vector C: json.encode on 100-deep nested struct must NOT bypass depth limit via to_json().
+    // 7. Runtime vector D: 10,000-deep nested list with str(), repr(), and == must never overflow the stack.
+    const std::string deep_rt =
+        "def h_decode_deep():\n"
+        "    s = \"[\" * 10000 + \"]\" * 10000\n"
+        "    return json.decode(s)\n"
+        "def h_struct_deep():\n"
+        "    a = struct(v=1)\n"
+        "    for i in range(100):\n"
+        "        a = struct(k=a)\n"
+        "    return json.encode(a)\n"
+        "def h_deep_str():\n"
+        "    x = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "    return len(str(x))\n"
+        "def h_deep_repr():\n"
+        "    x = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "    return len(repr(x))\n"
+        "def h_deep_eq():\n"
+        "    x = []\n"
+        "    y = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "        y = [y]\n"
+        "    return x == y\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"deep_rt.star", deep_rt}});
+        CHECK(rep.ok);
+        const auto r_dec = host.call("deep_rt.star", "h_decode_deep", "[]");
+        CHECK(!r_dec.ok && r_dec.error.find("depth") != std::string::npos);
+        const auto r_st = host.call("deep_rt.star", "h_struct_deep", "[]");
+        CHECK(!r_st.ok && r_st.error.find("depth") != std::string::npos);
+        // str, repr, == on 10,000-deep list must fail cleanly (bounded depth, never abort on 1MB stack):
+        const auto r_str = host.call("deep_rt.star", "h_deep_str", "[]");
+        CHECK(!r_str.ok && r_str.error.find("depth") != std::string::npos);
+        const auto r_repr = host.call("deep_rt.star", "h_deep_repr", "[]");
+        CHECK(!r_repr.ok && r_repr.error.find("depth") != std::string::npos);
+        const auto r_eq = host.call("deep_rt.star", "h_deep_eq", "[]");
+        CHECK(!r_eq.ok && r_eq.error.find("recursion") != std::string::npos);
+    }
+
+    // 7. f-string `{...}` 5,000-term `+` chain must be refused before parser:
+    {
+        std::string fstr_src = "def h_fstr():\n    return f\"{1";
+        for (int i = 0; i < 5000; ++i) fstr_src += " + 1";
+        fstr_src += "}\"\n";
+        const auto rep = host.load_modules({ModuleSource{"fstr_chain.star", fstr_src}});
+        CHECK(!rep.ok && rep.error.find("operator chain exceeds limit") != std::string::npos);
+    }
+
+    // 8. json.encode supports enum, set, namespace and explicitly refuses >64-bit ints:
+    {
+        const std::string enc_src =
+            "Color = enum(\"red\", \"blue\")\n"
+            "def h_enum():\n"
+            "    return json.encode(Color(\"red\"))\n"
+            "def h_set():\n"
+            "    return json.encode(set([1, 2]))\n"
+            "def h_ns():\n"
+            "    return json.encode(namespace(a = 1, b = Color(\"blue\")))\n"
+            "def h_big():\n"
+            "    return json.encode(1 << 100)\n";
+        const auto rep = host.load_modules({ModuleSource{"json_types.star", enc_src}});
+        CHECK(rep.ok);
+        const auto re = host.call("json_types.star", "h_enum", "[]");
+        CHECK(re.ok && re.result_json.find("red") != std::string::npos);
+        const auto rs = host.call("json_types.star", "h_set", "[]");
+        CHECK(rs.ok && rs.result_json.find("1") != std::string::npos && rs.result_json.find("2") != std::string::npos);
+        const auto rn = host.call("json_types.star", "h_ns", "[]");
+        CHECK(rn.ok && rn.result_json.find("blue") != std::string::npos);
+        const auto rb = host.call("json_types.star", "h_big", "[]");
+        CHECK(!rb.ok && rb.error.find("64-bit") != std::string::npos);
+    }
+
+    // 8. Sound-bound test (Johnny PR #1250 review):
+    //    Build the deepest 1-element tuple `(x,)` (~35,000 levels, ~912 KiB) & list `[x]` (~15,000 levels)
+    //    that fit inside `max_heap_bytes = 1 MiB` on a caller thread with only a 1 MiB OS stack,
+    //    and pass them through ALL FOUR implicit recursive walks: `"%s" % (x,)`, `"{}".format(x)`,
+    //    `f"{x}"`, and `print(x)` — NONE may crash!
+    const std::string implicit_src =
+        "def make_deep_tuple(n):\n"
+        "    x = ()\n"
+        "    for _ in range(n):\n"
+        "        x = (x,)\n"
+        "    return x\n"
+        "def make_deep_list(n):\n"
+        "    x = []\n"
+        "    for _ in range(n):\n"
+        "        x = [x]\n"
+        "    return x\n"
+        "def fmt_pct(n):\n"
+        "    return len(\"%s\" % (make_deep_tuple(n),))\n"
+        "def fmt_format(n):\n"
+        "    return len(\"{}\".format(make_deep_tuple(n)))\n"
+        "def fmt_fstr(n):\n"
+        "    x = make_deep_tuple(n)\n"
+        "    return len(f\"{x}\")\n"
+        "def fmt_print(n):\n"
+        "    print(make_deep_list(n))\n"
+        "    return True\n";
+    {
+        EvalLimits tight{};
+        tight.max_steps = 500000;
+        tight.max_heap_bytes = 1024u * 1024u; // 1 MiB heap -> ~35k tuple / ~15k list
+        const auto rep = host.load_modules({ModuleSource{"implicit_c1.star", implicit_src}}, tight);
+        CHECK(rep.ok);
+
+        auto run_all_four = [&]() {
+            const auto r_pct = host.call("implicit_c1.star", "fmt_pct", "[35000]", tight);
+            CHECK(r_pct.ok);
+            const auto r_fmt = host.call("implicit_c1.star", "fmt_format", "[35000]", tight);
+            CHECK(r_fmt.ok);
+            const auto r_fstr = host.call("implicit_c1.star", "fmt_fstr", "[35000]", tight);
+            CHECK(r_fstr.ok);
+            const auto r_prt = host.call("implicit_c1.star", "fmt_print", "[15000]", tight);
+            CHECK(r_prt.ok);
+        };
+
+#if !defined(_WIN32)
+        struct Ctx { decltype(run_all_four)* fn; };
+        Ctx ctx{&run_all_four};
+        pthread_attr_t attr;
+        CHECK(pthread_attr_init(&attr) == 0);
+        CHECK(pthread_attr_setstacksize(&attr, 1024u * 1024u) == 0); // 1 MiB caller stack!
+        pthread_t tid{};
+        auto entry = [](void* arg) -> void* {
+            (*static_cast<Ctx*>(arg)->fn)();
+            return nullptr;
+        };
+        CHECK(pthread_create(&tid, &attr, entry, &ctx) == 0);
+        CHECK(pthread_join(tid, nullptr) == 0);
+        pthread_attr_destroy(&attr);
+#else
+        run_all_four();
+#endif
+    }
+
+    std::printf("[PASS] test_c1_stack_overflow_guards\n");
+}
+
+void test_game_tree_dotfiles_and_live_reload_c3() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "nexus_a13_c3_live_reload";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "game" / "tools", ec);
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v1\"\n";
+    }
+    {
+        // AppleDouble dotfile with invalid UTF-8 and broken syntax: must be skipped!
+        std::ofstream f(tmp / "game" / "tools" / "._sample.star", std::ios::binary);
+        f << "\x80\xFF def broken(:\n";
+    }
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    const auto rep1 = host.load_game_tree(tmp.string());
+    CHECK(rep1.ok);
+    const auto c1 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c1.ok && c1.result_json == "\"v1\"");
+    const uint64_t g1 = rep1.generation;
+
+    // Unchanged tree must be a no-op (changed == false, same generation).
+    bool changed = true;
+    const auto rep_noop = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep_noop.ok && !changed && rep_noop.generation == g1);
+
+    // Live edit v1 -> v2 must reload and bump generation.
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v2-live\"\n";
+    }
+    const auto rep2 = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep2.ok && changed && rep2.generation > g1);
+    const auto c2 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c2.ok && c2.result_json == "\"v2-live\"");
+
+    // Broken live edit must fail cleanly and keep last-good v2 serving!
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet(: broken\n";
+    }
+    const auto rep_bad = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rep_bad.ok && !changed && rep_bad.generation == rep2.generation);
+    const auto c_still_v2 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c_still_v2.ok && c_still_v2.result_json == "\"v2-live\"");
+
+    // Unchanged broken edit must not recompile on repeated ticks.
+    const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
+
+    // Fixing the script live recovers cleanly to v3!
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v3\"\n";
+    }
+    const auto rep3 = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep3.ok && changed && rep3.generation > rep2.generation);
+    const auto c3 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c3.ok && c3.result_json == "\"v3\"");
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_game_tree_dotfiles_and_live_reload_c3\n");
+}
+
+void test_c3_empty_dir_sentinel_and_concurrent_reload() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "nexus_c3_empty_concurrent";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "game" / "tools", ec);
+
+    // 1. Empty game directory MUST produce a real sentinel digest and short-circuit on second tick!
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    const auto rep0 = host.load_game_tree(tmp.string());
+    CHECK(!rep0.ok && !rep0.error.empty());
+    bool changed = true;
+    const auto rep0_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    if (changed || rep0_again.compile_duration_us != 0u || rep0_again.error != rep0.error) {
+        std::fprintf(stderr, "C3 FAIL: empty game dir did not short-circuit (changed=%d us=%llu)\n",
+                     changed ? 1 : 0, (unsigned long long)rep0_again.compile_duration_us);
+    }
+    CHECK(!rep0_again.ok && !changed && rep0_again.compile_duration_us == 0u && rep0_again.error == rep0.error);
+
+    // 2. Two threads racing reload_game_tree_if_changed while scripts edit/break/fix must be race-free.
+    {
+        std::ofstream f(tmp / "game" / "tools" / "race.star", std::ios::binary);
+        f << "def val():\n    return 1\n";
+    }
+    CHECK(host.reload_game_tree_if_changed(tmp.string()).ok);
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> reloads_a{0};
+    std::atomic<int> reloads_b{0};
+    auto worker = [&](std::atomic<int>& counter) {
+        while (!stop.load(std::memory_order_relaxed)) {
+            bool ch = false;
+            auto r = host.reload_game_tree_if_changed(tmp.string(), &ch);
+            (void)r;
+            (void)host.last_error();
+            counter.fetch_add(1, std::memory_order_relaxed);
+        }
+    };
+    std::thread t1(worker, std::ref(reloads_a));
+    std::thread t2(worker, std::ref(reloads_b));
+    for (int i = 2; i <= 12; ++i) {
+        const fs::path dst = tmp / "game" / "tools" / "race.star";
+        const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
+        {
+            std::ofstream f(staging, std::ios::binary);
+            if (i % 3 == 0) {
+                f << "def val(: broken_" << i << "\n";
+            } else {
+                f << "def val():\n    return " << i << "\n";
+            }
+        }
+        fs::rename(staging, dst, ec);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    stop.store(true, std::memory_order_relaxed);
+    t1.join();
+    t2.join();
+    CHECK(reloads_a.load() > 0 && reloads_b.load() > 0);
+    // Final edit is i=12 (broken), so fix to i=13 and verify clean recovery:
+    {
+        const fs::path dst = tmp / "game" / "tools" / "race.star";
+        const fs::path staging = tmp / "game" / "tools" / ".race.star.tmp";
+        {
+            std::ofstream f(staging, std::ios::binary);
+            f << "def val():\n    return 13\n";
+        }
+        fs::rename(staging, dst, ec);
+    }
+    const auto rep_final = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep_final.ok && host.last_error().empty());
+    const auto c_final = host.call("game/tools/race.star", "val", "[]");
+    CHECK(c_final.ok && c_final.result_json == "13");
+
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_c3_empty_dir_sentinel_and_concurrent_reload\n");
+}
+
 } // namespace
 
 int main() {
@@ -724,11 +1559,19 @@ int main() {
     test_reload_failure_rollback_exact_location();
     test_step_deadline_heap_recursion_bounds();
     test_capability_isolation_and_secret_ref_safety();
+    test_custom_dispatcher_enforces_capability_policy_h2();
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_unhandled_capability_fails_closed_no_silent_mock();
+
+    test_heap_limit_no_overshoot_or_oom_abort();
+    test_capability_host_bounded_retention_h4();
+    test_c1_stack_overflow_guards();
+    test_game_tree_dotfiles_and_live_reload_c3();
+    test_c3_empty_dir_sentinel_and_concurrent_reload();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

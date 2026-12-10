@@ -5,9 +5,27 @@
 cmake_minimum_required(VERSION 3.28)
 
 option(NEXUS_V1_LEGACY "Build legacy Nexus v1 targets instead of unified Nexus v2 (core + app + game)" OFF)
+option(NEXUS_V2_CORE_ONLY "Build Nexus v2 core/ only when top-level app/ and game/ are not supported on this target" OFF)
 
-if(NOT NEXUS_V1_LEGACY AND NOT CMAKE_SYSTEM_NAME STREQUAL "watchOS" AND
-   NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+include(cmake/v2_target_guard.cmake)
+
+set(_nexus_pre_system "${CMAKE_SYSTEM_NAME}")
+if(_nexus_pre_system STREQUAL "")
+    set(_nexus_pre_system "${CMAKE_HOST_SYSTEM_NAME}")
+endif()
+nexus_check_v2_top_level_target(
+    SYSTEM_NAME "${_nexus_pre_system}"
+    CROSSCOMPILING "${CMAKE_CROSSCOMPILING}"
+    V1_LEGACY "${NEXUS_V1_LEGACY}"
+    V2_CORE_ONLY "${NEXUS_V2_CORE_ONLY}"
+    OUT_MODE _nexus_pre_mode
+    OUT_ERROR _nexus_pre_err
+)
+if(_nexus_pre_mode STREQUAL "REFUSE")
+    message(FATAL_ERROR "${_nexus_pre_err}")
+endif()
+
+if(NOT NEXUS_V1_LEGACY)
     if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
         set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum macOS deployment target for Nexus v2")
     endif()
@@ -29,9 +47,31 @@ if(NOT NEXUS_V1_LEGACY AND NOT CMAKE_SYSTEM_NAME STREQUAL "watchOS" AND
     # Tier 1: Kernel (core/ L1-L9, <= 12,000 LOC)
     add_subdirectory(core)
 
+    # Re-check after project() resolves any toolchain file's CMAKE_SYSTEM_NAME / CMAKE_CROSSCOMPILING.
+    nexus_check_v2_top_level_target(
+        SYSTEM_NAME "${CMAKE_SYSTEM_NAME}"
+        CROSSCOMPILING "${CMAKE_CROSSCOMPILING}"
+        V1_LEGACY "${NEXUS_V1_LEGACY}"
+        V2_CORE_ONLY "${NEXUS_V2_CORE_ONLY}"
+        OUT_MODE _nexus_v2_mode
+        OUT_ERROR _nexus_v2_err
+    )
+    if(_nexus_v2_mode STREQUAL "REFUSE")
+        message(FATAL_ERROR "${_nexus_v2_err}")
+    endif()
+
+    add_test(NAME v2_top_level_target_guard
+        COMMAND "${CMAKE_COMMAND}" "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/v2_target_guard_test.cmake")
+
+    add_test(NAME v2_vendor_provenance_check
+        COMMAND "${CMAKE_COMMAND}" "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/vendor_provenance_test.cmake")
+    set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
+
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Game (game/ S1-S9) on macOS client + macOS/Linux server cutover targets.
-    if(NOT CMAKE_CROSSCOMPILING AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    if(_nexus_v2_mode STREQUAL "UNIFIED")
         add_subdirectory(app)
         add_subdirectory(game)
 
@@ -57,12 +97,15 @@ if(NOT NEXUS_V1_LEGACY AND NOT CMAKE_SYSTEM_NAME STREQUAL "watchOS" AND
         set_tests_properties(v2_full_stack_e2e_test PROPERTIES
             LABELS "e2e;functional;nightly"
             TIMEOUT 180)
+    else()
+        message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
 
+message(STATUS "configuring the v1 tree: NEXUS_V1_LEGACY=ON")
 
 # Prax runs on macOS 26 or newer; set before project(), which reads it.
 set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "Oldest macOS the build runs on")

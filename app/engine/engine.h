@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,8 +47,13 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    std::string fault_mode;
+    jobs::CapabilityChecker* bridge_caps = nullptr;
+    std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
+    // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
+    bus::Clock* clock_override = nullptr;
     float scale = 1.0f;
 };
 
@@ -58,6 +64,9 @@ public:
 
     [[nodiscard]] bus::Status load(bus::StoredState& out) override;
     [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
+    [[nodiscard]] bool supports_keyed() const override { return true; }
+    [[nodiscard]] bus::Status load_keyed(bus::KeyedSnapshot& out) override;
+    [[nodiscard]] bus::Status commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) override;
 
 private:
     store::Store& store_;
@@ -91,15 +100,25 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }
     [[nodiscard]] const wall::WallPlan& active_wall_plan() const noexcept { return wall_plan_; }
-    [[nodiscard]] std::size_t loaded_starlark_modules() const noexcept { return starlark_modules_; }
-    [[nodiscard]] std::size_t passed_starlark_tests() const noexcept { return starlark_tests_; }
+    [[nodiscard]] std::size_t loaded_starlark_modules() const;
+    [[nodiscard]] std::size_t passed_starlark_tests() const;
+    [[nodiscard]] std::string starlark_last_error() const;
+    starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
+    vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
+    const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
+    [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
+        return vault_ && vault_->is_seat_unusable(seat);
+    }
+    [[nodiscard]] const jobs::MemoryAuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
 
@@ -125,13 +144,18 @@ private:
 
     EngineConfig cfg_;
     bool open_ = false;
+    [[nodiscard]] std::string handle_rpc_inner(const std::string& caller_ai, std::string_view request_json);
+
+    mutable std::mutex starlark_state_mu_;
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
+    std::string starlark_last_error_;
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
     std::unique_ptr<vault::VaultStore> vault_;
     vault::PqIdentity server_pq_id_;
+    std::unique_ptr<vault::Redactor> shared_redactor_;
 
     wall::WallPlan wall_plan_;
 
@@ -148,7 +172,8 @@ private:
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;
-    std::unique_ptr<bus::ManualClock> bus_clock_;
+    std::unique_ptr<bus::Clock> owned_clock_;
+    bus::Clock* bus_clock_ = nullptr;
     std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
     std::unique_ptr<bus::WakeSink> bus_wake_sink_;
     std::unique_ptr<bus::BusEngine> bus_;
@@ -162,7 +187,6 @@ private:
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
-    std::int64_t game_now_ms_ = 1796000000000LL;
 };
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
@@ -175,6 +199,8 @@ public:
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
 
     [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr);
+    [[nodiscard]] std::string starlark_last_error() const;
+    starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -206,28 +232,58 @@ private:
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    mutable std::mutex starlark_state_mu_;
+    std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
 };
 
 // Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
 [[nodiscard]] const NexusAppManifest* unified_engine_manifest() noexcept;
 
+// The server's durable state dir: `given` (--state-dir), else NEXUS_ENGINE_STATE_DIR, else the parent of core's
+// NEXUS_APP_ROOT; refused when none is set or the one chosen is relative or a filesystem root.
+[[nodiscard]] core::platform::Status resolve_state_dir(
+    const std::string& given, const char* env_dir, const char* app_root, std::string& out);
+
 [[nodiscard]] int run_unified_l6_side(
     core::interface::Side side,
     NexusAppRunOptions* options,
     const EngineConfig& cfg);
 
-// Runs UnifiedServerEngine over a real Core Layer 4 SSP (AES-256-OCB3 UDP) server socket.
-// Prints `NEXUS_SSP_CONNECT <port> <key_b64>` to stdout (and optional ready_file) when bound,
-// then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"`
-// or `max_ms` elapses.
+// The link key: never compiled in, derived or put on a command line (the v2 review, security C1 and M2).
+//   load_or_create_link_key   the install's key at path: 32 random bytes made once (platform::random_bytes) and kept
+//                             in a 0600 file (durable_replace); a file of another size, or one that group or others
+//                             may read, is refused; created says it made the key just now (the server's epoch
+//                             store is created with it, and refused if missing under an older key)
+//   read_connect_file         a client's NEXUS CONNECT line from a 0600 file (the server's ready file, or one the
+//                             ssh bootstrap wrote)
+//   check_link_bind_address   a bind address is a specific one (loopback or the tailnet's), never a wildcard
+[[nodiscard]] core::platform::Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out,
+                                                                    bool* created = nullptr);
+// The client's epoch store for a key it was given (the connect file), in its state directory: link-client.epochs, and
+// beside it link-client.adopted, a 0600 record of the key it adopted (a SHA-256 fingerprint, never the key). With no
+// record the key is a first adoption and the record and the epoch file are made together; a record of this key means
+// the key was used here, so a missing epoch file is refused; a record of another key is refused like a key change.
+[[nodiscard]] core::platform::Status open_client_epoch_store(const std::string& state_dir, const std::vector<std::uint8_t>& key,
+                                                             core::link::FileEpochStore& out);
+[[nodiscard]] core::platform::Status read_connect_file(const std::string& path, core::link::ConnectInfo& out);
+[[nodiscard]] core::platform::Status check_link_bind_address(const std::string& host);
+
+// Runs UnifiedServerEngine over a real Core Layer 4 SSP (AES-256-OCB3 UDP) server socket on bind_host (a specific
+// address, check_link_bind_address). Writes its NEXUS CONNECT line, which holds the key, only to ready_file (0600),
+// and to stdout only with print_connect (an ssh bootstrap, where stdout is the ssh channel); prints the port
+// otherwise. Then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"` or
+// `max_ms` elapses. The link's epochs are kept in state_dir.
 [[nodiscard]] int run_ssp_server_loop(
     UnifiedServerEngine& engine,
     const std::string& bind_host,
     std::uint16_t bind_port,
     const std::vector<std::uint8_t>& key,
     const std::string& ready_file,
-    std::int64_t max_ms);
+    std::int64_t max_ms,
+    const std::string& state_dir,
+    bool key_is_new,  // load_or_create_link_key made the key just now: only then may the epoch file be missing
+    bool print_connect = false);
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store

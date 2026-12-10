@@ -1427,9 +1427,14 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.refusals.push_back({"bad_deny_sockets", "deny_sockets / is invalid"});
             continue;
         }
+        const std::string bp = bad_path_chars(host.os, clean);
+        if (!bp.empty()) {
+            plan.refusals.push_back({"bad_path", "deny_sockets " + bp});
+            continue;
+        }
         push_unique(plan.deny_sockets, clean);
         const std::string real = real_if_exists(clean);
-        if (!real.empty()) push_unique(plan.deny_sockets, real);
+        if (!real.empty() && bad_path_chars(host.os, real).empty()) push_unique(plan.deny_sockets, real);
     }
 
     for (int dfd : spec.dial_fds) {
@@ -1678,7 +1683,15 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.refusals.push_back(cmd_err);
         } else {
             plan.resolved_command = spelled;
-            if (spelled != target) push_unique(plan.link_spellings, spelled);
+            const std::string bad_spelled = bad_path_chars(host.os, spelled);
+            const std::string bad_target = bad_path_chars(host.os, target);
+            if (!bad_spelled.empty()) {
+                plan.refusals.push_back({"bad_path", "command path " + bad_spelled});
+            } else if (!bad_target.empty()) {
+                plan.refusals.push_back({"bad_path", "command target " + bad_target});
+            } else if (spelled != target) {
+                push_unique(plan.link_spellings, spelled);
+            }
             if (!plan.unwalled) {
                 std::vector<std::string> reach = (host.os == TargetOS::macos) ? darwin_system_roots()
                                                                               : linux_system_roots();
@@ -1712,34 +1725,54 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
            << "(allow file-read* (literal \"/\") (literal \"/etc\") (literal \"/tmp\") (literal \"/var\"))\n"
            << "(allow file-read* (literal \"/var/db/xcode_select_link\") "
               "(literal \"/private/var/db/xcode_select_link\"))\n";
+        auto sbpl_path_ok = [&](const std::string& path, const char* what) -> bool {
+            const std::string bp = bad_path_chars(TargetOS::macos, path);
+            if (!bp.empty()) {
+                plan.refusals.push_back({"bad_path", std::string(what) + " " + bp});
+                return false;
+            }
+            return true;
+        };
         for (const std::string& sr : darwin_system_roots()) {
-            sb << "(allow file-read* (subpath \"" << sr << "\"))\n";
+            if (sbpl_path_ok(sr, "darwin system root")) {
+                sb << "(allow file-read* (subpath \"" << sr << "\"))\n";
+            }
         }
         sb << "(allow file-read-metadata (literal \"/System\") (literal \"/System/Volumes\") "
               "(literal \"/System/Volumes/Preboot\") (literal \"/Library\") (literal \"/opt\") "
               "(literal \"/private\") (literal \"/private/var\") (literal \"/private/var/db\"))\n";
         for (const std::string& opt : host.darwin_opt_roots) {
-            sb << "(allow file-read* (subpath \"" << opt << "\"))\n";
+            if (sbpl_path_ok(opt, "darwin opt root")) {
+                sb << "(allow file-read* (subpath \"" << opt << "\"))\n";
+            }
         }
         std::vector<std::string> all_granted = host.darwin_opt_roots;
         all_granted.insert(all_granted.end(), plan.read_dirs.begin(), plan.read_dirs.end());
         all_granted.insert(all_granted.end(), plan.write_dirs.begin(), plan.write_dirs.end());
         for (const std::string& anc : ancestors_sorted(all_granted)) {
-            sb << "(allow file-read-metadata (literal \"" << anc << "\"))\n";
+            if (sbpl_path_ok(anc, "ancestor path")) {
+                sb << "(allow file-read-metadata (literal \"" << anc << "\"))\n";
+            }
         }
         for (std::size_t i = 0; i < plan.read_dirs.size(); ++i) {
-            sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
-            plan.darwin.params.push_back("READ" + std::to_string(i) + "=" + plan.read_dirs[i]);
+            if (sbpl_path_ok(plan.read_dirs[i], "read dir")) {
+                sb << "(allow file-read* (subpath (param \"READ" << i << "\")))\n";
+                plan.darwin.params.push_back("READ" + std::to_string(i) + "=" + plan.read_dirs[i]);
+            }
         }
         for (const std::string& lk : link_literals_for(plan.link_spellings)) {
-            sb << "(allow file-read* (literal \"" << lk << "\"))\n";
+            if (sbpl_path_ok(lk, "link spelling")) {
+                sb << "(allow file-read* (literal \"" << lk << "\"))\n";
+            }
         }
         for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) {
-            sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
-            if (!plan.no_unix_in_writes) {
-                sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
+            if (sbpl_path_ok(plan.write_dirs[i], "write dir")) {
+                sb << "(allow file-read* file-write* (subpath (param \"WRITE" << i << "\")))\n";
+                if (!plan.no_unix_in_writes) {
+                    sb << "(allow network-outbound (subpath (param \"WRITE" << i << "\")))\n";
+                }
+                plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
             }
-            plan.darwin.params.push_back("WRITE" + std::to_string(i) + "=" + plan.write_dirs[i]);
         }
         sb << "(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\"))\n";
         if (!plan.net_deny) {
@@ -1749,12 +1782,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             sb << "(allow network-outbound (remote ip \"localhost:" << port << "\"))\n";
         }
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
-            sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
-            plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
+                sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
+                plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            }
         }
         for (std::size_t i = 0; i < plan.deny_sockets.size(); ++i) {
-            sb << "(deny network-outbound (subpath (param \"NOSOCK" << i << "\")))\n";
-            plan.darwin.params.push_back("NOSOCK" + std::to_string(i) + "=" + plan.deny_sockets[i]);
+            if (sbpl_path_ok(plan.deny_sockets[i], "deny socket")) {
+                sb << "(deny network-outbound (subpath (param \"NOSOCK" << i << "\")))\n";
+                plan.darwin.params.push_back("NOSOCK" + std::to_string(i) + "=" + plan.deny_sockets[i]);
+            }
         }
         if (plan.no_ssh) {
             sb << "(deny network-outbound (remote ip \"*:22\"))\n"
@@ -1769,7 +1806,12 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                << "(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\" "
                   "\"com.apple.coremedia.videoencoder\" \"com.apple.coremedia.videodecoder\"))\n";
         }
-        plan.darwin.profile_text = sb.str();
+        if (plan.ok()) {
+            plan.darwin.profile_text = sb.str();
+        } else {
+            plan.darwin.profile_text.clear();
+            plan.darwin.params.clear();
+        }
     } else if (!plan.unwalled && host.os == TargetOS::linux_os) {
         if (!host.landlock_available || host.landlock_abi < 1) {
             plan.refusals.push_back({"no_sandbox", "kernel has no Landlock LSM; cannot enforce wall"});

@@ -75,8 +75,13 @@ possible in Starlark.
 | (d) v1.0.48 parity: API key saves trim clipboard padding, other secrets keep their bytes (A3, A11; UI R266) | ❌ |
 | (d) v1.0.49 parity: drivers and fleet jobs get a 262144 open-file budget within the host limits (A5, A7, A8) | ❌ |
 | (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
+| (d) /merge parity: v2's session merge keeps archiving one way; no outcome of the summary pass (archived, failed, resumed after a reboot) revives its source sessions (A9; AppBus ArchivedStaysArchived) | ❌ |
 | (d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8) | ❌ |
 | (d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging) | ❌ |
+| (e) A server GUID per nexus and a global session id, <server GUID>.<session id>; every session on the bus with its own inbox and addresses (rowan, rowan.84, rowan-inky); held mail moves to the continuing session on a close (docs/design/nexus-2-sessions-and-addresses.md) | ❌ |
+| (e) Per-session bus hooks for an AI's harness sessions outside nexus (Claude Code and the like), so two outside sessions of one AI can both listen; not part of the sessions spec | ❌ |
+| (e) Organizations: people, installations and what they share (not started; TBD). Governing rule, the owner's words: "A name and an id for everything that is globally unique, so we can work with others." Every shared thing (human, organization, installation, AI, session, resource) has a readable name and a globally unique id, shown as <name>-<guid>; references across installations use the id. Identities: each human has a GUID minted once at first setup that travels with them across installations ("I guess we also need a human guid don't we?"); each organization has a GUID; organizations list owners and members by human GUID, never by name. The owner: "So really, the spec is that there are "Organizations""; "And humans (and their AIs) have access to organizations or don't."; "and each resource is allowed to be accessed by one or more organizations."; "and people have an assignment, agreed between both humans, which organizations they have access to."; "and an organization has owners."; "All access is on a per-person, and per-organization (git repo) basis."; "eventually, there could be employees, they could have access to the orgs, but not be owners." A person has their own nexus installation (its server GUID). An organization is the unit of sharing and has two roles for humans: owners (one or more; they agree its membership, which resources it may use, and its spending) and members (access only, not owners; for example future employees); each human's AIs follow that human's role. Resources (git repositories, machines, rented accounts for CI and burst capacity: cloud spot instances, rented servers, any rented runner) each list the one or more organizations allowed to use them; who owns and pays for a resource is a separate field from who may use it. A person is a member of an organization or not, by an assignment the humans involved agree on (the organization's owners and the person), never taken unilaterally; an AI's access follows its human's, per organization, with no partial or AI-only membership. Access = a member of an organization the resource allows, by agreement, never by default. A person's own machines and accounts belong to them. On a fleet its owner's work has priority and a guest's work yields (reservation slots, CI queues, process priority), the same in reverse on the other's fleet. Installations coordinate through the organizations they share | ❌ |
+| (a) v1 -> v2 cutover: fix cutover review findings C1-C5, H1-H4, N1 before enabling -DNEXUS_ENABLE_CUTOVER=ON (on v2, default off) | ❌ |
 | complete | 1% |
 
 [Source data](roadmap.sexp)
@@ -95,21 +100,20 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 |---|:---:|
 | nexus core: the kernel that never breaks, as small as possible, minimal external dependencies, compiles everywhere, links no Prax: the OS window and input, the mosh link an application swap never drops, held processes, the supervisor of application processes with automatic rollback to the last good build, the rescue view; its own build and version, changed only from outside nexus with physical access (docs/design/nexus-2.md) | ❌ |
 | Core dependencies: the OS and its system frameworks, the C and C++ standard library, mosh's transport, schema (every core wire format, mosh's Instruction in place of protobuf), a vendored AES under mosh's OCB, zlib only if compression stays (proposed: dropped), the OS's ssh and Tailscale as external programs; a build check lists core's allowed link inputs and fails on anything else, Prax first | ✅ |
-| Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ❌ |
+| Core crypto, vendored (Glenn): mosh's OCB over BearSSL's constant-time aes_ct64 at a pinned release, no OpenSSL, nettle or CommonCrypto; unit tests with every RFC 7253 test vector and the FIPS-197 AES-128 vectors | ✅ |
 | core-everywhere: C++17, no compiler extensions, warnings as errors; core alone builds per PR on macOS (clang), iOS, Linux x86-64 and arm64 (gcc, clang), FreeBSD, Android, Windows (MSVC, clang-cl), cross-compiled where no runner exists, inside the 2-minute budget | ✅ |
-| Core size (proposed): 12,000 lines of core's own code (vendored and generated code excluded), a CI check fails past it, raised only by Glenn's word; every responsibility in core justified by recovery, the rest moves to the application layer | ✅ |
 | Core layer 1 (settled with Glenn, 2026-12-04): platform: durable file writes, a lock, process spawn and reap, sockets, descriptor passing, the rescue CLI's one fixed sandbox profile per OS (proposed); with layer 8 the only platform code; no Prax | ✅ |
 | Core layer 2: boot and fallback core: the launcher outside any build, current and fallback, the first-start-good mark, booting back | ❌ |
 | Core layer 3: core record over schema: last good, shun, probation, the held-process table, the handover bytes (the store and secrets move to the application layer, proposed) | ❌ |
 | Core layer 4: connection: ssh bootstrap, mosh's transport with roaming, Instruction over schema, vendored AES-OCB, named channels; resumes by itself across an OS Tailscale update or restart with no nexus restart or window reload (functional test plus a fleet check on the Studio) | ❌ |
 | Core layer 5: held processes: children that outlive an application swap (the AI sessions, ptys), lent to the application server | ❌ |
-| Core layer 6: the versioned core/application interface over schema: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ❌ |
+| Core layer 6: the versioned core/application interface over schema: surface, frame tick, input, handover, channels, processes, health; an old core refuses an application it does not understand | ✅ |
 | Core layer 7: application supervisor: place, start beside, check, switch at a frame boundary, probation, roll back, last good, shun | ❌ |
-| Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ❌ |
+| Core layer 8: window core: OS window, input, surface presenter (the application renders into a shared GPU surface it owns), frame-boundary switch, rescue chord | ✅ |
 | Core layer 9: rescue view with its own renderer (built-in bitmap font, plain VT parser, a pixel buffer layer 8 presents): a bare terminal, the vendor's AI CLI in a terminal with its own login in its own config directory (core holds no credential), and four recovery verbs: status, logs, rollback, last-good (proposed) | ❌ |
 | Application layer: C++ on Prax (AI tabs, dashboard, terminal, sprint, new apps and tab types, Glenn's and Patrick's customizations, and the store, secrets, sync and services), in its own processes, swapped from inside nexus without dropping the connection or reloading the window; worst case is a roll back | ❌ |
 | Application dependencies (Glenn): C++, Prax and what Prax carries, schema, starlark-rust; the vendor CLIs only as external programs; embedded Tailscale an optional module; build_unit_app_inputs lists the allowed link inputs and programs and fails on anything else; the list only shrinks | ❌ |
-| Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ❌ |
+| Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ✅ |
 | Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
 | Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
 | Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark | ❌ |
@@ -126,20 +130,20 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Fold: nexus-cairn (Go, tools/cairn) into a verb | ❌ |
 | Fold: nexus-reserve (Go, tools/reserve) into a verb | ❌ |
 | Vendor CLIs kept up to date (Glenn; details proposed): checked on the official channel on a schedule, fetched from the vendor only and verified by signature or published checksum, placed beside the current one in harness-binaries, canaried with each AI's --check, switched at a turn boundary, rolled back automatically on a failed canary or first turns, one line to the person and the AIs, a pin per harness; nexus's own copies fetched into its folder only for harnesses in use, never a global install or system runtime; builds on docs/harness-updates.md and models/HarnessUpdate.tla | ❌ |
-| nova-bus from scratch (proposed placement, docs/design/nexus-2-layers.md): delivery in C++ over the application store (A9), roles and routing in Starlark (S4); no Redis | ❌ |
+| nova-bus from scratch (proposed placement, docs/design/nexus-2-layers.md): delivery in C++ over the application store (A9), roles and routing in Starlark (S4); no Redis | ✅ |
 | nova-bus hooks dropped as replaced: an AI in nexus is woken by its driver | ❌ |
-| nova-cairn from scratch in Starlark (S4), notes as store records | ❌ |
+| nova-cairn from scratch in Starlark (S4), notes as store records | ✅ |
 | nova-config from scratch in Starlark (S5): records with history in the application store (A2); no PostgreSQL | ❌ |
 | nova-fleet from scratch: verbs and checks in Starlark (S6) over nexus_ssh exec (A7) and the plays runner (A12); Ansible needs Glenn's decision (recommended: an external program with its own pinned runtime, never linked) | ❌ |
-| nova-reserve from scratch: slots in C++ (A6), policy in Starlark (S4) | ❌ |
-| nova-sandbox into the application layer: C++, merged into nexus's process wall | ❌ |
-| nova-secrets into the application layer: the C++ vault, no sops or age | ❌ |
-| nova-roadmap from scratch in Starlark (S4) | ❌ |
+| nova-reserve from scratch: slots in C++ (A6), policy in Starlark (S4) | ✅ |
+| nova-sandbox into the application layer: C++, merged into nexus's process wall | ✅ |
+| nova-secrets into the application layer: the C++ vault, no sops or age | ✅ |
+| nova-roadmap from scratch in Starlark (S4) | ✅ |
 | nova-worker from scratch: the headless application server on each bench runs dealt work in a wall (A12), the playbook in Starlark (S8) | ❌ |
-| nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ❌ |
+| nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ✅ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 8% |
+| complete | 31% |
 
 [Source data](roadmap.sexp)
 

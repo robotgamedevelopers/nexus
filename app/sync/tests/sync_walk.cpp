@@ -118,6 +118,8 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             ", broken |-> " + bstr(broken) +
             ", liveWork |-> " + bstr(live_work) + ", credits |-> " + bstr(s1.credits_out) +
             ", linkLost |-> " + bstr(link_drop) + ", eagerLoaded |-> " + bstr(engine->eager_notes_loaded()) +
+            ", closedOpen |-> " + bstr(!sec_open && engine->is_open(2)) +
+            ", primaryOpen |-> " + bstr(engine->is_open(engine->primary_of("stella"))) +
             ", act |-> \"" + sync_ns::activity_name(act) + "\", srvLook |-> \"" +
             sync_ns::cursor_look_name(srv_look) + "\", winLook |-> \"" + sync_ns::cursor_look_name(win_look) + "\"]");
         return true;
@@ -191,6 +193,18 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
             sec_open = false;
             if (!engine->close_session(2).is_ok()) return 1;
             if (!emit_cursor("close_sec")) return 1;
+            // A driver report for session 2 that arrives after the close: refused, never a reopen.
+            sync_ns::SessionActivityInputs late{};
+            late.session_id = 2;
+            late.ai = "stella";
+            late.open_turn = true;
+            if (engine->set_session_state(late).is_ok()) return 1;
+            if (!emit_cursor("late_update")) return 1;
+        } else if (act == 7) {
+            // The explicit open (register_session) is the only way back.
+            sec_open = true;
+            if (!engine->register_session("stella", 2, false).is_ok()) return 1;
+            if (!emit_cursor("open_sec")) return 1;
         } else if (act == 8) {
             s1.crashed = !s1.crashed;
             if (!engine->set_session_state(s1).is_ok()) return 1;

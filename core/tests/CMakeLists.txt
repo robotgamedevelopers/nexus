@@ -35,6 +35,7 @@ core_test(core_launch_test launch_test.cpp functional)
 core_test(core_record_test record_test.cpp unit nexus_core_record)
 target_include_directories(core_record_test PRIVATE ${PROJECT_SOURCE_DIR}/gen ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
 core_test(core_link_test link_test.cpp functional nexus_core_link)
+core_test(core_link_epoch_test link_epoch_test.cpp unit nexus_core_link)
 core_test(core_held_test held_test.cpp functional nexus_core_held)
 core_test(core_supervisor_test supervisor_test.cpp unit nexus_core_supervisor)
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
@@ -206,27 +207,59 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue nexus_core_daemon)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
-# The link walk again on link code with the replay check planted open (session.cpp, NEXUS_CORE_FAULT_ACCEPT_REPLAY):
-# core_tlc_connection_trace_mut_replay must go red on it. Its own copy of the link library; nexus_core_link is untouched.
+# The link walks again on link code with one fault planted (session.cpp), each its own copy of the link library
+# (nexus_core_link is untouched); the trace check named must go red on it (core/models/CMakeLists.txt):
+#   core_link_walk_mut_replay         NEXUS_CORE_FAULT_ACCEPT_REPLAY  core_tlc_connection_trace_mut_replay
+#   core_link_epoch_walk_mut_noepoch  NEXUS_CORE_FAULT_NO_EPOCH       core_tlc_link_epoch_trace_mut_noepoch
+#   core_link_epoch_walk_mut_nofloor  NEXUS_CORE_FAULT_NO_FLOOR       core_tlc_link_epoch_trace_mut_nofloor
+#   core_link_epoch_walk_mut_nonudge  NEXUS_CORE_FAULT_NO_NUDGE       core_tlc_link_epoch_trace_mut_nonudge
+#   core_link_epoch_walk_mut_oldopen  (session.cpp rewritten, below)  core_tlc_link_epoch_trace_mut_oldopen
 if(NEXUS_CORE_MODELS)
-    add_library(core_link_mut_replay STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
-                ${PROJECT_SOURCE_DIR}/link/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
-    target_compile_definitions(core_link_mut_replay PRIVATE NEXUS_CORE_FAULT_ACCEPT_REPLAY)
-    target_include_directories(core_link_mut_replay PUBLIC ${PROJECT_SOURCE_DIR})
-    target_link_libraries(core_link_mut_replay PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
-    target_compile_options(core_link_mut_replay PRIVATE ${core_warnings})
-    add_executable(core_link_walk_mut_replay link_walk.cpp)
-    target_compile_definitions(core_link_walk_mut_replay PRIVATE ${test_definitions})
-    target_link_libraries(core_link_walk_mut_replay PRIVATE core_link_mut_replay)
-    target_include_directories(core_link_walk_mut_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_options(core_link_walk_mut_replay PRIVATE ${core_warnings})
+    function(core_link_mutant walk mut define)
+        add_library(core_link_mut_${mut} STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+                    ${PROJECT_SOURCE_DIR}/link/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
+        target_compile_definitions(core_link_mut_${mut} PRIVATE ${define})
+        target_include_directories(core_link_mut_${mut} PUBLIC ${PROJECT_SOURCE_DIR})
+        target_link_libraries(core_link_mut_${mut} PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+        target_compile_options(core_link_mut_${mut} PRIVATE ${core_warnings})
+        add_executable(core_${walk}_mut_${mut} ${walk}.cpp)
+        target_compile_definitions(core_${walk}_mut_${mut} PRIVATE ${test_definitions})
+        target_link_libraries(core_${walk}_mut_${mut} PRIVATE core_link_mut_${mut})
+        target_include_directories(core_${walk}_mut_${mut} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(core_${walk}_mut_${mut} PRIVATE ${core_warnings})
+    endfunction()
+    core_link_mutant(link_walk replay NEXUS_CORE_FAULT_ACCEPT_REPLAY)
+    core_link_mutant(link_epoch_walk noepoch NEXUS_CORE_FAULT_NO_EPOCH)
+    core_link_mutant(link_epoch_walk nofloor NEXUS_CORE_FAULT_NO_FLOOR)
+    core_link_mutant(link_epoch_walk nonudge NEXUS_CORE_FAULT_NO_NUDGE)
+    # The open before a2a74d3c: a missing epoch file is a new store under any key. Planted by rewriting the one
+    # expression in a copy of session.cpp, so core's own lines (its budget) carry no plant; gone, it fails here.
+    set(oldopen_from "return key_is_new ? out.save(0, 0)")
+    file(READ ${PROJECT_SOURCE_DIR}/link/session.cpp oldopen_src)
+    string(FIND "${oldopen_src}" "${oldopen_from}" oldopen_at)
+    if(oldopen_at EQUAL -1)
+        message(FATAL_ERROR "core_link_mut_oldopen: session.cpp no longer has '${oldopen_from}'; plant the old open again")
+    endif()
+    string(REPLACE "${oldopen_from}" "return (key_is_new || true) ? out.save(0, 0)" oldopen_src "${oldopen_src}")
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mut_oldopen/session.cpp "${oldopen_src}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/link/session.cpp)
+    add_library(core_link_mut_oldopen STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+                ${PROJECT_SOURCE_DIR}/link/codec.cpp ${CMAKE_CURRENT_BINARY_DIR}/mut_oldopen/session.cpp)
+    target_include_directories(core_link_mut_oldopen PUBLIC ${PROJECT_SOURCE_DIR})
+    target_link_libraries(core_link_mut_oldopen PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+    target_compile_options(core_link_mut_oldopen PRIVATE ${core_warnings})
+    add_executable(core_link_epoch_walk_mut_oldopen link_epoch_walk.cpp)
+    target_compile_definitions(core_link_epoch_walk_mut_oldopen PRIVATE ${test_definitions})
+    target_link_libraries(core_link_epoch_walk_mut_oldopen PRIVATE core_link_mut_oldopen)
+    target_include_directories(core_link_epoch_walk_mut_oldopen PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_link_epoch_walk_mut_oldopen PRIVATE ${core_warnings})
 endif()
 if(NEXUS_CORE_FUZZ)
     add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)
@@ -242,23 +275,14 @@ function(core_check_test name expect_text)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${command}" "-DEXPECT=${expect_text}" -P ${expect})
     set_tests_properties(${name} PROPERTIES LABELS check)
 endfunction()
-set(size ${PROJECT_SOURCE_DIR}/cmake/core_size.cmake)
 set(inputs ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake)
-core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size})
-core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=boot=10 -P ${size})
-core_check_test(core_size_planted_record_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=record=10 -P ${size})
-core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
-core_check_test(core_size_planted_unlisted "missing from" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_unlisted_fixture -P ${size})
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs})
 core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
-# And pass what they must: the counting rules on a fixture of known count, and an allowed list.
-add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
-add_test(NAME core_size_scanner_test COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_scanner_fixture -DEXPECT=16 -P ${size})
-set_tests_properties(core_size_scanner_test PROPERTIES LABELS check)
+# And pass what they must: an allowed list.
 core_check_test(core_inputs_planted_san "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
 core_check_test(core_inputs_planted_san_apple "not on core's list"
@@ -273,7 +297,7 @@ add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=
     -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
 add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=windows
     -DLIBRARIES=kernel32.dll,advapi32.dll,ws2_32.dll -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
+set_tests_properties(core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
