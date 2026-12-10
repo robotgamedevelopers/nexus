@@ -115,6 +115,29 @@ std::string noreply_login(std::string_view a) {
     return std::string(local);
 }
 
+// The numeric id of "<id>+login@users.noreply.github.com" (in match form), else empty. GitHub ties this form to the
+// account by its id: it stays credited to that account whatever login it names, before or after a rename.
+std::string noreply_id(std::string_view a) {
+    if (a.size() <= kNoreply.size() || a.substr(a.size() - kNoreply.size()) != kNoreply) return {};
+    const std::string_view local = a.substr(0, a.size() - kNoreply.size());
+    const std::size_t plus = local.find('+');
+    if (plus == std::string_view::npos || plus == 0 || plus + 1 == local.size()) return {};
+    for (std::size_t i = 0; i < plus; ++i) {
+        if (local[i] < '0' || local[i] > '9') return {};
+    }
+    return std::string(local.substr(0, plus));
+}
+
+// True when v (match form) holds "<id>+<anything>@users.noreply.github.com" for this id. Over-matching (digits before
+// the id, '<' inside the login) only refuses more.
+bool contains_noreply_id(const std::string& v, const std::string& id) {
+    const std::string needle = id + "+";
+    for (std::size_t at = v.find(needle); at != std::string::npos; at = v.find(needle, at + 1)) {
+        if (v.find(kNoreply, at + needle.size() + 1) != std::string::npos) return true;
+    }
+    return false;
+}
+
 std::string_view trim_git_space(std::string_view s) {
     while (!s.empty() && is_git_space(s.front())) s.remove_prefix(1);
     while (!s.empty() && is_git_space(s.back())) s.remove_suffix(1);
@@ -456,8 +479,11 @@ bool names_guarded_address(const CommitIdentity& id, const std::vector<std::stri
         if (g.empty()) continue;
         // A noreply entry, with or without its "<id>+", stands for the login: it matches both forms, any id.
         const std::string login = noreply_login(g);
+        const std::string id = noreply_id(g);
         const std::string bare = login.empty() ? g : login + std::string(kNoreply);
-        auto equal = [&](const std::string& e) { return e == g || (!login.empty() && noreply_login(e) == login); };
+        auto equal = [&](const std::string& e) {
+            return e == g || (!login.empty() && noreply_login(e) == login) || (!id.empty() && noreply_id(e) == id);
+        };
         const char* role = nullptr;
         if (equal(ae)) {
             role = "author";
@@ -466,7 +492,8 @@ bool names_guarded_address(const CommitIdentity& id, const std::vector<std::stri
         } else {
             for (const std::string& v : values) {
                 // "login@users.noreply.github.com" is inside "<id>+login@users.noreply.github.com" too.
-                if (v.find(g) != std::string::npos || v.find(bare) != std::string::npos) {
+                if (v.find(g) != std::string::npos || v.find(bare) != std::string::npos ||
+                    (!id.empty() && contains_noreply_id(v, id))) {
                     role = "co-author";
                     break;
                 }

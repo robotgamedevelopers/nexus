@@ -212,6 +212,25 @@ void noreply_forms() {
         CHECK(!names_guarded_address(id_with("x1+nexus-guarded-login@users.noreply.github.com", ""), list, g, role));
         CHECK(!names_guarded_address(id_with("nexus-guarded-login@example.com", ""), list, g, role));
     }
+    // An entry with an id stands for that id too: GitHub credits "<id>+<any login>@users.noreply.github.com" to the
+    // account with that id (its noreply-address docs: the ID-based form survives a rename). Example values only.
+    {
+        std::string g2, role2;
+        CHECK(names_guarded_address(id_with("12345+renamed-login@users.noreply.github.com", ""), with_id, g2, role2) &&
+              role2 == "author");
+        CHECK(names_guarded_address(id_with("12345+X@users.noreply.github.com", ""), with_id, g2, role2));
+        CommitIdentity c = id_with("a@x", "");
+        c.committer.email = "12345+other@users.noreply.github.com";
+        CHECK(names_guarded_address(c, with_id, g2, role2) && role2 == "committer");
+        CHECK(names_guarded_address(id_with("a@x", "X <12345+someone-else@users.noreply.github.com>"), with_id, g2,
+                                    role2) && role2 == "co-author");
+        CHECK(names_guarded_address(id_with("a@x", "X <12345+some\none@users.noreply.github.com>"), with_id, g2, role2));
+        // Another id, or the id at another host, is not this entry; a login-only entry has no id to match.
+        CHECK(!names_guarded_address(id_with("12346+renamed-login@users.noreply.github.com", ""), with_id, g2, role2));
+        CHECK(!names_guarded_address(id_with("12345+renamed-login@example.com", ""), with_id, g2, role2));
+        CHECK(!names_guarded_address(id_with("12345+renamed-login@users.noreply.github.com", ""), login, g2, role2));
+    }
+
     // An ordinary address is matched as itself only.
     CHECK(!names_guarded_address(id_with("1+someone@example.com", ""), {"someone@example.com"}, g, role));
 }

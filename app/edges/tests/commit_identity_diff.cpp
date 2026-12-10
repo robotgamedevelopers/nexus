@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +47,9 @@ using nexus::app::edges::names_guarded_address;
 using nexus::app::edges::parse_commit_object;
 
 const std::string kGuarded = "guarded@example.com";
+// A guarded GitHub noreply entry with an id (example values): GitHub credits "4242+<any login>@users.noreply.github.com"
+// to that account, so the generator also writes the id form under other logins.
+const std::string kGuardedId = "4242+guarded-login@users.noreply.github.com";
 const std::string kEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 std::string git_path;
@@ -132,9 +136,10 @@ struct Gen {
         if (chance(20)) k += "-x";  // a different key
         return pre + k + mid + ":";
     }
-    // The guarded address, possibly cased, cut by folds or odd bytes.
+    // The guarded address (or the guarded id under some login), possibly cased, cut by folds or odd bytes.
     std::string address() {
-        std::string a = kGuarded;
+        static const char* const logins[] = {"guarded-login", "renamed", "x", "other-person"};
+        std::string a = chance(3) ? std::string("4242+") + logins[pick(4)] + "@users.noreply.github.com" : kGuarded;
         if (chance(3)) {
             for (char& c : a) {
                 if (chance(2)) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -211,10 +216,22 @@ std::vector<std::string> parse_interpret(const std::string& out) {
     return v;
 }
 
+// Whether git's value credits a guarded account. Written independently of the module's rule: the value with every
+// byte <= 0x20 and 0x7f dropped, lower-cased, holds the address, or holds "4242+" followed by a login of
+// [a-z0-9-] and "@users.noreply.github.com".
 bool names(const std::vector<std::string>& values) {
-    const std::string g = identity_match_form(kGuarded);
     for (const std::string& v : values) {
-        if (identity_match_form(v).find(g) != std::string::npos) return true;
+        std::string f;
+        for (char c : v) {
+            const auto u = static_cast<unsigned char>(c);
+            if (u > 0x20 && u != 0x7f) f.push_back(static_cast<char>(std::tolower(u)));
+        }
+        if (f.find(kGuarded) != std::string::npos) return true;
+        for (std::size_t at = f.find("4242+"); at != std::string::npos; at = f.find("4242+", at + 1)) {
+            std::size_t k = at + 5;
+            while (k < f.size() && (std::isalnum(static_cast<unsigned char>(f[k])) || f[k] == '-')) ++k;
+            if (k > at + 5 && f.compare(k, 25, "@users.noreply.github.com") == 0) return true;
+        }
     }
     return false;
 }
@@ -353,7 +370,7 @@ void run_batch(const fs::path& dir, std::uint64_t seed, long first, long count, 
             continue;
         }
         std::string g, role;
-        const bool module_named = names_guarded_address(id, {kGuarded}, g, role);
+        const bool module_named = names_guarded_address(id, {kGuarded, kGuardedId}, g, role);
         if (module_named) ++t.module_names;
         // Exactness: every unfolded value git reports is one the module returned.
         std::multiset<std::string> mine;
