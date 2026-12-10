@@ -1467,12 +1467,15 @@ int run_unified_l6_side(
     runtime::AppHost host(hcfg);
 
     if (side == core::interface::Side::server) {
-        if (cfg.state_dir.empty()) {
-#if !defined(_WIN32)
-            cfg.state_dir = "/tmp/nexus-engine-l6-" + std::to_string(::getpid());
-#else
-            cfg.state_dir = "nexus-engine-l6-state";
-#endif
+        // Under core the state lives beside core's home: <root>/core is NEXUS_APP_ROOT and the store is <root>/store,
+        // where the cutover put it (~/.nexus/core -> ~/.nexus). No throwaway store: with no state dir, refuse.
+        const char* app_root = std::getenv("NEXUS_APP_ROOT");
+        if (cfg.state_dir.empty() && app_root && app_root[0] != '\0')
+            cfg.state_dir = (std::filesystem::path(app_root) / "..").lexically_normal().string();
+        if (cfg.state_dir.empty() || cfg.state_dir == "/") {
+            write_opt_error(options, "nexus_app_run_server: no durable state dir (core's NEXUS_APP_ROOT, --state-dir or "
+                                     "NEXUS_ENGINE_STATE_DIR); refusing a throwaway store");
+            return static_cast<int>(Code::invalid);
         }
         UnifiedServerEngine server_eng(cfg);
         if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
