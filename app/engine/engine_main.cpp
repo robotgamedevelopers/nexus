@@ -8,9 +8,25 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#if !defined(_WIN32)
+#include <errno.h>
+#include <signal.h>
+#endif
 
 int main(int argc, char** argv) {
     using namespace nexus::app::engine;
+#if !defined(_WIN32)
+    {
+        struct sigaction sa{};
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        if (::sigaction(SIGPIPE, &sa, nullptr) != 0) {
+            std::fprintf(stderr, "nexus-engine: sigaction(SIGPIPE, SIG_IGN) failed: errno %d\n", errno);
+            return 1;
+        }
+    }
+#endif
 
     if (argc < 2) {
         std::fprintf(stderr,

@@ -143,6 +143,14 @@ Status ManagerHeldHost::activate(PairId pair) { if (staged_.count(pair) == 0) re
     held::Epoch ep = 0;
     if (Status s = mgr_.begin_app(ep); !s.ok()) return s;
     active_pair_ = pair;
+    if (lender_) {
+        for (const auto& info : mgr_.list()) {
+            if (info.record.core_epoch != mgr_.core_epoch()) continue;
+            if (info.record.state != held::State::running && info.record.state != held::State::exited) continue;
+            if (Status ls = lender_(pair, info.record.id); !ls.ok()) return ls;
+        }
+        return Status{};
+    }
     auto it = channels_.find(pair);
     if (it != channels_.end() && it->second.valid()) { for (const auto& info : mgr_.list()) { if (info.record.core_epoch != mgr_.core_epoch()) continue;
             if (info.record.state != held::State::running && info.record.state != held::State::exited) continue;
@@ -280,7 +288,7 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
         if (!is.ok()) return is;
         if (!st.slots_present && !(is = init_survival()).ok()) return is;
     }
-    record::WriteOptions opts; opts.fd_reserve = fd_reserve_;
+    record::WriteOptions opts;
     std::set<std::string> committed_shuns;
     Status s = record::update(root_, [&](record::CoreRecord& cur) {
         record::CoreRecord next = to_core_record(root_, record, &cur);
@@ -324,7 +332,6 @@ Status gc_apps_dir_all(const std::string& root, const std::vector<SupervisorReco
 }
 }  // namespace
 
-Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra) { return gc_apps_dir_all(root, {rec}, keep_extra); }
 
 Status place_impl(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id, bool single_lib) {
     if (single_lib && pkg.server_bytes != pkg.window_bytes) return refuse(Code::invalid, "place application: server and window bytes must match unified library");

@@ -426,7 +426,8 @@ void crash_cuts_truncation_and_bitflips(const std::string& base) {
         CHECK(broken.snapshot().phase == supervisor::Phase::rescue);
         CHECK(read_raw(sroot + "/record") == half_bytes);
     }
-    // Restoring intact record lets Supervisor recover onto `last_good` and shun interrupted probation `id2`!
+    // Restoring intact record lets Supervisor recover onto `last_good`; the interrupted probation `id2` is cleared,
+    // not shunned (a restart is not the candidate's fault: CoreSupervisor.tla, HealthyNeverShunned).
     write_raw(sroot + "/record", sup_bytes);
     supervisor::SupervisorRecord restored;
     CHECK_OK(store.load(restored));
@@ -435,7 +436,7 @@ void crash_cuts_truncation_and_bitflips(const std::string& base) {
         supervisor::Supervisor recovered(sroot, store, dheld, dpeer, clock);
         CHECK_OK(recovered.start());
         CHECK(recovered.snapshot().last_good == id1);
-        CHECK(recovered.is_shunned(id2));
+        CHECK(!recovered.is_shunned(id2) && recovered.record().probation.empty());
     }
 
     // Every-byte truncation of NXAPP1 manifest!
