@@ -195,6 +195,16 @@ Status WindowSync::send_watermark_unlocked() {
     return s;
 }
 
+Status WindowSync::send_resync_unlocked() {
+    store::Writer wr;
+    wr.str(opts_.client_id);
+    wr.u64(applied_seq_);
+    store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::ResyncRequest, wr.out());
+    Status s = transport_.send(ch_state_str(), frame.data(), frame.size());
+    if (s.is_ok()) resync_due_ = false;
+    return s;
+}
+
 void WindowSync::on_link_reconnected() {
     std::lock_guard<std::mutex> g(mu_);
     needs_hello_ = true;
@@ -210,7 +220,9 @@ Status WindowSync::send_command(const std::string& name, store::ByteSpan payload
     pending_cmds_.push_back(PendingCmd{seq, name, store::Bytes(payload.begin(), payload.end()), false});
     if (out_cmd_seq) *out_cmd_seq = seq;
     observe(SyncStep::SendCmd, applied_seq_, seq, payload.size());
-    return flush_pending_commands();
+    // Queued: a send the link refuses now goes out on a later tick(), so this is not an error.
+    (void)flush_pending_commands();
+    return Status::ok();
 }
 
 Status WindowSync::flush_pending_commands() {
@@ -355,11 +367,8 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
     if (prev_seq != applied_seq_ || tx_seq <= prev_seq) {
         ++out_of_order_refusals_;
         observe(SyncStep::RefuseOutOfOrder, tx_seq, 0, 1);
-        store::Writer wr;
-        wr.str(opts_.client_id);
-        wr.u64(applied_seq_);
-        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::ResyncRequest, wr.out());
-        transport_.send(ch_state_str(), frame.data(), frame.size());
+        resync_due_ = true;
+        (void)send_resync_unlocked();  // refused by the link: tick() sends it again
         return Status::make(Code::OutOfOrder, "out-of-order delta seq refused");
     }
 
@@ -562,15 +571,17 @@ Status WindowSync::tick() {
     {
         std::lock_guard<std::mutex> g(mu_);
         if (refused_) return last_error_;
-        if (needs_hello_) {
-            Status s = send_hello_unlocked(false);
-            if (!s.is_ok()) return s;
-        }
-        final_status = flush_pending_commands();
-        if (final_status.is_ok()) final_status = pump_channel(ch_state_str());
+        // A send the link refuses (its queue full) is no error: the hello stays due, the commands
+        // unsent, the watermark unreported, the resync due, and each goes again next tick. The
+        // tick reads on regardless, so a window whose command send is refused still drains what
+        // the server sends, and neither direction can hold the other up.
+        if (needs_hello_) (void)send_hello_unlocked(false);
+        (void)flush_pending_commands();
+        if (resync_due_) (void)send_resync_unlocked();
+        final_status = pump_channel(ch_state_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
         if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
-        if (final_status.is_ok()) final_status = send_watermark_unlocked();
+        if (final_status.is_ok()) (void)send_watermark_unlocked();
         if (!queued_watches_.empty()) {
             to_dispatch = std::move(queued_watches_);
             queued_watches_.clear();

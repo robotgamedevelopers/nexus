@@ -245,6 +245,8 @@ public:
     std::uint64_t dedup_undrained_evictions() const;
     // Times sync.cmd reading stopped because a client's held commands reached their bound.
     std::uint64_t cmd_read_stalls() const;
+    // Frames the link refused (its queue full) and the server kept to send on a later tick.
+    std::uint64_t sends_deferred() const;
     std::uint64_t executed_cmds() const;
     std::uint64_t deduped_cmds() const;
     std::uint64_t snapshots_sent() const;
@@ -275,6 +277,10 @@ private:
     void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
     Status pump_channel(const std::string& ch);
     Status handle_hello(store::ByteSpan body);
+    Status replay_parked_unlocked(ClientSession& client);
+    Status send_frame_unlocked(const std::string& ch, store::Bytes frame);
+    void flush_outbox_unlocked();
+    bool outbox_holds_unlocked(const std::string& ch) const;
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
@@ -317,6 +323,11 @@ private:
     // A Command frame body the server could not hold (its client's bound is reached): sync.cmd is
     // not read past it until it is judged (handle_command), after that client's hello.
     std::optional<store::Bytes> stalled_cmd_;
+    // Frames the link refused, per channel, sent in order before anything newer on that channel
+    // (send_frame_unlocked). While a channel's are waiting, no command is read (acks would pile
+    // up) and no catch-up batch is made for sync.state (tick).
+    std::map<std::string, std::deque<store::Bytes>> outbox_;
+    std::uint64_t sends_deferred_ = 0;
     std::uint64_t active_conn_id_ = 1;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;
@@ -409,6 +420,7 @@ private:
     Status send_hello_unlocked(bool force_resync);
     std::uint64_t acked_cmd_watermark_unlocked() const;
     Status send_watermark_unlocked();
+    Status send_resync_unlocked();
     Status flush_pending_commands();
     Status pump_channel(const std::string& ch);
     Status handle_server_hello(store::ByteSpan body);
@@ -434,6 +446,7 @@ private:
     std::uint64_t reported_watermark_ = 0;
     std::uint16_t server_major_ = 0;  // the server's wire major, from its frames on this link (0 = none yet)
     bool refused_ = false;            // the server is incompatible: nothing is sent until a new link
+    bool resync_due_ = false;         // a ResyncRequest the link refused, sent again on the next tick
     std::uint64_t next_watcher_id_ = 1;
     std::map<store::RecordKey, store::Record> records_;
     std::map<std::string, store::SchemaVersion> kinds_;

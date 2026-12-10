@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,6 +44,30 @@ bool caught_up(store_ns::Store& store, const sync_ns::WindowSync& win) {
     }
     return true;
 }
+
+// A transport that refuses sends the way a full link queue does ("tx queue full"): the next
+// fail_next[ch] sends on a channel, or all of them while refuse_all[ch].
+class FlakyTransport final : public sync_ns::ChannelTransport {
+public:
+    explicit FlakyTransport(sync_ns::ChannelTransport& inner) : inner_(inner) {}
+    std::map<std::string, int> fail_next;
+    std::map<std::string, bool> refuse_all;
+    int refused = 0;
+    sync_ns::Status send(const std::string& ch, const void* data, std::size_t size) override {
+        if (refuse_all[ch] || (fail_next[ch] > 0 && fail_next[ch]-- > 0)) {
+            ++refused;
+            return sync_ns::Status::make(sync_ns::Code::Busy, "tx queue full");
+        }
+        return inner_.send(ch, data, size);
+    }
+    sync_ns::Status receive(const std::string& ch, void* data, std::size_t cap, std::size_t& got) override {
+        return inner_.receive(ch, data, cap, got);
+    }
+    std::uint64_t connection_id() const override { return inner_.connection_id(); }
+
+private:
+    sync_ns::ChannelTransport& inner_;
+};
 
 void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
     for (int i = 0; i < rounds; ++i) {
@@ -2336,6 +2361,7 @@ struct HeldSetup {
     std::unique_ptr<store_ns::Store> store;
     sync_ns::MemoryChannelPair channels;
     std::vector<std::string> ran;
+    std::unique_ptr<FlakyTransport> flaky;  // the server's side of the link
     std::unique_ptr<sync_ns::ServerSync> srv;
     std::unique_ptr<sync_ns::WindowSync> a;
     sync_ns::ServerOptions sopt;
@@ -2352,7 +2378,8 @@ struct HeldSetup {
 
     void start(const std::string& name) {
         CHECK(store_ns::Store::open(fs, name, store_ns::OpenOptions{}, store).is_ok());
-        srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
+        flaky = std::make_unique<FlakyTransport>(channels.server_side());
+        srv = std::make_unique<sync_ns::ServerSync>(*store, *flaky, sopt);
         srv->set_command_handler(handler());
         CHECK(srv->start().is_ok());
         sync_ns::WindowOptions aopt;
@@ -2512,6 +2539,209 @@ void test_wire1_window_handover_keeps_its_lineage() {
     srv.stop();
 }
 
+// Round 4 review, finding 2: a send that fails while the server answers the hello (the link's
+// queue full, which the held commands' backpressure makes reachable) must lose nothing. Bound 2,
+// a3 and a4 held, a5 stalls sync.cmd, and the first send of the hello's reply on sync.state is
+// refused: every one of a3..a7 still runs exactly once.
+void review_r4_hello_reply_send_fails_once() {
+    r3::HeldSetup h;
+    h.sopt.max_parked_cmds_per_client = 2;
+    h.start("r4-hello-send-fails");
+    h.flaky->fail_next[sync_ns::kChannelState] = 1;
+    h.finish(*h.srv);
+    CHECK(h.flaky->refused == 1);
+    h.srv->stop();
+}
+
+// Round 4 review, finding 2, the window's half: its tick reads sync.state even while its own
+// command send is refused, so the two directions cannot hold each other up.
+void review_r4_window_reads_state_while_cmd_send_fails() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r4-window-reads", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    FlakyTransport wside(ch.window_side());
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    int executions = 0;
+    srv.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        ++executions;
+        auto pst = tx.put("cmds", std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(wside);
+    pump(srv, win);
+    wside.refuse_all[sync_ns::kChannelCmd] = true;
+    (void)win.send_command("op", bytes_of("x"), nullptr);  // refused by the full queue: stays pending
+    CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("notes", "late", bytes_of("v")); }).is_ok());
+    CHECK(srv.tick().is_ok());
+    (void)win.tick();
+    CHECK(win.get("notes", "late").has_value());
+    CHECK(win.pending_command_count() == 1);
+    CHECK(executions == 0);
+    wside.refuse_all[sync_ns::kChannelCmd] = false;
+    pump(srv, win);
+    CHECK(executions == 1);
+    auto acks = win.take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 1 && acks[0].accepted);
+    srv.stop();
+}
+
+// Round 4 review, finding 1: a wire-1 window on a wire-2 server, beside a wire-2 window whose
+// commands leave dedup-only transactions (drained marks) in the store. The reader below takes the
+// server's bytes exactly as base WindowSync does (8995092 window_sync.cpp: a snapshot, or a
+// DeltaBatch only when prev == applied and tx == prev + 1, else a ResyncRequest). It must reach
+// the store's head with every record, and never need a resync.
+namespace r4 {
+struct BaseWindowReader {
+    BaseWindowReader(sync_ns::ChannelTransport& tr, std::string cid) : t(tr), id(std::move(cid)) {}
+    sync_ns::ChannelTransport& t;
+    std::string id;
+    const sync_ns::SyncVersion v1{1, 0, 1};
+    std::uint64_t applied = 0;
+    std::map<std::string, std::string> recs;  // "kind/key" -> value
+    std::map<std::string, std::string> staging;
+    std::uint64_t snap_seq = 0;
+    int resyncs = 0;
+    std::vector<std::uint8_t> buf;
+
+    void send(sync_ns::wire::MsgType type, const store_ns::Bytes& body) {
+        store_ns::Bytes f = sync_ns::wire::encode_frame(v1, type, body);
+        CHECK(t.send(sync_ns::kChannelState, f.data(), f.size()).is_ok());
+    }
+    void hello() {
+        store_ns::Writer w;
+        w.str(id);
+        w.u64(applied);
+        w.u64(0);
+        w.u8(0);
+        send(sync_ns::wire::MsgType::WindowHello, w.out());
+    }
+    void pump() {
+        std::uint8_t tmp[65536];
+        std::size_t got = 0;
+        do {
+            CHECK(t.receive(sync_ns::kChannelState, tmp, sizeof(tmp), got).is_ok());
+            buf.insert(buf.end(), tmp, tmp + got);
+        } while (got > 0);
+        for (;;) {
+            sync_ns::wire::FrameHeader hdr;
+            store_ns::Bytes body;
+            bool ok_f = false;
+            CHECK(sync_ns::wire::pop_frame(buf, hdr, body, ok_f).is_ok());
+            if (!ok_f) break;
+            CHECK(sync_ns::SyncVersion::compatible(v1, hdr.version));
+            store_ns::Reader r(body);
+            if (hdr.type == sync_ns::wire::MsgType::SnapshotBegin) {
+                snap_seq = r.u64();
+                staging.clear();
+            } else if (hdr.type == sync_ns::wire::MsgType::SnapshotChunk) {
+                (void)r.u64();
+                (void)r.u32();
+                const std::uint32_t n = r.u32();
+                for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+                    std::string k = r.str();
+                    k += "/" + r.str();
+                    (void)r.u64();
+                    (void)r.u16();
+                    (void)r.u16();
+                    (void)r.u16();
+                    staging[k] = str_of(r.bytes());
+                }
+                CHECK(r.ok() && r.done());
+            } else if (hdr.type == sync_ns::wire::MsgType::SnapshotEnd) {
+                recs = staging;
+                applied = snap_seq;
+            } else if (hdr.type == sync_ns::wire::MsgType::DeltaBatch) {
+                const std::uint64_t prev = r.u64();
+                const std::uint64_t tx = r.u64();
+                const std::uint32_t n = r.u32();
+                std::map<std::string, std::string> puts;
+                std::vector<std::string> erases;
+                for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+                    const auto op = static_cast<store_ns::HistoryOp>(r.u8());
+                    std::string k = r.str();
+                    k += "/" + r.str();
+                    if (op == store_ns::HistoryOp::Put) {
+                        (void)r.u64();
+                        (void)r.u16();
+                        (void)r.u16();
+                        (void)r.u16();
+                        puts[k] = str_of(r.bytes());
+                    } else {
+                        erases.push_back(k);
+                    }
+                }
+                CHECK(r.ok() && r.done());
+                if (tx <= applied) continue;
+                if (prev != applied || tx != prev + 1) {
+                    ++resyncs;
+                    store_ns::Writer w;
+                    w.str(id);
+                    w.u64(applied);
+                    send(sync_ns::wire::MsgType::ResyncRequest, w.out());
+                    continue;
+                }
+                for (auto& [k, v] : puts) recs[k] = v;
+                for (auto& k : erases) recs.erase(k);
+                applied = tx;
+            }
+        }
+    }
+};
+}  // namespace r4
+
+void review_r4_wire1_window_steps_through_dedup_only_txs() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r4-wire1-dedup", store_ns::OpenOptions{}, store).is_ok());
+    CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("notes", "n0", bytes_of("x")); }).is_ok());
+    sync_ns::MemoryChannelPair cha;  // the wire-1 window's connection
+    sync_ns::MemoryChannelPair chb;  // the wire-2 window's
+    sync_ns::ServerSync srva(*store, cha.server_side());
+    sync_ns::ServerSync srvb(*store, chb.server_side());
+    srvb.set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+        auto pst = tx.put("cmds", std::to_string(cmd.cmd_seq), cmd.payload);
+        if (!pst.is_ok()) return pst;
+        r.accepted = true;
+        return store_ns::Status::ok();
+    });
+    CHECK(srva.start().is_ok());
+    CHECK(srvb.start().is_ok());
+    r4::BaseWindowReader old(cha.window_side(), "old-1");
+    old.hello();
+    CHECK(srva.tick().is_ok());
+    old.pump();
+    CHECK(old.applied == store->seq());
+    sync_ns::WindowSync w(chb.window_side());
+    pump(srvb, w);
+    CHECK(w.send_command("op", bytes_of("c1"), nullptr).is_ok());
+    pump(srvb, w);
+    CHECK(w.send_command("op", bytes_of("c2"), nullptr).is_ok());
+    pump(srvb, w);
+    CHECK(w.take_command_results().size() == 2);
+    // The store now holds dedup-only transactions (the drained marks) between the commands'.
+    std::vector<store_ns::WatchEvent> evs;
+    CHECK(store->poll_watches(old.applied, evs).is_ok());
+    std::map<std::uint64_t, bool> visible;
+    for (const auto& ev : evs) visible[ev.tx_seq] = visible[ev.tx_seq] || ev.kind != sync_ns::kSyncDedupKind;
+    int dedup_only = 0;
+    for (const auto& [tx, vis] : visible) dedup_only += vis ? 0 : 1;
+    CHECK(dedup_only >= 1);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(srva.tick().is_ok());
+        old.pump();
+    }
+    CHECK(old.resyncs == 0);
+    CHECK(old.applied == store->seq());
+    CHECK(old.recs.count("cmds/1") == 1 && old.recs.count("cmds/2") == 1 && old.recs.count("notes/n0") == 1);
+    CHECK(old.recs.size() == 3);
+    srva.stop();
+    srvb.stop();
+}
+
 void test_window_client_id_unique_by_default() {
     sync_ns::MemoryChannelPair ch;
     sync_ns::WindowSync w1(ch.window_side());
@@ -2564,6 +2794,9 @@ int main(int argc, char** argv) {
         review_r3_held_cmds_survive_server_swap();
         review_r3_held_bound_by_bytes();
         test_wire1_window_handover_keeps_its_lineage();
+        review_r4_hello_reply_send_fails_once();
+        review_r4_window_reads_state_while_cmd_send_fails();
+        review_r4_wire1_window_steps_through_dedup_only_txs();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
