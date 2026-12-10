@@ -16,88 +16,14 @@ import (
 	"time"
 )
 
-// guardRules are the guarded addresses (lower case) and the AI markers (lower case) of a rules file.
-type guardRules struct {
-	people  map[string]bool
-	markers []string
-}
-
-// parseRules reads a rules file's text: person and marker lines, comments and blank lines.
-func parseRules(text string) (guardRules, error) {
-	r := guardRules{people: map[string]bool{}}
-	for i, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		kind, value, _ := strings.Cut(line, " ")
-		value = strings.ToLower(strings.TrimSpace(value))
-		switch {
-		case value == "":
-			return r, fmt.Errorf("line %d: %s has no value", i+1, kind)
-		case kind == "person":
-			r.people[value] = true
-		case kind == "marker":
-			r.markers = append(r.markers, value)
-		default:
-			return r, fmt.Errorf("line %d: %q is neither person nor marker", i+1, kind)
-		}
-	}
-	if len(r.people) == 0 || len(r.markers) == 0 {
-		return r, fmt.Errorf("want at least one person and one marker line, have %d and %d", len(r.people), len(r.markers))
-	}
-	return r, nil
-}
-
-// guardCommit is one commit as git log prints it with guardFormat.
-type guardCommit struct {
-	sha, parents, authorName, authorMail, committerName, committerMail, body string
-}
-
-// guardFormat separates a commit's fields by 0x1f; git log -z ends each commit with a NUL. The body is last, so a
-// 0x1f inside it stays in the body.
-const guardFormat = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B"
-
-func parseLog(out string) ([]guardCommit, error) {
-	var cs []guardCommit
-	for rec := range strings.SplitSeq(out, "\x00") {
-		rec = strings.TrimPrefix(rec, "\n")
-		if rec == "" {
-			continue
-		}
-		f := strings.SplitN(rec, "\x1f", 7)
-		if len(f) != 7 {
-			return nil, fmt.Errorf("git log printed a record of %d fields, want 7", len(f))
-		}
-		cs = append(cs, guardCommit{f[0], f[1], f[2], f[3], f[4], f[5], f[6]})
-	}
-	return cs, nil
-}
-
-// judge is the marker line that refuses c under r, or "" when c passes.
-func (r guardRules) judge(c guardCommit) string {
-	if !r.people[strings.ToLower(c.authorMail)] && !r.people[strings.ToLower(c.committerMail)] {
-		return ""
-	}
-	for line := range strings.SplitSeq(c.body, "\n") {
-		low := strings.ToLower(line)
-		for _, m := range r.markers {
-			if strings.Contains(low, m) {
-				return strings.TrimSpace(line)
-			}
-		}
-	}
-	return ""
-}
-
 // Accept explicit commits and ranges. The caller cannot add git flags or change directories.
 var guardRevision = regexp.MustCompile(`^(HEAD|[a-fA-F0-9]{7,64})(\.\.(HEAD|[a-fA-F0-9]{7,64}))?$`)
 
 type guardLog struct{ data bytes.Buffer }
 
 func (b *guardLog) Write(p []byte) (int, error) {
-	if len(p) > (4<<20)-b.data.Len() {
-		return 0, errors.New("commit range exceeds 4 MiB; use a smaller range")
+	if len(p) > (64<<20)-b.data.Len() {
+		return 0, errors.New("commit list exceeds 64 MiB; use a smaller range")
 	}
 	return b.data.Write(p)
 }
@@ -114,17 +40,17 @@ func checkCommits(dir, project, rev string, out io.Writer) error {
 	if !strings.Contains(rev, "..") {
 		revisions = []string{"-1", rev}
 	}
-	commits, err := readGuardLog(project, revisions)
+	flagged := []string{}
+	checked, err := readGuardLog(project, revisions, func(c guardCommit) error {
+		if m, _ := rules.judge(c); m != "" {
+			flagged = append(flagged, c.sha)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	flagged := []string{}
-	for _, commit := range commits {
-		if rules.judge(commit) != "" {
-			flagged = append(flagged, commit.sha)
-		}
-	}
-	return json.NewEncoder(out).Encode(map[string]any{"ok": len(flagged) == 0, "checked": len(commits), "refused": flagged})
+	return json.NewEncoder(out).Encode(map[string]any{"ok": len(flagged) == 0, "checked": checked, "refused": flagged})
 }
 
 func readGuardRules(name string) (guardRules, error) {
@@ -144,20 +70,80 @@ func readGuardRules(name string) (guardRules, error) {
 	return parseRules(string(raw))
 }
 
-func readGuardLog(project string, revisions []string) ([]guardCommit, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	args := []string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false", "log", "--no-decorate", "--no-notes", "--no-show-signature", "-z", guardFormat}
-	args = append(args, revisions...)
-	args = append(args, "--")
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
+// guardGitCmd is git in project with nothing from this machine's config.
+func guardGitCmd(ctx context.Context, project string, args ...string) *exec.Cmd {
+	argv := append([]string{"--no-replace-objects", "--no-pager", "-C", project, "-c", "log.showSignature=false"}, args...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", argv...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="}
+	return cmd
+}
+
+// guardGit runs git in project to its end, its output bounded by guardLog.
+func guardGit(ctx context.Context, project string, args ...string) (string, error) {
+	cmd := guardGitCmd(ctx, project, args...)
 	buf := new(guardLog)
 	cmd.Stdout = buf
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("read commits in the bound project: %w", err)
+		return "", fmt.Errorf("read commits in the bound project: %w", err)
 	}
-	return parseLog(buf.data.String())
+	return buf.data.String(), nil
+}
+
+// guardTimeout bounds one guard's whole read of a range.
+const guardTimeout = 60 * time.Second
+
+// readGuardLog lists the commits with plain git rev-list, streams each one's raw object out of git cat-file --batch
+// and parses its headers itself (readBatch, parseRawCommit): no git formatting, so no re-encoding, sits between the
+// object and the rule, and no cap but maxGuardObject on one commit bounds a range. A commit that does not parse
+// refuses the range; so do commits read that are not as many as rev-list --count says. Each commit read goes to each;
+// it returns how many were read.
+func readGuardLog(project string, revisions []string, each func(guardCommit) error) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
+	defer cancel()
+	list, err := guardGit(ctx, project, append(append([]string{"rev-list"}, revisions...), "--")...)
+	if err != nil {
+		return 0, err
+	}
+	counted, err := guardGit(ctx, project, append(append([]string{"rev-list", "--count"}, revisions...), "--")...)
+	if err != nil {
+		return 0, err
+	}
+	shas := strings.Fields(list)
+	for _, sha := range shas {
+		if !gitObjectID.MatchString(sha) {
+			return 0, errors.New("git rev-list printed a line that is not an object name")
+		}
+	}
+	n := 0
+	if len(shas) > 0 {
+		cmd := guardGitCmd(ctx, project, "cat-file", "--batch")
+		cmd.Stdin = strings.NewReader(strings.Join(shas, "\n") + "\n")
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return 0, err
+		}
+		if err := cmd.Start(); err != nil {
+			return 0, fmt.Errorf("read commits in the bound project: %w", err)
+		}
+		n, err = readBatch(out, shas, func(c guardCommit, perr error) error {
+			if perr != nil {
+				return perr
+			}
+			return each(c)
+		})
+		if err != nil {
+			cancel()
+			_ = cmd.Wait() // ignored: the read already failed, and says why
+			return n, err
+		}
+		if err := cmd.Wait(); err != nil {
+			return n, fmt.Errorf("read commits in the bound project: %w", err)
+		}
+	}
+	if want := strings.TrimSpace(counted); want != fmt.Sprint(n) {
+		return n, fmt.Errorf("read %d commits but git rev-list --count says %s", n, want)
+	}
+	return n, nil
 }
 
 // A git pre-push hook receives one proposed update per line on stdin.
@@ -194,14 +180,11 @@ func checkPush(rulesPath string, updates io.Reader) error {
 	}
 	revs := append([]string{"--ignore-missing"}, tips...)
 	revs = append(revs, exclusions...)
-	commits, err := readGuardLog(".", append(revs, "--not", "--remotes"))
-	if err != nil {
-		return err
-	}
-	for _, c := range commits {
-		if rules.judge(c) != "" {
+	_, err = readGuardLog(".", append(revs, "--not", "--remotes"), func(c guardCommit) error {
+		if m, _ := rules.judge(c); m != "" {
 			return fmt.Errorf("nexus refused commit %s under a guarded identity", c.sha)
 		}
-	}
-	return nil
+		return nil
+	})
+	return err
 }

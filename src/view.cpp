@@ -7955,9 +7955,13 @@ struct Builder {
                 boxGroup = prLayoutBoxStyleIntern(tree, &box);
                 auto& decorationGroup = record.groups[PrLayoutGroup_Decoration];
                 auto decoration = prLayoutDecorationStyleRecord(tree, decorationGroup);
-                // Grey while stopped (the strip's grey ink); the state cursor's blue at work, its red when down.
-                decoration.background = prColor16FromColor(row.state == CursorState::Idle || row.state == CursorState::None
-                    ? rgb(look.tabs.ink) : cursorFill(look, row.state, kBreathLevels - 1));
+                // The cursor's own colours, by its look (cursorLook): the scanner's blue at work, busy or in tools
+                // alike, never cursor_working's orange, which no cursor draws; its red when down; grey otherwise
+                // (Glenn, 2026-12-10: "the circle should correspond to the cursor color for the AI").
+                const CursorLook drawn = cursorLook(row.state);
+                decoration.background = prColor16FromColor(drawn == CursorLook::Pulse
+                    ? rgb(look.transcriptStyle.scannerInk.value_or(look.tabs.selectedFill))
+                    : drawn == CursorLook::Red ? cursorFill(look, row.state, 0) : rgb(look.tabs.ink));
                 radius(decoration, light / 2);
                 decorationGroup = prLayoutDecorationStyleIntern(tree, &decoration);
                 auto& flexGroup = record.groups[PrLayoutGroup_Flex];
