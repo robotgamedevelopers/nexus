@@ -821,7 +821,19 @@ def math_and_syntax():
         "    assert_true(xs[0] == 24)\n"
         "    return True\n"
         "def fstring_bomb():\n"
-        "    return f\"{'a' * 100000000}\"\n";
+        "    return f\"{'a' * 100000000}\"\n"
+        "def dot_imul_bomb():\n"
+        "    calls = [0]\n"
+        "    def get_obj():\n"
+        "        calls[0] = calls[0] + 1\n"
+        "        return struct(f = \"x\")\n"
+        "    if True: get_obj().f *= 100000000\n"
+        "    return calls[0]\n"
+        "def dot_imul_eval_once():\n"
+        "    def get_obj():\n"
+        "        trace_emit(\"dot_call\", {})\n"
+        "        return struct(f = 3)\n"
+        "    get_obj().f *= 3\n";
     {
         const auto rep = host.load_modules({ModuleSource{"sem_c2.star", sem_src}}, lim);
         if (!rep.ok) {
@@ -838,6 +850,15 @@ def math_and_syntax():
             std::fprintf(stderr, "C2 FAIL: fstring_bomb escaped heap guard!\n");
         }
         CHECK(!fs_res.ok && fs_res.error.find("heap limit") != std::string::npos);
+        const auto dot_bomb = host.call("sem_c2.star", "dot_imul_bomb", "[]", lim);
+        if (dot_bomb.ok) {
+            std::fprintf(stderr, "C2 FAIL: dot_imul_bomb escaped heap guard!\n");
+        }
+        CHECK(!dot_bomb.ok && dot_bomb.error.find("heap limit") != std::string::npos);
+        const size_t before_traces = caps.trace_records().size();
+        const auto dot_once = host.call("sem_c2.star", "dot_imul_eval_once", "[]", lim);
+        CHECK(!dot_once.ok);
+        CHECK(caps.trace_records().size() == before_traces + 1u);
     }
 
     std::printf("[PASS] test_heap_limit_no_overshoot_or_oom_abort\n");

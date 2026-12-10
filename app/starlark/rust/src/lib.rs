@@ -834,6 +834,18 @@ fn register_mul_guard(globals: &mut GlobalsBuilder) {
         container.set_at(key, next)?;
         Ok(NoneType)
     }
+
+    fn nexus_checked_imul_attr<'v>(
+        obj: Value<'v>,
+        field: &str,
+        rhs: Value<'v>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> starlark::Result<NoneType> {
+        let old = obj.get_attr_error(field, eval.heap())?;
+        let next = checked_mul_impl(old, rhs, eval)?;
+        obj.set_attr(field, next)?;
+        Ok(NoneType)
+    }
 }
 
 fn collect_imul_edits(
@@ -872,6 +884,22 @@ fn collect_imul_edits(
                                 "nexus_checked_imul_index({}, {}, ({}))",
                                 &src[as_..ae],
                                 &src[is_..ie],
+                                rhs_src
+                            ),
+                        ));
+                    }
+                }
+                AssignTargetP::Dot(obj, field) => {
+                    let os_ = obj.span.begin().get() as usize;
+                    let oe = obj.span.end().get() as usize;
+                    if oe <= src.len() {
+                        edits.push((
+                            start,
+                            end,
+                            format!(
+                                "nexus_checked_imul_attr({}, {:?}, ({}))",
+                                &src[os_..oe],
+                                field.node.as_str(),
                                 rhs_src
                             ),
                         ));
