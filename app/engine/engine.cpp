@@ -998,6 +998,9 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     auto dispatch = [&]() -> std::string {
     namespace jl = nexus::starlark::detail;
+    auto scrub_escape = [&](std::string_view raw) -> std::string {
+        return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
+    };
     if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
         return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
                "' is unusable (failed vault load at startup)\"}";
@@ -1025,7 +1028,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
                 pump_sync();
                 if (!call_res.ok) {
                     return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
-                           jl::json_escape(call_res.error) + "}}";
+                           scrub_escape(call_res.error) + "}}";
                 }
                 return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + call_res.result_json + "}";
             }
@@ -1061,7 +1064,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
         const auto res = starlark_->call(mod, fn, fargs);
         pump_sync();
         if (!res.ok) {
-            return "{\"ok\":false,\"error\":" + jl::json_escape(res.error) + "}";
+            return "{\"ok\":false,\"error\":" + scrub_escape(res.error) + "}";
         }
         return "{\"ok\":true,\"result\":" + res.result_json + "}";
     }
@@ -1075,17 +1078,17 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
         const auto rcpt = bus_->send(sreq);
         pump_sync();
         if (!rcpt.status.ok) {
-            return "{\"ok\":false,\"error\":" + jl::json_escape(rcpt.status.message) + "}";
+            return "{\"ok\":false,\"error\":" + scrub_escape(rcpt.status.message) + "}";
         }
-        return "{\"ok\":true,\"message_id\":" + jl::json_escape(rcpt.message_id) +
+        return "{\"ok\":true,\"message_id\":" + scrub_escape(rcpt.message_id) +
                ",\"seq\":" + std::to_string(rcpt.seq) + "}";
     }
 
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
-        return "{\"ok\":true,\"who\":" + jl::json_escape(bus_->who()) +
-               ",\"delivery\":" + jl::json_escape(st) + "}";
+        return "{\"ok\":true,\"who\":" + scrub_escape(bus_->who()) +
+               ",\"delivery\":" + scrub_escape(st) + "}";
     }
 
     if (op == "store.put") {
@@ -1097,7 +1100,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
             return tx.put(kind, key, str_to_bytes(val));
         }, &seq);
         pump_sync();
-        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + jl::json_escape(st.message()) + "}";
+        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + scrub_escape(st.message()) + "}";
         return "{\"ok\":true,\"seq\":" + std::to_string(seq) + "}";
     }
 
@@ -1109,7 +1112,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
             return "{\"ok\":true,\"found\":false}";
         }
         return "{\"ok\":true,\"found\":true,\"version\":" + std::to_string(rec.version) +
-               ",\"value\":" + jl::json_escape(bytes_to_str(rec.value)) + "}";
+               ",\"value\":" + scrub_escape(bytes_to_str(rec.value)) + "}";
     }
 
     if (op == "cursor.set_working") {
