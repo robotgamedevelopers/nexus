@@ -1040,6 +1040,68 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
         CHECK(s->get("bus_state", "primary")->value.size() == blob.size());
         CHECK(s->close().is_ok());
     }
+
+    // 3. History trim dropping ALL entries into floor_records_ (e.g. a single tx exceeding max_history_bytes
+    //    or max_history_entries == 0): floor MUST stay <= seq() and get_at(seq()) MUST answer from floor_records_.
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.max_history_bytes = 64; // smaller than the 128-byte value below -> entire tx trims into floor_records_
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "h5_all_trimmed", opts, s).is_ok());
+        const Bytes val1(128, static_cast<std::uint8_t>('X'));
+        const Bytes val2(128, static_cast<std::uint8_t>('Y'));
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "a", val1); }).is_ok());
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "a", val2); }).is_ok());
+        CHECK(s->seq() == 2);
+        if (s->history_floor_seq() > s->seq()) {
+            std::fprintf(stderr, "H5 floor %llu exceeded seq %llu!\n",
+                         static_cast<unsigned long long>(s->history_floor_seq()),
+                         static_cast<unsigned long long>(s->seq()));
+        }
+        CHECK(s->history_floor_seq() <= s->seq());
+        std::optional<Record> rec;
+        Status st = s->get_at("k", "a", s->seq(), rec);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "H5 get_at(seq=%llu) failed: %s\n",
+                         static_cast<unsigned long long>(s->seq()), st.message().c_str());
+        }
+        CHECK(st.is_ok());
+        CHECK(rec.has_value() && rec->value == val2);
+        CHECK(s->close().is_ok());
+    }
+
+    // 4. Slow poll_watches watcher behind history_floor_seq_ MUST receive an explicit truncation/resync signal
+    //    (never silently skip trimmed transactions).
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.max_history_entries = 10000;
+        opts.max_history_bytes = 256; // trims older 128-byte transactions
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "h5_slow_watch", opts, s).is_ok());
+        for (int i = 1; i <= 6; ++i) {
+            const Bytes val(128, static_cast<std::uint8_t>('A' + i));
+            CHECK(s->transact([&](Transaction& tx) { return tx.put("k", "w", val); }).is_ok());
+        }
+        CHECK(s->history_floor_seq() > 1);
+        bool truncated = false;
+        (void)s->poll_watches(0, WatchFilter{}, &truncated);
+        CHECK(truncated);
+        std::vector<WatchEvent> evs;
+        Status pst = s->poll_watches_checked(0, evs);
+        CHECK(pst.code() == Status::Code::NotFound);
+        CHECK(pst.message().find("resync") != std::string::npos);
+
+        // A caught-up watcher at seq() is NOT truncated.
+        truncated = true;
+        evs = s->poll_watches(s->seq(), WatchFilter{}, &truncated);
+        CHECK(!truncated && evs.empty());
+        CHECK(s->poll_watches_checked(s->seq(), evs).is_ok() && evs.empty());
+        CHECK(s->close().is_ok());
+    }
     std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
 }
 

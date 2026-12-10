@@ -500,9 +500,19 @@ Status Store::get_at(const std::string& kind, const std::string& key, std::uint6
     return Status::ok();
 }
 
-std::vector<WatchEvent> Store::poll_watches(std::uint64_t after_tx_seq, const WatchFilter& filter) const {
+std::vector<WatchEvent> Store::poll_watches(std::uint64_t after_tx_seq, const WatchFilter& filter,
+                                            bool* out_truncated) const {
     std::lock_guard<std::mutex> g(mu_);
+    const bool truncated =
+        (history_floor_seq_ > 0) &&
+        (history_.empty() ? (after_tx_seq < seq_) : (after_tx_seq + 1 < history_floor_seq_));
+    if (out_truncated != nullptr) {
+        *out_truncated = truncated;
+    }
     std::vector<WatchEvent> out;
+    if (truncated) {
+        return out;
+    }
     for (const auto& h : history_) {
         if (h.tx_seq <= after_tx_seq) continue;
         WatchEvent e{h.tx_seq, h.op, h.kind, h.key, h.record_version, h.schema, h.value};
@@ -511,6 +521,17 @@ std::vector<WatchEvent> Store::poll_watches(std::uint64_t after_tx_seq, const Wa
         }
     }
     return out;
+}
+
+Status Store::poll_watches_checked(std::uint64_t after_tx_seq, std::vector<WatchEvent>& out,
+                                   const WatchFilter& filter) const {
+    bool truncated = false;
+    out = poll_watches(after_tx_seq, filter, &truncated);
+    if (truncated) {
+        return Status::not_found("history truncated before seq " + std::to_string(history_floor_seq()) +
+                                 "; resync from get()");
+    }
+    return Status::ok();
 }
 
 WatcherId Store::watch(WatchFilter filter, WatchCallback cb) {
@@ -805,7 +826,7 @@ void Store::trim_history_unlocked() {
     };
     if (opts_.max_history_entries == 0 || opts_.max_history_bytes == 0) {
         for (const auto& h : history_) fold_into_floor(h);
-        history_floor_seq_ = seq_ + 1;
+        history_floor_seq_ = seq_;
         history_.clear();
         return;
     }
@@ -826,13 +847,17 @@ void Store::trim_history_unlocked() {
     if (cut == 0) {
         return;
     }
-    // Advance past any partial transaction boundary so `history_floor_seq_` aligns cleanly to whole tx_seqs.
+    // Whole-transaction drop rule: advance `cut` past any remaining mutations from `split_tx` (including records
+    // that would individually fit inside the budget) so `floor_records_` and `history_floor_seq_` always align
+    // cleanly to whole committed transactions. Clamp `history_floor_seq_` to `<= seq_` so even when every entry
+    // is folded into `floor_records_`, `get_at(seq_)` still answers cleanly from `floor_records_`.
     const std::uint64_t split_tx = history_[cut - 1].tx_seq;
     while (cut < history_.size() && history_[cut].tx_seq == split_tx) {
         ++cut;
     }
     for (std::size_t i = 0; i < cut; ++i) fold_into_floor(history_[i]);
-    history_floor_seq_ = history_[cut - 1].tx_seq + 1;
+    const std::uint64_t folded_tx = history_[cut - 1].tx_seq;
+    history_floor_seq_ = (cut < history_.size()) ? (folded_tx + 1) : std::min(folded_tx, seq_);
     history_.erase(history_.begin(), history_.begin() + static_cast<std::ptrdiff_t>(cut));
 }
 
