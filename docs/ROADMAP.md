@@ -27,7 +27,7 @@ possible in Starlark.
 | (b) security identity/id-children: children walled, agent socket and credential helpers stripped (A5) | ❌ |
 | (b) security identity/id-studio-seat: a seat survives reboots and key changes, or fails loudly naming the fix (A3) | ❌ |
 | (b) security identity2/id-main-seat: the main session is the admin seat and is not walled; every child is, decided by nexus (A4, A5) | ❌ |
-| (b) security identity2/id-remote-exec: remote exec built into nexus, the server holding the credential, by policy, audited (A7) | ❌ |
+| (b) security identity2/id-remote-exec: remote exec built into nexus, the server holding the credential, by policy, audited (A7); its first piece, the fleet walk, is open v1 PR #1220 | ❌ |
 | (b) security fleet-workers/fw-wall: every worker on a bench walled to its own work dir and tmp (A5, A12) | ❌ |
 | (b) security fleet-workers/fw-user: a unix user per worker on each bench (A4, A12) | ❌ |
 | (b) security fleet-workers/fw-no-keys: no long-lived keys on benches; git, GitHub and ssh through the broker (A7) | ❌ |
@@ -74,7 +74,7 @@ possible in Starlark.
 | (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ❌ |
 | (d) v1.0.45 parity: nexus_ssh runs an operator-approved process with one named vault secret on any registered fleet member (A3, A7) | ❌ |
 | (d) v1.0.46 and v1.0.49 parity: Antigravity account sentences are a usage limit, and Codex's revoked network permission is its own cause (A8) | ❌ |
-| (d) v1.0.47 parity: person corrections keep their order across turn boundaries, and no delivery notice is drawn before late reply text, v1 having removed it at Glenn's word (A8, A11; UI R265) (v1 #1131, #1154) | ❌ |
+| (d) v1.0.47 parity: person corrections keep their order across turn boundaries, and no delivery notice is drawn before late reply text, v1 having removed it at Glenn's word (A8, A11; UI R265) (v1 #1131, #1154; the person's newest message never answered a turn late is open v1 PR #1127) | ❌ |
 | (d) v1.0.48 parity: API key saves trim clipboard padding, other secrets keep their bytes (A3, A11; UI R266) | ❌ |
 | (d) v1.0.49 parity: drivers and fleet jobs get a 262144 open-file budget within the host limits (A5, A7, A8) | ❌ |
 | (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
@@ -129,6 +129,9 @@ possible in Starlark.
 | (d) A walled AI's directory-limit refusal says where its tools may write, that its shell writes its own TMPDIR and never /tmp, and how the person or admin grants another directory (v1 #1017) | ❌ |
 | (d) A deploy installs and restarts the window onto the new app, waiting out a sign-in in flight, before it applies the new window settings, so an old window never refuses them halfway (v1 #1042) | ❌ |
 | (d) Client hardening: secret fields use a no-learning password input on Android, the vault closes on link loss and on the lock screen, web links with control or quote bytes are refused, and the watch relay bounds Content-Length at 1 MiB and refuses cross-origin requests (v1 #1064) | ❌ |
+| (c) nexus_agent: child agents with an explicit harness, model and effort, run on a fleet bench under real isolation and containment (A5, A7, A12) (open v1 PR #1218, held) | ❌ |
+| (d) The behaviours guard: a person-visible behaviour changes only by the owner's word, each one a row held by a marked test, and CI refuses a change without an Owner line in the pull request (A13; docs/ui-spec/appendix-rulings.md) (open v1 PR #1227) | ❌ |
+| (d) The UI specification (docs/ui-spec.md and docs/ui-spec/) kept level with the live build and the owner's rulings: the contract the Starlark UI library keeps (A11, S3) (open v1 PR #1018, its first edition) | ❌ |
 | (e) One thing, not repeated: one TLA+ walk harness: rng, arguments and trace writer shared by every walk (A13) | ❌ |
 | (e) One thing, not repeated: one window test rig for every offscreen window test (A11) | ❌ |
 | (e) One thing, not repeated: one Apple notification centre for macOS and iOS, one click queue for every platform (core L1 platform) | ❌ |
@@ -179,7 +182,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
 | Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
 | v2 driver orphan sweep on startup: sweep orphaned v2 driver child processes left behind after an unclean server exit, checking OS process start time, Linux /proc/<pid>/environ markers, and process group id (pgid) before signalling (fable-whole.md H20, matching v1 PR #1267) | ❌ |
-| Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark | ❌ |
+| Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark (the launcher in C++ is open v1 PR #605) | ❌ |
 | Fold: nexus-claude-auth (Python) into a verb of the one program | ❌ |
 | Fold: nexus-policy (the Rust CLI over the Starlark engine) into a verb; the engine stays | ❌ |
 | Fold: nexus-sprint (Go, tools/sprint) into a verb | ❌ |
@@ -674,7 +677,7 @@ Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everyth
 | 17. The RPC driver ported to a native verb, removing the Python runtime | ❌ |
 | 18. Remove Node: the Claude driver becomes a native verb that drives the claude CLI over its own stream-json protocol, with no Agent SDK and no Node runtime; tables and text in Starlark | ❌ |
 | 19. nexus_policy.py, nova_steer.py and ai_identity.py ported to Starlark | ❌ |
-| 20. The client UI behaviour still in C++ sized and moved | ❌ |
+| 20. The client UI behaviour still in C++ sized and moved (the size is drafted in open v1 PR #1226) | ❌ |
 | 21. Linux and Windows ship the same single binary, and server hosts get only it | ❌ |
 | 22. Dead code removal and clean-up passes, area by area, after each move lands | ❌ |
 | No package manager's library at run time: mosh's one protobuf message (Instruction) written by nexus, byte for byte protobuf's wire format, so protobuf and abseil leave the build on every platform; Nexus.app loaded 80 Homebrew dylibs, so a brew upgrade could stop a running nexus; CI refuses a build that loads a library outside the system's | ✅ |
@@ -727,9 +730,9 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md) | ✅ |
 | Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ✅ |
 | Timers: wakes that repeat, every 5m to 30d with a key, on their cadence, missed times one delivery | ✅ |
-| Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) | ❌ |
-| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status | ❌ |
-| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud | ❌ |
+| Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) (open v1 PR #929) | ❌ |
+| Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status (open v1 PR #929) | ❌ |
+| The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud (open v1 PR #929) | ❌ |
 | Every AI, on any harness and any nexus, reads the source of the build that is running it, read-only and without leaving its wall, with the build hash; and a map of that code written for any AI (the owner, 2026-12-01; PRs 594, 589, 586) | ✅ |
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
