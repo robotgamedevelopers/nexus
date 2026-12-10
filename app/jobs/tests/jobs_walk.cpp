@@ -324,6 +324,7 @@ private:
 
 struct WalkDiskSet {
     fs::path dir;
+    WallEnforcer* wall = nullptr;
     std::unique_ptr<FileAuditSink> audit_sink;
     std::unique_ptr<AuditLog> audit;
     std::unique_ptr<DiskJobStore> job_store;
@@ -352,7 +353,7 @@ struct WalkDiskSet {
         timers = std::make_unique<TimerWheel>(clock, *audit, timer_store.get());
         ledger = std::make_unique<OwnedLedger>(clock, *audit, owned_store.get());
         reserve = std::make_unique<ReservePool>(clock, *audit, reserve_store.get(), &caps);
-        jobs = std::make_unique<JobManager>(held, clock, *audit, job_store.get(), &caps, nullptr, nullptr);
+        jobs = std::make_unique<JobManager>(held, clock, *audit, job_store.get(), &caps, wall, nullptr);
     }
 };
 
@@ -454,6 +455,20 @@ struct WalkEnv {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "wall-wrap") {
+        nexus::core::platform::SpawnOptions so;
+        for (int i = 2; i < argc; ++i) so.argv.push_back(argv[i]);
+        so.inherit_environment = true;
+        for (int fd : {0, 1, 2}) {
+            auto h = nexus::core::platform::standard_handle(fd);
+            if (h != nexus::core::platform::invalid_handle) so.handles.push_back({fd, h});
+        }
+        nexus::core::platform::Process proc;
+        if (!nexus::core::platform::Process::spawn(so, proc).ok()) return 127;
+        nexus::core::platform::ExitStatus es;
+        if (!proc.wait(es).ok()) return 126;
+        return es.signaled ? 125 : es.code;
+    }
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
 
@@ -467,6 +482,29 @@ int main(int argc, char** argv) {
     nexus::core::held::Epoch held_ep = 0;
     if (!env.held.open().ok() || !env.held.begin_app(held_ep).ok()) return 1;
 
+    class WalkWallEnforcer final : public WallEnforcer {
+    public:
+        explicit WalkWallEnforcer(std::string self_path) : self_path_(std::move(self_path)) {}
+        Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+            if (spec.profile_id.empty()) {
+                return Status{Code::invalid, 0, "empty wall profile"};
+            }
+            req.environment.push_back("NEXUS_WALK_WALL=" + spec.profile_id);
+#if !defined(_WIN32)
+            std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALK_WALL=" + spec.profile_id};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
+#else
+            std::vector<std::string> wrapped = {self_path_, "wall-wrap"};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
+#endif
+            return Status{};
+        }
+    private:
+        std::string self_path_;
+    };
+    WalkWallEnforcer walk_wall(env.self);
     // Fresh per-run disk directory so every EngineStopCrash -> EngineStart genuinely destroys
     // in-memory stores and reloads all state from disk.
     const fs::path walk_dir = fs::temp_directory_path() / ("nexus-jobs-walk-" + std::to_string(args.seed));
@@ -495,6 +533,7 @@ int main(int argc, char** argv) {
 
     disk::WalkDiskSet ds;
     ds.dir = walk_dir;
+    ds.wall = &walk_wall;
     ds.reopen(env.held, env.clock, env.caps);
     if (!ds.reserve->load().ok()) return 1;
 

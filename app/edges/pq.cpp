@@ -1,6 +1,13 @@
 #include "edges/edges.h"
+#include "common/pem_scan.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
+#if !defined(_WIN32)
+#include <cerrno>
+#include <poll.h>
+#endif
 #include <cctype>
 #include <cstring>
 
@@ -169,8 +176,17 @@ std::string Redactor::redact(const std::string& input) const {
         out.replace(pos, end - pos, "Bearer [REDACTED]");
         pos += 17;
     }
-    if (out.find("-----BEGIN ") != std::string::npos && out.find("PRIVATE KEY-----") != std::string::npos) {
-        replace_all(out, "PRIVATE KEY-----", "[REDACTED_KEY]-----");
+    pos = 0;
+    constexpr std::string_view kPemRepl = "[REDACTED:PEM_KEY]";
+    while ((pos = out.find("-----BEGIN ", pos)) != std::string::npos) {
+        bool closed = false;
+        const std::size_t n = pem_scan::scan_pem_span(out, pos, closed);
+        if (n > 0) {
+            out.replace(pos, n, kPemRepl);
+            pos += kPemRepl.size();
+        } else {
+            pos += 11;
+        }
     }
     return out;
 }
@@ -179,7 +195,7 @@ bool Redactor::contains_secret_shape(const std::string& input) {
     for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
         if (input.find(pfx) != std::string::npos) return true;
     }
-    if (input.find("PRIVATE KEY-----") != std::string::npos) return true;
+    if (pem_scan::contains_private_key_marker(input)) return true;
     return false;
 }
 
@@ -283,30 +299,132 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
     if (!s.ok()) return s;
     out.job_id = rec.id;
 
-    // Drain stdout and stderr pipes deterministically via core::platform::read_some (blocks until pipe closes, zero sleeps).
+    // Drain stdout and stderr pipes simultaneously inside the deadline loop using non-blocking
+    // reads + bounded poll so neither a hanging child nor a large stderr burst can deadlock or
+    // overshoot deadline_seconds.
     auto handles = jobs.lent_handles(rec.id);
+    std::vector<bool> open(handles.size(), false);
     for (std::size_t idx = 1; idx < handles.size(); ++idx) {
-        char buf[2048];
-        std::size_t got = 0;
-        while (core::platform::read_some(*handles[idx], buf, sizeof buf, got).ok() && got > 0) {
-            (void)jobs.append_log(rec.id, std::string(buf, got));
-        }
+        open[idx] = (handles[idx] != nullptr && handles[idx]->valid());
     }
 
     const std::int64_t start = clock.now_seconds();
+    const auto steady_start = std::chrono::steady_clock::now();
+    const auto wall_deadline =
+        deadline_seconds > 0 ? (steady_start + std::chrono::seconds(deadline_seconds))
+                             : std::chrono::steady_clock::time_point::max();
+
+    auto deadline_expired = [&]() -> bool {
+        if (deadline_seconds <= 0) {
+            return false;
+        }
+        if ((clock.now_seconds() - start) >= deadline_seconds) {
+            return true;
+        }
+        return std::chrono::steady_clock::now() >= wall_deadline;
+    };
+
+    char buf[4096];
     while (rec.state == JobState::running) {
-        if (deadline_seconds > 0 && (clock.now_seconds() - start) >= deadline_seconds) {
+        if (deadline_expired()) {
             out.timed_out = true;
             JobRecord canceled;
             Status cs = jobs.cancel(rec.id, canceled);
-            if (!cs.ok()) return cs;
+            if (!cs.ok()) {
+                return cs;
+            }
             rec = canceled;
             break;
         }
+
+        bool any_progress = false;
+        for (int round = 0; round < 16; ++round) {
+            bool round_progress = false;
+            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
+                if (!open[idx]) {
+                    continue;
+                }
+                std::size_t got = 0;
+                const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, 0, got);
+                if (rs.ok() && got > 0) {
+                    (void)jobs.append_log(rec.id, std::string(buf, got));
+                    round_progress = true;
+                    any_progress = true;
+                } else if (rs.ok() && got == 0) {
+                    open[idx] = false;
+                } else if (rs.code != Code::busy) {
+                    open[idx] = false;
+                }
+            }
+            if (!round_progress || deadline_expired()) {
+                break;
+            }
+        }
+
         Status ps = jobs.poll(rec.id, rec);
-        if (!ps.ok()) return ps;
+        if (!ps.ok()) {
+            return ps;
+        }
+        if (rec.state != JobState::running) {
+            break;
+        }
+        if (deadline_expired()) {
+            continue;
+        }
+
+        if (!any_progress) {
+            int wait_ms = 10;
+            if (deadline_seconds > 0) {
+                const auto now_s = std::chrono::steady_clock::now();
+                const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(wall_deadline - now_s).count();
+                if (rem <= 0) {
+                    continue;
+                }
+                wait_ms = static_cast<int>(std::min<long long>(rem, 20));
+                if (wait_ms < 1) {
+                    wait_ms = 1;
+                }
+            }
+#if !defined(_WIN32)
+            std::vector<struct pollfd> pfds;
+            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
+                if (open[idx]) {
+                    struct pollfd pfd{};
+                    pfd.fd = static_cast<int>(handles[idx]->get());
+                    pfd.events = POLLIN;
+                    pfds.push_back(pfd);
+                }
+            }
+            if (!pfds.empty()) {
+                (void)::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), wait_ms);
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+            }
+#else
+            bool waited = false;
+            for (std::size_t idx = 1; idx < handles.size(); ++idx) {
+                if (open[idx]) {
+                    std::size_t got = 0;
+                    const Status rs = core::platform::read_some_timeout(*handles[idx], buf, sizeof buf, wait_ms, got);
+                    if (rs.ok() && got > 0) {
+                        (void)jobs.append_log(rec.id, std::string(buf, got));
+                    } else if (rs.ok() && got == 0) {
+                        open[idx] = false;
+                    } else if (rs.code != Code::busy) {
+                        open[idx] = false;
+                    }
+                    waited = true;
+                    break;
+                }
+            }
+            if (!waited) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));
+            }
+#endif
+        }
     }
 
+    out.truncated = rec.log_truncated;
     const std::string raw = jobs.tail_log(rec.id);
     out.output = redactor != nullptr ? redactor->redact(raw) : raw;
     if (rec.has_exit_status) {

@@ -43,8 +43,20 @@ int main(int argc, char** argv) {
 
     // --- Boot 1: write all 6 persisted state categories through live production APIs ---
     {
+    struct TestWallEnforcer final : public jobs::WallEnforcer {
+        jobs::Status wrap(const jobs::WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+            if (spec.profile_id.empty()) return jobs::Status{nexus::core::platform::Code::invalid, 0, "empty"};
+#if !defined(_WIN32)
+            std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALL_PROFILE=" + spec.profile_id};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
+#endif
+            return jobs::Status{};
+        }
+    } test_wall;
         engine::EngineConfig cfg;
         cfg.state_dir = dir;
+        cfg.jobs_wall = &test_wall;
         engine::UnifiedServerEngine eng(cfg);
         CHECK(eng.open().ok());
 

@@ -62,6 +62,15 @@ public:
             return Status{Code::invalid, 0, "wall refused profile deny-me"};
         }
         req.environment.push_back("NEXUS_TEST_WALL_PROFILE=" + spec.profile_id);
+#if !defined(_WIN32)
+        std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALL_MARKER=" + spec.profile_id};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+#else
+        std::vector<std::string> wrapped = {self, "wall-wrap"};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
+#endif
         return Status{};
     }
 };
@@ -87,6 +96,28 @@ std::string read_line_h(const Handle& h) {
 int run_jobs_helper(int argc, char** argv) {
     if (argc < 2) return -1;
     const std::string mode = argv[1];
+    if (mode == "wall-wrap" && argc >= 3) {
+        nexus::core::platform::SpawnOptions so;
+        for (int i = 2; i < argc; ++i) so.argv.push_back(argv[i]);
+        so.inherit_environment = true;
+        for (int fd : {0, 1, 2}) {
+            auto h = nexus::core::platform::standard_handle(fd);
+            if (h != nexus::core::platform::invalid_handle) so.handles.push_back({fd, h});
+        }
+        nexus::core::platform::Process proc;
+        if (!nexus::core::platform::Process::spawn(so, proc).ok()) return 127;
+        ExitStatus es;
+        if (!proc.wait(es).ok()) return 126;
+        return es.signaled ? 125 : es.code;
+    }
+    if (mode == "job-big-stdout") {
+        const std::string chunk(1024, 'A');
+        for (int i = 0; i < 128; ++i) {
+            (void)std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+        }
+        std::fflush(stdout);
+        return 0;
+    }
     if (mode == "job-echo") {
         std::setvbuf(stdin, nullptr, _IONBF, 0);
         std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -176,6 +207,78 @@ void walled_job_runner_and_swap_adoption() {
         denied.wall.admin_unwalled = false;
         denied.wall.profile_id = "deny-me";
         CHECK_REFUSED(mgr.submit(denied, bad_out), Code::invalid);
+
+        // Missing WallEnforcer (e.g. engine passing nullptr) MUST fail closed for non-admin jobs
+        // even when profile_id is non-empty (fable-whole.md C12).
+        {
+            MemoryJobStore no_wall_store;
+            JobManager mgr_no_wall(held, clock, audit, &no_wall_store, &caps, nullptr, nullptr);
+            JobSpec any_profile;
+            any_profile.principal = "worker-ai";
+            any_profile.name = "no-enforcer";
+            any_profile.argv = {self, "child", "exit", "0"};
+            any_profile.wall.profile_id = "any-string-at-all";
+            JobRecord nw_out;
+            const std::size_t audits_before = sink.all().size();
+            CHECK_REFUSED(mgr_no_wall.submit(any_profile, nw_out), Code::invalid);
+            CHECK(sink.all().size() > audits_before);
+            CHECK(sink.all().back().kind == AuditKind::capability_refused);
+            CHECK(sink.all().back().subject == "wall.enforcer");
+        }
+
+        // No-op WallEnforcer that leaves argv unchanged MUST be refused (identity passthrough).
+        {
+            class NoopWallEnforcer final : public WallEnforcer {
+            public:
+                Status wrap(const WallSpec&, nexus::core::held::SpawnRequest&) override {
+                    return Status{};
+                }
+            };
+            NoopWallEnforcer noop_wall;
+            MemoryJobStore noop_store;
+            JobManager mgr_noop(held, clock, audit, &noop_store, &caps, &noop_wall, nullptr);
+            JobSpec passthrough;
+            passthrough.principal = "worker-ai";
+            passthrough.name = "noop-wall";
+            passthrough.argv = {self, "child", "exit", "0"};
+            passthrough.wall.profile_id = "ai-sandbox";
+            JobRecord noop_out;
+            const std::size_t audits_before = sink.all().size();
+            CHECK_REFUSED(mgr_noop.submit(passthrough, noop_out), Code::invalid);
+            CHECK(sink.all().size() > audits_before);
+            CHECK(sink.all().back().kind == AuditKind::capability_refused);
+            CHECK(sink.all().back().subject == "wall.wrap");
+        }
+
+        // Output exceeding max_drain_bytes MUST set log_truncated, append a marker, and audit.
+        {
+            TagWallEnforcer big_wall;
+            MemoryJobStore big_store;
+            JobManager mgr_big(held, clock, audit, &big_store, &caps, &big_wall, nullptr);
+            JobSpec big;
+            big.principal = "worker-ai";
+            big.name = "big-stdout";
+            big.argv = {self, "job-big-stdout"};
+            big.wall.profile_id = "ai-sandbox";
+            big.log_capacity_bytes = 4096;
+            big.max_drain_bytes = 2048;
+            JobRecord big_rec;
+            CHECK_OK(mgr_big.submit(big, big_rec));
+            while (big_rec.state == JobState::running) {
+                CHECK_OK(mgr_big.poll(big_rec.id, big_rec));
+            }
+            CHECK(big_rec.state == JobState::exited);
+            CHECK(big_rec.log_truncated);
+            const std::string tail = mgr_big.tail_log(big_rec.id);
+            CHECK(tail.find("[nexus: log truncated]") != std::string::npos);
+            bool saw_trunc_audit = false;
+            for (const AuditRecord& ar : sink.all()) {
+                if (ar.subject == "job-" + std::to_string(big_rec.id) && ar.outcome == "log_truncated") {
+                    saw_trunc_audit = true;
+                }
+            }
+            CHECK(saw_trunc_audit);
+        }
 
         // Valid walled non-admin job: long-running interactive echo surviving swap!
         JobSpec s1;
@@ -303,7 +406,8 @@ void submit_writes_starting_row_before_spawn() {
         }
     } spy;
 
-    JobManager mgr(held, clock, audit, &spy);
+    TagWallEnforcer spy_wall;
+    JobManager mgr(held, clock, audit, &spy, nullptr, &spy_wall);
     JobSpec spec;
     spec.principal = "emma";
     spec.name = "write-first-job";

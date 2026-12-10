@@ -250,6 +250,7 @@ struct JobSpec {
     std::string directory;
     WallSpec wall;
     std::size_t log_capacity_bytes = 65536;
+    std::size_t max_drain_bytes = 16u * 1024u * 1024u;
     std::string log_file_path;
 };
 
@@ -269,6 +270,7 @@ struct JobRecord {
     JobState state = JobState::running;
     bool has_exit_status = false;
     ExitStatus exit_status;
+    bool log_truncated = false;
     std::string log_file_path;
 };
 
@@ -316,6 +318,8 @@ private:
         JobRecord record;
         LogRing ring;
         std::vector<Handle> lent_handles;  // 0=stdin, 1=stdout, 2=stderr
+        std::size_t max_drain_bytes = 16u * 1024u * 1024u;
+        std::size_t bytes_drained = 0;
     };
 
     core::held::Manager& held_;
@@ -332,7 +336,7 @@ private:
     Entry* find(std::uint64_t id);
     const Entry* find(std::uint64_t id) const;
     Status lend_into(Entry& e);
-    void drain_handles(Entry& e);
+    void drain_handles(Entry& e, bool final_drain = true);
     void record_end_line(const Entry& e, EndedOutcome outcome);
 };
 
