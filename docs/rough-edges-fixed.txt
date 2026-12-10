@@ -15,3 +15,8 @@ re-8bb30aec  SSH_AUTH_SOCK and SSH_AGENT_PID are stripped unconditionally from d
 re-26391371  friend notes, who, and nexus_bus_status start detect 0% credits left without fallback usage even before an outOfCredits turn error
 re-282c3b69  friend notes and who report blocked-on-prompt status when an AI waits on an approval, secret, or sign-in prompt
 re-f1cfac82  settle unfinished Muse sub-agents to closed in session.jsonl before session/resume so recoveryPending rows never leak root execution slots across restarts
+re-98c75c88  /stop is the blank slate: the pip goes grey once the stopped turn is done; a held wake, message or declaration keeps no stopped AI blue (#1295)
+re-5627d95c  out of credits at rest shows the grey pip under the out-of-credits card; only a turn that runs shows blue (#1295)
+re-d8dd5c9e  the pip and the waking read one rule, src/sync/stop_rule.h (opensByItself, pendingShowsWork), read by Supervisor::activity and Hub::refresh (#1295)
+re-d52e8105  grey unless something runs: a turn, a sub-agent or background program the harness reports, or a file job keeps the pip blue while stopped or out (#1295)
+re-91ee85d2  a stopped AI stays stopped: its own wakes are cancelled and other AIs' messages are held until the person prompts it (#1295)
