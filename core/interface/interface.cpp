@@ -586,8 +586,11 @@ Status Session::poll_recv_with_timeout(const Handle& connection, Message& out, b
 
     Handle attached;
     if (has_handle_flag) {
-        Status hrs = recv_handle_timeout(connection, attached, handle_timeout_ms);
-        if (hrs.code == Code::busy && handle_timeout_ms == 0) return Status{};
+        // The frame is whole, so its handle is in flight right behind it: it is waited for, even by a poll. (On
+        // Windows the handle's id is a write of its own, and a read given no time could take part of it, leaving the
+        // rest to be read as the next one: "the message carried no handle".)
+        const int wait_ms = handle_timeout_ms != 0 ? handle_timeout_ms : (limits_.io_timeout_ms != 0 ? limits_.io_timeout_ms : 1000);
+        Status hrs = recv_handle_timeout(connection, attached, wait_ms);
         if (!hrs.ok()) { rx_buf_.clear(); phase_.store(Phase::refused, std::memory_order_release); return hrs; }
     }
     rx_buf_.clear(); decoded.handle = std::move(attached);
