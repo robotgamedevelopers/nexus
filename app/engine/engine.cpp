@@ -570,7 +570,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_);
+    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, nullptr, nullptr,
+                                                  nullptr, shared_redactor_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
     (void)owned_ledger_->load();
     edges::GitPolicy git_pol;
