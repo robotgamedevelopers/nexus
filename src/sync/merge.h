@@ -191,10 +191,9 @@ bool isBubble(const SessionEntry& entry);
 std::string summaryPrompt(std::string_view ai, const std::vector<std::string>& labels, const std::string& transcript,
                           std::size_t left);
 // The new session's opening, exactly as specified: "You are <ai>.<new id>. You have now merged into one session, from
-// <ai>.<id>, <ai>.<id>, ..." then the summary; then, after it, background work carried over (`carried`, one line each,
-// already in the AI's ledger) and how the session is named.
+// <ai>.<id>, <ai>.<id>, ..." then the summary; then how the session is named.
 std::string opening(std::string_view ai, SessionId made, const std::vector<std::string>& labels,
-                    const std::string& summary, const std::vector<std::string>& carried = {});
+                    const std::string& summary);
 
 // ---- The state machine (models/Merge.tla) ----
 
