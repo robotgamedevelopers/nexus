@@ -71,7 +71,12 @@ struct SessionSnapshot {
     std::vector<std::string> child_labels;
     std::vector<std::string> child_models;
     std::vector<std::string> child_efforts;
-    std::deque<std::string> queue;
+    struct QueuedPrompt {
+        std::string text;
+        bool is_peer = false;
+        bool is_wake = false;
+    };
+    std::deque<QueuedPrompt> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
     std::uint32_t return_sent_count = 0;
@@ -169,8 +174,8 @@ public:
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
-    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,
-                         bool is_peer);
+    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
+                         bool is_peer = false, std::uint64_t now_ms = 0);
 
     // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
     Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
@@ -254,6 +259,7 @@ private:
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
+    Status drain_queue_internal(Runtime& rt, std::uint64_t now_ms, std::uint64_t* turn_out = nullptr);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     void sync_steer_tracking(Runtime& rt);
@@ -267,6 +273,7 @@ private:
     store::Store& store_;
     ProcessHost& host_;
     std::string server_guid_;
+    std::uint64_t last_now_ms_ = 0;
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
