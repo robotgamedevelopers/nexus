@@ -121,6 +121,20 @@ struct WalkEnv {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "wall-wrap") {
+        nexus::core::platform::SpawnOptions so;
+        for (int i = 2; i < argc; ++i) so.argv.push_back(argv[i]);
+        so.inherit_environment = true;
+        for (int fd : {0, 1, 2}) {
+            auto h = nexus::core::platform::standard_handle(fd);
+            if (h != nexus::core::platform::invalid_handle) so.handles.push_back({fd, h});
+        }
+        nexus::core::platform::Process proc;
+        if (!nexus::core::platform::Process::spawn(so, proc).ok()) return 127;
+        nexus::core::platform::ExitStatus es;
+        if (!proc.wait(es).ok()) return 126;
+        return es.signaled ? 125 : es.code;
+    }
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
 
@@ -154,6 +168,7 @@ int main(int argc, char** argv) {
     OwnedLedger walk_ledger(env.clock, clean_audit, &env.owned_store);
     class WalkWallEnforcer final : public WallEnforcer {
     public:
+        explicit WalkWallEnforcer(std::string self_path) : self_path_(std::move(self_path)) {}
         Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
             if (spec.profile_id.empty()) {
                 return Status{Code::invalid, 0, "empty wall profile"};
@@ -163,11 +178,17 @@ int main(int argc, char** argv) {
             std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_WALK_WALL=" + spec.profile_id};
             wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
             req.argv = std::move(wrapped);
+#else
+            std::vector<std::string> wrapped = {self_path_, "wall-wrap"};
+            wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+            req.argv = std::move(wrapped);
 #endif
             return Status{};
         }
+    private:
+        std::string self_path_;
     };
-    WalkWallEnforcer walk_wall;
+    WalkWallEnforcer walk_wall(env.self);
     auto make_jobs = [&]() {
         return std::make_unique<JobManager>(env.held, env.clock, clean_audit, &env.job_store, &env.caps, &walk_wall, nullptr);
     };

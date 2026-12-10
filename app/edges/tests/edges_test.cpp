@@ -52,6 +52,10 @@ public:
         std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALL=" + spec.profile_id};
         wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
         req.argv = std::move(wrapped);
+#else
+        std::vector<std::string> wrapped = {self_exe, "wall-wrap"};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
 #endif
         return Status{};
     }
@@ -87,6 +91,20 @@ std::string abs_work(const std::string& rel) {
 int run_builtin_helper(int argc, char** argv) {
     if (argc < 2) return -1;
     const std::string mode = argv[1];
+    if (mode == "wall-wrap" && argc >= 3) {
+        nexus::core::platform::SpawnOptions so;
+        for (int i = 2; i < argc; ++i) so.argv.push_back(argv[i]);
+        so.inherit_environment = true;
+        for (int fd : {0, 1, 2}) {
+            auto h = nexus::core::platform::standard_handle(fd);
+            if (h != nexus::core::platform::invalid_handle) so.handles.push_back({fd, h});
+        }
+        nexus::core::platform::Process proc;
+        if (!nexus::core::platform::Process::spawn(so, proc).ok()) return 127;
+        nexus::core::platform::ExitStatus es;
+        if (!proc.wait(es).ok()) return 126;
+        return es.signaled ? 125 : es.code;
+    }
     if (mode == "bench-card-good" || mode == "bench-card-escape") {
         // argv[2] = git binary
         const std::string git_bin = argc > 2 ? argv[2] : "";

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -152,6 +153,7 @@ std::string run_day1_nova_cli_bridge(
     if (!sp.ok()) {
         return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
     }
+    const std::int64_t pgid = proc.pid();
 
     const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
@@ -197,12 +199,23 @@ std::string run_day1_nova_cli_bridge(
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             timed_out = true;
-            (void)proc.kill_group();
-            (void)proc.wait(ex);
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    // Always terminate the whole process group on exit — whether the leader exited
+    // (leaving grandchildren in its group), timed out, or poll() errored.
+    if (proc.running()) {
+        (void)proc.kill_group();
+        (void)proc.wait(ex);
+    }
+#if !defined(_WIN32)
+    if (pgid > 0) {
+        (void)::kill(-static_cast<pid_t>(pgid), SIGKILL);
+    }
+#else
+    (void)pgid;
+#endif
     const bool ok = !timed_out && !ex.signaled && ex.code == 0;
     return "{\"ok\":" + std::string(ok ? "true" : "false") +
            ",\"timed_out\":" + std::string(timed_out ? "true" : "false") +

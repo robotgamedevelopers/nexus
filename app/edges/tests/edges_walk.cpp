@@ -29,6 +29,20 @@ int run_helper(int argc, char** argv) {
     if (argc < 2) return -1;
     const std::string mode = argv[1];
     if (mode == "walk-noop") return 0;
+    if (mode == "wall-wrap" && argc >= 3) {
+        nexus::core::platform::SpawnOptions so;
+        for (int i = 2; i < argc; ++i) so.argv.push_back(argv[i]);
+        so.inherit_environment = true;
+        for (int fd : {0, 1, 2}) {
+            auto h = nexus::core::platform::standard_handle(fd);
+            if (h != nexus::core::platform::invalid_handle) so.handles.push_back({fd, h});
+        }
+        nexus::core::platform::Process proc;
+        if (!nexus::core::platform::Process::spawn(so, proc).ok()) return 127;
+        nexus::core::platform::ExitStatus es;
+        if (!proc.wait(es).ok()) return 126;
+        return es.signaled ? 125 : es.code;
+    }
     return -1;
 }
 
@@ -50,15 +64,22 @@ public:
 
 class PassWallEnforcer final : public WallEnforcer {
 public:
+    explicit PassWallEnforcer(std::string self_path) : self_path_(std::move(self_path)) {}
     Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
         if (spec.profile_id.empty()) return Status{Code::invalid, 0, "empty wall"};
 #if !defined(_WIN32)
         std::vector<std::string> wrapped = {"/usr/bin/env", "NEXUS_EDGE_WALK_WALL=" + spec.profile_id};
         wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
         req.argv = std::move(wrapped);
+#else
+        std::vector<std::string> wrapped = {self_path_, "wall-wrap"};
+        wrapped.insert(wrapped.end(), req.argv.begin(), req.argv.end());
+        req.argv = std::move(wrapped);
 #endif
         return Status{};
     }
+private:
+    std::string self_path_;
 };
 
 class WalkForgeHttp final : public PqHttpsClient {
@@ -199,7 +220,7 @@ int main(int argc, char** argv) {
 
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
-    PassWallEnforcer wall;
+    PassWallEnforcer wall(self_exe);
     nexus::core::held::Manager held;
     if (!held.open().ok()) return 1;
     nexus::core::held::Epoch held_ep = 0;

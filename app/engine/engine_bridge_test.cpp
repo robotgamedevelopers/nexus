@@ -10,7 +10,10 @@
 #include <string>
 
 #if !defined(_WIN32)
+#include <cerrno>
+#include <csignal>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #endif
 
@@ -109,6 +112,43 @@ int main() {
         CHECK(hung.find("\"ok\":false") != std::string::npos);
         CHECK(hung.find("\"timed_out\":true") != std::string::npos);
         CHECK(ms < 2500);
+
+        // 3. Leader exits immediately after spawning a sleeping grandchild in the same process group:
+        //    bridge MUST kill the whole process group on exit so the grandchild does not survive!
+        const fs::path gc_pid_file = root / "grandchild.pid";
+        const fs::path fake_gc_tool = bin_dir / "nova-cairn";
+        {
+            std::ofstream out(fake_gc_tool);
+            out << "#!/bin/sh\n"
+                << "sleep 30 </dev/null >/dev/null 2>&1 &\n"
+                << "echo $! > \"" << gc_pid_file.string() << "\"\n"
+                << "exit 0\n";
+        }
+        ::chmod(fake_gc_tool.c_str(), 0755);
+
+        const std::string gc_resp = eng.handle_rpc(
+            "admin-ai", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":[]})");
+        CHECK(gc_resp.find("\"bridged_tool\":\"nova-cairn\"") != std::string::npos);
+
+        pid_t gc_pid = 0;
+        {
+            std::ifstream in(gc_pid_file);
+            long long raw_pid = 0;
+            if (in >> raw_pid) gc_pid = static_cast<pid_t>(raw_pid);
+        }
+        CHECK(gc_pid > 1);
+        bool gc_dead = false;
+        for (int i = 0; i < 40; ++i) {
+            if (::kill(gc_pid, 0) != 0 && errno == ESRCH) {
+                gc_dead = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!gc_dead && gc_pid > 1) {
+            (void)::kill(gc_pid, SIGKILL);
+        }
+        CHECK(gc_dead);
         eng.close();
     }
 
