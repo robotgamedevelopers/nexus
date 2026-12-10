@@ -338,6 +338,10 @@ add_custom_target(build_unit_core_size ALL
     COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/core_size.cmake
     COMMENT "build_unit_core_size: core's own lines against core/budget.txt"
     VERBATIM)
+add_custom_target(build_unit_core_packing ALL
+    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/core_packing_check.cmake
+    COMMENT "build_unit_core_packing: core's statement-packing ratchet against core_packing_baseline.txt"
+    VERBATIM)
 
 if(NEXUS_CORE_TESTS OR NEXUS_CORE_MODELS)
     enable_testing()
