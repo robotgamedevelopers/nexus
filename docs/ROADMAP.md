@@ -128,6 +128,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | Hard rule (Glenn): nexus 2 ships no Node, TypeScript or Python in the application layer; build_unit_app_inputs refuses any .js, .ts or .py runtime file and any node or python invocation from the start of the application work; on the release gate. Vendor CLIs are external programs and do not count | ✅ |
 | Rewrite the Claude driver (drivers/claude, Node and TypeScript) in C++ in the application server, as part of nexus 2: no Node or TypeScript ships (continues t-mh-claude-no-node) | ❌ |
 | Rewrite the rpc driver (drivers/rpc, Python: Codex, Antigravity, Grok, Muse) as C++ drivers, as part of nexus 2: no Python ships | ❌ |
+| v2 driver orphan sweep on startup: sweep orphaned v2 driver child processes left behind after an unclean server exit, checking OS process start time, Linux /proc/<pid>/environ markers, and process group id (pgid) before signalling (fable-whole.md H20, matching v1 PR #1267) | ❌ |
 | Delete the old Python policy (policy/nexus_policy.py, nova_steer.py, ai_identity.py); what is still needed is C++ or Starlark | ❌ |
 | Fold: nexus-claude-auth (Python) into a verb of the one program | ❌ |
 | Fold: nexus-policy (the Rust CLI over the Starlark engine) into a verb; the engine stays | ❌ |
@@ -155,7 +156,7 @@ scripting layer (Starlark, live). The core's internal layers were settled with G
 | nova-sprint from scratch, as much as possible in Starlark: card machine (S7), run, landing and merge queue (S8), verbs and dashboard (S9), over store transactions over several records (A2), ticks (A6) and git and forge edges (A12); no PostgreSQL or Redis | ✅ |
 | nova services into the application layer: the run service, dashboard and workers as the application server's own services; PostgreSQL and Redis dropped; GitHub runners stay external | ❌ |
 | Scripting layer: Starlark customization and config inside the application hosts, edited live without reloading client or server, under 100 ms from save to screen with a test that fails if slower; a failing edit keeps the last good version and says what is wrong | ❌ |
-| complete | 31% |
+| complete | 30% |
 
 [Source data](roadmap.sexp)
 

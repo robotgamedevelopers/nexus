@@ -2985,6 +2985,106 @@ void test_posix_host_oversized_stdout_line_recovery() {
 #endif
 }
 
+void test_h20_corrupt_session_quarantined_without_bricking_open() {
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/h20", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+
+    {
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", mgr).is_ok());
+        SessionConfig cfg;
+        cfg.session_id = "s-good";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.memory_dir = "/ws";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+    }
+
+    // Plant one undecodable corrupt session record alongside healthy s-good.
+    const std::string bad_bytes = "{{{not json";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-corrupt",
+                      st::Bytes(bad_bytes.begin(), bad_bytes.end()),
+                      st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    std::unique_ptr<DriverSessionManager> reloaded;
+    const Status ost = DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded);
+    CHECK(ost.is_ok());
+    CHECK(reloaded->session("s-good") != nullptr);
+    CHECK(reloaded->session("s-corrupt") == nullptr);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+    CHECK(!reloaded->corrupt_sessions()[0].error.empty());
+
+    // Atomic quarantine: s-corrupt must have moved out of driver_session into driver_session_quarantined.
+    CHECK(!store->get(std::string(DriverSessionManager::kSessionKind), "s-corrupt").has_value());
+    const auto q_recs = store->list("driver_session_quarantined");
+    CHECK(q_recs.size() == 1);
+
+    // Creating a new healthy session with the SAME id "s-corrupt" must NOT clobber the quarantined copy,
+    // and both the healthy session and the quarantined record must survive reopen.
+    {
+        SessionConfig fresh;
+        fresh.session_id = "s-corrupt";
+        fresh.ai_name = "emma";
+        fresh.harness = Harness::Mock;
+        fresh.memory_dir = "/ws";
+        CHECK(reloaded->create_or_update_session(fresh).is_ok());
+    }
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-corrupt") != nullptr);
+    CHECK(reloaded->session("s-corrupt")->config.ai_name == "emma");
+    CHECK(store->list("driver_session_quarantined").size() == 1);
+    CHECK(reloaded->corrupt_sessions().size() == 1);
+    CHECK(reloaded->corrupt_sessions()[0].key == "s-corrupt");
+
+    // Strict decode: {} and JSON objects missing required fields (session_id, ai_name, harness)
+    // or with next_turn == 0 must be rejected and quarantined instead of silently loading default values.
+    // A valid session object that omits next_turn defaults next_turn to 1.
+    const std::string empty_obj = "{}";
+    const std::string missing_ai = R"({"session_id":"s-no-ai","harness":"mock","next_turn":1})";
+    const std::string bad_harness = R"({"session_id":"s-bad-h","ai_name":"emma","harness":"unknown-xyz","next_turn":1})";
+    const std::string bad_turn = R"({"session_id":"s-zero-t","ai_name":"emma","harness":"mock","next_turn":0})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        Status st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-empty-obj",
+                           st::Bytes(empty_obj.begin(), empty_obj.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-no-ai",
+                    st::Bytes(missing_ai.begin(), missing_ai.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        st = tx.put(std::string(DriverSessionManager::kSessionKind), "s-bad-h",
+                    st::Bytes(bad_harness.begin(), bad_harness.end()), st::SchemaVersion{1, 0, 1});
+        if (!st.is_ok()) return st;
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-zero-t",
+                      st::Bytes(bad_turn.begin(), bad_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-empty-obj") == nullptr);
+    CHECK(reloaded->session("s-no-ai") == nullptr);
+    CHECK(reloaded->session("s-bad-h") == nullptr);
+    CHECK(reloaded->session("s-zero-t") == nullptr);
+
+    // Valid session JSON without next_turn loads cleanly with next_turn defaulted to 1.
+    const std::string omit_turn = R"({"session_id":"s-default-turn","ai_name":"emma","harness":"mock"})";
+    CHECK(store->transact([&](st::Transaction& tx) {
+        return tx.put(std::string(DriverSessionManager::kSessionKind), "s-default-turn",
+                      st::Bytes(omit_turn.begin(), omit_turn.end()), st::SchemaVersion{1, 0, 1});
+    }).is_ok());
+    reloaded.reset();
+    CHECK(DriverSessionManager::open(*store, host, "guid-h20", "/home-h20", reloaded).is_ok());
+    CHECK(reloaded->session("s-default-turn") != nullptr);
+    CHECK(reloaded->session("s-default-turn")->next_turn == 1ULL);
+    CHECK(reloaded->corrupt_sessions().size() == 5);
+    CHECK(store->list("driver_session_quarantined").size() == 5);
+    std::printf("  PASS test_h20_corrupt_session_quarantined_without_bricking_open\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -3016,6 +3116,7 @@ int main(int argc, char** argv) {
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
         test_v1_0_44_max_subagents_child_models_and_swap_credits();
         test_stdout_framing_oversized_and_unparseable_preserves_done();
+        test_h20_corrupt_session_quarantined_without_bricking_open();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

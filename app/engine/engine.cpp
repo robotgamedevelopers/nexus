@@ -771,6 +771,21 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    if (!drivers_->corrupt_sessions().empty()) {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        for (const auto& bad : drivers_->corrupt_sessions()) {
+            const std::string safe_key = scrub_str(bad.key);
+            const std::string safe_err = scrub_str(bad.error);
+            std::fprintf(stderr, "nexus engine: quarantined corrupt driver session '%s' (%s)\n",
+                         safe_key.c_str(), safe_err.c_str());
+            if (jobs_audit_) {
+                (void)jobs_audit_->record(jobs::AuditKind::housekeep_step, "engine",
+                                          "driver_session:" + safe_key, "quarantined", safe_err);
+            }
+        }
+    }
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
@@ -1398,9 +1413,39 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
     };
 
     if (op == "engine.status" || op == "starlark.status") {
+        auto scrub_str = [&](std::string_view sv) -> std::string {
+            return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
+        };
+        constexpr std::size_t kMaxListedCorruptSessions = 20;
+        std::string corrupt_arr = "[";
+        std::size_t corrupt_n = 0;
+        if (drivers_) {
+            const auto& cs = drivers_->corrupt_sessions();
+            corrupt_n = cs.size();
+            std::vector<std::size_t> order(cs.size());
+            for (std::size_t i = 0; i < cs.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                if (cs[a].quarantined_at_ms != cs[b].quarantined_at_ms) {
+                    return cs[a].quarantined_at_ms > cs[b].quarantined_at_ms;
+                }
+                return cs[a].quarantined_key > cs[b].quarantined_key;
+            });
+            const std::size_t list_n = std::min(order.size(), kMaxListedCorruptSessions);
+            for (std::size_t i = 0; i < list_n; ++i) {
+                const auto& rec = cs[order[i]];
+                if (i > 0) corrupt_arr += ",";
+                corrupt_arr += "{\"key\":" + jl::json_escape(scrub_str(rec.key)) +
+                               ",\"error\":" + jl::json_escape(scrub_str(rec.error)) +
+                               ",\"quarantined_key\":" + jl::json_escape(scrub_str(rec.quarantined_key)) +
+                               ",\"quarantined_at_ms\":" + std::to_string(rec.quarantined_at_ms) + "}";
+            }
+        }
+        corrupt_arr += "]";
         return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
                ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
-               ",\"starlark_retention\":" + format_starlark_retention() + "}";
+               ",\"starlark_retention\":" + format_starlark_retention() +
+               ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
+               ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }
 
     if (op == "bus.status") {
