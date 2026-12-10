@@ -1,9 +1,10 @@
 # Verifies every vendored directory under VENDOR_ROOT (build-ci-provenance.md L1, L2; fable-whole.md L12):
 #   1. Every subdirectory under VENDOR_ROOT contains a VENDOR.txt.
-#   2. Every VENDOR.txt declares Upstream:, License:, and at least one SHA-256: or File-SHA-256: entry.
-#   3. Every SHA-256: value is strictly 64 lowercase hex characters (rejects truncated/malformed/placeholder hashes).
+#   2. Every VENDOR.txt declares Upstream:, License:, and exhaustive File-SHA-256: entries.
+#   3. Every SHA-256: archive pin (when present) is strictly 64 lowercase hex characters.
 #   4. Every Commit: value (when present) is strictly 40 lowercase hex characters.
-#   5. Every File-SHA-256: <64-hex> <relpath> entry matches the actual on-disk file(SHA256).
+#   5. Every File-SHA-256: <64-hex> <relpath> entry matches the actual on-disk file(SHA256),
+#      and EVERY file on disk under <dir>/ (excluding VENDOR.txt itself) MUST have a File-SHA-256: entry.
 #   6. Every indented vendored file/glob pattern listed in VENDOR.txt matches at least one file on disk.
 #
 # Usage:
@@ -46,6 +47,7 @@ foreach(_dir IN LISTS _dirs)
     set(_has_upstream FALSE)
     set(_has_license FALSE)
     set(_has_hash FALSE)
+    set(_hashed_files "")
 
     foreach(_ln IN LISTS _lines)
         if(_ln MATCHES "^Upstream:[ \t]+(.+)$")
@@ -71,6 +73,7 @@ foreach(_dir IN LISTS _dirs)
             string(STRIP "${CMAKE_MATCH_2}" _frel)
             set(_has_hash TRUE)
             math(EXPR _checked_file_hashes "${_checked_file_hashes} + 1")
+            list(APPEND _hashed_files "${_frel}")
             string(LENGTH "${_fh}" _fhlen)
             if(NOT _fhlen EQUAL 64 OR NOT _fh MATCHES "^[0-9a-f]+$")
                 list(APPEND _errors "${_dir}/VENDOR.txt: malformed File-SHA-256 '${_fh}' for '${_frel}' (len=${_fhlen}, expected 64 lowercase hex chars)")
@@ -88,6 +91,19 @@ foreach(_dir IN LISTS _dirs)
             if(NOT _matched)
                 list(APPEND _errors "${_dir}/VENDOR.txt: listed file/glob '${_glob}' matched nothing under ${_dir}/")
             endif()
+        endif()
+    endforeach()
+
+    # Exhaustive check: every file on disk under _vdir (except VENDOR.txt itself) MUST have a File-SHA-256 entry.
+    file(GLOB_RECURSE _disk_files RELATIVE "${_vdir}" "${_vdir}/*")
+    list(SORT _disk_files)
+    foreach(_df IN LISTS _disk_files)
+        if(_df STREQUAL "VENDOR.txt")
+            continue()
+        endif()
+        list(FIND _hashed_files "${_df}" _fidx)
+        if(_fidx EQUAL -1)
+            list(APPEND _errors "${_dir}/VENDOR.txt: unlisted file '${_df}' has no File-SHA-256 entry")
         endif()
     endforeach()
 

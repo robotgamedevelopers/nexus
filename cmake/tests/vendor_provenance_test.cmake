@@ -1,6 +1,6 @@
 # Verifies build-ci-provenance.md L1, L2 & fable-whole.md L12:
-#   - Real core/vendor/ passes vendor_provenance_check.cmake.
-#   - Planted bad inputs (using made-up vendor names only) are refused loudly.
+#   - Real core/vendor/ passes exhaustive vendor_provenance_check.cmake.
+#   - Planted bad inputs (using made-up vendor names only) are refused loudly, including unlisted extra files.
 # Runs via `cmake -P` (zero compilation, scratch dir cleaned up).
 
 if(NOT DEFINED REPO_ROOT)
@@ -19,7 +19,7 @@ execute_process(
 if(NOT _rc_real EQUAL 0)
     message(FATAL_ERROR "FAIL (real core/vendor): rc=${_rc_real}\n${_out_real}\n${_err_real}")
 endif()
-message(STATUS "PASS (real core/vendor): verified cleanly")
+message(STATUS "PASS (real core/vendor): ${_out_real}")
 
 if(DEFINED ENV{TMPDIR} AND NOT "$ENV{TMPDIR}" STREQUAL "")
     set(_scratch "$ENV{TMPDIR}/nexus-vendor-prov-test")
@@ -94,5 +94,17 @@ file(WRITE "${_c5}/fictional_badglob/VENDOR.txt"
     "\nVendored files:\n  nonexistent_*.c\n")
 _expect_fail("unmatched-listed-glob" "${_c5}" "matched nothing")
 
+# 7. Planted unlisted extra file under a made-up vendor dir (exhaustive File-SHA-256 guard)
+set(_c6 "${_scratch}/c6")
+file(MAKE_DIRECTORY "${_c6}/fictional_unlisted")
+file(WRITE "${_c6}/fictional_unlisted/good.c" "int ok = 1;\n")
+file(WRITE "${_c6}/fictional_unlisted/fictional_extra.c" "int sneaky = 2;\n")
+file(SHA256 "${_c6}/fictional_unlisted/good.c" _good_h)
+file(WRITE "${_c6}/fictional_unlisted/VENDOR.txt"
+    "Upstream: FictionalLib 1.0 (https://example.invalid/lib)\n"
+    "License:  MIT\n"
+    "File-SHA-256: ${_good_h} good.c\n")
+_expect_fail("unlisted-extra-file" "${_c6}" "unlisted file 'fictional_extra.c' has no File-SHA-256 entry")
+
 file(REMOVE_RECURSE "${_scratch}")
-message(STATUS "vendor_provenance_test: all 6 checks passed (1 real + 5 planted negative controls)")
+message(STATUS "vendor_provenance_test: all 7 checks passed (1 real + 6 planted negative controls)")

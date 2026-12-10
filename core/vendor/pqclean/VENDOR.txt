@@ -11,3 +11,29 @@ Vendored unmodified subset (ML-DSA-65 clean C99 + FIPS-202 SHAKE/SHA3):
   common/randombytes.h
   crypto_sign/ml-dsa-65/clean/*.[ch]
   crypto_sign/ml-dsa-65/clean/LICENSE
+
+File-SHA-256 checksums (every file under this directory except VENDOR.txt):
+File-SHA-256: 5d7798eec4d8c8ef0a72dfe805ec54dfd7b212d3928bf9695fda4095d22829ab LICENSE.txt
+File-SHA-256: c56975b11017bf6fc54dff6156c3e80b1447bcfad9d000ca348644e09b5f7a5a README.md
+File-SHA-256: 4871baddebf2d4771d86b5088719123e2e43addce1a3c0eca75b4d18970ffc1f common/fips202.c
+File-SHA-256: bf99a54bc1988380418054a18bd5a14d059770e70c1aac23b6d9c914539168e0 common/fips202.h
+File-SHA-256: 7ae401d4d5eeb41bfa738d1281d57da3f78f915ca94388d89f4f33cbe6a3fe1e common/randombytes.h
+File-SHA-256: 5d7798eec4d8c8ef0a72dfe805ec54dfd7b212d3928bf9695fda4095d22829ab crypto_sign/ml-dsa-65/clean/LICENSE
+File-SHA-256: 9a52812131eb17f815fb742e85dc676f7c822450caec9195aa79a61ea57cea30 crypto_sign/ml-dsa-65/clean/api.h
+File-SHA-256: 5b996157805d2b5b6ac83b57af350e42397d409c859c80e41cb011365325cc41 crypto_sign/ml-dsa-65/clean/ntt.c
+File-SHA-256: 8858cc04b1a2b4bd66b16d29454f2f26b1a66eee25a63f16c6dbbdc40e6f5ea9 crypto_sign/ml-dsa-65/clean/ntt.h
+File-SHA-256: 39050b86013556909cfcf09fa16c38ea7e0f324300d60e678dd4bcbabe037ef5 crypto_sign/ml-dsa-65/clean/packing.c
+File-SHA-256: 2242c5b64ec063c6be015ade9d40df27d1088d3a87ad30ac8cb1bd3cb2434eb5 crypto_sign/ml-dsa-65/clean/packing.h
+File-SHA-256: 9a8cbfeb0f0573d8e0bfe1bd14ffaf0e342ba1adf48d09b49f9d5f4b7eab6928 crypto_sign/ml-dsa-65/clean/params.h
+File-SHA-256: d4b88b41ba9754a3ba09db2722d0ac86131e5d312e3dada63cba760740989def crypto_sign/ml-dsa-65/clean/poly.c
+File-SHA-256: a71de330d5a896f89094acbdfd96546b91ab10330d0cf4229d85a653c95013c1 crypto_sign/ml-dsa-65/clean/poly.h
+File-SHA-256: 71becebe740254b33da42ceeec0b83223bf17fc3353ce1523b52a295a77a1569 crypto_sign/ml-dsa-65/clean/polyvec.c
+File-SHA-256: c0cbfb2c9082f63777fd1f8feeb187faf7b6b6153e8e5454243340430dcc4069 crypto_sign/ml-dsa-65/clean/polyvec.h
+File-SHA-256: a5e8f91cfd93c551b7573eb6dc76db04fa5e94c68ec87cfc0e35fadd5bddab8e crypto_sign/ml-dsa-65/clean/reduce.c
+File-SHA-256: 1fb6330353027ea3f846fb0238c92a4a84bbbcb9bf94ad96bb90afcc1942f149 crypto_sign/ml-dsa-65/clean/reduce.h
+File-SHA-256: e9d14eeb963064239f76a53a7a4f6bcdf9443d1c3945f2700ac0e812739cb943 crypto_sign/ml-dsa-65/clean/rounding.c
+File-SHA-256: 144965279a28f50e25014888854a2ad0aeede1d7ec20f263603f8dcb707cab5d crypto_sign/ml-dsa-65/clean/rounding.h
+File-SHA-256: dced10c875fd1dc6a3683a13f377e13f2a71b33c763e3f5b9ef5429de94dcd68 crypto_sign/ml-dsa-65/clean/sign.c
+File-SHA-256: a8d2d12690ada6129c470e9a04417b0b59b6d7402283eb6a4a9033cb9b0ab97f crypto_sign/ml-dsa-65/clean/sign.h
+File-SHA-256: 688d85949cbfb3307135fede18dca46fd40b07e8a2e65ce05d599050af222ab1 crypto_sign/ml-dsa-65/clean/symmetric-shake.c
+File-SHA-256: e89fb0432e8eb80b0088ae5f756dee656baccd9ce83645b9e9eeb1a099eeaa91 crypto_sign/ml-dsa-65/clean/symmetric.h
