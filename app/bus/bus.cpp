@@ -1415,15 +1415,49 @@ Status BusEngine::cancel_wake(std::string_view actor_ai, std::string_view wake_i
 }
 
 std::string BusEngine::scheduled(std::string_view ai_name, std::uint64_t caller_session) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    BusState st;
-    if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
-    return format_scheduled_list(st, ai_name, caller_session);
+    std::string out;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        BusState st;
+        if (const Status ls = load_checked_unlocked(st); !ls.ok) return "ERROR [" + ls.code + "]: " + ls.message;
+        out = format_scheduled_list(st, ai_name, caller_session);
+    }
+    return active_redactor ? active_redactor(out) : out;
 }
 
 std::size_t BusEngine::tick() {
     const std::uint64_t now_ms = clock_.now_ms();
     std::size_t fired_count = 0;
+
+    struct ScrubbedWake {
+        std::string subject;
+        std::string body;
+        std::string prompt;
+    };
+    std::map<std::string, ScrubbedWake> pre_scrubbed;
+    {
+        RedactorFn active_redactor;
+        std::vector<ScheduledWake> due_snap;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            active_redactor = redactor_;
+            if (active_redactor) {
+                const BusState st = load_unlocked();
+                if (!st.read_only) due_snap = collect_due_wakes(st, now_ms);
+            }
+        }
+        if (active_redactor) {
+            for (const auto& w : due_snap) {
+                pre_scrubbed[w.id] = ScrubbedWake{
+                    active_redactor(w.subject),
+                    active_redactor(w.body),
+                    active_redactor(format_wake_prompt(w, w.author_ai)),
+                };
+            }
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -1495,12 +1529,12 @@ std::size_t BusEngine::tick() {
                 msg.to_ai = target_ai->name;
                 msg.to_session = dest_sid;
                 msg.origin_session = dest_sid;
-                msg.subject = redactor_ ? redactor_(w.subject) : w.subject;
-                msg.body = redactor_ ? redactor_(w.body) : w.body;
+                const auto sit = pre_scrubbed.find(w.id);
+                msg.subject = sit != pre_scrubbed.end() ? sit->second.subject : w.subject;
+                msg.body = sit != pre_scrubbed.end() ? sit->second.body : w.body;
                 msg.from_timer = true;
-                msg.prompt = format_wake_prompt(w, w.author_ai);
+                msg.prompt = sit != pre_scrubbed.end() ? sit->second.prompt : format_wake_prompt(w, w.author_ai);
                 if (forwarded) msg.prompt += "\n[nexus: forwarded from archived target to continuing session]";
-                if (redactor_) msg.prompt = redactor_(msg.prompt);
 
                 if (dest_sid == 0) {
                     msg.stage = MessageStage::Held;
@@ -1608,38 +1642,42 @@ Status BusEngine::board_read(std::string_view ai_name, std::string_view note_id,
 BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_view note_id) {
     BoardTakeReceipt rc;
     const std::uint64_t now_ms = clock_.now_ms();
-    std::lock_guard<std::mutex> lock(mu_);
-    if (fault_ == BusFault::DoubleTake) {
-        // Test-only non-atomic read-then-blind-write fault for reversed witness checks.
-        StoredState raw;
-        if (!store_.load(raw).ok) return rc;
-        BusState st;
-        if (!raw.encoded_bytes.empty()) {
-            if (const Status ds = decode_state(raw.encoded_bytes, st); !ds.ok) {
-                rc.status = ds;
-                return rc;
+    RedactorFn active_redactor;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_redactor = redactor_;
+        if (fault_ == BusFault::DoubleTake) {
+            // Test-only non-atomic read-then-blind-write fault for reversed witness checks.
+            StoredState raw;
+            if (!store_.load(raw).ok) return rc;
+            BusState st;
+            if (!raw.encoded_bytes.empty()) {
+                if (const Status ds = decode_state(raw.encoded_bytes, st); !ds.ok) {
+                    rc.status = ds;
+                    return rc;
+                }
             }
-        }
-        for (auto& n : st.board) {
-            if (n.id == note_id) {
-                n.taken_by = std::string(ai_name);
-                n.taken_at_ms = now_ms;
-                rc.note = n;
-                rc.status = Status::Ok();
+            for (auto& n : st.board) {
+                if (n.id == note_id) {
+                    n.taken_by = std::string(ai_name);
+                    n.taken_at_ms = now_ms;
+                    rc.note = n;
+                    rc.status = Status::Ok();
+                }
             }
+            return rc;
         }
-        return rc;
+        const Status mst = mutate_writable([&](BusState& st) {
+            rc = take_board_note(st, ai_name, note_id, now_ms);
+            return rc.status;
+        });
+        if (!mst.ok && rc.status.ok) rc.status = mst;
     }
-    const Status mst = mutate_writable([&](BusState& st) {
-        rc = take_board_note(st, ai_name, note_id, now_ms);
-        return rc.status;
-    });
-    if (!mst.ok && rc.status.ok) rc.status = mst;
-    if (rc.status.ok && redactor_) {
-        rc.note.text = redactor_(rc.note.text);
+    if (rc.status.ok && active_redactor) {
+        rc.note.text = active_redactor(rc.note.text);
         for (auto& f : rc.note.files) {
-            f.name = redactor_(f.name);
-            f.content_id = redactor_(f.content_id);
+            f.name = active_redactor(f.name);
+            f.content_id = active_redactor(f.content_id);
         }
     }
     return rc;

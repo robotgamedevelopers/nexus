@@ -826,6 +826,10 @@ void test_bus_read_delivery_and_attachment_redaction() {
             check(msgs[0].prompt.find(pre_secret) == std::string::npos, "prehook: msg prompt scrubbed on read");
         }
 
+        // Read scheduled() listing -> scrubbed
+        const std::string sched_txt = bus.scheduled("emma", e1);
+        check(sched_txt.find(pre_secret) == std::string::npos, "prehook: scheduled() scrubbed on read");
+
         // Read board() listing -> scrubbed
         const std::string board_txt = bus.board("rowan", true);
         check(board_txt.find(pre_secret) == std::string::npos, "prehook: board() scrubbed on read");

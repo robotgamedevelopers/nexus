@@ -112,6 +112,7 @@ public:
                       BoardNote& note_out, std::string& formatted_out) const;
     BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
 
+    // Raw stored BusState for tests and migration (app/migration/handover.cpp) only — not an AI/user read surface.
     BusState snapshot() const;
     Status snapshot_checked(BusState& out) const;
     std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
