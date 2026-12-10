@@ -5,12 +5,14 @@
 // session, sends to the new one), the sessions' drivers (whose turns end), the summary pass (which answers or goes
 // down) and the server (which serves its merges, and restarts: a new hub over the same store).
 //
-//   merge_walk <seed> <steps> <out.tla> [--faulty-killbusy]
+//   merge_walk <seed> <steps> <out.tla> [--faulty-nostop]
 //
 // The steps it records, each with what the code holds after it (the phase, the hub's; the sessions busy, a turn the
-// walk began and the store holds; the sessions archived, the store's; the summary passes the AI was sent in this server
+// walk began and the store holds, until it ends or the hub stops it (the merge's stop: what waits for its driver
+// dropped, open or archived); the sessions archived, the store's; the summary passes the AI was sent in this server
 // life; whether the merged session was sent its opening, and whether it was sent anything before it):
-//   start    the person types /merge or /close all in a session (the hub's first tick runs at once)
+//   start    the person types /merge or /close all in a session (the hub's first tick runs at once: every session
+//            archived, a busy one stopped first)
 //   end      a busy session's turn ends
 //   begin    the person sends a prompt to a session not archived
 //   gone     the person archives a session while the merge waits
@@ -21,7 +23,8 @@
 //   archivepass the person archives the summary pass's session before it answered (the merge ends, nothing back)
 //   clear    the person types /clear in the new session before its opening (the merge goes on as /close all)
 //   crashmove the server stops between the two steps of moving that message to the new session (the copy made, the
-//            mark that it moved not), then starts again (recorded as crashmove, then restart)
+//            mark that it moved not), in the tick that archives its session (the command's own, typed now, or a later
+//            one), then starts again (recorded as crashmove, then restart)
 //   hold     the person sends a prompt to the new session before its opening
 //   tick     the server's pass: Hub::serveMerges
 //   opened   the summary pass answers, and the server's pass opens the merged session
@@ -30,9 +33,8 @@
 //   again    the AI's open sessions are archived, three new ones made, some at work: the next merge's sessions
 //
 // The fault, for the test that shows the check can fail:
-//   --faulty-killbusy  the person's prompts reach the hub with no driver state (the AI as a responder that never
-//                      starts a turn), so the hub sees the sessions idle while the walk knows their turns run: the hub
-//                      archives a session at work
+//   --faulty-nostop    the blank slate's stop does nothing (the AI as a responder whose stop is lost), so the hub
+//                      archives a session whose turn still runs
 
 #include <cstdint>
 #include <cstdio>
@@ -40,6 +42,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -88,7 +91,6 @@ public:
     SessionInfo defaults(const std::string& aiName) const override { return SessionInfo{aiName, "claude", "", "", ""}; }
     std::vector<SessionChange> send(SessionId id, const std::string& prompt) override {
         sends.push_back({id, prompt});
-        if (faulty_ && !prompt.starts_with("[nexus: /merge]") && !prompt.starts_with("You are ")) return {};
         DriverState d;
         d.waiting.push_back(prompt);
         return {SessionChange{make(EntryKind::Person, prompt), {}}, SessionChange{nullptr, {}, d}};
@@ -98,6 +100,10 @@ public:
         return {SessionChange{nullptr, prompt}};
     }
     std::vector<SessionChange> stop(SessionId) override { return {}; }
+    std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state) override {
+        if (faulty_) return {};
+        return Responder::blankSlate(id, queued, state);
+    }
     std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string& why) override {
         why.clear();
         return {};
@@ -189,6 +195,9 @@ private:
             settle.push_back(SessionChange{nullptr, {}, DriverState{}});
             (void)hub_->commit(id, settle);
         }
+        // The last tab's close below is the blank slate, which stops the AI (stay stopped, #1272) and so holds what comes
+        // for it until the person prompts it: the walk's person prompts it first, so what was held goes now.
+        hub_->setStopped(kAi, false, "the walk: the person prompts the AI");
         (void)hub_->deliverHeld();
         for (const SessionId id : store_.ids())
             if (store_.find(id)->info.aiName == kAi) (void)apply(ActionKind::Close, id, std::string(kArchiveClose));
@@ -233,9 +242,9 @@ private:
         if ((p == "none" || p == "waiting") && !archived(1) && !back_.contains(1) && mails_ < 2 && !movedAway(ids_[0]))
             ops.push_back({"mail"});
         // The model moves a session's held messages as one: the walk's crash comes with exactly one held.
-        if (p == "waiting" && heldCount(ids_[0]) == 1 && !busy_.contains(1) && !archived(1) && !back_.contains(1) &&
+        if ((p == "none" || p == "waiting") && heldCount(ids_[0]) == 1 && !archived(1) && !back_.contains(1) &&
                 restarts_ < kRestarts)
-            for (int k = 0; k < 6; ++k) ops.push_back({"crashmove"});      // rare otherwise: between an end and a tick
+            for (int k = 0; k < 2; ++k) ops.push_back({"crashmove"});
         if (p == "compacting") {
             ops.push_back({"opened"});
             ops.push_back({"opened"});
@@ -260,12 +269,27 @@ private:
         (void)hub_->commit(id, c);
     }
 
+    void start() {
+        const SessionId next = store_.nextId();
+        if (!apply(ActionKind::Send, ids_[0], fresh_ ? "/close all" : "/merge")) fail("the command was refused");
+        started_ = true;
+        made_ = next;      // the command's first tick may have made the summary pass's session after it
+        ++merges_;
+    }
+
+    // A session the walk knows at work whose turn the hub stopped (what waited for its driver dropped, the session
+    // open or archived) is at work no more.
+    void stopped() {
+        std::erase_if(busy_, [&](std::size_t s) {
+            const auto* open = store_.find(ids_[s - 1]);
+            const auto kept = open ? std::optional<StoredSession>(*open) : store_.archivedSession(ids_[s - 1]);
+            return kept && kept->driver.waiting.empty() && kept->driver.openTurn == 0;
+        });
+    }
+
     void step(const Op& op) {
         if (op.name == "start") {
-            if (!apply(ActionKind::Send, ids_[0], fresh_ ? "/close all" : "/merge")) fail("the command was refused");
-            started_ = true;
-            made_ = hub_->mergeOf(kAi) ? hub_->mergeOf(kAi)->made : store_.ids().back();
-            ++merges_;
+            start();
         } else if (op.name == "end") {
             answer(ids_[op.s - 1], "done");
             busy_.erase(op.s);
@@ -293,7 +317,9 @@ private:
             ++mails_;
         } else if (op.name == "crashmove") {
             hub_->testCrashAfterMailCopy();
-            (void)hub_->serveMerges();
+            if (phase() == "none") start();
+            else (void)hub_->serveMerges();
+            stopped();
             record(op);
             olds_.push_back(std::move(hub_));
             hub_ = newHub();
@@ -337,6 +363,7 @@ private:
         } else if (op.name == "again") {
             prepare();
         }
+        stopped();
         record(op);
     }
 
@@ -443,11 +470,11 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) fail("usage: merge_walk <seed> <steps> <out.tla> [--faulty-killbusy]");
+    if (argc < 4) fail("usage: merge_walk <seed> <steps> <out.tla> [--faulty-nostop]");
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
     const std::size_t steps = std::strtoull(argv[2], nullptr, 10);
     const std::string out = argv[3];
-    const bool faulty = argc > 4 && std::strcmp(argv[4], "--faulty-killbusy") == 0;
+    const bool faulty = argc > 4 && std::strcmp(argv[4], "--faulty-nostop") == 0;
     if (argc > 4 && !faulty) fail(std::string("unknown option ") + argv[4]);
     Walk walk(seed, faulty);
     walk.run(steps);

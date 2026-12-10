@@ -565,13 +565,16 @@ foreach(fault unpaced whole)
 endforeach()
 
 # /merge and /close all (models/Merge.tla; docs/merge.md): the spec on three sessions, turns begun again and two server
-# restarts, every invariant; a reversed witness per bug class (a busy session archived: NothingKilled; the pass before
-# every session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass:
-# OnePass; a summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening; the pass's
-# session archived by the person bringing archived sessions back: PassArchivedRevivesNothing); the hub's
-# walks (merge_walk) checked against the spec, and a walk whose hub archives busy sessions rejected.
+# restarts, every invariant and BusyNeverWaited; under the server's pass, a merge never waits forever (MergeLive.cfg,
+# WaitingEnds); a reversed witness per bug class (a busy session archived without its stop: StoppedBeforeArchived; a
+# busy session waited for, the 12-08 design: BusyNeverWaited, and WaitingEnds under fairness; the pass before every
+# session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass: OnePass; a
+# summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening; the pass's session
+# archived by the person bringing archived sessions back: PassArchivedRevivesNothing); the hub's walks (merge_walk)
+# checked against the spec, and a walk whose stop of a busy session is lost rejected.
 tlc_test(tlc_merge Merge Merge.cfg pass)
-foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
+tlc_test(tlc_merge_live Merge MergeLive.cfg pass)
+foreach(witness NoStop:StoppedBeforeArchived Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
                 ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening Rearchive:LoadedBackStays DropMail:MailKept
                 NoDedupe:NoDoubleMail Revive:PassArchivedRevivesNothing)
     string(REPLACE ":" ";" parts ${witness})
@@ -580,9 +583,11 @@ foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRes
     string(TOLOWER ${name} lower)
     tlc_test(tlc_merge_witness_${lower} Merge witnesses/WMerge${name}.cfg invariant PROPERTY ${property})
 endforeach()
-foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 12, 21, 39 and 52 walk a crash mid-move
+tlc_test(tlc_merge_witness_wait Merge witnesses/WMergeWait.cfg action PROPERTY BusyNeverWaited)
+tlc_test(tlc_merge_witness_wait_live Merge witnesses/WMergeWaitLive.cfg liveness)
+foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12 21 39 52)   # 2 to 7, 11, 12 and 39 walk a crash mid-move
     tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
              DATA MergeTraceData SEED ${seed} STEPS 400)
 endforeach()
-tlc_test(tlc_merge_trace_faulty_killbusy_rejected MergeTrace MergeTrace.cfg deadlock
-         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY killbusy)
+tlc_test(tlc_merge_trace_faulty_nostop_rejected MergeTrace MergeTrace.cfg deadlock
+         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY nostop)
