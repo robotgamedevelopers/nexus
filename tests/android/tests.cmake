@@ -66,13 +66,13 @@ set_tests_properties(android_ssh_functional PROPERTIES LABELS "functional;androi
 # Prax's own arithmetic (its Android backend's androidFrameInsets, compiled here from the pinned source, as Prax's test
 # compiles it) to the box nexus lays out in (keyboard_room.h). Prax's file is built apart, without nexus's warnings.
 set(nexus_android_prax_input_source ${prax_SOURCE_DIR}/lib/app/backends/android/src/android_input.cpp)
-if(NEXUS_PRAX_PIN STREQUAL "upstream" AND NOT EXISTS ${nexus_android_prax_input_source})
-    # Upstream Prax has no Android backend until the port brings it to the fork's nexus-v2-upstream (the plan's F2):
-    # a stand-in that fails to compile, so this target and the test over it show as not built in the prax-upstream
-    # job's table, and the rest of the configure goes on (cmake/prax.cmake).
+if(NEXUS_PRAX_PIN STREQUAL "main" AND NOT EXISTS ${nexus_android_prax_input_source})
+    # The fork's main has the Android backend (from nexus-v2-upstream, the plan's F2), so this is only a guard: should a
+    # newer main move the file, a stand-in that fails to compile, so this target and the test over it show as not built
+    # in the prax-upstream job's table, and the rest of the configure goes on (cmake/prax.cmake).
     set(nexus_android_prax_input_source ${CMAKE_BINARY_DIR}/generated/prax_android_input_missing.cpp)
     file(WRITE ${nexus_android_prax_input_source}
-        "#error \"Prax at the upstream pin has no lib/app/backends/android/src/android_input.cpp (cmake/prax.cmake)\"\n")
+        "#error \"Prax at the main pin has no lib/app/backends/android/src/android_input.cpp (cmake/prax.cmake)\"\n")
 endif()
 add_library(nexus_android_prax_input OBJECT ${nexus_android_prax_input_source})
 target_include_directories(nexus_android_prax_input PUBLIC ${prax_SOURCE_DIR}

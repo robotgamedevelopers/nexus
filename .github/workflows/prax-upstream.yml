@@ -1,11 +1,12 @@
-# v2 built at the upstream Prax pin (cmake/prax.cmake, NEXUS_PRAX_PIN=upstream: the fork's nexus-v2-upstream, cut at
-# upstream pdoane/prax main), for the port of v2 onto upstream Prax (working/prax-latest/V2-PORT-PLAN.md, section 5).
+# v2 built at the Prax main pin (cmake/prax.cmake, NEXUS_PRAX_PIN=main: the fork's main, upstream pdoane/prax main with
+# the fork's branches on it), for the port of v2 onto upstream Prax's layout (working/prax-latest/V2-PORT-PLAN.md,
+# section 5).
 #
 # Not required: v2 does not build at this pin until the port's slices are in, so this is red until then, and a red
 # here holds no merge. Each slice merges green on the fork pin (ci.yml, the required build) and turns its own targets
-# green here. The flip (the plan's N8) makes the upstream pin the default and this the required build.
+# green here. The flip (the plan's N8) makes the main pin the default and this the required build.
 #
-# The build configures at the upstream pin and builds every nexus target with Ninja keeping going past each failure
+# The build configures at the main pin and builds every nexus target with Ninja keeping going past each failure
 # (-k 0), then .github/prax-upstream-report.py gives each target one status (built, compile failed, link failed, or
 # blocked by a dependency) in a table in the job's summary: the port's shared progress board. The job fails while any
 # target does not build.
@@ -101,7 +102,7 @@ jobs:
           api actions/workflows/prax-upstream.yml/dispatches \
             "$(python3 -I -c 'import json, sys; print(json.dumps({"ref": sys.argv[1], "inputs": {"sha": sys.argv[2]}}))' "$REF" "$SHA")"
           for config in linux-window android; do
-            api "statuses/$SHA" "$(json state pending context "prax-upstream ($config)" description "building at the upstream Prax pin" \
+            api "statuses/$SHA" "$(json state pending context "prax-upstream ($config)" description "building at the Prax main pin" \
               target_url "$SERVER/$REPO/actions/workflows/prax-upstream.yml")" > /dev/null
           done
           echo "dispatched prax-upstream.yml on $REF for $SHA"
@@ -139,7 +140,7 @@ jobs:
         run: |
           curl -sS --fail-with-body -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$SHA" \
-            -d "$(python3 -I -c 'import json, sys; print(json.dumps({"state": "pending", "context": sys.argv[1], "description": "building at the upstream Prax pin", "target_url": sys.argv[2]}))' "$CONTEXT" "$RUN_URL")" > /dev/null
+            -d "$(python3 -I -c 'import json, sys; print(json.dumps({"state": "pending", "context": sys.argv[1], "description": "building at the Prax main pin", "target_url": sys.argv[2]}))' "$CONTEXT" "$RUN_URL")" > /dev/null
       - name: The runner it names
         env:
           WANT: ${{ matrix.runner }}
@@ -186,9 +187,9 @@ jobs:
           set -euo pipefail
           echo "NEXUS_ANDROID_NDK=$(bash .github/android-ndk.sh "$NEXUS_CACHES")" >> "$GITHUB_ENV"
           bash .github/android-rust.sh "$NEXUS_CACHES"
-      # As nexus-build configures linux-window and android, at the upstream pin. The file API's query, written first,
+      # As nexus-build configures linux-window and android, at the main pin. The file API's query, written first,
       # gives the report nexus's targets.
-      - name: Configure at the upstream pin
+      - name: Configure at the main pin
         shell: bash
         env:
           CONFIG: ${{ matrix.config }}
@@ -197,7 +198,7 @@ jobs:
           python3 -I .github/prax-upstream-report.py query "$NEXUS_BUILD"
           generator=()
           if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
-          common=(-DNEXUS_PRAX_PIN=upstream -DCMAKE_BUILD_TYPE=Release -DNEXUS_LTO=OFF -DNEXUS_V1_LEGACY=ON
+          common=(-DNEXUS_PRAX_PIN=main -DCMAKE_BUILD_TYPE=Release -DNEXUS_LTO=OFF -DNEXUS_V1_LEGACY=ON
                   -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
           rc=0
           case "$CONFIG" in
@@ -213,7 +214,7 @@ jobs:
           esac
           if [ "$rc" != 0 ]; then
             {
-              echo "### Prax upstream pin, $CONFIG: the configure failed (exit $rc)"
+              echo "### Prax main pin, $CONFIG: the configure failed (exit $rc)"
               echo
               echo '```'
               grep -A8 'CMake Error' "$RUNNER_TEMP/configure.log" | head -n 80
@@ -254,7 +255,7 @@ jobs:
           state=failure
           if [ "$JOB" = success ]; then state=success; fi
           if [ "$JOB" = cancelled ]; then state=error; fi
-          heading=$(sed -n '1s/^### Prax upstream pin, [a-z-]*: //p' "$RUNNER_TEMP/report.md" 2>/dev/null || true)
+          heading=$(sed -n '1s/^### Prax main pin, [a-z-]*: //p' "$RUNNER_TEMP/report.md" 2>/dev/null || true)
           description=${heading:-"stopped before the report ($JOB): see the run"}
           curl -sS --fail-with-body -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$SHA" \

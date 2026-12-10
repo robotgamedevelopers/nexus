@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Which of nexus's targets build at the upstream Prax pin (.github/workflows/prax-upstream.yml).
+"""Which of nexus's targets build at the Prax main pin (.github/workflows/prax-upstream.yml).
 
-The job configures with NEXUS_PRAX_PIN=upstream (cmake/prax.cmake), asks CMake's file API for the code model, builds
+The job configures with NEXUS_PRAX_PIN=main (cmake/prax.cmake), asks CMake's file API for the code model, builds
 every nexus target with Ninja keeping going past each failure (-k 0), and then runs this over the build directory and
 the build's log. Each nexus target (one whose directory is in nexus's own tree, so not Prax's or another fetched
 dependency's; executables and libraries, not utility or interface targets) gets one status:
@@ -14,7 +14,7 @@ dependency's; executables and libraries, not utility or interface targets) gets 
   blocked         nothing of its own failed: something it needs did not build, so Ninja never reached it
 
 The table, with its totals, goes to the job's summary (GITHUB_STEP_SUMMARY when set) and to stdout. It exits 0 when
-every target built and 1 otherwise, so the job's check is green only once v2 builds whole at the upstream pin (the
+every target built and 1 otherwise, so the job's check is green only once v2 builds whole at the main pin (the
 plan's flip, N8, needs that); the job is not required, so red does not hold a merge.
 
   prax-upstream-report.py query BUILD_DIR                 writes the file API query (before the configure)
@@ -114,7 +114,7 @@ def classify(targets, objects, others, up_to_date):
 def table(rows, config):
     counts = {s: sum(1 for r in rows if r[2] == s) for s in ORDER}
     lines = [
-        f"### Prax upstream pin, {config}: {counts['built']} of {len(rows)} nexus targets build",
+        f"### Prax main pin, {config}: {counts['built']} of {len(rows)} nexus targets build",
         "",
         ", ".join(f"{s}: {counts[s]}" for s in ORDER),
         "",
@@ -206,7 +206,7 @@ def selftest():
         ("nexus_core", "built", ""),
     ])
     text = table(rows, "linux-window")
-    expect("heading", text.splitlines()[0], "### Prax upstream pin, linux-window: 1 of 6 nexus targets build")
+    expect("heading", text.splitlines()[0], "### Prax main pin, linux-window: 1 of 6 nexus targets build")
     expect("totals", text.splitlines()[2], "compile failed: 2, link failed: 2, blocked: 1, built: 1")
 
     # The code model: a planted file API reply, with one of Prax's targets (an absolute directory, under _deps) and a

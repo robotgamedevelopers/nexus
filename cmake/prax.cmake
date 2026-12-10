@@ -3,13 +3,18 @@
 #
 # NEXUS_PRAX_PIN picks the pin:
 #   fork      the default, and the build every required CI job makes: the fork's nexus-android (below).
-#   upstream  the fork's nexus-v2-upstream, the integration branch cut at upstream pdoane/prax main (f302e457, #170)
-#             that the port of v2 onto upstream Prax merges its Prax topic branches into
-#             (working/prax-latest/V2-PORT-PLAN.md, section 5). nexus's sources see NEXUS_PRAX_UPSTREAM=1 and choose
-#             their side of each difference in src/prax_compat.h. v2 does not build at this pin until the port's slices
-#             are in; the prax-upstream workflow (.github/workflows/prax-upstream.yml, not required) builds it, keeping
-#             going past each failure, and reports which targets compile.
-# The flip (the plan's N8) makes upstream the default and deletes the fork pin.
+#   main      the fork's main (cc3f70a3): upstream pdoane/prax main (f302e457, #170) with the fifteen branches
+#             offered to Patrick as upstream pull requests merged (#137, #171 to #184), the seven nexus commits ported
+#             onto upstream's split backend layout (the Android app backend and the Wayland fixes, from the fork's
+#             nexus-v2-upstream), and the two presenter fixes cut again for lib/draw (e33c3b72, a Wayland presenter
+#             presents the newest frame; d270d583, a presenter's swap chain follows its window's surface, by
+#             prDrawPresenterSetSurface). The fork's FORK.md lists what main carries. The port of v2 onto upstream's
+#             layout (working/prax-latest/V2-PORT-PLAN.md, section 5) builds against it: nexus's sources see
+#             NEXUS_PRAX_UPSTREAM=1 (upstream's layout) and choose their side of each difference in src/prax_compat.h.
+#             v2 does not build at this pin until the port's slices are in; the prax-upstream workflow
+#             (.github/workflows/prax-upstream.yml, not required) builds it, keeping going past each failure, and
+#             reports which targets compile.
+# The flip (the plan's N8) makes main the default and deletes the fork pin.
 #
 # The default's archive URL is read from this file by CI (.github/actions/windows-build and hosted-caches, which fetch
 # or key on the pin): each pin's URL is the line `set(nexus_prax_url_<pin> <url>)`, and the default is the value of the
@@ -44,26 +49,26 @@
 # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
 # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
 # output. Prax is not patched here: the pin is a commit.
-set(NEXUS_PRAX_PIN fork CACHE STRING "The Prax pin: fork (the default, fd5c91c6) or upstream (nexus-v2-upstream)")
-set_property(CACHE NEXUS_PRAX_PIN PROPERTY STRINGS fork upstream)
+set(NEXUS_PRAX_PIN fork CACHE STRING "The Prax pin: fork (the default, fd5c91c6) or main (the fork's main)")
+set_property(CACHE NEXUS_PRAX_PIN PROPERTY STRINGS fork main)
 
 set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e)
 set(nexus_prax_sha256_fork 01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f)
-# The upstream pin: the head of the fork's nexus-v2-upstream. Each Prax change the port needs is bumped here, as a pull
-# request of its own, to a newer commit of that branch.
-set(nexus_prax_url_upstream https://codeload.github.com/robotgamedevelopers/prax/tar.gz/404547a3f337bc1a174a0c78c53d4549692da67a)
-set(nexus_prax_sha256_upstream 2214fdf371f2075885c358a41fbc14f6e0e0bf31ca4ae1fa020f4ab3c293d716)
+# The main pin: a commit of the fork's main, cc3f70a3. Each Prax change the port needs is merged into the fork's main
+# (FORK.md) and bumped here, as a pull request of its own, to that newer commit.
+set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/cc3f70a3748e4e940720a6cd6ee93a37f4eda40b)
+set(nexus_prax_sha256_main 0ad5d5ef6b87ca33b6a9551cf782e6d95373ad932b95b48a296b764a70d85b36)
 
-if(NOT NEXUS_PRAX_PIN MATCHES "^(fork|upstream)$")
-    message(FATAL_ERROR "NEXUS_PRAX_PIN is '${NEXUS_PRAX_PIN}', not fork or upstream")
+if(NOT NEXUS_PRAX_PIN MATCHES "^(fork|main)$")
+    message(FATAL_ERROR "NEXUS_PRAX_PIN is '${NEXUS_PRAX_PIN}', not fork or main")
 endif()
 
-if(NEXUS_PRAX_PIN STREQUAL "upstream")
+if(NEXUS_PRAX_PIN STREQUAL "main")
     # Upstream's configure runs its generators in Python 3 (Prax's cmake/generate.cmake), and they keep a cache in the
     # fetched tree (third_party/generated): say so by name here rather than deep in Prax's configure.
     find_package(Python3 COMPONENTS Interpreter)
     if(NOT Python3_Interpreter_FOUND)
-        message(FATAL_ERROR "NEXUS_PRAX_PIN=upstream: Prax's configure at this pin needs Python 3, which was not found")
+        message(FATAL_ERROR "NEXUS_PRAX_PIN=main: Prax's configure at this pin needs Python 3, which was not found")
     endif()
 endif()
 
@@ -75,12 +80,12 @@ FetchContent_Declare(prax
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(prax)
 
-if(NEXUS_PRAX_PIN STREQUAL "upstream")
+if(NEXUS_PRAX_PIN STREQUAL "main")
     # The fetched tree must be writable: upstream's generators write their cache into it (above).
     set(nexus_prax_probe "${prax_SOURCE_DIR}/third_party/.nexus-writable")
     file(WRITE "${nexus_prax_probe}" "")
     if(NOT EXISTS "${nexus_prax_probe}")
-        message(FATAL_ERROR "NEXUS_PRAX_PIN=upstream: Prax's fetched tree ${prax_SOURCE_DIR} is not writable")
+        message(FATAL_ERROR "NEXUS_PRAX_PIN=main: Prax's fetched tree ${prax_SOURCE_DIR} is not writable")
     endif()
     file(REMOVE "${nexus_prax_probe}")
 
