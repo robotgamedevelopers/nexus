@@ -215,6 +215,18 @@ void preallocate_basics() {
     CHECK(raw.size() == 8192 && raw.substr(0, 4) == "ABCD" && raw[4] == '\0' && raw[8191] == '\0');
     CHECK_OK(durable_make_directory("work/prealloc_dir"));
     CHECK_REFUSED(preallocate_file("work/prealloc_dir", 4096), Code::invalid);
+    // M5: a failed grow on an existing file must truncate back to its original size; on a new file it must remove it.
+    const std::string pf = "work/prealloc_fail.bin";
+    CHECK_OK(durable_replace(pf, "ABCD", 4));
+    Status fs_err = internal::preallocate_file_until(pf, 65536, 1);
+    CHECK(!fs_err.ok() && is_no_space(fs_err));
+    CHECK_OK(file_size(pf, sz));
+    CHECK(sz == 4);
+    CHECK(read(pf) == "ABCD");
+    const std::string pn = "work/prealloc_new_fail.bin";
+    Status fn_err = internal::preallocate_file_until(pn, 65536, 1);
+    CHECK(!fn_err.ok() && is_no_space(fn_err));
+    CHECK(!fs::exists(pn));
 }
 
 }  // namespace

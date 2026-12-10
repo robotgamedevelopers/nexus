@@ -264,7 +264,8 @@ Status file_size(const std::string& path, std::uint64_t& size_out) {
     return Status{};
 }
 
-Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+namespace internal {
+Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std::uint64_t fail_after_chunks) {
     const std::string call = "preallocate_file " + path; if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat pre{};
     const bool existed = (::lstat(path.c_str(), &pre) == 0);
@@ -277,10 +278,11 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
     std::uint64_t cur = static_cast<std::uint64_t>(st.st_size);
     if (cur < bytes) {
         static constexpr char kZeros[16384]{};
-        std::uint64_t off = cur;
+        std::uint64_t off = cur, chunks = 0;
         while (off < bytes) {
             const std::size_t chunk = static_cast<std::size_t>(std::min<std::uint64_t>(bytes - off, sizeof kZeros));
-            ssize_t n = ::pwrite(fd, kZeros, chunk, static_cast<off_t>(off));
+            const bool injected = fail_after_chunks > 0 && chunks >= fail_after_chunks;
+            ssize_t n = injected ? (errno = ENOSPC, -1) : ::pwrite(fd, kZeros, chunk, static_cast<off_t>(off));
             if (n < 0) {
                 if (errno == EINTR) continue;
                 Status s = from_errno(call + ": pwrite");
@@ -294,10 +296,16 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
                 return s;
             }
             off += static_cast<std::size_t>(n);
+            ++chunks;
         }
     }
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
     return sync_parent_dir(path, call, true);
+}
+}  // namespace internal
+
+Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+    return internal::preallocate_file_until(path, bytes, 0);
 }
 
 Status free_space(const std::string& path, std::uint64_t& bytes) {
