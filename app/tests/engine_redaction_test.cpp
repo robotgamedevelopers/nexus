@@ -5,6 +5,7 @@
 //  (d) short (< 6 byte) secrets keep the 6-byte floor without crashing
 #include "app/engine/engine.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -161,17 +162,19 @@ void test_all_seats_and_live_observer() {
     fs::remove_all(base, ec);
 }
 
-void test_corrupt_seat_key_refuses_open() {
+void test_corrupt_seat_marks_unusable_without_bricking_open() {
     const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2";
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
 
     vault::PqIdentity emma_id;
+    vault::PqIdentity rowan_id;
     {
         vault::VaultStore pre((base / "vault").string());
         CHECK(pre.load().ok());
         CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.create_seat_identity("rowan", "rowan", vault::Owner::glenn, rowan_id, true, true).ok());
     }
     // Corrupt emma's local key file so open() cannot load emma's secrets.
     {
@@ -182,17 +185,49 @@ void test_corrupt_seat_key_refuses_open() {
     engine::EngineConfig cfg;
     cfg.state_dir = base.string();
     engine::UnifiedServerEngine eng(cfg);
+    // open() MUST succeed (never brick the server on one bad seat), marking emma unusable.
     const auto st = eng.open();
-    CHECK(!st.ok());
+    CHECK(st.ok());
+    CHECK(eng.is_seat_unusable("emma"));
+    CHECK(!eng.is_seat_unusable("rowan"));
+    const std::string bad_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    CHECK(bad_rep.find("unusable") != std::string::npos);
+    const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"store.get\",\"key\":\"x\"}");
+    CHECK(ok_rep.find("\"ok\":true") != std::string::npos);
+    eng.close();
 
     fs::remove_all(base, ec);
+}
+
+void test_concurrent_redactor_add_and_scrub() {
+    vault::Redactor red;
+    red.add_secret("INIT", to_secret("mk_concurrent_init_secret_123456"));
+    std::atomic<bool> stop{false};
+    std::thread writer([&]() {
+        for (int i = 0; i < 200; ++i) {
+            const std::string val = "mk_concurrent_secret_" + std::to_string(i) + "_padding";
+            red.add_secret("K" + std::to_string(i), to_secret(val));
+        }
+        stop.store(true, std::memory_order_release);
+    });
+    std::thread reader([&]() {
+        int iters = 0;
+        while (!stop.load(std::memory_order_acquire) || iters < 200) {
+            const std::string out = red.scrub("hello mk_concurrent_init_secret_123456 world");
+            CHECK(out.find("mk_concurrent_init_secret_123456") == std::string::npos);
+            ++iters;
+        }
+    });
+    writer.join();
+    reader.join();
 }
 
 }  // namespace
 
 int main() {
     test_all_seats_and_live_observer();
-    test_corrupt_seat_key_refuses_open();
+    test_corrupt_seat_marks_unusable_without_bricking_open();
+    test_concurrent_redactor_add_and_scrub();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
