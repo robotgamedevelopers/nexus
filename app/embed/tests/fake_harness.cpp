@@ -6,13 +6,17 @@
 //
 // FAKE_MODE (set by the test's launch hook): ok, extra_tool (reports Bash), extra_agent (offers a subagent), speak_first (answers before its init),
 // provider_tool (uses a server-side tool), wrong_bearer (presents a bad bearer: its calls must be refused).
+// escape (also behaves as ok) double-forks a process out of the CLI's process group and session (setsid), which
+// ignores SIGTERM, drops its stdio, writes its pid to ./escape.pid and keeps creating files in ./ until killed.
 // FAKE_DECIDE: a decide tool to call on each turn, with arguments FAKE_DECIDE_ARGS.
 
 #include "http_client.h"
 #include "json.h"
 
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -129,7 +133,42 @@ std::string call_decide() {
 
 void emit(const JsonValue& v) { std::cout << v.dump() << "\n" << std::flush; }
 
+void escape() {
+    const pid_t first = ::fork();
+    if (first < 0) die(8, "fork failed");
+    if (first > 0) {
+        int st = 0;
+        (void)::waitpid(first, &st, 0); // the middle process exits at once: the escapee is an orphan
+        for (int i = 0; i < 400; ++i) { // wait (bounded) until the escapee has said who it is
+            if (::access("escape.pid", F_OK) == 0) return;
+            ::usleep(5000);
+        }
+        die(8, "the escapee never wrote escape.pid");
+    }
+    (void)::setsid();
+    if (::fork() != 0) ::_exit(0);
+    (void)::signal(SIGTERM, SIG_IGN);
+    (void)::signal(SIGHUP, SIG_IGN);
+    const int devnull = ::open("/dev/null", O_RDWR);
+    ::dup2(devnull, 0);
+    ::dup2(devnull, 1);
+    {
+        const std::string tmp = "escape.pid.tmp";
+        std::ofstream f(tmp);
+        f << ::getpid() << "\n";
+        f.close();
+        ::rename(tmp.c_str(), "escape.pid");
+    }
+    for (unsigned long i = 0;; ++i) {
+        const std::string name = "escape-" + std::to_string(i);
+        const int fd = ::open(name.c_str(), O_CREAT | O_WRONLY, 0600);
+        if (fd >= 0) ::close(fd);
+        ::usleep(2000);
+    }
+}
+
 int run_claude(int argc, char** argv) {
+    if (g_mode == "escape") escape();
     for (const auto& [flag, value] : std::vector<std::pair<std::string, std::string>>{
              {"--tools", ""}, {"--setting-sources", ""}, {"--permission-mode", "dontAsk"},
              {"--permission-prompts", "none"}, {"--input-format", "stream-json"}}) {

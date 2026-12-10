@@ -11,6 +11,7 @@
 #include "test_check.h"
 
 #include <dlfcn.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -450,6 +451,52 @@ nxe_status c_hook(void* user, const nxe_launch* in, nxe_launch_out* out) {
     return NXE_OK;
 }
 
+// A CLI that double-forks a process out of its group and session, which ignores SIGTERM and keeps creating files in
+// the session directory: stop must kill it and leave no directory behind.
+void test_escapee_is_killed_and_dir_wiped() {
+    const std::string hdir = install_fakes();
+    nxe_runtime* rt = make_runtime(hdir);
+    load_grants(rt);
+    nxe_session* s = make_session(rt, NXE_HARNESS_CLAUDE, "escape");
+    s->test_wrap = passthrough("escape");
+    const nxe_status st = nx->session_start(s);
+    CHECK(st == NXE_OK);
+    if (st != NXE_OK) {
+        std::fprintf(stderr, "escape start: %s\n", last_error(s).c_str());
+        nx->session_destroy(s);
+        nx->runtime_destroy(rt);
+        return;
+    }
+    const std::string dir = s->dir;
+    const std::string pidfile = dir + "/work/escape.pid";
+    pid_t escapee = 0;
+    CHECK(wait_for([&] {
+        FILE* f = std::fopen(pidfile.c_str(), "r");
+        if (!f) return false;
+        long v = 0;
+        const bool ok = std::fscanf(f, "%ld", &v) == 1 && v > 1;
+        std::fclose(f);
+        escapee = static_cast<pid_t>(v);
+        return ok;
+    }));
+    CHECK(escapee > 1);
+    CHECK(wait_for([&] { return exists(dir + "/work/escape-20"); })); // it is writing
+    CHECK(::getpgid(escapee) != static_cast<pid_t>(s->proc->pid())); // it left the CLI's process group
+    CHECK(::getsid(escapee) != ::getsid(static_cast<pid_t>(s->proc->pid()))); // and its session
+
+    CHECK(nx->session_stop(s) == NXE_OK);
+    if (escapee > 1) {
+        CHECK(wait_for([&] { return ::kill(escapee, 0) != 0 && errno == ESRCH; }, 10));
+        if (::kill(escapee, 0) == 0) {
+            std::fprintf(stderr, "the escapee %d survived the stop\n", static_cast<int>(escapee));
+            (void)::kill(escapee, SIGKILL);
+        }
+    }
+    CHECK(!exists(dir));
+    nx->session_destroy(s);
+    nx->runtime_destroy(rt);
+}
+
 void test_c_launch_hook() {
     const std::string hdir = install_fakes();
     nxe_runtime* rt = make_runtime(hdir, c_hook, 0); // walled: no ALLOW_UNWALLED flag
@@ -513,6 +560,7 @@ int main() {
     test_provider_tool_ends_session();
     test_start_refusals();
     test_c_launch_hook();
+    test_escapee_is_killed_and_dir_wiped();
     test_real_clis();
 
     (void)wipe_tree(g_root);

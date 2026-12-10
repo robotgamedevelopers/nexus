@@ -57,6 +57,8 @@ private:
 Status make_private_dir(const std::string& path);
 // Removes a directory tree without following symlinks, zeroing regular files before unlinking them.
 Status wipe_tree(const std::string& path);
+// wipe_tree until the directory is gone (a name created during a walk is caught by the next), at most `passes` walks.
+Status wipe_until_gone(const std::string& path, int passes = 20);
 // Writes bytes to dir/relpath, 0600, O_NOFOLLOW, refusing '..'.
 Status write_private_file(const std::string& dir, const std::string& relpath, const std::uint8_t* p, std::size_t n);
 

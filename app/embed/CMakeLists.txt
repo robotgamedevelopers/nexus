@@ -48,6 +48,8 @@ set(nexus_embed_sources
     src/outbox.cpp
     src/secret.h
     src/secret.cpp
+    src/proc_tree.h
+    src/proc_tree.cpp
     src/mcp_core.h
     src/mcp_core.cpp
     src/mcp_listener.h

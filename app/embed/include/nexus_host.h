@@ -27,8 +27,16 @@
  * thread at a time per runtime; session_poll_decisions and session_poll_event never block and allocate nothing.
  *
  * Guards. A harness runs in game-only mode: built-in tools off by flags, only the game's MCP server configured, and
- * a start-up check that refuses the session (NXE_TOOLS_UNEXPECTED) when the harness reports any tool beyond the
- * game's. The MCP server listens on 127.0.0.1 only, on an ephemeral port, and refuses any request without the
+ * a start-up check that refuses the session (NXE_TOOLS_UNEXPECTED) when the harness reports any tool, plugin, skill
+ * or subagent beyond the game's tools. What each harness lets the check see differs:
+ *   claude  reports its whole toolbox (tools, MCP servers, plugins, skills, slash commands, agents): checked whole.
+ *   codex   reports its MCP servers' tools and its skills, but has NO list of its built-in tools to check. For codex,
+ *           that no built-in tool (shell, patch, browser, ...) is reachable rests on the disabled features and, above
+ *           all, on the OS wall the launch hook applies: the wall alone holds that guarantee.
+ *   agy     reports no toolbox the library has seen on a live run, so an agy session always refuses to start until
+ *           that report is verified.
+ * At stop every process the session started is killed, including one that left the CLI's process group (Linux: a
+ * subreaper; macOS: a process-tree walk plus an environment mark), and the private directory is walked until gone. The MCP server listens on 127.0.0.1 only, on an ephemeral port, and refuses any request without the
  * session's random bearer, with a Host other than its own address, or with an Origin header. The provider token goes
  * to claude on a file descriptor, and to codex and agy as a 0600 file in the session's private 0700 directory, wiped
  * at stop: never in argv, the environment or a log. The OS wall and egress proxy are applied through the launch hook

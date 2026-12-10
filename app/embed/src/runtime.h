@@ -7,6 +7,7 @@
 #include "mcp_core.h"
 #include "mcp_listener.h"
 #include "outbox.h"
+#include "proc_tree.h"
 #include "secret.h"
 
 #include "adapters.h"
@@ -90,6 +91,7 @@ struct nxe_session {
     std::string last_error;
 
     std::unique_ptr<nexus::app::drivers::ProcessHost> host;
+    nexus::embed::TreeProcessHost* tree = nullptr; // host, as the tree that finds every process of the session
     std::unique_ptr<nexus::app::drivers::ProcessHandle> proc;
     std::unique_ptr<nexus::app::drivers::HarnessAdapter> adapter;
     std::vector<std::string> pending_lines;

@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace nexus::embed {
@@ -245,6 +246,18 @@ Status wipe_tree(const std::string& path) {
         return Status::failed("rmdir " + path + ": errno " + std::to_string(errno));
     }
     return s;
+}
+
+Status wipe_until_gone(const std::string& path, int passes) {
+    Status last = Status::ok();
+    for (int pass = 0; pass < passes; ++pass) {
+        last = wipe_tree(path);
+        struct stat st{};
+        if (::lstat(path.c_str(), &st) != 0 && errno == ENOENT) return Status::ok();
+        const timespec ts{0, 25 * 1000 * 1000};
+        ::nanosleep(&ts, nullptr);
+    }
+    return last.is_ok() ? Status::failed(path + " still exists after " + std::to_string(passes) + " wipes") : last;
 }
 
 Status write_private_file(const std::string& dir, const std::string& relpath, const std::uint8_t* p, std::size_t n) {

@@ -5,8 +5,10 @@
 
 #include <chrono>
 #include <cstring>
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace nexus::embed {
@@ -167,8 +169,9 @@ void cleanup_failed_start(nxe_session* s) {
         (void)s->proc->terminate(true);
         s->proc.reset();
     }
+    if (s->tree) (void)s->tree->kill_all();
     s->listener.stop();
-    if (!s->dir.empty()) (void)wipe_tree(s->dir);
+    if (!s->dir.empty()) (void)wipe_until_gone(s->dir);
     {
         std::lock_guard<std::mutex> lock(s->rt->mu);
         s->rt->bearers.erase(s->bearer);
@@ -356,7 +359,9 @@ bool provider_tool_seen(Harness h, const std::string& line) {
 
 void cli_loop(nxe_session* s) {
     const Harness h = to_harness(s->harness);
+    unsigned ticks = 0;
     while (!s->stop_flag.load()) {
+        if (s->tree && (ticks++ % 10) == 0) s->tree->track(); // about once a second: note new descendants
         std::vector<std::string> lines;
         lines.swap(s->pending_lines);
         bool eof = false;
@@ -532,7 +537,13 @@ nxe_status session_start(nxe_session* s) {
         return ws;
     }
 
-    s->host = app::drivers::make_os_process_host();
+    {
+        std::string mark;
+        if (!random_hex(8, mark).is_ok()) mark = s->name;
+        auto tree = std::make_unique<TreeProcessHost>(mark);
+        s->tree = tree.get();
+        s->host = std::move(tree);
+    }
     const auto sp = s->host->spawn(spec, keep, s->proc);
     if (token_pair[1] >= 0) ::close(token_pair[1]);
     if (!sp.is_ok()) {
@@ -564,12 +575,20 @@ nxe_status session_stop(nxe_session* s) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         (void)s->proc->terminate(true);
-        s->proc.reset(); // kills the process group and reaps
+        s->proc.reset(); // kills every process of the session (proc_tree.h) and reaps the root
     }
     s->listener.stop();
     s->outbox->close();
     nxe_status result = NXE_OK;
-    if (auto st = wipe_tree(s->dir); !st.is_ok()) result = s->fail(NXE_IO, "wiping the session directory: " + st.message());
+    if (s->tree) {
+        if (const std::size_t left = s->tree->kill_all(); left != 0) {
+            result = s->fail(NXE_IO, std::to_string(left) + " process(es) of the session survived every kill pass");
+        }
+    }
+    // A process killed in the last pass may have created names after a walk read the directory: walk again until the
+    // directory is gone, a bounded number of times.
+    const Status wiped = wipe_until_gone(s->dir);
+    if (!wiped.is_ok()) result = s->fail(NXE_IO, "wiping the session directory: " + wiped.message());
     {
         std::lock_guard<std::mutex> lock(s->rt->mu);
         s->rt->bearers.erase(s->bearer);
