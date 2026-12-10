@@ -288,3 +288,63 @@ func TestGuardRefusesMailmapChanges(t *testing.T) {
 		}
 	}
 }
+
+// A marked commit that changes only what a .mailmap symlink points at is refused, as is one on a tree whose
+// .mailmap is a submodule or a directory, each naming the mailmap-kind rule; with a regular .mailmap it passes, and
+// unmarked each passes. The .mailmap is put there by an unmarked commit outside the range.
+func TestGuardRefusesMailmapKinds(t *testing.T) {
+	for _, kind := range []string{"symlink", "submodule", "directory", "regular"} {
+		for _, marked := range []bool{true, false} {
+			repo, config, _ := testRepo(t)
+			if err := os.WriteFile(filepath.Join(repo, "people"), []byte("Glenn <glenn@example.com> <bot@example.com>\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "symlink":
+				if err := os.Symlink("people", filepath.Join(repo, ".mailmap")); err != nil {
+					t.Fatal(err)
+				}
+			case "submodule": // a gitlink has no worktree path, so it goes in after add -A
+			case "directory":
+				if err := os.MkdirAll(filepath.Join(repo, "e", ".MailMap"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(repo, "e", ".MailMap", "x"), []byte("x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(filepath.Join(repo, ".mailmap"), []byte("x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testGit(t, repo, "", "add", "-A")
+			if kind == "submodule" {
+				testGit(t, repo, "", "update-index", "--add", "--cacheinfo", "160000,"+testGit(t, repo, "", "rev-parse", "HEAD")+",d/.MAILMAP")
+			}
+			setup := testCommit(t, repo, "Bot", "bot@example.com", "people\n")
+			if err := os.WriteFile(filepath.Join(repo, "people"), []byte("Glenn <glenn@example.com> <other@example.com>\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			testGit(t, repo, "", "add", "people")
+			msg := "people\n"
+			if marked {
+				msg = testMarked
+			}
+			sha := testCommit(t, repo, "Bot", "bot@example.com", msg)
+			v, err := guardRange(t, repo, config, setup)
+			if err != nil {
+				t.Fatalf("%s, marked %v: %v", kind, marked, err)
+			}
+			if refuse := marked && kind != "regular"; refuse != !v.OK || (refuse && (len(v.Refused) != 1 || v.Refused[0] != sha)) {
+				t.Errorf("%s, marked %v: %+v", kind, marked, v)
+			}
+			if marked && kind != "regular" {
+				t.Chdir(repo)
+				err := checkPush(filepath.Join(config, "commit-guard"), strings.NewReader("refs/heads/main "+sha+" refs/heads/main "+setup+"\n"))
+				if err == nil || !strings.Contains(err.Error(), sha+": its tree holds a .mailmap that is not a regular file (mailmap-kind rule)") {
+					t.Errorf("%s at the push: %v", kind, err)
+				}
+			}
+		}
+	}
+}

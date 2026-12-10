@@ -177,6 +177,79 @@ func TestGuardRawMailmap(t *testing.T) {
 	}
 }
 
+// oddMailmapTrees names each tree whose .mailmap, at any depth and in any case, is a symlink, a submodule or a
+// directory, never one whose .mailmap is a regular file or whose parent directory alone is listed; it refuses output
+// that is short, out of order, mis-formed or longer than the trees asked for. judge refuses a commit so named when it
+// is marked, or under ai-only, and needsTree asks for the tree in just those cases.
+func TestGuardRawMailmapKind(t *testing.T) {
+	sha1, sha256 := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	entry := func(mode, path string) string {
+		return ":000000 " + mode + " " + strings.Repeat("0", 40) + " " + strings.Repeat("e", 40) + " A\x00" + path + "\x00"
+	}
+	head := func(tree string) string { return emptyTree(tree) + " " + tree + "\n" }
+	trees := []string{"1" + sha1[1:], "2" + sha1[1:], "3" + sha1[1:], "4" + sha1[1:], "5" + sha1[1:], sha256}
+	out := head(trees[0]) + entry("120000", ".mailmap") +
+		head(trees[1]) + entry("040000", "docs") + entry("100644", "docs/.mailmap") + entry("100755", "x/.MailMap") +
+		head(trees[2]) + entry("160000", "f/.MAILMAP") +
+		head(trees[3]) + entry("040000", "d") + entry("040000", "d/.MailMap") +
+		head(trees[4]) + entry("120000", "not.mailmap") + entry("120000", ".mailmap.d") +
+		head(trees[5]) + entry("120000", "deep/er/.mailmap")
+	odd, err := oddMailmapTrees(out, trees)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false, true, true, false, true} {
+		if odd[trees[i]] != want {
+			t.Errorf("tree %d: odd %v, want %v", i, odd[trees[i]], want)
+		}
+	}
+	if args, stdin := mailmapTreesArgs([]string{sha1, sha256}); stdin != head(sha1)+head(sha256) || args[len(args)-1] != mailmapPathspec {
+		t.Errorf("mailmapTreesArgs: %q %q", args, stdin)
+	}
+	for name, bad := range map[string]string{
+		"a tree missing":       head(trees[0]),
+		"out of order":         head(trees[1]) + head(trees[0]),
+		"an entry cut short":   head(trees[0]) + ":000000 120000 0 e A\x00.mailmap",
+		"an entry not an add":  head(trees[0]) + ":100644 120000 0 e M\x00.mailmap\x00" + head(trees[1]),
+		"more than asked for":  head(trees[0]) + head(trees[1]) + "x",
+		"another tree's lines": head(sha1) + head(trees[1]),
+	} {
+		if _, err := oddMailmapTrees(bad, trees[:2]); err == nil {
+			t.Errorf("%s: oddMailmapTrees took it", name)
+		}
+	}
+
+	for _, c := range []struct {
+		name, rules, body, want string
+		needs                   bool
+	}{
+		{"marked", rawCaseRules, rawMarked, "mailmap-kind", true},
+		{"marked by a key", rawCaseRules, "change\n\nHarness: Codex\n", "mailmap-kind", true},
+		{"unmarked", rawCaseRules, "change\n", "", false},
+		{"ai-only, unmarked", rawAIOnlyRules, "change\n", "mailmap-kind", true},
+		{"seat, the seat's own", rawSeatRules, "change\n", "mailmap-kind", true},
+	} {
+		rules, err := parseRules(c.rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit, err := parseRawCommit(sha1, []byte(rawCaseObject(rawBot, c.body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rules.needsTree(commit) != c.needs || commit.tree != "4b825dc642cb6eb9a060e54bf8d69288fbee4904" {
+			t.Errorf("%s: needsTree %v, tree %s", c.name, rules.needsTree(commit), commit.tree)
+		}
+		commit.mailmapKind = true
+		if got := rules.judge(commit).rule; got != c.want {
+			t.Errorf("%s: rule %q, want %q", c.name, got, c.want)
+		}
+	}
+	if _, err := parseRawCommit(sha1, []byte("tree ../../x\n"+rawBot+"\nchange\n")); err == nil {
+		t.Error("a tree that is not an object name parsed")
+	}
+}
+
 // trailerDifferential holds the guard's reading of a message to git's own: interpret is git interpret-trailers
 // --parse on a message (the caller runs the real git, so it is a functional test). Over seeded random messages, each
 // a trailer block of keys, separators, every byte 0x00 to 0x20, 0x7f, NBSP (as UTF-8 and as the bare byte 0xa0),

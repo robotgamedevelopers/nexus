@@ -41,7 +41,7 @@ func checkCommits(dir, project, rev string, out io.Writer) error {
 		revisions = []string{"-1", rev}
 	}
 	flagged := []string{}
-	checked, err := readGuardLog(project, revisions, func(c guardCommit) error {
+	checked, err := readGuardLog(project, revisions, rules, func(c guardCommit) error {
 		if rules.judge(c).refused() {
 			flagged = append(flagged, c.sha)
 		}
@@ -97,8 +97,9 @@ const guardTimeout = 60 * time.Second
 // and parses its headers itself (readBatch, parseRawCommit): no git formatting, so no re-encoding, sits between the
 // object and the rule, and no cap but maxGuardObject on one commit bounds a range. A commit that does not parse
 // refuses the range; so do commits read that are not as many as rev-list --count says. Each commit read goes to each;
-// it returns how many were read.
-func readGuardLog(project string, revisions []string, each func(guardCommit) error) (int, error) {
+// those whose tree the rules need (needsTree) wait until one git diff-tree over their trees has set mailmapKind. It
+// returns how many were read.
+func readGuardLog(project string, revisions []string, rules guardRules, each func(guardCommit) error) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), guardTimeout)
 	defer cancel()
 	list, err := guardGit(ctx, project, append(append([]string{"rev-list"}, revisions...), "--")...)
@@ -124,6 +125,7 @@ func readGuardLog(project string, revisions []string, each func(guardCommit) err
 		}
 	}
 	n := 0
+	var pending []guardCommit
 	if len(shas) > 0 {
 		cmd := guardGitCmd(ctx, project, "cat-file", "--batch")
 		cmd.Stdin = strings.NewReader(strings.Join(shas, "\n") + "\n")
@@ -139,6 +141,10 @@ func readGuardLog(project string, revisions []string, each func(guardCommit) err
 				return perr
 			}
 			c.mailmap = mailmap[c.sha]
+			if rules.needsTree(c) {
+				pending = append(pending, c)
+				return nil
+			}
 			return each(c)
 		})
 		if err != nil {
@@ -152,6 +158,34 @@ func readGuardLog(project string, revisions []string, each func(guardCommit) err
 	}
 	if want := strings.TrimSpace(counted); want != fmt.Sprint(n) {
 		return n, fmt.Errorf("read %d commits but git rev-list --count says %s", n, want)
+	}
+	if len(pending) == 0 {
+		return n, nil
+	}
+	var trees []string
+	seen := map[string]bool{}
+	for _, c := range pending {
+		if !seen[c.tree] {
+			seen[c.tree] = true
+			trees = append(trees, c.tree)
+		}
+	}
+	args, stdin := mailmapTreesArgs(trees)
+	cmd := guardGitCmd(ctx, project, args...)
+	buf := new(guardLog)
+	cmd.Stdin, cmd.Stdout = strings.NewReader(stdin), buf
+	if err := cmd.Run(); err != nil {
+		return n, fmt.Errorf("read trees in the bound project: %w", err)
+	}
+	odd, err := oddMailmapTrees(buf.data.String(), trees)
+	if err != nil {
+		return n, err
+	}
+	for _, c := range pending {
+		c.mailmapKind = odd[c.tree]
+		if err := each(c); err != nil {
+			return n, err
+		}
 	}
 	return n, nil
 }
@@ -190,13 +224,15 @@ func checkPush(rulesPath string, updates io.Reader) error {
 	}
 	revs := append([]string{"--ignore-missing"}, tips...)
 	revs = append(revs, exclusions...)
-	_, err = readGuardLog(".", append(revs, "--not", "--remotes"), func(c guardCommit) error {
+	_, err = readGuardLog(".", append(revs, "--not", "--remotes"), rules, func(c guardCommit) error {
 		switch g := rules.judge(c); g.rule {
 		case "":
 		case "seat":
 			return fmt.Errorf("nexus refused commit %s: <%s> is not the seat's own address (seat rule)", c.sha, g.mail)
 		case "mailmap":
 			return fmt.Errorf("nexus refused commit %s: it adds, changes or removes a .mailmap (mailmap rule)", c.sha)
+		case "mailmap-kind":
+			return fmt.Errorf("nexus refused commit %s: its tree holds a .mailmap that is not a regular file (mailmap-kind rule)", c.sha)
 		default:
 			return fmt.Errorf("nexus refused commit %s under a guarded identity (%s rule)", c.sha, g.rule)
 		}

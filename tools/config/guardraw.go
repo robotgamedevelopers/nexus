@@ -93,12 +93,70 @@ func normalAddress(s string) string {
 
 // guardCommit is one commit as its raw object names it: the identities' bytes as stored, never re-encoded.
 type guardCommit struct {
-	sha, parents, authorName, authorMail, committerName, committerMail, body string
+	sha, tree, parents, authorName, authorMail, committerName, committerMail, body string
 	// credits are the values of the trailers that credit a person (creditKeys), unfolded and normalAddress'd.
 	credits []string
 	// mailmap says the commit adds, changes or removes a .mailmap path against any parent (mailmapPathspec). The
 	// object does not say it; the reader asks git and sets it.
 	mailmap bool
+	// mailmapKind says the commit's tree holds a .mailmap path (any depth, any case) that is not a regular file: a
+	// symlink, whose target's changes the mailmap rule would not see, a submodule or a directory. The reader asks git
+	// (mailmapTreesArgs, oddMailmapTrees) for the commits needsTree names and sets it.
+	mailmapKind bool
+}
+
+// needsTree says judge needs c.mailmapKind: c is marked, or every commit is an AI's.
+func (r guardRules) needsTree(c guardCommit) bool {
+	return r.aiOnly || r.aiMarked(c.body) != ""
+}
+
+// emptyTree is git's empty tree for object names as long as tree's: SHA-1 or SHA-256.
+func emptyTree(tree string) string {
+	if len(tree) == 64 {
+		return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+	}
+	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+}
+
+// mailmapTreesArgs are git's arguments and stdin that list each tree's .mailmap paths and their parent directories
+// with their modes: diff-tree from the empty tree to each, over mailmapPathspec (ls-tree takes no glob or icase).
+func mailmapTreesArgs(trees []string) (args []string, stdin string) {
+	var b strings.Builder
+	for _, t := range trees {
+		b.WriteString(emptyTree(t) + " " + t + "\n")
+	}
+	return []string{"diff-tree", "--stdin", "-r", "-t", "-z", "--no-renames", "--", mailmapPathspec}, b.String()
+}
+
+// oddMailmapTrees reads git diff-tree's output for mailmapTreesArgs(trees): for each tree in order, the line
+// "<empty> <tree>" then each entry as ":<mode> <mode> <oid> <oid> A" NUL <path> NUL. It returns the trees with a path
+// whose last part is .mailmap, in any case, and whose mode is not a regular file's (100644 or 100755). Output that is
+// not exactly that, for exactly those trees, is an error.
+func oddMailmapTrees(out string, trees []string) (map[string]bool, error) {
+	odd := map[string]bool{}
+	for _, tree := range trees {
+		head := emptyTree(tree) + " " + tree + "\n"
+		if !strings.HasPrefix(out, head) {
+			return nil, fmt.Errorf("git diff-tree did not print tree %s", tree)
+		}
+		out = out[len(head):]
+		for strings.HasPrefix(out, ":") {
+			meta, rest, ok1 := strings.Cut(out, "\x00")
+			path, rest, ok2 := strings.Cut(rest, "\x00")
+			f := strings.Fields(meta)
+			if !ok1 || !ok2 || len(f) != 5 || f[4] != "A" {
+				return nil, fmt.Errorf("git diff-tree printed an entry the guard does not read for tree %s", tree)
+			}
+			out = rest
+			if strings.EqualFold(path[strings.LastIndexByte(path, '/')+1:], ".mailmap") && f[1] != "100644" && f[1] != "100755" {
+				odd[tree] = true
+			}
+		}
+	}
+	if out != "" {
+		return nil, errors.New("git diff-tree printed more than the trees asked for")
+	}
+	return odd, nil
 }
 
 // mailmapPathspec is every .mailmap path, at any depth and in any case, as git rev-list --full-history <range> --
@@ -113,7 +171,8 @@ var creditKeys = []string{"co-authored-by", "on-behalf-of", "signed-off-by"}
 // guardRuling is the rule that refuses a commit, or none: rule is "" (it passes), "marker" (a marker line, marker,
 // under a guarded address), "ai-only" (a guarded address, no marker needed), "seat" (mail, an author or committer
 // address not the seat's own) or "mailmap" (a .mailmap changed by a marked commit, marker its line, or by any commit
-// under ai-only). trailer says the guarded address is in a credit trailer alone.
+// under ai-only), "mailmap-kind" (a .mailmap in its tree that is not a regular file, under the same conditions).
+// trailer says the guarded address is in a credit trailer alone.
 type guardRuling struct {
 	rule, marker, mail string
 	trailer            bool
@@ -125,6 +184,7 @@ func (g guardRuling) refused() bool { return g.rule != "" }
 // judge rules on c under r. The author and committer mails match a guarded address whole; a credit trailer matches
 // when a guarded address appears anywhere in its value, so a malformed or folded value still fails closed. Under
 // seat lines, an author or committer address not among them is refused first; then a commit that changes a .mailmap,
+// or whose tree holds one that is not a regular file,
 // under ai-only (or seat lines) or when a message line is marked (aiMarked), whoever made it; then, under ai-only, a
 // guarded address with no marker; otherwise a guarded address when a message line is marked.
 func (r guardRules) judge(c guardCommit) guardRuling {
@@ -135,12 +195,16 @@ func (r guardRules) judge(c guardCommit) guardRuling {
 			}
 		}
 	}
-	if c.mailmap {
+	if c.mailmap || c.mailmapKind {
+		rule := "mailmap"
+		if c.mailmapKind {
+			rule = "mailmap-kind"
+		}
 		if r.aiOnly {
-			return guardRuling{rule: "mailmap"}
+			return guardRuling{rule: rule}
 		}
 		if line := r.aiMarked(c.body); line != "" {
-			return guardRuling{rule: "mailmap", marker: line}
+			return guardRuling{rule: rule, marker: line}
 		}
 	}
 	byIdent := r.people[normalAddress(c.authorMail)] || r.people[normalAddress(c.committerMail)]
@@ -226,6 +290,11 @@ func parseRawCommit(sha string, raw []byte) (guardCommit, error) {
 		seen[key]++
 		var err error
 		switch key {
+		case "tree":
+			if len(value) != 40 && len(value) != 64 || strings.Trim(value, "0123456789abcdef") != "" {
+				err = fmt.Errorf("tree %q is not an object name", value)
+			}
+			c.tree = value
 		case "parent":
 			parents = append(parents, value)
 		case "author":
