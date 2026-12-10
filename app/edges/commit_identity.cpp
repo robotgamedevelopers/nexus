@@ -91,7 +91,29 @@ std::string lower(std::string_view s) {
 }
 
 // git's isspace (SP, HT, LF, VT, FF, CR).
-bool is_git_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'; }
+// git's isspace: GIT_SPACE in git's sane_ctype table (ctype.c, git 2.53.0) is HT, LF, CR and SP only; VT and FF are
+// not spaces to git. trailer.c uses it to join continuations (line 1010), to unfold (968) and to trim (strbuf_trim).
+bool is_git_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+// A message line continues the trailer before it when its first byte is a git space (trailer.c:1010,
+// `isspace((*ptr)->buf[0])`); a line cannot start with LF, so that is SP, HT or CR.
+bool is_continuation(std::string_view line) { return !line.empty() && is_git_space(line[0]); }
+
+// GitHub's noreply addresses: "login@users.noreply.github.com" and "<id>+login@users.noreply.github.com" are one
+// account. Given an address in match form, the login when it is one of these, else empty.
+constexpr std::string_view kNoreply = "@users.noreply.github.com";
+std::string noreply_login(std::string_view a) {
+    if (a.size() <= kNoreply.size() || a.substr(a.size() - kNoreply.size()) != kNoreply) return {};
+    std::string_view local = a.substr(0, a.size() - kNoreply.size());
+    const std::size_t plus = local.find('+');
+    if (plus != std::string_view::npos) {
+        bool digits = plus > 0;
+        for (std::size_t i = 0; i < plus; ++i) digits = digits && local[i] >= '0' && local[i] <= '9';
+        if (digits) local.remove_prefix(plus + 1);
+    }
+    if (local.empty() || local.find('+') != std::string_view::npos) return {};
+    return std::string(local);
+}
 
 std::string_view trim_git_space(std::string_view s) {
     while (!s.empty() && is_git_space(s.front())) s.remove_prefix(1);
@@ -271,9 +293,10 @@ Status parse_commit_object(const std::string& sha, std::string_view body, Commit
     if (stage != Stage::rest) return refuse(sha + " header is incomplete");
 
     // Co-authored-by lines: every line of the message, not only git's last trailer paragraph (over-matching is safe
-    // for a guard). A line that starts with SP or HT continues the Co-authored-by line before it and is joined the way
-    // git's unfold_value joins it: each newline and all whitespace after it become one space, and the whole value is
-    // trimmed. So "Co-authored-by: Glenn\n <glenn@x>" is "Glenn <glenn@x>", as git reports it.
+    // for a guard). A line that starts with SP, HT or CR continues the Co-authored-by line before it (trailer.c:1010)
+    // and is joined the way git's unfold_value joins it (trailer.c:957-980): each newline and all git whitespace after
+    // it become one space, and the whole value is trimmed. So "Co-authored-by: Glenn\n <glenn@x>" and
+    // "Co-authored-by:\n\rGlenn <glenn@x>" are "Glenn <glenn@x>", as git reports them.
     std::vector<std::string_view> lines;
     for (std::size_t m = 0; m < message.size();) {
         std::size_t nl = message.find('\n', m);
@@ -285,7 +308,7 @@ Status parse_commit_object(const std::string& sha, std::string_view body, Commit
         std::string_view first;
         if (!co_author_value(lines[i], first)) continue;
         std::string folded(first);
-        while (i + 1 < lines.size() && !lines[i + 1].empty() && (lines[i + 1][0] == ' ' || lines[i + 1][0] == '\t')) {
+        while (i + 1 < lines.size() && is_continuation(lines[i + 1])) {
             ++i;
             folded.push_back('\n');
             folded.append(lines[i]);
@@ -413,8 +436,9 @@ std::string identity_match_form(std::string_view s) {
     std::string out;
     out.reserve(s.size());
     for (char c : s) {
-        if (is_git_space(c)) continue;
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        const auto u = static_cast<unsigned char>(c);
+        if (u <= 0x20 || u == 0x7f) continue;  // every ASCII blank and control byte, git's spaces and the rest
+        out.push_back(static_cast<char>(std::tolower(u)));
     }
     return out;
 }
@@ -425,17 +449,24 @@ bool names_guarded_address(const CommitIdentity& id, const std::vector<std::stri
     out_role.clear();
     const std::string ae = identity_match_form(id.author.email);
     const std::string ce = identity_match_form(id.committer.email);
+    std::vector<std::string> values;
+    for (const CoAuthorTrailer& t : id.co_authors) values.push_back(identity_match_form(t.raw));
     for (const std::string& raw_g : guarded) {
         const std::string g = identity_match_form(raw_g);
         if (g.empty()) continue;
+        // A noreply entry, with or without its "<id>+", stands for the login: it matches both forms, any id.
+        const std::string login = noreply_login(g);
+        const std::string bare = login.empty() ? g : login + std::string(kNoreply);
+        auto equal = [&](const std::string& e) { return e == g || (!login.empty() && noreply_login(e) == login); };
         const char* role = nullptr;
-        if (ae == g) {
+        if (equal(ae)) {
             role = "author";
-        } else if (ce == g) {
+        } else if (equal(ce)) {
             role = "committer";
         } else {
-            for (const CoAuthorTrailer& t : id.co_authors) {
-                if (identity_match_form(t.raw).find(g) != std::string::npos) {
+            for (const std::string& v : values) {
+                // "login@users.noreply.github.com" is inside "<id>+login@users.noreply.github.com" too.
+                if (v.find(g) != std::string::npos || v.find(bare) != std::string::npos) {
                     role = "co-author";
                     break;
                 }
@@ -451,11 +482,18 @@ bool names_guarded_address(const CommitIdentity& id, const std::vector<std::stri
 }
 
 Status run_git_capture(const CommitIdentityRunner& runner, const std::string& store_dir, const std::string& op,
-                       const std::vector<std::string>& args, std::string& out_bytes) {
+                       const std::vector<std::string>& args, std::string& out_bytes, const std::string& stdin_bytes) {
     out_bytes.clear();
     if (Status cs = check_store(store_dir); !cs.ok()) return cs;
     ScratchFiles files(store_dir);
-    return run_git_to_file(runner, store_dir, op, args, {}, files.path(".capture"), out_bytes);
+    std::string in_path;
+    if (!stdin_bytes.empty()) {
+        in_path = files.path(".in");
+        std::ofstream in(in_path, std::ios::binary | std::ios::trunc);
+        in << stdin_bytes;
+        if (!in) return Status{Code::os, 0, "commit identity: cannot write the request file"};
+    }
+    return run_git_to_file(runner, store_dir, op, args, in_path, files.path(".capture"), out_bytes);
 }
 
 Status read_commit_identities(const CommitIdentityRunner& runner, const std::string& store_dir,

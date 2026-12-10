@@ -153,7 +153,8 @@ std::string random_text(std::mt19937& rng, std::size_t max_len, bool email) {
 
 // git's unfold_value (trailer.c), written out independently: each newline and the whitespace after it become one
 // space; the result is trimmed of isspace.
-bool git_isspace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'; }
+// git's isspace: sane_ctype's GIT_SPACE, HT LF CR SP (git 2.53.0 ctype.c); not VT or FF.
+bool git_isspace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 std::string git_unfold(const std::string& v) {
     std::string out;
     for (std::size_t i = 0; i < v.size();) {
@@ -179,6 +180,40 @@ CoAuthorTrailer only_co_author(const std::string& trailer_text, std::size_t* cou
     CHECK_OK(parse_commit_object(framed_sha(body), body, ci));
     if (count != nullptr) *count = ci.co_authors.size();
     return ci.co_authors.empty() ? CoAuthorTrailer{} : ci.co_authors[0];
+}
+
+// GitHub noreply addresses: an entry stands for its login, with or without "<id>+", in both directions.
+void noreply_forms() {
+    phase("noreply_forms");
+    auto id_with = [](const std::string& author, const std::string& co) {
+        CommitIdentity id;
+        id.author.email = author;
+        id.committer.email = "c@x";
+        if (!co.empty()) {
+            CoAuthorTrailer t;
+            t.raw = co;
+            id.co_authors.push_back(t);
+        }
+        return id;
+    };
+    std::string g, role;
+    const std::vector<std::string> login = {"nexus-guarded-login@users.noreply.github.com"};
+    const std::vector<std::string> with_id = {"12345+Nexus-Guarded-Login@users.noreply.github.com"};
+    for (const auto& list : {login, with_id}) {
+        CHECK(names_guarded_address(id_with("nexus-guarded-login@users.noreply.github.com", ""), list, g, role) &&
+              role == "author");
+        CHECK(names_guarded_address(id_with("999+NEXUS-guarded-login@users.noreply.github.com", ""), list, g, role));
+        CHECK(names_guarded_address(id_with("a@x", "L <7+nexus-guarded-login@users.noreply.github.com>"), list, g,
+                                    role) && role == "co-author");
+        CHECK(names_guarded_address(id_with("a@x", "L <nexus-guarded-login@users.\n noreply.github.com>"), list, g,
+                                    role));
+        // Another login, a non-numeric prefix, or the login at another host is not this entry.
+        CHECK(!names_guarded_address(id_with("other@users.noreply.github.com", ""), list, g, role));
+        CHECK(!names_guarded_address(id_with("x1+nexus-guarded-login@users.noreply.github.com", ""), list, g, role));
+        CHECK(!names_guarded_address(id_with("nexus-guarded-login@example.com", ""), list, g, role));
+    }
+    // An ordinary address is matched as itself only.
+    CHECK(!names_guarded_address(id_with("1+someone@example.com", ""), {"someone@example.com"}, g, role));
 }
 
 void header_parser_properties() {
@@ -260,9 +295,11 @@ void header_parser_properties() {
             std::uniform_int_distribution<int> coin(0, 5);
             for (std::size_t k = 0; k < value.size(); ++k) {
                 if (k > 0 && coin(rng) == 0) {
-                    static const char* const ws[] = {" ", "\t", "  ", " \t ", "\t\t"};
+                    // Every byte git takes as starting a continuation (SP, HT, CR), alone and in runs.
+                    static const char* const ws[] = {" ", "\t", "\r", "  ", " \t ", "\t\t", "\r ", "\r\t", " \r"};
+                    std::uniform_int_distribution<int> pick_ws(0, 8);
                     folded += "\n";
-                    folded += ws[coin(rng) % 5];
+                    folded += ws[pick_ws(rng)];
                 }
                 folded.push_back(value[k]);
             }
@@ -295,6 +332,11 @@ void header_parser_properties() {
             // A tab-continued empty value: the address is all on the continuation line.
             const CoAuthorTrailer tab = only_co_author("Co-authored-by:\n\t" + em);
             CHECK(tab.raw == em && !tab.well_formed);
+            const CoAuthorTrailer cr = only_co_author("Co-authored-by:\n\r" + value);
+            CHECK(cr.raw == git_unfold(value) && identity_match_form(cr.raw).find(identity_match_form(em)) != std::string::npos);
+            // VT and FF are not git spaces: a line starting with one is not a continuation.
+            const CoAuthorTrailer vt = only_co_author("Co-authored-by: x\n\v" + em);
+            CHECK(vt.raw == "x");
         }
 
         // The right bytes under the wrong name.
@@ -447,7 +489,9 @@ void real_git_witnesses(const std::string& git) {
     {
         const std::string repo = base + "/folded";
         const std::string store = make_repo(git, repo);
-        const std::vector<std::string> shapes = {"Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
+        const std::vector<std::string> shapes = {"Co-authored-by:\n\rGlenn <glenn@masbandwidth.com>",
+                                                 "Co-authored-by: Glenn\n\r <glenn@masbandwidth.com>",
+                                                 "Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
                                                  "Co-authored-by:\n\tglenn@masbandwidth.com",
                                                  "Co-authored-by: Glenn <glenn@\n masbandwidth.com>"};
         for (const std::string& shape : shapes) {
@@ -657,6 +701,7 @@ void real_git_witnesses(const std::string& git) {
 
 int main() {
     sha1_vectors();
+    noreply_forms();
     header_parser_properties();
 #if !defined(_WIN32)
     const std::string git = find_pinned({"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"});
