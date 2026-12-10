@@ -40,6 +40,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            app/common
             app/drivers
             app/embed
             .github
@@ -70,6 +71,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            app/common
             app/drivers
             app/embed
             .github
