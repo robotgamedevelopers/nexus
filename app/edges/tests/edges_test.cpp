@@ -415,7 +415,8 @@ void allowed_paths_empty_and_edge_cases() {
     CHECK(!path_matches_allowed_patterns(fuzz_in.substr(0, half), {fuzz_in.substr(half)}));
 
     // An empty pattern, or one that is empty or rooted once "./" is dropped, matches nothing: never "everything".
-    for (const char* pat : {"", "./", "././", "./././", "/", "//", ".//", "././/x", "/app/edges/"}) {
+    for (const char* pat : {"", "./", "././", "./././", "/", "//", ".//", "././/x", "/app/edges/", "app/edges//",
+                            "app//edges/", "a/./b/", "a/./b", "./a/./b/", "a/.", "a/./", "a//"}) {
         CHECK(!is_usable_allowed_pattern(pat));
         CHECK(!path_matches_allowed_patterns("app/edges/git.cpp", {pat}));
         CHECK(!path_matches_allowed_patterns("x", {pat}));
@@ -443,6 +444,13 @@ void allowed_paths_empty_and_edge_cases() {
     CHECK(!path_matches_allowed_patterns("app/edgesX/git.cpp", {"app/edges/"}));
     CHECK(!path_matches_allowed_patterns("app/edges", {"app/edges/"}));
     CHECK(!path_matches_allowed_patterns("app/edges/git.cpp", {"app/edges//"}));
+    CHECK(!path_matches_allowed_patterns("a/b/x", {"a/./b/"}));
+    CHECK(!path_matches_allowed_patterns("a//b/x", {"a/"}));
+    CHECK(!path_matches_allowed_patterns("a/./b/x", {"a/"}));
+    CHECK(is_usable_allowed_pattern("a/.b/"));
+    CHECK(is_usable_allowed_pattern("a/..b/c"));
+    CHECK(is_usable_allowed_pattern("a"));
+    CHECK(is_usable_allowed_pattern("*.txt"));
     CHECK(path_matches_allowed_patterns("a.txt", {"*.txt"}));
     CHECK(!path_matches_allowed_patterns("../a.txt", {"*.txt"}));
     CHECK(!is_usable_allowed_pattern("../app/"));
@@ -868,17 +876,21 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     CHECK(res.verdict == Verdict::refused);
 
     // 1b. An empty or rooted PATHS pattern is refused up front, before any clone or slot, not guessed at.
+    // An empty PATHS list is refused too (fail closed), and so are "//" and "/./" inside a pattern.
     for (const std::vector<std::string>& bad_paths :
-         {std::vector<std::string>{""}, std::vector<std::string>{"./"}, std::vector<std::string>{"/"},
-          std::vector<std::string>{"app/edges/", ""}}) {
+         {std::vector<std::string>{}, std::vector<std::string>{""}, std::vector<std::string>{"./"},
+          std::vector<std::string>{"/"}, std::vector<std::string>{"app/edges/", ""},
+          std::vector<std::string>{"app/edges//"}, std::vector<std::string>{"app/./edges/"},
+          std::vector<std::string>{"app/edges/", "a//b"}}) {
         WorkDealRequest bad_pat = bad_tls;
         bad_pat.deal_id = "d-badpat";
         bad_pat.channel_tls = pq_tls;
         bad_pat.allowed_paths = bad_paths;
         CHECK_REFUSED(worker.run_deal(bad_pat, res), Code::invalid);
         CHECK(res.verdict == Verdict::refused);
-        CHECK(res.reason.find("PATHS pattern") != std::string::npos);
+        CHECK(res.reason.find(bad_paths.empty() ? "empty PATHS" : "PATHS pattern") != std::string::npos);
         CHECK(reserve.active_leases().empty());
+        CHECK(res.touched_files.empty() && res.head_sha.empty());
     }
 
     // 2. Cross-owner mirror refused for patrick touching mas mirror on robot repo.

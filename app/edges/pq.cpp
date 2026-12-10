@@ -219,15 +219,28 @@ std::string shell_quote_posix(const std::string& arg) {
 namespace {
 
 // Puts a relative path or PATHS pattern in the form the matcher compares: leading "./" segments dropped.
-// Answers false when nothing usable is left: an unsafe path (see is_safe_rel_path), an empty one, or one
-// that is empty or rooted once its "./" are dropped ("./", "././", ".//x"). Such a path or pattern matches
-// nothing; the matcher refuses it rather than guess what it was meant to name.
+// Answers false when the matcher cannot honour what is left, so it matches nothing and the caller refuses
+// it rather than guess what it was meant to name:
+//   - an unsafe path (see is_safe_rel_path);
+//   - one empty or rooted once its "./" are dropped ("", "./", "././", "/", ".//x");
+//   - one with an empty or "." segment inside it ("dir//", "a//b", "a/./b/", "a/."), which no path git
+//     reports can match. A single trailing "/" (a directory pattern, "dir/") is the one empty segment kept.
 bool normalize_rel_for_match(const std::string& raw, std::string& out) {
     out.clear();
     if (!is_safe_rel_path(raw)) return false;
     std::size_t i = 0;
     while (raw.size() - i >= 2 && raw[i] == '.' && raw[i + 1] == '/') i += 2;
     if (i == raw.size() || raw[i] == '/') return false;
+    std::size_t seg = i;
+    while (seg < raw.size()) {
+        std::size_t slash = raw.find('/', seg);
+        if (slash == std::string::npos) slash = raw.size();
+        const std::size_t len = slash - seg;
+        if (len == 0 && slash != raw.size()) return false;  // "//" inside
+        if (len == 1 && raw[seg] == '.') return false;       // "/./" inside, or a trailing "/."
+        if (slash == raw.size()) break;
+        seg = slash + 1;
+    }
     out.assign(raw, i, std::string::npos);
     return true;
 }

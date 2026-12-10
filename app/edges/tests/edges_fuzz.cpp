@@ -109,6 +109,8 @@ int main() {
         "\xd2u./",
         "././",
         "/",
+        "app/edges//",
+        "a/./b/",
     };
     for (const char* s : kSeeds) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s));
