@@ -1110,6 +1110,43 @@ void test_close_primary_never_wakes_a_closed_session() {
     CHECK(engine->activity_for(4) != sync_ns::Activity::Idle);
 }
 
+// A state update that arrives after its session closed (a late driver report) never reopens it: only
+// register_session opens a session. (v1's archived-sessions-come-back bug, in the cursor ledger.)
+void test_late_state_update_never_reopens_a_closed_session() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s-late-update", store_ns::OpenOptions{}, store).is_ok());
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+    CHECK(engine->register_session("alpha", 2, false).is_ok());
+    // An ownership aimed at session 2 falls back to the primary (1) once 2 is closed.
+    CHECK(engine->declare_ownership({"own-2", "alpha", 2, "bench", false}).is_ok());
+    CHECK(engine->close_session(2).is_ok());
+    CHECK(!engine->record_for(2).has_value());
+    CHECK(engine->activity_for(1) != sync_ns::Activity::Idle);
+
+    sync_ns::SessionActivityInputs late;
+    late.session_id = 2;
+    late.ai = "alpha";
+    late.open_turn = true;
+    CHECK(!engine->set_session_state(late).is_ok());
+    CHECK(!engine->record_for(2).has_value());
+    CHECK(engine->activity_for(2) == sync_ns::Activity::Idle);
+    CHECK(engine->activity_for(1) != sync_ns::Activity::Idle);
+
+    // Durable too: a reopen of the store has no session 2.
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(!engine->record_for(2).has_value());
+
+    // An explicit open is the way back.
+    CHECK(engine->register_session("alpha", 2, false).is_ok());
+    CHECK(engine->set_session_state(late).is_ok());
+    CHECK(engine->record_for(2).has_value());
+    CHECK(engine->activity_for(2) != sync_ns::Activity::Idle);
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -1124,6 +1161,7 @@ int main(int argc, char** argv) {
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
         test_close_primary_never_wakes_a_closed_session();
+        test_late_state_update_never_reopens_a_closed_session();
         test_session_meter_replication();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
