@@ -392,6 +392,12 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.required", "refused", spec.name);
         return Status{Code::invalid, 0, "job submit: non-admin job requires a non-empty WallSpec.profile_id"};
     }
+    if (spec.wall.allow_network) {
+        if (caps_ == nullptr || spec.principal.empty() || !caps_->granted(spec.principal, "jobs.network")) {
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "jobs.network", "refused", spec.name);
+            return Status{Code::invalid, 0, "job submit: allow_network requires jobs.network capability"};
+        }
+    }
 
     core::held::SpawnRequest req;
     req.kind = spec.name.empty() ? "job" : spec.name;

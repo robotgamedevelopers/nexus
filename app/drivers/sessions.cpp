@@ -1,4 +1,7 @@
 #include "sessions.h"
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 #include "json.h"
 
@@ -442,8 +445,21 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
     if (!ls.is_ok()) return ls;
+    const std::size_t wall_fd_start = preserve_fds.size();
+    struct WallFdCloser {
+        const std::vector<int>& fds;
+        std::size_t start;
+        ~WallFdCloser() {
+#if !defined(_WIN32)
+            for (std::size_t i = start; i < fds.size(); ++i) {
+                if (fds[i] >= 3) ::close(fds[i]);
+            }
+#endif
+        }
+    } wall_fd_closer{preserve_fds, wall_fd_start};
+
     if (!rt.snap.config.admin && rt.snap.config.harness != Harness::Mock && wall_wrapper_) {
-        Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv);
+        Status ws = wall_wrapper_(rt.snap.config, lopts, spec.argv, preserve_fds);
         if (!ws.is_ok()) return ws;
     }
 

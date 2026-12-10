@@ -47,6 +47,10 @@ struct EngineConfig {
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
     std::string wall_exec_bin;
+    // Optional ProcessHost override for deterministic tests; nullptr uses real drivers::make_os_process_host().
+    drivers::ProcessHost* driver_process_host_override = nullptr;
+    // Optional CapabilityChecker for JobManager (jobs.unwalled / jobs.network); nullptr denies privileged jobs.
+    jobs::CapabilityChecker* jobs_caps = nullptr;
     std::uint32_t viewport_w = 1280;
     std::uint32_t viewport_h = 720;
     float scale = 1.0f;
@@ -106,7 +110,7 @@ public:
     jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
-    drivers::MockProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
+    drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
@@ -154,7 +158,8 @@ private:
     std::unique_ptr<edges::GitEngine> git_engine_;
     std::unique_ptr<edges::PlaysRunner> plays_runner_;
 
-    std::unique_ptr<drivers::MockProcessHost> driver_proc_host_;
+    std::unique_ptr<drivers::ProcessHost> owned_driver_proc_host_;
+    drivers::ProcessHost* driver_proc_host_ = nullptr;
     std::unique_ptr<drivers::DriverSessionManager> drivers_;
 
     std::unique_ptr<A2StoreBusBackend> bus_backend_;

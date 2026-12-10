@@ -12,8 +12,10 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <dirent.h>
 #include <errno.h>
 #include <signal.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -35,6 +37,31 @@ bool read_all_fd(int fd, std::string& out) {
         out.append(buf, static_cast<std::size_t>(n));
     }
     return true;
+}
+
+void close_all_fds_above_stderr() {
+#if defined(__NR_close_range)
+    if (::syscall(__NR_close_range, 3u, ~0u, 0u) == 0) {
+        return;
+    }
+#endif
+    DIR* d = ::opendir("/proc/self/fd");
+    if (d != nullptr) {
+        const int dfd = ::dirfd(d);
+        while (struct dirent* ent = ::readdir(d)) {
+            if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+            char* endp = nullptr;
+            const long fd = std::strtol(ent->d_name, &endp, 10);
+            if (endp && *endp == '\0' && fd >= 3 && fd != dfd) {
+                ::close(static_cast<int>(fd));
+            }
+        }
+        ::closedir(d);
+        return;
+    }
+    const long max_fd = ::sysconf(_SC_OPEN_MAX);
+    const int lim = (max_fd > 3 && max_fd < 65536) ? static_cast<int>(max_fd) : 4096;
+    for (int fd = 3; fd < lim; ++fd) ::close(fd);
 }
 
 }  // namespace
@@ -86,6 +113,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "nexus-wall-exec: missing wall plan\n");
         return 126;
     }
+
+    // Close every inherited file descriptor above stderr (> 2) before applying the wall and execve.
+    close_all_fds_above_stderr();
 
     const char* target = argv[sep + 1];
     if (target == nullptr || target[0] != '/') {

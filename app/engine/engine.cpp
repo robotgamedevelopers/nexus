@@ -563,7 +563,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     PlatformWallEnforcer* platform_wall_ptr = platform_wall.get();
     wall_enforcer_ = std::move(platform_wall);
     job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_,
-                                                  nullptr, nullptr, wall_enforcer_.get());
+                                                  nullptr, cfg_.jobs_caps, wall_enforcer_.get());
     owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
     (void)owned_ledger_->load();
     edges::GitPolicy git_pol;
@@ -573,7 +573,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     (void)plays_runner_->load();
 
     // A8: Native Drivers Session Manager (persisted in A2 Store)
-    driver_proc_host_ = std::make_unique<drivers::MockProcessHost>();
+    if (cfg_.driver_process_host_override != nullptr) {
+        owned_driver_proc_host_.reset();
+        driver_proc_host_ = cfg_.driver_process_host_override;
+    } else {
+        owned_driver_proc_host_ = drivers::make_os_process_host();
+        driver_proc_host_ = owned_driver_proc_host_.get();
+    }
     const auto drv_st = drivers::DriverSessionManager::open(
         *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_);
     if (!drv_st.is_ok()) {
@@ -581,8 +587,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     }
     drivers_->set_wall_wrapper(
         [platform_wall_ptr](const drivers::SessionConfig& scfg, const drivers::HarnessLaunchOptions& lopts,
-                            std::vector<std::string>& argv) {
-            return platform_wall_ptr->wrap_driver(scfg, lopts, argv);
+                            std::vector<std::string>& argv, std::vector<int>& preserve_fds) {
+            return platform_wall_ptr->wrap_driver(scfg, lopts, argv, preserve_fds);
         });
 
     // A9: Durable Bus backed by A2 Store

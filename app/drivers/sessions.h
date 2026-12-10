@@ -121,7 +121,7 @@ public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
 
     using WallWrapper = std::function<Status(const SessionConfig&, const HarnessLaunchOptions&,
-                                             std::vector<std::string>&)>;
+                                             std::vector<std::string>&, std::vector<int>&)>;
     void set_wall_wrapper(WallWrapper fn) { wall_wrapper_ = std::move(fn); }
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
