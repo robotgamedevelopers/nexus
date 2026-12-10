@@ -1,0 +1,45 @@
+# The guard on the behaviours a person sees (tests/behaviours.txt, .github/behaviours-check.sh, docs/ci-tiers.md
+# "Behaviours"). The owner, 2026-12-04: "Features must not just disappear like this." A pull request that removes a
+# row of tests/behaviours.txt, or changes or removes a line of a test marked `behaviour: <id>`, fails here unless its
+# body carries the owner's words for that id: a line `Owner: "<his words>" (<id>)`. A workflow of its own, beside
+# ci.yml, so that editing the body (adding that line) runs this check again and nothing else. Fleet runners only, no
+# secret, no build, no TLC: seconds.
+
+name: behaviours
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: behaviours-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  behaviours:
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The guard against its planted cases: a dropped row, a flipped marked line and the owner's words, and the
+      # configure check of cmake/behaviours.cmake (tests/ci/behaviours).
+      - name: The guard, as planted
+        run: bash .github/behaviours-check.sh --selftest
+      # Every row marked in a test, every mark a row.
+      - name: Every behaviour marked
+        run: bash .github/behaviours-check.sh
+      - name: No behaviour removed or changed without the owner's words
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/behaviours-check.sh --diff "$BASE_SHA"

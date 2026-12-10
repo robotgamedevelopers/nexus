@@ -63,7 +63,7 @@ void hotkeyToggles() {
     Overlay o;
     o.hotkey();
     o.frame();
-    CHECK(o.hotkey() == OverlayAct::Hide);
+    CHECK(o.hotkey() == OverlayAct::Hide);  // behaviour: hotkey-hides-visible-overlay
     CHECK(!o.visible);
     CHECK(!o.rules.keyed());
     CHECK(o.hotkey() == OverlayAct::Show);
@@ -77,9 +77,9 @@ void losingTheKeyboardHides() {
     o.hotkey();
     o.frame();
     o.active = false;
-    CHECK(o.frame() == OverlayAct::Hide);
+    CHECK(o.frame() == OverlayAct::Hide);  // behaviour: yielded-keyboard-hides-overlay
     CHECK(!o.visible);
-    CHECK(o.hotkey() == OverlayAct::Show);
+    CHECK(o.hotkey() == OverlayAct::Show);  // behaviour: hotkey-shows-after-command-tab
     CHECK(o.visible && o.active);
 }
 
@@ -90,7 +90,7 @@ void hotkeyOnAnOverlayWithoutTheKeyboardShows() {
     o.hotkey();
     o.frame();
     o.active = false;
-    CHECK(o.hotkey() == OverlayAct::Show);
+    CHECK(o.hotkey() == OverlayAct::Show);  // behaviour: hotkey-shows-overlay-without-keyboard
     CHECK(o.visible && o.active);
 }
 
@@ -256,7 +256,7 @@ void theAppSwitcherHides() {
     o.frame();
     CHECK(o.visible && o.active && o.rules.keyed());
     // On the press, while the overlay still has the keyboard (macOS): hidden at once, not after the switch completes.
-    CHECK(o.switched() == OverlayAct::Hide);
+    CHECK(o.switched() == OverlayAct::Hide);  // behaviour: app-switcher-hides-overlay
     CHECK(!o.visible && !o.active);
     CHECK(!o.rules.keyed());
     CHECK(!nexus::overlayMayRestoreFocus(true, o.visible, o.rules.keyed(), false));
@@ -301,11 +301,11 @@ void theAppSwitcherKeysPerPlatform() {
         const bool command = bits & 1, alt = bits & 2, super = bits & 4, tab = bits & 8;
         const HeldKeys h = keys(command, alt, super, tab);
         // macOS: Command-Tab, read while it is held; Command alone (Command-backtick, the hotkey) or Option-Tab is not.
-        CHECK(nexus::appSwitcherHeld(SwitcherOs::Mac, h) == (command && tab));
+        CHECK(nexus::appSwitcherHeld(SwitcherOs::Mac, h) == (command && tab));  // behaviour: command-tab-is-the-mac-app-switcher
         // Windows: Alt or Win held as the switcher's window takes the front; Tab may be up by the time it is read.
-        CHECK(nexus::appSwitcherHeld(SwitcherOs::Windows, h) == (alt || super));
+        CHECK(nexus::appSwitcherHeld(SwitcherOs::Windows, h) == (alt || super));  // behaviour: alt-or-win-is-the-windows-app-switcher
         // Linux: Alt or Super held as the compositor takes the keyboard; Tab is never seen.
-        CHECK(nexus::appSwitcherHeld(SwitcherOs::Linux, h) == (alt || super));
+        CHECK(nexus::appSwitcherHeld(SwitcherOs::Linux, h) == (alt || super));  // behaviour: alt-or-super-is-the-linux-app-switcher
     }
 }
 
@@ -373,7 +373,7 @@ void aListedLauncherHides() {
     // window's, as before).
     CHECK(!watch.keyLost({other, safari, statusItem}, listed));
     // The listed launcher's panel: hidden, as the hotkey hides, the keyboard left with the launcher.
-    CHECK(watch.keyLost({panel, safari, statusItem}, listed));
+    CHECK(watch.keyLost({panel, safari, statusItem}, listed));  // behaviour: listed-launcher-hides-overlay
     CHECK(o.switched() == OverlayAct::Hide);
     CHECK(!o.visible && !o.active && !o.rules.keyed());
     CHECK(!nexus::overlayMayRestoreFocus(true, o.visible, o.rules.keyed(), true));

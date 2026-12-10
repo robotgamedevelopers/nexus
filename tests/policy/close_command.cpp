@@ -41,14 +41,14 @@ int main() {
     for (const char* key : {"Enter", "Command+Enter", "Command+Shift+Enter"}) {
         for (const char* typed : {"/close", "  /close "}) {
             const auto close = plan(host, key, typed);
-            CHECK(close.delivery == Delivery::Close && !close.text && close.notices.empty());
+            CHECK(close.delivery == Delivery::Close && !close.text && close.notices.empty());  // behaviour: close-closes-without-asking
         }
     }
     // Every send key closes with the confirming words, as Enter does (Glenn, 2026-12-08: "please make sure any slash
     // command can do enter, cmd-enter, cmd-shift-enter").
     for (const char* key : {"Enter", "Command+Enter", "Command+Shift+Enter"}) {
         const auto confirmed = plan(host, key, "/close confirm");
-        CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());
+        CHECK(confirmed.delivery == Delivery::CloseSession && !confirmed.text && confirmed.notices.empty());  // behaviour: close-confirm-closes-session
     }
     const auto extra = plan(host, "Enter", "/close everything");
     CHECK(extra.delivery == Delivery::None && !extra.text && extra.notices.size() == 1);

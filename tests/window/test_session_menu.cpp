@@ -556,7 +556,7 @@ void theTabIsTheAINameAlone() {
             w.view.phoneMenu = false;
             w.frames(3);
             const Strip first = strip(w);
-            CHECK(names(w));
+            CHECK(names(w));  // behaviour: tab-is-the-ai-name-alone
             for (const auto& text : first.texts) CHECK(text.find('\xC2') == std::string::npos && text.find("session") == std::string::npos);
             CHECK(same(first, base));
             // Switch among the sessions: each frame's strip is the one before, bit for bit.
@@ -1545,9 +1545,9 @@ void commandMovesTheLightAndEnterShows() {
     CHECK(w.lit() == std::optional<std::size_t>(2) && w.cues == cues);  // Command-Down on the last row: stays
     CHECK(w.transcriptHas("first"));
     w.commandArrow(true);
-    CHECK(w.lit() == std::optional<std::size_t>(1));
+    CHECK(w.lit() == std::optional<std::size_t>(1));  // behaviour: command-up-steps-to-the-session-above
     w.commandArrow(true, 3);                                // pressed, then three repeats: one step
-    CHECK(w.lit() == std::optional<std::size_t>(0));
+    CHECK(w.lit() == std::optional<std::size_t>(0));  // behaviour: session-step-once-per-press
     cues = w.cues;
     w.commandArrow(true);
     CHECK(w.lit() == std::optional<std::size_t>(0) && w.cues == cues);  // Command-Up on the top row: stays
@@ -1864,7 +1864,7 @@ void archiveAsksFirst() {
         if (p.kind == "modal") card = p.card;
     std::string name;
     for (const auto& row : w.view.sessionList()) if (row.id == 3) name = row.label;
-    CHECK(!name.empty() && w.textOf(card) == "Archive " + name + "?");
+    CHECK(!name.empty() && w.textOf(card) == "Archive " + name + "?");  // behaviour: command-w-asks-before-archiving
     if (w.textOf(card) != "Archive " + name + "?") std::fprintf(stderr, "  the card says \"%s\"\n", w.textOf(card).c_str());
     // A press on the card confirms nothing: no button, and still asking.
     const PrRect inside = w.bounds(card);
@@ -1892,7 +1892,7 @@ void archiveAsksFirst() {
     // In order: the stop of its turn, the archive, the ensure.
     std::vector<sync::ActionKind> kinds;
     for (std::size_t i = sent; i < w.link.sent.size(); ++i) kinds.push_back(w.link.sent[i].kind);
-    CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,
+    CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,  // behaviour: archive-only-on-confirm
                                                   sync::ActionKind::Ensure}));
     CHECK(w.link.sent.size() == sent + 3 && w.link.sent[sent].session == 3 && w.link.sent[sent + 2].aiName == "rowan");
     CHECK(w.ai().draft.empty());                  // Enter answered the question; nothing was sent as a prompt
@@ -2514,7 +2514,7 @@ void everyCloseRequestsTheCloseCueOnce() {
     w.commandW();
     w.click(PrVec2{4, w.extent.y - 4});
     w.frames(2);
-    CHECK(!w.view.modal && w.heardOf("close") == 0);
+    CHECK(!w.view.modal && w.heardOf("close") == 0);  // behaviour: command-w-on-the-last-session-clears
     for (int round = 0; round < 2; ++round) {
         const auto sent = w.link.sent.size();
         const auto shown = w.view.shownSession ? w.view.shownSession() : 0;
