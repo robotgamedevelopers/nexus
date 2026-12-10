@@ -60,6 +60,23 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         return Status{Code::invalid, 0, out.reason};
     }
 
+    // PATHS confinement fails closed: a deal must name what it may touch, so an empty list is refused, as the
+    // sprint layer and add_card refuse it. A pattern the matcher cannot honour (empty, rooted, unsafe, or
+    // with a "//" or "/./" inside) is refused too, rather than run the card and fail every file it touched.
+    // Both refusals come before any TLS, slot, clone or spawn.
+    if (req.allowed_paths.empty()) {
+        out.verdict = Verdict::refused;
+        out.reason = "bench: empty PATHS (a deal must name what it may touch)";
+        return Status{Code::invalid, 0, out.reason};
+    }
+    for (const std::string& pat : req.allowed_paths) {
+        if (!is_usable_allowed_pattern(pat)) {
+            out.verdict = Verdict::refused;
+            out.reason = "bench: unusable PATHS pattern (empty, rooted, unsafe, or with // or /./ inside)";
+            return Status{Code::invalid, 0, out.reason};
+        }
+    }
+
     // 1. Channel MUST negotiate post-quantum TLS.
     std::string tls_why;
     if (!validate_pq_tls_handshake(req.channel_tls, cfg_.channel_tls_policy, tls_why)) {
@@ -174,11 +191,9 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     append_unique(out.touched_files, diff_list);
     append_unique(out.touched_files, dirty_list);
 
-    if (!req.allowed_paths.empty()) {
-        for (const std::string& rel : out.touched_files) {
-            if (!path_matches_allowed_patterns(rel, req.allowed_paths)) {
-                out.violated_paths.push_back(rel);
-            }
+    for (const std::string& rel : out.touched_files) {
+        if (!path_matches_allowed_patterns(rel, req.allowed_paths)) {
+            out.violated_paths.push_back(rel);
         }
     }
 
