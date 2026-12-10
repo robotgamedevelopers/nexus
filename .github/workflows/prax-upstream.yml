@@ -5,42 +5,115 @@
 # here holds no merge. Each slice merges green on the fork pin (ci.yml, the required build) and turns its own targets
 # green here. The flip (the plan's N8) makes the upstream pin the default and this the required build.
 #
-# Each job configures at the upstream pin and builds every nexus target with Ninja keeping going past each failure
+# The build configures at the upstream pin and builds every nexus target with Ninja keeping going past each failure
 # (-k 0), then .github/prax-upstream-report.py gives each target one status (built, compile failed, link failed, or
 # blocked by a dependency) in a table in the job's summary: the port's shared progress board. The job fails while any
 # target does not build.
+#
+# Two parts, because the fleet's runners stop every push and pull_request job at 2 minutes (nova-fleet's CI rules;
+# workflow_dispatch and schedule have no limit), and a build at a new Prax pin takes far longer:
+#   dispatch  on a pull request to v2 or a push to v2 that touches what uses Prax (the paths below; app/, core/ and
+#             game/ include no Prax), a job of seconds: it starts this workflow by workflow_dispatch on the pull
+#             request's head branch with that head's commit, and sets a pending commit status per configuration on it.
+#             A pull request from a fork has a read-only token and gets no run (dispatch it by hand).
+#   build     the workflow_dispatch run (or by hand: gh workflow run prax-upstream.yml --ref <branch> [-f sha=<commit>]):
+#             checks out the commit, builds it with no time limit (7200 minutes, the most GitHub gives a self-hosted
+#             job: a timeout here would say nothing about the code), and sets the commit status
+#             `prax-upstream (<config>)` on it, linking to the run, so the pull request shows how many targets build.
 #
 # Linux runners only, amd-1 and amd-2 (one configuration each, sent there by the label with the runner's own name, as
 # cache-warm.yml does, so each keeps its build directory warm): the fleet's macOS runners are CI's bottleneck, so
 # nothing here runs on them. The configurations: linux-window (the server, the link and the Linux window over Wayland,
 # as ci.yml's linux-window builds it) and android (the client's libraries for arm64-v8a, as ci.yml's android builds them).
-#
-# No time limit (7200 minutes, the most GitHub gives a self-hosted job): a cold build of Prax at a new pin is long, and
-# a timeout here says nothing about the code. The build runs niced, and Ninja starts no new compile while the machine's
-# load is above its cores (-l), so the per-commit jobs that share amd-1 and amd-2 keep their 2 minutes.
+# The build runs niced, and Ninja starts no new compile while the machine's load is above its cores (-l), so the
+# per-commit jobs that share amd-1 and amd-2 keep their 2 minutes.
 
 name: prax-upstream
 
 on:
   pull_request:
     branches: [v2]
+    # Keep the two lists the same.
+    paths:
+      - src/**
+      - tests/**
+      - cmake/**
+      - CMakeLists.txt
+      - .github/workflows/prax-upstream.yml
+      - .github/prax-upstream-report.py
+      - .github/actions/fleet-build/**
+      - .github/android-ndk.sh
+      - .github/android-rust.sh
   push:
     branches: [v2]
+    paths:
+      - src/**
+      - tests/**
+      - cmake/**
+      - CMakeLists.txt
+      - .github/workflows/prax-upstream.yml
+      - .github/prax-upstream-report.py
+      - .github/actions/fleet-build/**
+      - .github/android-ndk.sh
+      - .github/android-rust.sh
   workflow_dispatch:
+    inputs:
+      sha:
+        description: the commit to build, which gets a commit status per configuration (empty for the ref's head, no status)
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
-# A pull request's run is superseded by a newer push to it; each commit to v2 has a run of its own.
+# A newer push supersedes a pull request's dispatch, and a newer dispatch on a branch its build; each commit to v2 has a
+# run of its own.
 concurrency:
   group: prax-upstream-${{ github.event_name }}-${{ github.ref == 'refs/heads/v2' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/v2' }}
 
 jobs:
-  prax-upstream:
+  dispatch:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: write
+      statuses: write
+    steps:
+      - name: Start the build, and its pending statuses
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          API: ${{ github.api_url }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          if [ "$FORK" = true ]; then
+            echo "::notice::a pull request from a fork: its token cannot start a run here; a maintainer dispatches prax-upstream.yml by hand"
+            exit 0
+          fi
+          api() { curl -sS --fail-with-body -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$API/repos/$REPO/$1" -d "$2"; }
+          json() { python3 -I -c 'import json, sys; a = sys.argv[1:]; print(json.dumps(dict(zip(a[::2], a[1::2]))))' "$@"; }
+          api actions/workflows/prax-upstream.yml/dispatches \
+            "$(python3 -I -c 'import json, sys; print(json.dumps({"ref": sys.argv[1], "inputs": {"sha": sys.argv[2]}}))' "$REF" "$SHA")"
+          for config in linux-window android; do
+            api "statuses/$SHA" "$(json state pending context "prax-upstream ($config)" description "building at the upstream Prax pin" \
+              target_url "$SERVER/$REPO/actions/workflows/prax-upstream.yml")" > /dev/null
+          done
+          echo "dispatched prax-upstream.yml on $REF for $SHA"
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
     name: prax-upstream (${{ matrix.config }})
     runs-on: [self-hosted, nexus-pr, Linux, X64, "${{ matrix.runner }}"]
     timeout-minutes: 7200
+    permissions:
+      contents: read
+      statuses: write
     strategy:
       fail-fast: false
       matrix:
@@ -49,11 +122,24 @@ jobs:
             runner: amd-1-1
           - config: android
             runner: amd-2-1
+    env:
+      SHA: ${{ inputs.sha }}
+      CONTEXT: prax-upstream (${{ matrix.config }})
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           submodules: recursive
+          ref: ${{ inputs.sha || github.sha }}
+      - name: The commit's status, pending
+        if: env.SHA != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --fail-with-body -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -d "$(python3 -I -c 'import json, sys; print(json.dumps({"state": "pending", "context": sys.argv[1], "description": "building at the upstream Prax pin", "target_url": sys.argv[2]}))' "$CONTEXT" "$RUN_URL")" > /dev/null
       - name: The runner it names
         env:
           WANT: ${{ matrix.runner }}
@@ -151,7 +237,26 @@ jobs:
       - name: Which targets build
         env:
           CONFIG: ${{ matrix.config }}
-        run: python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG"
+        run: |
+          set -o pipefail
+          python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG" | tee "$RUNNER_TEMP/report.md"
+      # The commit's status: success once every target builds; otherwise failure, saying how many build (the table's
+      # heading) or which step stopped first.
+      - name: The commit's status
+        if: always() && env.SHA != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          state=failure
+          if [ "$JOB" = success ]; then state=success; fi
+          if [ "$JOB" = cancelled ]; then state=error; fi
+          heading=$(sed -n '1s/^### Prax upstream pin, [a-z-]*: //p' "$RUNNER_TEMP/report.md" 2>/dev/null || true)
+          description=${heading:-"stopped before the report ($JOB): see the run"}
+          curl -sS --fail-with-body -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -d "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(["state", "context", "description", "target_url"], sys.argv[1:]))))' "$state" "$CONTEXT" "${description:0:139}" "$RUN_URL")" > /dev/null
       - name: The build's log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
