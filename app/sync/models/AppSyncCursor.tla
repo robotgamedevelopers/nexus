@@ -18,6 +18,7 @@ CONSTANTS
     MaxRestarts,
     Bug  \* "none" | "lazy_notes" | "drop_self_wake" | "drop_wake_retry" | "drop_own" | "drop_ssh" | "drop_goal" | "passive_out_blue"
          \*      | "late_reopen" (a late update reopens a closed session) | "stale_primary" (close keeps the primary)
+         \*      | "split_close" (a close whose commit fails still closes in memory)
 
 VARIABLES
     openTurn,
@@ -32,6 +33,8 @@ VARIABLES
     priOpen,         \* whether session p is open
     primary,         \* "p" | "s" | "none": the AI's primary session
     closed,          \* ghost SUBSET {"p", "s"}: closed and not since explicitly opened
+    priDisk,         \* whether the store holds p's session record (what open() loads)
+    secDisk,         \* whether the store holds s's session record
     selfWake,        \* "none" | "primary" | "secondary"
     wakeRetry,
     ownHeld,         \* "none" | "primary" | "secondary"
@@ -47,8 +50,7 @@ VARIABLES
 
 vars == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus,
           secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, notesLoaded,
-          broken, creditsOut, link, restarts, srvAct, winLook, priOpen, primary, closed>>
-lifeVars == <<secOpen, priOpen, primary, closed>>
+          broken, creditsOut, link, restarts, srvAct, winLook, priOpen, primary, closed, priDisk, secDisk>>
 
 IsOpenIn(x, po, so) == IF x = "p" THEN po ELSE so
 \* A wait aimed at target t ("primary" or "secondary" = s) lands on the open primary (wake_session).
@@ -104,6 +106,7 @@ TypeOK ==
     /\ qPrompt \in BOOLEAN /\ qCont \in BOOLEAN /\ qBus \in BOOLEAN
     /\ secOpen \in BOOLEAN /\ priOpen \in BOOLEAN
     /\ primary \in {"p", "s", "none"} /\ closed \subseteq {"p", "s"}
+    /\ priDisk \in BOOLEAN /\ secDisk \in BOOLEAN
     /\ selfWake \in {"none", "primary", "secondary"} /\ wakeRetry \in BOOLEAN
     /\ ownHeld \in {"none", "primary", "secondary"} /\ sshState \in {"none", "running", "uncollected"}
     /\ goalActive \in BOOLEAN /\ notesLoaded \in BOOLEAN
@@ -118,6 +121,7 @@ Init ==
     /\ childAgents = 0
     /\ qPrompt = FALSE /\ qCont = FALSE /\ qBus = FALSE
     /\ secOpen = TRUE /\ priOpen = TRUE /\ primary = "p" /\ closed = {}
+    /\ priDisk = TRUE /\ secDisk = TRUE
     /\ selfWake = "none" /\ wakeRetry = FALSE /\ ownHeld = "none"
     /\ sshState = "none" /\ goalActive = FALSE /\ notesLoaded = TRUE
     /\ broken = FALSE /\ creditsOut = FALSE /\ link = "live" /\ restarts = 0
@@ -134,22 +138,38 @@ ToggleQBus == /\ qBus' = ~qBus /\ UNCHANGED <<openTurn, starting, recoveryOwed, 
 lookIn == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, qCont, qBus, selfWake, wakeRetry,
             ownHeld, sshState, goalActive, notesLoaded, broken, creditsOut, link, restarts>>
 SetOpen(x, b) == IF x = "p" THEN priOpen' = b /\ secOpen' = secOpen ELSE secOpen' = b /\ priOpen' = priOpen
+SetDisk(x, b) == IF x = "p" THEN priDisk' = b /\ secDisk' = secDisk ELSE secDisk' = b /\ priDisk' = priDisk
 Other(x) == IF x = "p" THEN "s" ELSE "p"
 
 \* SessionCursorEngine::close_session: the primary moves to the other open session, or to none.
 CloseSession(x) ==
     /\ IsOpenIn(x, priOpen, secOpen)
     /\ SetOpen(x, FALSE)
+    /\ SetDisk(x, FALSE)
     /\ closed' = closed \cup {x}
     /\ primary' = IF primary = x /\ Bug # "stale_primary"
                   THEN (IF IsOpenIn(Other(x), priOpen, secOpen) THEN Other(x) ELSE "none")
                   ELSE primary
     /\ UNCHANGED lookIn
 
+\* close_session whose store transaction fails: the close is reported failed and memory is put back, so
+\* nothing changes. "split_close" is the old code: memory closed, the store still open.
+FailedClose(x) ==
+    /\ IsOpenIn(x, priOpen, secOpen)
+    /\ IF Bug = "split_close"
+       THEN /\ SetOpen(x, FALSE)
+            /\ closed' = closed \cup {x}
+            /\ primary' = IF primary = x THEN (IF IsOpenIn(Other(x), priOpen, secOpen) THEN Other(x) ELSE "none")
+                          ELSE primary
+       ELSE UNCHANGED <<priOpen, secOpen, closed, primary>>
+    /\ UNCHANGED <<priDisk, secDisk>>
+    /\ UNCHANGED lookIn
+
 \* register_session: the explicit open, the only way a closed session comes back.
 OpenSession(x) ==
     /\ ~IsOpenIn(x, priOpen, secOpen)
     /\ SetOpen(x, TRUE)
+    /\ SetDisk(x, TRUE)
     /\ closed' = closed \ {x}
     /\ primary' = IF primary = "none" THEN x ELSE primary
     /\ UNCHANGED lookIn
@@ -157,7 +177,7 @@ OpenSession(x) ==
 \* set_session_state for a closed session (a driver report that arrives late): refused.
 LateUpdate(x) ==
     /\ ~IsOpenIn(x, priOpen, secOpen)
-    /\ IF Bug = "late_reopen" THEN SetOpen(x, TRUE) ELSE UNCHANGED <<priOpen, secOpen>>
+    /\ IF Bug = "late_reopen" THEN SetOpen(x, TRUE) /\ SetDisk(x, TRUE) ELSE UNCHANGED <<priOpen, secOpen, priDisk, secDisk>>
     /\ UNCHANGED <<primary, closed>>
     /\ UNCHANGED lookIn
 
@@ -179,15 +199,21 @@ ServerRestart ==
     /\ harnessBusy' = FALSE
     /\ childAgents' = 0
     /\ notesLoaded' = (Bug # "lazy_notes")
-    /\ UNCHANGED <<recoveryOwed, qPrompt, qCont, qBus, secOpen, selfWake, wakeRetry, ownHeld, sshState, goalActive, broken, creditsOut, link>>
+    \* open() loads the open set from the store and re-picks (and writes) a primary that is not open.
+    /\ priOpen' = priDisk /\ secOpen' = secDisk
+    /\ primary' = IF primary # "none" /\ IsOpenIn(primary, priDisk, secDisk) THEN primary
+                  ELSE IF priDisk THEN "p" ELSE IF secDisk THEN "s" ELSE "none"
+    /\ UNCHANGED <<recoveryOwed, qPrompt, qCont, qBus, selfWake, wakeRetry, ownHeld, sshState, goalActive, broken, creditsOut, link,
+                   closed, priDisk, secDisk>>
 
 Next ==
     /\ \/ /\ (ToggleOpen \/ ToggleStart \/ ToggleRec \/ ToggleHBusy \/ ToggleChild
              \/ ToggleQPrompt \/ ToggleQCont \/ ToggleQBus
              \/ StepSelfWake \/ ToggleRetry \/ StepOwn \/ StepSsh \/ ToggleGoal
-             \/ ToggleBroken \/ ToggleCredits \/ ToggleLink \/ ServerRestart)
-          /\ UNCHANGED <<priOpen, primary, closed>>
-       \/ \E x \in {"p", "s"} : CloseSession(x) \/ OpenSession(x) \/ LateUpdate(x)
+             \/ ToggleBroken \/ ToggleCredits \/ ToggleLink)
+          /\ UNCHANGED <<priOpen, primary, closed, priDisk, secDisk>>
+       \/ ServerRestart
+       \/ \E x \in {"p", "s"} : CloseSession(x) \/ OpenSession(x) \/ LateUpdate(x) \/ FailedClose(x)
     /\ SyncViews
 
 Spec == Init /\ [][Next]_vars
@@ -219,6 +245,9 @@ ClosedStaysClosed == \A x \in closed : ~IsOpenIn(x, priOpen, secOpen)
 
 \* The primary is never a closed session.
 PrimaryIsOpen == primary # "none" => IsOpenIn(primary, priOpen, secOpen)
+
+\* Memory and the store agree on which sessions are open, after any close, failed or not.
+MemoryMatchesDisk == priOpen = priDisk /\ secOpen = secDisk
 
 CreditsHidesNonBroken ==
     (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "none")
