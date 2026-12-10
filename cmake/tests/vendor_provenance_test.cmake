@@ -106,5 +106,43 @@ file(WRITE "${_c6}/fictional_unlisted/VENDOR.txt"
     "File-SHA-256: ${_good_h} good.c\n")
 _expect_fail("unlisted-extra-file" "${_c6}" "unlisted file 'fictional_extra.c' has no File-SHA-256 entry")
 
+# 8. Planted unlisted dotfile under a made-up vendor dir
+set(_c7 "${_scratch}/c7")
+file(MAKE_DIRECTORY "${_c7}/fictional_dot")
+file(WRITE "${_c7}/fictional_dot/good.c" "int ok = 1;
+")
+file(WRITE "${_c7}/fictional_dot/.fictional_hidden" "hidden payload
+")
+file(SHA256 "${_c7}/fictional_dot/good.c" _good_dot_h)
+file(WRITE "${_c7}/fictional_dot/VENDOR.txt"
+    "Upstream: FictionalLib 1.0 (https://example.invalid/lib)
+"
+    "License:  MIT
+"
+    "File-SHA-256: ${_good_dot_h} good.c
+")
+_expect_fail("unlisted-dotfile" "${_c7}" "unlisted file '.fictional_hidden' has no File-SHA-256 entry")
+
+# 9. Planted symlink inside a made-up vendor dir (skip symlink creation only if OS denies unprivileged symlinks)
+set(_c8 "${_scratch}/c8")
+file(MAKE_DIRECTORY "${_c8}/fictional_symlink")
+file(WRITE "${_c8}/fictional_symlink/good.c" "int ok = 1;
+")
+file(SHA256 "${_c8}/fictional_symlink/good.c" _good_sym_h)
+file(WRITE "${_c8}/fictional_symlink/VENDOR.txt"
+    "Upstream: FictionalLib 1.0 (https://example.invalid/lib)
+"
+    "License:  MIT
+"
+    "File-SHA-256: ${_good_sym_h} good.c
+")
+file(CREATE_LINK "${_c8}/fictional_symlink/good.c" "${_c8}/fictional_symlink/fictional_link.c"
+     RESULT _sym_rc SYMBOLIC)
+if(_sym_rc EQUAL 0)
+    _expect_fail("forbidden-symlink" "${_c8}" "forbidden symlink 'fictional_link.c'")
+else()
+    message(STATUS "SKIP (forbidden-symlink): OS denied unprivileged symlink creation (${_sym_rc})")
+endif()
+
 file(REMOVE_RECURSE "${_scratch}")
-message(STATUS "vendor_provenance_test: all 7 checks passed (1 real + 6 planted negative controls)")
+message(STATUS "vendor_provenance_test: all 9 checks passed (1 real + 8 planted negative controls)")
