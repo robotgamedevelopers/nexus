@@ -458,6 +458,71 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
     return bus::Status::Ok();
 }
 
+bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
+    out = bus::KeyedSnapshot{};
+    store::Record meta;
+    if (store_.get_into("bus.meta", "state", meta)) {
+        out.has_meta = true;
+        out.meta_version = meta.version;
+        out.meta_bytes.assign(reinterpret_cast<const char*>(meta.value.data()), meta.value.size());
+        for (const auto& rec : store_.list("bus.msg")) {
+            out.messages[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        for (const auto& rec : store_.list("bus.wake")) {
+            out.wakes[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        for (const auto& rec : store_.list("bus.board")) {
+            out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        return bus::Status::Ok();
+    }
+    store::Record legacy;
+    if (store_.get_into("bus_state", "primary", legacy)) {
+        out.has_legacy = true;
+        out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+    }
+    return bus::Status::Ok();
+}
+
+bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) {
+    const store::Status st = store_.transact([&](store::Transaction& tx) {
+        if (const auto s = tx.put_if_version(
+                "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
+            !s.is_ok()) {
+            return s;
+        }
+        for (const auto& kv : delta.msg_puts) {
+            if (const auto s = tx.put("bus.msg", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.msg_dels) {
+            if (const auto s = tx.erase("bus.msg", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.wake_puts) {
+            if (const auto s = tx.put("bus.wake", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.wake_dels) {
+            if (const auto s = tx.erase("bus.wake", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.board_puts) {
+            if (const auto s = tx.put("bus.board", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.board_dels) {
+            if (const auto s = tx.erase("bus.board", id); !s.is_ok()) return s;
+        }
+        if (delta.delete_legacy) {
+            if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
+        }
+        return store::Status::ok();
+    });
+    if (!st.is_ok()) {
+        if (st.code() == store::Status::Code::Conflict) {
+            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
+        }
+        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
+    }
+    return bus::Status::Ok();
+}
+
 // ---------------------------------------------------------------------------
 // Arena -> WidgetTree & RGBA Rasterizer
 // ---------------------------------------------------------------------------
@@ -695,13 +760,22 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
-    bus_clock_ = std::make_unique<bus::ManualClock>(1796000000000ULL);
+    if (cfg_.clock_override != nullptr) {
+        owned_clock_.reset();
+        bus_clock_ = cfg_.clock_override;
+    } else {
+        owned_clock_ = std::make_unique<bus::SystemClock>();
+        bus_clock_ = owned_clock_.get();
+    }
     bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
-    bus::StoredState existing_bus;
-    (void)bus_backend_->load(existing_bus);
-    if (existing_bus.version == 0) {
+    if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
+        return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
+    }
+    bus::KeyedSnapshot existing_bus;
+    (void)bus_backend_->load_keyed(existing_bus);
+    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
         if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }
@@ -809,6 +883,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         return false;
     }
     const auto& obj = *parsed.as_object();
+
+    if (cap == "host_fault_mode") {
+        handled = true;
+        out_json = jl::json_escape(cfg_.fault_mode);
+        return true;
+    }
 
     if (cap == "sprint_store_get") {
         handled = true;
@@ -940,7 +1020,12 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                        ",\"planned\":" + std::to_string(ops->size()) + "}";
             return true;
         }
+        const std::string actor = (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string reason = (obj.count("reason") && obj.at("reason").as_string()) ? *obj.at("reason").as_string() : "";
+        const std::uint64_t at_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        const std::uint64_t next_rev = store_->seq() + 1ULL;
         std::uint64_t committed_seq = 0;
+        std::size_t op_idx = 0;
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& item : *ops) {
                 const auto* io = item.as_object();
@@ -949,12 +1034,29 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
                 const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
                 const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
                 if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                const auto prev_rec = tx.get("fleet_" + *kind, *name);
+                const std::string before_s = prev_rec ? bytes_to_str(prev_rec->value) : "null";
+                std::string after_s = "null";
                 if (*op == "remove") {
                     if (auto es = tx.erase("fleet_" + *kind, *name); !es.is_ok()) return es;
                 } else {
-                    const std::string after_s = io->count("after") ? dump_jv(io->at("after")) : "null";
+                    after_s = io->count("after") ? dump_jv(io->at("after")) : "null";
                     if (auto ps = tx.put("fleet_" + *kind, *name, str_to_bytes(after_s)); !ps.is_ok()) return ps;
                 }
+                char hkey[40];
+                std::snprintf(hkey, sizeof(hkey), "%020llu_%06zu",
+                              static_cast<unsigned long long>(next_rev), op_idx++);
+                const std::string entry_json =
+                    "{\"rev\":" + std::to_string(next_rev) +
+                    ",\"at_ms\":" + std::to_string(at_ms) +
+                    ",\"actor\":" + jl::json_escape(actor) +
+                    ",\"reason\":" + jl::json_escape(reason) +
+                    ",\"kind\":" + jl::json_escape(*kind) +
+                    ",\"name\":" + jl::json_escape(*name) +
+                    ",\"op\":" + jl::json_escape(*op) +
+                    ",\"before\":" + before_s +
+                    ",\"after\":" + after_s + "}";
+                if (auto hs = tx.put("fleet_history", hkey, str_to_bytes(entry_json)); !hs.is_ok()) return hs;
             }
             return store::Status::ok();
         }, &committed_seq);
@@ -962,7 +1064,55 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
             out_json = st.message();
             return false;
         }
-        out_json = "{\"ok\":true,\"dry_run\":false,\"rev\":" + std::to_string(committed_seq) + ",\"history_count\":1}";
+        const auto htotal = store_->list("fleet_history").size();
+        out_json = "{\"ok\":true,\"dry_run\":false,\"rev\":" + std::to_string(committed_seq) +
+                   ",\"history_count\":" + std::to_string(htotal) + "}";
+        return true;
+    }
+
+    if (cap == "host_store_history") {
+        handled = true;
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
+        const std::string name = (obj.count("name") && obj.at("name").as_string()) ? *obj.at("name").as_string() : "";
+        const std::int64_t since_ms = (obj.count("since_ms") && jv_int(obj.at("since_ms"))) ? *jv_int(obj.at("since_ms")) : 0;
+        const std::int64_t max_count = (obj.count("max_count") && jv_int(obj.at("max_count"))) ? *jv_int(obj.at("max_count")) : 20;
+        const std::int64_t after_rev = (obj.count("after_rev") && jv_int(obj.at("after_rev"))) ? *jv_int(obj.at("after_rev")) : 0;
+        const auto recs = store_->list("fleet_history");
+        std::vector<std::string> matched;
+        for (auto it = recs.rbegin(); it != recs.rend(); ++it) {
+            const std::string raw = bytes_to_str(it->value);
+            jl::JsonValue hv;
+            std::string herr;
+            if (!jl::parse_json(raw, hv, herr) || !hv.is_object()) continue;
+            const auto& ho = *hv.as_object();
+            if (!kind.empty()) {
+                const auto* hk = ho.count("kind") ? ho.at("kind").as_string() : nullptr;
+                if (!hk || *hk != kind) continue;
+            }
+            if (!name.empty()) {
+                const auto* hn = ho.count("name") ? ho.at("name").as_string() : nullptr;
+                if (!hn || *hn != name) continue;
+            }
+            if (since_ms > 0) {
+                const auto hm = ho.count("at_ms") ? jv_int(ho.at("at_ms")) : std::nullopt;
+                if (!hm || *hm < since_ms) continue;
+            }
+            if (after_rev > 0) {
+                const auto hr = ho.count("rev") ? jv_int(ho.at("rev")) : std::nullopt;
+                if (!hr || *hr <= after_rev) continue;
+            }
+            matched.push_back(raw);
+        }
+        const bool more = max_count > 0 && static_cast<std::int64_t>(matched.size()) > max_count;
+        if (more) matched.resize(static_cast<std::size_t>(max_count));
+        std::string items = "[";
+        for (std::size_t i = 0; i < matched.size(); ++i) {
+            if (i > 0) items += ",";
+            items += matched[i];
+        }
+        items += "]";
+        out_json = "{\"items\":" + items + ",\"more\":" + (more ? "true" : "false") +
+                   ",\"total\":" + std::to_string(recs.size()) + "}";
         return true;
     }
 
@@ -1028,16 +1178,15 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "jobs_now_ms") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
-        out_json = std::to_string(game_now_ms_ % 1000000000LL);
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        out_json = std::to_string(now % 1000000000ULL);
         return true;
     }
 
-    if (cap == "jobs_set_now_ms") {
+    if (cap == "host_clock_now") {
         handled = true;
-        std::lock_guard<std::mutex> g(game_mu_);
-        if (obj.count("ms") && jv_int(obj.at("ms"))) game_now_ms_ = *jv_int(obj.at("ms"));
-        out_json = "true";
+        const std::uint64_t now = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        out_json = std::to_string(now);
         return true;
     }
 
@@ -1371,6 +1520,11 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     const std::string& args_json,
     std::string& out_json,
     bool& handled) {
+    if (cap == "host_fault_mode") {
+        handled = true;
+        out_json = nexus::starlark::detail::json_escape(cfg_.fault_mode);
+        return true;
+    }
     if (!win_sync_) {
         handled = false;
         return false;

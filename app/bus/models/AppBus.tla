@@ -12,7 +12,7 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS AIs, Sessions, Owner, Keys, BoardNotes, MaxMsgs, MaxCrashes, Mode, Tabs
 
-Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores"}
+Modes == {"ok", "silentlylost", "doubletake", "midturnavailable", "deliverwhileoff", "secretmessage", "stackscheduled", "closerestores", "migratedrop"}
 DefaultOwner == [s \in Sessions |-> IF s = 1 THEN "a" ELSE "b"]
 ASSUME Mode \in Modes
 ASSUME \A s \in Sessions : Owner[s] \in AIs
@@ -39,12 +39,15 @@ VARIABLES
     midTurnDeliveredAvail,  \* ghost BOOLEAN
     deliveredWhileOff,      \* ghost BOOLEAN
     archived,               \* [Tabs -> BOOLEAN], SessionEndpoint.archived
-    closed                  \* ghost SUBSET Tabs: closed and not since explicitly restored
+    closed,                 \* ghost SUBSET Tabs: closed and not since explicitly restored
+    legacyBlob,             \* BOOLEAN: TRUE while legacy single-blob bus_state has not been migrated
+    lostOnMigrate           \* ghost BOOLEAN: TRUE if MigrateLegacy dropped an existing message
 
 vars == <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns,
           schedCount, boardOpen, boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff,
-          archived, closed>>
-tabVars == <<archived, closed>>
+          archived, closed, legacyBlob, lostOnMigrate>>
+tabVars == <<archived, closed, legacyBlob, lostOnMigrate>>
+migVars == <<legacyBlob, lostOnMigrate>>
 
 TypeOK ==
     /\ duty \in [AIs -> Duties]
@@ -62,6 +65,8 @@ TypeOK ==
     /\ deliveredWhileOff \in BOOLEAN
     /\ archived \in [Tabs -> BOOLEAN]
     /\ closed \subseteq Tabs
+    /\ legacyBlob \in BOOLEAN
+    /\ lostOnMigrate \in BOOLEAN
 
 Init ==
     /\ duty = [a \in AIs |-> "on"]
@@ -80,6 +85,8 @@ Init ==
     /\ deliveredWhileOff = FALSE
     /\ archived = [t \in Tabs |-> FALSE]
     /\ closed = {}
+    /\ legacyBlob = TRUE
+    /\ lostOnMigrate = FALSE
 
 SendClean(s) ==
     /\ msgCount < MaxMsgs
@@ -258,6 +265,7 @@ CloseTab(t) ==
     /\ archived' = [u \in Tabs |-> IF u = t THEN TRUE
                                     ELSE IF Mode = "closerestores" THEN FALSE ELSE archived[u]]
     /\ closed' = closed \cup {t}
+    /\ UNCHANGED migVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
@@ -267,7 +275,22 @@ Restore(t) ==
     /\ archived[t]
     /\ archived' = [archived EXCEPT ![t] = FALSE]
     /\ closed' = closed \ {t}
+    /\ UNCHANGED migVars
     /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgState, msgClean, msgTurns, schedCount, boardOpen,
+                 boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
+
+\* One-time atomic migration from legacy single-blob bus_state to per-record keyed storage.
+\* Mode "migratedrop" is the reversed witness: migration drops an existing message.
+MigrateLegacy ==
+    /\ legacyBlob
+    /\ legacyBlob' = FALSE
+    /\ IF Mode = "migratedrop" /\ msgCount > 0
+       THEN /\ msgState' = [msgState EXCEPT ![msgCount] = "lost"]
+            /\ lostOnMigrate' = TRUE
+       ELSE /\ msgState' = msgState
+            /\ lostOnMigrate' = lostOnMigrate
+    /\ UNCHANGED <<archived, closed>>
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Stutter == UNCHANGED vars
@@ -279,6 +302,7 @@ Next ==
     \/ \E a \in AIs, k \in Keys : Schedule(a, k) \/ CancelScheduled(a, k)
     \/ \E n \in BoardNotes : BoardPost(n) \/ \E a \in AIs : BoardCheck(a, n) \/ BoardTake(a, n)
     \/ \E t \in Tabs : CloseTab(t) \/ Restore(t)
+    \/ MigrateLegacy
     \/ Crash
     \/ Stutter
 
@@ -293,5 +317,6 @@ NoStackedScheduled == \A a \in AIs, k \in Keys : schedCount[a, k] <= 1
 OneTurnPerMessage == \A m \in 1..MaxMsgs : msgTurns[m] <= 1
 \* A session archived stays archived unless an explicit Restore: no close brings one back.
 ArchivedStaysArchived == \A t \in closed : archived[t]
+NoMessageLostOnMigrate == ~lostOnMigrate
 
 =============================================================================
