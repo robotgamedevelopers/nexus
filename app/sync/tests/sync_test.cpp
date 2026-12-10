@@ -1406,6 +1406,124 @@ void test_h2_window_restart_same_client_id_executes_new_commands() {
     srv->stop();
 }
 
+
+void test_h1_dropped_ack_across_server_restart_executes_exactly_once() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "h1-drop-ack", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    int real_executions = 0;
+    auto make_tx_handler = [&]() {
+        return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx) {
+            ++real_executions;
+            sync_ns::CommandResult res;
+            res.cmd_seq = cmd.cmd_seq;
+            res.accepted = tx.put("cmds", cmd.name + ":" + std::to_string(cmd.cmd_seq), cmd.payload).is_ok();
+            res.code = res.accepted ? 0u : 1u;
+            res.payload = bytes_of("effect-once-" + std::to_string(cmd.cmd_seq));
+            return res;
+        };
+    };
+
+    auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv1->set_transactional_command_handler(make_tx_handler());
+    CHECK(srv1->start().is_ok());
+
+    sync_ns::WindowOptions win_opts;
+    win_opts.client_id = "win-drop-ack";
+    auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side(), win_opts);
+    pump(*srv1, *win);
+
+    // Send cmd 1; let srv1 execute it and emit CommandAck, then DROP the ack before win reads it!
+    std::uint64_t seq1 = 0;
+    CHECK(win->send_command("charge", bytes_of("tx-1"), &seq1).is_ok());
+    CHECK(seq1 == 1);
+    CHECK(srv1->tick().is_ok());
+    CHECK(real_executions == 1);
+
+    // Drop the CommandAck sitting on the window side of kChannelCmd.
+    std::uint8_t discard[4096];
+    std::size_t dropped = 0;
+    CHECK(channels.window_side().receive(sync_ns::kChannelCmd, discard, sizeof(discard), dropped).is_ok());
+    CHECK(dropped > 0);
+    CHECK(win->pending_command_count() == 1);
+
+    // Restart ServerSync cleanly on the SAME durable store WITHOUT handover!
+    srv1->stop();
+    srv1.reset();
+    auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv2->set_transactional_command_handler(make_tx_handler());
+    CHECK(srv2->start().is_ok());
+
+    // Window reconnects and resends unacked cmd 1 -> MUST dedup from durable store (real_executions == 1)!
+    win->on_link_reconnected();
+    pump(*srv2, *win);
+    CHECK(real_executions == 1);
+    auto acks = win->take_command_results();
+    CHECK(acks.size() == 1 && acks[0].accepted && acks[0].cmd_seq == 1);
+    CHECK(str_of(acks[0].payload) == "effect-once-1");
+    srv2->stop();
+}
+
+
+void test_h2_connection_binding_blocks_hijack_and_foreign_hello() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "h2-conn-bind", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    int execs = 0;
+    srv->set_transactional_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx) {
+        ++execs;
+        sync_ns::CommandResult r;
+        r.cmd_seq = cmd.cmd_seq;
+        r.accepted = tx.put("cmds", "c:" + std::to_string(cmd.cmd_seq), cmd.payload).is_ok();
+        r.code = r.accepted ? 0u : 1u;
+        return r;
+    });
+    CHECK(srv->start().is_ok());
+
+    // Bind connection 1 to "win-A".
+    CHECK(srv->bind_connection(1, "win-A").is_ok());
+    srv->set_active_connection(1);
+
+    // (a) Rogue Command on connection 1 claiming "win-B" MUST be refused!
+    {
+        store_ns::Writer w;
+        w.str("win-B");
+        w.u64(1);
+        w.str("hijack");
+        w.bytes(bytes_of("bad"));
+        w.u64(999ULL);
+        store_ns::Bytes frame = sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, w.out());
+        channels.inject_window_to_server(sync_ns::kChannelCmd, frame);
+        CHECK(srv->tick().code == sync_ns::Code::Refused);
+        CHECK(execs == 0);
+    }
+
+    // (b) Foreign WindowHello on connection 2 claiming "win-A" (already bound to live connection 1) MUST be refused!
+    {
+        CHECK(srv->bind_connection(2, "win-A").code == sync_ns::Code::Refused);
+        srv->set_active_connection(2);
+        store_ns::Writer w;
+        w.str("win-A");
+        w.u64(0);
+        w.u64(99);
+        w.u8(0);
+        w.u64(777ULL);
+        store_ns::Bytes frame = sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::WindowHello, w.out());
+        channels.inject_window_to_server(sync_ns::kChannelState, frame);
+        CHECK(srv->tick().code == sync_ns::Code::Refused);
+    }
+
+    // After connection 1 disconnects (unbind), connection 2 can legitimately bind "win-A".
+    srv->unbind_connection(1);
+    CHECK(srv->bind_connection(2, "win-A").is_ok());
+    srv->stop();
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -1430,6 +1548,8 @@ int main(int argc, char** argv) {
         test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync();
         test_h1_server_restart_without_handover_accepts_commands();
         test_h2_window_restart_same_client_id_executes_new_commands();
+        test_h1_dropped_ack_across_server_restart_executes_exactly_once();
+        test_h2_connection_binding_blocks_hijack_and_foreign_hello();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

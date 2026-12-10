@@ -7,6 +7,10 @@ namespace {
 
 constexpr std::size_t kRxScratchBytes = 64u * 1024u;
 
+std::string dedup_store_key(const std::string& client_id, std::uint64_t epoch) {
+    return client_id + "#" + std::to_string(epoch);
+}
+
 void write_schema(store::Writer& w, const store::SchemaVersion& sv) {
     w.u16(sv.major);
     w.u16(sv.minor);
@@ -23,6 +27,137 @@ ServerSync::~ServerSync() { stop(); }
 void ServerSync::set_command_handler(CommandHandler handler) {
     std::lock_guard<std::mutex> g(mu_);
     cmd_handler_ = std::move(handler);
+    tx_cmd_handler_ = nullptr;
+}
+
+void ServerSync::set_transactional_command_handler(TransactionalCommandHandler handler) {
+    std::lock_guard<std::mutex> g(mu_);
+    tx_cmd_handler_ = std::move(handler);
+    cmd_handler_ = nullptr;
+}
+
+Status ServerSync::bind_connection(std::uint64_t conn_id, const std::string& client_id) {
+    if (conn_id == 0 || client_id.empty()) {
+        return Status::make(Code::Refused, "invalid connection binding");
+    }
+    std::lock_guard<std::mutex> g(mu_);
+    if (auto cit = conn_to_client_.find(conn_id); cit != conn_to_client_.end() && cit->second != client_id) {
+        return Status::make(Code::Refused, "connection already bound to a different client_id");
+    }
+    if (auto lit = live_client_to_conn_.find(client_id); lit != live_client_to_conn_.end() && lit->second != conn_id) {
+        return Status::make(Code::Refused, "client_id already bound to another live connection");
+    }
+    conn_to_client_[conn_id] = client_id;
+    live_client_to_conn_[client_id] = conn_id;
+    return Status::ok();
+}
+
+void ServerSync::unbind_connection(std::uint64_t conn_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = conn_to_client_.find(conn_id);
+    if (it != conn_to_client_.end()) {
+        auto lit = live_client_to_conn_.find(it->second);
+        if (lit != live_client_to_conn_.end() && lit->second == conn_id) {
+            live_client_to_conn_.erase(lit);
+        }
+        conn_to_client_.erase(it);
+    }
+}
+
+void ServerSync::set_active_connection(std::uint64_t conn_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    active_conn_id_ = (conn_id == 0) ? 1ULL : conn_id;
+}
+
+Status ServerSync::check_and_bind_connection_unlocked(const std::string& client_id) {
+    if (client_id.empty()) return Status::make(Code::Refused, "empty client_id");
+    if (auto cit = conn_to_client_.find(active_conn_id_); cit != conn_to_client_.end()) {
+        if (cit->second != client_id) {
+            emit_sync_error(Code::Refused, "client_id mismatch on bound connection");
+            return Status::make(Code::Refused, "client_id mismatch on bound connection");
+        }
+    }
+    if (auto lit = live_client_to_conn_.find(client_id); lit != live_client_to_conn_.end()) {
+        if (lit->second != active_conn_id_) {
+            emit_sync_error(Code::Refused, "client_id already bound to another live connection");
+            return Status::make(Code::Refused, "client_id already bound to another live connection");
+        }
+    }
+    conn_to_client_[active_conn_id_] = client_id;
+    live_client_to_conn_[client_id] = active_conn_id_;
+    return Status::ok();
+}
+
+store::Bytes ServerSync::encode_dedup_record(const ClientSession& client) const {
+    store::Writer w;
+    w.str(client.client_id);
+    w.u64(client.client_epoch);
+    w.u64(client.last_cmd_seq);
+    w.u32(static_cast<std::uint32_t>(client.spillover_acks.size() + client.recent_acks.size()));
+    for (const auto& ack : client.spillover_acks) {
+        w.u64(ack.cmd_seq);
+        w.u8(ack.accepted ? 1 : 0);
+        w.u32(ack.code);
+        w.bytes(ack.payload);
+    }
+    for (const auto& ack : client.recent_acks) {
+        w.u64(ack.cmd_seq);
+        w.u8(ack.accepted ? 1 : 0);
+        w.u32(ack.code);
+        w.bytes(ack.payload);
+    }
+    return w.take();
+}
+
+bool ServerSync::decode_dedup_record(store::ByteSpan data, ClientSession& out) const {
+    store::Reader r(data);
+    out.client_id = r.str();
+    out.client_epoch = r.u64();
+    out.last_cmd_seq = r.u64();
+    out.recent_acks.clear();
+    out.spillover_acks.clear();
+    const std::uint32_t ac = r.u32();
+    for (std::uint32_t i = 0; i < ac && r.ok(); ++i) {
+        CommandResult res;
+        res.cmd_seq = r.u64();
+        res.accepted = r.u8() != 0;
+        res.code = r.u32();
+        res.payload = r.bytes();
+        out.recent_acks.push_back(std::move(res));
+        while (out.recent_acks.size() > opts_.max_cmd_history_per_client) {
+            CommandResult ev = std::move(out.recent_acks.front());
+            out.recent_acks.pop_front();
+            if (opts_.max_spillover_acks_per_client > 0) {
+                out.spillover_acks.push_back(std::move(ev));
+                while (out.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                    out.spillover_acks.pop_front();
+                }
+            }
+        }
+    }
+    return r.ok() && r.done() && !out.client_id.empty();
+}
+
+void ServerSync::load_durable_dedup_unlocked() {
+    durable_dedup_.clear();
+    for (const auto& rec : store_.list(kSyncDedupKind)) {
+        ClientSession cs;
+        if (decode_dedup_record(rec.value, cs)) {
+            durable_dedup_[{cs.client_id, cs.client_epoch}] = std::move(cs);
+        }
+    }
+}
+
+bool ServerSync::hydrate_from_durable_unlocked(ClientSession& client, const std::string& client_id,
+                                               std::uint64_t epoch) {
+    auto it = durable_dedup_.find({client_id, epoch});
+    if (it == durable_dedup_.end()) return false;
+    client.client_id = client_id;
+    client.client_epoch = epoch;
+    client.last_cmd_seq = it->second.last_cmd_seq;
+    client.recent_acks = it->second.recent_acks;
+    client.spillover_acks = it->second.spillover_acks;
+    return true;
 }
 
 void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
@@ -36,13 +171,14 @@ Status ServerSync::start() {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& [k, v] : store_.disk_kinds()) {
             (void)v;
-            known_kinds_.insert(k);
+            if (k != kSyncDedupKind) known_kinds_.insert(k);
         }
     }
     watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
         std::lock_guard<std::mutex> kg(kinds_mu_);
         for (const auto& ev : batch.events) known_kinds_.insert(ev.kind);
     });
+    load_durable_dedup_unlocked();
     started_ = true;
     return Status::ok();
 }
@@ -98,6 +234,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             kinds_to_scan = known_kinds_;
         }
         for (const auto& [k, v] : store_.disk_kinds()) {
+            if (k == kSyncDedupKind) continue;
             kinds_to_scan.insert(k);
             snap_kinds[k] = v;
         }
@@ -112,6 +249,7 @@ Status ServerSync::send_snapshot(ClientSession& client) {
         if (!store_.poll_watches(snap_seq, tail).is_ok()) continue;
         for (const auto& ev : tail) {
             snap_seq = std::max(snap_seq, ev.tx_seq);
+            if (ev.kind == kSyncDedupKind) continue;
             store::RecordKey rk{ev.kind, ev.key};
             if (ev.op == store::HistoryOp::Put) {
                 snap_kinds[ev.kind] = ev.schema;
@@ -211,12 +349,17 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         std::size_t j = i;
         while (j < events.size() && events[j].tx_seq == tx) ++j;
 
+        std::uint32_t vis_count = 0;
+        for (std::size_t k = i; k < j; ++k) {
+            if (events[k].kind != kSyncDedupKind) ++vis_count;
+        }
         store::Writer w;
         w.u64(prev_seq);
         w.u64(tx);
-        w.u32(static_cast<std::uint32_t>(j - i));
+        w.u32(vis_count);
         for (std::size_t k = i; k < j; ++k) {
             const auto& ev = events[k];
+            if (ev.kind == kSyncDedupKind) continue;
             {
                 std::lock_guard<std::mutex> kg(kinds_mu_);
                 known_kinds_.insert(ev.kind);
@@ -252,10 +395,14 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
     if (r.ok() && !r.done()) client_epoch = r.u64();
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
 
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
+
     ClientSession& client = clients_[client_id];
     bool already_known = client.initialized;
     client.client_id = client_id;
     client.initialized = true;
+    bool had_durable = false;
     if (already_known && client_epoch != 0 && client.client_epoch != 0 && client.client_epoch != client_epoch) {
         // H2: restarted window incarnation with same client_id starts a fresh command sequence.
         client.client_epoch = client_epoch;
@@ -263,11 +410,16 @@ Status ServerSync::handle_hello(store::ByteSpan body) {
         client.recent_acks.clear();
         client.spillover_acks.clear();
         already_known = false;
+        had_durable = hydrate_from_durable_unlocked(client, client_id, client_epoch);
+    } else if (!already_known) {
+        client.client_epoch = client_epoch;
+        had_durable = hydrate_from_durable_unlocked(client, client_id, client_epoch);
     } else if (client_epoch != 0 && client.client_epoch == 0) {
         client.client_epoch = client_epoch;
+        had_durable = hydrate_from_durable_unlocked(client, client_id, client_epoch);
     }
-    if (!already_known && client.last_cmd_seq == 0 && last_cmd_seq > 0) {
-        // H1: server restarted without handover; adopt surviving window's acked watermark.
+    if (!already_known && !had_durable && client.last_cmd_seq == 0 && last_cmd_seq > 0) {
+        // H1 no-record lower-bound fallback ONLY when no durable record exists for (client_id, client_epoch).
         client.last_cmd_seq = last_cmd_seq;
     }
 
@@ -297,6 +449,8 @@ Status ServerSync::handle_resync(store::ByteSpan body) {
     std::string client_id = r.str();
     std::uint64_t applied_seq = r.u64();
     if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed ResyncRequest");
+    Status bs = check_and_bind_connection_unlocked(client_id);
+    if (!bs.is_ok()) return bs;
     ClientSession& client = clients_[client_id];
     client.client_id = client_id;
     client.initialized = true;
@@ -316,16 +470,25 @@ Status ServerSync::handle_command(store::ByteSpan body) {
         return Status::make(Code::Refused, "malformed SyncCommand");
     }
 
+    Status bs = check_and_bind_connection_unlocked(cmd.client_id);
+    if (!bs.is_ok()) return bs;
+
     ClientSession& client = clients_[cmd.client_id];
+    const bool was_init = client.initialized;
     client.client_id = cmd.client_id;
-    if (client_epoch != 0 && client.initialized && client.client_epoch != 0 && client.client_epoch != client_epoch) {
+    if (client_epoch != 0 && was_init && client.client_epoch != 0 && client.client_epoch != client_epoch) {
         // H2: new window incarnation with same client_id; clear prior incarnation's dedup history.
         client.client_epoch = client_epoch;
         client.last_cmd_seq = 0;
         client.recent_acks.clear();
         client.spillover_acks.clear();
+        (void)hydrate_from_durable_unlocked(client, cmd.client_id, client_epoch);
+    } else if (!was_init) {
+        client.client_epoch = client_epoch;
+        (void)hydrate_from_durable_unlocked(client, cmd.client_id, client_epoch);
     } else if (client_epoch != 0 && client.client_epoch == 0) {
         client.client_epoch = client_epoch;
+        (void)hydrate_from_durable_unlocked(client, cmd.client_id, client_epoch);
     }
     client.initialized = true;
     CommandResult res;
@@ -354,24 +517,52 @@ Status ServerSync::handle_command(store::ByteSpan body) {
         res.accepted = false;
         res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
     } else {
-        if (cmd_handler_) {
-            res = cmd_handler_(cmd, store_);
-            res.cmd_seq = cmd.cmd_seq;
-        } else {
-            res.accepted = false;
-            res.code = static_cast<std::uint32_t>(Code::Refused);
-        }
-        client.last_cmd_seq = cmd.cmd_seq;
-        client.recent_acks.push_back(res);
-        while (client.recent_acks.size() > opts_.max_cmd_history_per_client) {
-            CommandResult evicted = std::move(client.recent_acks.front());
-            client.recent_acks.pop_front();
-            if (opts_.max_spillover_acks_per_client > 0) {
-                client.spillover_acks.push_back(std::move(evicted));
-                while (client.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
-                    client.spillover_acks.pop_front();
+        auto append_ack = [&](ClientSession& cs, const CommandResult& r_in) {
+            cs.last_cmd_seq = cmd.cmd_seq;
+            cs.recent_acks.push_back(r_in);
+            while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
+                CommandResult evicted = std::move(cs.recent_acks.front());
+                cs.recent_acks.pop_front();
+                if (opts_.max_spillover_acks_per_client > 0) {
+                    cs.spillover_acks.push_back(std::move(evicted));
+                    while (cs.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                        cs.spillover_acks.pop_front();
+                    }
                 }
             }
+        };
+        if (tx_cmd_handler_) {
+            // Atomic single-transaction commit: command effect + per-(client_id, client_epoch) dedup record!
+            ClientSession next_cs = client;
+            store::Status tx_st = store_.transact([&](store::Transaction& tx) -> store::Status {
+                res = tx_cmd_handler_(cmd, tx);
+                res.cmd_seq = cmd.cmd_seq;
+                next_cs = client;
+                append_ack(next_cs, res);
+                return tx.put(kSyncDedupKind, dedup_store_key(cmd.client_id, next_cs.client_epoch),
+                              encode_dedup_record(next_cs));
+            });
+            if (tx_st.is_ok()) {
+                client = std::move(next_cs);
+                durable_dedup_[{cmd.client_id, client.client_epoch}] = client;
+            } else {
+                res.accepted = false;
+                res.code = static_cast<std::uint32_t>(Code::Failed);
+            }
+        } else {
+            if (cmd_handler_) {
+                res = cmd_handler_(cmd, store_);
+                res.cmd_seq = cmd.cmd_seq;
+            } else {
+                res.accepted = false;
+                res.code = static_cast<std::uint32_t>(Code::Refused);
+            }
+            append_ack(client, res);
+            durable_dedup_[{cmd.client_id, client.client_epoch}] = client;
+            const store::Bytes encoded = encode_dedup_record(client);
+            (void)store_.transact([&](store::Transaction& tx) {
+                return tx.put(kSyncDedupKind, dedup_store_key(cmd.client_id, client.client_epoch), encoded);
+            });
         }
         ++executed_cmds_;
         observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);

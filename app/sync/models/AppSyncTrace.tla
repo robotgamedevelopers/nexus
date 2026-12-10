@@ -46,6 +46,7 @@ Step(r) ==
                [] r.op = "dedup"    -> r.dedupCmds = dedupCmds + 1 /\ r.execCmds = execCmds
                [] r.op = "oo"       -> r.ooRefused = ooRefused + 1 /\ r.winApplied = winApplied
                [] r.op = "handover" -> r.winApplied = winApplied
+               [] r.op = "restart"  -> r.winApplied >= winApplied /\ r.execCmds = execCmds /\ r.clientEpoch # ""
                [] r.op = "verfail"  -> r.verRefused = verRefused + 1 /\ r.winApplied = winApplied
                [] OTHER             -> FALSE )
 

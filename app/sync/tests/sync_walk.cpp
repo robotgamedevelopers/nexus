@@ -27,6 +27,7 @@ bool verify_replica_matches(const store_ns::Store& store, const sync_ns::WindowS
     if (win.applied_seq() != store.seq()) return false;
     for (const auto& [kind, sv] : store.disk_kinds()) {
         (void)sv;
+        if (kind == sync_ns::kSyncDedupKind) continue;
         auto expected = store.list(kind);
         auto got = win.list(kind);
         if (expected.size() != got.size()) return false;
@@ -279,20 +280,25 @@ int main(int argc, char** argv) {
     sync_ns::MemoryChannelPair channels;
     sync_ns::ServerOptions srv_opt;
     srv_opt.max_chunk_bytes = 256;
-    sync_ns::ServerSync server(*store, channels.server_side(), srv_opt);
-
+    std::uint64_t real_handler_execs = 0;
     std::uint64_t exec_fault_offset = 0;
-    server.set_command_handler([](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
-        sync_ns::CommandResult res;
-        res.cmd_seq = cmd.cmd_seq;
-        auto status = st.transact([&](store_ns::Transaction& tx) {
-            return tx.put("cmds", "k-" + std::to_string(cmd.cmd_seq), cmd.payload);
-        });
-        res.accepted = status.is_ok();
-        res.code = status.is_ok() ? 0u : 1u;
-        return res;
-    });
-    if (!server.start().is_ok()) return 1;
+    std::uint64_t dedup_prior = 0;
+    std::uint64_t snaps_prior = 0;
+    std::uint64_t deltas_prior = 0;
+    auto make_tx_handler = [&]() {
+        return [&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx) {
+            ++real_handler_execs;
+            sync_ns::CommandResult res;
+            res.cmd_seq = cmd.cmd_seq;
+            auto status = tx.put("cmds", "k-" + std::to_string(cmd.cmd_seq), cmd.payload);
+            res.accepted = status.is_ok();
+            res.code = status.is_ok() ? 0u : 1u;
+            return res;
+        };
+    };
+    auto server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
+    server->set_transactional_command_handler(make_tx_handler());
+    if (!server->start().is_ok()) return 1;
 
     sync_ns::WindowOptions win_opt;
     win_opt.client_id = "w-walk";
@@ -305,18 +311,19 @@ int main(int argc, char** argv) {
         records.push_back("[op |-> \"" + op +
                           "\", srvSeq |-> " + std::to_string(store->seq()) +
                           ", winApplied |-> " + std::to_string(win->applied_seq()) +
-                          ", execCmds |-> " + std::to_string(server.executed_cmds() + exec_fault_offset) +
-                          ", dedupCmds |-> " + std::to_string(server.deduped_cmds()) +
-                          ", snapshots |-> " + std::to_string(server.snapshots_sent()) +
-                          ", deltas |-> " + std::to_string(server.deltas_sent()) +
+                          ", execCmds |-> " + std::to_string(real_handler_execs + exec_fault_offset) +
+                          ", dedupCmds |-> " + std::to_string(dedup_prior + server->deduped_cmds()) +
+                          ", snapshots |-> " + std::to_string(snaps_prior + server->snapshots_sent()) +
+                          ", deltas |-> " + std::to_string(deltas_prior + server->deltas_sent()) +
                           ", ooRefused |-> " + std::to_string(oo_prior + win->out_of_order_refusals()) +
-                          ", verRefused |-> " + std::to_string(ver_refused) + "]");
+                          ", verRefused |-> " + std::to_string(ver_refused) +
+                          ", clientEpoch |-> \"" + std::to_string(win->client_epoch()) + "\"]");
     };
 
     auto pump_sync = [&]() -> bool {
         for (int i = 0; i < 6; ++i) {
             if (!win->tick().is_ok()) return false;
-            if (!server.tick().is_ok()) return false;
+            if (!server->tick().is_ok()) return false;
             if (!win->tick().is_ok()) return false;
         }
         return true;
@@ -336,6 +343,21 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (!faulty_dup && s > 0 && s % 35 == 0) {
+            // Restart ServerSync WITHOUT handover over the same durable Store!
+            if (!pump_sync()) return 1;
+            dedup_prior += server->deduped_cmds();
+            snaps_prior += server->snapshots_sent();
+            deltas_prior += server->deltas_sent();
+            server->stop();
+            server = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), srv_opt);
+            server->set_transactional_command_handler(make_tx_handler());
+            if (!server->start().is_ok()) return 1;
+            win->on_link_reconnected();
+            if (!pump_sync()) return 1;
+            emit("restart");
+            continue;
+        }
         unsigned act = rng.below(10);
         if (act < 3) {
             std::string key = "k" + std::to_string(rng.below(4));
@@ -363,6 +385,7 @@ int main(int argc, char** argv) {
             wr.u64(cmd_seq);
             wr.str("cmd");
             wr.bytes(bytes_of("arg-" + std::to_string(s)));
+            wr.u64(win->client_epoch());
             store_ns::Bytes frame = sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, wr.out());
             channels.inject_window_to_server(sync_ns::kChannelCmd, frame);
             if (!pump_sync()) return 1;

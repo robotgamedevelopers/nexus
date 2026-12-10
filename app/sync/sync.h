@@ -25,6 +25,7 @@ namespace nexus::app::sync {
 inline constexpr const char* kChannelState = "sync.state";
 inline constexpr const char* kChannelCmd = "sync.cmd";
 inline constexpr const char* kChannelBlob = "sync.blob";
+inline constexpr const char* kSyncDedupKind = "__sync_cmd_dedup";
 
 inline constexpr std::uint16_t kWireMajor = 1;
 inline constexpr std::uint16_t kWireMinor = 0;
@@ -172,6 +173,7 @@ struct ServerOptions {
 class ServerSync {
 public:
     using CommandHandler = std::function<CommandResult(const SyncCommand&, store::Store&)>;
+    using TransactionalCommandHandler = std::function<CommandResult(const SyncCommand&, store::Transaction&)>;
 
     ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
     ~ServerSync();
@@ -179,6 +181,10 @@ public:
     ServerSync& operator=(const ServerSync&) = delete;
 
     void set_command_handler(CommandHandler handler);
+    void set_transactional_command_handler(TransactionalCommandHandler handler);
+    [[nodiscard]] Status bind_connection(std::uint64_t conn_id, const std::string& client_id);
+    void unbind_connection(std::uint64_t conn_id);
+    void set_active_connection(std::uint64_t conn_id);
     [[nodiscard]] Status start();
     void stop();
     [[nodiscard]] Status tick();
@@ -221,17 +227,27 @@ private:
     Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
     Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
     void emit_sync_error(Code code, const std::string& msg);
+    Status check_and_bind_connection_unlocked(const std::string& client_id);
+    void load_durable_dedup_unlocked();
+    bool hydrate_from_durable_unlocked(ClientSession& client, const std::string& client_id, std::uint64_t epoch);
+    store::Bytes encode_dedup_record(const ClientSession& client) const;
+    bool decode_dedup_record(store::ByteSpan data, ClientSession& out) const;
 
     store::Store& store_;
     ChannelTransport& transport_;
     ServerOptions opts_;
     CommandHandler cmd_handler_;
+    TransactionalCommandHandler tx_cmd_handler_;
     mutable std::mutex mu_;
     bool started_ = false;
     store::WatcherId watcher_id_ = 0;
     mutable std::mutex kinds_mu_;
     std::set<std::string> known_kinds_;
     std::map<std::string, ClientSession> clients_;
+    std::map<std::pair<std::string, std::uint64_t>, ClientSession> durable_dedup_;
+    std::uint64_t active_conn_id_ = 1;
+    std::map<std::uint64_t, std::string> conn_to_client_;
+    std::map<std::string, std::uint64_t> live_client_to_conn_;
     std::map<std::string, store::Bytes> blobs_;
     std::map<std::string, FrameBuf> rx_frames_;
     std::uint64_t executed_cmds_ = 0;
