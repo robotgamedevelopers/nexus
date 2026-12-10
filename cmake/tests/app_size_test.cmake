@@ -107,5 +107,33 @@ if(_rc4 EQUAL 0)
 endif()
 message(STATUS "PASS (over-budget-refusal): refused over-budget fictional_over as expected")
 
+# --- Case 5: multiline raw string R"star( ... /* ... // ... )star" must NOT start comments or hide code ---
+set(_case5 "${_scratch}/case5")
+file(MAKE_DIRECTORY "${_case5}/fictional_raw")
+file(WRITE "${_case5}/fictional_raw/raw.cpp"
+    "const char* src = R\"star(\n/* not a block comment\n// not a line comment\n\ndef f(): return 1\n)star\";\nint after1 = 1;\n// real comment\nint after2 = 2;\n")
+
+# Counted non-blank lines:
+# 1: const char* src = R"star(
+# 2: /* not a block comment
+# 3: // not a line comment
+# (blank line skipped)
+# 4: def f(): return 1
+# 5: )star";
+# 6: int after1 = 1;
+# (real comment skipped)
+# 7: int after2 = 2;
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${_case5}" -DEXPECT=7 -P "${_size_script}"
+    RESULT_VARIABLE _rc5
+    OUTPUT_VARIABLE _out5
+    ERROR_VARIABLE _err5
+)
+if(NOT _rc5 EQUAL 0)
+    file(REMOVE_RECURSE "${_scratch}")
+    message(FATAL_ERROR "FAIL (multiline-raw-string): expected 7 lines, rc=${_rc5}\n${_out5}\n${_err5}")
+endif()
+message(STATUS "PASS (multiline-raw-string): counted 7 lines as expected")
+
 file(REMOVE_RECURSE "${_scratch}")
-message(STATUS "app_size_test: all 4 checks passed")
+message(STATUS "app_size_test: all 5 checks passed")
