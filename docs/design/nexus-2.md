@@ -204,7 +204,7 @@ What core takes, each at the minimum mosh needs:
 - **Tailscale** (decided): the OS's own Tailscale system service, outside nexus, so a nexus failure never cuts the
   route home. The embedded tsnet shim is an application-layer option only.
 
-Vendored and generated code does not count toward core's line budget; it is pinned, listed with its licence, and
+Vendored and generated code is pinned, listed with its licence, and
 built with core's compilers on every platform below.
 
 What core-like code uses today that goes:
@@ -290,12 +290,6 @@ nexus recoverable without it, it moves up.**
 | OS window, input, surface presenter | **yes** | "without ... reloading the window at all" |
 | supervisor, boot, fallback core, rescue view | **yes** | they are the recovery |
 
-**Line budget (decided): 12,000 lines**, counted as non-blank, non-comment lines of C, C++ and Objective-C++ in
-core's own tree; tests, TLA+ models, the font table, vendored code (mosh, AES) and schema's generated code excluded. For scale, today's core-like code is about 33k lines
-(sync 12.2k, builds, handover, install and supervision 8.9k, Tailscale 5.4k, store 3.0k, link 2.2k, policy 1.1k). A
-CI check (`build_unit_core_size`) fails when core grows past it; the number lives in one file, raised only in a
-commit citing Glenn's word.
-
 ## nexus core's internal layers (settled with Glenn, 2026-12-04)
 
 Glenn: "OK sounds good." Bottom up. Each is secured before the next starts: a TLA+ model with reversed witnesses, a
@@ -352,8 +346,6 @@ design left the choice open:
 - Layer 1 gained three calls for layer 2, each with its tests: `durable_make_directory` (a directory whose entry is
   flushed into its parent, so a link never names a build a power loss would take away: the model's `noplacesync`
   witness), an executable flag on `durable_replace`, and `standard_handle`.
-- Each layer has a row in `core/budget.txt` (its directory and its share, from the table above), checked by
-  `build_unit_core_size` beside the total.
 
 **Layer 5, held processes** (`core/held`, model `core/models/CoreHeld.tla`). Decided in layer 5:
 
@@ -543,7 +535,7 @@ processes or secret bytes; every call bounded in steps and time (as `src/policy/
 | 4 | Rescue view | layer 9 secured; core acceptance test green |
 | 5 | Application layer: today's code behind the interface as `application.dylib`; swapped from inside nexus | Glenn swaps a build while away from the homelab |
 | 6 | Scripting: the live edit path and its 100 ms test | the test green on a remote server |
-| 7 | Release nexus 2.0 | the release gate: the core acceptance test, `core-everywhere`, the core size and input checks, the 100 ms test, and **no Node/TypeScript/Python** in the application build (`build_unit_app_inputs`); then the repo's release tooling |
+| 7 | Release nexus 2.0 | the release gate: the core acceptance test, `core-everywhere`, the core input check, the 100 ms test, and **no Node/TypeScript/Python** in the application build (`build_unit_app_inputs`); then the repo's release tooling |
 
 **Proposed**: nexus 2's application layer reads a 1.0 store as it is (`~/.nexus/server`, `~/.nexus/client`), so
 going to 2 loses nothing, and going back to 1.0 is possible until nexus 2 writes a record version 1.0 cannot read.

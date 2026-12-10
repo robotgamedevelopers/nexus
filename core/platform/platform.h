@@ -84,6 +84,8 @@ Status list_directory(const std::string& path, std::vector<std::string>& entries
 Status remove_tree(const std::string& path);
 Status file_size(const std::string& path, std::uint64_t& size_out);
 Status preallocate_file(const std::string& path, std::uint64_t bytes);
+// The bytes free to this user on the volume that holds `path` (a directory or a file).
+Status free_space(const std::string& path, std::uint64_t& bytes);
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size);
 Status truncate_file(const std::string& path, std::uint64_t size);
 Status remove_file(const std::string& path);
@@ -141,6 +143,9 @@ struct SpawnOptions {
     // output and error) can be given; a number past 2 is refused.
     std::vector<std::pair<int, native_handle>> handles;
     ResourceLimits limits;
+    // The child leads a session of its own, with its handle 0 (a terminal from open_terminal) as its controlling
+    // terminal, so the terminal's interrupt reaches what runs in it. POSIX only; refused elsewhere.
+    bool terminal = false;
 };
 
 // A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
@@ -193,6 +198,7 @@ Status self_path(std::string& out);
 // The process's own standard input, output or error (0, 1, 2), not owned (never close it), for a child to be given
 // in SpawnOptions::handles; invalid_handle when it has none (Windows: a process started with no console).
 native_handle standard_handle(int which);
+bool is_lifeline_handle(native_handle h);
 
 // Reads `name` from the process environment (false when unset or invalid name). No NUL or '=' in `name`.
 bool environment_value(const std::string& name, std::string& value);
@@ -220,6 +226,9 @@ public: Listener() = default;
     static Status listen(const std::string& name, Listener& out);
     // Blocks until a client connects. Refusals: closed (not listening), os.
     Status accept(Handle& out);
+    // Takes a client that is waiting, without waiting: `got` false when none is. POSIX; Windows refuses with os for
+    // now (an overlapped wait on the pipe is not wired).
+    Status accept_ready(Handle& out, bool& got);
     void close();
 
 private: Handle handle_;
@@ -255,6 +264,16 @@ Status send_handle(const Handle& connection, native_handle handle);
 // process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
 Status recv_handle(const Handle& connection, Handle& out);
 Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms);
+
+// ---- A terminal ----
+
+// A pseudo-terminal of `cols` by `rows`: `controller` is core's end (it never blocks: a read with nothing there is
+// refused busy), `terminal` the program's, to give a child as handles 0, 1 and 2 with SpawnOptions::terminal. POSIX;
+// Windows refuses with os (its pseudoconsole is not wired yet).
+Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, std::uint16_t rows);
+Status resize_terminal(const Handle& controller, std::uint16_t cols, std::uint16_t rows);
+// Reads what the program wrote, without waiting: busy when nothing is there; ok with `got` 0 when its end is gone.
+Status read_terminal(const Handle& controller, void* data, std::size_t capacity, std::size_t& got);
 
 class DynamicLibrary {
 public: DynamicLibrary() = default;

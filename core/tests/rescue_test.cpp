@@ -499,7 +499,61 @@ void test_slice1_bracketed_paste_breakout_and_display_cap() {
     dr.close();
 }
 
+// Each key as macOS sends it (core/window/apple.mm): a key-down whose key_sym is charactersIgnoringModifiers' first
+// character, then a text event of `characters`. The shell gets each key's bytes once: no doubled letters, and arrows
+// as escape sequences, never AppKit's private-use characters.
+std::string type_mac_key(RescueSession& sess, std::uint32_t key_sym, std::uint32_t modifiers, const std::string& text) {
+    std::string typed;
+    std::uint8_t pty[64]{};
+    InputResult ir{};
+    interface::Input down{};
+    down.kind = interface::InputKind::key_down;
+    down.key_sym = key_sym;
+    down.modifiers = modifiers;
+    CHECK(sess.on_input(down, interface::RescueChord{}, pty, sizeof pty, ir).ok());
+    typed.append(reinterpret_cast<const char*>(pty), ir.bytes_written);
+    if (!text.empty()) {
+        interface::Input t{};
+        t.kind = interface::InputKind::text;
+        t.modifiers = modifiers;
+        t.text = text;
+        CHECK(sess.on_input(t, interface::RescueChord{}, pty, sizeof pty, ir).ok());
+        typed.append(reinterpret_cast<const char*>(pty), ir.bytes_written);
+    }
+    return typed;
+}
+
+void test_macos_keys_type_once() {
+    std::printf("-- macOS keys reach the shell once each\n");
+    RescueSession sess;
+    CHECK(sess.init(80, 24, 500).ok());
+    sess.activate_chord();
+    using namespace interface::mod;
+    CHECK(type_mac_key(sess, 'a', 0, "a") == "a");
+    CHECK(type_mac_key(sess, 'a', shift, "A") == "A");
+    CHECK(type_mac_key(sess, 13, 0, "\r") == "\r");
+    CHECK(type_mac_key(sess, 9, 0, "\t") == "\t");
+    CHECK(type_mac_key(sess, 0x7F, 0, "\x7f") == "\x7f");
+    CHECK(type_mac_key(sess, 27, 0, "\x1b") == "\x1b");
+    CHECK(type_mac_key(sess, 0xF700u, 0, "\xEF\x9C\x80") == "\x1b[A");
+    CHECK(type_mac_key(sess, 0xF701u, 0, "\xEF\x9C\x81") == "\x1b[B");
+    CHECK(type_mac_key(sess, 0xF702u, 0, "\xEF\x9C\x82") == "\x1b[D");
+    CHECK(type_mac_key(sess, 0xF703u, 0, "\xEF\x9C\x83") == "\x1b[C");
+    CHECK(type_mac_key(sess, 0xF728u, 0, "\xEF\x9C\xA8") == "\x1b[3~");
+    CHECK(type_mac_key(sess, 'c', control, "\x03") == "\x03");
+    CHECK(type_mac_key(sess, 'e', alt, "\xC3\xA9") == "\xC3\xA9");
+    // A paste of several lines is not a key: it goes through whole.
+    interface::Input paste{};
+    paste.kind = interface::InputKind::text;
+    paste.text = "ls\npwd\n";
+    std::uint8_t pty[64]{};
+    InputResult ir{};
+    CHECK(sess.on_input(paste, interface::RescueChord{}, pty, sizeof pty, ir).ok());
+    CHECK(std::string(reinterpret_cast<const char*>(pty), ir.bytes_written) == "ls\npwd\n");
+}
+
 int main() {
+    test_macos_keys_type_once();
     test_font_and_hidpi_pixels();
     test_sgr_utf8_and_alt_screen();
     test_osc_bomb_and_resize_torture();
