@@ -652,6 +652,7 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
     // A primary record naming a session with no record (closed before close_session re-picked) is re-picked,
     // and the repair is written so the store agrees with memory.
     std::vector<std::pair<std::string, std::uint64_t>> repaired;  // 0: the primary record is dropped
+    const auto stored_primaries = ledger_.primary_sessions;      // put back if the repair's write fails
     for (auto pit = ledger_.primary_sessions.begin(); pit != ledger_.primary_sessions.end();) {
         if (ledger_.open_sessions.count(pit->second) > 0) {
             ++pit;
@@ -681,7 +682,10 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
             }
             return store::Status::ok();
         });
-        if (!rs.is_ok()) return Status::make(Code::Failed, rs.message());
+        if (!rs.is_ok()) {
+            ledger_.primary_sessions = stored_primaries;
+            return Status::make(Code::Failed, rs.message());
+        }
     }
     ledger_.eager_notes_loaded = true;
 
