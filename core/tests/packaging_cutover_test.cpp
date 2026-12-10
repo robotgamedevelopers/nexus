@@ -8,6 +8,7 @@
 //   2) Safety guard refusal when `NEXUS_SESSION`, `NEXUS_CONNECTION`, `NEXUS_CORE_HELD`, or `NEXUS_GIT_GRANT` is set.
 //   3) Bad `nexus-core install` v2.0.1 (crashes before first-start `good` mark) -> `boot` refuses v2.0.1 (`cores/<v201>/refused`),
 //      automatically falls back to `fallback` (v2.0.0), and runs `application.{dylib,so,dll}` cleanly.
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -17,6 +18,9 @@
 #include <thread>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/types.h>
+#endif
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
