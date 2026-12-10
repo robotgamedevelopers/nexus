@@ -309,7 +309,7 @@ int main(int argc, char** argv) {
         } else if (act == 1) {
             // Push guard probe on protected vs feature branch.
             const bool prot = rnd.below(2) == 0;
-            PushRequest pr_req{"/tmp/nonexistent", {"mas-bandwidth", "nexus"}, "origin", "",
+            PushRequest pr_req{"/tmp/nonexistent", {"mas-bandwidth", "nexus"}, "origin", "https://github.com/mas-bandwidth/nexus.git",
                                prot ? "main" : "feat/walk", false, false};
             // Verify guard via real GitEngine::push on protected branch vs clean authorization!
             if (prot) {

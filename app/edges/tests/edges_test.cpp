@@ -593,6 +593,41 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 
+    // 3d. [fable-whole.md H14 Remote-Config Bypass] Poisoned .git/config remote.origin.url / pushurl
+    // MUST NOT fool ls-remote or redirect push; empty/unsafe remote_url MUST be refused!
+    {
+        PushRequest p_empty_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_empty_url, p_res), Code::invalid);
+        PushRequest p_dash_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "-u=evil", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_dash_url, p_res), Code::invalid);
+        PushRequest p_ext_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "ext::sh -c true", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_ext_url, p_res), Code::invalid);
+        PushRequest p_http_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "http://example.com/mas-bandwidth/nexus.git", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_http_url, p_res), Code::invalid);
+
+        const std::string fork_bare = base + "/fork.git";
+        CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", fork_bare}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/cfg-bypass", "HEAD", true));
+        {
+            std::ofstream f(emma_ws + "/cfg_bypass.txt");
+            f << "cfg bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "cfg_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded cfg bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", fork_bare, "HEAD:refs/heads/feat/cfg-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", fork_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.pushurl", mas_bare}) == 0);
+
+        PushRequest p_cfg{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/cfg-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_cfg, p_res), Code::invalid);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--unset", "remote.origin.pushurl"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", mas_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
     // 4. Valid push to feature branch succeeds & returns 40-hex head SHA.
     wall.wrapped_argvs.clear();
     PushRequest p_ok{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, false};
@@ -601,15 +636,31 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     {
         bool saw_pinned_refspec = false;
         bool saw_symbolic_head = false;
+        bool saw_ls_remote_url = false;
+        bool saw_push_url = false;
+        bool saw_remote_name = false;
         const std::string want_refspec = p_res.head_sha + ":refs/heads/feat/a12";
         for (const auto& av : wall.wrapped_argvs) {
-            for (const auto& a : av) {
+            bool is_ls_remote = false;
+            bool is_push = false;
+            for (std::size_t i = 0; i < av.size(); ++i) {
+                const std::string& a = av[i];
+                if (a == "ls-remote") is_ls_remote = true;
+                if (a == "push") is_push = true;
                 if (a == want_refspec) saw_pinned_refspec = true;
                 if (a.rfind("HEAD:", 0) == 0) saw_symbolic_head = true;
+                if ((is_ls_remote || is_push) && a == "origin") saw_remote_name = true;
+                if (a == "--" && i + 1 < av.size() && av[i + 1] == mas_bare) {
+                    if (is_ls_remote) saw_ls_remote_url = true;
+                    if (is_push) saw_push_url = true;
+                }
             }
         }
         CHECK(saw_pinned_refspec);
         CHECK(!saw_symbolic_head);
+        CHECK(saw_ls_remote_url);
+        CHECK(saw_push_url);
+        CHECK(!saw_remote_name);
     }
 
     // 5. Commit authored as guarded human email MUST be refused on push!

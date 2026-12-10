@@ -115,6 +115,25 @@ bool branch_is_protected(const std::string& raw_branch, const std::vector<std::s
     return false;
 }
 
+bool is_safe_remote_url(const std::string& url) {
+    if (url.empty() || url[0] == '-') return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7f) return false;
+    }
+    if (url.find("::") != std::string::npos) return false;
+    if (url.compare(0, 8, "https://") == 0) return url.size() > 8;
+    if (url.compare(0, 6, "ssh://") == 0) return url.size() > 6;
+    if (url.compare(0, 7, "file://") == 0) return url.size() > 7;
+    if (url[0] == '/') return url.size() > 1;
+    if (url.find("://") != std::string::npos) return false;
+    // SCP-style SSH URL: [user@]host:path (no leading '-', no '/', no '::').
+    const std::size_t colon = url.find(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 >= url.size()) return false;
+    const std::size_t slash = url.find('/');
+    if (slash != std::string::npos && slash < colon) return false;
+    return true;
+}
+
 bool is_ssh_remote_url(const std::string& url) {
     if (url.empty()) return false;
     if (url.compare(0, 6, "ssh://") == 0) return true;
@@ -347,8 +366,8 @@ Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_na
 
 Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out) {
     out = CloneResult{};
-    if (!is_absolute_executable_path(req.dest_dir) || req.remote_url.empty()) {
-        return Status{Code::invalid, 0, "git clone: remote_url and absolute dest_dir are required"};
+    if (!is_absolute_executable_path(req.dest_dir) || !is_safe_remote_url(req.remote_url)) {
+        return Status{Code::invalid, 0, "git clone: valid remote_url and absolute dest_dir are required"};
     }
     RepoRef repo = req.repo;
     if (!repo.valid()) {
@@ -455,10 +474,12 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
                                             const DomainDecision& dec, const std::string& pinned_sha) {
     if (policy_.push_guard.guarded_author_emails.empty()) return Status{};
 
-    // Query the actual remote via ls-remote (never trusting local refs/remotes/*, which can be spoofed).
+    // Query the actual remote URL directly via ls-remote (never trusting local refs/remotes/*
+    // or workspace .git/config remote.<name>.{url,pushurl,uploadpack}, which can be spoofed).
     CommandResult ls_cr;
     Status ls_st = run_git(caller, "push-guard-ls-remote", req.repo_dir,
-                           {"-C", req.repo_dir, "ls-remote", "--heads", req.remote},
+                           {"-C", req.repo_dir, "-c", "protocol.ext.allow=never",
+                            "ls-remote", "--heads", "--", req.remote_url},
                            {}, {req.repo_dir}, &dec, req.remote_url, false, ls_cr);
     if (!ls_st.ok()) return ls_st;
 
@@ -513,8 +534,13 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
 
 Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, PushResult& out) {
     out = PushResult{};
-    if (!is_safe_git_ref(req.remote) || req.remote[0] == '-') {
+    if (!req.remote.empty() && (!is_safe_git_ref(req.remote) || req.remote[0] == '-')) {
         return Status{Code::invalid, 0, "git push: invalid remote"};
+    }
+    if (!is_safe_remote_url(req.remote_url)) {
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:remote_url", "refused",
+                            "invalid or missing remote_url");
+        return Status{Code::invalid, 0, "git push: invalid or missing remote_url"};
     }
     std::string canonical_branch;
     std::string branch_why;
@@ -564,10 +590,10 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
         }
     }
 
-    std::vector<std::string> args = {"-C", req.repo_dir, "push"};
+    std::vector<std::string> args = {"-C", req.repo_dir, "-c", "protocol.ext.allow=never", "push"};
     if (req.force) args.push_back("--force-with-lease");
     args.push_back("--");
-    args.push_back(req.remote);
+    args.push_back(req.remote_url);
     args.push_back(req.delete_branch ? (":refs/heads/" + canonical_branch)
                                      : (pinned_sha + ":refs/heads/" + canonical_branch));
 
