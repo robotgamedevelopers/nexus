@@ -273,6 +273,89 @@ void test_torn_tail_crash_recovery() {
     std::printf("  PASS test_torn_tail_crash_recovery\n");
 }
 
+
+void test_torn_tail_with_embedded_valid_frame_h4() {
+    // Obtain a real, valid TXB2 batch frame with seq = 2 (as an untrusted value/bus message could embed).
+    Bytes embedded_frame;
+    {
+        MemFs donor;
+        std::unique_ptr<Store> ds;
+        CHECK(Store::open(donor, "donor", OpenOptions{}, ds).is_ok());
+        CHECK(ds->transact([](Transaction& tx) { return tx.put("m", "a", bytes_of("first")); }).is_ok());
+        const std::uint64_t b1_end = donor.durable_size("donor/log");
+        CHECK(ds->transact([](Transaction& tx) { return tx.put("m", "b", bytes_of("second")); }).is_ok());
+        CHECK(ds->close().is_ok());
+        Bytes full_donor;
+        CHECK(donor.read_whole("donor/log", full_donor).is_ok());
+        CHECK(full_donor.size() > b1_end);
+        embedded_frame.assign(full_donor.begin() + static_cast<std::ptrdiff_t>(b1_end), full_donor.end());
+    }
+
+    Bytes planted_val = bytes_of("prefix-");
+    planted_val.insert(planted_val.end(), embedded_frame.begin(), embedded_frame.end());
+    const Bytes suffix = bytes_of("-trailing-payload-bytes-0123456789abcdefghijklmnopqrstuvwxyz");
+    planted_val.insert(planted_val.end(), suffix.begin(), suffix.end());
+
+    // Prepare a clean 2-batch log so we know exact offsets of batch #1 and batch #2.
+    Bytes clean_b1_log;
+    Bytes clean_b1_b2_log;
+    {
+        MemFs base;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(base, "s", OpenOptions{}, s).is_ok());
+        CHECK(s->transact([](Transaction& tx) { return tx.put("t", "k1", bytes_of("safe")); }).is_ok());
+        CHECK(base.read_whole("s/log", clean_b1_log).is_ok());
+        CHECK(s->transact([&](Transaction& tx) { return tx.put("t", "k2", planted_val); }).is_ok());
+        CHECK(base.read_whole("s/log", clean_b1_b2_log).is_ok());
+        CHECK(s->close().is_ok());
+    }
+    const std::size_t b1_len = clean_b1_log.size();
+    const std::size_t b2_len = clean_b1_b2_log.size() - b1_len;
+    CHECK(b2_len > embedded_frame.size() + 40);
+
+    auto run_case = [&](const char* label, Bytes torn_log) {
+        MemFs mem;
+        CHECK(mem.make_dir("s").is_ok());
+        CHECK(mem.write_new("s/log", torn_log).is_ok());
+        CHECK(mem.sync_dir("s").is_ok());
+        std::unique_ptr<Store> s;
+        RecoveryReport rep;
+        Status st = Store::open(mem, "s", OpenOptions{}, s, &rep);
+        if (!st.is_ok()) {
+            std::fprintf(stderr, "H4 case %s failed: %s\n", label, st.message().c_str());
+        }
+        CHECK(st.is_ok());
+        CHECK(s != nullptr);
+        CHECK(rep.recovered_seq == 1);
+        CHECK(rep.truncated_tail_bytes == torn_log.size() - b1_len);
+        CHECK(str_of(s->get("t", "k1")->value) == "safe");
+        CHECK(!s->get("t", "k2").has_value());
+        CHECK(s->close().is_ok());
+    };
+
+    // Case A: valid batch #2 header, payload truncated right after the embedded TXB2 frame.
+    {
+        Bytes torn(clean_b1_b2_log.begin(), clean_b1_b2_log.end() - 20);
+        run_case("truncated-payload-with-embedded-TXB2", std::move(torn));
+    }
+
+    // Case B: valid batch #2 header, full payload to EOF with corrupt trailing byte (CRC mismatch).
+    {
+        Bytes torn = clean_b1_b2_log;
+        torn.back() ^= 0x55u;
+        run_case("corrupt-crc-at-eof-with-embedded-TXB2", std::move(torn));
+    }
+
+    // Case C: corrupt batch #2 header, embedded TXB2 inside payload (does not chain to EOF).
+    {
+        Bytes torn = clean_b1_b2_log;
+        torn[b1_len + 2] ^= 0x11u;
+        run_case("corrupt-header-at-eof-with-embedded-TXB2", std::move(torn));
+    }
+
+    std::printf("  PASS test_torn_tail_with_embedded_valid_frame_h4\n");
+}
+
 void test_mid_log_corruption_fails_loudly() {
     MemFs mem;
     {
@@ -966,6 +1049,7 @@ int main(int argc, char** argv) {
         test_multi_record_atomic_transaction();
         test_optimistic_cas_and_rollback();
         test_torn_tail_crash_recovery();
+        test_torn_tail_with_embedded_valid_frame_h4();
         test_mid_log_corruption_fails_loudly();
         test_sync_and_write_io_failures();
         test_bounded_history_and_point_in_time();

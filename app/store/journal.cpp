@@ -76,26 +76,56 @@ Bytes encode_snapshot(std::uint64_t seq, std::uint16_t min_reader_major, ByteSpa
     return out;
 }
 
-// Scans past `from` to see whether any intact TXB2 batches follow a corrupt point.
+// Scans past `from` to see whether a real contiguous chain of intact TXB2 batches follows a corrupt point
+// and reaches EOF (or a valid next-seq torn tail header), ignoring embedded TXB2 bytes inside a torn payload.
 void scan_whole_after(const Bytes& log, std::size_t from, std::uint64_t min_seq,
                       std::size_t& whole_count, std::uint64_t& max_seq) {
     whole_count = 0;
     max_seq = 0;
-    for (std::size_t at = from; log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
-        const ParsedHeader h = parse_header(log.data() + at, kBatchMagic);
-        if (!h.header_ok || h.seq <= min_seq) {
+    for (std::size_t at = from; at <= log.size() && log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
+        const ParsedHeader first = parse_header(log.data() + at, kBatchMagic);
+        if (!first.header_ok || first.seq <= min_seq) {
             continue;
         }
-        if (h.payload_bytes > log.size() - at - Journal::kBatchHeaderBytes) {
+        if (first.payload_bytes > log.size() - at - Journal::kBatchHeaderBytes) {
             continue;
         }
-        const ByteSpan body(log.data() + at + Journal::kBatchHeaderBytes, h.payload_bytes);
-        if (crc32c(body) != h.payload_crc) {
+        const ByteSpan first_body(log.data() + at + Journal::kBatchHeaderBytes, first.payload_bytes);
+        if (crc32c(first_body) != first.payload_crc) {
             continue;
         }
-        ++whole_count;
-        max_seq = std::max(max_seq, h.seq);
-        at += Journal::kBatchHeaderBytes + h.payload_bytes - 1;
+        std::size_t count = 1;
+        std::uint64_t last_seq = first.seq;
+        std::size_t cur = at + Journal::kBatchHeaderBytes + first.payload_bytes;
+        bool reached_tail = (cur == log.size());
+        while (!reached_tail && log.size() - cur >= Journal::kBatchHeaderBytes) {
+            const ParsedHeader next = parse_header(log.data() + cur, kBatchMagic);
+            if (!next.header_ok || next.seq != last_seq + 1) {
+                break;
+            }
+            if (next.payload_bytes > log.size() - cur - Journal::kBatchHeaderBytes) {
+                reached_tail = true; // intact chain followed by a torn next-seq tail
+                break;
+            }
+            const ByteSpan nb(log.data() + cur + Journal::kBatchHeaderBytes, next.payload_bytes);
+            if (crc32c(nb) != next.payload_crc) {
+                if (cur + Journal::kBatchHeaderBytes + next.payload_bytes == log.size()) {
+                    reached_tail = true;
+                }
+                break;
+            }
+            ++count;
+            last_seq = next.seq;
+            cur += Journal::kBatchHeaderBytes + next.payload_bytes;
+            if (cur == log.size()) {
+                reached_tail = true;
+            }
+        }
+        if (reached_tail) {
+            whole_count = count;
+            max_seq = last_seq;
+            return;
+        }
     }
 }
 
@@ -238,6 +268,8 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     std::string break_reason;
     bool seq_gap_error = false;
     bool mid_payload_trailing_bytes = false;
+    bool torn_tail_frame = false;
+    std::size_t scan_after_pos = 0;
 
     while (log.size() - pos >= kBatchHeaderBytes) {
         const ParsedHeader bh = parse_header(log.data() + pos, kBatchMagic);
@@ -259,13 +291,18 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         }
         if (bh.payload_bytes > log.size() - pos - kBatchHeaderBytes) {
             break_reason = "truncated batch payload";
+            torn_tail_frame = true;
             break;
         }
         const ByteSpan body(log.data() + pos + kBatchHeaderBytes, bh.payload_bytes);
         if (crc32c(body) != bh.payload_crc) {
             break_reason = "corrupt batch payload CRC at seq " + std::to_string(bh.seq);
-            if (pos + kBatchHeaderBytes + bh.payload_bytes < log.size()) {
+            const std::size_t frame_end = pos + kBatchHeaderBytes + bh.payload_bytes;
+            if (frame_end < log.size()) {
                 mid_payload_trailing_bytes = true;
+                scan_after_pos = frame_end;
+            } else {
+                torn_tail_frame = true;
             }
             break;
         }
@@ -284,7 +321,10 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
     if (cut < log.size()) {
         std::size_t whole_later = 0;
         std::uint64_t later_max = 0;
-        scan_whole_after(log, cut, expected_seq, whole_later, later_max);
+        if (!torn_tail_frame) {
+            const std::size_t from = (scan_after_pos > cut) ? scan_after_pos : cut;
+            scan_whole_after(log, from, expected_seq, whole_later, later_max);
+        }
 
         // Check interrupted compaction recovery case first: snapshot already covers everything up to `snapshot_seq`
         // and the damaged old log ends cleanly inside/at `snapshot_seq`.
