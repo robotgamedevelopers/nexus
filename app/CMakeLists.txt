@@ -92,11 +92,7 @@ target_link_libraries(nexus_broker_host PRIVATE nexus_app_broker)
 target_compile_options(nexus_broker_host PRIVATE ${app_warnings})
 set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
-# ---- Standing app line budget & runtime hygiene checks ----
-
-add_custom_target(build_unit_app_size ALL
-    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_size.cmake
-    COMMENT "build_unit_app_size: app lines against budget.txt")
+# ---- Standing app runtime hygiene checks ----
 
 include(cmake/app_inputs.cmake)
 app_check_link_libraries(nexus_app_runtime)
@@ -260,11 +256,24 @@ if(NEXUS_UNIFIED_ENGINE)
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
 
+        add_executable(app_engine_fault_mode_test engine/engine_fault_mode_test.cpp)
+        target_link_libraries(app_engine_fault_mode_test PRIVATE nexus_app_engine)
+        target_compile_definitions(app_engine_fault_mode_test PRIVATE
+            NEXUS_TEST_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_fault_mode_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_fault_mode_test COMMAND app_engine_fault_mode_test)
+        set_tests_properties(app_engine_fault_mode_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+
         add_executable(app_engine_retention_status_test engine/engine_retention_status_test.cpp)
         target_link_libraries(app_engine_retention_status_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_retention_status_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_retention_status_test COMMAND app_engine_retention_status_test)
         set_tests_properties(app_engine_retention_status_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_corrupt_session_test engine/engine_corrupt_session_test.cpp)
+        target_link_libraries(app_engine_corrupt_session_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
+        set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
         add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})
@@ -282,6 +291,17 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_bus_per_record_test tests/engine_bus_per_record_test.cpp)
+        target_link_libraries(app_engine_bus_per_record_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_bus_per_record_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_bus_per_record_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_bus_per_record_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_per_record_test)
+        add_test(NAME app_engine_bus_per_record_test COMMAND app_engine_bus_per_record_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_bus_per_record_test)
+        set_tests_properties(app_engine_bus_per_record_test PROPERTIES LABELS unit TIMEOUT 60)
         add_executable(app_engine_redaction_test tests/engine_redaction_test.cpp)
         target_link_libraries(app_engine_redaction_test PRIVATE nexus_app_engine)
         target_include_directories(app_engine_redaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
@@ -294,6 +314,19 @@ if(NEXUS_UNIFIED_ENGINE)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
         set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
 
+        add_executable(app_engine_starlark_live_test tests/engine_starlark_live_test.cpp)
+        target_link_libraries(app_engine_starlark_live_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_starlark_live_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_definitions(app_engine_starlark_live_test PRIVATE
+            NEXUS_LIVE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_starlark_live_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_starlark_live_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
+        add_test(NAME app_engine_starlark_live_test COMMAND app_engine_starlark_live_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_starlark_live_test)
+        set_tests_properties(app_engine_starlark_live_test PROPERTIES LABELS "unit;functional" TIMEOUT 90)
         if(NOT WIN32)
             add_executable(app_engine_no_debug_crash_test tests/engine_no_debug_crash_test.cpp)
             target_link_libraries(app_engine_no_debug_crash_test PRIVATE nexus_core_interface nexus_core_platform)

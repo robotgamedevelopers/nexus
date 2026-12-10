@@ -411,8 +411,9 @@ std::string message_stage_name(MessageStage stage) {
     return idx < 8 ? kNames[idx] : "unknown";
 }
 
-std::string encode_state(const BusState& s) {
-    Writer w;
+namespace {
+
+void write_meta_records(Writer& w, const BusState& s) {
     w.rec("HDR");
     w.s(s.server_guid); w.s(s.epoch); w.b(s.read_only); w.b(s.retired);
     w.u(s.next_ai_uid); w.u(s.next_session_id); w.u(s.next_seq); w.u(s.next_attempt); w.u(s.next_note_id);
@@ -438,32 +439,70 @@ std::string encode_state(const BusState& s) {
     }
     for (const auto& kv : s.session_turns) { w.rec("TURN"); w.u(kv.first); w.u(kv.second); }
     for (const auto& kv : s.interrupted_turns) { w.rec("INT"); w.u(kv.first); w.u(kv.second); }
-    for (const auto& m : s.messages) {
-        w.rec("MSG"); w.u(m.seq); w.s(m.id); w.s(m.upstream_id);
-        w.u(m.sent_at_ms); w.u(m.given_at_ms); w.u(m.delivered_at_ms); w.u(m.moved_at_ms);
-        w.s(m.from_server); w.s(m.from_ai); w.s(m.from_address); w.u(m.from_session);
-        w.s(m.to_address); w.s(m.to_ai); w.u(m.to_session); w.u(m.origin_session); w.u(m.moved_to);
-        w.s(m.reply_to); w.s(m.subject); w.s(m.body); w.s(m.prompt);
-        w.u(m.attempt); w.u(m.turn); w.s(m.vendor_turn); w.u(static_cast<std::uint64_t>(m.stage));
-        w.s(m.hold_reason); w.s(m.wake_error);
-        w.b(m.from_timer); w.b(m.own_moved); w.b(m.stuck_told); w.b(m.unknown_told_to_ai);
-    }
-    for (const auto& wk : s.wakes) {
-        w.rec("WAKE"); w.s(wk.id); w.s(wk.author_ai); w.s(wk.to_raw); w.s(wk.target_identity); w.s(wk.target_ai);
-        w.b(wk.target_is_bare_ai); w.u(wk.author_session); w.u(wk.posted_at_ms); w.u(wk.due_at_ms);
-        w.u(wk.start_at_ms); w.u(wk.every_ms); w.s(wk.subject); w.s(wk.body); w.s(wk.key);
-    }
     for (const auto& occ : s.fired_occurrences) { w.rec("FIRED"); w.s(occ); }
-    for (const auto& bn : s.board) {
-        w.rec("BOARD"); w.s(bn.id); w.s(bn.author_ai); w.s(bn.to_ai); w.u(bn.posted_at_ms);
-        w.s(bn.text); w.s(bn.taken_by); w.u(bn.taken_at_ms); w.u(bn.files.size());
-        for (const auto& f : bn.files) { w.s(f.name); w.s(f.content_id); w.u(f.size_bytes); w.s(f.sha256_hex); }
-    }
     for (const auto& n : s.session_notices) { w.rec("NOTICE"); w.s(n); }
-    return w.finish();
 }
 
-Status decode_state(std::string_view bytes, BusState& out) {
+void write_msg_record(Writer& w, const BusMessage& m) {
+    w.rec("MSG"); w.u(m.seq); w.s(m.id); w.s(m.upstream_id);
+    w.u(m.sent_at_ms); w.u(m.given_at_ms); w.u(m.delivered_at_ms); w.u(m.moved_at_ms);
+    w.s(m.from_server); w.s(m.from_ai); w.s(m.from_address); w.u(m.from_session);
+    w.s(m.to_address); w.s(m.to_ai); w.u(m.to_session); w.u(m.origin_session); w.u(m.moved_to);
+    w.s(m.reply_to); w.s(m.subject); w.s(m.body); w.s(m.prompt);
+    w.u(m.attempt); w.u(m.turn); w.s(m.vendor_turn); w.u(static_cast<std::uint64_t>(m.stage));
+    w.s(m.hold_reason); w.s(m.wake_error);
+    w.b(m.from_timer); w.b(m.own_moved); w.b(m.stuck_told); w.b(m.unknown_told_to_ai);
+}
+
+void write_wake_record(Writer& w, const ScheduledWake& wk) {
+    w.rec("WAKE"); w.s(wk.id); w.s(wk.author_ai); w.s(wk.to_raw); w.s(wk.target_identity); w.s(wk.target_ai);
+    w.b(wk.target_is_bare_ai); w.u(wk.author_session); w.u(wk.posted_at_ms); w.u(wk.due_at_ms);
+    w.u(wk.start_at_ms); w.u(wk.every_ms); w.s(wk.subject); w.s(wk.body); w.s(wk.key);
+}
+
+void write_board_record(Writer& w, const BoardNote& bn) {
+    w.rec("BOARD"); w.s(bn.id); w.s(bn.author_ai); w.s(bn.to_ai); w.u(bn.posted_at_ms);
+    w.s(bn.text); w.s(bn.taken_by); w.u(bn.taken_at_ms); w.u(bn.files.size());
+    for (const auto& f : bn.files) { w.s(f.name); w.s(f.content_id); w.u(f.size_bytes); w.s(f.sha256_hex); }
+}
+
+bool read_msg_fields(Reader& r, BusMessage& m) {
+    std::uint64_t stg = 0;
+    if (!(r.u(m.seq) && r.s(m.id) && r.s(m.upstream_id) &&
+          r.u(m.sent_at_ms) && r.u(m.given_at_ms) && r.u(m.delivered_at_ms) && r.u(m.moved_at_ms) &&
+          r.s(m.from_server) && r.s(m.from_ai) && r.s(m.from_address) && r.u(m.from_session) &&
+          r.s(m.to_address) && r.s(m.to_ai) && r.u(m.to_session) && r.u(m.origin_session) && r.u(m.moved_to) &&
+          r.s(m.reply_to) && r.s(m.subject) && r.s(m.body) && r.s(m.prompt) &&
+          r.u(m.attempt) && r.u(m.turn) && r.s(m.vendor_turn) && r.u(stg) && stg <= 7 &&
+          r.s(m.hold_reason) && r.s(m.wake_error) &&
+          r.b(m.from_timer) && r.b(m.own_moved) && r.b(m.stuck_told) && r.b(m.unknown_told_to_ai))) {
+        return false;
+    }
+    m.stage = static_cast<MessageStage>(stg);
+    return true;
+}
+
+bool read_wake_fields(Reader& r, ScheduledWake& wk) {
+    return r.s(wk.id) && r.s(wk.author_ai) && r.s(wk.to_raw) && r.s(wk.target_identity) && r.s(wk.target_ai) &&
+           r.b(wk.target_is_bare_ai) && r.u(wk.author_session) && r.u(wk.posted_at_ms) && r.u(wk.due_at_ms) &&
+           r.u(wk.start_at_ms) && r.u(wk.every_ms) && r.s(wk.subject) && r.s(wk.body) && r.s(wk.key);
+}
+
+bool read_board_fields(Reader& r, BoardNote& bn) {
+    std::uint64_t nf = 0;
+    if (!(r.s(bn.id) && r.s(bn.author_ai) && r.s(bn.to_ai) && r.u(bn.posted_at_ms) &&
+          r.s(bn.text) && r.s(bn.taken_by) && r.u(bn.taken_at_ms) && r.u(nf) && nf <= kMaxFilesPerNote)) {
+        return false;
+    }
+    for (std::uint64_t i = 0; i < nf; ++i) {
+        NoteAttachment f;
+        if (!(r.s(f.name) && r.s(f.content_id) && r.u(f.size_bytes) && r.s(f.sha256_hex))) return false;
+        bn.files.push_back(std::move(f));
+    }
+    return true;
+}
+
+Status decode_stream(std::string_view bytes, BusState& out, bool allow_items) {
     out = BusState{};
     if (bytes.empty()) return Status::Ok();
     Reader r(bytes);
@@ -517,41 +556,21 @@ Status decode_state(std::string_view bytes, BusState& out) {
                   r.s(p.note) && r.u(p.generation))) return bad("malformed PRES");
             p.duty = static_cast<Duty>(dv);
             out.presences[std::move(ai)] = std::move(p);
-        } else if (tag == "MSG") {
-            BusMessage m; std::uint64_t stg = 0;
-            if (!(r.u(m.seq) && r.s(m.id) && r.s(m.upstream_id) &&
-                  r.u(m.sent_at_ms) && r.u(m.given_at_ms) && r.u(m.delivered_at_ms) && r.u(m.moved_at_ms) &&
-                  r.s(m.from_server) && r.s(m.from_ai) && r.s(m.from_address) && r.u(m.from_session) &&
-                  r.s(m.to_address) && r.s(m.to_ai) && r.u(m.to_session) && r.u(m.origin_session) && r.u(m.moved_to) &&
-                  r.s(m.reply_to) && r.s(m.subject) && r.s(m.body) && r.s(m.prompt) &&
-                  r.u(m.attempt) && r.u(m.turn) && r.s(m.vendor_turn) && r.u(stg) && stg <= 7 &&
-                  r.s(m.hold_reason) && r.s(m.wake_error) &&
-                  r.b(m.from_timer) && r.b(m.own_moved) && r.b(m.stuck_told) && r.b(m.unknown_told_to_ai)))
-                return bad("malformed MSG");
-            m.stage = static_cast<MessageStage>(stg);
+        } else if (tag == "MSG" && allow_items) {
+            BusMessage m;
+            if (!read_msg_fields(r, m)) return bad("malformed MSG");
             out.messages.push_back(std::move(m));
-        } else if (tag == "WAKE") {
+        } else if (tag == "WAKE" && allow_items) {
             ScheduledWake wk;
-            if (!(r.s(wk.id) && r.s(wk.author_ai) && r.s(wk.to_raw) && r.s(wk.target_identity) && r.s(wk.target_ai) &&
-                  r.b(wk.target_is_bare_ai) && r.u(wk.author_session) && r.u(wk.posted_at_ms) && r.u(wk.due_at_ms) &&
-                  r.u(wk.start_at_ms) && r.u(wk.every_ms) && r.s(wk.subject) && r.s(wk.body) && r.s(wk.key)))
-                return bad("malformed WAKE");
+            if (!read_wake_fields(r, wk)) return bad("malformed WAKE");
             out.wakes.push_back(std::move(wk));
         } else if (tag == "FIRED") {
             std::string occ;
             if (!r.s(occ)) return bad("malformed FIRED");
             out.fired_occurrences.insert(std::move(occ));
-        } else if (tag == "BOARD") {
-            BoardNote bn; std::uint64_t nf = 0;
-            if (!(r.s(bn.id) && r.s(bn.author_ai) && r.s(bn.to_ai) && r.u(bn.posted_at_ms) &&
-                  r.s(bn.text) && r.s(bn.taken_by) && r.u(bn.taken_at_ms) && r.u(nf) && nf <= kMaxFilesPerNote))
-                return bad("malformed BOARD");
-            for (std::uint64_t i = 0; i < nf; ++i) {
-                NoteAttachment f;
-                if (!(r.s(f.name) && r.s(f.content_id) && r.u(f.size_bytes) && r.s(f.sha256_hex)))
-                    return bad("malformed BOARD attachment");
-                bn.files.push_back(std::move(f));
-            }
+        } else if (tag == "BOARD" && allow_items) {
+            BoardNote bn;
+            if (!read_board_fields(r, bn)) return bad("malformed BOARD");
             out.board.push_back(std::move(bn));
         } else if (tag == "NOTICE") {
             std::string txt;
@@ -564,4 +583,82 @@ Status decode_state(std::string_view bytes, BusState& out) {
     return (ended && r.eof()) ? Status::Ok() : bad("truncated or trailing bytes in NXBUS stream");
 }
 
+} // namespace
+
+std::string encode_state(const BusState& s) {
+    Writer w;
+    write_meta_records(w, s);
+    for (const auto& m : s.messages) write_msg_record(w, m);
+    for (const auto& wk : s.wakes) write_wake_record(w, wk);
+    for (const auto& bn : s.board) write_board_record(w, bn);
+    return w.finish();
+}
+
+Status decode_state(std::string_view bytes, BusState& out) {
+    return decode_stream(bytes, out, true);
+}
+
+std::string encode_meta(const BusState& s) {
+    Writer w;
+    write_meta_records(w, s);
+    return w.finish();
+}
+
+Status decode_meta(std::string_view bytes, BusState& out) {
+    return decode_stream(bytes, out, false);
+}
+
+std::string encode_message(const BusMessage& m) {
+    Writer w;
+    write_msg_record(w, m);
+    return w.finish();
+}
+
+Status decode_message(std::string_view bytes, BusMessage& out) {
+    out = BusMessage{};
+    Reader r(bytes);
+    auto bad = [&](const std::string& msg) { return Status::Refused("corrupt_store", msg, "restore valid store"); };
+    if (!r.header()) return bad("missing or invalid NXBUS header");
+    std::string tag;
+    if (!r.next_rec(tag) || tag != "MSG") return bad("expected MSG record");
+    if (!read_msg_fields(r, out)) return bad("malformed MSG");
+    if (!r.next_rec(tag) || tag != "END" || !r.eof()) return bad("truncated or trailing bytes in MSG record");
+    return Status::Ok();
+}
+
+std::string encode_wake(const ScheduledWake& wk) {
+    Writer w;
+    write_wake_record(w, wk);
+    return w.finish();
+}
+
+Status decode_wake(std::string_view bytes, ScheduledWake& out) {
+    out = ScheduledWake{};
+    Reader r(bytes);
+    auto bad = [&](const std::string& msg) { return Status::Refused("corrupt_store", msg, "restore valid store"); };
+    if (!r.header()) return bad("missing or invalid NXBUS header");
+    std::string tag;
+    if (!r.next_rec(tag) || tag != "WAKE") return bad("expected WAKE record");
+    if (!read_wake_fields(r, out)) return bad("malformed WAKE");
+    if (!r.next_rec(tag) || tag != "END" || !r.eof()) return bad("truncated or trailing bytes in WAKE record");
+    return Status::Ok();
+}
+
+std::string encode_board_note(const BoardNote& bn) {
+    Writer w;
+    write_board_record(w, bn);
+    return w.finish();
+}
+
+Status decode_board_note(std::string_view bytes, BoardNote& out) {
+    out = BoardNote{};
+    Reader r(bytes);
+    auto bad = [&](const std::string& msg) { return Status::Refused("corrupt_store", msg, "restore valid store"); };
+    if (!r.header()) return bad("missing or invalid NXBUS header");
+    std::string tag;
+    if (!r.next_rec(tag) || tag != "BOARD") return bad("expected BOARD record");
+    if (!read_board_fields(r, out)) return bad("malformed BOARD");
+    if (!r.next_rec(tag) || tag != "END" || !r.eof()) return bad("truncated or trailing bytes in BOARD record");
+    return Status::Ok();
+}
 } // namespace nexus::app::bus

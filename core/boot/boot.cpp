@@ -4,6 +4,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 #include "crypto/pq_sign.h"
@@ -69,6 +70,14 @@ Status probe_good(const std::string& root, const std::string& id, bool& is_good)
 }
 
 Status write_text(const std::string& path, const std::string& text) { return durable_replace(path, text.data(), text.size()); }
+
+// How many first starts of a build may begin before one that was cut short (its launcher or the host died) gets it
+// refused: a power loss is not the build's fault, and a build that takes the host down every time is refused all the
+// same, after this many (CoreBoot.tla's FirstStarts).
+constexpr int kFirstStarts = 3;
+
+// The first starts begun, from the `tried` mark: "tried <n>", or "tried" (one) as it was written before.
+// first_starts() is defined in namespace nexus::core::boot below.
 
 // The build a link names; empty when the link is missing or names no build.
 std::string read_link(const std::string& root, const char* name) {
@@ -190,6 +199,27 @@ Status mark_good(const std::string& root, const std::string& id) {
     return write_text(mark(root, id, "good"), "good\n");
 }
 
+int first_starts(const std::string& root, const std::string& id) {
+    std::string text;
+    if (!read_file(mark(root, id, "tried"), 64, text).ok()) {
+        return 0;
+    }
+    int n = 1;
+    if (text.rfind("tried ", 0) == 0) {
+        n = std::atoi(text.c_str() + 6);
+    }
+    return n < 1 ? 1 : n;
+}
+
+void install_stop_signals() {
+    g_stop = 0;
+    std::signal(SIGTERM, on_stop_signal);
+    std::signal(SIGINT, on_stop_signal);
+}
+
+void clear_stop_signal() { g_stop = 0; }
+void request_stop() { g_stop = 1; }
+
 Status launch(const std::string& root, Clock& clock, const LaunchOptions& options, ExitStatus& ended, Observer* observer) {
     if (options.poll_ms <= 0 || options.deadline_ms < 0) {
         return refuse(Code::invalid, "launch " + root + ": poll_ms must be positive and deadline_ms non-negative");
@@ -216,7 +246,8 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         bool done = false;
         Status r;
         while (!done && !g_stop) { if (!(r = process.poll(done, ended)).ok()) { return r; } if (!done) { clock.sleep_ms(options.poll_ms); } }
-        if (!done) { r = reap_child(ended, true); } return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
+        if (!done) { r = reap_child(ended, true); return !r.ok() ? r : (report(Step::termstop, id) ? stopped(Step::termstop) : Status{}); }
+        return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{});
     };
     // The fallback in place of `current`: started only when it is good.
     auto start_fallback = [&](const std::string& why) {
@@ -253,15 +284,17 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     }
     const bool current_tried = probe_or(mark(root, current, "tried"), s);
     if (!s.ok()) return s;
-    if (current_tried) {
-        s = write_text(mark(root, current, "refused"), "its first start was cut short: the launcher or the host died\n");
+    const int starts = current_tried ? first_starts(root, current) : 0;
+    if (starts >= kFirstStarts) {
+        s = write_text(mark(root, current, "refused"),
+                       "its first start was cut short " + std::to_string(starts) + " times: the launcher or the host died\n");
         if (!s.ok()) std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback("current " + current + " was refused");
     }
 
-    // The first start of `current`.
-    if (!(s = write_text(mark(root, current, "tried"), "tried\n")).ok()) {
+    // The first start of `current` (again, when an earlier one was cut short).
+    if (!(s = write_text(mark(root, current, "tried"), "tried " + std::to_string(starts + 1) + "\n")).ok()) {
         std::fprintf(stderr, "nexus core boot: tried mark write failed (%s); falling back\n", s.what.c_str());
         bool fb_good = false;
         if (probe_good(root, fallback, fb_good).ok() && fb_good) return start_fallback("tried mark write failed: " + s.what);
@@ -296,7 +329,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             if (report(Step::deadline, current)) return stopped(Step::deadline);
         } else clock.sleep_ms(options.poll_ms);
     }
-    if (g_stop) return reap_child(ended, true);
+    if (g_stop) { Status r = reap_child(ended, true); return !r.ok() ? r : (report(Step::termstop, current) ? stopped(Step::termstop) : Status{}); }
     if (!seen) {
         (void)reap_child(ended);
         Lock jlock; Status js;
@@ -343,7 +376,7 @@ int verb(const std::vector<std::string>& args) {
     const std::string word = n > 0 ? args[0] : "";
     Status s;
     if (word == "boot" && n == 2) {
-        g_stop = 0; std::signal(SIGTERM, on_stop_signal); std::signal(SIGINT, on_stop_signal); Lock service_lock;
+        install_stop_signals(); Lock service_lock;
         (void)durable_make_directory(args[1]); (void)Lock::try_acquire(args[1] + "/service.lock", service_lock);
         while (!g_stop) {
             std::uint64_t lsz = 0;

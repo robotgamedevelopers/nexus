@@ -199,10 +199,39 @@ void fsync_ordering() {
 #endif
 }
 
+
+void preallocate_basics() {
+    const std::string p = "work/prealloc.bin";
+    CHECK_OK(preallocate_file(p, 4096));
+    std::uint64_t sz = 0;
+    CHECK_OK(file_size(p, sz));
+    CHECK(sz == 4096);
+    CHECK_OK(durable_replace(p, "ABCD", 4));
+    CHECK_OK(preallocate_file(p, 8192));
+    CHECK_OK(file_size(p, sz));
+    CHECK(sz == 8192);
+    std::string raw;
+    CHECK_OK(read_file(p, 16384, raw));
+    CHECK(raw.size() == 8192 && raw.substr(0, 4) == "ABCD" && raw[4] == '\0' && raw[8191] == '\0');
+    CHECK_OK(durable_make_directory("work/prealloc_dir"));
+    CHECK_REFUSED(preallocate_file("work/prealloc_dir", 4096), Code::invalid);
+    // M5: a failed grow on an existing file must truncate back to its original size; on a new file it must remove it.
+    const std::string pf = "work/prealloc_fail.bin";
+    CHECK_OK(durable_replace(pf, "ABCD", 4));
+    Status fs_err = internal::preallocate_file_until(pf, 65536, 1);
+    CHECK(!fs_err.ok() && is_no_space(fs_err));
+    CHECK_OK(file_size(pf, sz));
+    CHECK(sz == 4);
+    CHECK(read(pf) == "ABCD");
+    const std::string pn = "work/prealloc_new_fail.bin";
+    Status fn_err = internal::preallocate_file_until(pn, 65536, 1);
+    CHECK(!fn_err.ok() && is_no_space(fn_err));
+    CHECK(!fs::exists(pn));
+}
+
 }  // namespace
 
-int main() {
-    fs::remove_all("work");
+int main() {    fs::remove_all("work");
     fs::create_directories("work");
     phase("writes_and_replaces");
     writes_and_replaces();
@@ -214,6 +243,8 @@ int main() {
     executables_and_directories();
     phase("fsync_ordering");
     fsync_ordering();
+    phase("preallocate_basics");
+    preallocate_basics();
     fs::remove_all("work");
     return check::finish("core_durable_test");
 }
