@@ -2547,6 +2547,42 @@ void nudgeAfterStopTakesNothing() {
     fs::remove_all(root);
 }
 
+// The race: a self-wake set by the stopped turn's last tool call, landing after the blank slate ran, is cancelled, never
+// held (the coordinator's ruling, against Glenn's "It means stop everything."). It is never made: a turn being stopped
+// sends nothing (the hub's own rule, "not while it is being stopped"), and after its done no turn of the AI runs until
+// the person's prompt. Nothing comes back later, then or after that prompt.
+void selfWakeFromTheStoppedTurnIsCancelled() {
+    const fs::path root = fs::current_path() / "self-wake-stopped-turn";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    std::string why;
+    CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
+    // The turn is still ending; its last tool call lands now.
+    const std::string answer = g.sendTimed("ada", "ada", "", "40m", "Self", "ada's late wake");
+    CHECK(!has(answer, "Scheduled") && has(answer, "not while it is being stopped"));
+    blank::stoppedDone(g, "ada", turn);
+    for (std::uint64_t step = 1; step <= 2; ++step) {
+        g.wall = kT0 + step * 50 * kMin;
+        g.serve();
+        g.serve();
+    }
+    CHECK(g.turnOf("ada") == 0);
+    CHECK(!has(g.toDriver("ada"), "ada's late wake"));
+    // The person's prompt: no late wake follows it.
+    g.prompt("ada", "back");
+    for (int turns = 0; turns < 3; ++turns) {
+        if (g.turnOf("ada") != 0) g.done("ada");
+        g.serve();
+        g.opened("ada");
+    }
+    CHECK(!has(g.toDriver("ada"), "ada's late wake"));
+    fs::remove_all(root);
+}
+
 void closingEveryTabMakesABlankSlate() {
     const fs::path root = fs::current_path() / "close-every-blank-slate";
     fs::remove_all(root);
@@ -3152,6 +3188,7 @@ int main() {
     plainStopMakesABlankSlate();
     stopDropsGivenBackSteers();
     nudgeAfterStopTakesNothing();
+    selfWakeFromTheStoppedTurnIsCancelled();
     stopAllMakesABlankSlate();
     closingEveryTabMakesABlankSlate();
     closingEveryTabCarriesFriendsMail();
