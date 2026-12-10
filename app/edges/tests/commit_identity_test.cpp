@@ -8,6 +8,7 @@
 //      through the job log ring, as GitEngine's push guard read identities at 20da1ee8) gets it wrong, and this module
 //      reads it exactly or refuses: an IBM037 encoding header, a 64 KiB+ ident, 1100 commits, a duplicate author
 //      line, a non-commit object, and an object whose bytes do not hash to its name.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -401,10 +402,15 @@ void real_git_witnesses(const std::string& git) {
                 const bool guarded = i == 1100;
                 const std::string msg = "c" + std::to_string(i) + "\n";
                 fi << "commit refs/heads/main\n";
+                fi << "mark :" << i << "\n";
                 fi << "committer " << (guarded ? "Glenn <glenn@masbandwidth.com>" : "Emma <emma@example.com>") << " "
                    << (1700000000 + i) << " +0000\n";
                 fi << "data " << msg.size() << "\n" << msg;
                 fi << "\n";
+            }
+            // 1100 branches, ~89 KB of for-each-ref output: more than the log ring keeps.
+            for (int i = 1; i <= 1100; ++i) {
+                fi << "reset refs/heads/a-branch-with-a-rather-long-name-" << i << "\nfrom :" << i << "\n\n";
             }
         }
         CHECK(run_sync("/bin/sh", {"-c", "exec \"$1\" -C \"$2\" fast-import --quiet <\"$3\"", "sh", git, repo,
@@ -421,6 +427,20 @@ void real_git_witnesses(const std::string& git) {
         CHECK_OK(list_commit_identities(fx.runner, store, {tip}, ids));
         CHECK(ids.size() == 1100);
         CHECK(!ids.empty() && ids[0].sha == tip && ids[0].committer.email == kGuarded);
+
+        // run_git_capture reads a ref listing past 64 KiB whole: every one of the 1101 heads, the last included.
+        std::string refs;
+        CHECK_OK(run_git_capture(fx.runner, store, "for-each-ref",
+                                 {"for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"}, refs));
+        CHECK(refs.size() > 65536);
+        CHECK(std::count(refs.begin(), refs.end(), '\n') == 1101);
+        CHECK(refs.find(tip + " refs/heads/a-branch-with-a-rather-long-name-1100\n") != std::string::npos);
+        CHECK(refs.find(" refs/heads/a-branch-with-a-rather-long-name-1\n") != std::string::npos);
+        CommandResult ring;
+        CHECK_OK(run_walled_command(*fx.jobs, fx.clock, "emma", "git-ring", "s",
+                                    {git, "--git-dir=" + store, "for-each-ref", "refs/heads/"}, store, fx.runner.wall,
+                                    fx.runner.env, 60, nullptr, ring));
+        CHECK(ring.output.size() < refs.size());  // the ring lost the head of the same listing
     }
 
     // Witness: a duplicate author line (written with hash-object --literally). git log's %ae shows one of the two (the

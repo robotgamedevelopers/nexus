@@ -76,6 +76,12 @@ struct CommitIdentityRunner {
     std::int64_t deadline_seconds = 300;
 };
 
+// Runs `git --git-dir=<store_dir> <args>` (stdin /dev/null) with its stdout written to a file in store_dir, never the
+// job's log ring, and returns those bytes whole. For any engine read whose output has no size bound (ref listings).
+[[nodiscard]] Status run_git_capture(const CommitIdentityRunner& runner, const std::string& store_dir,
+                                     const std::string& op, const std::vector<std::string>& args,
+                                     std::string& out_bytes);
+
 // Reads the identities of exactly these commits from the GIT_DIR store_dir (which must be writable by the job: the
 // request and answer files live there for the duration of the call).
 [[nodiscard]] Status read_commit_identities(const CommitIdentityRunner& runner, const std::string& store_dir,
