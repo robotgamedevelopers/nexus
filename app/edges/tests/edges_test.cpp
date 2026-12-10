@@ -1115,6 +1115,29 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
         CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
     }
 
+    // 3t. [PR #1285 review 6] A folded Co-authored-by line, from plain git commit and fsck --strict clean: git's
+    // trailer parser joins the continuation, but at 3f9d66e8 the module kept only the first line ("Glenn", "",
+    // "Glenn <glenn@"), so the guard's match on it missed the address and each of these pushed. The value is now
+    // unfolded as git does and matched with every blank removed ("glenn@ masbandwidth.com" too).
+    {
+        const std::vector<std::string> shapes = {"Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
+                                                 "Co-authored-by:\n\tglenn@masbandwidth.com",
+                                                 "Co-authored-by: Glenn <glenn@\n masbandwidth.com>",
+                                                 "co-authored-by: Glenn <Glenn @ MasBandwidth.com>"};
+        int n = 0;
+        for (const std::string& shape : shapes) {
+            const std::string branch = "feat/folded-" + std::to_string(n++);
+            CHECK_OK(git.checkout_branch(emma, emma_ws, branch, "feat/a12", true));
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q",
+                                         "--allow-empty", "-m", "looks clean", "-m", shape}) == 0);
+            PushRequest p_fold{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, branch, false, false};
+            CHECK_REFUSED(git.push(emma, p_fold, p_res), Code::invalid);
+            CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                         "refs/heads/" + branch}) != 0);
+        }
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
     // 3r. [PR #1285 review 5] head_sha took any 40-hex rev-parse HEAD: a detached HEAD holding an annotated tag's SHA
     // pinned the tag, and the push sent the tag object (tagger unchecked) to the remote's store. HEAD must now be a
     // commit itself.

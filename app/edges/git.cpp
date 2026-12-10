@@ -779,34 +779,18 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
     // object that does not hash to its name) is a commit the guard did not check.
     if (!ls.ok()) return refuse("cannot read every commit the push would send: " + redactor_->redact(ls.what));
 
-    auto norm = [](std::string e) {
-        e = lower_ascii(std::move(e));
-        const std::size_t b = e.find_first_not_of(" \t");
-        const std::size_t f = e.find_last_not_of(" \t");
-        return b == std::string::npos ? std::string{} : e.substr(b, f - b + 1);
-    };
-    std::vector<std::string> guarded;
-    for (const std::string& g : policy_.push_guard.guarded_author_emails) {
-        const std::string n = norm(g);
-        if (!n.empty()) guarded.push_back(n);
-    }
-    auto refuse_commit = [&](const std::string& sha, const std::string& g, const char* as) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha, "refused",
-                            std::string("guarded email ") + g + " as " + as);
-        return Status{Code::invalid, 0,
-                      "push_guard: refusing commit " + sha + ": " + as + " is a guarded address"};
-    };
+    // One rule, the module's (names_guarded_address), the same in tools/config/guard.go and nova-fleet's guard: both
+    // sides lower-cased with every whitespace byte removed; author and committer must not equal a guarded address, and
+    // no Co-authored-by value (continuation lines joined as git joins them) may contain one anywhere, well-formed or
+    // not. So neither case, a fold, nor a blank inside the address ("glenn@\n x") can split it from the policy.
     for (const CommitIdentity& id : ids) {
-        const std::string ae = norm(id.author.email);
-        const std::string ce = norm(id.committer.email);
-        for (const std::string& g : guarded) {
-            if (ae == g) return refuse_commit(id.sha, g, "author");
-            if (ce == g) return refuse_commit(id.sha, g, "committer");
-            // A Co-authored-by trailer is held to the same policy. Its value is free text, so the match is on the
-            // whole value, lower-cased: a guarded address anywhere in it refuses, well-formed or not.
-            for (const CoAuthorTrailer& t : id.co_authors) {
-                if (lower_ascii(t.raw).find(g) != std::string::npos) return refuse_commit(id.sha, g, "co-author");
-            }
+        std::string g;
+        std::string role;
+        if (names_guarded_address(id, policy_.push_guard.guarded_author_emails, g, role)) {
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + id.sha, "refused",
+                                "guarded email " + g + " as " + role);
+            return Status{Code::invalid, 0, "push_guard: refusing commit " + id.sha + ": " + role +
+                                                " is a guarded address"};
         }
     }
     out_checked = ids.size();
