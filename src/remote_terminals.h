@@ -18,7 +18,8 @@
 //   - A shell that ended stays in its tab with the line that says how (the server writes it on the screen) and takes
 //     no input; one lost to the server's restart shows kTerminalRestarted; either stays until the tab is closed. One
 //     another window closed leaves this window too (ended() is true, and the view closes its tab).
-//   - Command-W, or the key row's close, sends TerminalClose and the tab goes, as on the Mac.
+//   - Command-W, or the key row's close, sends TerminalClose and the tab goes, at once: undo close (terminal_undo.h) is
+//     the desktop's only, so a closed terminal never holds a server slot, outlives the app, or stays in another window.
 //
 // What it keeps: each screen in memory, and nothing in a file, a log or the store; a line it prints names a tab by
 // number, never what it shows or what was typed. Input rides in the action's secret (sync::SecretValue), wiped when

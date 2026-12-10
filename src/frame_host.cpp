@@ -2798,6 +2798,7 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
             switch (binding.command) {
             case WindowCommand::SelectTab:          // Command-1 to Command-0, and the keys that step along the strip
             case WindowCommand::OpenTerminal:       // Command-T
+            case WindowCommand::ReopenTerminal:     // Command-Shift-T
             case WindowCommand::CloseTerminal:      // Command-W
             case WindowCommand::CloseTab:
             case WindowCommand::ArchiveSession:     // Command-W on an AI's tab (it asks first)
@@ -2988,7 +2989,9 @@ bool FrameHost::route(const PrAppEvent& e) {
     // A modal owns all input, including mouse presses over transcript text underneath it.
     // Let Prax route it before the transcript selection, composer, board or terminal can consume anything.
     auto& menu = view->accounts;
-    if (menu.slotPicker() && !menu.dialogRows.empty() &&
+    // The account dialogs (the /account card and the signed-in accounts dialog, both the selection dialog): Up and Down
+    // step the highlight, wrapping, on their press.
+    if ((menu.slotPicker() || menu.dialog == AccountMenuView::Dialog::Account) && !menu.dialogRows.empty() &&
             (e.kind == PrAppEventKind_KeyDown || e.kind == PrAppEventKind_KeyUp)) {
         const auto matches = [&](std::string_view chord) {
             PrAppKey key{};
@@ -3007,8 +3010,11 @@ bool FrameHost::route(const PrAppEvent& e) {
             return true;
         }
     }
+    // A modal of Prax's (the account dialogs, the server dialog, the limit offer's choices) takes every event itself.
     if (view->accounts.dialog != AccountMenuView::Dialog::None ||
-            (view->serverChoice && view->serverChoice->asking())) return false;
+            (view->serverChoice && view->serverChoice->asking()) ||
+            (view->limitShown && view->limitDismissed != view->windowApp.limitOffer))
+        return false;
     const bool selected = view->selection.hasAI();
     if (selected && !view->selectorVisible() && (!view->secrets || !view->secrets->showing()) &&
             e.kind == PrAppEventKind_KeyDown && e.keyboard.key == PrAppKey('C') &&

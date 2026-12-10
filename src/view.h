@@ -54,6 +54,7 @@
 #include "scanner_glow.h"
 #include "sync/disconnected.h"
 #include "sync/problem_lines.h"
+#include "terminal_undo.h"
 #include "transcript_find.h"
 #include "window_app.h"
 #include "window_clock.h"
@@ -127,6 +128,20 @@ struct Terminals {
     // view then closes its tab as Command-W does. The desktop's terminals have none.
     virtual bool takeCloseAsked(std::size_t id) {
         (void)id;
+        return false;
+    }
+    // Undo close (terminal_undo.h): whether the terminal id's shell can be kept running with no tab, to come back with
+    // Command-Shift-T: it runs, and its tab shows it (not a shell still starting, one that failed, or a line in its
+    // place). False: Command-W ends it at once, as before.
+    virtual bool reopenable(std::size_t id) {
+        (void)id;
+        return false;
+    }
+    // The terminal `from`, kept with no tab, is the terminal of the tab `to` from now on, its shell, screen and
+    // scrollback as they were; `from` names nothing after. False, and no change, if `from` names no terminal.
+    virtual bool rekey(std::size_t from, std::size_t to) {
+        (void)from;
+        (void)to;
         return false;
     }
 };
@@ -396,7 +411,7 @@ struct AccountMenuView {
 // in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs", "help", "modal", "archived"};
+    "terminal_problem", "no_tabs", "help", "modal", "archived", "limit"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
 // an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
@@ -998,6 +1013,11 @@ struct View {
     std::function<LimitOffer()> limitOffer;
     std::function<void(const LimitOffer&, const std::string&)> resolveLimit;
     LimitOffer displayedLimit;
+    // The limit offer's choices as the selection dialog (view.cpp limitPanel): shown this round, the lit row, the offer
+    // it was lit for (a new offer lights its first row), and the offer Escape closed it for (its caption stays, alone).
+    bool limitShown = false;
+    std::size_t limitHighlight = 0;
+    LimitOffer limitLit, limitDismissed;
     bool selectorVisible() const {
         return windowApp.surface.items && !windowApp.surface.items->empty();
     }
@@ -1054,7 +1074,7 @@ struct View {
         std::string kind;
         PrLayoutNode card = kPrLayoutNodeNone;
         PrLayoutNode layer = kPrLayoutNodeNone;     // what places it: a whole-window layer (centreOverWholeWindow), or
-                                                    // Prax's overlay for a typed dialog; none, placed some other way
+                                                    // Prax's overlay for modalLayer's modals; none, placed some other way
     };
     std::vector<Popup> popups;
     // The server refused this window, or this window the server, for their wire formats (sync/formats.h, LinkState
@@ -1137,6 +1157,10 @@ struct View {
     std::optional<std::uint32_t> promptCaret;   // where the caret goes when the draft comes back (a quote's end); its end
                                                 // when none
     std::size_t terminalShown = ~std::size_t(0); // the terminal (Tab::id) shown last round
+    // Terminals whose tab Command-W closed and whose shell is kept, to come back with Command-Shift-T (terminal_undo.h):
+    // each round services them unseen, and ends each once its shell ended or the window answer's
+    // terminal_undo_close_seconds are past.
+    ClosedTerminals closedTerminals;
     uint32_t promptRows = 1;                    // lines of text the prompt showed at the last layout
     PrLayoutNode prompt = kPrLayoutNodeNone;    // the prompt's text area, as the last round built it
     PrLayoutNode promptBox = kPrLayoutNodeNone; // the rounded box that holds the text area
@@ -1191,7 +1215,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
 // new modal names its kind in both.
 inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
-    "account_selector", "modal", "archived"};
+    "account_selector", "modal", "archived", "limit"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
