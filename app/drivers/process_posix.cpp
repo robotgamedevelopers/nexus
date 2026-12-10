@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 #if !defined(_WIN32)
 #include <errno.h>
@@ -17,6 +18,17 @@ namespace nexus::app::drivers {
 
 #if !defined(_WIN32)
 namespace {
+
+void ignore_sigpipe_once() {
+    static std::once_flag flag;
+    std::call_once(flag, []() {
+        struct sigaction sa{};
+        sa.sa_handler = SIG_IGN;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        (void)::sigaction(SIGPIPE, &sa, nullptr);
+    });
+}
 
 class PosixHandle final : public ProcessHandle {
 public:
@@ -35,6 +47,7 @@ public:
     }
 
     Status write_line(std::string_view line) override {
+        ignore_sigpipe_once();
         if (in_fd_ < 0) return Status::failed("driver stdin closed");
         if (line.size() > proto::kMaxLineBytes) return Status::refused("line exceeds kMaxLineBytes");
         std::string framed(line);
@@ -43,13 +56,24 @@ public:
         while (off < framed.size()) {
             const ssize_t n = ::write(in_fd_, framed.data() + off, framed.size() - off);
             if (n < 0) {
-                if (errno == EINTR) continue;
-                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                const int err = errno;
+                if (err == EINTR) continue;
+                if (err == EPIPE) {
+                    ::close(in_fd_);
+                    in_fd_ = -1;
+                    return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
+                }
+                if (err == EAGAIN || err == EWOULDBLOCK) {
                     struct pollfd pfd{in_fd_, POLLOUT, 0};
                     (void)::poll(&pfd, 1, 100);
+                    if (pfd.revents & (POLLERR | POLLHUP)) {
+                        ::close(in_fd_);
+                        in_fd_ = -1;
+                        return Status::failed("write to driver stdin failed: EPIPE (driver exited)");
+                    }
                     continue;
                 }
-                return Status::failed("write to driver stdin failed: errno " + std::to_string(errno));
+                return Status::failed("write to driver stdin failed: errno " + std::to_string(err));
             }
             off += static_cast<std::size_t>(n);
         }
@@ -154,6 +178,7 @@ public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
         out.reset();
+        ignore_sigpipe_once();
         if (spec.argv.empty()) return Status::refused("empty launch argv");
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};
@@ -169,6 +194,7 @@ public:
             return Status::failed("fork failed");
         }
         if (pid == 0) {
+            (void)::signal(SIGPIPE, SIG_DFL);
             (void)::setpgid(0, 0);
             ::dup2(in_pipe[0], STDIN_FILENO);
             ::dup2(out_pipe[1], STDOUT_FILENO);

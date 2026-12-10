@@ -501,6 +501,9 @@ UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
 
 Status UnifiedServerEngine::open(bool is_restart_recovery) {
+#if !defined(_WIN32)
+    (void)::signal(SIGPIPE, SIG_IGN);
+#endif
     if (open_) return Status{};
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};

@@ -2567,6 +2567,32 @@ void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
 
 } // namespace
 
+
+void test_sigpipe_on_exited_driver_does_not_kill_server_c3() {
+#if !defined(_WIN32)
+    auto host = make_posix_process_host();
+    HarnessLaunchSpec spec;
+    spec.argv = {"/usr/bin/true"};
+    if (::access("/usr/bin/true", X_OK) != 0) {
+        spec.argv = {"/bin/true"};
+    }
+    std::unique_ptr<ProcessHandle> proc;
+    CHECK(host->spawn(spec, {}, proc).is_ok());
+    // Wait deterministically for child to exit and close its pipes (zero sleep).
+    std::vector<std::string> lines;
+    bool eof = false;
+    for (int i = 0; i < 50 && !eof; ++i) {
+        CHECK(proc->read_lines(100, lines, eof).is_ok());
+    }
+    CHECK(eof);
+    // Writing to the dead child's stdin MUST return Failed (EPIPE), never kill the process with SIGPIPE (141)!
+    const Status ws = proc->write_line(R"({"kind":"prompt","text":"after-exit"})");
+    CHECK(!ws.is_ok());
+    CHECK(ws.code() == Status::Code::Failed);
+    std::printf("  PASS test_sigpipe_on_exited_driver_does_not_kill_server_c3\n");
+#endif
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -2601,6 +2627,7 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_sigpipe_on_exited_driver_does_not_kill_server_c3();
     }
 
     CHECK(g_checks.load() > 0);

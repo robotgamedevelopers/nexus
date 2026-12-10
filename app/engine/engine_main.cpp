@@ -8,9 +8,15 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 
 int main(int argc, char** argv) {
     using namespace nexus::app::engine;
+#if !defined(_WIN32)
+    (void)::signal(SIGPIPE, SIG_IGN);
+#endif
 
     if (argc < 2) {
         std::fprintf(stderr,
