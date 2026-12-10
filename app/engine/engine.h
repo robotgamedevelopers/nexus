@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -100,10 +101,18 @@ public:
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
+    vault::Redactor* shared_redactor() noexcept { return shared_redactor_.get(); }
+    const vault::Redactor* shared_redactor() const noexcept { return shared_redactor_.get(); }
+    [[nodiscard]] bool is_seat_unusable(std::string_view seat) const noexcept {
+        return vault_ && vault_->is_seat_unusable(seat);
+    }
+    [[nodiscard]] const jobs::MemoryAuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
 
@@ -140,6 +149,7 @@ private:
     std::unique_ptr<store::Store> store_;
     std::unique_ptr<vault::VaultStore> vault_;
     vault::PqIdentity server_pq_id_;
+    std::unique_ptr<vault::Redactor> shared_redactor_;
 
     wall::WallPlan wall_plan_;
 

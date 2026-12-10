@@ -7,6 +7,8 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -15,6 +17,8 @@
 #include <windows.h>
 #else
 #include <poll.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace nexus::app::broker {
@@ -216,10 +220,11 @@ std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited
 
 std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir) {
     std::vector<std::string> env = minimal_safe_env(inherited);
-    const std::string cfg = dir.github_config_dir.empty() ? "/tmp/nexus-gh-empty" : dir.github_config_dir;
-    env.push_back("GH_CONFIG_DIR=" + cfg);
-    env.push_back("XDG_DATA_HOME=" + cfg);
-    env.push_back("XDG_STATE_HOME=" + cfg);
+    if (!dir.github_config_dir.empty()) {
+        env.push_back("GH_CONFIG_DIR=" + dir.github_config_dir);
+        env.push_back("XDG_DATA_HOME=" + dir.github_config_dir);
+        env.push_back("XDG_STATE_HOME=" + dir.github_config_dir);
+    }
     env.emplace_back("GH_PROMPT_DISABLED=1");
     env.emplace_back("GH_BROWSER=false");
     env.emplace_back("BROWSER=/usr/bin/false");
@@ -264,6 +269,79 @@ void split_ws_words(std::string_view s, std::vector<std::string>& out) {
         out.emplace_back(s.substr(i, j - i));
         i = j;
     }
+}
+
+bool validate_gh_config_dir(const std::string& dir, std::string& why) {
+    why.clear();
+    if (dir.empty()) {
+        why = "SEC-02 REFUSED: github_config_dir must be configured (never falls back to /tmp)";
+        return false;
+    }
+    std::error_code ec;
+#if !defined(_WIN32)
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) != 0) {
+        why = "SEC-02 REFUSED: github_config_dir does not exist or cannot be inspected";
+        return false;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        why = "SEC-02 REFUSED: github_config_dir must be a real directory (not a symlink)";
+        return false;
+    }
+    if (st.st_uid != ::geteuid()) {
+        why = "SEC-02 REFUSED: github_config_dir must be owned by the current user";
+        return false;
+    }
+    if ((st.st_mode & 0077) != 0) {
+        why = "SEC-02 REFUSED: github_config_dir must have mode 0700 (no group/other permissions)";
+        return false;
+    }
+#else
+    const auto st = std::filesystem::symlink_status(dir, ec);
+    if (ec || !std::filesystem::is_directory(st) || std::filesystem::is_symlink(st)) {
+        why = "SEC-02 REFUSED: github_config_dir must be a real directory (not a symlink)";
+        return false;
+    }
+#endif
+    const std::filesystem::path base(dir);
+    const std::filesystem::path aliases_path = base / "aliases.yml";
+    const auto ast = std::filesystem::symlink_status(aliases_path, ec);
+    if (!ec && std::filesystem::exists(ast)) {
+        if (std::filesystem::is_symlink(ast) || !std::filesystem::is_regular_file(ast)) {
+            why = "SEC-02 REFUSED: github_config_dir/aliases.yml is not a safe regular file";
+            return false;
+        }
+        std::ifstream in(aliases_path);
+        if (!in.is_open()) {
+            why = "SEC-02 REFUSED: failed to read github_config_dir/aliases.yml";
+            return false;
+        }
+        std::string line;
+        while (std::getline(in, line)) {
+            std::size_t a = 0;
+            while (a < line.size() && std::isspace(static_cast<unsigned char>(line[a]))) ++a;
+            std::size_t b = line.size();
+            while (b > a && std::isspace(static_cast<unsigned char>(line[b - 1]))) --b;
+            const std::string_view sv(line.data() + a, b - a);
+            if (sv.empty() || sv[0] == '#' || sv == "---" || sv == "..." || sv == "{}") continue;
+            why = "SEC-02 REFUSED: github_config_dir/aliases.yml must not contain gh aliases";
+            return false;
+        }
+    }
+    for (const std::filesystem::path& ext_dir : {base / "extensions", base / "gh" / "extensions"}) {
+        const auto est = std::filesystem::symlink_status(ext_dir, ec);
+        if (ec || !std::filesystem::exists(est)) continue;
+        if (std::filesystem::is_symlink(est) || !std::filesystem::is_directory(est)) {
+            why = "SEC-02 REFUSED: github_config_dir extensions path must not exist as a symlink or non-directory";
+            return false;
+        }
+        std::filesystem::directory_iterator it(ext_dir, ec);
+        if (ec || it != std::filesystem::directory_iterator()) {
+            why = "SEC-02 REFUSED: github_config_dir must not contain gh extensions";
+            return false;
+        }
+    }
+    return true;
 }
 
 bool is_spoof_cli_flag(std::string_view arg) {
@@ -623,8 +701,14 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason);
 
+    std::string cfg_why;
+    if (!validate_gh_config_dir(dir.github_config_dir, cfg_why)) {
+        return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, cfg_why);
+    }
+
     CommandSpec spec;
     spec.program = "/usr/bin/gh";
+    spec.cwd = dir.github_config_dir;
     spec.argv.emplace_back("gh");
     spec.argv.insert(spec.argv.end(), gh_args.begin(), gh_args.end());
     spec.env = clean_gh_env(inherited_env, dir);

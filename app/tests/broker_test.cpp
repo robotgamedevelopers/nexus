@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -108,7 +110,17 @@ BrokerDirectory sample_directory() {
     d.owner = "glenn";
     d.known_hosts_path = "/var/nexus/known_hosts";
     d.broker_agent_socket = "/var/nexus/agent.sock";
-    d.github_config_dir = "/var/nexus/gh-empty";
+    static const std::string gh_dir = []() {
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::temp_directory_path(ec) / "nexus-broker-test-gh-0700";
+        std::filesystem::remove_all(p, ec);
+        std::filesystem::create_directories(p, ec);
+#if !defined(_WIN32)
+        ::chmod(p.c_str(), 0700);
+#endif
+        return p.string();
+    }();
+    d.github_config_dir = gh_dir;
     d.github_secret_name = "GH_CENTRAL_TOKEN";
     d.known_secret_names = {"API_KEY_DEMO", "BSKY_EMMA", "MOX_EMMA", "DISCORD_EMMA"};
     d.ssh_hosts["vision"] = {"vision", "100.64.0.10", "vision", "", AccessDomain::robotgamedevelopers};
@@ -1143,6 +1155,259 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 }
 
 
+void test_github_floor_h10_all_six_bypasses() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    McpServer srv(std::move(cfg));
+
+    CallerContext non_admin{"emma", "glenn", "robotgamedevelopers", false, "sess-h10-na", false, {}, {}, ""};
+    CallerContext admin{"emma", "glenn", "robotgamedevelopers", true, "sess-h10-adm", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // 1. Flag before verb: `gh pr -R o/r merge 5` must be classed as WRITE and refused for non-admin!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","-R","robotgamedevelopers/nexus","merge","5"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 2. Blocked pair with intervening flag: `gh repo --help=false delete` refused even for admin!
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["repo","--help=false","delete","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 3. Attached -F file read (`-Fbody=@/etc/passwd` and `-iFbody=@/etc/passwd`) refused!
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/issues","-Fbody=@/etc/passwd"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/issues","-iFbody=@/etc/passwd"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 4. Clustered short flag `-iq` jq env dump refused!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus","-iq","env"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus","-iqenv"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 5. Org gate for leading-slash `/repos/...` and `graphql`!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","/repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["api","graphql","-f","query={ repository(owner:\"mas-bandwidth\", name:\"nexus\") { id } }"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 6. PR URL vs -R mismatch (and cross-org PR URL without -R) refused!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","https://github.com/mas-bandwidth/nexus/pull/5","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","https://github.com/mas-bandwidth/nexus/pull/5"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 7. Value-taking flags (-p / --preview / --cache) MUST NOT shift gh api endpoint!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","-p","scarlet-witch","repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","--preview","scarlet-witch","repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","--cache","1h","repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 8. Absolute URLs in gh api and host-prefixed -R api.github.com/... MUST be refused!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","https://api.github.com/repos/mas-bandwidth/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","https://api.github.com/repos/robotgamedevelopers/nexus/pulls"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","1","-R","api.github.com/mas-bandwidth/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","1","-R","api.github.com/robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 9. Disallowed commands / missing write verbs / local file upload MUST be refused by allowlist!
+    const std::vector<std::string> disallowed_cmds = {
+        R"({"args":["release","upload","v1.0","/etc/passwd","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["issue","transfer","1","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["issue","pin","1","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["label","clone","robotgamedevelopers/other","-R","robotgamedevelopers/nexus"]})",
+        R"({"args":["repo","unarchive","robotgamedevelopers/nexus"]})",
+        R"({"args":["project","list","--owner","robotgamedevelopers"]})",
+        R"({"args":["alias","set","pv","pr view"]})",
+        R"({"args":["extension","install","owner/gh-evil"]})",
+    };
+    for (const auto& dc : disallowed_cmds) {
+        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github", dc), is_err);
+        CHECK(is_err);
+        (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github", dc), is_err);
+        CHECK(is_err);
+    }
+
+    // ZERO commands should have reached the runner across all bypass attempts!
+    CHECK(runner.specs.empty());
+
+    // 10. Empty github_config_dir MUST fail closed (never fall back to /tmp)!
+    {
+        RecordingProcessRunner empty_cfg_runner;
+        BrokerConfig ecfg;
+        ecfg.directory = sample_directory();
+        ecfg.directory.github_config_dir.clear();
+        ecfg.process_runner = &empty_cfg_runner;
+        McpServer esrv(std::move(ecfg));
+        const std::string etxt = extract_text(
+            call_tool_json(esrv, non_admin, 1, "nexus_github",
+                           R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
+            is_err);
+        CHECK(is_err && etxt.find("github_config_dir") != std::string::npos);
+        CHECK(empty_cfg_runner.specs.empty());
+    }
+
+    // 11. Require -R/--repo for EVERY non-api command (reads included) and refuse --header/-H!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","list"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/pulls","--header","Authorization: Bearer evil"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","repos/robotgamedevelopers/nexus/pulls","-H","X-Custom: 1"]})"),
+                       is_err);
+    CHECK(is_err);
+    CHECK(runner.specs.empty());
+
+    // 12. GH_CONFIG_DIR privacy (0700, non-symlink) + aliases.yml / extensions refusal!
+    {
+        std::error_code ec;
+        const std::filesystem::path tmp_base = std::filesystem::temp_directory_path(ec) / "nexus-broker-h10-cfg";
+        std::filesystem::remove_all(tmp_base, ec);
+        std::filesystem::create_directories(tmp_base, ec);
+
+        auto run_with_cfg = [&](const std::filesystem::path& cfg_path, RecordingProcessRunner& rr) -> std::string {
+            BrokerConfig c;
+            c.directory = sample_directory();
+            c.directory.github_config_dir = cfg_path.string();
+            c.process_runner = &rr;
+            McpServer s(std::move(c));
+            return extract_text(call_tool_json(s, non_admin, 1, "nexus_github",
+                                               R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+                                is_err);
+        };
+
+#if !defined(_WIN32)
+        // Mode 0755 dir refused
+        const auto loose_dir = tmp_base / "loose";
+        std::filesystem::create_directories(loose_dir, ec);
+        ::chmod(loose_dir.c_str(), 0755);
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(loose_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+        // Symlink dir refused
+        const auto real_dir = tmp_base / "real0700";
+        std::filesystem::create_directories(real_dir, ec);
+        ::chmod(real_dir.c_str(), 0700);
+        const auto link_dir = tmp_base / "link";
+        std::filesystem::create_directory_symlink(real_dir, link_dir, ec);
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(link_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+#endif
+        // aliases.yml with an alias refused
+        const auto alias_dir = tmp_base / "with-alias";
+        std::filesystem::create_directories(alias_dir, ec);
+#if !defined(_WIN32)
+        ::chmod(alias_dir.c_str(), 0700);
+#endif
+        {
+            std::ofstream f(alias_dir / "aliases.yml");
+            f << "pv: pr view\n";
+        }
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(alias_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+
+        // extensions/gh-evil refused
+        const auto ext_dir = tmp_base / "with-ext";
+        std::filesystem::create_directories(ext_dir / "extensions" / "gh-evil", ec);
+#if !defined(_WIN32)
+        ::chmod(ext_dir.c_str(), 0700);
+#endif
+        {
+            RecordingProcessRunner rr;
+            (void)run_with_cfg(ext_dir, rr);
+            CHECK(is_err && rr.specs.empty());
+        }
+        std::filesystem::remove_all(tmp_base, ec);
+    }
+
+    // Positive controls: safe allowlisted reads & admin writes in allowed org succeed cleanly,
+    // and gh runs with private 0700 cwd!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 1);
+    CHECK(runner.specs[0].cwd == sample_directory().github_config_dir);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","42","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 2);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_github",
+                                      R"({"args":["pr","comment","42","--body","hi","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 3);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["issue","list","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 4);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["run","view","123","-R","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 5);
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["api","/repos/robotgamedevelopers/nexus/pulls"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 6);
+}
+
+
 void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
     // Preferred PQ host/pubkey list MUST retain ML-DSA algorithms (fleet policy).
     CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa44-ed25519") != std::string_view::npos);
@@ -1324,6 +1589,7 @@ int main() {
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
+    test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     return check::finish("app_broker_test");
 }
