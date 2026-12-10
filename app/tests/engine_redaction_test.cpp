@@ -194,6 +194,25 @@ void test_corrupt_seat_marks_unusable_without_bricking_open() {
     CHECK(bad_rep.find("unusable") != std::string::npos);
     const std::string ok_rep = eng.handle_rpc("rowan", "{\"op\":\"store.get\",\"key\":\"x\"}");
     CHECK(ok_rep.find("\"ok\":true") != std::string::npos);
+
+    // Direct VaultStore calls on unusable seat must be refused directly by VaultStore.
+    vault::VaultPayload dummy_payload;
+    const auto direct_load = eng.vault().load_seat_payload({}, "emma", emma_id, dummy_payload, true);
+    CHECK(!direct_load.ok());
+    CHECK(direct_load.message.find("unusable") != std::string::npos);
+    vault::SecretBytes dummy_val;
+    const auto direct_unwrap = eng.vault().unwrap_secret("emma", "emma", "ANY", emma_id, dummy_val);
+    CHECK(!direct_unwrap.ok());
+    CHECK(direct_unwrap.message.find("unusable") != std::string::npos);
+
+    // Queued unusable-seat audit entry must have flushed into jobs_audit_.
+    bool saw_queued_audit = false;
+    if (eng.jobs_audit_sink() != nullptr) {
+        for (const auto& entry : eng.jobs_audit_sink()->all()) {
+            if (entry.actor == "emma" && entry.subject == "vault.seat.unusable") saw_queued_audit = true;
+        }
+    }
+    CHECK(saw_queued_audit);
     eng.close();
 
     fs::remove_all(base, ec);
@@ -224,10 +243,59 @@ void test_concurrent_redactor_add_and_scrub() {
 
 }  // namespace
 
+
+void test_stream_redactor_concurrent_snapshot_and_json_escaped_needles() {
+    // 1. JSON-escaped + \u00XX needle expansion directly in vault::Redactor.
+    {
+        vault::Redactor red;
+        std::string raw = "mk_q\"sl\\nl\nctrl";
+        raw.push_back('\x07');
+        raw += "end_9988";
+        red.add_secret("ESC_SECRET", to_secret(raw));
+        const std::string esc_short = "json=\"mk_q\\\"sl\\\\nl\\nctrl\\u0007end_9988\"";
+        const std::string esc_hex = "json=\"mk_q\\\"sl\\\\nl\\u000actrl\\u0007end_9988\"";
+        const std::string out1 = red.scrub(esc_short);
+        const std::string out2 = red.scrub(esc_hex);
+        CHECK(out1.find("mk_q") == std::string::npos && out1.find("end_9988") == std::string::npos);
+        CHECK(out2.find("mk_q") == std::string::npos && out2.find("end_9988") == std::string::npos);
+    }
+
+    // 2. 2-thread StreamRedactor::feed() with immutable NeedleTable snapshot while writer adds needles.
+    {
+        vault::Redactor red;
+        const std::string base_sec = "mk_stream_split_secret_123456";
+        red.add_secret("BASE", to_secret(base_sec));
+        std::atomic<bool> done{false};
+        std::thread writer([&]() {
+            for (int i = 0; i < 120; ++i) {
+                red.add_secret("W" + std::to_string(i),
+                               to_secret("mk_dynamic_stream_needle_" + std::to_string(i)));
+            }
+            done.store(true, std::memory_order_release);
+        });
+        std::thread reader([&]() {
+            int runs = 0;
+            while (!done.load(std::memory_order_acquire) || runs < 50) {
+                vault::StreamRedactor sr(red);
+                std::string acc;
+                acc += sr.feed("alpha mk_stream_spl");
+                acc += sr.feed("it_secret_123456 omega");
+                acc += sr.finish();
+                CHECK(acc.find(base_sec) == std::string::npos);
+                CHECK(acc.find("alpha ") != std::string::npos && acc.find(" omega") != std::string::npos);
+                ++runs;
+            }
+        });
+        writer.join();
+        reader.join();
+    }
+}
+
 int main() {
     test_all_seats_and_live_observer();
     test_corrupt_seat_marks_unusable_without_bricking_open();
     test_concurrent_redactor_add_and_scrub();
+    test_stream_redactor_concurrent_snapshot_and_json_escaped_needles();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
