@@ -180,10 +180,10 @@ struct Config {
     // the AI shows stopped meanwhile (activity).
     std::function<sync::Duty()> presence{};
     // Stay stopped (sync/stop_rule.h; Hub::stopped; models/StopGrey.tla stoppedAI): whether the person has stopped the
-    // session's AI and not prompted it since; not stopped when empty. While it is, nothing waiting here is written but
-    // the person's own queue, taken after the stopped turn (take, the locked queue contract: models/TurnStop.tla
-    // StopKeepsQueue); no limit's wake, held wake, recovery or harness's wake opens a turn; and only what runs shows
-    // at work (activity). The person's prompt that ends the stop goes ahead of the other AIs' messages held here.
+    // session's AI and not prompted it since; not stopped when empty. While it is, nothing waiting here is written (the
+    // stop, the blank slate, dropped the person's queue: models/TurnStop.tla StopClearsQueue, which supersedes the
+    // locked StopKeepsQueue; Glenn, 2026-12-10: "stop clears queued prompts"); no limit's wake, held wake, recovery or
+    // harness's wake opens a turn; and only what runs shows at work (activity). The person's prompt that ends the stop goes ahead of the other AIs' messages held here.
     std::function<bool()> stopped{};
     std::function<std::string(const std::vector<std::string>& waiting)> returnSummary{};
     // The AI is told to go on (kInterruptedPrompt) after a turn this server did not let finish: a recovery after a
@@ -342,17 +342,21 @@ public:
     // peer turn, and written into one it leaves the turn's mark as it is, where the person's message ends it.
     Output bus(const std::string& text, Millis now);
     Output followUp(const std::string& text, Millis now);
-    // The person stopped the AI's work: a stop for the open turn, if one is open and no stop is out; while the
-    // driver starts, the turn about to begin is cancelled. Otherwise nothing: no stop is kept for a later turn.
+    // A session's own stop (an archive's, sync::kArchiveClose; a merge's summary pass): a stop for the open turn, if one
+    // is open and no stop is out; while the driver starts, the turn about to begin is cancelled. Otherwise nothing: no
+    // stop is kept for a later turn. The person's stop is blankSlate().
     Output stop(Millis now);
-    // The blank slate (sync::Hub::blankSlate: /stop all, or the AI's every session tab closed; Glenn, 2026-12-09, "I
-    // want to get it back to a blank slate"): the person's queue is dropped (each prompt a take of the store's queue),
+    // The blank slate (sync::Hub::blankSlate: every stop of the person's, /stop, Command-Escape, /stop all, the AI's
+    // every session tab closed; Glenn, 2026-12-09, "I want to get it back to a blank slate"; 2026-12-10, "stop clears
+    // queued prompts" / "its a blank slate. tabula rasa."): the person's queue is dropped (each prompt a take of the
+    // store's queue), what was written into the stopped turn and never taken in is dropped at its done but another
+    // AI's message (giveBack, sync::keptByStop),
     // what waits for the driver is dropped but another AI's message (models/BusMail.tla NoLoss), a continuation, a
     // held wake, a limit's wake and the "go on" of a recovery are dropped, and the work is stopped as stop() stops it:
     // an open turn stopped at the harness, sub-agents or background work outliving the last turn ended. When the
     // stopped turn's done comes with sub-agents or background work still reported, they are stopped too
-    // (blankTurn_). Nothing is left to open a turn by itself (models/StopGrey.tla BlankSlateEmpty). A plain stop()
-    // keeps the queue (models/TurnStop.tla StopKeepsQueue).
+    // (blankTurn_). Nothing is left to open a turn by itself (models/StopGrey.tla BlankSlateEmpty; models/TurnStop.tla
+    // StopClearsQueue).
     Output blankSlate(Millis now);
     // The person pressed Enter on an empty prompt while the AI works with prompts queued, and the server policy took
     // the queue (sync::ActionKind::TakeQueue, decide("take_queue")). It wakes the AI's primary session with the queue

@@ -605,16 +605,19 @@ public:
     std::uint64_t conversationStart(SessionId id) const;
     // The blank slate of AI `ai` (Glenn, 2026-12-09, 15:15 ET, "Yes fine"; his words: "I want to get it back to a
     // blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate
-    // after all tabs are closed."): the one server action /stop all (a stop that says kStopAll) and the close of the
-    // AI's last open session tab both run. In every open session of the AI its work is stopped at the harness, its
+    // after all tabs are closed."): the one server action every stop of the person's runs: /stop all (a stop that says
+    // kStopAll), the close of the AI's last open session tab, and since 2026-12-10 a plain stop too (Command-Escape,
+    // /stop, `nexus-server stop-turn`; Glenn: "stop clears queued prompts" / "its a blank slate. tabula rasa." / "It
+    // means stop everything. The only thing not done is clearing the context."). In every open session of the AI its work is stopped at the harness, its
     // queued prompts are dropped, and what waits for its driver is dropped but another AI's message
     // (Responder::blankSlate); every wake the AI set for itself, one-shot or repeating, is cancelled
     // (Responder::cancelSelfWakes); every declaration on its ledger is dropped, nexus_ssh jobs' included (nexus_ssh has
     // no verb that stops a remote job, so a remote process the AI started keeps running: docs/coming-back.md). Nothing
     // is left to open a turn by itself, and the pip goes grey once the stopped turns are done (models/StopGrey.tla
-    // BlankSlateEmpty, BlankSlateGoesGrey). Plain /stop and Command-Escape stop the session on screen only and keep its
-    // queue; /merge stops each busy session it archives with this same stop (blankSession), /close all with a single
-    // /close's plain stop; neither stops the AI itself (docs/merge.md). The server log says what it did.
+    // BlankSlateEmpty, BlankSlateGoesGrey). That supersedes "Plain /stop and Command-Escape stop the session on screen
+    // only and keep its queue". An archive's own stop (kArchiveClose) is its session's turn alone; /merge and /close all
+    // stop each busy session they archive with this same per-session stop (blankSession), the queue dropped; neither
+    // stops the AI itself (docs/merge.md). The server log says what it did. The conversation's context is never touched.
     // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
     // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
     // fresh one made for it when there is none, so friends' mail is never lost on either path (models/BusMail.tla

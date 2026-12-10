@@ -420,14 +420,16 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
     const auto count = [&](const std::string& part) {
         return std::count_if(s.logged.begin(), s.logged.end(), [&](const std::string& l) { return has(l, part); });
     };
+    // Every stop of the person's is the blank slate (Glenn, 2026-12-10: "its a blank slate. tabula rasa."), logged as
+    // such.
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // idle: nothing to stop, logged all the same
-    CHECK(count("session 1: stop: no driver runs") + count("session 1: stop: no turn running") == 1);
+    CHECK(count("session 1: blank slate: no driver runs") + count("session 1: blank slate: no turn running") == 1);
     s.send("go");
     CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    CHECK(count("session 1: stop: turn 1 is being stopped") == 1);
+    CHECK(count("session 1: blank slate: turn 1 is being stopped") == 1);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // Command-Escape pressed again
-    CHECK(count("session 1: stop: turn 1 is already being stopped") == 1);
+    CHECK(count("session 1: blank slate: turn 1 is already being stopped") == 1);
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
     CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work"}));
 
@@ -449,14 +451,15 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
 
 // A prompt the person sends while the turn runs goes into it, as a steer, to a driver whose hello named steer: the
 // AI reads it at its next tool boundary instead of after the whole turn (Glenn and Emma, 2026-11-29). One the driver
-// never took in, here because the turn was stopped first, is the next turn's prompt: nothing is lost.
+// never took in because the person stopped the turn first is dropped with the queue, never the next turn's prompt
+// (Glenn, 2026-12-10: "stop clears queued prompts"; this supersedes "is the next turn's prompt: nothing is lost").
 void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
         // Turn 1: the steer is taken (queued) but never reaches a boundary before the stop.
         "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-steer\nawait-steer\n"
         "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
-        // Turn 2: the message the stop left untaken is its prompt; a second message goes in at a tool boundary.
+        // Turn 2: the person's next prompt; a second message goes in at a tool boundary.
         "send\nawait-steer\nboundary\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
     s.send("go");
@@ -464,13 +467,17 @@ void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
     s.send("look at the log first");
     CHECK(s.driver().waiting.empty());              // written into the turn, not waiting for the next
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    // Stopped before any boundary: the message is the next turn's prompt, once.
-    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2; }, 10));
+    // Stopped before any boundary: the message is dropped, and no turn opens by itself.
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
+    CHECK(s.driver().openTurn == 0 && s.driver().waiting.empty());
     s.send("and tell me what you find");
+    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2; }, 10));
+    s.send("and one more thing");
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
     const auto t = s.transcript();
     CHECK(std::count(t.begin(), t.end(), "P look at the log first") == 1);
     CHECK(std::count(t.begin(), t.end(), "P and tell me what you find") == 1);
+    CHECK(std::count(t.begin(), t.end(), "P and one more thing") == 1);
     CHECK(std::find(t.begin(), t.end(), "N Stopped.") == t.end());    // a stop writes no line (AGENTS.md)
     CHECK(s.driver().waiting.empty());              // taken in at the boundary: not kept for another turn
 }
@@ -577,14 +584,13 @@ void queue(Server& s, const std::string& dir, const std::string& fake) {
 
 // Command-Escape hammered, stops applied in batches with prompts queued: a stop while the driver starts cancels the
 // turn about to begin, each stop ends the turn running when it arrives, and the rest (the turn already stopping, or
-// nothing running) vanish: none is kept for a later turn, and nothing queued is lost.
+// nothing running) vanish: none is kept for a later turn. The queue is dropped by the stop (Glenn, 2026-12-10: "stop
+// clears queued prompts", superseding "nothing queued is lost"): the next turn is the person's next prompt.
 void stopHammered(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
-        "send\nemit {\"kind\":\"text\",\"delta\":\"A\"}\nawait-stop\nemit {\"kind\":\"text-end\"}\n"
-        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
         "send\nemit {\"kind\":\"text\",\"delta\":\"B\"}\nemit {\"kind\":\"text-end\"}\n"
-        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     const auto stops = [&](int n) {
         for (int i = 0; i < n; ++i) {
             CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
@@ -601,15 +607,13 @@ void stopHammered(Server& s, const std::string& dir, const std::string& fake) {
         CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, q)));
     }
     stops(4);
-    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2 && s.sup().gathering(); }, 10));
-    stops(3);
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 4 && idle(s); }, 10));
+    CHECK(s.store.find(kAda)->queue.empty());
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
     stops(5);
-    CHECK(s.store.find(kAda)->queue.empty() && idle(s));
+    CHECK(s.store.find(kAda)->queue.empty() && idle(s) && s.driver().nextTurn == 2);
     s.send("last");
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 5 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P never", "P go", "F Work",
-        "P q1", "F A", "P q2", "F B", "P last"}));
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P never", "P go", "F Work", "P last", "F B"}));
 }
 
 // The drivers file loses ada mid-turn: a prompt queued then stays queued at the turn's end, since there is no driver
