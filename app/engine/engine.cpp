@@ -691,8 +691,16 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
             }
         }
         if (rc.status.ok) {
-            (void)ended_work_->mark_pipe_arrived(st.session_id);
-            (void)ended_work_->confirm_notice(st.session_id, notice_id);
+            const Status ma = ended_work_->mark_pipe_arrived(st.session_id);
+            if (!ma.ok()) {
+                std::fprintf(stderr, "nexus engine: mark_pipe_arrived failed for %s: %s\n",
+                             st.session_id.c_str(), ma.what.c_str());
+            }
+            const Status cn = ended_work_->confirm_notice(st.session_id, notice_id);
+            if (!cn.ok()) {
+                std::fprintf(stderr, "nexus engine: confirm_notice failed for %s (%llu): %s\n",
+                             st.session_id.c_str(), static_cast<unsigned long long>(notice_id), cn.what.c_str());
+            }
             ++delivered;
         }
     }

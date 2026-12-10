@@ -130,8 +130,11 @@ int main(int argc, char** argv) {
     // 5c & 7. Red-first (b) orphan child termination & (c) ended-work notice delivery to submitting AI ("alpha"):
     std::uint64_t alpha_sid = 0;
     std::uint64_t alpha_job_id = 0;
+    std::uint64_t unrelated_job_id = 0;
     platform::Process orphan_proc;
     std::int64_t orphan_pid = 0;
+    platform::Process unrelated_proc;
+    std::int64_t unrelated_pid = 0;
     {
         engine::EngineConfig cfg;
         cfg.state_dir = dir;
@@ -141,29 +144,57 @@ int main(int argc, char** argv) {
         CHECK(eng_a.bus().open_session("alpha", alpha_sid, "main", "local", true).ok);
         CHECK(alpha_sid > 0);
 
-        // Spawn a real live child outside held_mgr_ so it survives eng_a.close() (simulating hard crash!).
+        // Spawn a real live child outside held_mgr_ with NEXUS_CORE_HELD=<token> (simulating hard crash!).
         platform::SpawnOptions sp;
         sp.argv = {self, "--child-sleep"};
+        sp.inherit_environment = false;
+        sp.environment = {"NEXUS_CORE_HELD=tok-orphan"};
         CHECK(platform::Process::spawn(sp, orphan_proc).ok());
         orphan_pid = orphan_proc.pid();
         CHECK(orphan_pid > 1);
 
-        // Record it in A2JobStore as an active `starting` job owned by "alpha" (as if crash hit right after spawn).
+        // Record it in A2JobStore with verified OS start time + pgid.
         engine::A2JobStore js(eng_a.store());
         jobs::JobRecord rec;
         rec.id = saved_starting_id + 10;
         rec.held_id = 777;
         rec.held_token = "tok-orphan";
         rec.pid = orphan_pid;
+        CHECK(jobs::read_process_start_time(orphan_pid, rec.proc_start_time));
+        CHECK(rec.proc_start_time != 0);
+        (void)jobs::read_process_pgid(orphan_pid, rec.pgid);
         rec.started_unix = 1796000090;
         rec.principal = "alpha";
         rec.name = "orphan-worker";
         rec.session_id = "alpha";
         rec.wall.profile_id = "sandbox-default";
         rec.state = jobs::JobState::starting;
-        CHECK(js.save_next_id(rec.id + 1).ok());
         CHECK(js.upsert(rec).ok());
         alpha_job_id = rec.id;
+
+        // Also spawn an UNRELATED process (no NEXUS_CORE_HELD token, mismatched proc_start_time)
+        // to prove restart recovery NEVER kills a reused/unrelated PID.
+        platform::SpawnOptions usp;
+        usp.argv = {self, "--child-sleep"};
+        CHECK(platform::Process::spawn(usp, unrelated_proc).ok());
+        unrelated_pid = unrelated_proc.pid();
+        CHECK(unrelated_pid > 1);
+        jobs::JobRecord urec;
+        urec.id = saved_starting_id + 11;
+        urec.held_id = 778;
+        urec.held_token = "tok-other";
+        urec.pid = unrelated_pid;
+        urec.proc_start_time = 123456789ULL;
+        urec.pgid = unrelated_pid;
+        urec.started_unix = 1796000091;
+        urec.principal = "alpha";
+        urec.name = "reused-pid-worker";
+        urec.session_id = "alpha";
+        urec.wall.profile_id = "sandbox-default";
+        urec.state = jobs::JobState::starting;
+        CHECK(js.save_next_id(urec.id + 1).ok());
+        CHECK(js.upsert(urec).ok());
+        unrelated_job_id = urec.id;
     }
 
     // --- Boot 2: fresh UnifiedServerEngine on same state_dir; assert ALL 6 survive ---
@@ -233,13 +264,23 @@ int main(int argc, char** argv) {
         jobs::JobRecord got_orphan;
         CHECK(eng2.job_manager().get(alpha_job_id, got_orphan).ok());
         CHECK(got_orphan.state == jobs::JobState::lost);
-        // terminate_orphan_pid() kills and reaps the orphan inside eng2.open(); verify it is dead immediately.
+        // terminate_orphan_job() kills and reaps the verified orphan inside eng2.open(); verify it is dead.
         platform::ExitStatus orphan_ex{};
         const auto wait_st = orphan_proc.wait(orphan_ex);
         CHECK(!wait_st.ok() || orphan_ex.signaled);
 #if !defined(_WIN32)
         CHECK(::kill(static_cast<pid_t>(orphan_pid), 0) != 0 && errno == ESRCH);
 #endif
+        // Unrelated process with mismatched start time / no token MUST SURVIVE eng2.open() untouched!
+        jobs::JobRecord got_unrelated;
+        CHECK(eng2.job_manager().get(unrelated_job_id, got_unrelated).ok());
+        CHECK(got_unrelated.state == jobs::JobState::lost);
+#if !defined(_WIN32)
+        CHECK(::kill(static_cast<pid_t>(unrelated_pid), 0) == 0);
+#endif
+        (void)unrelated_proc.kill_group();
+        platform::ExitStatus uex{};
+        (void)unrelated_proc.wait(uex);
 
         // (c) Submitting AI ("alpha") actually received the ended-work notice on BusEngine!
         const auto alpha_msgs = eng2.bus().messages_for_session(alpha_sid);

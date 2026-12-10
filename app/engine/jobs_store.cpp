@@ -210,6 +210,8 @@ Status A2JobStore::load(std::uint64_t& next_id, std::vector<jobs::JobRecord>& re
         jr.held_id = get_u64(o, "held_id", 0);
         jr.held_token = get_str(o, "held_token");
         jr.pid = get_i64(o, "pid", 0);
+        jr.proc_start_time = get_u64(o, "proc_start_time", 0);
+        jr.pgid = get_i64(o, "pgid", 0);
         jr.started_unix = get_i64(o, "started_unix", 0);
         jr.ended_unix = get_i64(o, "ended_unix", 0);
         jr.principal = get_str(o, "principal");
@@ -242,6 +244,8 @@ Status A2JobStore::upsert(const jobs::JobRecord& jr) {
     o["held_id"] = jl::JsonValue(static_cast<std::int64_t>(jr.held_id));
     o["held_token"] = jl::JsonValue(jr.held_token);
     o["pid"] = jl::JsonValue(jr.pid);
+    o["proc_start_time"] = jl::JsonValue(static_cast<std::int64_t>(jr.proc_start_time));
+    o["pgid"] = jl::JsonValue(jr.pgid);
     o["started_unix"] = jl::JsonValue(jr.started_unix);
     o["ended_unix"] = jl::JsonValue(jr.ended_unix);
     o["principal"] = jl::JsonValue(jr.principal);

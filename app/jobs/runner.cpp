@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <thread>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -13,6 +15,9 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
 #endif
 #include <fstream>
 #include <sstream>
@@ -30,31 +35,130 @@ const char* ended_outcome_name(EndedOutcome outcome) {
     return "unknown";
 }
 
+bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept {
+    out = 0;
+    if (pid <= 1) return false;
+#if defined(_WIN32)
+    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) return false;
+    FILETIME ct{}, et{}, kt{}, ut{};
+    const BOOL ok = ::GetProcessTimes(h, &ct, &et, &kt, &ut);
+    ::CloseHandle(h);
+    if (!ok) return false;
+    out = (static_cast<std::uint64_t>(ct.dwHighDateTime) << 32) | static_cast<std::uint64_t>(ct.dwLowDateTime);
+    return out != 0;
+#elif defined(__APPLE__)
+    struct proc_bsdinfo info{};
+    const int n = ::proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0, &info, static_cast<int>(sizeof(info)));
+    if (n != static_cast<int>(sizeof(info))) return false;
+    out = static_cast<std::uint64_t>(info.pbi_start_tvsec) * 1000000ULL +
+          static_cast<std::uint64_t>(info.pbi_start_tvusec);
+    return out != 0;
+#elif defined(__linux__)
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    if (!in) return false;
+    std::string line;
+    std::getline(in, line);
+    const std::size_t rparen = line.rfind(')');
+    if (rparen == std::string::npos || rparen + 2 >= line.size()) return false;
+    std::istringstream iss(line.substr(rparen + 2));
+    std::string tok;
+    // After ") ", token 0 is field 3 (state); field 22 (starttime) is token 19.
+    for (int i = 0; i <= 19; ++i) {
+        if (!(iss >> tok)) return false;
+    }
+    char* end = nullptr;
+    const unsigned long long val = std::strtoull(tok.c_str(), &end, 10);
+    if (end == tok.c_str() || *end != '\0' || val == 0) return false;
+    out = static_cast<std::uint64_t>(val);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept {
+    out = 0;
+    if (pid <= 1) return false;
+#if defined(_WIN32)
+    return false;
+#else
+    const pid_t p = ::getpgid(static_cast<pid_t>(pid));
+    if (p <= 0) return false;
+    out = static_cast<std::int64_t>(p);
+    return true;
+#endif
+}
+
 namespace {
 
-// Best-effort termination of an unadopted job child PID on restart recovery so no child is orphaned.
-void terminate_orphan_pid(std::int64_t pid) noexcept {
-    if (pid <= 1) return;
+#if defined(__linux__)
+bool linux_proc_has_held_token(std::int64_t pid, const std::string& token) noexcept {
+    if (pid <= 1 || token.empty()) return false;
+    std::ifstream in("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
+    if (!in) return false;
+    const std::string needle = "NEXUS_CORE_HELD=" + token;
+    std::string entry;
+    while (std::getline(in, entry, '\0')) {
+        if (entry == needle) return true;
+    }
+    return false;
+}
+#endif
+
+// Verified termination of an unadopted job child on restart recovery.
+// Never signals a bare PID: requires recorded start time match (+ NEXUS_CORE_HELD token on Linux)
+// and only signals a process group when the child is verified to be its own group leader.
+void terminate_orphan_job(const JobRecord& rec) noexcept {
+    if (rec.pid <= 1) return;
+    if (rec.proc_start_time == 0) {
+        std::fprintf(stderr, "nexus jobs: no process start time recorded, skipping kill (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+    std::uint64_t live_start = 0;
+    if (!read_process_start_time(rec.pid, live_start) || live_start != rec.proc_start_time) {
+        std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+#if defined(__linux__)
+    if (!linux_proc_has_held_token(rec.pid, rec.held_token)) {
+        std::fprintf(stderr, "nexus jobs: pid reused, not ours (job=%llu pid=%lld)\n",
+                     static_cast<unsigned long long>(rec.id), static_cast<long long>(rec.pid));
+        return;
+    }
+#endif
 #if defined(_WIN32)
-    if (static_cast<DWORD>(pid) == ::GetCurrentProcessId()) return;
-    HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (static_cast<DWORD>(rec.pid) == ::GetCurrentProcessId()) return;
+    HANDLE h = ::OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                             static_cast<DWORD>(rec.pid));
     if (h != nullptr) {
-        (void)::TerminateProcess(h, 1);
+        FILETIME ct{}, et{}, kt{}, ut{};
+        if (::GetProcessTimes(h, &ct, &et, &kt, &ut)) {
+            const std::uint64_t hstart = (static_cast<std::uint64_t>(ct.dwHighDateTime) << 32) |
+                                         static_cast<std::uint64_t>(ct.dwLowDateTime);
+            if (hstart == rec.proc_start_time) {
+                (void)::TerminateProcess(h, 1);
+            }
+        }
         ::CloseHandle(h);
     }
 #else
-    const pid_t target = static_cast<pid_t>(pid);
+    const pid_t target = static_cast<pid_t>(rec.pid);
     if (target == ::getpid()) return;
-    if (::kill(-target, SIGTERM) != 0 && errno == ESRCH) {
-        (void)::kill(target, SIGTERM);
-    }
+    const bool verified_group_leader =
+        (rec.pgid > 1 && rec.pgid == rec.pid && ::getpgid(target) == static_cast<pid_t>(rec.pgid));
+    const pid_t sig_target = verified_group_leader ? -target : target;
+    (void)::kill(sig_target, SIGTERM);
     for (int i = 0; i < 25; ++i) {
         (void)::waitpid(target, nullptr, WNOHANG);
         if (::kill(target, 0) != 0 && errno == ESRCH) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    if (::kill(-target, SIGKILL) != 0 && errno == ESRCH) {
-        (void)::kill(target, SIGKILL);
+    std::uint64_t recheck_start = 0;
+    if (read_process_start_time(rec.pid, recheck_start) && recheck_start == rec.proc_start_time) {
+        (void)::kill(sig_target, SIGKILL);
     }
     (void)::waitpid(target, nullptr, WNOHANG);
 #endif
@@ -487,6 +591,8 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     entry.record.held_id = hinfo.record.id;
     entry.record.held_token = hinfo.record.token;
     entry.record.pid = hinfo.record.pid;
+    (void)read_process_start_time(entry.record.pid, entry.record.proc_start_time);
+    (void)read_process_pgid(entry.record.pid, entry.record.pgid);
     if (!(ss = store_->upsert(entry.record)).ok()) {
         ExitStatus ignored;
         (void)held_.stop(hinfo.record.id, ignored);
@@ -602,7 +708,7 @@ Status JobManager::adopt_swap() {
                             : Status{Code::not_found, 0, "starting job has no live held handle"};
             if (!as.ok()) {
                 // Prior core restarted or process gone: terminate any surviving orphan child, mark lost, NEVER auto-restart.
-                if (e.record.pid > 1) terminate_orphan_pid(e.record.pid);
+                if (e.record.pid > 1) terminate_orphan_job(e.record);
                 e.record.state = JobState::lost;
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);

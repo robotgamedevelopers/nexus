@@ -4,6 +4,9 @@
 // expiry, noSlot=75, reserve.set capability), O_NOFOLLOW POSIX housekeeping + mdworker + BUG-10 PID start
 // verification, and unified append-only audit log. Zero sleep calls.
 #include <algorithm>
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -311,7 +314,7 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(spy.upsert_calls >= 2);
     CHECK(spy.saw_pre_spawn_row);
     CHECK(spy.saw_starting_with_pid);
-    CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0);
+    CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);
 
@@ -334,6 +337,103 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(recovered.state == JobState::lost);
     EndedSessionState est;
     CHECK(ended.inspect("s-starting", est) && est.pending_lines.size() == 1);
+
+#if !defined(_WIN32)
+    // Safety invariant: adopt_swap() MUST NEVER kill an unrelated process whose PID is in a job row
+    // without matching OS start time + NEXUS_CORE_HELD token!
+    {
+        nexus::core::platform::SpawnOptions usp;
+        usp.argv = {self, "child", "sleep"};
+        nexus::core::platform::Process unrelated;
+        CHECK_OK(nexus::core::platform::Process::spawn(usp, unrelated));
+        const std::int64_t upid = unrelated.pid();
+        CHECK(upid > 1 && ::kill(static_cast<pid_t>(upid), 0) == 0);
+
+        MemoryJobStore ustore;
+        JobRecord fake;
+        fake.id = 200;
+        fake.held_id = 888;
+        fake.held_token = "tok-not-matching-unrelated";
+        fake.pid = upid;
+        fake.principal = "emma";
+        fake.name = "reused-pid-job";
+        fake.wall.profile_id = "sandbox-default";
+        fake.state = JobState::starting;
+        CHECK_OK(ustore.save_next_id(201));
+        CHECK_OK(ustore.upsert(fake));
+
+        JobManager mgr_u(held, clock, audit, &ustore);
+        CHECK_OK(mgr_u.adopt_swap());
+        JobRecord rec_u;
+        CHECK_OK(mgr_u.get(200, rec_u));
+        CHECK(rec_u.state == JobState::lost);
+        // Unrelated live process MUST still be alive (zero proc_start_time skipped)!
+        CHECK(::kill(static_cast<pid_t>(upid), 0) == 0);
+
+        // Also verify mismatched proc_start_time leaves unrelated process alive!
+        fake.id = 201;
+        fake.proc_start_time = 987654321ULL;
+        fake.pgid = upid;
+        fake.state = JobState::starting;
+        CHECK_OK(ustore.upsert(fake));
+        CHECK_OK(mgr_u.adopt_swap());
+        CHECK(::kill(static_cast<pid_t>(upid), 0) == 0);
+
+#if defined(__linux__)
+        // On Linux, even matching proc_start_time without matching NEXUS_CORE_HELD token leaves it alive!
+        std::uint64_t real_ustart = 0;
+        CHECK(read_process_start_time(upid, real_ustart) && real_ustart != 0);
+        fake.id = 202;
+        fake.proc_start_time = real_ustart;
+        fake.held_token = "tok-wrong-env";
+        fake.state = JobState::starting;
+        CHECK_OK(ustore.upsert(fake));
+        CHECK_OK(mgr_u.adopt_swap());
+        CHECK(::kill(static_cast<pid_t>(upid), 0) == 0);
+#endif
+        (void)unrelated.kill_group();
+        ExitStatus uex{};
+        (void)unrelated.wait(uex);
+    }
+
+    // Verified matching orphan (real start time + NEXUS_CORE_HELD=<token>) IS terminated by adopt_swap().
+    {
+        nexus::core::platform::SpawnOptions osp;
+        osp.argv = {self, "child", "sleep"};
+        osp.inherit_environment = false;
+        osp.environment = {"NEXUS_CORE_HELD=tok-verified-orphan"};
+        nexus::core::platform::Process orphan;
+        CHECK_OK(nexus::core::platform::Process::spawn(osp, orphan));
+        const std::int64_t opid = orphan.pid();
+        CHECK(opid > 1);
+        std::uint64_t ostart = 0;
+        std::int64_t opgid = 0;
+        CHECK(read_process_start_time(opid, ostart) && ostart != 0);
+        (void)read_process_pgid(opid, opgid);
+
+        MemoryJobStore ostore;
+        JobRecord orec;
+        orec.id = 210;
+        orec.held_id = 889;
+        orec.held_token = "tok-verified-orphan";
+        orec.pid = opid;
+        orec.proc_start_time = ostart;
+        orec.pgid = opgid;
+        orec.principal = "emma";
+        orec.name = "verified-orphan-job";
+        orec.wall.profile_id = "sandbox-default";
+        orec.state = JobState::starting;
+        CHECK_OK(ostore.save_next_id(211));
+        CHECK_OK(ostore.upsert(orec));
+
+        JobManager mgr_o(held, clock, audit, &ostore);
+        CHECK_OK(mgr_o.adopt_swap());
+        ExitStatus oex{};
+        const auto wst = orphan.wait(oex);
+        CHECK(!wst.ok() || oex.signaled);
+        CHECK(::kill(static_cast<pid_t>(opid), 0) != 0);
+    }
+#endif
     CHECK_OK(held.shutdown());
 }
 
