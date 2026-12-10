@@ -121,6 +121,7 @@ public:
     jobs::JobManager& jobs() noexcept { return *job_mgr_; }
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
+    drivers::MockProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);

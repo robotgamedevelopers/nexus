@@ -619,6 +619,16 @@ void rasterize_rendered_frame(
 // ---------------------------------------------------------------------------
 
 
+class VaultTurnStreamRedactor final : public drivers::TurnStreamRedactor {
+public:
+    explicit VaultTurnStreamRedactor(const vault::Redactor& redactor) : stream_(redactor) {}
+    std::string feed(std::string_view chunk) override { return stream_.feed(chunk); }
+    std::string finish() override { return stream_.finish(); }
+
+private:
+    vault::StreamRedactor stream_;
+};
+
 class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
 public:
     explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
@@ -786,6 +796,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    drivers_->set_turn_redactor_factory(
+        [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
+            return std::make_unique<VaultTurnStreamRedactor>(*r);
+        });
     if (!drivers_->corrupt_sessions().empty()) {
         auto scrub_str = [&](std::string_view sv) -> std::string {
             return shared_redactor_ ? shared_redactor_->scrub(sv) : std::string(sv);
@@ -890,6 +904,9 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (drivers_) {
+        drivers_->set_turn_redactor_factory(nullptr);
     }
     if (bus_) {
         bus_->set_redactor(nullptr);

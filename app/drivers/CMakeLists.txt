@@ -68,6 +68,7 @@ add_library(nexus_app_drivers STATIC
     sessions.cpp
 )
 target_include_directories(nexus_app_drivers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(nexus_app_drivers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_drivers PUBLIC nexus_app_store)
 target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
 

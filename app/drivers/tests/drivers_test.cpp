@@ -889,6 +889,114 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+void test_no_factory_fallback_scrubs_structural_secrets() {
+    TempDir tmp("nofactory-redact");
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    // Deliberately do NOT install a TurnRedactorFactory — structural fallback must scrub!
+    CHECK(DriverSessionManager::open(*store, host, "nf-guid", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-nf";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    const std::string fake_tok = "sk-ant-api03-fictionalSecretToken9988776655";
+    const std::string fake_pem_body = "MIIFAKENOFACTORYKEYBODY99887766";
+    CHECK(mgr->submit_prompt("s-nf", "key " + fake_tok).is_ok());
+    proto::Text tx;
+    tx.turn = 1;
+    tx.delta = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.fakesig_nf_9988 "
+               "-----BEGIN PRIVATE KEY-----\n" + fake_pem_body + "\n-----END PRIVATE KEY----- ok_tail";
+    proto::Done dn;
+    dn.turn = 1;
+    host.enqueue_stdout_all(proto::encode_driver_message(tx));
+    host.enqueue_stdout_all(proto::encode_driver_message(dn));
+    CHECK(mgr->poll_session("s-nf", 0, 1000ULL).is_ok());
+
+    const auto* snap = mgr->session("s-nf");
+    CHECK(snap != nullptr);
+    bool saw_ok_tail = false;
+    for (const auto& ti : snap->transcript) {
+        CHECK(ti.text.find(fake_tok) == std::string::npos);
+        CHECK(ti.text.find("fakesig_nf_9988") == std::string::npos);
+        CHECK(ti.text.find(fake_pem_body) == std::string::npos);
+        if (ti.text.find("ok_tail") != std::string::npos) saw_ok_tail = true;
+    }
+    CHECK(saw_ok_tail);
+
+    // Unified structural_scan.h cases: PGP PRIVATE KEY BLOCK, lone CR, JSON \n-escaped PEM, Slack, URL cred
+    {
+        const std::string pgp_body = "MIIFAKEPGPBLOCKBODY778899";
+        const std::string cr_body = "MIIFAKELONECRBODY445566";
+        const std::string jesc_body = "MIIFAKEJSONESCPEM112233";
+        const std::string slack_tok = "xoxb-fictional-123456789012";
+        const std::string url_pass = "fictional_url_pass_9988";
+
+        CHECK(mgr->submit_prompt(
+            "s-nf",
+            "pgp -----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\n" + pgp_body +
+            "\n-----END PGP PRIVATE KEY BLOCK----- "
+            "cr -----BEGIN PRIVATE KEY-----\r" + cr_body + "\rclean_after_cr "
+            "json \"-----BEGIN PRIVATE KEY-----\\n" + jesc_body + "\\n-----END PRIVATE KEY-----\" "
+            "slack " + slack_tok + " url https://alice:" + url_pass + "@example.com/repo").is_ok());
+        proto::Done dn2;
+        dn2.turn = 2;
+        host.enqueue_stdout_all(proto::encode_driver_message(dn2));
+        CHECK(mgr->poll_session("s-nf", 0, 2000ULL).is_ok());
+
+        const auto* snap2 = mgr->session("s-nf");
+        CHECK(snap2 != nullptr);
+        bool saw_clean_after_cr = false;
+        for (const auto& ti : snap2->transcript) {
+            CHECK(ti.text.find(pgp_body) == std::string::npos);
+            CHECK(ti.text.find(cr_body) == std::string::npos);
+            CHECK(ti.text.find(jesc_body) == std::string::npos);
+            CHECK(ti.text.find(slack_tok) == std::string::npos);
+            CHECK(ti.text.find(url_pass) == std::string::npos);
+            if (ti.text.find("clean_after_cr") != std::string::npos) saw_clean_after_cr = true;
+        }
+        CHECK(saw_clean_after_cr);
+    }
+
+    // Red-first: Discord token split after its 1st byte ("M" + rest) must NOT leak in streaming fallback!
+    {
+        const std::string disc_tail = "TIzNDU2Nzg5MDEyMzQ1Njc4OTA.abcdef.123456789012345678901234567890";
+        CHECK(mgr->submit_prompt("s-nf", "discord-split").is_ok());
+        proto::Text d1;
+        d1.turn = 3;
+        d1.delta = "tok=M";
+        proto::Text d2;
+        d2.turn = 3;
+        d2.delta = disc_tail + " after_disc_ok";
+        proto::Done dn3;
+        dn3.turn = 3;
+        host.enqueue_stdout_all(proto::encode_driver_message(d1));
+        CHECK(mgr->poll_session("s-nf", 0, 3000ULL).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(d2));
+        host.enqueue_stdout_all(proto::encode_driver_message(dn3));
+        CHECK(mgr->poll_session("s-nf", 0, 3001ULL).is_ok());
+        const auto* snap3 = mgr->session("s-nf");
+        CHECK(snap3 != nullptr);
+        bool saw_after = false;
+        for (const auto& ti : snap3->transcript) {
+            CHECK(ti.text.find(disc_tail) == std::string::npos);
+            if (ti.text.find("after_disc_ok") != std::string::npos) saw_after = true;
+        }
+        CHECK(saw_after);
+    }
+
+    std::printf("  PASS test_no_factory_fallback_scrubs_structural_secrets\n");
+}
 void test_claude_steer_emits_stream_json() {
     // drivers.md H4: Claude encode_steer must emit Claude stream-json user message,
     // never a nexus-protocol proto::Steer ("kind":"steer") frame.
@@ -3250,6 +3358,7 @@ int main(int argc, char** argv) {
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
         test_real_os_subprocess_cli();
+        test_no_factory_fallback_scrubs_structural_secrets();
         test_sigpipe_on_exited_driver_does_not_kill_server_c3();
         test_claude_steer_emits_stream_json();
         test_posix_host_oversized_stdout_line_recovery();
