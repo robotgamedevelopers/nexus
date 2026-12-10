@@ -90,23 +90,49 @@ std::string lower(std::string_view s) {
     return out;
 }
 
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
+// git's isspace (SP, HT, LF, VT, FF, CR).
+bool is_git_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'; }
+
+std::string_view trim_git_space(std::string_view s) {
+    while (!s.empty() && is_git_space(s.front())) s.remove_prefix(1);
+    while (!s.empty() && is_git_space(s.back())) s.remove_suffix(1);
     return s;
 }
 
-// "Co-authored-by" (any case), optional blanks, ':' -> the value after it.
+// A message line is a Co-authored-by line when, after leading blanks, it is "Co-authored-by" (any case), optional
+// blanks, then ':'. value is what follows the ':'. (The caller first decides whether the line continues a previous one.)
 bool co_author_value(std::string_view line, std::string_view& value) {
-    std::string_view t = trim(line);
+    std::string_view t = line;  // trailing blanks stay: git keeps them when it joins a continuation
+    while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
     static constexpr std::string_view key = "co-authored-by";
     if (t.size() < key.size() || lower(t.substr(0, key.size())) != key) return false;
     t.remove_prefix(key.size());
     while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
     if (t.empty() || t.front() != ':') return false;
     t.remove_prefix(1);
-    value = trim(t);
+    value = t;
     return true;
+}
+
+// `Name <email>` and nothing else: exactly one '<' and one '>', the '>' last, the email non-empty with no whitespace
+// or control byte, the name (trimmed, may be empty, as fsck --strict allows) with no control byte.
+void parse_co_author(CoAuthorTrailer& t) {
+    const std::string& v = t.raw;
+    const std::size_t lt = v.find('<');
+    const std::size_t gt = v.find('>');
+    const bool one_pair = lt != std::string::npos && gt != std::string::npos && lt < gt &&
+                          v.find('<', lt + 1) == std::string::npos && v.find('>', gt + 1) == std::string::npos &&
+                          gt + 1 == v.size();
+    if (!one_pair) return;
+    const std::string_view name = trim_git_space(std::string_view(v).substr(0, lt));
+    const std::string_view email = std::string_view(v).substr(lt + 1, gt - lt - 1);
+    if (email.empty() || has_control(name) || has_control(email)) return;
+    for (char c : email) {
+        if (is_git_space(c)) return;
+    }
+    t.name.assign(name);
+    t.email.assign(email);
+    t.well_formed = true;
 }
 
 }  // namespace
@@ -244,24 +270,42 @@ Status parse_commit_object(const std::string& sha, std::string_view body, Commit
     if (encodings > 1) return refuse(sha + " has more than one encoding header");
     if (stage != Stage::rest) return refuse(sha + " header is incomplete");
 
-    std::size_t m = 0;
-    while (m < message.size()) {
+    // Co-authored-by lines: every line of the message, not only git's last trailer paragraph (over-matching is safe
+    // for a guard). A line that starts with SP or HT continues the Co-authored-by line before it and is joined the way
+    // git's unfold_value joins it: each newline and all whitespace after it become one space, and the whole value is
+    // trimmed. So "Co-authored-by: Glenn\n <glenn@x>" is "Glenn <glenn@x>", as git reports it.
+    std::vector<std::string_view> lines;
+    for (std::size_t m = 0; m < message.size();) {
         std::size_t nl = message.find('\n', m);
         if (nl == std::string_view::npos) nl = message.size();
-        std::string_view value;
-        if (co_author_value(message.substr(m, nl - m), value)) {
-            CoAuthorTrailer t;
-            t.raw.assign(value);
-            const std::size_t lt = value.rfind('<');
-            const std::size_t gt = value.rfind('>');
-            if (lt != std::string_view::npos && gt != std::string_view::npos && lt < gt && gt + 1 == value.size()) {
-                t.name.assign(trim(value.substr(0, lt)));
-                t.email.assign(value.substr(lt + 1, gt - lt - 1));
-                t.well_formed = !has_control(t.name) && !has_control(t.email);
-            }
-            out.co_authors.push_back(std::move(t));
-        }
+        lines.push_back(message.substr(m, nl - m));
         m = nl + 1;
+    }
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        std::string_view first;
+        if (!co_author_value(lines[i], first)) continue;
+        std::string folded(first);
+        while (i + 1 < lines.size() && !lines[i + 1].empty() && (lines[i + 1][0] == ' ' || lines[i + 1][0] == '\t')) {
+            ++i;
+            folded.push_back('\n');
+            folded.append(lines[i]);
+        }
+        // git's unfold_value: a newline and every whitespace byte after it (further newlines included) become one
+        // space; then the value is trimmed.
+        std::string joined;
+        for (std::size_t k = 0; k < folded.size();) {
+            const char c = folded[k++];
+            if (c == '\n') {
+                while (k < folded.size() && is_git_space(folded[k])) ++k;
+                joined.push_back(' ');
+            } else {
+                joined.push_back(c);
+            }
+        }
+        CoAuthorTrailer t;
+        t.raw.assign(trim_git_space(joined));
+        parse_co_author(t);
+        out.co_authors.push_back(std::move(t));
     }
     out.sha = sha;
     return Status{};
@@ -364,6 +408,47 @@ Status check_store(const std::string& store_dir) {
 }
 
 }  // namespace
+
+std::string identity_match_form(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (is_git_space(c)) continue;
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+bool names_guarded_address(const CommitIdentity& id, const std::vector<std::string>& guarded, std::string& out_guarded,
+                           std::string& out_role) {
+    out_guarded.clear();
+    out_role.clear();
+    const std::string ae = identity_match_form(id.author.email);
+    const std::string ce = identity_match_form(id.committer.email);
+    for (const std::string& raw_g : guarded) {
+        const std::string g = identity_match_form(raw_g);
+        if (g.empty()) continue;
+        const char* role = nullptr;
+        if (ae == g) {
+            role = "author";
+        } else if (ce == g) {
+            role = "committer";
+        } else {
+            for (const CoAuthorTrailer& t : id.co_authors) {
+                if (identity_match_form(t.raw).find(g) != std::string::npos) {
+                    role = "co-author";
+                    break;
+                }
+            }
+        }
+        if (role != nullptr) {
+            out_guarded = g;
+            out_role = role;
+            return true;
+        }
+    }
+    return false;
+}
 
 Status run_git_capture(const CommitIdentityRunner& runner, const std::string& store_dir, const std::string& op,
                        const std::vector<std::string>& args, std::string& out_bytes) {
