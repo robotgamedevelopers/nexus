@@ -119,6 +119,12 @@ struct WallPolicySpec {
     std::vector<std::string> outer_write_dirs;  // for SeatRole::child containment
     bool net_deny = true;
     std::vector<std::string> net_allow;  // loopback host:port
+    // Outbound TCP to any host on these ports, with net_deny (v1's --net-tcp): Landlock filters TCP by port, not
+    // host, and macOS allows "*:<port>". Name resolution stays reachable: UDP datagram sockets on Linux (the
+    // resolver speaks UDP, which Landlock does not filter), the system resolver on macOS. No listen, no accept.
+    std::vector<std::uint16_t> net_egress_tcp;
+    // Directories that stay readable but are never writable, even inside a write grant (v1's --deny-write).
+    std::vector<std::string> deny_write;
     bool no_ssh = true;
     bool strip_agent_env = true;
     bool no_unix_sockets_in_writes = true;
@@ -180,7 +186,9 @@ struct [[nodiscard]] WallPlan {
     bool no_ssh = true;
     bool no_unix_in_writes = true;
     bool ssh_env_stripped = true;
-    std::vector<std::uint16_t> net_ports;
+    std::vector<std::uint16_t> net_ports;         // loopback ports (net_allow)
+    std::vector<std::uint16_t> net_egress_ports;  // any-host ports (net_egress_tcp)
+    std::vector<std::string> deny_write;          // readable, never writable (clean and real spellings)
     std::string resolved_cwd;
     std::string resolved_command;
     std::vector<int> dial_fds;

@@ -21,11 +21,17 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+#include <cerrno>
+#include <cstring>
 
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
@@ -60,6 +66,104 @@ public:
         return grants.count({principal, capability}) > 0;
     }
 };
+
+#if defined(__linux__)
+std::string g_self_exe;
+
+// A walled driver that really opens sockets (PR #1270 review, second read). The engine starts this binary as an
+// Antigravity driver (argv[1] == "acp"); it reads its orders from net_probe.txt in its working directory (the
+// project): "<allowed port> <refused port> <dial fd> <result file>", and writes one KEY=VALUE line per probe.
+int net_probe_driver_main() {
+    std::ifstream in("net_probe.txt");
+    int ok_port = 0, bad_port = 0, dial_fd = -1;
+    std::string out_path;
+    if (!(in >> ok_port >> bad_port >> dial_fd >> out_path)) return 90;
+    std::ofstream out(out_path, std::ios::trunc);
+    auto connect_to = [](int port, int& err) -> bool {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            err = errno;
+            return false;
+        }
+        struct sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = htons(static_cast<std::uint16_t>(port));
+        const bool ok = ::connect(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof a) == 0;
+        err = ok ? 0 : errno;
+        ::close(fd);
+        return ok;
+    };
+    int err = 0;
+    out << "CONNECT_OK=" << (connect_to(ok_port, err) ? 1 : 0) << " errno=" << err << "\n";
+    out << "CONNECT_BAD=" << (connect_to(bad_port, err) ? 1 : 0) << " errno=" << err << "\n";
+    const int udp = ::socket(AF_INET, SOCK_DGRAM, 0);
+    out << "UDP=" << (udp >= 0 ? 1 : 0) << " errno=" << (udp >= 0 ? 0 : errno) << "\n";
+    if (udp >= 0) ::close(udp);
+    const int ux = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    out << "UNIX=" << (ux >= 0 ? 1 : 0) << " errno=" << (ux >= 0 ? 0 : errno) << "\n";
+    if (ux >= 0) ::close(ux);
+    out.flush();
+
+    // The MCP bridge over the dial fd: a ping, then a descriptor passed with SCM_RIGHTS (how nexus-sandbox dial
+    // gets its connection, since no unix socket can be opened in the wall), used to say hello.
+    const bool dial_open = dial_fd >= 3 && ::fcntl(dial_fd, F_GETFD) >= 0;
+    out << "DIAL_OPEN=" << (dial_open ? 1 : 0) << "\n";
+    out.flush();
+    if (!dial_open) return 0;
+    if (::write(dial_fd, "PING\n", 5) != 5) return 91;
+    char buf[16]{};
+    struct pollfd pfd{dial_fd, POLLIN, 0};
+    if (::poll(&pfd, 1, 10000) != 1) return 92;
+    const ssize_t n = ::read(dial_fd, buf, 5);
+    out << "DIAL_PONG=" << (n == 5 && std::memcmp(buf, "PONG\n", 5) == 0 ? 1 : 0) << "\n";
+    out.flush();
+    if (::poll(&pfd, 1, 10000) != 1) return 93;
+    char byte = 0;
+    struct iovec iov{&byte, 1};
+    alignas(struct cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))]{};
+    struct msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl;
+    msg.msg_controllen = sizeof ctrl;
+    int passed = -1;
+    if (::recvmsg(dial_fd, &msg, 0) == 1) {
+        for (struct cmsghdr* c = CMSG_FIRSTHDR(&msg); c != nullptr; c = CMSG_NXTHDR(&msg, c)) {
+            if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) std::memcpy(&passed, CMSG_DATA(c), sizeof(int));
+        }
+    }
+    const bool hello = passed >= 0 && ::write(passed, "VIA_PASSED\n", 11) == 11;
+    out << "DIAL_PASSED=" << (hello ? 1 : 0) << "\n";
+    if (passed >= 0) ::close(passed);
+    return 0;
+}
+
+int listen_loopback(std::uint16_t& port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = 0;
+    if (fd < 0 || ::bind(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof a) != 0 || ::listen(fd, 8) != 0) return -1;
+    socklen_t len = sizeof a;
+    (void)::getsockname(fd, reinterpret_cast<struct sockaddr*>(&a), &len);
+    port = ntohs(a.sin_port);
+    return fd;
+}
+
+bool read_exact_timeout(int fd, char* buf, std::size_t n, int ms) {
+    std::size_t got = 0;
+    while (got < n) {
+        struct pollfd pfd{fd, POLLIN, 0};
+        if (::poll(&pfd, 1, ms) != 1) return false;
+        const ssize_t r = ::read(fd, buf + got, n - got);
+        if (r <= 0) return false;
+        got += static_cast<std::size_t>(r);
+    }
+    return true;
+}
+#endif
 
 void test_walled_job_and_driver_enforcement() {
 #if !defined(_WIN32)
@@ -563,13 +667,149 @@ void test_walled_job_and_driver_enforcement() {
     }
 #endif
 
+#if defined(__linux__)
+    // 7. [PR #1270 second read, blocking finding] A walled driver's network: outbound TCP on the session's net_tcp
+    //    ports to any host and nothing else, UDP for the resolver, no unix socket; and the MCP bridge's dial fd
+    //    survives the wall and carries a passed descriptor. The default (no net_tcp on the session) is 443, from
+    //    WallOptions, the one place it is written.
+    {
+        engine::PlatformWallEnforcer enf(state_dir.string());
+        drv::SessionConfig dcfg;
+        dcfg.session_id = "drv-default-net";
+        dcfg.ai_name = "emma";
+        dcfg.account_home = home_dir.string();
+        dcfg.project_dir = allowed_dir.string();
+        drv::HarnessLaunchOptions dl;  // WallOptions as start_driver leaves it with no net_tcp on the session
+        std::vector<std::string> dargv = {"/bin/true"};
+        std::vector<int> dfds;
+        const auto dst = enf.wrap_driver(dcfg, dl, dargv, dfds);
+        CHECK(dst.is_ok());
+        CHECK(dfds.size() == 1);
+        if (dst.is_ok() && dfds.size() == 1) {
+            std::string text(8192, '\0');
+            const ssize_t n = ::pread(dfds[0], text.data(), text.size(), 0);
+            text.resize(n > 0 ? static_cast<std::size_t>(n) : 0);
+            nexus::app::wall::LinuxWallPlan lp;
+            CHECK(nexus::app::wall::deserialize_linux_plan(text, lp, nullptr));
+            CHECK(lp.connect_ports.size() == 1 && lp.connect_ports[0] == 443);
+            for (int fd : dfds) ::close(fd);
+        }
+    }
+    {
+        std::uint16_t ok_port = 0, bad_port = 0;
+        const int ok_l = listen_loopback(ok_port);
+        const int bad_l = listen_loopback(bad_port);  // listening too: only the wall can refuse the connect
+        CHECK(ok_l >= 0 && bad_l >= 0);
+        int sp[2] = {-1, -1};
+        CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) == 0);
+        const int dial_fd = ::fcntl(sp[1], F_DUPFD_CLOEXEC, 40);  // a high fd, as a launcher would hand one
+        ::close(sp[1]);
+        const fs::path result = allowed_dir / "net_probe_result.txt";
+        fs::remove(result, ec);
+        write_file(allowed_dir / "net_probe.txt", std::to_string(ok_port) + " " + std::to_string(bad_port) + " " +
+                                                      std::to_string(dial_fd) + " " + result.string() + "\n");
+
+        drv::SessionConfig ncfg;
+        ncfg.session_id = "drv-net-probe";
+        ncfg.ai_name = "emma";
+        ncfg.harness = drv::Harness::Antigravity;
+        ncfg.binary = g_self_exe;
+        ncfg.account_home = home_dir.string();
+        ncfg.project_dir = allowed_dir.string();
+        ncfg.include_project_tools = false;
+        ncfg.admin = false;
+        ncfg.read_dirs = {fs::path(g_self_exe).parent_path().string()};
+        ncfg.net_tcp = std::vector<std::string>{std::to_string(ok_port)};  // the session's own net_tcp
+        CHECK(eng.drivers().create_or_update_session(ncfg).is_ok());
+        const auto st = eng.drivers().start_driver("drv-net-probe", {}, dial_fd);
+        CHECK(st.is_ok());
+        if (!st.is_ok()) std::fprintf(stderr, "net probe start_driver: %s\n", st.message().c_str());
+        if (st.is_ok()) {
+            char ping[5]{};
+            CHECK(read_exact_timeout(sp[0], ping, 5, 15000) && std::memcmp(ping, "PING\n", 5) == 0);
+            CHECK(::write(sp[0], "PONG\n", 5) == 5);
+            int q[2] = {-1, -1};
+            CHECK(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, q) == 0);
+            char one = 'F';
+            struct iovec iov{&one, 1};
+            alignas(struct cmsghdr) char ctrl[CMSG_SPACE(sizeof(int))]{};
+            struct msghdr msg{};
+            msg.msg_iov = &iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = ctrl;
+            msg.msg_controllen = sizeof ctrl;
+            struct cmsghdr* c = CMSG_FIRSTHDR(&msg);
+            c->cmsg_level = SOL_SOCKET;
+            c->cmsg_type = SCM_RIGHTS;
+            c->cmsg_len = CMSG_LEN(sizeof(int));
+            std::memcpy(CMSG_DATA(c), &q[1], sizeof(int));
+            CHECK(::sendmsg(sp[0], &msg, 0) == 1);
+            ::close(q[1]);
+            char hello[11]{};
+            CHECK(read_exact_timeout(q[0], hello, 11, 15000) && std::memcmp(hello, "VIA_PASSED\n", 11) == 0);
+            ::close(q[0]);
+            for (int i = 0; i < 500; ++i) {
+                (void)eng.drivers().poll_session("drv-net-probe", 20, static_cast<std::uint64_t>(100000 + i * 30));
+                const auto* snap = eng.drivers().session("drv-net-probe");
+                if (snap && !snap->driver_alive) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            const auto* snap = eng.drivers().session("drv-net-probe");
+            CHECK(snap != nullptr && !snap->driver_alive);
+            CHECK(snap != nullptr && snap->last_exit_status.has_value() && *snap->last_exit_status == 0);
+            std::ifstream ifs(result);
+            const std::string out((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            CHECK(out.find("CONNECT_OK=1") != std::string::npos);
+            CHECK(out.find("CONNECT_BAD=0 errno=" + std::to_string(EACCES)) != std::string::npos);
+            CHECK(out.find("UDP=1") != std::string::npos);
+            CHECK(out.find("UNIX=0 errno=" + std::to_string(EPERM)) != std::string::npos);
+            CHECK(out.find("DIAL_OPEN=1") != std::string::npos);
+            CHECK(out.find("DIAL_PONG=1") != std::string::npos);
+            CHECK(out.find("DIAL_PASSED=1") != std::string::npos);
+            if (out.find("DIAL_PASSED=1") == std::string::npos) std::fprintf(stderr, "net probe said:\n%s\n", out.c_str());
+        }
+        ::close(sp[0]);
+        ::close(dial_fd);
+        ::close(ok_l);
+        ::close(bad_l);
+
+        // A dial fd the driver does not keep is refused rather than silently dropped.
+        engine::PlatformWallEnforcer enf(state_dir.string());
+        drv::HarnessLaunchOptions dl;
+        dl.wall.dial_fd = 57;
+        std::vector<std::string> dargv = {"/bin/true"};
+        std::vector<int> dfds;
+        CHECK(!enf.wrap_driver(ncfg, dl, dargv, dfds).is_ok());
+        // A net_tcp entry that is not a port is refused.
+        drv::HarnessLaunchOptions bad;
+        bad.wall.net_tcp = {"ephemeral"};
+        std::vector<std::string> bargv = {"/bin/true"};
+        std::vector<int> bfds;
+        CHECK(!enf.wrap_driver(ncfg, bad, bargv, bfds).is_ok());
+    }
+#endif
+
     eng.close();
     fs::remove_all(root, ec);
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+#if defined(__linux__)
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "acp") == 0) return net_probe_driver_main();
+    }
+    char exe[4096];
+    const ssize_t en = ::readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (en > 0) {
+        exe[en] = '\0';
+        g_self_exe = exe;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     test_walled_job_and_driver_enforcement();
     std::printf("app_engine_wall_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

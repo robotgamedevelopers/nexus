@@ -54,6 +54,8 @@ struct SessionConfig {
     std::vector<std::string> read_dirs;
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
+    // Outbound TCP ports the walled driver may reach on any host; unset keeps WallOptions' default ({"443"}).
+    std::optional<std::vector<std::string>> net_tcp;
 };
 
 struct SessionSnapshot {
@@ -175,7 +177,9 @@ public:
 
 
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
-    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
+    // dial_fd: the MCP project bridge's descriptor (v1's --dial-fd); kept across the spawn and the wall.
+    Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {},
+                        std::optional<int> dial_fd = std::nullopt);
 
     // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
     Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out,

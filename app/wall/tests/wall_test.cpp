@@ -52,6 +52,12 @@ std::string self_executable_path() {
 #endif
 }
 
+std::string real_if_exists_for_test(const std::string& p) {
+    std::error_code ec;
+    const fs::path r = fs::canonical(p, ec);
+    return ec ? p : r.generic_string();
+}
+
 bool contains_code(const std::vector<Refusal>& refusals, const std::string& code) {
     for (const Refusal& r : refusals) {
         if (r.code == code) return true;
@@ -482,6 +488,154 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
     }
 }
 
+// PR #1270 review (walled drivers had no network): net_egress_tcp, v1's --net-tcp, and deny_write, v1's
+// --deny-write, in the planner, on fake Linux and macOS hosts (no kernel, no sockets).
+void test_egress_ports_and_deny_write_plans(const std::string& base) {
+    std::printf("-- egress ports (--net-tcp) and deny_write (--deny-write) in the planner\n");
+    const std::string login_home = base + "/eg_alice";
+    const std::string ai_home = login_home + "/emma";
+    const std::string tmp_dir = base + "/eg_tmp";
+    for (const auto& d : {ai_home + "/src", ai_home + "/keep/inner", ai_home + "/deep/a/b", ai_home + "/deep/c",
+                          tmp_dir}) {
+        fs::create_directories(d);
+    }
+    write_file_str(ai_home + "/notes.txt", "n");
+    const std::string ai = real_if_exists_for_test(ai_home);  // rules name canonical paths
+
+    HostCapabilities lin;
+    lin.os = TargetOS::linux_os;
+    lin.arch = CpuArch::x86_64;
+    lin.landlock_available = true;
+    lin.landlock_abi = 6;
+    lin.seccomp_available = true;
+    HostCapabilities mac;
+    mac.os = TargetOS::macos;
+    mac.arch = CpuArch::arm64;
+    mac.sandbox_exec_available = true;
+
+    auto spec = [&]() {
+        WallPolicySpec s;
+        s.role = SeatRole::ai;
+        s.login_home = login_home;
+        s.ai_home = ai_home;
+        s.tmp_dir = tmp_dir;
+        s.cwd = ai_home;
+        s.net_deny = true;
+        s.preflight_command = false;
+        s.argv = {"/bin/sh"};
+        return s;
+    };
+    auto rule_for = [](const WallPlan& p, const std::string& path) -> const LandlockRule* {
+        for (const LandlockRule& r : p.linux_plan.rules) {
+            if (r.path == path) return &r;
+        }
+        return nullptr;
+    };
+    auto has_desc = [](const WallPlan& p, const std::string& needle) {
+        for (const std::string& d : p.linux_plan.seccomp_descriptions) {
+            if (d.find(needle) != std::string::npos) return true;
+        }
+        return false;
+    };
+
+    // 1) Linux: port 443 to any host, Landlock connect rule, seccomp admits TCP streams and UDP datagrams (DNS).
+    {
+        WallPolicySpec s = spec();
+        s.net_egress_tcp = {443};
+        const WallPlan p = build_plan(s, lin);
+        CHECK(p.ok());
+        CHECK(p.net_egress_ports.size() == 1 && p.net_egress_ports[0] == 443);
+        CHECK(p.linux_plan.handled_net != 0);
+        CHECK(std::find(p.linux_plan.connect_ports.begin(), p.linux_plan.connect_ports.end(), 443) !=
+              p.linux_plan.connect_ports.end());
+        CHECK(p.linux_plan.connect_ports.size() == 1);  // 443 and nothing else
+        CHECK(has_desc(p, "TCP streams and UDP datagrams"));
+        CHECK(!has_desc(p, "all non-AF_NETLINK inet/packet sockets"));
+        CHECK(p.wall_line.find("egress=tcp:443") != std::string::npos);
+    }
+    // 2) The finding's state: net_deny with no ports is closed (no inet socket at all).
+    {
+        const WallPlan p = build_plan(spec(), lin);
+        CHECK(p.ok() && p.linux_plan.connect_ports.empty());
+        CHECK(has_desc(p, "all non-AF_NETLINK inet/packet sockets"));
+    }
+    // 3) Refusals: egress without net_deny, port 22 under no_ssh, port 0, Landlock ABI < 4.
+    {
+        WallPolicySpec s = spec();
+        s.net_egress_tcp = {443};
+        s.net_deny = false;
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
+        s = spec();
+        s.net_egress_tcp = {22};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
+        s.net_egress_tcp = {0};
+        CHECK(contains_code(build_plan(s, lin).refusals, "bad_net"));
+        s.net_egress_tcp = {443};
+        HostCapabilities old_kernel = lin;
+        old_kernel.landlock_abi = 3;
+        CHECK(contains_code(build_plan(s, old_kernel).refusals, "net_unenforceable"));
+    }
+    // 4) macOS: any-host TCP 443 and the system resolver.
+    {
+        WallPolicySpec s = spec();
+        s.net_egress_tcp = {443};
+        const WallPlan p = build_plan(s, mac);
+        CHECK(p.ok());
+        CHECK(p.darwin.profile_text.find("(allow network-outbound (remote tcp \"*:443\"))") != std::string::npos);
+        CHECK(p.darwin.profile_text.find("/private/var/run/mDNSResponder") != std::string::npos);
+        CHECK(p.darwin.profile_text.find("(remote tcp \"*:80\")") == std::string::npos);
+        const WallPlan closed = build_plan(spec(), mac);
+        CHECK(closed.ok() && closed.darwin.profile_text.find("(remote tcp \"*:") == std::string::npos);
+    }
+    // 5) deny_write inside the write grant, Linux: the grant splits; the denied path keeps read only.
+    {
+        WallPolicySpec s = spec();
+        s.deny_write = {ai_home + "/keep", ai_home + "/deep/a"};
+        const WallPlan p = build_plan(s, lin);
+        CHECK(p.ok());
+        const std::uint64_t full = p.linux_plan.handled_fs;
+        const LandlockRule* root = rule_for(p, ai);
+        CHECK(root != nullptr && root->access != full);  // the root is read only now
+        const LandlockRule* src = rule_for(p, ai + "/src");
+        CHECK(src != nullptr && src->access == full);
+        const LandlockRule* notes = rule_for(p, ai + "/notes.txt");
+        CHECK(notes != nullptr && notes->access == full);
+        CHECK(rule_for(p, ai + "/keep") == nullptr && rule_for(p, ai + "/keep/inner") == nullptr);
+        CHECK(rule_for(p, ai + "/deep") == nullptr);  // on the way to a denied path: read via the root
+        const LandlockRule* c = rule_for(p, ai + "/deep/c");
+        CHECK(c != nullptr && c->access == full);
+        CHECK(rule_for(p, ai + "/deep/a") == nullptr && rule_for(p, ai + "/deep/a/b") == nullptr);
+        const LandlockRule* tmp = rule_for(p, real_if_exists_for_test(tmp_dir));
+        CHECK(tmp != nullptr && tmp->access == full);  // other grants untouched
+        CHECK(p.wall_line.find("nowrite=") != std::string::npos);
+    }
+    // 6) deny_write of the grant itself: read only.
+    {
+        WallPolicySpec s = spec();
+        s.deny_write = {ai_home};
+        const WallPlan p = build_plan(s, lin);
+        CHECK(p.ok());
+        const LandlockRule* root = rule_for(p, ai);
+        CHECK(root != nullptr && root->access != p.linux_plan.handled_fs);
+        CHECK(rule_for(p, ai + "/src") == nullptr);
+    }
+    // 7) macOS: deny_write is a deny file-write* after the write allows; relative paths are refused.
+    {
+        WallPolicySpec s = spec();
+        s.deny_write = {ai_home + "/keep"};
+        const WallPlan p = build_plan(s, mac);
+        CHECK(p.ok());
+        const std::size_t allow_at = p.darwin.profile_text.find("(allow file-read* file-write* (subpath (param \"WRITE0\")))");
+        const std::size_t deny_at = p.darwin.profile_text.find("(deny file-write* (subpath (param \"NOWRITE0\")))");
+        CHECK(allow_at != std::string::npos && deny_at != std::string::npos && deny_at > allow_at);
+        bool param = false;
+        for (const std::string& kv : p.darwin.params) param = param || kv.rfind("NOWRITE0=", 0) == 0;
+        CHECK(param);
+        s.deny_write = {"relative/keep"};
+        CHECK(contains_code(build_plan(s, mac).refusals, "bad_deny_write"));
+    }
+}
+
 void test_live_kernel_wall_probes(const std::string& base) {
     const HostCapabilities host = probe_host_wall();
     std::printf("-- live kernel sandbox probes (%s)\n", host.note.c_str());
@@ -578,6 +732,29 @@ void test_live_kernel_wall_probes(const std::string& base) {
         RunResult r = run_walled(s);
         CHECK(r.launched && r.exit_code == 11 && r.stdout_text.find("WRITE_ERRNO=") != std::string::npos);
         CHECK(!fs::exists(outside_dir + "/escape.txt"));
+    }
+
+    // 3b) deny_write inside the AI's own home (v1's --deny-write), live kernel: the denied directory stays
+    //     readable and refuses writes; a sibling directory and the tmp dir stay writable.
+    {
+        fs::create_directories(ai_home + "/nowrite");
+        fs::create_directories(ai_home + "/yeswrite");
+        write_file_str(ai_home + "/nowrite/readme.txt", "READ_ONLY_OK");
+        WallPolicySpec s = base_spec();
+        s.deny_write = {ai_home + "/nowrite"};
+        s.argv = {self_exe, "--probe", "try-write", ai_home + "/nowrite/x.txt"};
+        RunResult r = run_walled(s);
+        CHECK(r.launched && r.exit_code == 11);
+        CHECK(!fs::exists(ai_home + "/nowrite/x.txt"));
+        s.argv = {self_exe, "--probe", "try-read", ai_home + "/nowrite/readme.txt"};
+        r = run_walled(s);
+        CHECK(r.launched && r.exit_code == 0);
+        s.argv = {self_exe, "--probe", "try-write", ai_home + "/yeswrite/y.txt"};
+        r = run_walled(s);
+        CHECK(r.launched && r.exit_code == 0);
+        s.argv = {self_exe, "--probe", "try-write", tmp_dir + "/t.txt"};
+        r = run_walled(s);
+        CHECK(r.launched && r.exit_code == 0);
     }
 
     // 4) ~/.ssh key and ~/.nexus/server DENIED both pre-flight and by kernel; macOS ID_* denied while id_map.go allowed!
@@ -711,6 +888,7 @@ int main(int argc, char** argv) {
 
     test_wall_floor_and_command_preflight(base);
     test_secret_guard_and_policy_refusals(base);
+    test_egress_ports_and_deny_write_plans(base);
     const std::string live_base = "/tmp/nexus-wall-live-" + std::to_string(
 #if !defined(_WIN32)
         static_cast<long>(::getpid())

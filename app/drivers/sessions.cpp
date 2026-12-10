@@ -607,7 +607,8 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
     return persist_session(rt.snap);
 }
 
-Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds) {
+Status DriverSessionManager::start_driver(const std::string& session_id, std::vector<int> preserve_fds,
+                                          std::optional<int> dial_fd) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -629,6 +630,14 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.wall.read_dirs = rt.snap.config.read_dirs;
     lopts.wall.keep_out = rt.snap.config.keep_out;
     lopts.wall.deny_write = rt.snap.config.deny_write;
+    if (rt.snap.config.net_tcp.has_value()) lopts.wall.net_tcp = *rt.snap.config.net_tcp;
+    if (dial_fd.has_value()) {
+        // The caller owns the dial fd: it joins the kept fds before the wall's own (which WallFdCloser closes).
+        lopts.wall.dial_fd = dial_fd;
+        if (std::find(preserve_fds.begin(), preserve_fds.end(), *dial_fd) == preserve_fds.end()) {
+            preserve_fds.push_back(*dial_fd);
+        }
+    }
 
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);

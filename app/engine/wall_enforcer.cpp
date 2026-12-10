@@ -168,6 +168,19 @@ int pick_free_target_fd(const std::vector<core::held::ChannelSpec>& channels) {
 }
 #endif
 
+// A whole decimal TCP port, 1-65535: no sign, no spaces, no names ("ephemeral" has no v2 wall form yet).
+bool parse_tcp_port(const std::string& tok, std::uint16_t& out) {
+    if (tok.empty() || tok.size() > 5) return false;
+    unsigned v = 0;
+    for (char c : tok) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10u + static_cast<unsigned>(c - '0');
+    }
+    if (v == 0 || v > 65535u) return false;
+    out = static_cast<std::uint16_t>(v);
+    return true;
+}
+
 }  // namespace
 
 PlatformWallEnforcer::PlatformWallEnforcer(std::string state_dir, std::string wall_exec_bin)
@@ -414,10 +427,28 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
         pspec.deny_dirs.push_back(c_home + "/.config/nova-bus");
         pspec.deny_dirs.push_back(c_home + "/.config/nova-secrets");
     }
+    // The session's wall spec (lopts.wall, filled by start_driver from SessionConfig) says what the driver may
+    // reach: outbound TCP on its net_tcp ports to any host (WallOptions' default is {"443"}, its provider's HTTPS;
+    // v1's --net-tcp), its MCP bridge's dial fd, and the directories it may read but never write.
     pspec.net_deny = true;
+    for (const std::string& tok : lopts.wall.net_tcp) {
+        std::uint16_t port = 0;
+        if (!parse_tcp_port(tok, port)) {
+            return drivers::Status::refused("wall refused: driver net_tcp entry is not a TCP port (1-65535): " + tok);
+        }
+        pspec.net_egress_tcp.push_back(port);
+    }
+    if (lopts.wall.dial_fd.has_value()) {
+        const int dfd = *lopts.wall.dial_fd;
+        if (dfd < 3) return drivers::Status::refused("wall refused: dial fd must be >= 3");
+        if (std::find(preserve_fds.begin(), preserve_fds.end(), dfd) == preserve_fds.end()) {
+            return drivers::Status::refused("wall refused: the MCP bridge dial fd is not among the driver's kept fds");
+        }
+        pspec.dial_fds.push_back(dfd);
+    }
+    pspec.deny_write = lopts.wall.deny_write;
     pspec.preflight_command = false;
     pspec.argv = argv;
-    (void)lopts;
 
     if (Status vs = validate_policy_paths(pspec, scfg.account_home); !vs.ok()) {
         return drivers::Status::refused(vs.what);

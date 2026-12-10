@@ -813,6 +813,8 @@ constexpr std::uint32_t kMsgFastopen = 0x20000000u;
 constexpr std::uint32_t kSockStream = 1;
 constexpr std::uint32_t kSockTypeMask = 0xf;
 constexpr std::uint32_t kIpprotoTcp = 6;
+constexpr std::uint32_t kSockDgram = 2;
+constexpr std::uint32_t kIpprotoUdp = 17;
 constexpr std::uint32_t kIpprotoMptcp = 262;
 
 struct ArchNums {
@@ -863,7 +865,8 @@ void assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
     }
 }
 
-void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool no_ssh, LinuxWallPlan& dst) {
+// allow_udp (egress ports, v1's --net-tcp): inet UDP datagram sockets too, for the resolver; TCP stays Landlock's.
+void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool no_ssh, LinuxWallPlan& dst) {
     const ArchNums a = arch_nums_for(arch);
     NetSecMode mode = NetSecMode::open;
     if (net_deny && has_ports) mode = NetSecMode::tcp_only;
@@ -930,11 +933,23 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool no_ssh, Lin
         p.push_back({"", kBpfJeqK, kAfInet6, "inet", "eperm"});
         p.push_back({"inet", kBpfLdWAbs, kOffArg1, "", ""});
         p.push_back({"", kBpfAndK, kSockTypeMask, "", ""});
-        p.push_back({"", kBpfJeqK, kSockStream, "", "eperm"});
+        if (allow_udp) {
+            p.push_back({"", kBpfJeqK, kSockStream, "", "dgram"});
+        } else {
+            p.push_back({"", kBpfJeqK, kSockStream, "", "eperm"});
+        }
         p.push_back({"", kBpfLdWAbs, kOffArg2, "", ""});
         p.push_back({"", kBpfJeqK, 0, "allow", ""});
         p.push_back({"", kBpfJeqK, kIpprotoTcp, "allow", "eperm"});
-        dst.seccomp_descriptions.push_back("eperm: non-TCP inet or non-netlink sockets");
+        if (allow_udp) {
+            p.push_back({"dgram", kBpfJeqK, kSockDgram, "", "eperm"});
+            p.push_back({"", kBpfLdWAbs, kOffArg2, "", ""});
+            p.push_back({"", kBpfJeqK, 0, "allow", ""});
+            p.push_back({"", kBpfJeqK, kIpprotoUdp, "allow", "eperm"});
+            dst.seccomp_descriptions.push_back("eperm: inet sockets but TCP streams and UDP datagrams; non-netlink sockets");
+        } else {
+            dst.seccomp_descriptions.push_back("eperm: non-TCP inet or non-netlink sockets");
+        }
     }
 
     if (mode != NetSecMode::open) {
@@ -1336,6 +1351,55 @@ const std::vector<std::string>& linux_system_roots() {
     return roots;
 }
 
+// Landlock only adds access, so a deny_write inside a write grant is made by splitting the grant: the root (and
+// every directory on the way to a denied path) is granted read only, and each entry off that way is granted write
+// on its own. The denied path inherits read only. Symlinked entries get no rule (O_PATH would follow them out of the
+// root); entries made later directly in a split directory are read only, as in v1.
+static void split_write_grant(const std::string& dir, const std::vector<std::string>& denied, std::uint64_t write_mask,
+                       std::vector<LandlockRule>& rules) {
+    std::error_code ec;
+    std::vector<std::string> entries;
+    for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        entries.push_back(it->path().generic_string());
+    }
+    std::sort(entries.begin(), entries.end());
+    for (const std::string& e : entries) {
+        std::error_code sec;
+        if (fs::is_symlink(fs::symlink_status(e, sec))) continue;
+        bool is_denied = false;
+        std::vector<std::string> below;
+        for (const std::string& d : denied) {
+            if (under_path(e, d)) is_denied = true;
+            else if (under_path(d, e)) below.push_back(d);
+        }
+        if (is_denied) continue;
+        if (!below.empty()) {
+            split_write_grant(e, below, write_mask, rules);
+        } else {
+            rules.push_back({e, write_mask, false});
+        }
+    }
+}
+
+static void add_write_rules_except(const std::string& wd, const std::vector<std::string>& deny_write, std::uint64_t read_mask,
+                            std::uint64_t write_mask, std::vector<LandlockRule>& rules) {
+    std::vector<std::string> inside;
+    for (const std::string& d : deny_write) {
+        if (under_path(wd, d)) {  // the grant is the denied path or lies inside it: read only
+            rules.push_back({wd, read_mask, true});
+            return;
+        }
+        if (under_path(d, wd)) inside.push_back(d);
+    }
+    if (inside.empty()) {
+        rules.push_back({wd, write_mask, true});
+        return;
+    }
+    rules.push_back({wd, read_mask, true});
+    split_write_grant(wd, inside, write_mask, rules);
+}
+
 WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, const SecretDetector& detector,
                     WallObserver* observer) {
     WallPlan plan;
@@ -1383,6 +1447,19 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.net_ports.push_back(port);
         }
     }
+    if (!spec.net_egress_tcp.empty() && !spec.net_deny) {
+        plan.refusals.push_back({"bad_net", "net_egress_tcp requires net_deny"});
+    }
+    for (std::uint16_t port : spec.net_egress_tcp) {
+        if (port == 0) {
+            plan.refusals.push_back({"bad_net", "net_egress_tcp port 0 is invalid"});
+        } else if (plan.no_ssh && port == 22) {
+            plan.refusals.push_back({"bad_net", "net_egress_tcp port 22 conflicts with no_ssh (use nexus_ssh)"});
+        } else if (std::find(plan.net_egress_ports.begin(), plan.net_egress_ports.end(), port) ==
+                   plan.net_egress_ports.end()) {
+            plan.net_egress_ports.push_back(port);
+        }
+    }
 
     // 4. Explicit deny_dirs & sibling homes + protected dirs.
     std::vector<std::string> all_denies = spec.deny_dirs;
@@ -1415,6 +1492,26 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         push_unique(plan.deny_dirs, clean);
         const std::string real = real_if_exists(clean);
         if (!real.empty() && bad_path_chars(host.os, real).empty()) push_unique(plan.deny_dirs, real);
+    }
+
+    for (const std::string& dw : spec.deny_write) {
+        if (!is_abs(dw)) {
+            plan.refusals.push_back({"bad_deny_write", "deny_write path must be absolute: " + dw});
+            continue;
+        }
+        const std::string clean = trim_trailing_slashes(lexically_clean_posix(dw));
+        if (clean == "/") {
+            plan.refusals.push_back({"bad_deny_write", "deny_write / is invalid"});
+            continue;
+        }
+        const std::string bp = bad_path_chars(host.os, clean);
+        if (!bp.empty()) {
+            plan.refusals.push_back({"bad_deny_write", "deny_write path " + clean + " " + bp});
+            continue;
+        }
+        push_unique(plan.deny_write, clean);
+        const std::string real = real_if_exists(clean);
+        if (!real.empty() && bad_path_chars(host.os, real).empty()) push_unique(plan.deny_write, real);
     }
 
     for (const std::string& ds : spec.deny_sockets) {
@@ -1781,10 +1878,27 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (std::uint16_t port : plan.net_ports) {
             sb << "(allow network-outbound (remote ip \"localhost:" << port << "\"))\n";
         }
+        if (!plan.net_egress_ports.empty()) {
+            // Any-host TCP on the egress ports, and the system resolver to name the host (v1's driver profile).
+            sb << "(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n"
+               << "(allow mach-lookup (global-name \"com.apple.dnssd.service\") "
+                  "(global-name \"com.apple.SystemConfiguration.configd\"))\n"
+               << "(allow file-read* (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\") "
+                  "(literal \"/private/var/run/resolv.conf\"))\n";
+            for (std::uint16_t port : plan.net_egress_ports) {
+                sb << "(allow network-outbound (remote tcp \"*:" << port << "\"))\n";
+            }
+        }
         for (std::size_t i = 0; i < plan.deny_dirs.size(); ++i) {
             if (sbpl_path_ok(plan.deny_dirs[i], "deny dir")) {
                 sb << "(deny file-read* file-write* process-exec* network-outbound (subpath (param \"DENY" << i << "\")))\n";
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
+            }
+        }
+        for (std::size_t i = 0; i < plan.deny_write.size(); ++i) {
+            if (sbpl_path_ok(plan.deny_write[i], "deny write")) {
+                sb << "(deny file-write* (subpath (param \"NOWRITE" << i << "\")))\n";
+                plan.darwin.params.push_back("NOWRITE" + std::to_string(i) + "=" + plan.deny_write[i]);
             }
         }
         for (std::size_t i = 0; i < plan.deny_sockets.size(); ++i) {
@@ -1824,14 +1938,20 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.refusals.push_back({"ssh_unenforceable",
                                      "no_ssh without net_deny needs Landlock ABI >= 4 (kernel 6.7) to close port 22"});
         }
-        if (plan.net_deny && !plan.net_ports.empty() && abi < 4) {
-            plan.refusals.push_back({"net_unenforceable", "net_allow ports require Landlock ABI >= 4"});
+        if (plan.net_deny && (!plan.net_ports.empty() || !plan.net_egress_ports.empty()) && abi < 4) {
+            plan.refusals.push_back({"net_unenforceable", "net_allow and net_egress_tcp ports require Landlock ABI >= 4"});
         }
         plan.linux_plan.abi = abi;
         plan.linux_plan.handled_fs = handled_fs_for_abi(abi);
         if (abi >= 4 && plan.net_deny) {
             plan.linux_plan.handled_net = kNetBindTCP | kNetConnectTCP;
             plan.linux_plan.connect_ports = plan.net_ports;
+            for (std::uint16_t ep : plan.net_egress_ports) {
+                if (std::find(plan.linux_plan.connect_ports.begin(), plan.linux_plan.connect_ports.end(), ep) ==
+                    plan.linux_plan.connect_ports.end()) {
+                    plan.linux_plan.connect_ports.push_back(ep);
+                }
+            }
         } else if (abi >= 4 && plan.no_ssh) {
             plan.linux_plan.handled_net = kNetConnectTCP;
             plan.linux_plan.connect_ports.reserve(65534);
@@ -1864,9 +1984,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
         }
         for (const std::string& wd : plan.write_dirs) {
-            plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
+            add_write_rules_except(wd, plan.deny_write, read_mask, plan.linux_plan.handled_fs, plan.linux_plan.rules);
         }
-        build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty(), plan.no_ssh, plan.linux_plan);
+        build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
+                      !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
     }
 
     // 12. Format WALL audit summary line.
@@ -1882,7 +2003,17 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             line += " write=";
             for (std::size_t i = 0; i < plan.write_dirs.size(); ++i) line += (i ? "," : "") + plan.write_dirs[i];
         }
+        if (!plan.deny_write.empty()) {
+            line += " nowrite=";
+            for (std::size_t i = 0; i < plan.deny_write.size(); ++i) line += (i ? "," : "") + plan.deny_write[i];
+        }
         line += plan.net_deny ? " net=denied" : " net=open";
+        if (!plan.net_egress_ports.empty()) {
+            line += " egress=tcp:";
+            for (std::size_t i = 0; i < plan.net_egress_ports.size(); ++i) {
+                line += (i ? "," : "") + std::to_string(plan.net_egress_ports[i]);
+            }
+        }
         if (plan.no_ssh) line += " ssh=denied";
         plan.wall_line = std::move(line);
     }
