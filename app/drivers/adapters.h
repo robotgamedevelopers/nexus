@@ -121,7 +121,11 @@ public:
     void set_ignore_manage_subagents_kill(bool v) { ignore_manage_subagents_kill_ = v; }
     void set_unbounded_queue_steers(bool v) { unbounded_queue_steers_ = v; }
 
+    static constexpr std::uint64_t kClaudeSteerAckTimeoutMs = 15000;
     void advance_clock(std::uint64_t now_ms);
+    void check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
+                                    std::vector<proto::DriverMessage>& events_out);
+    std::vector<std::string> take_untaken_steers();
     bool handoff_pending() const;
     bool prompt_generating() const { return prompt_generating_; }
     bool can_dispatch_queued_steer(std::uint64_t now_ms);
@@ -225,9 +229,13 @@ private:
     struct ClaudeSteer {
         std::uint64_t steer_id = 0;
         std::string uuid;
+        std::string text;
         bool taken = false;
     };
     std::vector<ClaudeSteer> claude_steers_;
+    bool claude_awaiting_steer_ack_ = false;
+    std::uint64_t claude_boundary_result_ms_ = 0;
+    std::vector<std::string> claude_untaken_steers_;
     std::set<std::uint64_t> in_flight_steers_;
     std::vector<std::uint64_t> delivered_steers_;
     std::set<std::uint64_t> refused_steers_;

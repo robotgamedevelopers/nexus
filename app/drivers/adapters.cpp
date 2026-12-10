@@ -1630,6 +1630,9 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     last_reply_ms_ = now_ms;
     parent_tools_.clear();
     claude_steers_.clear();
+    claude_awaiting_steer_ack_ = false;
+    claude_boundary_result_ms_ = 0;
+    claude_untaken_steers_.clear();
     in_flight_steers_.clear();
     delivered_steers_.clear();
     refused_steers_.clear();
@@ -1665,6 +1668,35 @@ void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
     if (now_ms >= last_reply_ms_ + kAntigravityIdleSettleMs) {
         prompt_generating_ = false;
     }
+}
+
+void HarnessAdapter::check_claude_steer_timeout(std::uint64_t active_turn, std::uint64_t now_ms,
+                                                std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Claude || active_turn == 0 || !claude_awaiting_steer_ack_ || claude_steers_.empty()) {
+        return;
+    }
+    if (now_ms < claude_boundary_result_ms_ ||
+        (now_ms - claude_boundary_result_ms_) < kClaudeSteerAckTimeoutMs) {
+        return;
+    }
+    for (const auto& s : claude_steers_) {
+        in_flight_steers_.erase(s.steer_id);
+        refused_steers_.insert(s.steer_id);
+        claude_untaken_steers_.push_back(s.text);
+    }
+    claude_steers_.clear();
+    claude_awaiting_steer_ack_ = false;
+    claude_boundary_result_ms_ = 0;
+    proto::Done done;
+    done.turn = active_turn;
+    done.outcome = proto::Outcome::Ok;
+    events_out.push_back(std::move(done));
+}
+
+std::vector<std::string> HarnessAdapter::take_untaken_steers() {
+    std::vector<std::string> out;
+    out.swap(claude_untaken_steers_);
+    return out;
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
@@ -1970,7 +2002,7 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
                           static_cast<unsigned>((steer_id >> 12) & 0x0FFFu),
                           static_cast<unsigned long long>(steer_id & 0xFFFFFFFFFFFFULL));
             const std::string steer_uuid(ubuf);
-            claude_steers_.push_back(ClaudeSteer{steer_id, steer_uuid, false});
+            claude_steers_.push_back(ClaudeSteer{steer_id, steer_uuid, std::string(text), false});
 
             JsonValue::Object msg;
             msg["role"] = "user";
@@ -2151,6 +2183,13 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         if (state == "completed") {
                             claude_steers_.erase(it);
                         }
+                        const bool any_untaken = std::any_of(
+                            claude_steers_.begin(), claude_steers_.end(),
+                            [](const ClaudeSteer& s) { return !s.taken; });
+                        if (!any_untaken) {
+                            claude_awaiting_steer_ack_ = false;
+                            claude_boundary_result_ms_ = 0;
+                        }
                     }
                     break;
                 }
@@ -2185,7 +2224,25 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                [](const ClaudeSteer& cs) { return cs.taken; }),
                 claude_steers_.end());
             if (!claude_steers_.empty()) {
-                return Status::ok();
+                if (!claude_awaiting_steer_ack_) {
+                    // First pre-steer boundary result: suppress Done while waiting boundedly for steer ack.
+                    claude_awaiting_steer_ack_ = true;
+                    claude_boundary_result_ms_ = now_ms;
+                    return Status::ok();
+                }
+                // Case B: a second result arrived without acking the untaken steer(s) — never suppress
+                // Done a second time; mark untaken steers for requeue and close the turn cleanly.
+                for (const auto& s : claude_steers_) {
+                    in_flight_steers_.erase(s.steer_id);
+                    refused_steers_.insert(s.steer_id);
+                    claude_untaken_steers_.push_back(s.text);
+                }
+                claude_steers_.clear();
+                claude_awaiting_steer_ack_ = false;
+                claude_boundary_result_ms_ = 0;
+            } else {
+                claude_awaiting_steer_ack_ = false;
+                claude_boundary_result_ms_ = 0;
             }
             proto::Done done;
             done.turn = active_turn;
