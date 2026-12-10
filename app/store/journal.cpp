@@ -433,23 +433,22 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
     const Bytes snap = encode_snapshot(seq, min_reader_major, payload);
     Status wn = fs_.write_new(path("snapshot.tmp"), snap);
     if (!wn.is_ok()) {
-        failed_ = true;
+        (void)fs_.remove(path("snapshot.tmp"));
         return wn;
     }
     Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
     if (!rn.is_ok()) {
-        failed_ = true;
+        (void)fs_.remove(path("snapshot.tmp"));
         return rn;
     }
     Status sd1 = fs_.sync_dir(dir_);
     if (!sd1.is_ok()) {
-        failed_ = true;
         return sd1;
     }
 
     Status ln = fs_.write_new(path("log.new"), {});
     if (!ln.is_ok()) {
-        failed_ = true;
+        (void)fs_.remove(path("log.new"));
         return ln;
     }
     log_.reset();

@@ -554,7 +554,7 @@ Status Store::compact() {
         min_reader = std::max(min_reader, v.min_reader_major);
     }
     Status cs = journal_.compact(seq_, min_reader, snap);
-    if (!cs.is_ok()) {
+    if (!cs.is_ok() && journal_.failed()) {
         failed_ = true;
     }
     return cs;
@@ -803,26 +803,37 @@ void Store::trim_history_unlocked() {
                 Record{h.kind, h.key, h.record_version, h.schema, h.value};
         }
     };
-    if (opts_.max_history_entries == 0) {
+    if (opts_.max_history_entries == 0 || opts_.max_history_bytes == 0) {
         for (const auto& h : history_) fold_into_floor(h);
         history_floor_seq_ = seq_ + 1;
         history_.clear();
         return;
     }
-    if (history_.size() <= opts_.max_history_entries) {
+    std::size_t cut = (history_.size() > opts_.max_history_entries)
+                          ? (history_.size() - opts_.max_history_entries)
+                          : 0;
+    auto entry_bytes = [](const HistoryEntry& h) -> std::size_t {
+        return h.kind.size() + h.key.size() + h.value.size();
+    };
+    std::size_t kept_bytes = 0;
+    for (std::size_t i = cut; i < history_.size(); ++i) {
+        kept_bytes += entry_bytes(history_[i]);
+    }
+    while (cut < history_.size() && kept_bytes > opts_.max_history_bytes) {
+        kept_bytes -= entry_bytes(history_[cut]);
+        ++cut;
+    }
+    if (cut == 0) {
         return;
     }
-    std::size_t cut = history_.size() - opts_.max_history_entries;
     // Advance past any partial transaction boundary so `history_floor_seq_` aligns cleanly to whole tx_seqs.
     const std::uint64_t split_tx = history_[cut - 1].tx_seq;
     while (cut < history_.size() && history_[cut].tx_seq == split_tx) {
         ++cut;
     }
-    if (cut > 0) {
-        for (std::size_t i = 0; i < cut; ++i) fold_into_floor(history_[i]);
-        history_floor_seq_ = history_[cut - 1].tx_seq + 1;
-        history_.erase(history_.begin(), history_.begin() + static_cast<std::ptrdiff_t>(cut));
-    }
+    for (std::size_t i = 0; i < cut; ++i) fold_into_floor(history_[i]);
+    history_floor_seq_ = history_[cut - 1].tx_seq + 1;
+    history_.erase(history_.begin(), history_.begin() + static_cast<std::ptrdiff_t>(cut));
 }
 
 void Store::dispatch_watches(std::vector<Watcher> watchers_copy, std::uint64_t tx_seq,

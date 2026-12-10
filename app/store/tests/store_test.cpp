@@ -949,6 +949,100 @@ void test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base()
     std::printf("  PASS test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base\n");
 }
 
+
+void test_history_byte_cap_and_non_poisoning_compaction_h5() {
+    // 1. Failed post-commit auto-compaction (e.g. ENOSPC on snapshot.tmp) must NOT poison the live Store:
+    //    subsequent transactions must keep committing cleanly against the intact log.
+    {
+        class EnospcSnapshotFs : public Fs {
+        public:
+            explicit EnospcSnapshotFs(MemFs& inner) : inner_(inner) {}
+            Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
+            Status list(const std::string& d, std::vector<std::string>& o) override { return inner_.list(d, o); }
+            Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
+            Status write_new(const std::string& p, ByteSpan d) override {
+                if (p.find("snapshot.tmp") != std::string::npos) {
+                    return Status::failed("ENOSPC writing snapshot.tmp");
+                }
+                return inner_.write_new(p, d);
+            }
+            Status rename(const std::string& a, const std::string& b) override { return inner_.rename(a, b); }
+            Status remove(const std::string& p) override { return inner_.remove(p); }
+            Status sync_dir(const std::string& d) override { return inner_.sync_dir(d); }
+            Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* s) override {
+                return inner_.open_append(p, o, s);
+            }
+            Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
+            Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
+            Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override { return inner_.adopt_lock(d, fd, o); }
+        private:
+            MemFs& inner_;
+        };
+        MemFs mem;
+        EnospcSnapshotFs ffs(mem);
+        OpenOptions opts;
+        opts.auto_compact_bytes = 1; // trigger auto-compact on every commit
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(ffs, "h5_enospc", opts, s).is_ok());
+        for (int i = 1; i <= 5; ++i) {
+            std::uint64_t cseq = 0;
+            Status st = s->transact([&](Transaction& tx) {
+                return tx.put("bus", "primary", bytes_of("state-" + std::to_string(i)));
+            }, &cseq);
+            if (!st.is_ok()) {
+                std::fprintf(stderr, "H5 commit #%d failed after auto-compact error: %s\n", i, st.message().c_str());
+            }
+            CHECK(st.is_ok());
+            CHECK(cseq == static_cast<std::uint64_t>(i));
+        }
+        CHECK(!s->compact().is_ok()); // explicit compact still reports ENOSPC
+        // Even after an explicit compact() ENOSPC, the live store remains writable!
+        CHECK(s->transact([](Transaction& tx) {
+            return tx.put("bus", "primary", bytes_of("state-6"));
+        }).is_ok());
+        CHECK(s->close().is_ok());
+
+        // Reopen verifies all 6 commits survived durably in the log.
+        std::unique_ptr<Store> reopened;
+        CHECK(Store::open(mem, "h5_enospc", OpenOptions{}, reopened).is_ok());
+        CHECK(reopened->seq() == 6);
+        CHECK(str_of(reopened->get("bus", "primary")->value) == "state-6");
+        CHECK(reopened->close().is_ok());
+    }
+
+    // 2. Repeated large-value overwrites (like bus_state) must stay bounded in snapshot size via max_history_bytes
+    //    even while entry count stays far below max_history_entries (10,000).
+    {
+        MemFs mem;
+        OpenOptions opts;
+        CHECK(opts.max_history_bytes == 16u * 1024u * 1024u); // default byte cap enabled
+        opts.max_history_entries = 10000;
+        opts.max_history_bytes = 256u * 1024u;
+        opts.auto_compact_bytes = 0; // manual compact below
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "h5_bytes", opts, s).is_ok());
+        const Bytes blob(64u * 1024u, static_cast<std::uint8_t>('B'));
+        // 20 overwrites of 64 KiB = 1.28 MiB of raw writes, exceeding 256 KiB max_history_bytes
+        // while staying far below max_history_entries (10,000).
+        for (int i = 0; i < 20; ++i) {
+            CHECK(s->transact([&](Transaction& tx) {
+                return tx.put("bus_state", "primary", blob);
+            }).is_ok());
+        }
+        CHECK(s->compact().is_ok());
+        const std::uint64_t snap_bytes = mem.durable_size("h5_bytes/snapshot");
+        if (snap_bytes > 400u * 1024u) {
+            std::fprintf(stderr, "H5 snapshot bloated to %llu bytes (> 400 KiB)\n",
+                         static_cast<unsigned long long>(snap_bytes));
+        }
+        CHECK(snap_bytes <= 400u * 1024u);
+        CHECK(s->history_floor_seq() > 1);
+        CHECK(s->get("bus_state", "primary")->value.size() == blob.size());
+        CHECK(s->close().is_ok());
+    }
+    std::printf("  PASS test_history_byte_cap_and_non_poisoning_compaction_h5\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -974,6 +1068,7 @@ int main(int argc, char** argv) {
         test_schema_additive_rollback_and_breaking_refusal();
         test_single_writer_memfs_and_dir_removed();
         test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
+        test_history_byte_cap_and_non_poisoning_compaction_h5();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");

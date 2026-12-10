@@ -111,6 +111,7 @@ struct RecoveryReport {
 struct OpenOptions {
     SchemaManifest manifest;
     std::size_t max_history_entries = 10000;
+    std::size_t max_history_bytes = 16u * 1024u * 1024u;
     std::uint64_t auto_compact_bytes = 4u * 1024u * 1024u;
     bool create_if_missing = true;
     bool read_only = false;
