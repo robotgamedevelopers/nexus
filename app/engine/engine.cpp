@@ -632,6 +632,8 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     // A7: PQ MCP Broker
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
+    if (!cfg_.repo_root.empty()) bcfg.directory.allowed_workspace_roots.push_back(cfg_.repo_root);
+    if (!cfg_.state_dir.empty()) bcfg.directory.allowed_workspace_roots.push_back(cfg_.state_dir + "/work");
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;

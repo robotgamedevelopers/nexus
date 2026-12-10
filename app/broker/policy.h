@@ -79,6 +79,12 @@ bool verify_broker_session_token(std::string_view secret_key, const CallerContex
 bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& why);
 
 // Workspace floor (`O_NOFOLLOW`/canonicalized `cwd`) and privilege-escalation binary rejection for secrets.exec (F9).
+// H7 hard local-path confinement floor for nexus_ssh copy_to/copy_from: fail-closed on empty roots,
+// canonicalizes symlinks and '..' (including parent dir for copy_from), refuses .git / credential / vault paths.
+bool validate_ssh_copy_local_path(const std::string& raw_path, bool is_copy_to,
+                                  const std::vector<std::string>& allowed_roots,
+                                  std::string& out_resolved_path, std::string& why);
+
 bool validate_secrets_exec_target(const std::string& program, const std::string& cwd,
                                   const std::vector<std::string>& allowed_roots, std::string& out_resolved_cwd,
                                   std::string& why);

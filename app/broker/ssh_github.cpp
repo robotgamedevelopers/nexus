@@ -461,6 +461,11 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
         if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
             return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)");
         }
+        std::string resolved_local;
+        if (!validate_ssh_copy_local_path(path, action == "copy_to", dir.allowed_workspace_roots, resolved_local, why)) {
+            return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, why);
+        }
+        path = std::move(resolved_local);
     } else {
         return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: action must be run, wait, copy_to, or copy_from");
     }

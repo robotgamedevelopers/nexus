@@ -1,3 +1,4 @@
+#include <fstream>
 // nexus application, layer A7: comprehensive security, MCP parity, PQ SSH/TLS, and audit verification tests.
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
@@ -1142,6 +1143,120 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 #endif
 }
 
+
+void test_h7_ssh_copy_local_path_confinement() {
+#if !defined(_WIN32)
+    const std::string base = "/tmp/nexus-broker-h7-" + std::to_string(::getpid());
+    const std::string ws = base + "/workspace";
+    const std::string outside = base + "/outside";
+    ::mkdir(base.c_str(), 0700);
+    ::mkdir(ws.c_str(), 0700);
+    ::mkdir(outside.c_str(), 0700);
+
+    const std::string inside_file = ws + "/ok.txt";
+    const std::string outside_file = outside + "/secret.txt";
+    const std::string link_to_outside = ws + "/escape_link.txt";
+    const std::string link_dir_outside = ws + "/escape_dir";
+    {
+        std::ofstream f1(inside_file);
+        f1 << "inside-ok\n";
+        std::ofstream f2(outside_file);
+        f2 << "outside-secret\n";
+    }
+    (void)::symlink(outside_file.c_str(), link_to_outside.c_str());
+    (void)::symlink(outside.c_str(), link_dir_outside.c_str());
+
+    auto make_srv = [&](const std::vector<std::string>& roots, RecordingProcessRunner& runner) {
+        BrokerConfig cfg;
+        cfg.directory.owner = "glenn";
+        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
+        cfg.directory.allowed_workspace_roots = roots;
+        cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
+        cfg.process_runner = &runner;
+        return McpServer(std::move(cfg));
+    };
+
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-h7", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // 1. Fail-closed when allowed_workspace_roots is empty!
+    {
+        RecordingProcessRunner runner;
+        McpServer srv = make_srv({}, runner);
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_to","host":"vision","path":")") + inside_file + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+        CHECK(runner.specs.empty());
+
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + ws + R"(/dst.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+        CHECK(runner.specs.empty());
+    }
+
+    // 2. With allowed_workspace_roots = {ws}:
+    {
+        RecordingProcessRunner runner;
+        runner.next_output.exit_code = 0;
+        McpServer srv = make_srv({ws}, runner);
+
+        // 2a. copy_to outside allowed root -> REFUSED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_to","host":"vision","path":")") + outside_file + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+
+        // 2b. copy_to via symlink inside ws pointing outside -> REFUSED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_to","host":"vision","path":")") + link_to_outside + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+
+        // 2c. copy_from outside allowed root -> REFUSED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + outside + R"(/pwn.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+
+        // 2d. copy_from via .. traversal -> REFUSED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + ws + R"(/../outside/pwn.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+
+        // 2e. copy_from via symlink parent dir pointing outside -> REFUSED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + link_dir_outside + R"(/pwn.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+
+        // 2f. copy_from overwriting a symlink inside ws -> REFUSED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + link_to_outside + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(is_err);
+
+        CHECK(runner.specs.empty());
+
+        // 2g. Valid copy_to strictly inside ws -> ALLOWED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_to","host":"vision","path":")") + inside_file + R"(","remote":"/tmp/r"})"), is_err);
+        CHECK(!is_err);
+        CHECK(runner.specs.size() == 1);
+
+        // 2h. Valid copy_from to new file strictly inside ws -> ALLOWED!
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+            std::string(R"({"action":"copy_from","host":"vision","path":")") + ws + R"(/downloaded.txt","remote":"/tmp/r"})"), is_err);
+        CHECK(!is_err);
+        CHECK(runner.specs.size() == 2);
+    }
+
+    ::unlink(link_to_outside.c_str());
+    ::unlink(link_dir_outside.c_str());
+    ::unlink(inside_file.c_str());
+    ::unlink(outside_file.c_str());
+    ::rmdir(ws.c_str());
+    ::rmdir(outside.c_str());
+    ::rmdir(base.c_str());
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -1158,5 +1273,6 @@ int main() {
     test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
     test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
     test_spot5_host_nova_bridge_real_mock_executables();
+    test_h7_ssh_copy_local_path_confinement();
     return check::finish("app_broker_test");
 }
