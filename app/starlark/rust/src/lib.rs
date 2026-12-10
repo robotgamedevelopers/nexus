@@ -448,9 +448,6 @@ impl EvalContext {
         }
         let text = String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
         if !resp.ok {
-            if text.starts_with("unknown host capability ") {
-                return Ok(None);
-            }
             anyhow::bail!("{}", text);
         }
         if text.is_empty() {
@@ -559,12 +556,15 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
             let v = {
                 let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
                 if !ctx.is_test_mode {
-                    if let Some(res) = ctx
+                    let res = ctx
                         .try_invoke_custom_host("sprint_store_get", &serde_json::json!({ "key": key }))
                         .map_err(starlark::Error::new_other)?
-                    {
-                        return json_to_starlark(&res, eval.heap(), 0).map_err(starlark::Error::new_other);
-                    }
+                        .ok_or_else(|| {
+                            starlark::Error::new_other(anyhow::anyhow!(
+                                "unknown host capability 'sprint_store_get' (live host has no silent mock fallback)"
+                            ))
+                        })?;
+                    return json_to_starlark(&res, eval.heap(), 0).map_err(starlark::Error::new_other);
                 }
                 match ctx.game_state.sprint_records.get(key) {
                     Some((ver, val)) => serde_json::json!({"exists": true, "version": *ver, "value": val}),

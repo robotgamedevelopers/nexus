@@ -202,9 +202,15 @@ where
 {
     let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
     if !ctx.is_test_mode {
-        if let Some(res) = ctx.try_invoke_custom_host(cap, &args).map_err(starlark::Error::new_other)? {
-            return Ok(res);
-        }
+        return ctx
+            .try_invoke_custom_host(cap, &args)
+            .map_err(starlark::Error::new_other)?
+            .ok_or_else(|| {
+                starlark::Error::new_other(anyhow::anyhow!(
+                    "unknown host capability '{}' (live host has no silent mock fallback)",
+                    cap
+                ))
+            });
     }
     local_fn(&mut ctx.game_state).map_err(starlark::Error::new_other)
 }

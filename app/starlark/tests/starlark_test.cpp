@@ -680,6 +680,26 @@ def div_zero(ctx):
 
 void test_full_game_s1_s9_tree_and_ui_surfaces() {
     CapabilityHost caps;
+    // Explicit test-only read-only stub for empty sprint store (no silent fallback in live mode).
+    caps.set_custom_dispatcher(
+        [](const std::string& cap, const std::string& /*args*/, std::string& out, bool& ok) -> bool {
+            if (cap == "sprint_store_get") {
+                out = R"({"exists":false,"version":0,"value":null})";
+                ok = true;
+                return true;
+            }
+            if (cap == "sprint_store_prefix") {
+                out = "[]";
+                ok = true;
+                return true;
+            }
+            if (cap == "host_clock_now") {
+                out = "1796000000000";
+                ok = true;
+                return true;
+            }
+            return false;
+        });
     StarlarkHost host(caps);
     std::filesystem::path repo_root = std::filesystem::path(NEXUS_S1_PRELUDE_DIR).parent_path().parent_path();
     ReloadResult rep = host.load_game_tree(repo_root.string());
@@ -717,6 +737,76 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+void test_unhandled_capability_fails_closed_no_silent_mock() {
+    const std::string probe_src = R"STAR(
+def call_gate():
+    return edges_run_gate("fictional-stream", "0123456789abcdef", "echo ok")
+
+def call_merge():
+    return edges_fetch_and_merge("fictional-repo", "main", "0123456789abcdef")
+
+def call_clock():
+    return host_clock_now()
+
+def call_sprint_get():
+    return store_get("sprint/meta")
+
+def test_unit_mock_still_works():
+    r = edges_run_gate("fictional-stream", "0123456789abcdef", "echo ok")
+    assert_true(r["ok"])
+)STAR";
+
+    // Live host with partial custom dispatcher (like app/engine/engine.cpp):
+    // unhandled capabilities MUST fail closed, never silently fall back to DryRunGameState.
+    CapabilityHost caps;
+    caps.set_custom_dispatcher(
+        [](const std::string& cap, const std::string& /*args*/, std::string& out, bool& ok) -> bool {
+            if (cap == "fictional_handled_only") {
+                out = "{\"ok\":true}";
+                ok = true;
+                return true;
+            }
+            return false;
+        });
+    StarlarkHost host(caps);
+    ReloadResult rep = host.load_modules({ModuleSource{"probe.star", probe_src}});
+    if (!rep.ok) {
+        std::fprintf(stderr, "c4 load_modules error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+    CHECK(rep.test_count == 1u);
+
+    auto g = host.call("probe.star", "call_gate", "[]");
+    if (g.ok) {
+        std::fprintf(stderr, "C4 FAIL: edges_run_gate silently succeeded via mock: %s\n", g.result_json.c_str());
+    }
+    CHECK(!g.ok);
+    CHECK(g.error.find("unknown host capability") != std::string::npos);
+
+    auto m = host.call("probe.star", "call_merge", "[]");
+    if (m.ok) {
+        std::fprintf(stderr, "C4 FAIL: edges_fetch_and_merge silently succeeded via mock: %s\n", m.result_json.c_str());
+    }
+    CHECK(!m.ok);
+    CHECK(m.error.find("unknown host capability") != std::string::npos);
+
+    auto c = host.call("probe.star", "call_clock", "[]");
+    if (c.ok) {
+        std::fprintf(stderr, "C4 FAIL: host_clock_now silently succeeded via mock: %s\n", c.result_json.c_str());
+    }
+    CHECK(!c.ok);
+    CHECK(c.error.find("unknown host capability") != std::string::npos);
+
+    auto sg = host.call("probe.star", "call_sprint_get", "[]");
+    if (sg.ok) {
+        std::fprintf(stderr, "C4 FAIL: store_get(sprint/meta) silently succeeded via mock: %s\n", sg.result_json.c_str());
+    }
+    CHECK(!sg.ok);
+    CHECK(sg.error.find("unknown host capability") != std::string::npos);
+
+    std::printf("[PASS] test_unhandled_capability_fails_closed_no_silent_mock\n");
+}
+
 } // namespace
 
 int main() {
@@ -729,6 +819,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_unhandled_capability_fails_closed_no_silent_mock();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }
