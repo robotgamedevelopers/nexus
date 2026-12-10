@@ -169,6 +169,11 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(wsl_foreground_walk PRIVATE ${warnings})
     add_dependencies(model_checks wsl_foreground_walk)
 
+    # The image menu's gesture (src/image_copy.h; issue #1098), for ImageMenuTrace.tla.
+    add_executable(image_menu_walk image_menu_walk.cpp)
+    target_link_libraries(image_menu_walk PRIVATE nexus_reply_images)
+    target_compile_options(image_menu_walk PRIVATE ${warnings})
+    add_dependencies(model_checks image_menu_walk)
     # The window's record of reply images (src/reply_images.h), for ReplyImagesTrace.tla.
     add_executable(reply_images_walk reply_images_walk.cpp)
     target_link_libraries(reply_images_walk PRIVATE nexus_reply_images)
@@ -255,6 +260,13 @@ target_compile_options(reply_images_test PRIVATE ${warnings})
 add_test(NAME reply_images_unit COMMAND reply_images_test)
 set_tests_properties(reply_images_unit PROPERTIES LABELS unit TIMEOUT 30)
 add_dependencies(model_checks reply_images_test)
+# What a copy of a reply's image writes, and the gestures that copy and quote it (src/image_clip.h, src/image_copy.h;
+# issue #1098): the paragraph-image-paragraph fixture's flavours, the menu, the long press at 999 and 1000 ms, the flash.
+add_executable(image_clip_test image_clip_test.cpp)
+target_link_libraries(image_clip_test PRIVATE nexus_reply_images)
+target_compile_options(image_clip_test PRIVATE ${warnings})
+add_test(NAME image_clip_unit COMMAND image_clip_test)
+set_tests_properties(image_clip_unit PROPERTIES LABELS unit TIMEOUT 30)
 
 # tlc_test(<name> <module> <cfg> <expect> [PROPERTY p] [SEED s STEPS n AIS f] [FAULTY <fault>] [BOARDS b] [CHURN]
 #          [BOARDCHURN]
@@ -1498,6 +1510,23 @@ endforeach()
 foreach(fault recheck cap retry)
     tlc_test(tlc_reply_images_trace_faulty_${fault} ReplyImagesTrace ReplyImagesTrace.cfg invariant PROPERTY Matches
              IMAGEWALK SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
+# The image menu (src/image_copy.h, models/ImageMenu.tla; issue #1098): the spec, a copy reachable (non-vacuity), its
+# reversed witnesses (a copy on the opening press, a press off the shown menu passed on to the transcript), the code's
+# walks on three seeds checked against it, and the walks of the broken gesture rejected.
+tlc_test(tlc_image_menu_spec ImageMenu ImageMenu.cfg pass)
+tlc_test(tlc_image_menu_copies ImageMenu witnesses/WImageMenuCopies.cfg invariant PROPERTY NoCopy)
+tlc_test(tlc_image_menu_open_copies ImageMenu witnesses/WImageMenuOpenCopies.cfg invariant PROPERTY OpenCopiesNothing)
+tlc_test(tlc_image_menu_off_press_passes ImageMenu witnesses/WImageMenuOffPressPasses.cfg invariant
+         PROPERTY PressWhileShownIsTaken)
+foreach(seed 1 2 3)
+    tlc_test(tlc_image_menu_trace_${seed} ImageMenuTrace ImageMenuTrace.cfg pass
+             SIMPLEWALK image_menu_walk DATA ImageMenuTraceData SEED ${seed} STEPS 1000)
+endforeach()
+foreach(fault open-copies off-press-passes)
+    string(REPLACE "-" "_" tag ${fault})
+    tlc_test(tlc_image_menu_trace_faulty_${tag} ImageMenuTrace ImageMenuTrace.cfg invariant PROPERTY Matches
+             SIMPLEWALK image_menu_walk DATA ImageMenuTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
 # The AI health check's readiness book (src/server/ai_readiness.h, models/AIReadiness.tla): the spec on one AI with every
 # kind of problem and on two AIs sharing the book's generations, its reversed witnesses (a stale verdict taken, a
