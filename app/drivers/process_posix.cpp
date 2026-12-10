@@ -149,12 +149,51 @@ private:
     proto::LineReader reader_;
 };
 
+bool is_forbidden_child_env_var(std::string_view key) noexcept {
+    auto ci_eq = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const char ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+            const char cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+            if (ca != cb) return false;
+        }
+        return true;
+    };
+    auto ci_pfx = [&](std::string_view pfx) {
+        return key.size() >= pfx.size() && ci_eq(key.substr(0, pfx.size()), pfx);
+    };
+    return ci_eq(key, "SSH_AUTH_SOCK") || ci_eq(key, "SSH_AGENT_PID") ||
+           ci_pfx("LD_") || ci_pfx("DYLD_");
+}
+
 class PosixProcessHost final : public ProcessHost {
 public:
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override {
         out.reset();
         if (spec.argv.empty()) return Status::refused("empty launch argv");
+        if (spec.argv[0].empty() || spec.argv[0][0] != '/') {
+            return Status::refused("executable path must be absolute: " + spec.argv[0]);
+        }
+
+        // Build argv and scrubbed envp before fork() (async-signal-safe; never inherits parent environ).
+        std::vector<std::string> env_strs;
+        env_strs.reserve(spec.env.size());
+        for (const auto& [k, v] : spec.env) {
+            if (is_forbidden_child_env_var(k)) continue;
+            env_strs.push_back(k + "=" + v);
+        }
+        std::vector<char*> envp;
+        envp.reserve(env_strs.size() + 1);
+        for (auto& s : env_strs) envp.push_back(s.data());
+        envp.push_back(nullptr);
+
+        std::vector<std::string> argv_strs = spec.argv;
+        std::vector<char*> argv;
+        argv.reserve(argv_strs.size() + 1);
+        for (auto& s : argv_strs) argv.push_back(s.data());
+        argv.push_back(nullptr);
+
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};
         if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
@@ -183,23 +222,8 @@ public:
                     if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
                 }
             }
-            std::vector<std::string> env_strs;
-            env_strs.reserve(spec.env.size());
-            std::vector<char*> envp;
-            for (const auto& [k, v] : spec.env) {
-                env_strs.push_back(k + "=" + v);
-            }
-            for (auto& s : env_strs) envp.push_back(s.data());
-            envp.push_back(nullptr);
-
-            std::vector<std::string> argv_strs = spec.argv;
-            std::vector<char*> argv;
-            for (auto& s : argv_strs) argv.push_back(s.data());
-            argv.push_back(nullptr);
-
+            // Strictly execve with the explicit scrubbed environment; never fall back to execvp/PATH.
             ::execve(argv[0], argv.data(), envp.data());
-            // Fallback to PATH if argv[0] is non-absolute in test fixtures.
-            ::execvp(argv[0], argv.data());
             ::_exit(127);
         }
         ::close(in_pipe[0]);
