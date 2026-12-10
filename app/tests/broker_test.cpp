@@ -1144,6 +1144,10 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
 
 
 void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
+    // Preferred PQ host/pubkey list MUST retain ML-DSA algorithms (fleet policy).
+    CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa44-ed25519") != std::string_view::npos);
+    CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa65-ed25519") != std::string_view::npos);
+
     MemoryAuditSink audit;
     RecordingProcessRunner runner;
     runner.next_output.exit_code = 0;
@@ -1204,30 +1208,102 @@ void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
         CHECK(!verify_pq_ssh_argv(no_id_none, why));
     }
 
-#if !defined(_WIN32)
-    // Feed the exact generated ssh option list to real /usr/bin/ssh -G to prove OpenSSH accepts
-    // every flag and resolves zero default ~/.ssh/id_* keys.
-    if (::access("/usr/bin/ssh", X_OK) == 0) {
-        CommandSpec check_spec;
-        check_spec.program = "/usr/bin/ssh";
-        check_spec.argv.push_back("/usr/bin/ssh");
-        check_spec.argv.push_back("-G");
-        for (std::size_t i = 1; i < runner.specs[0].argv.size(); ++i) {
-            if (runner.specs[0].argv[i] == "--") break;
-            check_spec.argv.push_back(runner.specs[0].argv[i]);
+    // Verify runtime intersection against OpenSSH 10.6-style list WITH ML-DSA vs 10.2-style WITHOUT ML-DSA.
+    {
+        BrokerConfig cfg106;
+        cfg106.directory = sample_directory();
+        cfg106.directory.supported_ssh_key_algorithms = {
+            "ssh-mldsa44-ed25519", "ssh-mldsa65-ed25519", "ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"};
+        cfg106.audit_sink = &audit;
+        RecordingProcessRunner r106;
+        r106.next_output.exit_code = 0;
+        r106.next_output.stdout_text = "ok\n";
+        cfg106.process_runner = &r106;
+        cfg106.inherited_env = {"PATH=/usr/bin", "HOME=/Users/fictional-server-user"};
+        McpServer srv106(std::move(cfg106));
+        bool err106 = false;
+        (void)extract_text(call_tool_json(srv106, caller, 10, "nexus_ssh",
+                                          R"({"action":"run","host":"vision","command":"true"})"),
+                           err106);
+        CHECK(!err106 && r106.specs.size() == 1);
+        bool saw_mldsa44 = false, saw_mldsa65 = false;
+        for (const auto& a : r106.specs[0].argv) {
+            if (a == "HostKeyAlgorithms=ssh-mldsa44-ed25519,ssh-mldsa65-ed25519,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519") {
+                saw_mldsa44 = true;
+            }
+            if (a == "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519,ssh-mldsa65-ed25519,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519") {
+                saw_mldsa65 = true;
+            }
         }
-        check_spec.argv.push_back("--");
-        check_spec.argv.push_back("localhost");
-        check_spec.env = runner.specs[0].env;
+        CHECK(saw_mldsa44 && saw_mldsa65);
+        std::string why106;
+        CHECK(verify_pq_ssh_argv(r106.specs[0].argv, why106));
+    }
+    {
+        BrokerConfig cfg102;
+        cfg102.directory = sample_directory();
+        cfg102.directory.supported_ssh_key_algorithms = {"ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"};
+        cfg102.audit_sink = &audit;
+        RecordingProcessRunner r102;
+        r102.next_output.exit_code = 0;
+        r102.next_output.stdout_text = "ok\n";
+        cfg102.process_runner = &r102;
+        cfg102.inherited_env = {"PATH=/usr/bin", "HOME=/Users/fictional-server-user"};
+        McpServer srv102(std::move(cfg102));
+        bool err102 = false;
+        (void)extract_text(call_tool_json(srv102, caller, 11, "nexus_ssh",
+                                          R"({"action":"run","host":"vision","command":"true"})"),
+                           err102);
+        CHECK(!err102 && r102.specs.size() == 1);
+        bool saw_filtered = false;
+        for (const auto& a : r102.specs[0].argv) {
+            if (a == "HostKeyAlgorithms=ssh-ed25519-cert-v01@openssh.com,ssh-ed25519") saw_filtered = true;
+        }
+        CHECK(saw_filtered);
+        std::string why102;
+        CHECK(verify_pq_ssh_argv(r102.specs[0].argv, why102));
+    }
 
+#if !defined(_WIN32)
+    // Feed the exact generated ssh option list to real /usr/bin/ssh -G (gated on OpenSSH >= 9.9,
+    // which introduced mlkem768x25519-sha256) to prove OpenSSH accepts every flag and resolves zero
+    // default ~/.ssh/id_* keys.
+    if (::access("/usr/bin/ssh", X_OK) == 0) {
         HostProcessRunner real_runner;
-        const CommandOutput out = real_runner.run(check_spec, 10, {});
-        CHECK(out.spawn_error.empty());
-        CHECK(out.exit_code == 0);
-        CHECK(out.stdout_text.find("identitiesonly yes\n") != std::string::npos);
-        CHECK(out.stdout_text.find("identityfile none\n") != std::string::npos);
-        CHECK(out.stdout_text.find("identityagent /var/nexus/agent.sock\n") != std::string::npos);
-        CHECK(out.stdout_text.find("/.ssh/id_") == std::string::npos);
+        CommandSpec ver_spec;
+        ver_spec.program = "/usr/bin/ssh";
+        ver_spec.argv = {"/usr/bin/ssh", "-V"};
+        ver_spec.env = runner.specs[0].env;
+        const CommandOutput vout = real_runner.run(ver_spec, 10, {});
+        const std::string vstr = vout.stderr_text + vout.stdout_text;
+        int major = 0, minor = 0;
+        const std::size_t pos = vstr.find("OpenSSH_");
+        if (pos != std::string::npos) {
+            (void)std::sscanf(vstr.c_str() + pos + 8, "%d.%d", &major, &minor);
+        }
+        if (major < 9 || (major == 9 && minor < 9)) {
+            std::printf("SKIP ssh -G PQ check: OpenSSH %d.%d < 9.9\n", major, minor);
+        } else {
+            CommandSpec check_spec;
+            check_spec.program = "/usr/bin/ssh";
+            check_spec.argv.push_back("/usr/bin/ssh");
+            check_spec.argv.push_back("-G");
+            for (std::size_t i = 1; i < runner.specs[0].argv.size(); ++i) {
+                if (runner.specs[0].argv[i] == "--") break;
+                check_spec.argv.push_back(runner.specs[0].argv[i]);
+            }
+            check_spec.argv.push_back("--");
+            check_spec.argv.push_back("localhost");
+            check_spec.env = runner.specs[0].env;
+
+            const CommandOutput out = real_runner.run(check_spec, 10, {});
+            CHECK(out.spawn_error.empty());
+            CHECK(out.exit_code == 0);
+            CHECK(out.stdout_text.find("identitiesonly yes\n") != std::string::npos);
+            CHECK(out.stdout_text.find("identityfile none\n") != std::string::npos);
+            CHECK(out.stdout_text.find("identityagent /var/nexus/agent.sock\n") != std::string::npos);
+            CHECK(out.stdout_text.find("/.ssh/id_") == std::string::npos);
+        }
     }
 #endif
 }

@@ -532,6 +532,58 @@ bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
     return true;
 }
 
+std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported) {
+    std::string out;
+    std::size_t pos = 0;
+    while (pos < preferred.size()) {
+        const std::size_t comma = preferred.find(',', pos);
+        const std::string_view tok =
+            (comma == std::string_view::npos) ? preferred.substr(pos) : preferred.substr(pos, comma - pos);
+        if (!tok.empty() && supported.count(std::string(tok)) > 0) {
+            if (!out.empty()) out.push_back(',');
+            out.append(tok.data(), tok.size());
+        }
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    return out.empty() ? std::string(kFallbackSshHostKeys) : out;
+}
+
+namespace {
+
+bool valid_key_alg_option(const std::vector<std::string>& argv, std::string_view prefix) {
+    std::set<std::string> allowed;
+    const std::string_view pref(kPqSshHostKeys);
+    std::size_t pos = 0;
+    while (pos < pref.size()) {
+        const std::size_t comma = pref.find(',', pos);
+        const std::string_view tok =
+            (comma == std::string_view::npos) ? pref.substr(pos) : pref.substr(pos, comma - pos);
+        if (!tok.empty()) allowed.emplace(tok);
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
+    for (const auto& a : argv) {
+        if (a.size() <= prefix.size() || std::string_view(a.data(), prefix.size()) != prefix) continue;
+        const std::string_view val(a.data() + prefix.size(), a.size() - prefix.size());
+        bool saw_any = false, saw_ed25519 = false;
+        std::size_t vp = 0;
+        while (vp < val.size()) {
+            const std::size_t c = val.find(',', vp);
+            const std::string_view t = (c == std::string_view::npos) ? val.substr(vp) : val.substr(vp, c - vp);
+            if (t.empty() || allowed.count(std::string(t)) == 0) return false;
+            saw_any = true;
+            if (t == "ssh-ed25519") saw_ed25519 = true;
+            if (c == std::string_view::npos) break;
+            vp = c + 1;
+        }
+        if (saw_any && saw_ed25519) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) {
     why.clear();
     if (!has_option(argv, "/dev/null") || !has_option(argv, "IdentitiesOnly=yes") ||
@@ -549,8 +601,8 @@ bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why) 
         why = "PQ-SSH refused: missing 256-bit AEAD SSH Ciphers";
         return false;
     }
-    if (!has_option(argv, std::string("HostKeyAlgorithms=") + kPqSshHostKeys) ||
-        !has_option(argv, std::string("PubkeyAcceptedAlgorithms=") + kPqSshHostKeys)) {
+    if (!valid_key_alg_option(argv, "HostKeyAlgorithms=") ||
+        !valid_key_alg_option(argv, "PubkeyAcceptedAlgorithms=")) {
         why = "PQ-SSH refused: missing validated SSH key algorithm constraints";
         return false;
     }

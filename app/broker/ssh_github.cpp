@@ -344,6 +344,35 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
     return out;
 }
 
+namespace {
+
+const std::set<std::string>& cached_host_ssh_key_algorithms() {
+    static std::once_flag once;
+    static std::set<std::string> supported;
+    std::call_once(once, []() {
+        CommandSpec q;
+        q.program = "/usr/bin/ssh";
+        q.argv = {"/usr/bin/ssh", "-Q", "key"};
+        q.env = {"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8"};
+        HostProcessRunner probe;
+        const CommandOutput out = probe.run(q, 5, {});
+        if (out.spawn_error.empty() && out.exit_code == 0) {
+            std::size_t pos = 0;
+            while (pos < out.stdout_text.size()) {
+                std::size_t nl = out.stdout_text.find('\n', pos);
+                std::size_t end = (nl == std::string::npos) ? out.stdout_text.size() : nl;
+                while (end > pos && (out.stdout_text[end - 1] == '\r' || out.stdout_text[end - 1] == ' ')) --end;
+                if (end > pos) supported.emplace(out.stdout_text.substr(pos, end - pos));
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
+            }
+        }
+    });
+    return supported;
+}
+
+}  // namespace
+
 bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                               const std::string& how_to_stop, std::string& out_id, std::string& why) {
     out_id.clear();
@@ -488,13 +517,17 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     spec.program = is_scp ? "/usr/bin/scp" : "/usr/bin/ssh";
     spec.argv.push_back(spec.program);
     if (is_scp) spec.argv.emplace_back("-q");
+    const std::set<std::string>& supported_keys =
+        dir.supported_ssh_key_algorithms.empty() ? cached_host_ssh_key_algorithms()
+                                                 : dir.supported_ssh_key_algorithms;
+    const std::string host_keys = select_ssh_key_algorithms(kPqSshHostKeys, supported_keys);
     const std::vector<std::pair<const char*, std::string>> opts = {
         {"IdentitiesOnly=", "yes"}, {"IdentityFile=", "none"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
         {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
         {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
         {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
         {"ControlPath=", "none"}, {"KexAlgorithms=", kPqSshKex}, {"Ciphers=", kPqSshCiphers},
-        {"HostKeyAlgorithms=", kPqSshHostKeys}, {"PubkeyAcceptedAlgorithms=", kPqSshHostKeys}, {"User=", login},
+        {"HostKeyAlgorithms=", host_keys}, {"PubkeyAcceptedAlgorithms=", host_keys}, {"User=", login},
     };
     spec.argv.emplace_back("-F");
     spec.argv.emplace_back("/dev/null");

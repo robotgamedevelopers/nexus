@@ -16,7 +16,12 @@ namespace nexus::app::broker {
 
 inline constexpr const char* kPqSshKex = "mlkem768x25519-sha256,sntrup761x25519-sha512";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
-inline constexpr const char* kPqSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+inline constexpr const char* kPqSshHostKeys =
+    "ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert,"
+    "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519-cert-v01@openssh.com,"
+    "ssh-mldsa65-ed25519,ssh-mldsa65-ed25519@openssh.com,"
+    "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
+inline constexpr const char* kFallbackSshHostKeys = "ssh-ed25519-cert-v01@openssh.com,ssh-ed25519";
 
 struct SshHostEntry {
     std::string host;
@@ -59,6 +64,8 @@ struct BrokerDirectory {
     std::string nova_bin_dir;
     bool enable_host_nova_bridge = true;
     std::map<std::string, SshHostEntry> ssh_hosts;
+    // Optional override of `/usr/bin/ssh -Q key` supported key types (empty = auto-detect & cache).
+    std::set<std::string> supported_ssh_key_algorithms;
     std::map<std::string, BskyAccountEntry> bsky_accounts;
     std::map<std::string, MailAccountEntry> mail_accounts;
     std::map<std::string, DiscordAccountEntry> discord_accounts;
@@ -66,6 +73,7 @@ struct BrokerDirectory {
 };
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
+std::string select_ssh_key_algorithms(std::string_view preferred, const std::set<std::string>& supported);
 bool verify_pq_ssh_argv(const std::vector<std::string>& argv, std::string& why);
 bool resolve_ssh_keys(const CallerContext& caller, std::vector<std::string>& out_keys, std::string& why);
 
