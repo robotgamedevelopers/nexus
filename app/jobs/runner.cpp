@@ -579,7 +579,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     }
 
     Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, {},
-                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0};
+                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0, {}, {}};
     entry.record.id = job_id;
     entry.record.held_id = hinfo.record.id;
     entry.record.held_token = hinfo.record.token;
@@ -694,7 +694,7 @@ Status JobManager::adopt_swap() {
     std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
         Entry e{rec, LogRing(65536), {}, {},
-                16u * 1024u * 1024u, 0};
+                16u * 1024u * 1024u, 0, {}, {}};
         if (e.record.state == JobState::running) {
             core::held::HeldInfo hi;
             Status as = held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi);
