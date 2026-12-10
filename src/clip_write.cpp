@@ -4,6 +4,7 @@
 #include "pr/image.h"
 #include "pr/image_select.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
