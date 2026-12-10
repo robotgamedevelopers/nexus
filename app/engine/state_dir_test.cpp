@@ -91,7 +91,8 @@ std::string rpc(ci::Session& sess, cp::Handle& conn, const std::string& req) {
 }
 
 // One start of the server side exactly as core's DaemonAppPeer starts it; sends `req` and returns the reply.
-std::string start_once(const std::string& home, const std::string& root, const std::string& id, const std::string& req) {
+std::string start_once(const std::string& home, const std::string& root, const std::string& id, const std::string& req,
+                       const std::string& extra_env = {}) {
     cp::Handle core_conn, app_conn, rdy_p, rdy_c;
     SD_CHECK(cp::local_pair(core_conn, app_conn).ok());
     SD_CHECK(cp::local_pair(rdy_p, rdy_c).ok());
@@ -99,6 +100,7 @@ std::string start_once(const std::string& home, const std::string& root, const s
     sp.argv = {NEXUS_SD_CORE_BIN, "app", "server", root, id};
     sp.inherit_environment = false;
     sp.environment = clean_env(home);
+    if (!extra_env.empty()) sp.environment.push_back(extra_env);
     sp.handles = {{0, app_conn.get()}, {1, rdy_c.get()}, {2, 2}};
     cp::Process proc;
     SD_CHECK(cp::Process::spawn(sp, proc).ok());
@@ -142,7 +144,23 @@ void two_starts_share_one_store(const std::string& base) {
     std::printf("[PASS] two starts under core share the store at %s/.nexus/store\n", home.c_str());
 }
 
-void no_state_dir_is_refused(const std::string& base) {
+// NEXUS_ENGINE_STATE_DIR (inherited from the core daemon's environment) beats the parent of NEXUS_APP_ROOT.
+void override_beats_app_root(const std::string& base) {
+    const std::string home = base + "/home-override", root = home + "/.nexus/core", over = base + "/override-state";
+    fs::create_directories(home + "/.nexus");
+    const std::string id = place_app(home, root);
+    const std::string put = start_once(home, root, id,
+        "{\"op\":\"store.put\",\"kind\":\"state-dir-test\",\"key\":\"k\",\"value\":\"v\"}",
+        "NEXUS_ENGINE_STATE_DIR=" + over);
+    SD_CHECK(put.find("\"ok\":true") != std::string::npos);
+    SD_CHECK(fs::is_directory(over + "/store"));
+    SD_CHECK(!fs::exists(home + "/.nexus/store"));
+    std::printf("[PASS] NEXUS_ENGINE_STATE_DIR beats the parent of NEXUS_APP_ROOT\n");
+}
+
+// A server start of nexus-engine with `extra_env` must be refused with `want` on stderr. The core end is closed at
+// once, so an engine that does not refuse fails its handshake instead of hanging the test.
+void engine_start_is_refused(const std::string& base, const std::string& extra_env, const std::string& want) {
     cp::Handle core_conn, app_conn, err_r, err_w;
     SD_CHECK(cp::local_pair(core_conn, app_conn).ok());
     SD_CHECK(cp::local_pair(err_r, err_w).ok());
@@ -150,18 +168,21 @@ void no_state_dir_is_refused(const std::string& base) {
     sp.argv = {NEXUS_SD_ENGINE_BIN, "server", "--connection-fd", "3"};
     sp.inherit_environment = false;
     sp.environment = clean_env(base);
+    if (!extra_env.empty()) sp.environment.push_back(extra_env);
+    sp.directory = base;
     sp.handles = {{1, 1}, {2, err_w.get()}, {3, app_conn.get()}};
     cp::Process proc;
     SD_CHECK(cp::Process::spawn(sp, proc).ok());
     app_conn.reset();
     err_w.reset();
+    core_conn.reset();
     const std::string err = read_all(err_r);
     cp::ExitStatus ex{};
     SD_CHECK(proc.wait(ex).ok());
-    std::printf("no state dir: exit %d: %s", ex.code, err.c_str());
+    std::printf("[%s] exit %d: %s", extra_env.c_str(), ex.code, err.c_str());
     SD_CHECK(!ex.signaled && ex.code != 0);
-    SD_CHECK(err.find("no durable state dir") != std::string::npos);
-    std::printf("[PASS] a server start with no state dir is refused\n");
+    SD_CHECK(err.find(want) != std::string::npos);
+    std::printf("[PASS] refused: %s\n", want.c_str());
 }
 
 }  // namespace
@@ -171,7 +192,9 @@ int main() {
     fs::remove_all(base);
     fs::create_directories(base);
     two_starts_share_one_store(base);
-    no_state_dir_is_refused(base);
+    override_beats_app_root(base);
+    engine_start_is_refused(base, "", "no durable state dir");
+    engine_start_is_refused(base, "NEXUS_ENGINE_STATE_DIR=relative-state", "NEXUS_ENGINE_STATE_DIR must be an absolute path");
     fs::remove_all(base);
     return 0;
 }
