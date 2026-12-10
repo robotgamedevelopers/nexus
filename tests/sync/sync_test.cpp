@@ -4543,10 +4543,16 @@ void close_actions_rules() {
           actions[1].session == 0);
     CHECK(closeActions(m, 2, mirror).empty());      // bo shows no session
     // Command-W's: a stop of the session first (its turn stopped), then the same close, saying "archive", and the ensure.
+    // The stop says "archive" too: that session's turn alone, never the blank slate a plain stop is (Glenn,
+    // 2026-12-10: "its a blank slate. tabula rasa."), unless the server is known to lack kCapStopBlank.
     // Plant: drop the stop from closeActions; the first check fails.
     const auto archive = closeActions(m, 1, mirror, true);
     CHECK(archive.size() == 3 && archive[0].kind == ActionKind::Stop && archive[0].session == actions[0].session &&
-          archive[0].text.empty());
+          archive[0].text == kArchiveClose);
+    const auto toNew = closeActions(m, 1, mirror, true, 0, std::string("merge blank-slate stop-blank"));
+    CHECK(toNew.size() == 3 && toNew[0].kind == ActionKind::Stop && toNew[0].text == kArchiveClose);
+    const auto toOld = closeActions(m, 1, mirror, true, 0, std::string("merge blank-slate"));
+    CHECK(toOld.size() == 3 && toOld[0].kind == ActionKind::Stop && toOld[0].text.empty());
     CHECK(archive.size() == 3 && archive[1].kind == ActionKind::Close && archive[1].session == actions[0].session &&
           archive[1].text == kArchiveClose && archive[2].kind == ActionKind::Ensure && archive[2].aiName == "ada");
     CHECK(closeActions(m, 2, mirror, true).empty());
