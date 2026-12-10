@@ -281,15 +281,20 @@ void submit_writes_starting_row_before_spawn() {
         MemoryJobStore inner;
         int upsert_calls = 0;
         bool saw_pre_spawn_row = false;
+        bool saw_starting_with_pid = false;
         Status load(std::uint64_t& next_id, std::vector<JobRecord>& records) override {
             return inner.load(next_id, records);
         }
         Status save_next_id(std::uint64_t next_id) override { return inner.save_next_id(next_id); }
         Status upsert(const JobRecord& record) override {
             ++upsert_calls;
-            // Before spawn, state == starting and pid == 0, held_id == 0 (row written BEFORE held_.spawn!).
+            // Call 1 (before spawn): state == starting, pid == 0, held_id == 0.
             if (upsert_calls == 1 && record.state == JobState::starting && record.pid == 0 && record.held_id == 0) {
                 saw_pre_spawn_row = true;
+            }
+            // Call 2 (immediately after spawn, before running): state == starting WITH pid > 0 and held_id > 0!
+            if (upsert_calls == 2 && record.state == JobState::starting && record.pid > 0 && record.held_id > 0) {
+                saw_starting_with_pid = true;
             }
             return inner.upsert(record);
         }
@@ -305,6 +310,7 @@ void submit_writes_starting_row_before_spawn() {
     CHECK_OK(mgr.submit(spec, out));
     CHECK(spy.upsert_calls >= 2);
     CHECK(spy.saw_pre_spawn_row);
+    CHECK(spy.saw_starting_with_pid);
     CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0);
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);

@@ -551,8 +551,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     wall_plan_ = wall::build_plan(wall_spec, host_caps);
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
+    // Note: held_mgr_->open() currently starts with an empty held table (live cross-restart adoption
+    // waits on core/held table persistence); on full restart, adopt_swap() terminates any surviving
+    // orphan child PIDs, marks them lost without auto-restarting, and queues ended-work notices.
     held_mgr_ = std::make_unique<core::held::Manager>();
     if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
+    core::held::Epoch held_ep = 0;
+    if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
     jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
@@ -608,6 +613,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
     }
 
+    // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
+    // to the submitting AI via BusEngine so no lost job goes unreported.
+    (void)deliver_pending_ended_work_notices();
+
     // A10: SessionCursorEngine over A2 Store
     cursor_ = std::make_unique<sync::SessionCursorEngine>(*store_);
     if (const auto cs = cursor_->open(is_restart_recovery); !cs.is_ok()) {
@@ -649,6 +658,45 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     open_ = true;
     return Status{};
+}
+
+std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
+    if (!ended_work_ || !bus_) return 0;
+    std::size_t delivered = 0;
+    const auto all_sessions = ended_work_->all();
+    const auto all_jobs = job_mgr_ ? job_mgr_->list() : std::vector<jobs::JobRecord>{};
+    for (const auto& st : all_sessions) {
+        if (st.pending_lines.empty() && st.updates.empty() && st.later_updates.empty()) continue;
+        std::uint64_t notice_id = 0;
+        std::string block;
+        bool has_notice = false;
+        if (!ended_work_->write_notice(st.session_id, notice_id, block, has_notice).ok() || !has_notice) {
+            continue;
+        }
+        // Resolve recipient AI: prefer st.session_id directly, falling back to the submitting job's principal.
+        std::string target_ai = st.session_id;
+        bus::SendRequest req;
+        req.from_ai = "system";
+        req.to = target_ai;
+        req.subject = "ended-work:" + st.session_id;
+        req.body = block;
+        auto rc = bus_->send(req);
+        if (!rc.status.ok) {
+            for (const auto& jr : all_jobs) {
+                if (jr.session_id == st.session_id && !jr.principal.empty() && jr.principal != target_ai) {
+                    req.to = jr.principal;
+                    rc = bus_->send(req);
+                    if (rc.status.ok) break;
+                }
+            }
+        }
+        if (rc.status.ok) {
+            (void)ended_work_->mark_pipe_arrived(st.session_id);
+            (void)ended_work_->confirm_notice(st.session_id, notice_id);
+            ++delivered;
+        }
+    }
+    return delivered;
 }
 
 void UnifiedServerEngine::close() {

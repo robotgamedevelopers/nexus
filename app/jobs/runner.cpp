@@ -1,6 +1,19 @@
 #include "jobs/jobs.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <sstream>
 
@@ -16,6 +29,38 @@ const char* ended_outcome_name(EndedOutcome outcome) {
     }
     return "unknown";
 }
+
+namespace {
+
+// Best-effort termination of an unadopted job child PID on restart recovery so no child is orphaned.
+void terminate_orphan_pid(std::int64_t pid) noexcept {
+    if (pid <= 1) return;
+#if defined(_WIN32)
+    if (static_cast<DWORD>(pid) == ::GetCurrentProcessId()) return;
+    HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+    if (h != nullptr) {
+        (void)::TerminateProcess(h, 1);
+        ::CloseHandle(h);
+    }
+#else
+    const pid_t target = static_cast<pid_t>(pid);
+    if (target == ::getpid()) return;
+    if (::kill(-target, SIGTERM) != 0 && errno == ESRCH) {
+        (void)::kill(target, SIGTERM);
+    }
+    for (int i = 0; i < 25; ++i) {
+        (void)::waitpid(target, nullptr, WNOHANG);
+        if (::kill(target, 0) != 0 && errno == ESRCH) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (::kill(-target, SIGKILL) != 0 && errno == ESRCH) {
+        (void)::kill(target, SIGKILL);
+    }
+    (void)::waitpid(target, nullptr, WNOHANG);
+#endif
+}
+
+}  // namespace
 
 const char* job_state_name(JobState state) {
     switch (state) {
@@ -437,9 +482,21 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return hs;
     }
 
+    // Persist OS pid + held_id onto the durable `starting` row immediately after spawn so any crash
+    // before transitioning to `running` can still locate and terminate or adopt the spawned child.
     entry.record.held_id = hinfo.record.id;
     entry.record.held_token = hinfo.record.token;
     entry.record.pid = hinfo.record.pid;
+    if (!(ss = store_->upsert(entry.record)).ok()) {
+        ExitStatus ignored;
+        (void)held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
+        entry.record.state = JobState::lost;
+        entry.record.ended_unix = clock_.now_seconds();
+        (void)store_->upsert(entry.record);
+        return ss;
+    }
+
     entry.record.state = JobState::running;
 
     Status ls = lend_into(entry);
@@ -544,7 +601,8 @@ Status JobManager::adopt_swap() {
                             ? held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi)
                             : Status{Code::not_found, 0, "starting job has no live held handle"};
             if (!as.ok()) {
-                // Prior core restarted or process gone: mark lost, NEVER restart unasked.
+                // Prior core restarted or process gone: terminate any surviving orphan child, mark lost, NEVER auto-restart.
+                if (e.record.pid > 1) terminate_orphan_pid(e.record.pid);
                 e.record.state = JobState::lost;
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);

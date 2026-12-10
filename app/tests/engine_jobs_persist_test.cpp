@@ -11,6 +11,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if !defined(_WIN32)
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace engine = nexus::app::engine;
 namespace jobs = nexus::app::jobs;
@@ -122,6 +127,45 @@ int main(int argc, char** argv) {
         CHECK(audit_count_before >= 4);
     }
 
+    // 5c & 7. Red-first (b) orphan child termination & (c) ended-work notice delivery to submitting AI ("alpha"):
+    std::uint64_t alpha_sid = 0;
+    std::uint64_t alpha_job_id = 0;
+    platform::Process orphan_proc;
+    std::int64_t orphan_pid = 0;
+    {
+        engine::EngineConfig cfg;
+        cfg.state_dir = dir;
+        engine::UnifiedServerEngine eng_a(cfg);
+        CHECK(eng_a.open().ok());
+        CHECK(eng_a.bus().add_ai("alpha").ok);
+        CHECK(eng_a.bus().open_session("alpha", alpha_sid, "main", "local", true).ok);
+        CHECK(alpha_sid > 0);
+
+        // Spawn a real live child outside held_mgr_ so it survives eng_a.close() (simulating hard crash!).
+        platform::SpawnOptions sp;
+        sp.argv = {self, "--child-sleep"};
+        CHECK(platform::Process::spawn(sp, orphan_proc).ok());
+        orphan_pid = orphan_proc.pid();
+        CHECK(orphan_pid > 1);
+
+        // Record it in A2JobStore as an active `starting` job owned by "alpha" (as if crash hit right after spawn).
+        engine::A2JobStore js(eng_a.store());
+        jobs::JobRecord rec;
+        rec.id = saved_starting_id + 10;
+        rec.held_id = 777;
+        rec.held_token = "tok-orphan";
+        rec.pid = orphan_pid;
+        rec.started_unix = 1796000090;
+        rec.principal = "alpha";
+        rec.name = "orphan-worker";
+        rec.session_id = "alpha";
+        rec.wall.profile_id = "sandbox-default";
+        rec.state = jobs::JobState::starting;
+        CHECK(js.save_next_id(rec.id + 1).ok());
+        CHECK(js.upsert(rec).ok());
+        alpha_job_id = rec.id;
+    }
+
     // --- Boot 2: fresh UnifiedServerEngine on same state_dir; assert ALL 6 survive ---
     {
         engine::EngineConfig cfg;
@@ -184,8 +228,31 @@ int main(int argc, char** argv) {
         const std::uint64_t seq_before_new = eng2.jobs_audit().count();
         CHECK(eng2.jobs_audit().record(jobs::AuditKind::engine_restart, "engine", "boot2", "ok", "post-restart").ok());
         CHECK(eng2.jobs_audit().count() == seq_before_new + 1);
+
+        // (b) Orphan child was terminated on restart recovery (zero orphans left alive!)
+        jobs::JobRecord got_orphan;
+        CHECK(eng2.job_manager().get(alpha_job_id, got_orphan).ok());
+        CHECK(got_orphan.state == jobs::JobState::lost);
+        // terminate_orphan_pid() kills and reaps the orphan inside eng2.open(); verify it is dead immediately.
+        platform::ExitStatus orphan_ex{};
+        const auto wait_st = orphan_proc.wait(orphan_ex);
+        CHECK(!wait_st.ok() || orphan_ex.signaled);
+#if !defined(_WIN32)
+        CHECK(::kill(static_cast<pid_t>(orphan_pid), 0) != 0 && errno == ESRCH);
+#endif
+
+        // (c) Submitting AI ("alpha") actually received the ended-work notice on BusEngine!
+        const auto alpha_msgs = eng2.bus().messages_for_session(alpha_sid);
+        bool saw_ended_notice = false;
+        for (const auto& m : alpha_msgs) {
+            if (m.subject.find("ended-work") != std::string::npos &&
+                m.body.find("orphan-worker") != std::string::npos) {
+                saw_ended_notice = true;
+            }
+        }
+        CHECK(saw_ended_notice);
     }
 
     (void)platform::remove_tree(dir);
-    return 0;
+    return check::finish("app_engine_jobs_persist_test");
 }

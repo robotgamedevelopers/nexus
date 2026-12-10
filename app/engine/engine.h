@@ -109,6 +109,7 @@ public:
     jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
     jobs::ReservePool& reserve_pool() noexcept { return *reserve_pool_; }
     jobs::AuditLog& jobs_audit() noexcept { return *jobs_audit_; }
+    std::size_t deliver_pending_ended_work_notices();
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
 
     // Attaches or pumps an A10 ServerSync bound to a transport channel.
