@@ -55,7 +55,7 @@ public:
     }
 };
 
-// Real OS subprocess host (POSIX fork/execvp; Win32 CreateProcessW + pipes).
+// Real OS subprocess host (POSIX fork/execve (absolute binary only, explicit scrubbed env); Win32 CreateProcessW + pipes).
 std::unique_ptr<ProcessHost> make_os_process_host();
 std::unique_ptr<ProcessHost> make_posix_process_host();
 
