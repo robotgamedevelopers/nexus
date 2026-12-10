@@ -47,6 +47,7 @@ struct EngineConfig {
     // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
     bool day1_bridge_nova_clis = true;
     std::string nova_bin_dir;
+    std::string fault_mode;
     jobs::CapabilityChecker* bridge_caps = nullptr;
     std::int64_t bridge_deadline_ms = 5000;
     std::uint32_t viewport_w = 1280;

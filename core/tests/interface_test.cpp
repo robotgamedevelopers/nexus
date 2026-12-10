@@ -756,11 +756,12 @@ void func_slice1_aurora_hardening() {
         CHECK_OK(platform::write_all(a, hdr, 8));
         CHECK_OK(platform::write_all(a, body.data(), body.size()));
 
+        // The frame is whole and flagged with a handle: even a poll waits for the handle (it is in flight right
+        // behind the frame; on Windows its id is a write of its own), and refuses at the I/O timeout when none comes.
         Message got;
         bool ready = true;
-        CHECK_OK(core.poll_recv(c, got, ready));
+        CHECK_REFUSED(core.poll_recv(c, got, ready), platform::Code::busy);
         CHECK(!ready);
-        CHECK_REFUSED(core.recv(c, got), platform::Code::busy);
         CHECK(core.phase() == Phase::refused);
     }
 
