@@ -375,8 +375,21 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
 
 Status VaultStore::create_seat_identity(std::string_view seat, std::string_view ai_name, Owner owner,
                                         PqIdentity& identity_out, bool is_admin, bool is_server) {
-    if (!is_valid_seat_name(seat)) {
-        return Status::fail(ErrorCode::invalid_argument, "invalid seat name", std::string(seat));
+    if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name)) {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat or AI name", std::string(seat));
+    }
+    if (seats_.find(seat) != seats_.end()) {
+        return Status::fail(ErrorCode::duplicate_seat, "seat already registered: " + std::string(seat),
+                            std::string(seat));
+    }
+    for (const auto& [existing_seat, rec] : seats_) {
+        if (rec.ai_name == ai_name) {
+            return Status::fail(ErrorCode::duplicate_seat,
+                                "AI '" + std::string(ai_name) + "' already owns seat '" + existing_seat +
+                                    "' (one seat per AI enforced)",
+                                std::string(seat), existing_seat, std::string(seat),
+                                "use existing seat '" + existing_seat + "' for AI '" + std::string(ai_name) + "'");
+        }
     }
     Status ds = fs::ensure_private_dir(root_dir_ + "/keys");
     if (!ds.ok()) return ds;
@@ -387,18 +400,13 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     Status gs = generate_pq_identity(id);
     if (!gs.ok()) return gs;
 
-    Status rs = register_seat(seat, ai_name, owner, id.pub.bech32, is_admin, is_server);
-    if (!rs.ok()) return rs;
-
+    // Write key and initial empty seat vault durably BEFORE committing registry.nvmeta (C13):
+    // a crash at any point before save_registry() leaves the seat unregistered so the next boot
+    // recreates it cleanly instead of bricking with missing_key.
     const std::string encoded = encode_private_identity(id);
     Status ws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
-    if (!ws.ok()) {
-        seats_.erase(std::string(seat));
-        (void)save_registry();
-        return ws;
-    }
+    if (!ws.ok()) return ws;
 
-    // Seal initial empty seat file immediately so recipient metadata is durable on disk.
     VaultPayload empty;
     std::vector<PqPublicKey> recs{id.pub};
     if (!recovery_recipient_.empty()) {
@@ -411,10 +419,21 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     Status sds = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!sds.ok()) return sds;
 
-    if (auto it = seats_.find(seat); it != seats_.end()) {
-        it->second.has_vault_file = true;
-        (void)save_registry();
+    SeatRecord rec;
+    rec.seat = std::string(seat);
+    rec.ai_name = std::string(ai_name);
+    rec.owner = owner;
+    rec.is_admin = is_admin;
+    rec.is_server = is_server;
+    rec.pq_recipient = id.pub.bech32;
+    rec.has_vault_file = true;
+    seats_.emplace(rec.seat, rec);
+    Status rs = save_registry();
+    if (!rs.ok()) {
+        seats_.erase(std::string(seat));
+        return rs;
     }
+    record_audit({"register_seat", std::string(ai_name), rec.seat, owner_name(owner), {id.pub.bech32}, "ok", ""});
     identity_out = std::move(id);
     return Status::success();
 }

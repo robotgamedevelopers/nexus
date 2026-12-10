@@ -170,6 +170,7 @@ public:
                                        std::string notice_text,
                                        std::string_view harness = "antigravity");
     const std::vector<std::string>& forwarded_ai_diagnostics() const noexcept { return ai_diagnostics_; }
+    const std::vector<DiagnosticBannerState>& diagnostics() const noexcept { return diagnostics_; }
     ResponsiveMetrics responsive_metrics() const noexcept;
 
 private:

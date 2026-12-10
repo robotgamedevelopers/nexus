@@ -28,7 +28,8 @@ Init ==
     /\ rxAccepted = Trace[1].rxAccepted
     /\ delivered = Trace[1].delivered
     /\ outage = Trace[1].outage
-    /\ stepValid = (Trace[1].op = "start" /\ Trace[1].txSeq = 0 /\ Trace[1].delivered = 0)
+    \* A sender starts at its first epoch's base (epoch << counter bits, CoreLinkEpoch.tla), with nothing sent yet.
+    /\ stepValid = (Trace[1].op = "start" /\ Trace[1].txSeq >= 0 /\ Trace[1].delivered = 0)
     /\ replaySafe = TRUE
 
 Step(r) ==
