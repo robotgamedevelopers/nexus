@@ -84,7 +84,6 @@ private:
     std::vector<AppEvent> events_;
     held::Manager* held_ = nullptr;
     PairId active_held_pair_ = 0;
-    std::set<std::pair<held::Epoch, held::HeldId>> notified_exits_;
 };
 
 }  // namespace nexus::core::supervisor

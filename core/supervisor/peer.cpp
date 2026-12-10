@@ -402,9 +402,6 @@ Status ProcessPeer::lend_held_to(PairId pair, held::HeldId id) {
         return ls;
     }
     active_held_pair_ = pair;
-    if (lr.exit_delivered) {
-        notified_exits_.insert({held_->app_epoch(), id});
-    }
     return Status{};
 }
 
@@ -474,19 +471,18 @@ void ProcessPeer::poll_held() {
         return;
     }
     Side& srv = it->second.sides[0];
-    const held::Epoch ep = held_->app_epoch();
     for (const auto& info : held_->list()) {
         if (info.record.core_epoch != held_->core_epoch() || info.record.state != held::State::exited) {
             continue;
         }
-        if (notified_exits_.count({ep, info.record.id}) != 0) {
+        if (info.exit_delivered) {
             continue;
         }
         const auto& ex = info.record.exit_status;
         if (send_process_notice(active_held_pair_, srv,
                                 {interface::ProcessNoticeOp::exited, info.record.id, info.record.pid, ex.signaled, ex.code, 0, ""})
                 .ok()) {
-            notified_exits_.insert({ep, info.record.id});
+            (void)held_->mark_exit_delivered(info.record.id);
         }
     }
 }

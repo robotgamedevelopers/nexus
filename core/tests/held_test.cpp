@@ -862,6 +862,29 @@ int main(int argc, char** argv) {
         CHECK(lr.exit_delivered);
         CHECK_OK(mgr.get(hid, hi));
         CHECK(hi.exit_delivered);
+
+        // Regression (#1297): if poll_held() already delivered exited in epoch E (via mark_exit_delivered),
+        // a later direct lend_via in the SAME epoch E must lend handles and send NO second exited notice;
+        // the next epoch E+1 still receives exited once.
+        held::Epoch ep3 = 0;
+        CHECK_OK(mgr.begin_app(ep3));
+        CHECK_OK(mgr.mark_exit_delivered(hid));
+        int exit_sends = 0;
+        auto count_exit = [&](const held::HeldInfo&) {
+            ++exit_sends;
+            return Status{};
+        };
+        CHECK_OK(mgr.lend_via(hid, ok_send, lr, count_exit));
+        CHECK(lr.handles_sent == 1u);
+        CHECK(lr.exit_delivered);
+        CHECK(exit_sends == 0);
+
+        held::Epoch ep4 = 0;
+        CHECK_OK(mgr.begin_app(ep4));
+        CHECK_OK(mgr.lend_via(hid, ok_send, lr, count_exit));
+        CHECK(lr.handles_sent == 1u);
+        CHECK(lr.exit_delivered);
+        CHECK(exit_sends == 1);
         CHECK_OK(mgr.shutdown());
     }
 #if !defined(_WIN32)
