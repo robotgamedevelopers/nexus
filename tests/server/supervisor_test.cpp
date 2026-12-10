@@ -3911,6 +3911,10 @@ void testPersonLeadsAfterStop() {
         stopped = false;
         s.prompt("me first", kStart + 4);
         o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 5);
+        // The stop ends the driver at the done (blank_slate_ends_the_harness); the fresh one takes the person's first.
+        CHECK(ended(s, o));
+        s.exited("exited with status 0", kStart + 5);
+        o = s.message(Hello{1, "h"}, kStart + 6);
         CHECK(sentPrompt(o) == "me first");
         CHECK(s.state().waiting == std::vector<std::string>{note});
     }
@@ -3924,13 +3928,18 @@ void testPersonLeadsAfterStop() {
         s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
         stopped = true;
         s.blankSlate(kStart + 2);
+        s.exited("exited with status 0", kStart + 2);   // ended at once, idle (blank_slate_ends_the_harness)
         s.bus(note, kStart + 3);                // held: the AI is stopped
         CHECK(s.state().waiting == std::vector<std::string>{note});
         stopped = false;
         // The hub ended the stop; the person's prompt is still on its way, and the drivers' sync of the slot comes first.
         o = s.configure(c.command, c.cwd, c.configured, kStart + 4);
         CHECK(sentPrompt(o).empty());
+        // A fresh driver started for what waits says hello: it is given nothing until the person's prompt.
+        if (s.phase() == Phase::Starting) o = s.message(Hello{1, "h"}, kStart + 4);
+        CHECK(sentPrompt(o).empty());
         o = s.prompt("me first", kStart + 5);
+        if (s.phase() == Phase::Starting) o = s.message(Hello{1, "h"}, kStart + 6);
         CHECK(sentPrompt(o) == "me first");
     }
 }
