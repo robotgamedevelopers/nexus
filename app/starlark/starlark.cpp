@@ -801,18 +801,19 @@ ReloadResult StarlarkHost::load_modules(
     return out;
 }
 
-ReloadResult StarlarkHost::load_game_tree(
+namespace {
+
+bool collect_game_tree_modules(
     const std::string& repo_root,
-    std::optional<EvalLimits> compile_limits) {
+    std::vector<ModuleSource>& out_modules,
+    std::string& out_digest,
+    std::string& out_error) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path game_dir = fs::path(repo_root) / "game";
     if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        ReloadResult rep{};
-        rep.ok = false;
-        rep.generation = live_generation();
-        rep.error = "game directory does not exist: " + game_dir.string();
-        return rep;
+        out_error = "game directory does not exist: " + game_dir.string();
+        return false;
     }
 
     static const char* kSubdirs[] = {"prelude", "policy", "tools", "fleet", "sprint", "views"};
@@ -822,32 +823,118 @@ ReloadResult StarlarkHost::load_game_tree(
         if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
         for (const auto& entry : fs::directory_iterator(d, ec)) {
             if (ec) break;
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".star") {
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string fname = entry.path().filename().string();
+            if (fname.empty() || fname[0] == '.') continue;
+            if (entry.path().extension() == ".star") {
                 star_files.push_back(entry.path());
             }
         }
     }
     std::sort(star_files.begin(), star_files.end());
 
-    std::vector<ModuleSource> modules;
-    modules.reserve(star_files.size());
+    out_modules.clear();
+    out_modules.reserve(star_files.size());
+    std::string digest_acc;
     for (const auto& p : star_files) {
         std::ifstream ifs(p, std::ios::binary);
         if (!ifs) {
-            ReloadResult rep{};
-            rep.ok = false;
-            rep.generation = live_generation();
-            rep.error = "failed to read Starlark file: " + p.string();
-            return rep;
+            out_error = "failed to read Starlark file: " + p.string();
+            return false;
         }
         std::string content(
             (std::istreambuf_iterator<char>(ifs)),
             std::istreambuf_iterator<char>());
         const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
-        modules.push_back(ModuleSource{rel.generic_string(), std::move(content)});
+        const std::string rel_s = rel.generic_string();
+        digest_acc += rel_s;
+        digest_acc.push_back('\0');
+        digest_acc += content;
+        digest_acc.push_back('\0');
+        out_modules.push_back(ModuleSource{rel_s, std::move(content)});
+    }
+    out_digest = std::move(digest_acc);
+    return true;
+}
+
+} // namespace
+
+ReloadResult StarlarkHost::load_game_tree(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) {
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    std::string err;
+    if (!collect_game_tree_modules(repo_root, modules, digest, err)) {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_error_ = err;
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = err;
+        return rep;
     }
     EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
-    return load_modules(modules, eff);
+    ReloadResult res = load_modules(modules, eff);
+    {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_attempted_digest_ = digest;
+        if (res.ok) {
+            last_loaded_digest_ = std::move(digest);
+        }
+    }
+    return res;
+}
+
+ReloadResult StarlarkHost::reload_game_tree_if_changed(
+    const std::string& repo_root,
+    bool* out_changed,
+    std::optional<EvalLimits> compile_limits) {
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    std::string err;
+    if (!collect_game_tree_modules(repo_root, modules, digest, err)) {
+        if (out_changed) *out_changed = false;
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_error_ = err;
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = err;
+        return rep;
+    }
+    {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        auto cur = live_bundle();
+        if (cur && !last_loaded_digest_.empty() && digest == last_loaded_digest_) {
+            if (out_changed) *out_changed = false;
+            ReloadResult out{};
+            out.ok = true;
+            out.generation = cur->generation();
+            out.module_count = cur->module_count();
+            out.test_count = cur->test_count();
+            return out;
+        }
+        if (!last_attempted_digest_.empty() && digest == last_attempted_digest_) {
+            if (out_changed) *out_changed = false;
+            ReloadResult out{};
+            out.ok = false;
+            out.generation = cur ? cur->generation() : 0;
+            out.error = last_error_;
+            return out;
+        }
+    }
+    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    ReloadResult res = load_modules(modules, eff);
+    {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_attempted_digest_ = digest;
+        if (res.ok) {
+            last_loaded_digest_ = std::move(digest);
+        }
+    }
+    if (out_changed) *out_changed = res.ok;
+    return res;
 }
 
 ReloadResult StarlarkHost::load_from_directory(

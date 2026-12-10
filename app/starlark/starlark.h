@@ -206,6 +206,11 @@ public:
         const std::string& repo_root,
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
+    [[nodiscard]] ReloadResult reload_game_tree_if_changed(
+        const std::string& repo_root,
+        bool* out_changed = nullptr,
+        std::optional<EvalLimits> compile_limits = std::nullopt);
+
     [[nodiscard]] ReloadResult reload_if_changed(
         const std::string& dir_path,
         const std::vector<std::string>& prelude_dirs = {},
@@ -249,6 +254,7 @@ private:
     uint64_t next_generation_ = 1;
     std::string last_error_;
     std::string last_loaded_digest_;
+    std::string last_attempted_digest_;
 };
 
 } // namespace nexus::starlark

@@ -611,10 +611,14 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
         if (!rep.ok) {
-            return Status{Code::invalid, 0, "A13 load_game_tree failed: " + rep.error};
+            starlark_last_error_ = rep.error;
+            std::fprintf(stderr, "nexus server: A13 load_game_tree failed (keeping server alive): %s\n",
+                         rep.error.c_str());
+        } else {
+            starlark_last_error_.clear();
+            starlark_modules_ = rep.module_count;
+            starlark_tests_ = rep.test_count;
         }
-        starlark_modules_ = rep.module_count;
-        starlark_tests_ = rep.test_count;
     }
 
     // A7: PQ MCP Broker
@@ -905,6 +909,26 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
     return false;
 }
 
+starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out_changed) {
+    if (!starlark_ || cfg_.repo_root.empty()) {
+        if (out_changed) *out_changed = false;
+        return starlark::ReloadResult{};
+    }
+    bool changed = false;
+    const auto rep = starlark_->reload_game_tree_if_changed(cfg_.repo_root, &changed);
+    if (rep.ok) {
+        starlark_last_error_.clear();
+        if (changed) {
+            starlark_modules_ = rep.module_count;
+            starlark_tests_ = rep.test_count;
+        }
+    } else if (!rep.error.empty()) {
+        starlark_last_error_ = rep.error;
+    }
+    if (out_changed) *out_changed = changed;
+    return rep;
+}
+
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
     jl::JsonValue req;
@@ -926,6 +950,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
                 const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
                 const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
                 const std::string fargs = a.count("args") ? dump_jv(a.at("args")) : "[]";
+                (void)reload_starlark_if_changed();
                 const auto call_res = starlark_->call(mod, fn, fargs);
                 pump_sync();
                 if (!call_res.ok) {
@@ -960,6 +985,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
         return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs);
     }
     if (op == "starlark.call") {
+        (void)reload_starlark_if_changed();
         const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
         const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
         const std::string fargs = obj.count("args") ? dump_jv(obj.at("args")) : "[]";
@@ -1107,7 +1133,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (!cfg_.repo_root.empty()) {
         const auto rep = starlark_->load_game_tree(cfg_.repo_root);
         if (!rep.ok) {
-            return Status{Code::invalid, 0, "Window Starlark load_game_tree failed: " + rep.error};
+            starlark_last_error_ = rep.error;
+            std::fprintf(stderr, "nexus window: Starlark load_game_tree failed (keeping window alive): %s\n",
+                         rep.error.c_str());
+        } else {
+            starlark_last_error_.clear();
         }
     }
     open_ = true;
@@ -1179,6 +1209,22 @@ bool UnifiedWindowEngine::dispatch_view_capability(
     return false;
 }
 
+starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out_changed) {
+    if (!starlark_ || cfg_.repo_root.empty()) {
+        if (out_changed) *out_changed = false;
+        return starlark::ReloadResult{};
+    }
+    bool changed = false;
+    const auto rep = starlark_->reload_game_tree_if_changed(cfg_.repo_root, &changed);
+    if (rep.ok) {
+        starlark_last_error_.clear();
+    } else if (!rep.error.empty()) {
+        starlark_last_error_ = rep.error;
+    }
+    if (out_changed) *out_changed = changed;
+    return rep;
+}
+
 Status UnifiedWindowEngine::render_surface_rgba(
     const std::string& surface_module,
     const std::string& surface_fn,
@@ -1203,6 +1249,7 @@ Status UnifiedWindowEngine::render_surface_rgba(
         panel_rt_->reserve_steady_state();
     }
 
+    (void)reload_starlark_if_changed();
     ui_kit::LockedUiPolicy ui_pol{};
     const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, static_cast<float>(height_px));
     if (!eval_out.ok && !eval_out.used_last_good) {
@@ -1848,6 +1895,67 @@ Status run_ssp_client_e2e(
         }
     }
     out_report.non_bg_pixels = non_bg;
+
+    // 6. C3 check: broken .star at startup does NOT brick server/window open(), live edits reload, broken live edit keeps last-good.
+    {
+        namespace fs = std::filesystem;
+        const fs::path c3_root = fs::path(scratch_dir) / "c3_broken_repo";
+        std::error_code ec;
+        fs::remove_all(c3_root, ec);
+        fs::create_directories(c3_root / "game" / "tools", ec);
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping(:\n    return 1\n";
+        }
+        UnifiedServerConfig c3_scfg;
+        c3_scfg.data_dir = (fs::path(scratch_dir) / "c3_srv_data").string();
+        c3_scfg.repo_root = c3_root.string();
+        c3_scfg.server_guid = "c3-srv";
+        UnifiedServerEngine c3_srv(c3_scfg);
+        if (Status os = c3_srv.open(); !os.ok()) return os;
+        if (c3_srv.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
+        }
+        UnifiedWindowConfig c3_wcfg;
+        c3_wcfg.repo_root = c3_root.string();
+        UnifiedWindowEngine c3_win(c3_wcfg);
+        if (Status ws = c3_win.open(); !ws.ok()) return ws;
+        if (c3_win.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: expected window starlark_last_error on broken startup script"};
+        }
+        // Fix script live -> picked up automatically on next RPC without restart!
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping():\n    return \"pong-v1\"\n";
+        }
+        const std::string r1 = c3_srv.handle_rpc(
+            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        if (r1.find("pong-v1") == std::string::npos) {
+            return Status{Code::invalid, 0, "C3: live fix not picked up: " + r1};
+        }
+        // Edit script live -> picked up automatically!
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping():\n    return \"pong-v2\"\n";
+        }
+        const std::string r2 = c3_srv.handle_rpc(
+            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        if (r2.find("pong-v2") == std::string::npos) {
+            return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
+        }
+        // Break script live -> last-good pong-v2 keeps serving!
+        {
+            std::ofstream f(c3_root / "game" / "tools" / "ping.star", std::ios::binary);
+            f << "def ping(: broken\n";
+        }
+        const std::string r3 = c3_srv.handle_rpc(
+            "emma", "{\"op\":\"starlark.call\",\"module\":\"game/tools/ping.star\",\"fn\":\"ping\",\"args\":[]}");
+        if (r3.find("pong-v2") == std::string::npos || c3_srv.starlark_last_error().empty()) {
+            return Status{Code::invalid, 0, "C3: broken live edit did not keep last-good: " + r3};
+        }
+        c3_win.close();
+        c3_srv.close();
+    }
     out_report.iosurface_or_shm_presented =
         (out_report.rendered_w == client_cfg.viewport_w &&
          out_report.rendered_h == client_cfg.viewport_h &&

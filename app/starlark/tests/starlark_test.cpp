@@ -717,6 +717,72 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
                 rep.module_count, rep.test_count);
 }
 
+
+void test_game_tree_dotfiles_and_live_reload_c3() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "nexus_a13_c3_live_reload";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp / "game" / "tools", ec);
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v1\"\n";
+    }
+    {
+        // AppleDouble dotfile with invalid UTF-8 and broken syntax: must be skipped!
+        std::ofstream f(tmp / "game" / "tools" / "._sample.star", std::ios::binary);
+        f << "\x80\xFF def broken(:\n";
+    }
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    const auto rep1 = host.load_game_tree(tmp.string());
+    CHECK(rep1.ok);
+    const auto c1 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c1.ok && c1.result_json == "\"v1\"");
+    const uint64_t g1 = rep1.generation;
+
+    // Unchanged tree must be a no-op (changed == false, same generation).
+    bool changed = true;
+    const auto rep_noop = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep_noop.ok && !changed && rep_noop.generation == g1);
+
+    // Live edit v1 -> v2 must reload and bump generation.
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v2\"\n";
+    }
+    const auto rep2 = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep2.ok && changed && rep2.generation > g1);
+    const auto c2 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c2.ok && c2.result_json == "\"v2\"");
+
+    // Broken live edit must fail cleanly and keep last-good v2 serving!
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet(: broken\n";
+    }
+    const auto rep_bad = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rep_bad.ok && !changed && rep_bad.generation == rep2.generation);
+    const auto c_still_v2 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c_still_v2.ok && c_still_v2.result_json == "\"v2\"");
+
+    // Unchanged broken edit must not recompile on repeated ticks.
+    const auto rep_bad_again = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(!rep_bad_again.ok && !changed && rep_bad_again.generation == rep2.generation);
+
+    // Fixing the script live recovers cleanly to v3!
+    {
+        std::ofstream f(tmp / "game" / "tools" / "sample.star", std::ios::binary);
+        f << "def greet():\n    return \"v3\"\n";
+    }
+    const auto rep3 = host.reload_game_tree_if_changed(tmp.string(), &changed);
+    CHECK(rep3.ok && changed && rep3.generation > rep2.generation);
+    const auto c3 = host.call("game/tools/sample.star", "greet", "[]");
+    CHECK(c3.ok && c3.result_json == "\"v3\"");
+    fs::remove_all(tmp, ec);
+    std::printf("[PASS] test_game_tree_dotfiles_and_live_reload_c3\n");
+}
+
 } // namespace
 
 int main() {
@@ -729,6 +795,7 @@ int main() {
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
     test_full_game_s1_s9_tree_and_ui_surfaces();
+    test_game_tree_dotfiles_and_live_reload_c3();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

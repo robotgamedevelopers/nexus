@@ -93,6 +93,8 @@ public:
     [[nodiscard]] const wall::WallPlan& active_wall_plan() const noexcept { return wall_plan_; }
     [[nodiscard]] std::size_t loaded_starlark_modules() const noexcept { return starlark_modules_; }
     [[nodiscard]] std::size_t passed_starlark_tests() const noexcept { return starlark_tests_; }
+    [[nodiscard]] const std::string& starlark_last_error() const noexcept { return starlark_last_error_; }
+    starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     store::Store& store() noexcept { return *store_; }
     vault::VaultStore& vault() noexcept { return *vault_; }
@@ -127,6 +129,7 @@ private:
     bool open_ = false;
     std::size_t starlark_modules_ = 0;
     std::size_t starlark_tests_ = 0;
+    std::string starlark_last_error_;
 
     std::unique_ptr<store::Fs> fs_;
     std::unique_ptr<store::Store> store_;
@@ -175,6 +178,8 @@ public:
     UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
 
     [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr);
+    [[nodiscard]] const std::string& starlark_last_error() const noexcept { return starlark_last_error_; }
+    starlark::ReloadResult reload_starlark_if_changed(bool* out_changed = nullptr);
 
     window::WindowShell& shell() noexcept { return shell_; }
     const window::WindowShell& shell() const noexcept { return shell_; }
@@ -206,6 +211,7 @@ private:
     std::unique_ptr<sync::WindowSync> win_sync_;
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::string starlark_last_error_;
     std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
 };
 
