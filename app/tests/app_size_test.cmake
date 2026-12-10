@@ -67,7 +67,7 @@ message(STATUS "PASS (H25 string-literal-block-comment): counted 5 lines as expe
 set(_case3 "${_scratch}/case3")
 file(MAKE_DIRECTORY "${_case3}/tracked_layer")
 file(MAKE_DIRECTORY "${_case3}/untracked_layer")
-file(WRITE "${_case3}/budget.txt" "100\ntracked_layer 50\n")
+file(WRITE "${_case3}/budget.txt" "tracked_layer 50\n")
 file(WRITE "${_case3}/tracked_layer/a.cpp" "int a = 1;\n")
 file(WRITE "${_case3}/untracked_layer/b.cpp" "int b = 2;\n")
 
@@ -89,10 +89,10 @@ if(_p3 EQUAL -1)
 endif()
 message(STATUS "PASS (untracked-dir-refusal): refused untracked_layer as expected")
 
-# --- Case 4: over-budget planted file must be refused ---
+# --- Case 4: over-budget planted file must be refused AND print exact replacement line ---
 set(_case4 "${_scratch}/case4")
 file(MAKE_DIRECTORY "${_case4}/fictional_over")
-file(WRITE "${_case4}/budget.txt" "3\nfictional_over 3\n")
+file(WRITE "${_case4}/budget.txt" "fictional_over 3\n")
 file(WRITE "${_case4}/fictional_over/c.cpp" "int a = 1;\nint b = 2;\nint c = 3;\nint d = 4;\n")
 
 execute_process(
@@ -105,7 +105,13 @@ if(_rc4 EQUAL 0)
     file(REMOVE_RECURSE "${_scratch}")
     message(FATAL_ERROR "FAIL (over-budget-refusal): expected non-zero exit, got 0\n${_out4}\n${_err4}")
 endif()
-message(STATUS "PASS (over-budget-refusal): refused over-budget fictional_over as expected")
+set(_c4_all "${_out4}\n${_err4}")
+string(FIND "${_c4_all}" "fictional_over 4" _p4)
+if(_p4 EQUAL -1)
+    file(REMOVE_RECURSE "${_scratch}")
+    message(FATAL_ERROR "FAIL (over-budget-refusal): error did not print exact replacement line 'fictional_over 4':\n${_c4_all}")
+endif()
+message(STATUS "PASS (over-budget-refusal): refused over-budget fictional_over and printed 'fictional_over 4'")
 
 # --- Case 5: multiline raw string R"star( ... /* ... // ... )star" must NOT start comments or hide code ---
 set(_case5 "${_scratch}/case5")
@@ -135,5 +141,49 @@ if(NOT _rc5 EQUAL 0)
 endif()
 message(STATUS "PASS (multiline-raw-string): counted 7 lines as expected")
 
+# --- Case 6: budget.txt with per-directory rows only (no total line) passes and computes dynamic total ---
+set(_case6 "${_scratch}/case6")
+file(MAKE_DIRECTORY "${_case6}/alpha")
+file(MAKE_DIRECTORY "${_case6}/beta")
+file(WRITE "${_case6}/budget.txt" "alpha 2\nbeta 3\n")
+file(WRITE "${_case6}/alpha/a.cpp" "int a1 = 1;\nint a2 = 2;\n")
+file(WRITE "${_case6}/beta/b.cpp" "int b1 = 1;\nint b2 = 2;\nint b3 = 3;\n")
+
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${_case6}" -P "${_size_script}"
+    RESULT_VARIABLE _rc6
+    OUTPUT_VARIABLE _out6
+    ERROR_VARIABLE _err6
+)
+if(NOT _rc6 EQUAL 0)
+    file(REMOVE_RECURSE "${_scratch}")
+    message(FATAL_ERROR "FAIL (no-total-line-pass): expected exit 0, got ${_rc6}\n${_out6}\n${_err6}")
+endif()
+set(_c6_all "${_out6}\n${_err6}")
+string(FIND "${_c6_all}" "of its budget of 5" _p6)
+if(_p6 EQUAL -1)
+    file(REMOVE_RECURSE "${_scratch}")
+    message(FATAL_ERROR "FAIL (no-total-line-pass): expected dynamic total budget of 5 in output:\n${_c6_all}")
+endif()
+message(STATUS "PASS (no-total-line-pass): passed with per-dir rows only and computed total=5")
+
+# --- Case 7: standalone total number line in budget.txt must be refused ---
+set(_case7 "${_scratch}/case7")
+file(MAKE_DIRECTORY "${_case7}/alpha")
+file(WRITE "${_case7}/budget.txt" "10\nalpha 2\n")
+file(WRITE "${_case7}/alpha/a.cpp" "int a1 = 1;\n")
+
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${_case7}" -P "${_size_script}"
+    RESULT_VARIABLE _rc7
+    OUTPUT_VARIABLE _out7
+    ERROR_VARIABLE _err7
+)
+if(_rc7 EQUAL 0)
+    file(REMOVE_RECURSE "${_scratch}")
+    message(FATAL_ERROR "FAIL (reject-stale-total-line): expected non-zero exit for standalone total line, got 0\n${_out7}\n${_err7}")
+endif()
+message(STATUS "PASS (reject-stale-total-line): refused standalone total line as expected")
+
 file(REMOVE_RECURSE "${_scratch}")
-message(STATUS "app_size_test: all 5 checks passed")
+message(STATUS "app_size_test: all 7 checks passed")
