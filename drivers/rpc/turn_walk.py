@@ -242,7 +242,10 @@ class Walk:
                 raise RuntimeError(f"turn_walk.py: the turn ended {fields['outcome']}")
             self.running = False
             self.s_turn = "idle"
-            self.queue += self.remaining
+            # The person's stop drops what the stopped turn did not take in, as it drops the queue (Glenn, 2026-12-10:
+            # "stop clears queued prompts"; Supervisor::giveBack of the blank slate's turn; TurnStop.tla Drop).
+            if fields["outcome"] != "stopped":
+                self.queue += self.remaining
             self.remaining = 0
             self.record("reap" if fields["outcome"] == "stopped" else "finish")
         elif kind == "wake":
@@ -431,6 +434,7 @@ class Walk:
             self.asked = True
         elif op == "arrive":
             self.asked = False
+            self.queue = 0      # the person's stop is the blank slate: the queue is dropped (TurnStop.tla Arrive)
             if self.s_turn == "running":
                 self.s_turn = "stopping"
                 self.feed({"kind": "stop", "turn": self.last})

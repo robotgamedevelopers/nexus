@@ -771,7 +771,11 @@ spaces naming what an end does that an older end of the same proto may not. A se
 (`sync::kCapMerge`: it carries out `/merge` and `/close all`, docs/merge.md) and `blank-slate` (`sync::kCapBlankSlate`:
 it takes a stop whose text is `all`, the blank slate of `/stop all`, docs/policy.md; a window sends that stop only to a
 server whose Hello names it, a plain stop of every session of the AI to one known to lack it, and both, the plain
-stops first, when it knows no capabilities). A window sends either command only to a
+stops first, when it knows no capabilities), and `stop-blank` (`sync::kCapStopBlank`: every plain stop of the person's
+is the blank slate too, Glenn, 2026-12-10: "its a blank slate. tabula rasa."; so an archive's own stop says `archive`,
+its session's turn alone, and a window sends it so to any server but one known to lack `stop-blank`, which gets the
+plain stop as before; an older server refuses the marked stop and counts it, and the archive's close ends the driver
+all the same). A window sends either command only to a
 server whose Hello names `merge`; a server whose Hello lacks it (an older one, which would hand "/merge" to the AI as
 a prompt) is told in one line, under the prompt, to update nexus-server, and nothing is sent. A link that does not
 read the server's Hello (the native window's relay) knows no capabilities, and the window then sends the command and

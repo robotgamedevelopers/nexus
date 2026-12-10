@@ -1443,6 +1443,7 @@ struct SoundWindow {
     std::vector<std::string> played;
     std::size_t persons = 0;
     std::vector<std::string> queue;
+    sync::Activity activity = sync::Activity::Working;
 
     SoundWindow() {
         auto& sounds = w.view.windowApp.surface;
@@ -1462,7 +1463,7 @@ struct SoundWindow {
         auto session = std::make_shared<sync::SessionView>();
         session->id = 7;
         session->info.aiName = "ada";
-        session->activity = sync::Activity::Working;
+        session->activity = activity;
         for (std::size_t i = 0; i < persons; ++i)
             session->entries.push_back(std::make_shared<const sync::SessionEntry>(
                 sync::SessionEntry{EntryKind::Person, "p" + std::to_string(i)}));
@@ -1559,6 +1560,36 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
     s.persons = 4;
     s.publish(take + 1);                            // the next prompt to show blips as ever
     CHECK((s.played == std::vector<std::string>{"send"}));
+}
+
+// The person's stop drops the queue (Glenn, 2026-12-10, ~05:05 ET: "stop clears queued prompts"; "its a blank slate.
+// tabula rasa."): the window sends Command-Escape's stop as ever, and the server's state that follows has no queue. The
+// queued bubbles go in that one state and stay gone through every frame after it (no flicker back), nothing of them
+// reaches the transcript, and no sound plays: there is no cue for prompts a stop drops, and none is added.
+void stopEmptiesTheQueuedBubblesAtOnce() {
+    SoundWindow s;
+    s.persons = 1;
+    s.queue = {"q1", "q2"};
+    s.publish(s.applied());
+    const auto tab = [&]() -> const Tab& { return s.w.model.tab(s.w.model.active()); };
+    CHECK(tab().queue.size() == 2);
+    const std::size_t entries = tab().transcript.size();
+    s.played.clear();
+    s.w.view.stop();
+    CHECK(!s.w.link.sent.empty() && s.w.link.sent.back().kind == sync::ActionKind::Stop &&
+          s.w.link.sent.back().session == 7 && s.w.link.sent.back().text.empty());
+    // Before the server answers, the window changes nothing (a stop is the server's to decide).
+    CHECK(tab().queue.size() == 2);
+    // The server's answer, the blank slate: the queue gone, the turn stopped. Then later frames of the same state.
+    s.queue.clear();
+    s.activity = sync::Activity::Idle;
+    for (int frame = 0; frame < 4; ++frame) {
+        s.publish(s.applied());
+        CHECK(tab().queue.empty());
+        CHECK(tab().transcript.size() == entries);
+        for (const Entry& e : tab().transcript) CHECK(e.text != "q1" && e.text != "q2");
+    }
+    CHECK(s.played.empty());
 }
 
 // The account caption follows the press, not the server (Glenn, 2026-12-02: every visual change driven by input happens
@@ -1768,6 +1799,7 @@ int main() {
     aQuietLinkDrawsNoCaption();
     queuedBubbleSentByTheEmptyEnterSoundsOneSend();
     queuedBubbleSentAtTheTurnsEndSoundsOneSend();
+    stopEmptiesTheQueuedBubblesAtOnce();
     attentionReportsViewsAndNotifies();
     touchAttendingIsActiveAndUnlocked();
     notificationFlagsAreCarried();

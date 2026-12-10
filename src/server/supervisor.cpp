@@ -876,8 +876,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         // more: the person's prompt takes its place, as it takes a limit's wake's, and the AI is never told to go on
         // with work the person stopped (models/ResumeInterrupted.tla PersonStopNotResumed, Begin).
         std::size_t at = state_.waiting.size();
-        if (person && lastStopped_ && !stoppedNow() && state_.openTurn == 0) {
-            for (std::size_t i = state_.waiting.size(); i-- > 0;) {
+        if (person && lastStopped_ && !stoppedNow()) {
+            // The stopped turn may still be ending: the person's prompt goes first all the same.
+            for (std::size_t i = state_.openTurn == 0 ? state_.waiting.size() : 0; i-- > 0;) {
                 if (state_.waiting[i] != kInterruptedPrompt) continue;
                 state_.waiting.erase(state_.waiting.begin() + static_cast<std::ptrdiff_t>(i));
                 std::erase(state_.waitingGoals, std::uint64_t(i));
@@ -886,8 +887,9 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
                 if (i == 0) personNext_ = false;
                 out_.durable = true;
             }
-            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(),
-                                          [](const std::string& p) { return sync::busPrompt(p); });
+            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(), [this](const std::string& p) {
+                return sync::busPrompt(p) || std::find(peerWaiting_.begin(), peerWaiting_.end(), p) != peerWaiting_.end();
+            });
             at = static_cast<std::size_t>(bus - state_.waiting.begin());
             lastStopped_ = false;
         }
@@ -1034,18 +1036,13 @@ Output Supervisor::stop(Millis now) {
         // (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
-        // Stay stopped (Config::stopped; Glenn, 2026-12-09: "stay stopped."): the person's plain stop drops no wake.
-        // A wake kept through a credits hold, and a limit's wake, are held while the AI is stopped and go once the
-        // person's prompt has ended the stop; /stop all and the last tab closed cancel them (blankSlate). Without a
-        // stop of the AI (no hub), as before: a wake kept through a credits hold named results the stop ends with the
-        // host that held them, so it goes no more.
-        if (!stoppedNow()) {
-            heldWake_.reset();
-            if (std::exchange(limitWake_, false)) out_.durable = true;
-            limitInterrupted_ = false;
-        }
-    } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_) && !stoppedNow()) {
-        // Stopped, a limit's wake is held as above, and the person's prompt then takes its place (prompt()).
+        // A wake kept through a credits hold named results the stop ends with the host that held them: it goes no
+        // more, nor does a limit's wake. The person's stop is the blank slate (blankSlate), which cancels both; this
+        // stop is a session's alone (an archive's, sync::kArchiveClose).
+        heldWake_.reset();
+        if (std::exchange(limitWake_, false)) out_.durable = true;
+        limitInterrupted_ = false;
+    } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_)) {
         if (std::exchange(limitWake_, false)) out_.durable = true;
         limitInterrupted_ = false;
     }
@@ -1061,16 +1058,21 @@ Output Supervisor::blankSlate(Millis now) {
         out_.durable = true;
     }
     joinNext_.reset();
-    // What waits for the driver: another AI's message stays (it is that AI's, and goes as any new message would);
-    // the person's prompts, the server's own and a driver's wake go.
+    // What waits for the driver: another AI's message stays, held while the AI is stopped (sync::keptByStop: it is
+    // that AI's); the person's prompts, the server's own, a goal's command and a driver's wake go.
     if (!state_.waiting.empty()) {
         std::vector<std::string> kept;
         std::vector<std::uint64_t> goals;
         for (std::size_t i = 0; i < state_.waiting.size(); ++i) {
-            if (!sync::busPrompt(state_.waiting[i])) continue;
+            // Another AI's: a bus message, or a command another AI sent (admitted raw, peerWaiting_).
+            const bool peer = sync::busPrompt(state_.waiting[i]) ||
+                std::find(peerWaiting_.begin(), peerWaiting_.end(), state_.waiting[i]) != peerWaiting_.end();
+            if (!sync::keptByStop(peer)) continue;
             if (std::find(state_.waitingGoals.begin(), state_.waitingGoals.end(), i) != state_.waitingGoals.end())
                 goals.push_back(kept.size());
-            kept.push_back(std::move(state_.waiting[i]));
+            // A copy: when every prompt is kept, the waiting list stays as it is, and must still hold them (a move here
+            // left them empty, and /stop all then gave other AIs' messages to the AI as empty prompts).
+            kept.push_back(state_.waiting[i]);
         }
         if (kept.size() != state_.waiting.size()) {
             if (kept.empty() || state_.waiting.front() != kept.front()) wakeNext_ = false;
@@ -1647,6 +1649,15 @@ std::vector<std::pair<std::string, std::optional<Millis>>> Supervisor::held(Mill
 // At the turn's done: each written into it that the harness never took in waits again, first, in the order written
 // (models/Steering.tla Close, NeverLost).
 void Supervisor::giveBack() {
+    // A turn the blank slate stopped (blankTurn_; Glenn, 2026-12-10: "stop clears queued prompts" / "its a blank
+    // slate. tabula rasa."): what was written into it and never taken in is dropped as the queue is, the person's
+    // steers and a goal's command with it; only another AI's message is kept, held behind the stop (sync::keptByStop;
+    // models/StopGrey.tla BlankSlate, StopClearsQueue).
+    if (blankTurn_ != 0 && blankTurn_ == state_.openTurn) {
+        std::erase_if(written_, [this](const Written& w) {
+            return !taken(w.id) && !sync::keptByStop(peerWritten_.count(w.id) != 0 || sync::busPrompt(w.text));
+        });
+    }
     // While the AI is stopped, the person's own words given back go first, in their own order, and open the next
     // turn (personNext_); everything else given back (another AI's message, a goal's command) stays held behind them
     // (models/StopGrey.tla NoTurnWhileStopped, GiveBack). Not stopped: in the order written, as before.
@@ -2250,6 +2261,14 @@ void Supervisor::startDriver(Millis now) {
 // The oldest waiting prompt, to an idle driver, as the next turn: durable before the line is written.
 void Supervisor::writeNext() {
     if (phase_ != Phase::Idle || !deliverable()) {
+        return;
+    }
+    // The stop has ended, and the person's prompt that ended it has not reached this session yet (the hub ends the stop
+    // before it hands the prompt over, and a step between, Drivers::pending's sync, comes here): nothing goes ahead of
+    // it. Their prompt opens the turn and what was held follows it (#1272: "Their prompt goes first and the held
+    // messages and wakes come after it"). prompt() takes the mark; a stop ended in another session of the AI,
+    // stoppedSeen.
+    if (lastStopped_ && !stoppedNow()) {
         return;
     }
     // Off duty: other AIs' messages wait here; the oldest prompt that is not one (the person's, a system prompt) goes

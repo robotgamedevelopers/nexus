@@ -240,7 +240,7 @@ std::vector<Action> stopAllActions(const Sessions& state, const std::string& ai,
 }
 
 std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive,
-                                 SessionId session) {
+                                 SessionId session, const std::optional<std::string>& capabilities) {
     const SessionId id = session ? session : sessionOf(model, i, mirror);
     if (id == 0 || model.tab(i).primaryChat()) {
         return {};
@@ -253,10 +253,12 @@ std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror
     ensure.kind = ActionKind::Ensure;
     ensure.aiName = model.tab(i).name;
     if (!archive) return {close, ensure};
-    // An archive stops the session's turn first, as Command-Escape would (a stop of a session at rest stops nothing).
+    // An archive stops the session's turn first (a stop of a session at rest stops nothing): that session's alone, never
+    // the blank slate a plain stop is (kCapStopBlank).
     Action stop;
     stop.kind = ActionKind::Stop;
     stop.session = id;
+    if (!capabilities || hasCapability(*capabilities, kCapStopBlank)) stop.text = std::string(kArchiveClose);
     return {stop, close, ensure};
 }
 

@@ -116,6 +116,10 @@ inline constexpr char kCapMerge[] = "merge";
 // (sync/client.h). A window sends one only to a server whose Hello names it; to one known to lack it, a plain stop of
 // every session of the AI, as before.
 inline constexpr char kCapBlankSlate[] = "blank-slate";
+// A server whose every stop of the person's is the blank slate (Glenn, 2026-12-10: "its a blank slate. tabula rasa."):
+// a plain stop (Command-Escape, /stop) stops the whole AI, so an archive's own stop says kArchiveClose (sync/client.h
+// closeActions) to stop that session's turn alone. To a server known to lack it, the archive's stop is plain, as before.
+inline constexpr char kCapStopBlank[] = "stop-blank";
 // Whether `capabilities` (a Hello's) names `word`.
 bool hasCapability(std::string_view capabilities, std::string_view word);
 

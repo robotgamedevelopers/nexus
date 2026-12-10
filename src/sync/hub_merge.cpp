@@ -128,8 +128,8 @@ std::string failedKey(const std::string& ai, SessionId made) {
 std::string heldPrefix(SessionId made) { return "nexus:merge-held:" + std::to_string(made) + ":"; }
 
 // A stop the merge made, kept in the stop's own step so a restart forgets neither the work it stopped nor what it
-// dropped: "nexus:merge-stop:<made>:<n, 6 digits>:<id>:<prompts>", the prompts the stop dropped from the queue (none
-// for /close all's, which keeps it) each in hex, joined by '.'. Its counter is one plus those a failure gave back,
+// dropped: "nexus:merge-stop:<made>:<n, 6 digits>:<id>:<prompts>", the prompts the stop dropped from the queue
+// (/merge's and /close all's alike, since 2026-12-10) each in hex, joined by '.'. Its counter is one plus those a failure gave back,
 // and one past its prompts once the merge ended (mergeStopsEnded); a failed merge's record stays while it is owed.
 std::string stopPrefix(SessionId made) { return "nexus:merge-stop:" + std::to_string(made) + ":"; }
 
@@ -528,11 +528,9 @@ bool Hub::serveMerges() {
 }
 
 // Stop source `id`'s work when it is at work (mergeBusy); `always`: even a turn stopped before (the archive follows).
-// /merge stops it with the blank slate's stop (blankSession): its turn, child agents and background work ended, its
-// queue dropped, since its sources are merged; what it dropped is kept, and a failed merge gives it back (mergeFailed).
-// /close all stops it as a single /close archive does (sync::closeActions: the plain stop, Command-Escape's), its
-// queue kept (Glenn, 2026-12-10: "Make /close all do the same thing as /close."). Neither stops the AI itself: the new
-// session remains. A source whose archive waits for its held messages is stopped all the same: only the archive waits
+// /merge and /close all stop it with the blank slate's stop (blankSession): its turn, child agents and background work
+// ended, its queue dropped; what it dropped is kept, and a failed command gives it back (mergeFailed). Neither stops
+// the AI itself: the new session remains. A source whose archive waits for its held messages is stopped all the same: only the archive waits
 // (Glenn: "when the user says do it, we do it"); once per turn, so a stop already sent is not sent on every pass.
 void Hub::mergeStop(const std::string& ai, MergeState& m, SessionId id, bool always) {
     const auto* s = store_.find(id);
@@ -543,19 +541,13 @@ void Hub::mergeStop(const std::string& ai, MergeState& m, SessionId id, bool alw
     if (const auto it = m.stopping.find(id); !always && it != m.stopping.end() && it->second == s->driver.nextTurn) return;
     m.stopping[id] = s->driver.nextTurn;
     m.stopped.insert(id);
-    // Its record rides in the stop's own step: a stop whose step failed dropped nothing, and kept nothing.
-    const std::string record = stopKey(m.made, store_.appliedFrom(stopPrefix(m.made)).size() + 1, id,
-                                       m.run.fresh() ? std::vector<std::string>() : s->queue);
-    if (!m.run.fresh()) {
-        (void)blankSession(id, ai, record);
-    } else if (responder_ != nullptr) {
-        std::string failed;
-        const auto changes = responder_->stop(id);
-        const bool ok = storeCommit(changes.empty() ? 0 : id, changes, record, 1, &failed);
-        responder_->sent(id, ok);
-        if (!ok) logQuiet(id, ai, "close all: the stop was not stored: " + failed);
-        refresh(id);
-    }
+    // /merge and /close all alike: the blank slate's per-session stop, the queue dropped (for /close all the
+    // coordinator's ruling of 2026-12-10, under Glenn's "...or I go /stop all, I expect the same blank slate after all
+    // tabs are closed", which supersedes #1293's plain stop, its queue kept). Its record rides in the stop's own step,
+    // with the prompts it dropped, so a failed command gives them back (mergeRequeue), a restart's included: a stop
+    // whose step failed dropped nothing, and kept nothing.
+    const std::string record = stopKey(m.made, store_.appliedFrom(stopPrefix(m.made)).size() + 1, id, s->queue);
+    (void)blankSession(id, ai, record);
     logQuiet(id, ai, "merge: its work stopped, for the merge into session " + std::to_string(m.made));
 }
 

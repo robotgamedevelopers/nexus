@@ -7,8 +7,8 @@
 (*                                                                         *)
 (*   waiting     the new session is made with its bubble; every session   *)
 (*               is archived, a busy one stopped first (its turn, child   *)
-(*               agents and background work; /merge's the blank slate's  *)
-(*               stop, /close all's a single /close's, queue kept),       *)
+(*               agents and background work, and its queue dropped: the   *)
+(*               blank slate's per-session stop, /merge's, /close all's), *)
 (*               never waited for (Glenn, 2026-12-09: "you have to first  *)
 (*               actualyl stop the sessions and anything they're running  *)
 (*               ... you can' tjust wait"; 2026-12-10: "Yes it should     *)
@@ -130,8 +130,8 @@ Init == /\ fresh \in BOOLEAN /\ phase = "none" /\ busy \in SUBSET Sources /\ arc
         /\ passArchived = FALSE /\ stopped = {} /\ kept = {} /\ told = {} /\ begins = 0 /\ restarts = 0 /\ merges = 1
 
 \* The hub's pass (Run::tick): every session is archived, a busy one stopped first, its turn, child agents and background
-\* work ended (/merge: Hub::blankSession, the blank slate's stop, its queue dropped; /close all: a single /close's plain
-\* stop, its queue kept in the archived session; the model does not track the queue). Once all are, the
+\* work ended, its queue dropped (Hub::blankSession, the blank slate's stop, for /merge and /close all alike: the
+\* coordinator, 2026-12-10, superseding #1293's plain stop for /close all; the model does not track the queue). Once all are, the
 \* one summary pass starts, or a /close all is done. A session holding messages waits while the new session is
 \* archived: they move to it, which takes none archived.
 TickBody ==

@@ -420,14 +420,16 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
     const auto count = [&](const std::string& part) {
         return std::count_if(s.logged.begin(), s.logged.end(), [&](const std::string& l) { return has(l, part); });
     };
+    // Every stop of the person's is the blank slate (Glenn, 2026-12-10: "its a blank slate. tabula rasa."), logged as
+    // such.
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // idle: nothing to stop, logged all the same
-    CHECK(count("session 1: stop: no driver runs") + count("session 1: stop: no turn running") == 1);
+    CHECK(count("session 1: blank slate: no driver runs") + count("session 1: blank slate: no turn running") == 1);
     s.send("go");
     CHECK(s.serveUntil([&] { return s.sup().gathering(); }, 10));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    CHECK(count("session 1: stop: turn 1 is being stopped") == 1);
+    CHECK(count("session 1: blank slate: turn 1 is being stopped") == 1);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));          // Command-Escape pressed again
-    CHECK(count("session 1: stop: turn 1 is already being stopped") == 1);
+    CHECK(count("session 1: blank slate: turn 1 is already being stopped") == 1);
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
     CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work"}));
 
@@ -449,14 +451,15 @@ void stopLogged(Server& s, const std::string& dir, const std::string& fake) {
 
 // A prompt the person sends while the turn runs goes into it, as a steer, to a driver whose hello named steer: the
 // AI reads it at its next tool boundary instead of after the whole turn (Glenn and Emma, 2026-11-29). One the driver
-// never took in, here because the turn was stopped first, is the next turn's prompt: nothing is lost.
+// never took in because the person stopped the turn first is dropped with the queue, never the next turn's prompt
+// (Glenn, 2026-12-10: "stop clears queued prompts"; this supersedes "is the next turn's prompt: nothing is lost").
 void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"fake\",\"features\":[\"limit\",\"steer\",\"settled\"]}\n"
         "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"max\"}\n"
         // Turn 1: the steer is taken (queued) but never reaches a boundary before the stop.
         "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-steer\nawait-steer\n"
         "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
-        // Turn 2: the message the stop left untaken is its prompt; a second message goes in at a tool boundary.
+        // Turn 2: the person's next prompt; a second message goes in at a tool boundary.
         "send\nawait-steer\nboundary\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     CHECK(s.serveUntil([&] { return s.activity() == sync::Activity::Idle; }, 10));
     s.send("go");
@@ -464,13 +467,17 @@ void steerIntoTurn(Server& s, const std::string& dir, const std::string& fake) {
     s.send("look at the log first");
     CHECK(s.driver().waiting.empty());              // written into the turn, not waiting for the next
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    // Stopped before any boundary: the message is the next turn's prompt, once.
-    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2; }, 10));
+    // Stopped before any boundary: the message is dropped, and no turn opens by itself.
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
+    CHECK(s.driver().openTurn == 0 && s.driver().waiting.empty());
     s.send("and tell me what you find");
+    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2; }, 10));
+    s.send("and one more thing");
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
     const auto t = s.transcript();
     CHECK(std::count(t.begin(), t.end(), "P look at the log first") == 1);
     CHECK(std::count(t.begin(), t.end(), "P and tell me what you find") == 1);
+    CHECK(std::count(t.begin(), t.end(), "P and one more thing") == 1);
     CHECK(std::find(t.begin(), t.end(), "N Stopped.") == t.end());    // a stop writes no line (AGENTS.md)
     CHECK(s.driver().waiting.empty());              // taken in at the boundary: not kept for another turn
 }
@@ -549,7 +556,8 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
 }
 
 // The AI's text growing shows as the tab's open entry, in memory only; a prompt queued meanwhile waits for the
-// turn's end (here a stop), then goes to the driver as the next turn; one queued with the AI idle goes at once.
+// turn's end, and the person's stop drops it (Glenn, 2026-12-10: "stop clears queued prompts"); one queued with the AI
+// idle goes at once.
 void queue(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
@@ -564,27 +572,26 @@ void queue(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"next"});
     CHECK((s.transcript() == std::vector<std::string>{"P go"}));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "P next", "F Second"}));
     CHECK(s.store.find(kAda)->queue.empty());
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work"}));
     v = s.hub->state().find(kAda);
     CHECK(v != nullptr && v->entries.back()->closed);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "idle")));
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 4 && idle(s); }, 10));
-    CHECK(s.transcript().back() == "P idle");
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "P idle", "F Second"}));
     CHECK(s.store.find(kAda)->queue.empty());
 }
 
 // Command-Escape hammered, stops applied in batches with prompts queued: a stop while the driver starts cancels the
 // turn about to begin, each stop ends the turn running when it arrives, and the rest (the turn already stopping, or
-// nothing running) vanish: none is kept for a later turn, and nothing queued is lost.
+// nothing running) vanish: none is kept for a later turn. The queue is dropped by the stop (Glenn, 2026-12-10: "stop
+// clears queued prompts", superseding "nothing queued is lost"): the next turn is the person's next prompt.
 void stopHammered(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
-        "send\nemit {\"kind\":\"text\",\"delta\":\"A\"}\nawait-stop\nemit {\"kind\":\"text-end\"}\n"
-        "emit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
         "send\nemit {\"kind\":\"text\",\"delta\":\"B\"}\nemit {\"kind\":\"text-end\"}\n"
-        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     const auto stops = [&](int n) {
         for (int i = 0; i < n; ++i) {
             CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
@@ -601,19 +608,18 @@ void stopHammered(Server& s, const std::string& dir, const std::string& fake) {
         CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, q)));
     }
     stops(4);
-    CHECK(s.serveUntil([&] { return s.driver().openTurn == 2 && s.sup().gathering(); }, 10));
-    stops(3);
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 4 && idle(s); }, 10));
+    CHECK(s.store.find(kAda)->queue.empty());
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
     stops(5);
-    CHECK(s.store.find(kAda)->queue.empty() && idle(s));
+    CHECK(s.store.find(kAda)->queue.empty() && idle(s) && s.driver().nextTurn == 2);
     s.send("last");
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 5 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P never", "P go", "F Work",
-        "P q1", "F A", "P q2", "F B", "P last"}));
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P never", "P go", "F Work", "P last", "F B"}));
 }
 
-// The drivers file loses ada mid-turn: a prompt queued then stays queued at the turn's end, since there is no driver
-// to give it to; once ada is configured again, the next action takes the oldest, one per turn.
+// The drivers file loses ada mid-turn, and the person stops her: the stop drops the prompt queued (Glenn, 2026-12-10:
+// "stop clears queued prompts"), and she shows down, no driver configured; once ada is configured again, a prompt
+// queued goes.
 void queueUnconfigured(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Work\"}\nawait-stop\n"
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"stopped\"}\n"
@@ -627,14 +633,13 @@ void queueUnconfigured(Server& s, const std::string& dir, const std::string& fak
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return idle(s); }, 10));
     CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work"}));
-    CHECK(s.store.find(kAda)->queue == std::vector<std::string>{"next"});
+    CHECK(s.store.find(kAda)->queue.empty());
     CHECK(s.driver().waiting.empty());
-    CHECK(s.activity() == sync::Activity::Down);    // a driver idle, but none configured: nothing queued is taken
+    CHECK(s.activity() == sync::Activity::Down);    // a driver idle, but none configured
     std::filesystem::rename(table + ".away", table);
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "later")));
-    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 4 && idle(s); }, 10));
-    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "P next", "F Second",
-        "P later"}));
+    CHECK(s.serveUntil([&] { return s.driver().nextTurn == 3 && idle(s); }, 10));
+    CHECK((s.transcript() == std::vector<std::string>{"P go", "F Work", "P later", "F Second"}));
     CHECK(s.store.find(kAda)->queue.empty());
 }
 
@@ -1153,15 +1158,25 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.driver().waiting == std::vector<std::string>{"/model literal"});
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "human queued")));
     CHECK(!receive("101-0", "later") && !s.hub->hasBusReceipt("ada", "101-0"));
+    // The person's stop drops their queue (Glenn, 2026-12-10: "stop clears queued prompts"); bea's message waiting for
+    // the next turn is held, as is one sent now, until the person prompts ada; then they follow the person's prompt.
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
-    CHECK(s.serveUntil([&] { return has(readFile(sends), "human queued\n") && idle(s); }, 10));
+    CHECK(s.store.find(kAda)->queue.empty());
+    CHECK(s.serveUntil([&] { return idle(s); }, 10));
+    CHECK(!receive("101-0", "later"));      // bea's first still waits, held: the bounded admission turns this away
+    CHECK(readFile(sends) == "send 1:\n/clear\n");
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Send, "human prompt")));
+    CHECK(s.serveUntil([&] { return has(readFile(sends), "/model literal\n") && idle(s); }, 10));
+    CHECK(readFile(sends) == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\n");
     CHECK(receive("101-0", "later"));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "later\n") && idle(s); }, 10));
+    // The person's prompt leads: it opens the turn, bea's held command follows in the next (#1272: "Their prompt goes
+    // first and the held messages and wakes come after it").
     const std::string observed = readFile(sends);
-    CHECK(observed == "send 1:\n/clear\nsend 2:\n/model literal\nsend 3:\nhuman queued\nsend 4:\nlater\n");
+    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\nsend 4:\nlater\n");
     CHECK(s.store.find(2)->driver.nextTurn == 1);
     for (const auto& e : primary->transcript)
-        CHECK(e->kind != EntryKind::Person || e->text == "human queued");
+        CHECK(e->kind != EntryKind::Person || e->text == "human prompt");
 
     // The receipt outlives the visible message and a login change. A replay cannot affect another recipient.
     CHECK(s.hub->apply(s.action(sync::ActionKind::Send, "/clear")));
@@ -2654,13 +2669,18 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     receive();
     // The link is lost mid-stream (ada's reply pending, 3's growing) and comes back: a new link's first state.
     reconnect();
+    const std::vector<std::string> adaReplies = {
+        "P a1", "F reply to a1", "P a2", "F reply to a2"
+    };
+    // 3 is stopped once ada's session 1 is done: a stop of the person's is ada's blank slate, every session of hers
+    // (Glenn, 2026-12-10: "its a blank slate. tabula rasa."), so a stop sent earlier would end 1's turn and drop a2.
+    CHECK(s.serveUntil([&] {
+        return transcriptOf(kAda).size() == adaReplies.size() && activity(kAda) == sync::Activity::Idle;
+    }, 10));
     sync::Action stop3;
     stop3.kind = sync::ActionKind::Stop;
     stop3.session = kAda3;
     CHECK(apply(stop3));
-    const std::vector<std::string> adaReplies = {
-        "P a1", "F reply to a1", "P a2", "F reply to a2"
-    };
     CHECK(s.serveUntil([&] {
         return transcriptOf(kAda).size() == adaReplies.size() && activity(kAda) == sync::Activity::Idle &&
                activity(kAda3) == sync::Activity::Idle && transcriptOf(kAda3).size() >= 4;

@@ -12,7 +12,7 @@ namespace nexus::sync {
 #endif
 
 const Hello kHello{kStateFormat, kMinPeer, kSchemaBuild, NEXUS_VERSION,
-                   std::string(kCapMerge) + " " + kCapBlankSlate};
+                   std::string(kCapMerge) + " " + kCapBlankSlate + " " + kCapStopBlank};
 
 bool hasCapability(std::string_view capabilities, std::string_view word) {
     while (!capabilities.empty()) {

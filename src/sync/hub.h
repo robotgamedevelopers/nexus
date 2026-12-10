@@ -316,7 +316,8 @@ public:
     virtual std::vector<SessionChange> stop(SessionId id) = 0;
     // The blank slate of session `id` (Hub::blankSlate; Glenn, 2026-12-09): its work stopped as stop() stops it, its
     // `queued` prompts (the store's queue) dropped, and what waits for its driver dropped but another AI's message
-    // (blankDriverState), committed the same way. A plain stop() keeps the queue.
+    // (blankDriverState), committed the same way. Responder::stop() alone keeps the queue (an archive's own stop of
+    // its session's turn, kArchiveClose); the person's Stop never comes to it bare, but goes through Hub::blankSlate.
     virtual std::vector<SessionChange> blankSlate(SessionId id, std::size_t queued, const DriverState& state);
     // The blank slate's wakes: every wake AI `ai` set for itself, one-shot or repeating, cancelled (sync::
     // cancelSelfWakes); how many. None for a responder that keeps no wakes.
@@ -605,16 +606,19 @@ public:
     std::uint64_t conversationStart(SessionId id) const;
     // The blank slate of AI `ai` (Glenn, 2026-12-09, 15:15 ET, "Yes fine"; his words: "I want to get it back to a
     // blank slate when I go /stop, when I go and close all sessions, or I go /stop all, I expect the same blank slate
-    // after all tabs are closed."): the one server action /stop all (a stop that says kStopAll) and the close of the
-    // AI's last open session tab both run. In every open session of the AI its work is stopped at the harness, its
+    // after all tabs are closed."): the one server action every stop of the person's runs: /stop all (a stop that says
+    // kStopAll), the close of the AI's last open session tab, and since 2026-12-10 a plain stop too (Command-Escape,
+    // /stop, `nexus-server stop-turn`; Glenn: "stop clears queued prompts" / "its a blank slate. tabula rasa." / "It
+    // means stop everything. The only thing not done is clearing the context."). In every open session of the AI its work is stopped at the harness, its
     // queued prompts are dropped, and what waits for its driver is dropped but another AI's message
     // (Responder::blankSlate); every wake the AI set for itself, one-shot or repeating, is cancelled
     // (Responder::cancelSelfWakes); every declaration on its ledger is dropped, nexus_ssh jobs' included (nexus_ssh has
     // no verb that stops a remote job, so a remote process the AI started keeps running: docs/coming-back.md). Nothing
     // is left to open a turn by itself, and the pip goes grey once the stopped turns are done (models/StopGrey.tla
-    // BlankSlateEmpty, BlankSlateGoesGrey). Plain /stop and Command-Escape stop the session on screen only and keep its
-    // queue; /merge stops each busy session it archives with this same stop (blankSession), /close all with a single
-    // /close's plain stop; neither stops the AI itself (docs/merge.md). The server log says what it did.
+    // BlankSlateEmpty, BlankSlateGoesGrey). That supersedes "Plain /stop and Command-Escape stop the session on screen
+    // only and keep its queue". An archive's own stop (kArchiveClose) is its session's turn alone; /merge and /close all
+    // stop each busy session they archive with this same per-session stop (blankSession), the queue dropped; neither
+    // stops the AI itself (docs/merge.md). The server log says what it did. The conversation's context is never touched.
     // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
     // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
     // fresh one made for it when there is none, so friends' mail is never lost on either path (models/BusMail.tla
@@ -1293,15 +1297,6 @@ private:
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
     std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake or ledger own (pending)
     std::set<SessionId> running_;            // sessions with a file job running (live)
-    // The person's last stop from each window (client) as the hub took it: its action number, its session, and whether
-    // the AI was stopped before it. An archive sends a stop and then its close (sync::closeActions): a close that
-    // leaves the AI another session puts the stop back as it was, since closing one tab of several stops no AI.
-    struct LastStop {
-        std::uint64_t num = 0;
-        SessionId session = 0;
-        bool wasStopped = false;
-    };
-    std::map<std::string, LastStop> lastStop_;
     std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
     bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure

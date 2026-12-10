@@ -500,19 +500,15 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
                 carried.push_back(CarriedMail{prompt, std::move(display)});
             }
         }
-        const auto stop = lastStop_.find(client);
-        const std::optional<LastStop> before = stop != lastStop_.end() && stop->second.session == action.session &&
-            stop->second.num + 1 == action.num ? std::optional<LastStop>(stop->second) : std::nullopt;
         if (!closeSession(action, why, client)) return false;
         const std::vector<SessionId> left = store_.ids();
         const bool open = std::any_of(left.begin(), left.end(), [&](SessionId id) {
             const StoredSession* s = store_.find(id);
             return s != nullptr && s->info.aiName == ai;
         });
+        // One tab of several closed stops no AI: the archive's own stop just before it (sync::closeActions, a stop that
+        // says kArchiveClose) stopped that session's turn alone.
         if (!ai.empty() && ai != kPrimaryChat && !open) blankSlate(ai, carried);
-        // One tab of several closed: the archive's own stop just before it (sync::closeActions) stopped that session's
-        // turn, never the AI, which is put back as it was (stay stopped is set by the last tab, /stop and Esc alone).
-        else if (open && before) setStopped(ai, before->wasStopped, "one of its session tabs closed");
         return true;
     }
     if (action.kind == ActionKind::Load)
@@ -542,10 +538,17 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     if (isSet(action.kind)) {
         return set(action, why, client);
     }
-    // /stop all: the blank slate of the session's AI, every session of it (blankSlate). Counted in a step of its own.
-    if (action.kind == ActionKind::Stop && action.text == kStopAll) {
+    // Every stop of the person's is the blank slate of the session's AI, every session of it (blankSlate; Glenn,
+    // 2026-12-10: "stop clears queued prompts" / "its a blank slate. tabula rasa." / "It means stop everything. The
+    // only thing not done is clearing the context."): /stop all (a stop that says kStopAll), and a plain stop
+    // (Command-Escape, /stop, `nexus-server stop-turn`). Counted in a step of its own. An archive's own stop (a stop
+    // that says kArchiveClose) is that session's turn alone, as is a plain stop of a merge's summary pass, which the
+    // blank slate never stops (docs/merge.md): both go on below.
+    if (action.kind == ActionKind::Stop && (action.text == kStopAll || action.text.empty())) {
+        // An action the store has counted already is refused there, before anything of the blank slate is done.
+        if (!client.empty() && store_.applied(client) >= action.num) return count(action, why, client);
         blankSlate(session->info.aiName);
-        return count(action, why, client);
+        if (action.text == kStopAll || !mergePass(action.session)) return count(action, why, client);
     }
     std::vector<std::string> notes;
     if ((action.kind == ActionKind::Send || action.kind == ActionKind::Queue) && !client.empty()) {
@@ -2658,7 +2661,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     }
     if (refused.empty()) {
         if (kind == ActionKind::Stop) {
-            if (!text->empty()) {
+            if (!text->empty() && *text != kArchiveClose) {
                 return counted(action, "a stop that carried text was not applied: a stop carries none", why, client);
             }
         } else if (blankText(*text)) {
@@ -2701,13 +2704,11 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     // The person's prompt: an AI the health check shows not ready is checked again, as far as its provider
     // (ReadinessBook::prompted), never on a clock.
     if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) prompted_.insert(session.info.aiName);
-    // Stay stopped (stopped(); models/StopGrey.tla Stop, Prompt): the person's stop (Command-Escape, /stop, the stop an
-    // archive sends first) stops the AI; the person's own prompt, and only that, ends its stop, before it goes to the
-    // driver, so that it opens the turn. A goal's reminder is no prompt of the person's.
-    if (kind == ActionKind::Stop) {
-        lastStop_[client] = LastStop{action.num, action.session, stopped(ai)};
-        setStopped(ai, true, client.empty() ? "a stop-turn" : "the person's stop");
-    } else if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) {
+    // Stay stopped (stopped(); models/StopGrey.tla BlankSlate, Prompt): the person's stop is the blank slate (apply),
+    // which stops the AI; a session's own stop here (an archive's, or a merge's summary pass) stops no AI. The
+    // person's own prompt, and only that, ends its stop, before it goes to the driver, so that it opens the turn. A
+    // goal's reminder is no prompt of the person's.
+    if (kind != ActionKind::Stop && !goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) {
         setStopped(ai, false, "the person's prompt");
     }
     std::vector<SessionChange> changes;
