@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -115,9 +116,21 @@ struct SessionSnapshot {
 enum class SessionActivity { Working, Busy, Idle, Down };
 
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
+class TurnStreamRedactor {
+public:
+    virtual ~TurnStreamRedactor() = default;
+    virtual std::string feed(std::string_view chunk) = 0;
+    virtual std::string finish() = 0;
+};
+
+using TurnRedactorFactory = std::function<std::unique_ptr<TurnStreamRedactor>()>;
+
 class DriverSessionManager {
 public:
     static inline constexpr std::string_view kSessionKind = "driver_session";
+
+    ~DriverSessionManager();
+    void set_turn_redactor_factory(TurnRedactorFactory factory);
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
@@ -217,6 +230,7 @@ private:
         SessionSnapshot snap;
         std::unique_ptr<ProcessHandle> proc;
         std::unique_ptr<HarnessAdapter> adapter;
+        std::unique_ptr<TurnStreamRedactor> turn_redactor;
         std::string startup_context;
         std::uint64_t next_req_id = 1;
         std::uint64_t next_steer_id = 1;
@@ -236,6 +250,7 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     void sync_steer_tracking(Runtime& rt);
+    void flush_turn_redactor(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
@@ -246,6 +261,7 @@ private:
     std::string server_home_;
     DriverFaultToggles faults_;
     std::map<std::string, Runtime> sessions_;
+    TurnRedactorFactory redactor_factory_;
     HarnessUpdaterEngine updater_;
 };
 

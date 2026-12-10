@@ -496,6 +496,17 @@ void rasterize_rendered_frame(
 // UnifiedServerEngine
 // ---------------------------------------------------------------------------
 
+
+class VaultTurnStreamRedactor final : public drivers::TurnStreamRedactor {
+public:
+    explicit VaultTurnStreamRedactor(const vault::Redactor& redactor) : stream_(redactor) {}
+    std::string feed(std::string_view chunk) override { return stream_.feed(chunk); }
+    std::string finish() override { return stream_.finish(); }
+
+private:
+    vault::StreamRedactor stream_;
+};
+
 UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
@@ -621,6 +632,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!drv_st.is_ok()) {
         return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
     }
+    drivers_->set_turn_redactor_factory(
+        [r = shared_redactor_.get()]() -> std::unique_ptr<drivers::TurnStreamRedactor> {
+            return std::make_unique<VaultTurnStreamRedactor>(*r);
+        });
 
     // A9: Durable Bus backed by A2 Store
     bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
@@ -688,6 +703,9 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (drivers_) {
+        drivers_->set_turn_redactor_factory(nullptr);
     }
     if (vault_) {
         vault_->set_secret_observer(nullptr);

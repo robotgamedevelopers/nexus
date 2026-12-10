@@ -147,6 +147,22 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
 
 } // namespace
 
+DriverSessionManager::~DriverSessionManager() {
+    for (auto& kv : sessions_) flush_turn_redactor(kv.second);
+}
+
+void DriverSessionManager::set_turn_redactor_factory(TurnRedactorFactory factory) {
+    for (auto& kv : sessions_) flush_turn_redactor(kv.second);
+    redactor_factory_ = std::move(factory);
+}
+
+void DriverSessionManager::flush_turn_redactor(Runtime& rt) {
+    if (!rt.turn_redactor) return;
+    std::string tail = rt.turn_redactor->finish();
+    if (!tail.empty()) rt.snap.growing_text += tail;
+    rt.turn_redactor.reset();
+}
+
 DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid,
                                            std::string server_home, DriverFaultToggles faults)
     : store_(store),
@@ -502,6 +518,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.open_turn_is_wake = is_wake;
     rt.snap.turn_errored = false;
     rt.snap.turn_answered = false;
+    flush_turn_redactor(rt);
+    if (redactor_factory_) rt.turn_redactor = redactor_factory_();
     rt.snap.growing_continuing = false;
     rt.snap.pending_steers.clear();
     rt.snap.in_flight_steers.clear();
@@ -756,6 +774,7 @@ void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms,
 }
 
 void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
+    if (!cut) flush_turn_redactor(rt);
     const auto is_ascii_space = [](char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r';
     };
@@ -788,7 +807,13 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (rt.snap.open_turn != 0 && !tx->delta.empty() && !rt.snap.turn_errored) {
             mark_turn_answered(rt, now_ms);
         }
-        rt.snap.growing_text += tx->delta;
+        if (rt.turn_redactor || redactor_factory_) {
+            if (!rt.turn_redactor) rt.turn_redactor = redactor_factory_();
+            const std::string scrubbed = rt.turn_redactor->feed(tx->delta);
+            if (!scrubbed.empty()) rt.snap.growing_text += scrubbed;
+        } else {
+            rt.snap.growing_text += tx->delta;
+        }
         return Status::ok();
     }
     if (std::get_if<proto::TextEnd>(&msg) != nullptr) {
@@ -1044,6 +1069,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
 }
 
 void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    seal_growing_internal(rt, false);
     rt.snap.driver_alive = false;
     rt.snap.durable_live = false;
     rt.snap.open_turn = 0;
