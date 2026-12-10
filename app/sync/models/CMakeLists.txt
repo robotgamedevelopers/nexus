@@ -49,6 +49,8 @@ app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
 # (wire 2, and wire 1 with dedup-only transactions in the store) converge.
 app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
 app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
+# The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
+app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
 app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
 app_sync_tlc(app_sync_tlc_live_cmd_full AppSync AppSyncLiveCmdFull.cfg pass)
 set_property(TEST app_sync_tlc_model_full app_sync_tlc_live_cmd_full APPEND PROPERTY LABELS nightly)
@@ -70,6 +72,7 @@ app_sync_tlc(app_sync_tlc_drop_when_full AppSync witnesses/WAppSyncDropWhenFull.
 app_sync_tlc(app_sync_tlc_hello_seen_before_reply AppSync witnesses/WAppSyncHelloSeenBeforeReply.cfg invariant PROPERTY AckHasOutcome)
 app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRead.cfg liveness PROPERTY CmdsAnswered)
 app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
+app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)

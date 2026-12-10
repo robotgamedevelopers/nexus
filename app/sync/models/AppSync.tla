@@ -46,6 +46,7 @@ CONSTANTS
           \* | "versionmismatch" | "restart-adopts-claim" | "split-commit" | "accept-foreign-hello"
           \* | "hello-claims-pending" | "failed-keeps-seq" | "cmd-before-hello" | "erase-undrained"
           \* | "drop-when-full" | "hello-seen-before-reply" | "tick-skips-read" | "gapped-dedup"
+          \* | "no-state-gate" | "unbounded-outbox"
     , OldWindow  \* TRUE: model the wire-1 window and dedup-only transactions
     , QueueFull  \* TRUE: model the queues toward the window filling up
 
@@ -78,7 +79,7 @@ VARIABLES
     oldApplied, oldReplica,
     oldWire,         \* set of [prev, seq, k, v] batches to it; k = NoKey is an empty batch
     \* the queues toward the window (QueueFull)
-    srvOutFull,      \* full: what the server sends waits, and it reads no commands
+    outQ,            \* replies waiting in the server's outbox (the link refused them); 0 = none
     fills
 
 storeVars == <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, compacts>>
@@ -91,7 +92,10 @@ durVars == <<srvDurableLastCmd, srvOutcome, srvDrained>>
 ctlVars == <<fails, restarts, takes, clientEpoch, swaps, handover, connClient>>
 cmdVars == <<winCmdVars, wireCmdVars, srvCmdVars, durVars>>
 oldVars == <<oldApplied, oldReplica, oldWire>>
-qVars == <<srvOutFull, fills>>
+qVars == <<outQ, fills>>
+
+\* Something waits in the server's outbox: what it sends next waits too, and it reads no commands.
+srvOutFull == outQ > 0
 
 vars == <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars, qVars>>
 
@@ -141,7 +145,7 @@ TypeOK ==
     /\ clientEpoch \in Epochs
     /\ connClient \in [{1, 2} -> {0, 1}]
     /\ oldApplied \in 0..MaxTx /\ oldApplied <= srvSeq
-    /\ srvOutFull \in BOOLEAN /\ fills \in 0..1
+    /\ outQ \in Nat /\ fills \in 0..1
     /\ ~badOutOfOrder /\ ~badStaleCompacted /\ ~badUncommitted /\ ~badHandoverLoss /\ ~badVersionAccepted
 
 Init ==
@@ -162,7 +166,7 @@ Init ==
     /\ handover = [saved |-> FALSE, seq |-> 0, replica |-> InitState, pending |-> {}]
     /\ connClient = [cn \in {1, 2} |-> IF cn = 1 THEN 1 ELSE 0]
     /\ oldApplied = 0 /\ oldReplica = InitState /\ oldWire = {}
-    /\ srvOutFull = FALSE /\ fills = 0
+    /\ outQ = 0 /\ fills = 0
 
 ----------------------------------------------------------------------------
 \* Store and stream
@@ -527,6 +531,9 @@ OldApplyDelta ==
 ----------------------------------------------------------------------------
 \* The queues toward the window (QueueFull).
 
+\* ServerOptions::max_outbox_bytes, in replies: past it the server drops the link.
+OutCap == 2
+
 \* The server reads no commands: it is stopped at one it cannot hold before the hello, or its
 \* queues toward the window are full (acks would have nowhere to go).
 Stalled ==
@@ -536,7 +543,7 @@ CmdSendBlocked == cmdWire # {} /\ (srvOutFull \/ Stalled)
 
 FillOut ==
     /\ QueueFull /\ fills < 1 /\ ~srvOutFull
-    /\ srvOutFull' = TRUE /\ fills' = fills + 1
+    /\ outQ' = 1 /\ fills' = fills + 1
     /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars>>
 
 \* WindowSync::tick reads what the server sent. Bug "tick-skips-read" (the tick before): not while
@@ -544,16 +551,34 @@ FillOut ==
 WindowDrain ==
     /\ srvOutFull
     /\ Bug = "tick-skips-read" => ~CmdSendBlocked
-    /\ srvOutFull' = FALSE
+    /\ outQ' = outQ - 1
     /\ UNCHANGED <<storeVars, streamVars, badVars, cmdVars, ctlVars, oldVars, fills>>
 
 ----------------------------------------------------------------------------
 \* The actions with the new variables: a new link (drop, restart, take, window restart) starts
 \* with empty queues; the server reads no commands while its queues toward the window are full.
 Keep == UNCHANGED <<oldVars, qVars>>
-NewLink == srvOutFull' = FALSE /\ UNCHANGED <<oldVars, fills>>
+NewLink == outQ' = 0 /\ UNCHANGED <<oldVars, fills>>
 SExec == ServerExecCmd /\ ~srvOutFull /\ Keep
-SHello == ServerRecvHello /\ Keep
+\* A peer on the link may ask again for a snapshot at any time (a resync request, or a hello that
+\* claims nothing new, which costs the server as much): a window after a refused reply, or a buggy
+\* or hostile one. It repeats the claim the server holds, so only the outbox sees it.
+PeerHello ==
+    /\ QueueFull /\ helloWire = -1 /\ ~winNeedsHello /\ srvKnown = "hello"
+    /\ helloWire' = srvDrained[clientEpoch]
+    /\ UNCHANGED <<winCmdVars, cmdWire, ackWire, srvCmdVars, durVars, storeVars, streamVars, badVars,
+                   ctlVars, oldVars, qVars>>
+\* ServerSync reads sync.state (hellos, resync requests) only while none of its frames wait in the
+\* outbox, as it reads sync.cmd only while no acks wait; so a peer's hellos cannot pile snapshot on
+\* snapshot. Past max_outbox_bytes the link is dropped. Bugs: "no-state-gate" reads sync.state
+\* anyway (the cap still bounds the outbox); "unbounded-outbox" has neither gate nor cap; and
+\* "hello-seen-before-reply", the code before the outbox, had no gate either.
+SHello ==
+    \/ outQ = 0 /\ ServerRecvHello /\ Keep
+    \/ /\ outQ > 0 /\ Bug \in {"no-state-gate", "unbounded-outbox", "hello-seen-before-reply"}
+       /\ IF outQ + 1 > OutCap /\ Bug # "unbounded-outbox"
+          THEN LinkDrop /\ NewLink
+          ELSE ServerRecvHello /\ outQ' = outQ + 1 /\ UNCHANGED <<oldVars, fills>>
 WFlush == WindowFlush /\ Keep
 WAck == WindowRecvAck /\ Keep
 WHello == WindowSendHello /\ Keep
@@ -566,7 +591,7 @@ Next ==
     \/ ((StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore) /\ Keep)
     \/ (CommitDedupTx /\ Keep)
     \/ WDelta \/ SCatch \/ WSnap
-    \/ WHello \/ (WindowSendCmd /\ Keep) \/ WFlush \/ WAck
+    \/ WHello \/ (WindowSendCmd /\ Keep) \/ WFlush \/ WAck \/ PeerHello
     \/ SHello \/ SExec
     \/ ((SessionTaken \/ ServerRestart \/ WindowRestart) /\ NewLink) \/ Drop
     \/ ((EvictRecord \/ SwapHandover \/ IncompatiblePeer) /\ Keep)
@@ -600,6 +625,8 @@ NoCmdWedge ==
 NoCmdLost ==
     \A c \in winPendingCmds \ winUnsent :
         c \in cmdWire \/ c \in srvHeld \/ \E a \in ackWire : a.c = c
+\* The server's outbox stays within its cap.
+OutboxBounded == outQ <= OutCap
 HandoverIntegrity == ~badHandoverLoss
 OnlyCommittedSynced == ~badUncommitted
 VersionGate == ~badVersionAccepted
