@@ -453,16 +453,19 @@ _HELP_SECTIONS = [
 # and Tabs; Conversation and Model and account. The rows a fork may list back (help.unlisted) keep a place in the group
 # they belong to. With the help key gone (2026-12-05), Essentials' "show help" is /help's row, which keeps the owner's
 # "hotkey and ESC and show help" and the three columns' balance (help_overlay_unit popupOverADimmedWindow).
+# quote_click sits with hide_mode (Glenn, 2026-12-02: double-click and Command-H are the output window).
+# The Reopen terminal row left the Tabs column more than two rows taller than the first otherwise.
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "/help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "quote_click",
+               "account_switch", "account_shortcut",
                "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
                "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
-     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
+     "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "select_edge", "word_move",
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",

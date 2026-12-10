@@ -1115,9 +1115,9 @@ void shippedEssentialsAndNoReload() {
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "/help"}},
-        {"AI", {"model", "effort", "/update", "stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
+        {"AI", {"model", "effort", "/update", "stop", "prompt_history", "hide_mode", "quote_click", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
-        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
+        {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft"}},
         // /new and /terminal after the keys they type (Glenn, 2026-12-08).
         {"Tabs", {"tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
                   "/terminal", "tab_close", "terminal_reopen", "tab_move"}},
