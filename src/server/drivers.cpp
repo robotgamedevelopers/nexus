@@ -1406,7 +1406,7 @@ std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::si
     auto it = slots_.find(id);
     if (it == slots_.end()) {
         log(id, "blank slate: no driver runs; " + std::to_string(queued) + " queued prompt(s) dropped" +
-            (clearGoal.empty() ? std::string() : "; its harness's goal is cleared first when a driver next starts"));
+            (clearGoal.empty() ? std::string() : "; its harness's goal is cleared before the person's next prompt"));
         pendingSup_.reset();
         pendingOut_ = Output{};
         std::vector<sync::SessionChange> changes(queued, sync::takeQueued());
@@ -1415,7 +1415,7 @@ std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::si
         if (!clearGoal.empty()) {
             for (auto& pos : after.waitingGoals) ++pos;
             if (sessionHarness(id) == "codex") after.waitingGoals.insert(after.waitingGoals.begin(), 0);
-            after.waiting.insert(after.waiting.begin(), clearGoal);
+            after.waiting.insert(after.waiting.begin(), std::string(kPendingGoalClear) + clearGoal);
         }
         if (!(after == state)) changes.push_back({nullptr, {}, std::move(after)});
         return changes;
@@ -1431,7 +1431,8 @@ std::vector<sync::SessionChange> Drivers::blankSlate(sync::SessionId id, std::si
          : before == Phase::Stopping ? "turn " + std::to_string(turn) + " is already being stopped"
          : pendingOut_.commands.empty() ? "no turn running" : "the work outliving the last turn is being stopped") +
         "; " + std::to_string(pendingOut_.taken) + " queued prompt(s) dropped" +
-        (clearGoal.empty() ? std::string() : "; its harness's goal is cleared (" + clearGoal + ")"));
+        (clearGoal.empty() ? std::string() : "; its harness's goal is cleared (" + clearGoal +
+                                             ") before the person's next prompt"));
     return changes(pendingOut_, *pendingSup_, 0, id);
 }
 

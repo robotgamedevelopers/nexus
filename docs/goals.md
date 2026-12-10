@@ -4,11 +4,13 @@ Type `/goal <objective>` in the AI’s tab to set a goal for that session. Use `
 
 Claude, Codex and Grok manage goals in the harness. For a session using text reminders, nexus sends the objective immediately and repeats it every five minutes. A replacement objective resets that interval. Command–Delete clears the goal along with the composer and held message.
 
-The person's stop (Command–Escape, `/stop`, `/stop all`, the last tab closed) stops the goal too (Glenn, 2026-12-10:
-"It means stop everything. The only thing not done is clearing the context."): a goal is standing work that keeps the
-AI going. Nexus shows none and sends no reminder; a native goal is cleared in the harness by its own `/goal clear`
-(Codex's marked as a goal command, Claude's and Grok's as the typed prompt), sent once the stopped turn is done and
-before the driver is ended, or first when a driver next starts if none ran. The transcript keeps the record that a
+The person's stop (Command–Escape, `/stop`, `/stop all`, the last tab closed) stops the goal too (Glenn, 2026-12-10: "It
+means stop everything. The only thing not done is clearing the context."): a goal is standing work that keeps the AI
+going. Nexus shows none and sends no reminder; a native goal is cleared in the harness by its own `/goal clear` (Codex's
+marked as a goal command, Claude's and Grok's as the typed prompt), recorded by the stop and sent right before the
+person's next prompt, as its own command, once the AI is no longer stopped: never while it is stopped (no turn opens for
+it, and the pip goes grey), never ahead of another AI's message or a wake; what the harness says of it is no reply, and
+a restart keeps it pending (`kPendingGoalClear`; the coordinator, 2026-12-10). The transcript keeps the record that a
 goal was set, and the person can set it again (docs/coming-back.md, "The blank slate").
 
 ## Per harness

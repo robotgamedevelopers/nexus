@@ -98,20 +98,25 @@ with that process, so the stop ends the session's driver at its first idle point
 at once when idle, else at the stopped turn's done), its leftover process groups with it, and the next prompt starts a
 fresh one with `--resume` of the same harness session, so the context survives
 (`supervisor_unit_blank_slate_ends_the_harness`, `ais_functional_stop`; models/StopGrey.tla `htimer`, witness
-`WStopGreyHarnessTimerFires`). What would outlive the process is refused before it is made: Claude Code's durable crons
-(`CronCreate` with `durable: true`, kept in the project's `.claude/scheduled_tasks.json`) and `RemoteTrigger` (run on
-Anthropic's side), by the Claude driver's hook (`drivers/claude/src/later-work.ts`); a session cron or nexus's own
-timers do the same work and the stop clears them. A goal is stopped too (Glenn, 2026-12-10: "It means stop everything.
-The only thing not done is clearing the context."): it is standing work that keeps the AI going. Nexus shows no goal and
-sends no reminder, and a native one is cleared in the harness by its own `/goal clear` (Codex's marked as a goal
-command, Claude's and Grok's as the typed prompt), sent once the stopped turn is done and before the driver is ended, or
-first when a driver next starts if none ran. The transcript keeps the record that a goal was set; the person can set it
-again (`Hub::blankSlate`, `Supervisor::blankSlate`; `supervisor_unit_blank_slate_clears_the_goal`, `server_unit_notes`
-`stopClearsTheGoal`). `/close all` stops each busy session with the blank slate's per-session stop
-(`Hub::blankSession`), its queue dropped (the coordinator, 2026-12-10, under Glenn's "...or I go /stop all, I expect the
-same blank slate after all tabs are closed"; this supersedes #1293's "its queue kept"), and archives it at once, its
-background programs ending with it and nothing carried to the ledger, but leaves the AI itself as it was, as
-docs/merge.md says (models/StopGrey.tla `BlankSlateEmpty`, `BlankSlateGoesGrey`; models/TurnStop.tla `StopClearsQueue`).
+`WStopGreyHarnessTimerFires`). The restart keeps nexus's transcript and the harness's session id (`--resume`); whether
+each harness reloads its full history or a compacted one, and what happens when the id is lost (a new session, which the
+driver reports), is per harness and is checked only through fakes (Johnny's review of #1301). What would outlive the
+process is refused before it is made: Claude Code's durable crons (`CronCreate` with `durable: true`, kept in the
+project's `.claude/scheduled_tasks.json`) and `RemoteTrigger` (run on Anthropic's side), by the Claude driver's hook
+(`drivers/claude/src/later-work.ts`); a session cron or nexus's own timers do the same work and the stop clears them. A
+goal is stopped too (Glenn, 2026-12-10: "It means stop everything. The only thing not done is clearing the context."):
+it is standing work that keeps the AI going. Nexus shows no goal and sends no reminder, and a native one is cleared in
+the harness by its own `/goal clear` (Codex's marked as a goal command, Claude's and Grok's as the typed prompt),
+recorded by the stop and sent right before the person's next prompt, as its own command, once the AI is no longer
+stopped: never while it is stopped (no turn opens for it, and the pip goes grey), never ahead of another AI's message or
+a wake; what the harness says of it is no reply, and a restart keeps it pending (`kPendingGoalClear`; the coordinator,
+2026-12-10). The transcript keeps the record that a goal was set; the person can set it again (`Hub::blankSlate`,
+`Supervisor::blankSlate`; `supervisor_unit_blank_slate_clears_the_goal`, `server_unit_notes` `stopClearsTheGoal`).
+`/close all` stops each busy session with the blank slate's per-session stop (`Hub::blankSession`), its queue dropped
+(the coordinator, 2026-12-10, under Glenn's "...or I go /stop all, I expect the same blank slate after all tabs are
+closed"; this supersedes #1293's "its queue kept"), and archives it at once, its background programs ending with it and
+nothing carried to the ledger, but leaves the AI itself as it was, as docs/merge.md says (models/StopGrey.tla
+`BlankSlateEmpty`, `BlankSlateGoesGrey`; models/TurnStop.tla `StopClearsQueue`).
 
 ### Stay stopped
 

@@ -3944,10 +3944,11 @@ void testPersonLeadsAfterStop() {
     }
 }
 
-// The stop clears a native goal in the harness (the coordinator's ruling; Glenn: "It means stop everything."): the
-// blank slate given the harness's clear command sends it as a goal command of its own once the stopped turn is done,
-// while the AI is stopped, and ends the driver only after it; with no driver running, the clear goes first when the
-// next one starts, ahead of the person's prompt.
+// The stop clears a native goal in the harness, and opens no turn for it (the coordinator's ruling of 2026-12-10,
+// against Glenn's "It means stop everything." and stay-stopped): the stop only records the clear, first in what waits,
+// where it survives a restart. It goes to the harness right before the person's next prompt, as its own command, with
+// nothing put before it (marked as a goal command for Codex, the typed /goal clear for Claude and Grok), and what the
+// harness says of it is not a reply. It never goes while the AI is stopped, nor ahead of another AI's message or a wake.
 void testBlankSlateClearsTheGoal() {
     bool stopped = false;
     Config c = config();
@@ -3959,35 +3960,64 @@ void testBlankSlateClearsTheGoal() {
             if (const auto* send = std::get_if<driver::Send>(&m)) out.emplace_back(send->prompt, send->goalCommand);
         return out;
     };
-    // A driver running.
-    {
+    const auto replies = [](const Output& o) {
+        std::size_t n = 0;
+        for (const Effect& e : o.effects) n += e.what == What::Reply ? 1 : 0;
+        return n;
+    };
+    const std::string note = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    for (const bool codex : {false, true}) {
+        // A turn open at the stop: no turn opens for the clear, the driver ends at idle, the pip goes grey.
+        stopped = false;
         Output o;
         Supervisor s(c, {}, kStart, &o);
         s.prompt("go", kStart);
         s.message(Hello{1, "h"}, kStart + 1);
         stopped = true;
-        s.blankSlate(kStart + 2, "/goal clear", true);      // Codex's: marked
+        o = s.blankSlate(kStart + 2, "/goal clear", codex);
+        CHECK(sent(o).empty());
         o = s.message(Done{1, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
-        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", true}}));
-        CHECK(!ended(s, o));
-        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
-        CHECK(ended(s, o));
-        CHECK(s.state().waiting.empty());
-    }
-    // No driver running: the clear waits, and goes first once the person's prompt starts one.
-    {
+        CHECK(sent(o).empty() && ended(s, o));
+        s.exited("exited with status 0", kStart + 4);
+        o = s.tick(kStart + 5);
+        CHECK(o.commands.empty() && s.state().openTurn == 0);
+        CHECK(s.shownActivity() == sync::Activity::Idle);
+        // Another AI's message after the stop, once the stop has ended elsewhere: it goes, the clear does not.
+        s.bus(note, kStart + 6);
         stopped = false;
+        o = s.stoppedSeen(kStart + 7);
+        if (s.phase() == Phase::Starting) o = s.message(Hello{1, "h"}, kStart + 8);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{note, false}}));
+        o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 9);
+        CHECK(sent(o).empty());
+        // The person's next prompt: the clear first, its words not a reply, then the prompt.
+        o = s.prompt("next", kStart + 10);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", codex}}));
+        o = s.message(Text{3, "Goal cleared."}, kStart + 11);
+        o = s.message(TextEnd{3}, kStart + 11);
+        CHECK(replies(o) == 0);
+        o = s.message(Done{3, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 12);
+        CHECK(replies(o) == 0);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"next", false}}));
+        o = s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 13);
+        CHECK(sent(o).empty());                                     // exactly one clear
+    }
+    // A restart between the stop and the prompt: the pending clear is in the stored state, and still goes first.
+    {
+        stopped = true;
         Output o;
         Supervisor s(c, {}, kStart, &o);
-        stopped = true;
-        o = s.blankSlate(kStart + 1, "/goal clear", true);
+        s.blankSlate(kStart + 1, "/goal clear", false);
+        const sync::DriverState stored = s.state();
+        Supervisor again(c, stored, kStart + 2, &o);
+        o = again.tick(kStart + 3);
         CHECK(o.commands.empty());
         stopped = false;
-        o = s.prompt("hello", kStart + 2);
+        o = again.prompt("hello", kStart + 4);
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
-        o = s.message(Hello{1, "h"}, kStart + 3);
-        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", true}}));
-        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 4);
+        o = again.message(Hello{1, "h"}, kStart + 5);
+        CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"/goal clear", false}}));
+        o = again.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 6);
         CHECK((sent(o) == std::vector<std::pair<std::string, bool>>{{"hello", false}}));
     }
 }

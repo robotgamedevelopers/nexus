@@ -2600,10 +2600,10 @@ void selfWakeFromTheStoppedTurnIsCancelled() {
     fs::remove_all(root);
 }
 
-// A native goal is cleared by the stop (the coordinator's ruling, against Glenn's "It means stop everything. The only
-// thing not done is clearing the context."): it is standing work that keeps the AI going. The harness is told to clear
-// it (its own /goal clear, as a goal command, before the stop ends the driver), and nexus shows no goal; the transcript
-// keeps the record that one was set. Nothing resumes it: the person's next prompt goes, and the harness holds none.
+// A native goal is cleared by the stop (the coordinator's ruling of 2026-12-10, against Glenn's "It means stop
+// everything. The only thing not done is clearing the context."), and no turn opens for it: nexus shows no goal at once;
+// Claude's /goal clear goes right before the person's next prompt, exactly once, and what Claude says of it is no reply.
+// A message from another AI after the stop does not take it along. The transcript keeps the record that a goal was set.
 void stopClearsTheGoal() {
     const fs::path root = fs::current_path() / "stop-clears-goal";
     fs::remove_all(root);
@@ -2618,24 +2618,29 @@ void stopClearsTheGoal() {
     CHECK(blank::stopIn(g, g.ids["ada"], "", num, &why));
     CHECK(g.hub->state().find(g.ids["ada"])->info.goal.empty());
     blank::stoppedDone(g, "ada", turn);
-    // The clear, a turn of its own, before the driver is ended: Claude's /goal clear, as the person types it (nothing
-    // before it, and unmarked: only Codex's goal commands are marked).
-    const std::string sent = g.toDriver("ada");
-    CHECK(has(sent, "\"prompt\":\"/goal clear\""));
-    CHECK(!has(sent, "\"goalCommand\":true"));
-    CHECK(g.turnOf("ada") != 0);
-    g.done("ada");
-    g.serve();
-    g.serve();
+    for (int pass = 0; pass < 3; ++pass) g.serve();
+    // No turn opened for the clear; the pip is grey.
     CHECK(g.turnOf("ada") == 0);
-    CHECK(g.hub->stopped("ada"));
-    CHECK(g.hub->state().find(g.ids["ada"])->info.goal.empty());
-    // The person's next prompt: no second clear, no goal.
+    CHECK(!has(g.toDriver("ada"), "/goal clear"));
+    CHECK(g.shown("ada") == sync::Activity::Idle);
+    // bo writes to ada: held while ada is stopped, and it takes no clear along.
+    g.prompt("bo", "tell ada");
+    CHECK(has(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"), "nx-"));
+    g.done("bo");
+    CHECK(!has(g.toDriver("ada"), "/goal clear"));
+    // The person's next prompt: the clear first, once, then their words; Claude's answer to it is no reply.
     const std::size_t before = g.toDriver("ada").size();
     g.prompt("ada", "something else");
-    const std::string after = g.toDriver("ada").substr(before);
-    CHECK(has(after, "something else") && !has(after, "/goal"));
+    CHECK(has(g.toDriver("ada").substr(before), "\"prompt\":\"/goal clear\""));
+    g.says("ada", driver::Text{g.turnOf("ada"), "Goal cleared."});
+    g.says("ada", driver::TextEnd{g.turnOf("ada")});
     g.done("ada");
+    g.opened("ada");
+    const std::string after = g.toDriver("ada").substr(before);
+    CHECK(count(after, "/goal clear") == 1);
+    CHECK(has(after, "something else") && after.find("/goal clear") < after.find("something else"));
+    for (const auto& e : g.hub->state().find(g.ids["ada"])->entries) CHECK(e->text != "Goal cleared.");
+    if (g.turnOf("ada") != 0) g.done("ada");
     fs::remove_all(root);
 }
 
