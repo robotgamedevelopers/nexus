@@ -77,6 +77,29 @@ if(NEXUS_EMBED_WALL_TESTS)
              COMMAND embed_wall_functional probe $<TARGET_FILE:embed_wall_probe> $<TARGET_FILE:nexus-embed-wall-exec>)
     set_tests_properties(embed_wall_proxy embed_wall_refusal_probe PROPERTIES LABELS functional TIMEOUT 120)
 
+    # Through the seam: part A's libnexus with this wall as its launch hook, on part A's fake harness.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../embed/CMakeLists.txt)
+        if(NOT TARGET nexus_static)
+            set(NEXUS_EMBED_TESTS ON CACHE BOOL "" FORCE)
+            set(NEXUS_EMBED_MODELS OFF CACHE BOOL "" FORCE)
+            add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../embed ${CMAKE_CURRENT_BINARY_DIR}/app_embed)
+        endif()
+        add_library(nexus_embed_wall_hook STATIC hook.h hook.cpp)
+        target_include_directories(nexus_embed_wall_hook PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+                                                             ${CMAKE_CURRENT_SOURCE_DIR}/../embed/include)
+        target_link_libraries(nexus_embed_wall_hook PUBLIC nexus_app_embed_wall)
+        target_compile_options(nexus_embed_wall_hook PRIVATE ${embed_wall_warnings})
+
+        add_executable(embed_wall_hook_e2e tests/hook_e2e.cpp tests/support.cpp)
+        target_link_libraries(embed_wall_hook_e2e PRIVATE nexus_embed_wall_hook nexus_static)
+        target_compile_options(embed_wall_hook_e2e PRIVATE ${embed_wall_warnings})
+        target_include_directories(embed_wall_hook_e2e PRIVATE ${embed_wall_test_includes})
+        add_dependencies(embed_wall_hook_e2e embed_fake_harness nexus-embed-wall-exec)
+        add_test(NAME embed_wall_hook_e2e
+                 COMMAND embed_wall_hook_e2e $<TARGET_FILE:embed_fake_harness> $<TARGET_FILE:nexus-embed-wall-exec>)
+        set_tests_properties(embed_wall_hook_e2e PROPERTIES LABELS functional TIMEOUT 300)
+    endif()
+
     # By hand or nightly: a real harness and model under the wall (see tests/model_run.cpp).
     add_executable(embed_wall_model_run tests/model_run.cpp tests/support.cpp)
     target_link_libraries(embed_wall_model_run PRIVATE nexus_app_embed_wall)

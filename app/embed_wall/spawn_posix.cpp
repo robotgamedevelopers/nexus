@@ -224,14 +224,23 @@ Status check_request(const WallConfig& cfg, const std::vector<std::string>& argv
     if (resolved_cwd.empty() || !plan::under(resolved_cwd, paths.session_dir)) {
         return Status::refused("cwd_outside_session", "the working directory must be inside the session directory");
     }
-    // The secret floor: no token (or other secret the vault's detector knows) in argv or env.
+    // The secret floor: no token (or other secret the vault's detector knows) in argv or in any env value. Env names
+    // are not scanned: app/wall's EnvArgvGuard also matches the whole NAME=value, so a variable named npm_config_cache
+    // (which app/drivers sets) reads as an npm token there.
     wall::LiteralSecretDetector detector(cfg.secret_literals, true);
-    std::vector<wall::SecretFinding> findings;
-    if (!wall::EnvArgvGuard::check(argv, env, detector, findings)) {
-        std::string where;
-        for (const auto& f : findings) where += (where.empty() ? "" : ", ") + f.location;
-        return Status::refused("secret_in_launch", "refused to spawn: a secret is in " + where);
+    std::string where;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        std::string reason;
+        if (detector.contains_secret(argv[i], reason)) where += (where.empty() ? "" : ", ") + ("argv[" + std::to_string(i) + "]");
     }
+    for (const std::string& e : env) {
+        const std::size_t eq = e.find('=');
+        std::string reason;
+        if (eq != std::string::npos && detector.contains_secret(e.substr(eq + 1), reason)) {
+            where += (where.empty() ? "" : ", ") + ("env:" + e.substr(0, eq));
+        }
+    }
+    if (!where.empty()) return Status::refused("secret_in_launch", "refused to spawn: a secret is in " + where);
     for (const std::string& e : env) {
         if (e.find('=') == std::string::npos) return Status::refused("bad_env", "env entry without '='");
     }
