@@ -302,6 +302,8 @@ private:
     void upsert_wake_unlocked(const WakeRecord& w);
     void upsert_own_unlocked(const OwnershipRecord& o);
     void upsert_ssh_unlocked(const SshJobRecord& j);
+    // The lowest open session of `ai`, or 0 when it has none: who becomes primary when the primary closes.
+    std::uint64_t pick_primary_unlocked(const std::string& ai) const;
 
     store::Store& store_;
     mutable std::mutex mu_;

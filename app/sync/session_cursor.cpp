@@ -209,7 +209,8 @@ std::uint64_t wake_session(std::uint64_t primary_session,
                            std::uint64_t target_session,
                            const std::set<std::uint64_t>& open_sessions) noexcept {
     if (target_session != 0 && open_sessions.count(target_session) > 0) return target_session;
-    return primary_session;
+    // Never a closed session: a primary that is not open (closed, or a stale record) wakes nothing.
+    return open_sessions.count(primary_session) > 0 ? primary_session : 0;
 }
 
 bool has_active_trying(const SessionActivityInputs& in) noexcept {
@@ -648,6 +649,20 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
         (void)sid;
         apply_credits_book_unlocked(sess);
     }
+    // A primary record naming a session with no record (closed before close_session re-picked) is re-picked.
+    for (auto pit = ledger_.primary_sessions.begin(); pit != ledger_.primary_sessions.end();) {
+        if (ledger_.open_sessions.count(pit->second) > 0) {
+            ++pit;
+            continue;
+        }
+        const std::uint64_t repick = pick_primary_unlocked(pit->first);
+        if (repick != 0) {
+            pit->second = repick;
+            ++pit;
+        } else {
+            pit = ledger_.primary_sessions.erase(pit);
+        }
+    }
     ledger_.eager_notes_loaded = true;
 
     if ((reset_ephemeral || !ledger_.credits_book.empty()) && !sessions_.empty()) {
@@ -698,6 +713,13 @@ Status SessionCursorEngine::register_session(const std::string& ai, std::uint64_
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
+std::uint64_t SessionCursorEngine::pick_primary_unlocked(const std::string& ai) const {
+    for (const auto& [sid, sess] : sessions_) {
+        if (sess.ai == ai && ledger_.open_sessions.count(sid) > 0) return sid; // sessions_ is ordered by id
+    }
+    return 0;
+}
+
 Status SessionCursorEngine::close_session(std::uint64_t session_id) {
     std::lock_guard<std::mutex> g(mu_);
     auto it = sessions_.find(session_id);
@@ -706,8 +728,31 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
     sessions_.erase(it);
     agents_.erase(session_id);
     ledger_.open_sessions.erase(session_id);
+    // The primary never names a closed session: re-pick the AI's lowest open session, or none.
+    bool primary_moved = false;
+    std::uint64_t new_primary = 0;
+    if (auto pit = ledger_.primary_sessions.find(ai); pit != ledger_.primary_sessions.end() && pit->second == session_id) {
+        primary_moved = true;
+        new_primary = pick_primary_unlocked(ai);
+        if (new_primary != 0) {
+            pit->second = new_primary;
+        } else {
+            ledger_.primary_sessions.erase(pit);
+        }
+    }
 
     auto st = store_.transact([&](store::Transaction& tx) {
+        if (primary_moved) {
+            if (new_primary != 0) {
+                store::Writer pw;
+                pw.u64(new_primary);
+                auto ps = tx.put(kKindSessionWaits, primary_key(ai), pw.take());
+                if (!ps.is_ok()) return ps;
+            } else {
+                auto pe = tx.erase(kKindSessionWaits, primary_key(ai));
+                if (!pe.is_ok()) return pe;
+            }
+        }
         auto ds = tx.erase(kKindSessionWaits, session_key(session_id));
         if (!ds.is_ok()) return ds;
         auto dc = tx.erase(kKindSessionCursor, std::to_string(session_id));
