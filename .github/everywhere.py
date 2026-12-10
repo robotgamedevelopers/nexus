@@ -7,7 +7,8 @@ own and was red, or when NEEDS is missing or unreadable. A leg that did not fini
 leaves the check NOT VERIFIED: its title carries a marker, its warnings and summary name each such leg, it is to be
 run again, and it is never read as red and never as passed. The causes:
   passed                               finished on its own and green
-  failed                               finished on its own and red: the only red
+  failed                               finished on its own and red: the only red; also a leg cancelled or timed out
+                                       after one of its steps had already finished red (failed (step "X"; then ...))
   timed out (limit 2m)                 stopped at its timeout-minutes
   did not run (no runner)              cancelled before any runner took it (a runner lost, or none free)
   did not run (cancelled before start) a runner took it, but it was cancelled before its first step
@@ -69,6 +70,15 @@ def _seconds(start, end):
         return None
 
 
+def red_step(job):
+    """The name of the first step that finished on its own and red, or None. A killed job's steps report success or
+    cancelled, never failure, so a failed step is a verdict the code earned before the cancel."""
+    for step in job.get("steps") or []:
+        if step.get("conclusion") == "failure":
+            return step.get("name") or f"step {step.get('number', '?')}"
+    return None
+
+
 def classify_leg(job, limit, limit_s):
     """A job from the API as (label, kind, group)."""
     status, conclusion = job.get("status"), job.get("conclusion")
@@ -78,6 +88,14 @@ def classify_leg(job, limit, limit_s):
         return PASSED, PASSED, None
     if conclusion == "failure":
         return "failed", RED, None
+    if conclusion in ("cancelled", "timed_out"):
+        step = red_step(job)
+        if step is not None:  # a step finished red, then the job was stopped: red, never "timed out"
+            took = _seconds(job.get("started_at"), job.get("completed_at"))
+            at_limit = conclusion == "timed_out" or (took is not None and took >= limit_s - 5)
+            then = "then timed out" if conclusion == "timed_out" else ("then cancelled at the limit" if at_limit
+                                                                       else "then cancelled")
+            return f'failed (step "{step}"; {then})', RED, None
     if conclusion == "timed_out":
         return f"timed out (limit {limit})", UNVERIFIED, "timed out"
     if conclusion == "skipped":
@@ -190,11 +208,17 @@ def judge(own, limit, needs, legs, optional):
             row(job["name"], classify_leg(job, limit, limit_s), is_optional(job["name"], optional))
         # A needed job that did not pass must show as a leg that did not pass; a leg the list missed is named by its
         # job id, so it still counts.
+        # A needed job whose result is not verified (cancelled, skipped) is already shown by a leg that did not pass,
+        # red or not verified: a cancelled job whose step finished red is a red leg, and the marker must not name it
+        # a second time as not verified.
         legs_kinds = {r["kind"] for r in rows}
         for nid, need in sorted(needs.items()):
             cls = classify_need((need or {}).get("result"))
-            if cls[1] != PASSED and cls[1] not in legs_kinds:
-                row(f"{nid} (needed job; no leg of it listed)", cls, is_optional(nid, optional))
+            if cls[1] == PASSED or cls[1] in legs_kinds:
+                continue
+            if cls[1] == UNVERIFIED and RED in legs_kinds:
+                continue
+            row(f"{nid} (needed job; no leg of it listed)", cls, is_optional(nid, optional))
     if not needs:
         row("(no needed job)", ("missing", UNVERIFIED, "missing"), False)
     for p in optional:
