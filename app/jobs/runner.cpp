@@ -317,9 +317,48 @@ Status MemoryJobStore::upsert(const JobRecord& record) {
 // ---- JobManager ----
 
 JobManager::JobManager(core::held::Manager& held, Clock& clock, AuditLog& audit, JobStore* store,
-                       CapabilityChecker* caps, WallEnforcer* wall, EndedWorkTracker* ended_work)
+                       CapabilityChecker* caps, WallEnforcer* wall, EndedWorkTracker* ended_work,
+                       const vault::Redactor* redactor)
     : held_(held), clock_(clock), audit_(audit), store_(store != nullptr ? store : &fallback_store_),
-      caps_(caps), wall_(wall), ended_work_(ended_work) {}
+      caps_(caps), wall_(wall), ended_work_(ended_work), redactor_(redactor) {}
+
+JobManager::~JobManager() {
+    for (Entry& e : entries_) {
+        flush_redactor(e);
+    }
+}
+
+const vault::Redactor& JobManager::active_redactor() const {
+    return redactor_ != nullptr ? *redactor_ : default_redactor_;
+}
+
+void JobManager::write_redacted_bytes(Entry& e, const std::string& bytes, std::size_t stream) {
+    if (bytes.empty()) return;
+    const std::size_t slot = stream < e.stream_redactors.size() ? stream : 0;
+    if (!e.stream_redactors[slot]) {
+        e.stream_redactors[slot] = std::make_unique<vault::StreamRedactor>(active_redactor());
+    }
+    const std::string scrubbed = e.stream_redactors[slot]->feed(bytes);
+    if (scrubbed.empty()) return;
+    e.ring.append(scrubbed);
+    if (!e.record.log_file_path.empty()) {
+        std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
+        out.write(scrubbed.data(), static_cast<std::streamsize>(scrubbed.size()));
+    }
+}
+
+void JobManager::flush_redactor(Entry& e) {
+    for (auto& sr : e.stream_redactors) {
+        if (!sr) continue;
+        const std::string tail = sr->finish();
+        if (tail.empty()) continue;
+        e.ring.append(tail);
+        if (!e.record.log_file_path.empty()) {
+            std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
+            out.write(tail.data(), static_cast<std::streamsize>(tail.size()));
+        }
+    }
+}
 
 JobManager::Entry* JobManager::find(std::uint64_t id) {
     for (Entry& e : entries_) if (e.record.id == id) return &e;
@@ -385,12 +424,7 @@ void JobManager::drain_handles(Entry& e, bool final_drain) {
                                              : 0;
                 if (keep > 0) {
                     e.bytes_drained += keep;
-                    const std::string chunk(buf, keep);
-                    e.ring.append(chunk);
-                    if (!e.record.log_file_path.empty()) {
-                        std::ofstream out(e.record.log_file_path, std::ios::app | std::ios::binary);
-                        out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
-                    }
+                    write_redacted_bytes(e, std::string(buf, keep), idx);
                 }
                 if (keep < got) {
                     truncated = true;
@@ -499,7 +533,8 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return ss;
     }
 
-    Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u)};
+    Entry entry{JobRecord{}, LogRing(spec.log_capacity_bytes), {}, {},
+                spec.max_drain_bytes > 0 ? spec.max_drain_bytes : (16u * 1024u * 1024u), 0};
     entry.record.id = job_id;
     entry.record.held_id = hinfo.record.id;
     entry.record.held_token = hinfo.record.token;
@@ -518,6 +553,12 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         (void)held_.stop(hinfo.record.id, ignored);
         (void)held_.retire(hinfo.record.id);
         return ls;
+    }
+    if (entry.record.state == JobState::exited) {
+        drain_handles(entry);
+        flush_redactor(entry);
+        entry.lent_handles.clear();
+        (void)held_.retire(entry.record.held_id);
     }
     if (!(ss = store_->upsert(entry.record)).ok()) {
         ExitStatus ignored;
@@ -548,6 +589,7 @@ Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
             e->record.exit_status = hinfo.record.exit_status;
             e->record.ended_unix = clock_.now_seconds();
             drain_handles(*e);
+            flush_redactor(*e);
             e->lent_handles.clear();
             (void)held_.retire(e->record.held_id);
             Status ps = store_->upsert(e->record);
@@ -588,6 +630,7 @@ Status JobManager::cancel(std::uint64_t job_id, JobRecord& out) {
     e->record.exit_status = st;
     e->record.ended_unix = clock_.now_seconds();
     drain_handles(*e);
+    flush_redactor(*e);
     e->lent_handles.clear();
     (void)held_.retire(e->record.held_id);
     Status ps = store_->upsert(e->record);
@@ -605,7 +648,8 @@ Status JobManager::adopt_swap() {
     if (!s.ok()) return s;
     std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
-        Entry e{rec, LogRing(65536), {}, 16u * 1024u * 1024u};
+        Entry e{rec, LogRing(65536), {}, {},
+                16u * 1024u * 1024u, 0};
         if (e.record.state == JobState::running) {
             core::held::HeldInfo hi;
             Status as = held_.adopt({e.record.held_id, e.record.held_token, e.record.pid}, hi);
@@ -622,6 +666,7 @@ Status JobManager::adopt_swap() {
                 if (!ls.ok()) return ls;
                 if (e.record.state == JobState::exited) {
                     drain_handles(e);
+                    flush_redactor(e);
                     e.lent_handles.clear();
                     (void)held_.retire(e.record.held_id);
                     Status ps = store_->upsert(e.record);
@@ -650,17 +695,14 @@ Status JobManager::drain_exited_logs(std::uint64_t job_id) {
     if (e == nullptr) return Status{Code::not_found, 0, "job drain_exited_logs: not found"};
     if (e->record.state == JobState::running) return Status{Code::busy, 0, "job still running"};
     drain_handles(*e);
+    flush_redactor(*e);
     return Status{};
 }
 
-Status JobManager::append_log(std::uint64_t job_id, const std::string& bytes) {
+Status JobManager::append_log(std::uint64_t job_id, const std::string& bytes, int stream) {
     Entry* e = find(job_id);
     if (e == nullptr) return Status{Code::not_found, 0, "job append_log: not found"};
-    e->ring.append(bytes);
-    if (!e->record.log_file_path.empty() && !bytes.empty()) {
-        std::ofstream out(e->record.log_file_path, std::ios::app | std::ios::binary);
-        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    }
+    write_redacted_bytes(*e, bytes, stream > 0 ? static_cast<std::size_t>(stream) : 0u);
     return Status{};
 }
 
