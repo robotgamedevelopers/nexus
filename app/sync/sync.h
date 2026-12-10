@@ -92,6 +92,9 @@ public:
     virtual Status send(const std::string& channel, const void* data, std::size_t size) = 0;
     virtual Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) = 0;
     virtual std::uint64_t connection_id() const { return 0; }
+    // The server gives up on this link (its outbox passed ServerOptions::max_outbox_bytes): a
+    // transport that can closes it, so the window reconnects and says hello anew. why is one line.
+    virtual void drop_link(const std::string& why) { (void)why; }
 };
 
 // In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.
@@ -107,6 +110,9 @@ public:
     void inject_server_to_window(const std::string& ch, store::ByteSpan bytes);
     void inject_window_to_server(const std::string& ch, store::ByteSpan bytes);
     void drop_channel_queues(const std::string& ch);
+    // Times the server side dropped the link (drop_link), and the last reason it gave.
+    std::uint64_t links_dropped() const { std::lock_guard<std::mutex> g(mu_); return links_dropped_; }
+    std::string last_drop_reason() const { std::lock_guard<std::mutex> g(mu_); return last_drop_reason_; }
     // Test hook: while held, the server reads nothing on this window->server channel (bytes queue),
     // so a test can deliver sync.cmd before sync.state, as a real transport may.
     void hold_window_to_server(const std::string& ch, bool held) {
@@ -120,6 +126,7 @@ private:
         Endpoint(MemoryChannelPair& pair, bool to_server) : pair_(pair), server_side_(to_server) {}
         Status send(const std::string& channel, const void* data, std::size_t size) override;
         Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override;
+        void drop_link(const std::string& why) override;
     private:
         MemoryChannelPair& pair_;
         bool server_side_;
@@ -141,6 +148,8 @@ private:
     std::map<std::string, ChannelRing> w2s_;
     std::map<std::string, ChannelRing> s2w_;
     std::set<std::string> held_w2s_;
+    std::uint64_t links_dropped_ = 0;
+    std::string last_drop_reason_;
     Endpoint server_ep_{*this, true};
     Endpoint window_ep_{*this, false};
 };
@@ -203,6 +212,13 @@ struct ServerOptions {
     // server stops reading sync.cmd until the hello is in: nothing is dropped or answered early.
     std::size_t max_parked_cmds_per_client = 1024;
     std::size_t max_parked_bytes_per_client = 8u * 1024u * 1024u;
+    // Bytes the server may hold for the window in its outbox (frames the link refused), all
+    // channels together. It reads no hello or resync request while sync.state frames wait, so a
+    // slow window holds at most one snapshot (plus acks and blob chunks); a window that stops
+    // reading for good would make it grow without end, so past this the server drops the link
+    // (ChannelTransport::drop_link), forgets what it held for it, and tick returns Closed with the
+    // reason. Keep it above the largest snapshot a window may need. 0 = no cap.
+    std::size_t max_outbox_bytes = 256u * 1024u * 1024u;
     SyncObserver* observer = nullptr;
 };
 
@@ -247,6 +263,9 @@ public:
     std::uint64_t cmd_read_stalls() const;
     // Frames the link refused (its queue full) and the server kept to send on a later tick.
     std::uint64_t sends_deferred() const;
+    // Bytes waiting in the outbox now; links dropped because it passed max_outbox_bytes.
+    std::size_t outbox_bytes() const;
+    std::uint64_t links_dropped() const;
     std::uint64_t executed_cmds() const;
     std::uint64_t deduped_cmds() const;
     std::uint64_t snapshots_sent() const;
@@ -281,6 +300,7 @@ private:
     Status send_frame_unlocked(const std::string& ch, store::Bytes frame);
     void flush_outbox_unlocked();
     bool outbox_holds_unlocked(const std::string& ch) const;
+    Status drop_link_unlocked(std::size_t would_hold);
     Status handle_command(store::ByteSpan body, bool* stalled = nullptr);
     Status handle_resync(store::ByteSpan body);
     Status handle_watermark(store::ByteSpan body);
@@ -328,6 +348,8 @@ private:
     // up) and no catch-up batch is made for sync.state (tick).
     std::map<std::string, std::deque<store::Bytes>> outbox_;
     std::uint64_t sends_deferred_ = 0;
+    std::size_t outbox_bytes_ = 0;
+    std::uint64_t links_dropped_ = 0;
     std::uint64_t active_conn_id_ = 1;
     std::map<std::uint64_t, std::string> conn_to_client_;
     std::map<std::string, std::uint64_t> live_client_to_conn_;

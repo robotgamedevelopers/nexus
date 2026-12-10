@@ -98,6 +98,15 @@ void MemoryChannelPair::inject_window_to_server(const std::string& ch, store::By
     q.buf.insert(q.buf.end(), bytes.begin(), bytes.end());
 }
 
+// A dropped link loses what was in flight both ways, as a real one does.
+void MemoryChannelPair::Endpoint::drop_link(const std::string& why) {
+    std::lock_guard<std::mutex> g(pair_.mu_);
+    for (auto& [ch, q] : pair_.w2s_) q.reset_keep_cap();
+    for (auto& [ch, q] : pair_.s2w_) q.reset_keep_cap();
+    ++pair_.links_dropped_;
+    pair_.last_drop_reason_ = why;
+}
+
 void MemoryChannelPair::drop_channel_queues(const std::string& ch) {
     std::lock_guard<std::mutex> g(mu_);
     if (auto it = w2s_.find(ch); it != w2s_.end()) it->second.reset_keep_cap();

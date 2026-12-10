@@ -64,6 +64,7 @@ public:
         return inner_.receive(ch, data, cap, got);
     }
     std::uint64_t connection_id() const override { return inner_.connection_id(); }
+    void drop_link(const std::string& why) override { inner_.drop_link(why); }
 
 private:
     sync_ns::ChannelTransport& inner_;
@@ -2750,6 +2751,86 @@ void test_window_client_id_unique_by_default() {
     CHECK(w1.client_id() != w2.client_id());
 }
 
+// Round 5 review: the sync.state outbox. A peer whose sync.state the link refuses for good keeps
+// saying hello (force_resync), 25 at a time, over a 200 KB store. The server reads no hello or
+// resync request while sync.state frames wait, so it queues one snapshot, not one per hello.
+namespace r5 {
+struct StuckReader {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    sync_ns::MemoryChannelPair ch;
+    std::unique_ptr<FlakyTransport> flaky;
+    std::unique_ptr<sync_ns::ServerSync> srv;
+    explicit StuckReader(const char* name, std::size_t max_outbox_bytes) {
+        CHECK(store_ns::Store::open(fs, name, store_ns::OpenOptions{}, store).is_ok());
+        const std::string big(4096, 'r');
+        for (int i = 0; i < 50; ++i) {
+            CHECK(store->transact([&](store_ns::Transaction& tx) {
+                return tx.put("cards", "c" + std::to_string(i), bytes_of(big));
+            }).is_ok());
+        }
+        flaky = std::make_unique<FlakyTransport>(ch.server_side());
+        flaky->refuse_all[sync_ns::kChannelState] = true;
+        sync_ns::ServerOptions so;
+        so.max_outbox_bytes = max_outbox_bytes;
+        srv = std::make_unique<sync_ns::ServerSync>(*store, *flaky, so);
+        CHECK(srv->start().is_ok());
+    }
+    void hello() {
+        store_ns::Writer w;
+        w.str("stuck-reader");
+        w.u64(0);
+        w.u64(0);
+        w.u8(1);  // force_resync
+        w.u64(41);
+        ch.inject_window_to_server(sync_ns::kChannelState,
+                                   sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::WindowHello, w.out()));
+    }
+};
+}  // namespace r5
+
+void review_r5_refused_state_hellos_keep_outbox_bounded() {
+    r5::StuckReader r("r5-stuck-reader", 256u * 1024u * 1024u);
+    std::size_t first = 0;
+    for (int round = 0; round < 4; ++round) {
+        for (int i = 0; i < 25; ++i) r.hello();
+        CHECK(r.srv->tick().is_ok());
+        if (round == 0) first = r.srv->outbox_bytes();
+        CHECK(r.srv->outbox_bytes() == first);
+    }
+    CHECK(first > 200u * 1024u && first < 2u * 200u * 1024u);  // one snapshot of the 200 KB store
+    CHECK(r.srv->snapshots_sent() == 1);
+    store_ns::Bytes ho;
+    CHECK(r.srv->save_handover(ho).is_ok());
+    CHECK(ho.size() < 2u * 200u * 1024u);
+    CHECK(r.srv->links_dropped() == 0);
+    // The window reads at last: the snapshot goes out, then the 99 hellos behind it are read.
+    r.flaky->refuse_all[sync_ns::kChannelState] = false;
+    CHECK(r.srv->tick().is_ok());
+    CHECK(r.srv->outbox_bytes() == 0);
+    r.srv->stop();
+}
+
+// Past max_outbox_bytes the server drops the link with the reason, forgets what it held for it,
+// and a window on the next link gets everything.
+void review_r5_outbox_past_cap_drops_link() {
+    r5::StuckReader r("r5-outbox-cap", 64u * 1024u);
+    r.hello();
+    const sync_ns::Status st = r.srv->tick();
+    CHECK(st.code == sync_ns::Code::Closed);
+    CHECK(st.message.find("max_outbox_bytes=65536") != std::string::npos);
+    CHECK(st.message.find("dropping the link") != std::string::npos);
+    CHECK(r.srv->outbox_bytes() == 0);
+    CHECK(r.srv->links_dropped() == 1);
+    CHECK(r.ch.links_dropped() == 1 && r.ch.last_drop_reason() == st.message);
+    r.flaky->refuse_all[sync_ns::kChannelState] = false;
+    sync_ns::WindowSync win(r.ch.window_side());
+    pump(*r.srv, win);
+    for (int i = 0; i < 50; ++i) CHECK(win.get("cards", "c" + std::to_string(i)).has_value());
+    CHECK(r.srv->links_dropped() == 1);
+    r.srv->stop();
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2797,6 +2878,8 @@ int main(int argc, char** argv) {
         review_r4_hello_reply_send_fails_once();
         review_r4_window_reads_state_while_cmd_send_fails();
         review_r4_wire1_window_steps_through_dedup_only_txs();
+        review_r5_refused_state_hellos_keep_outbox_bounded();
+        review_r5_outbox_past_cap_drops_link();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

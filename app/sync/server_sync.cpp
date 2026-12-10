@@ -657,13 +657,18 @@ Status ServerSync::replay_parked_unlocked(ClientSession& client) {
 
 // Every frame the server sends comes here. A frame the link refuses (its queue full: a slow
 // window, a large snapshot) is kept and sent on a later tick, in order: nothing newer on that
-// channel goes ahead of it. So no reply is ever lost to a full queue.
+// channel goes ahead of it. So no reply is ever lost to a full queue. Past max_outbox_bytes the
+// window is not reading, and the link is dropped (drop_link_unlocked).
 Status ServerSync::send_frame_unlocked(const std::string& ch, store::Bytes frame) {
     auto& q = outbox_[ch];
     if (q.empty()) {
         if (transport_.send(ch, frame.data(), frame.size()).is_ok()) return Status::ok();
         ++sends_deferred_;
     }
+    if (opts_.max_outbox_bytes != 0 && outbox_bytes_ + frame.size() > opts_.max_outbox_bytes) {
+        return drop_link_unlocked(outbox_bytes_ + frame.size());
+    }
+    outbox_bytes_ += frame.size();
     q.push_back(std::move(frame));
     return Status::ok();
 }
@@ -672,9 +677,38 @@ void ServerSync::flush_outbox_unlocked() {
     for (auto& [ch, q] : outbox_) {
         while (!q.empty()) {
             if (!transport_.send(ch, q.front().data(), q.front().size()).is_ok()) break;
+            outbox_bytes_ -= std::min(outbox_bytes_, q.front().size());
             q.pop_front();
         }
     }
+}
+
+// The window has stopped reading: drop the link with the reason, and forget what was held for
+// it and what was half read from it (the window resends its unanswered commands and says hello
+// on the next link), and unbind its connection. Sessions, their dedup and their held commands stay. The queues and buffers
+// are emptied in place: callers up the stack may hold references to them.
+Status ServerSync::drop_link_unlocked(std::size_t would_hold) {
+    char why[200];
+    std::snprintf(why, sizeof why,
+                  "sync outbox would hold %zu bytes, past max_outbox_bytes=%zu: the window is not reading; "
+                  "dropping the link",
+                  would_hold, opts_.max_outbox_bytes);
+    for (auto& [ch, q] : outbox_) q.clear();
+    outbox_bytes_ = 0;
+    for (auto& [ch, fb] : rx_frames_) fb.buf.clear();
+    stalled_cmd_.reset();
+    // The connection is gone with the link: the next one may bind whichever client_id it carries.
+    const std::uint64_t conn_id = (transport_.connection_id() != 0) ? transport_.connection_id() : active_conn_id_;
+    if (auto it = conn_to_client_.find(conn_id); it != conn_to_client_.end()) {
+        if (auto lit = live_client_to_conn_.find(it->second); lit != live_client_to_conn_.end() && lit->second == conn_id) {
+            live_client_to_conn_.erase(lit);
+        }
+        conn_to_client_.erase(it);
+    }
+    ++links_dropped_;
+    std::fprintf(stderr, "nexus sync: %s\n", why);
+    transport_.drop_link(why);
+    return Status::make(Code::Closed, why);
 }
 
 bool ServerSync::outbox_holds_unlocked(const std::string& ch) const {
@@ -894,8 +928,11 @@ Status ServerSync::pump_channel(const std::string& ch) {
     std::uint8_t scratch[kRxScratchBytes];
     auto& fb = rx_frames_[ch].buf;
     const bool is_cmd = ch == kChannelCmd;
-    // While acks wait in the outbox, read no more commands: their acks would only pile up.
+    // While acks wait in the outbox, read no more commands: their acks would only pile up. Nor,
+    // while sync.state frames wait, any hello or resync request: each would queue another
+    // snapshot behind the one the window has not read.
     if (is_cmd && outbox_holds_unlocked(kChannelCmd)) return Status::ok();
+    if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) return Status::ok();
     if (is_cmd && stalled_cmd_.has_value()) {
         // sync.cmd stopped at a command its client could not hold; try it again (its hello may be in).
         store::Bytes body = std::move(*stalled_cmd_);
@@ -923,6 +960,8 @@ Status ServerSync::pump_channel(const std::string& ch) {
     }
 
     for (;;) {
+        // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
+        if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
         wire::FrameHeader hdr;
         store::Bytes body;
         bool got_frame = false;
@@ -1169,6 +1208,10 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
     stalled_cmd_ = std::move(restored_stalled);
     rx_frames_ = std::move(restored_rx);
     outbox_ = std::move(restored_outbox);
+    outbox_bytes_ = 0;
+    for (const auto& [ch, q] : outbox_) {
+        for (const auto& f : q) outbox_bytes_ += f.size();
+    }
     return Status::ok();
 }
 
@@ -1188,6 +1231,8 @@ std::uint64_t ServerSync::dedup_cap_overflows() const { std::lock_guard<std::mut
 std::uint64_t ServerSync::dedup_undrained_evictions() const { std::lock_guard<std::mutex> g(mu_); return dedup_undrained_evictions_; }
 std::uint64_t ServerSync::cmd_read_stalls() const { std::lock_guard<std::mutex> g(mu_); return cmd_read_stalls_; }
 std::uint64_t ServerSync::sends_deferred() const { std::lock_guard<std::mutex> g(mu_); return sends_deferred_; }
+std::size_t ServerSync::outbox_bytes() const { std::lock_guard<std::mutex> g(mu_); return outbox_bytes_; }
+std::uint64_t ServerSync::links_dropped() const { std::lock_guard<std::mutex> g(mu_); return links_dropped_; }
 std::uint64_t ServerSync::executed_cmds() const { std::lock_guard<std::mutex> g(mu_); return executed_cmds_; }
 std::uint64_t ServerSync::deduped_cmds() const { std::lock_guard<std::mutex> g(mu_); return deduped_cmds_; }
 std::uint64_t ServerSync::snapshots_sent() const { std::lock_guard<std::mutex> g(mu_); return snapshots_sent_; }
