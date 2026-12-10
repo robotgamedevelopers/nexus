@@ -457,6 +457,71 @@ bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus:
     return bus::Status::Ok();
 }
 
+bus::Status A2StoreBusBackend::load_keyed(bus::KeyedSnapshot& out) {
+    out = bus::KeyedSnapshot{};
+    store::Record meta;
+    if (store_.get_into("bus.meta", "state", meta)) {
+        out.has_meta = true;
+        out.meta_version = meta.version;
+        out.meta_bytes.assign(reinterpret_cast<const char*>(meta.value.data()), meta.value.size());
+        for (const auto& rec : store_.list("bus.msg")) {
+            out.messages[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        for (const auto& rec : store_.list("bus.wake")) {
+            out.wakes[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        for (const auto& rec : store_.list("bus.board")) {
+            out.board[rec.key].assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+        }
+        return bus::Status::Ok();
+    }
+    store::Record legacy;
+    if (store_.get_into("bus_state", "primary", legacy)) {
+        out.has_legacy = true;
+        out.legacy_bytes.assign(reinterpret_cast<const char*>(legacy.value.data()), legacy.value.size());
+    }
+    return bus::Status::Ok();
+}
+
+bus::Status A2StoreBusBackend::commit_keyed(std::uint64_t expected_meta_version, const bus::KeyedDelta& delta) {
+    const store::Status st = store_.transact([&](store::Transaction& tx) {
+        if (const auto s = tx.put_if_version(
+                "bus.meta", "state", str_to_bytes(delta.meta_bytes), expected_meta_version);
+            !s.is_ok()) {
+            return s;
+        }
+        for (const auto& kv : delta.msg_puts) {
+            if (const auto s = tx.put("bus.msg", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.msg_dels) {
+            if (const auto s = tx.erase("bus.msg", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.wake_puts) {
+            if (const auto s = tx.put("bus.wake", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.wake_dels) {
+            if (const auto s = tx.erase("bus.wake", id); !s.is_ok()) return s;
+        }
+        for (const auto& kv : delta.board_puts) {
+            if (const auto s = tx.put("bus.board", kv.first, str_to_bytes(kv.second)); !s.is_ok()) return s;
+        }
+        for (const auto& id : delta.board_dels) {
+            if (const auto s = tx.erase("bus.board", id); !s.is_ok()) return s;
+        }
+        if (delta.delete_legacy) {
+            if (const auto s = tx.erase("bus_state", "primary"); !s.is_ok()) return s;
+        }
+        return store::Status::ok();
+    });
+    if (!st.is_ok()) {
+        if (st.code() == store::Status::Code::Conflict) {
+            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
+        }
+        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
+    }
+    return bus::Status::Ok();
+}
+
 // ---------------------------------------------------------------------------
 // Arena -> WidgetTree & RGBA Rasterizer
 // ---------------------------------------------------------------------------
@@ -685,9 +750,12 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
     bus_->set_redactor([r = shared_redactor_.get()](std::string_view text) { return r->scrub(text); });
-    bus::StoredState existing_bus;
-    (void)bus_backend_->load(existing_bus);
-    if (existing_bus.version == 0) {
+    if (const auto ms = bus_->migrate_legacy(); !ms.ok) {
+        return Status{Code::os, 0, "A9 BusEngine::migrate_legacy failed: " + ms.message};
+    }
+    bus::KeyedSnapshot existing_bus;
+    (void)bus_backend_->load_keyed(existing_bus);
+    if (!existing_bus.has_meta && !existing_bus.has_legacy) {
         if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
             return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
         }

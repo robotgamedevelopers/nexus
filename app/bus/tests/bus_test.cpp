@@ -473,14 +473,14 @@ void test_store_refusals_cas_and_corruption() {
           "read_only refuses send");
     check(bus.retire_home().ok, "retire_home marks retired & read-only");
 
-    StoredState raw;
-    check(store.load(raw).ok, "store load ok");
+    const std::string encoded = encode_state(bus.snapshot());
+    check(!encoded.empty(), "encoded state non-empty");
     BusState decoded;
-    check(decode_state(raw.encoded_bytes, decoded).ok, "valid store decodes cleanly");
+    check(decode_state(encoded, decoded).ok, "valid store decodes cleanly");
     check(decode_state("BADHDR\t2\n", decoded).code == "corrupt_store", "bad header refused");
-    check(decode_state(raw.encoded_bytes.substr(0, raw.encoded_bytes.size() / 2), decoded).code == "corrupt_store",
+    check(decode_state(encoded.substr(0, encoded.size() / 2), decoded).code == "corrupt_store",
           "truncated store refused");
-    check(decode_state(raw.encoded_bytes + "GARBAGE", decoded).code == "corrupt_store",
+    check(decode_state(encoded + "GARBAGE", decoded).code == "corrupt_store",
           "trailing bytes refused");
 }
 
@@ -905,6 +905,48 @@ int main() {
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
+    {
+        // Per-record O(1) commit + one-time legacy single-blob migration.
+        MemoryStoreBackend store;
+        ManualClock clock(1'796'000'000'000ull);
+        BuiltinSecretScanner scanner;
+        NullWakeSink sink;
+        BusEngine bus(store, clock, scanner, sink);
+        check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "per-record: init_home");
+        check(bus.add_ai("emma").ok, "per-record: add emma");
+        check(bus.add_ai("rowan").ok, "per-record: add rowan");
+        std::uint64_t se = 0, sr = 0;
+        check(bus.open_session("emma", se, {}, "local", true).ok, "per-record: open emma");
+        check(bus.open_session("rowan", sr, {}, "local", true).ok, "per-record: open rowan");
+        for (int i = 0; i < 200; ++i) {
+            SendRequest req;
+            req.from_ai = "emma";
+            req.from_session = se;
+            req.to = "rowan";
+            req.subject = "s-" + std::to_string(i);
+            req.body = "b-" + std::to_string(i);
+            check(bus.send(req).status.ok, "per-record: seed send");
+        }
+        SendRequest one;
+        one.from_ai = "emma";
+        one.from_session = se;
+        one.to = "rowan";
+        one.subject = "extra";
+        one.body = "extra body";
+        check(bus.send(one).status.ok, "per-record: 201st send");
+        check(store.last_commit_puts() == 1, "per-record: 201st send puts only 1 record");
+        check(store.last_commit_dels() == 0, "per-record: 201st send deletes 0 records");
+
+        // Legacy single-blob migration
+        const BusState before_mig = bus.snapshot();
+        MemoryStoreBackend mig_store;
+        mig_store.seed_legacy_blob(encode_state(before_mig));
+        check(mig_store.has_legacy_blob(), "per-record: legacy blob seeded");
+        BusEngine mig_bus(mig_store, clock, scanner, sink);
+        check(mig_bus.migrate_legacy().ok, "per-record: migrate_legacy ok");
+        check(!mig_store.has_legacy_blob(), "per-record: legacy blob deleted");
+        check(mig_bus.snapshot().messages.size() == 201, "per-record: all 201 messages preserved");
+    }
     std::printf("app_bus_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

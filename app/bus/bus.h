@@ -98,6 +98,7 @@ public:
     Status on_driver_exit(std::uint64_t session_id);
     Status reconcile_pending(std::uint64_t session_id);
     Status simulate_restart_recovery();
+    Status migrate_legacy();
 
     // Scheduled wakes & repeating timers (at/in/every/key/cancel)
     ScheduleReceipt schedule(const ScheduleRequest& req);

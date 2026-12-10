@@ -79,12 +79,44 @@ struct StoredState {
     std::string encoded_bytes;
 };
 
+struct KeyedSnapshot {
+    std::uint64_t meta_version = 0;
+    bool has_meta = false;
+    std::string meta_bytes;
+    std::map<std::string, std::string> messages;
+    std::map<std::string, std::string> wakes;
+    std::map<std::string, std::string> board;
+    bool has_legacy = false;
+    std::string legacy_bytes;
+};
+
+struct KeyedDelta {
+    std::string meta_bytes;
+    std::map<std::string, std::string> msg_puts;
+    std::vector<std::string> msg_dels;
+    std::map<std::string, std::string> wake_puts;
+    std::vector<std::string> wake_dels;
+    std::map<std::string, std::string> board_puts;
+    std::vector<std::string> board_dels;
+    bool delete_legacy = false;
+};
+
 // A2 boundary: compare-and-swap versioned store persistence.
 class StoreBackend {
 public:
     virtual ~StoreBackend() = default;
     virtual Status load(StoredState& out) = 0;
     virtual Status commit(std::uint64_t expected_version, const StoredState& next) = 0;
+
+    // Optional keyed per-record transactional interface (bus.meta, bus.msg, bus.wake, bus.board).
+    virtual bool supports_keyed() const { return false; }
+    virtual bool peek_keyed_version(std::uint64_t& /*out_version*/) const { return false; }
+    virtual Status load_keyed(KeyedSnapshot& /*out*/) {
+        return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
+    }
+    virtual Status commit_keyed(std::uint64_t /*expected_meta_version*/, const KeyedDelta& /*delta*/) {
+        return Status::Refused("unsupported", "keyed store backend not supported", "use legacy blob backend");
+    }
 };
 
 class MemoryStoreBackend final : public StoreBackend {
@@ -106,6 +138,67 @@ public:
         }
         state_.version = expected_version + 1;
         state_.encoded_bytes = next.encoded_bytes;
+        has_legacy_ = !state_.encoded_bytes.empty();
+        has_meta_ = false;
+        meta_bytes_.clear();
+        messages_.clear();
+        wakes_.clear();
+        board_.clear();
+        ++commits_;
+        return Status::Ok();
+    }
+
+    bool supports_keyed() const override {
+        std::lock_guard<std::mutex> lock(mu_);
+        return !legacy_mode_;
+    }
+
+    bool peek_keyed_version(std::uint64_t& out_version) const override {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (legacy_mode_ || !has_meta_) return false;
+        out_version = meta_version_;
+        return true;
+    }
+
+    Status load_keyed(KeyedSnapshot& out) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        out = KeyedSnapshot{};
+        out.meta_version = meta_version_;
+        out.has_meta = has_meta_;
+        out.meta_bytes = meta_bytes_;
+        out.messages = messages_;
+        out.wakes = wakes_;
+        out.board = board_;
+        out.has_legacy = has_legacy_;
+        out.legacy_bytes = state_.encoded_bytes;
+        return Status::Ok();
+    }
+
+    Status commit_keyed(std::uint64_t expected_meta_version, const KeyedDelta& delta) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (conflict_once_) {
+            conflict_once_ = false;
+            return Status::Refused("cas_conflict", "store version conflicted during commit", "reload and retry");
+        }
+        if (meta_version_ != expected_meta_version) {
+            return Status::Refused("cas_conflict", "expected meta version mismatch", "reload latest state and retry");
+        }
+        meta_version_ = expected_meta_version + 1;
+        has_meta_ = true;
+        meta_bytes_ = delta.meta_bytes;
+        for (const auto& kv : delta.msg_puts) messages_[kv.first] = kv.second;
+        for (const auto& id : delta.msg_dels) messages_.erase(id);
+        for (const auto& kv : delta.wake_puts) wakes_[kv.first] = kv.second;
+        for (const auto& id : delta.wake_dels) wakes_.erase(id);
+        for (const auto& kv : delta.board_puts) board_[kv.first] = kv.second;
+        for (const auto& id : delta.board_dels) board_.erase(id);
+        if (delta.delete_legacy) {
+            has_legacy_ = false;
+            state_.encoded_bytes.clear();
+            state_.version = 0;
+        }
+        last_commit_puts_ = delta.msg_puts.size() + delta.wake_puts.size() + delta.board_puts.size();
+        last_commit_dels_ = delta.msg_dels.size() + delta.wake_dels.size() + delta.board_dels.size();
         ++commits_;
         return Status::Ok();
     }
@@ -113,6 +206,39 @@ public:
     void inject_conflict_once() {
         std::lock_guard<std::mutex> lock(mu_);
         conflict_once_ = true;
+    }
+
+    void set_legacy_mode(bool on) {
+        std::lock_guard<std::mutex> lock(mu_);
+        legacy_mode_ = on;
+    }
+
+    void seed_legacy_blob(std::string bytes) {
+        std::lock_guard<std::mutex> lock(mu_);
+        state_.version = 1;
+        state_.encoded_bytes = std::move(bytes);
+        has_legacy_ = true;
+        has_meta_ = false;
+        meta_version_ = 0;
+        meta_bytes_.clear();
+        messages_.clear();
+        wakes_.clear();
+        board_.clear();
+    }
+
+    bool has_legacy_blob() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return has_legacy_;
+    }
+
+    std::size_t last_commit_puts() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return last_commit_puts_;
+    }
+
+    std::size_t last_commit_dels() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return last_commit_dels_;
     }
 
     std::uint64_t commit_count() const {
@@ -123,8 +249,18 @@ public:
 private:
     mutable std::mutex mu_;
     StoredState state_;
+    bool legacy_mode_ = false;
+    bool has_legacy_ = false;
+    bool has_meta_ = false;
+    std::uint64_t meta_version_ = 0;
+    std::string meta_bytes_;
+    std::map<std::string, std::string> messages_;
+    std::map<std::string, std::string> wakes_;
+    std::map<std::string, std::string> board_;
     bool conflict_once_ = false;
     std::uint64_t commits_ = 0;
+    std::size_t last_commit_puts_ = 0;
+    std::size_t last_commit_dels_ = 0;
 };
 
 struct WakeDeliveryRequest {
