@@ -271,6 +271,17 @@ if(NEXUS_UNIFIED_ENGINE)
         add_test(NAME app_engine_link_key_test COMMAND app_engine_link_key_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_link_key_test)
         set_tests_properties(app_engine_link_key_test PROPERTIES LABELS unit TIMEOUT 60)
+        add_executable(app_engine_redaction_test tests/engine_redaction_test.cpp)
+        target_link_libraries(app_engine_redaction_test PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_redaction_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+        target_compile_options(app_engine_redaction_test PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_redaction_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
+        add_test(NAME app_engine_redaction_test COMMAND app_engine_redaction_test
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_redaction_test)
+        set_tests_properties(app_engine_redaction_test PROPERTIES LABELS unit TIMEOUT 60)
     endif()
 endif()
 

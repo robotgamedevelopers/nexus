@@ -539,16 +539,35 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     // Shared exit-redactor fed live from A3 VaultStore (never logs secret values; zeroed on close).
     shared_redactor_ = std::make_unique<vault::Redactor>();
-    {
-        std::vector<std::string> secret_names;
-        if (vault_->list_secret_names("server", "server", server_pq_id_, secret_names).ok()) {
-            for (const std::string& sname : secret_names) {
-                vault::SecretBytes sval;
-                if (vault_->unwrap_secret("server", "server", sname, server_pq_id_, sval).ok()) {
-                    shared_redactor_->add_secret(sname, sval);
-                }
-            }
+    auto feed_redactor = [this](std::string_view sname, const vault::SecretBytes& sval) {
+        if (!shared_redactor_ || sval.empty()) return;
+        if (sval.size() < 6) {
+            std::fprintf(stderr,
+                         "nexus: redactor: secret '%.*s' is shorter than 6 bytes and cannot be redacted\n",
+                         static_cast<int>(sname.size()), sname.data());
+            return;
         }
+        shared_redactor_->add_secret(sname, sval);
+    };
+    vault_->set_secret_observer(feed_redactor);
+    for (const auto& seat_rec : vault_->list_seats()) {
+        vault::PqIdentity seat_id;
+        if (const auto ls = vault_->load_local_identity(seat_rec.seat, seat_id); !ls.ok()) {
+            return Status{Code::os, 0,
+                          "A3 redactor feed: load_local_identity failed for seat '" + seat_rec.seat +
+                              "': " + ls.message};
+        }
+        feed_redactor(seat_rec.seat + ":seed", seat_id.seed);
+        feed_redactor(seat_rec.seat + ":x25519_sk", seat_id.x25519_sk);
+        feed_redactor(seat_rec.seat + ":mlkem_dk", seat_id.mlkem_dk);
+        vault::VaultPayload payload;
+        if (const auto ps = vault_->load_seat_payload({}, seat_rec.seat, seat_id, payload, true); !ps.ok()) {
+            return Status{Code::os, 0,
+                          "A3 redactor feed: load_seat_payload failed for seat '" + seat_rec.seat +
+                              "': " + ps.message};
+        }
+        for (const auto& kv : payload.secrets) feed_redactor(kv.first, kv.second);
+        for (const auto& kv : payload.key_seeds) feed_redactor(kv.first, kv.second);
     }
 
     // A4 + A5: Sandbox Wall Plan (macOS Seatbelt SBPL / Linux Landlock + seccomp)
@@ -654,6 +673,9 @@ void UnifiedServerEngine::close() {
     job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
+    }
+    if (vault_) {
+        vault_->set_secret_observer(nullptr);
     }
     if (shared_redactor_) {
         shared_redactor_->clear();

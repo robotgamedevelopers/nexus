@@ -637,6 +637,7 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
                                       }),
                        pending_.end());
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)}, "stored", ""});
+        if (secret_observer_) secret_observer_(name, value);
         return Status::success();
     }
     if (ws.code == ErrorCode::io_error || ws.code == ErrorCode::lock_busy) {
@@ -872,6 +873,11 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     cleanup_staged();
     std::filesystem::remove(intent_file_path(seat), ec);
     record_audit({"rekey_seat", rec->ai_name, rec->seat, owner_name(rec->owner), {new_pk.bech32}, "ok", ""});
+    if (secret_observer_ && new_identity) {
+        secret_observer_(std::string(seat) + ":seed", new_identity->seed);
+        secret_observer_(std::string(seat) + ":x25519_sk", new_identity->x25519_sk);
+        secret_observer_(std::string(seat) + ":mlkem_dk", new_identity->mlkem_dk);
+    }
     return Status::success();
 }
 
@@ -985,6 +991,9 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     for (const auto& m : minted) key_names.push_back(m.key_name);
     record_audit({"mint_identity_keys", rec.ai_name, rec.seat, owner_name(rec.owner), std::move(key_names), "ok",
                   std::string(crypto::kHybridSshKeyAlg)});
+    if (secret_observer_) {
+        for (const auto& kv : payload.key_seeds) secret_observer_(kv.first, kv.second);
+    }
     return Status::success();
 }
 
