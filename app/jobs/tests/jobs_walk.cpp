@@ -506,8 +506,10 @@ int main(int argc, char** argv) {
     };
     WalkWallEnforcer walk_wall(env.self);
     // Fresh per-run disk directory so every EngineStopCrash -> EngineStart genuinely destroys
-    // in-memory stores and reloads all state from disk.
-    const fs::path walk_dir = fs::temp_directory_path() / ("nexus-jobs-walk-" + std::to_string(args.seed));
+    // in-memory stores and reloads all state from disk. It lives in the working directory, which
+    // tlc.cmake gives each test of its own (WORK/walk): a fixed temp path keyed by seed was shared by
+    // app_tlc_jobs_trace_1 and app_tlc_jobs_trace_faulty (both seed 1), which clobbered each other under ctest -j.
+    const fs::path walk_dir = (fs::current_path() / ("jobs_walk_" + std::to_string(args.seed))).lexically_normal();
     std::error_code dir_ec;
     fs::remove_all(walk_dir, dir_ec);
     fs::create_directories(walk_dir, dir_ec);
