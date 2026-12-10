@@ -104,7 +104,7 @@ std::string strip_token_prefix(std::string_view text, std::string_view prefix) {
     return out;
 }
 
-void strip_control_and_bidi(std::string& text) {
+void strip_control_and_bidi_impl(std::string& text) {
     std::string clean;
     clean.reserve(text.size());
     std::size_t i = 0;
@@ -858,10 +858,19 @@ void DefaultSecretRedactor::register_secret(std::string value) {
     }
 }
 
+void strip_control_and_bidi(std::string& text) { strip_control_and_bidi_impl(text); }
+
+void DefaultSecretRedactor::set_scrubber(ScrubFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    scrubber_ = std::move(fn);
+}
+
 std::string DefaultSecretRedactor::redact(std::string_view input) const {
     std::string out(input);
+    ScrubFn ext;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        ext = scrubber_;
         for (const std::string& sec : secrets_) {
             if (sec.empty()) continue;
             std::size_t pos = 0;
@@ -871,10 +880,14 @@ std::string DefaultSecretRedactor::redact(std::string_view input) const {
             }
         }
     }
-    out = strip_token_prefix(out, "Bearer ");
-    out = strip_token_prefix(out, "Basic ");
-    for (const char* prefix : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "NXKEY-SECRET-V2-"}) {
-        out = strip_token_prefix(out, prefix);
+    if (ext) {
+        out = ext(out);
+    } else {
+        out = strip_token_prefix(out, "Bearer ");
+        out = strip_token_prefix(out, "Basic ");
+        for (const char* prefix : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "NXKEY-SECRET-V2-"}) {
+            out = strip_token_prefix(out, prefix);
+        }
     }
     strip_control_and_bidi(out);
     return out;

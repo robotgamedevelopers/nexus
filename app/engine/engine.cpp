@@ -496,6 +496,35 @@ void rasterize_rendered_frame(
 // UnifiedServerEngine
 // ---------------------------------------------------------------------------
 
+
+class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
+public:
+    explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
+
+    void register_secret(std::string value) override {
+        if (value.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            redactor_.add_secret_view("broker", value);
+        }
+        vault::wipe_memory(value.data(), value.size());
+    }
+
+    std::string redact(std::string_view input) const override {
+        std::string out;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            out = redactor_.scrub(input);
+        }
+        broker::strip_control_and_bidi(out);
+        return out;
+    }
+
+private:
+    mutable std::mutex mu_;
+    vault::Redactor& redactor_;
+};
+
 UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
 
 UnifiedServerEngine::~UnifiedServerEngine() { close(); }
@@ -655,9 +684,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         starlark_tests_ = rep.test_count;
     }
 
-    // A7: PQ MCP Broker
+    // A7: PQ MCP Broker wired to the engine's shared vault::Redactor (retires DefaultSecretRedactor duplicate rules)
+    broker_redactor_ = std::make_unique<VaultBrokerRedactorAdapter>(*shared_redactor_);
     broker::BrokerConfig bcfg;
     bcfg.directory.owner = "glenn";
+    bcfg.redactor_override = broker_redactor_.get();
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
@@ -670,6 +701,8 @@ void UnifiedServerEngine::close() {
         server_sync_->stop();
         server_sync_.reset();
     }
+    broker_.reset();
+    broker_redactor_.reset();
     job_mgr_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
@@ -952,6 +985,7 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 }
 
 std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+    auto dispatch = [&]() -> std::string {
     namespace jl = nexus::starlark::detail;
     jl::JsonValue req;
     std::string perr;
@@ -1075,6 +1109,12 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
     }
 
     return "{\"ok\":false,\"error\":\"unknown op\"}";
+    };
+    std::string reply = dispatch();
+    if (shared_redactor_ && !reply.empty()) {
+        return shared_redactor_->scrub(reply);
+    }
+    return reply;
 }
 
 Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const {

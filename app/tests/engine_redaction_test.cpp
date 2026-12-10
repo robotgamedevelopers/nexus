@@ -190,9 +190,89 @@ void test_corrupt_seat_key_refuses_open() {
 
 }  // namespace
 
+
+void test_rpc_and_mcp_exit_redaction() {
+    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_3";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base, ec);
+
+    const std::string rpc_secret = "mk_rpc_registered_secret_554433";
+    const std::string fake_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.fakesig_rpc_99887766";
+    const std::string fake_pem_body = "MIIFAKEKEYBODYLINE998877665544332211";
+    const std::string fake_pem =
+        "-----BEGIN PRIVATE KEY-----\\n" + fake_pem_body + "\\n-----END PRIVATE KEY-----";
+
+    vault::PqIdentity emma_id;
+    {
+        vault::VaultStore pre((base / "vault").string());
+        CHECK(pre.load().ok());
+        CHECK(pre.create_seat_identity("emma", "emma", vault::Owner::glenn, emma_id, true, true).ok());
+        CHECK(pre.accept_secret("emma", "RPC_TOKEN", to_secret(rpc_secret), emma_id).ok());
+    }
+
+    engine::EngineConfig cfg;
+    cfg.state_dir = base.string();
+    engine::UnifiedServerEngine eng(cfg);
+    CHECK(eng.open().ok());
+
+    // 1. Direct handle_rpc (store.put -> store.get) returning registered VaultStore secret + structural JWT & PEM.
+    const std::string put_req =
+        "{\"op\":\"store.put\",\"kind\":\"kv\",\"key\":\"leak\",\"value\":\"tok=" + rpc_secret +
+        " Authorization: Bearer " + fake_jwt + " " + fake_pem + "\"}";
+    const std::string put_rep = eng.handle_rpc("emma", put_req);
+    CHECK(put_rep.find("\"ok\":true") != std::string::npos);
+
+    const std::string get_rep = eng.handle_rpc("emma", "{\"op\":\"store.get\",\"kind\":\"kv\",\"key\":\"leak\"}");
+    CHECK(get_rep.find("\"found\":true") != std::string::npos);
+    CHECK(get_rep.find(rpc_secret) == std::string::npos);
+    CHECK(get_rep.find("fakesig_rpc_99887766") == std::string::npos);
+    CHECK(get_rep.find(fake_pem_body) == std::string::npos);
+
+    // 2. McpServer (direct broker() call, not relying on outer handle_rpc scrub):
+    //    MCP error response + broker audit record must scrub registered VaultStore secret & structural PEM!
+    nexus::app::broker::CallerContext caller;
+    caller.ai_name = "emma";
+    caller.owner = "glenn";
+    caller.workspace_org = "robotgamedevelopers";
+    caller.session_id = "sess-mcp-redact";
+    const std::string mcp_err_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"unknown_" +
+        rpc_secret + "_-----BEGIN PRIVATE KEY----- " + fake_pem_body +
+        " -----END PRIVATE KEY-----\",\"arguments\":{}}}";
+    const std::string mcp_err_rep = eng.broker().handle_json(caller, mcp_err_req);
+    CHECK(mcp_err_rep.find(rpc_secret) == std::string::npos);
+    CHECK(mcp_err_rep.find(fake_pem_body) == std::string::npos);
+
+    bool saw_audit = false;
+    for (const auto& rec : eng.broker().default_audit().snapshot()) {
+        if (rec.action == "call" && rec.capability == "mcp.tool.unknown") {
+            saw_audit = true;
+            CHECK(rec.reason.find(rpc_secret) == std::string::npos);
+            CHECK(rec.reason.find(fake_pem_body) == std::string::npos);
+        }
+    }
+    CHECK(saw_audit);
+
+    // 3. McpServer tool result (nexus_health returning ok result text containing registered secret + PEM).
+    caller.health.bus_status = "error";
+    caller.health.bus_detail = "diag " + rpc_secret + " -----BEGIN PRIVATE KEY----- " + fake_pem_body +
+                               " -----END PRIVATE KEY-----";
+    const std::string mcp_health_req =
+        "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_health\",\"arguments\":{}}}";
+    const std::string mcp_health_rep = eng.broker().handle_json(caller, mcp_health_req);
+    CHECK(mcp_health_rep.find("\"isError\":false") != std::string::npos);
+    CHECK(mcp_health_rep.find(rpc_secret) == std::string::npos);
+    CHECK(mcp_health_rep.find(fake_pem_body) == std::string::npos);
+
+    eng.close();
+    fs::remove_all(base, ec);
+}
+
 int main() {
     test_all_seats_and_live_observer();
     test_corrupt_seat_key_refuses_open();
+    test_rpc_and_mcp_exit_redaction();
     std::printf("app_engine_redaction_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
 }
