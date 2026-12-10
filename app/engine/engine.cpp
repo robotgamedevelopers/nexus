@@ -865,6 +865,11 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     } else if (is_restart_recovery) {
         { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
     }
+    // A stored AI whose name the AI name rule now refuses keeps its bus endpoint but loses the broker (add_ai and
+    // valid_ai_token refuse it): say so, one line per AI, rather than fail quietly. The refusal itself stands.
+    for (const std::string& line : bus::refused_stored_ai_names(bus_->snapshot())) {
+        std::fprintf(stderr, "%s\n", line.c_str());
+    }
 
     // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
     // to the submitting AI via BusEngine so no lost job goes unreported.

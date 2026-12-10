@@ -902,6 +902,41 @@ void test_bus_read_delivery_and_attachment_redaction() {
     }
 }
 
+void test_refused_stored_ai_names_are_reported() {
+    std::printf("-- refused_stored_ai_names_are_reported\n");
+    // A name stored before the AI name rule refused it survives a load (stored state is not re-validated); the startup
+    // report names it and why, while add_ai still refuses it. A removed AI and a valid one are not reported.
+    MemoryStoreBackend seed_store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    NullWakeSink sink;
+    BusEngine seed(seed_store, clock, scanner, sink);
+    check(seed.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "refused-stored: init_home");
+    check(seed.add_ai("emma").ok, "refused-stored: add emma");
+    BusState st = seed.snapshot();
+    check(refused_stored_ai_names(st).empty(), "refused-stored: nothing to report for valid names");
+    AiEndpoint con;
+    con.ai_uid = st.next_ai_uid++;
+    con.name = "con";
+    st.ais.push_back(con);
+    AiEndpoint gone;
+    gone.ai_uid = st.next_ai_uid++;
+    gone.name = "emma~1";
+    gone.removed = true;
+    st.ais.push_back(gone);
+
+    MemoryStoreBackend store;
+    store.seed_legacy_blob(encode_state(st));
+    BusEngine bus(store, clock, scanner, sink);
+    check(bus.migrate_legacy().ok, "refused-stored: load the stored state");
+    const std::vector<std::string> lines = refused_stored_ai_names(bus.snapshot());
+    check(lines.size() == 1, "refused-stored: exactly one line, for the one live refused name");
+    check(!lines.empty() && lines[0].find("'con'") != std::string::npos, "refused-stored: the line names the AI");
+    check(!lines.empty() && lines[0].find("Windows device name") != std::string::npos,
+          "refused-stored: the line says why");
+    check(!bus.add_ai("con").ok, "refused-stored: add_ai still refuses the stored name");
+}
+
 int main() {
     test_addressing_and_sessions();
     test_secret_scanner_gate();
@@ -914,6 +949,7 @@ int main() {
     test_store_refusals_cas_and_corruption();
     test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     test_archive_is_one_way();
+    test_refused_stored_ai_names_are_reported();
     {
         // Per-record O(1) commit + one-time legacy single-blob migration.
         MemoryStoreBackend store;

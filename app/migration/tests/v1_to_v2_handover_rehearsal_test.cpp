@@ -618,6 +618,24 @@ void run_unit_tests() {
         CHECK(validate_v1_registry(reg, "/Users/test").code == StatusCode::Refused);
     }
     {
+        // An AI name Windows would alter or alias -> refused at the ais.json gate, naming the rule; the same name as
+        // an account or instance (not an AI name) still takes only v1's identifier rule.
+        for (const char* bad : {"con", "NUL", "aux.txt", "com1", "lpt0", "COM9.x", "emma."}) {
+            V1Registry reg;
+            CHECK(parse_v1_accounts_json(R"({"version":2,"accounts":[{"name":"acct","provider":"claude"}]})", reg).ok());
+            CHECK(parse_v1_ais_json(std::string(R"({"version":2,"ais":[{"name":")") + bad +
+                                        R"(","accounts":["acct"]}]})",
+                                    reg).ok());
+            const Status st = validate_v1_registry(reg, "/Users/test");
+            CHECK(st.code == StatusCode::Refused);
+            CHECK(st.message.find("invalid AI name") != std::string::npos);
+            CHECK(st.message.find("Windows") != std::string::npos);
+            CHECK(!is_v1_ai_name(bad));
+        }
+        for (const char* good : {"emma", "rowan", "console", "com10", "e.mma"}) CHECK(is_v1_ai_name(good));
+        CHECK(is_v1_name("con"));
+    }
+    {
         // Non-40-hex SHA in sprint card -> corrupt
         V1SprintState sp;
         CHECK(parse_v1_sprint_bundle_json(

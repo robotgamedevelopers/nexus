@@ -70,6 +70,18 @@ bool valid_ai_name(std::string_view name, std::string* why) {
     return true;
 }
 
+std::vector<std::string> refused_stored_ai_names(const BusState& state) {
+    std::vector<std::string> lines;
+    for (const auto& ai : state.ais) {
+        if (ai.removed) continue;
+        std::string why;
+        if (valid_ai_name(ai.name, &why)) continue;
+        lines.push_back("nexus bus: stored AI name '" + ai.name + "' is refused by the AI name rule: " + why +
+                        "; it keeps its bus endpoint, but add_ai and the broker refuse it");
+    }
+    return lines;
+}
+
 const AiEndpoint* find_ai(const BusState& state, std::string_view name) {
     const std::string target = ascii_lower(name);
     for (const auto& ai : state.ais) {
