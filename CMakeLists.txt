@@ -212,41 +212,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Android")
 endif()
 
 include(FetchContent)
-FetchContent_Declare(prax
-    # Prax pull request 112's head (ccc5fbb7, its Linux backends) with two fixes that the Linux window needs, from the
-    # fork robotgamedevelopers/prax (branch test-bc: each fix a branch of its own, offered to Prax): a surface has no
-    # buffer when it takes its role again (mutter dropped the connection on the second show of an overlay that hid
-    # from inside a frame), and a Wayland window's swap chain presents the newest frame (the first present after a hide
-    # and a show blocked the window's thread for good). And a third (the fork's wayland-hidden-frame-geometry,
-    # 25323d7b): a window made hidden commits a first libdecor state at its size before it hides, because libdecor
-    # 0.2.2 sets a 0x0 window geometry on a frame not yet committed, which wlroots compositors (sway) answer by dropping
-    # the client at the overlay's first show; mutter ignored it. Tested live on GNOME 46 and sway 1.9, Ubuntu 24.04,
-    # scales 1, 1.25 and 2. And a fourth (the fork's wayland-layer-shell-overlay, 2fdca7b8): where the compositor has
-    # wlr-layer-shell (sway, river, labwc, Hyprland, KDE), an Overlay window is a layer surface of the overlay layer,
-    # over the whole output, bars and panels included, taking the keyboard once focused; GNOME keeps the fullscreen
-    # toplevel. Tested headless on sway 1.11 and labwc 0.9.3, Ubuntu 26.04. And a fifth (the fork's slang-stamp,
-    # d428e1a3): pr_slang's command outputs a stamp it touches on every run, with the shader header its byproduct, so a
-    # build tool that compares times (MSBuild on Windows) stops compiling the shaders on every build once an input is
-    # newer than an unchanged header. And two for iOS on top (the fork's nexus-uikit-touch-2, fd8a9cdc): a finger's drag
-    # pans, as Scroll events with UIKit's own coast, where the ui context asks for it (prUiSetTouchPans); and no shortcuts
-    # bar over the keyboard while nothing is edited. Tested on the iOS 27.2 simulator beside Safari. And the Android
-    # client's six (the fork's nexus-android, fd5c91c6: d428e1a3 merged with each, then with fd8a9cdc; each a branch of
-    # its own offered to Prax): android-surface, a PrSurfaceKind_AndroidWindow surface (the activity's ANativeWindow)
-    # that the Vulkan backend presents through VK_KHR_android_surface; android-app, lib/app's Android backend over
-    # NativeActivity and the NDK's native_app_glue (pr/app_android.h: android_main hands the glue's activity over with
-    # prAppAndroidSetActivity, then prAppCreate's default backend is Android's; the program's Java side gives the insets
-    # and the hardware keyboard), its lifecycle a TLA+ module of its own; android-font, lib/font's Android backend
-    # (PrFontSystemBackend_Android, the default there), the system's fonts as /system/etc/fonts.xml lists them;
-    # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
-    # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
-    # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
-    # output. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/fd5c91c6d677d03f9888ea942d96af699e067f9e
-    URL_HASH SHA256=01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f
-    # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
-    SYSTEM
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(prax)
+# Prax, at one of two pins (NEXUS_PRAX_PIN): cmake/prax.cmake says which and why.
+include(cmake/prax.cmake)
 
 # NEXUS_OWN_OPTIMIZATION: an optimisation flag (say -O0) for nexus's own code alone in a Release build, in place of the
 # one CMAKE_<LANG>_FLAGS_RELEASE gives; empty (the default) changes nothing. ci.yml's linux job (nexus-build linux-pr)

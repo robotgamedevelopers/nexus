@@ -143,6 +143,12 @@ int main() {
         "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\nauthor G <g@x> 1 +0000\n\n",
         "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a|x> 1 +0000\ncommitter C <c@x> 1 +0000\nencoding IBM037\n\n",
         "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor  <a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\ns\n\nCo-authored-by: G \n\t \n <g@\n x>\nco-authored-by:\n\tg@x\nCo-Authored-By: <<g@x>>\n",
+        // libFuzzer find, base64 0nUuLw==: path "\xd2u", pattern "./" normalized to "" and hit pat.back().
+        "\xd2u./",
+        "././",
+        "/",
+        "app/edges//",
+        "a/./b/",
     };
     for (const char* s : kSeeds) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s));
