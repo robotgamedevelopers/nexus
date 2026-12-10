@@ -492,14 +492,9 @@ void VaultStore::mark_seat_unusable(std::string_view seat, std::string reason) {
     record_audit({"seat_unusable", std::string(seat), std::string(seat), "", {}, "refused", std::move(reason)});
 }
 
-bool VaultStore::is_seat_unusable(std::string_view seat) const noexcept {
-    return unusable_seats_.find(seat) != unusable_seats_.end();
-}
-
 Status VaultStore::check_seat_usable(std::string_view seat) const {
     if (auto uit = unusable_seats_.find(seat); uit != unusable_seats_.end()) {
-        return Status::fail(ErrorCode::tampered_or_corrupt,
-                            "seat '" + std::string(seat) + "' is unusable: " + uit->second, std::string(seat));
+        return Status::fail(ErrorCode::tampered_or_corrupt, "seat '" + std::string(seat) + "' is unusable: " + uit->second, std::string(seat));
     }
     return Status::success();
 }

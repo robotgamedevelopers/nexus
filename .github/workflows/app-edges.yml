@@ -32,6 +32,7 @@ jobs:
             core
             app/vault
             app/jobs
+            app/common
             app/edges
             .github
       - name: Build app/jobs and app/edges (linux-${{ matrix.compiler }})
@@ -65,6 +66,7 @@ jobs:
             core
             app/vault
             app/jobs
+            app/common
             app/edges
             .github
       - name: Build app/jobs and app/edges (macos universal)
