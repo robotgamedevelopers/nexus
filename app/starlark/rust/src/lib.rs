@@ -758,9 +758,47 @@ fn register_config_ns(globals: &mut GlobalsBuilder) {
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
+fn check_json_depth(s: &str, max_depth: usize) -> anyhow::Result<()> {
+    let b = s.as_bytes();
+    let mut i: usize = 0;
+    let mut depth: usize = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => in_str = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > max_depth {
+                    anyhow::bail!("json.decode: maximum nesting depth ({}) exceeded", max_depth);
+                }
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result<JsonValue> {
-    if depth > 64 {
-        anyhow::bail!("json.encode: maximum nesting depth (64) exceeded");
+    if depth > MAX_JSON_DEPTH {
+        anyhow::bail!("json.encode: maximum nesting depth ({}) exceeded", MAX_JSON_DEPTH);
     }
     if value.is_none() {
         return Ok(JsonValue::Null);
@@ -770,6 +808,21 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result
     }
     if let Some(i) = value.unpack_i32() {
         return Ok(JsonValue::Number(serde_json::Number::from(i)));
+    }
+    if value.get_type() == "int" {
+        let s = value.to_str();
+        if let Ok(n) = s.parse::<i64>() {
+            return Ok(JsonValue::Number(serde_json::Number::from(n)));
+        }
+        if let Ok(u) = s.parse::<u64>() {
+            return Ok(JsonValue::Number(serde_json::Number::from(u)));
+        }
+        anyhow::bail!("json.encode: integer out of JSON 64-bit range");
+    }
+    if let Some(f) = starlark::values::ValueLike::downcast_ref::<starlark::values::float::StarlarkFloat>(value) {
+        let num = serde_json::Number::from_f64(f.0)
+            .ok_or_else(|| anyhow::anyhow!("json.encode: non-finite float cannot be serialized"))?;
+        return Ok(JsonValue::Number(num));
     }
     if let Some(s) = value.unpack_str() {
         return Ok(JsonValue::String(s.to_owned()));
@@ -801,9 +854,19 @@ fn starlark_to_json_strict<'v>(value: Value<'v>, depth: usize) -> anyhow::Result
         }
         return Ok(JsonValue::Object(out));
     }
-    if let Ok(json_str) = value.to_json() {
-        let parsed: JsonValue = serde_json::from_str(&json_str)?;
-        return Ok(parsed);
+    if let Some(st) = starlark::values::structs::StructRef::from_value(value) {
+        let mut out = serde_json::Map::new();
+        for (k, v) in st.iter() {
+            out.insert(k.as_str().to_owned(), starlark_to_json_strict(v, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
+    }
+    if let Some(rec) = starlark::values::record::Record::from_value(value) {
+        let mut out = serde_json::Map::new();
+        for (k, v) in rec.iter() {
+            out.insert(k.to_owned(), starlark_to_json_strict(v, depth + 1)?);
+        }
+        return Ok(JsonValue::Object(out));
     }
     anyhow::bail!("json.encode: cannot serialize type '{}'", value.get_type())
 }
@@ -817,6 +880,7 @@ fn register_json_ns(globals: &mut GlobalsBuilder) {
     }
 
     fn decode<'v>(x: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        check_json_depth(x, MAX_JSON_DEPTH).map_err(starlark::Error::new_other)?;
         let jv: JsonValue = serde_json::from_str(x)
             .map_err(|e| starlark::Error::new_other(anyhow::anyhow!("json.decode failed: {}", e)))?;
         json_to_starlark(&jv, eval.heap(), 0).map_err(starlark::Error::new_other)
@@ -864,14 +928,29 @@ fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
     let mut i: usize = 0;
     let mut line: usize = 1;
     let mut bracket_depth: usize = 0;
-    let mut expr_ops: usize = 0;
+    let mut expr_ops = [0usize; MAX_SOURCE_BRACKET_DEPTH + 1];
 
     while i < n {
         let c = b[i];
+        if c == b'\\' {
+            // Backslash line continuation continues the same logical line without resetting expr_ops.
+            if i + 1 < n && b[i + 1] == b'\n' {
+                line += 1;
+                i += 2;
+                continue;
+            }
+            if i + 2 < n && b[i + 1] == b'\r' && b[i + 2] == b'\n' {
+                line += 1;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
         if c == b'\n' {
             line += 1;
             if bracket_depth == 0 {
-                expr_ops = 0;
+                expr_ops[0] = 0;
             }
             i += 1;
             continue;
@@ -920,7 +999,7 @@ fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
                         name, line, MAX_SOURCE_BRACKET_DEPTH
                     ));
                 }
-                expr_ops = 0;
+                expr_ops[bracket_depth] = 0;
                 i += 1;
             }
             b')' | b']' | b'}' => {
@@ -928,18 +1007,17 @@ fn check_source_stack_safety(name: &str, src: &str) -> Result<(), String> {
                 i += 1;
             }
             b';' | b',' | b':' => {
-                expr_ops = 0;
+                expr_ops[bracket_depth] = 0;
                 i += 1;
             }
             b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^' | b'<' | b'>' | b'~' => {
-                expr_ops += 1;
-                if expr_ops > MAX_SOURCE_EXPR_OPS {
+                expr_ops[bracket_depth] += 1;
+                if expr_ops[bracket_depth] > MAX_SOURCE_EXPR_OPS {
                     return Err(format!(
                         "{}:{}:1: expression operator chain exceeds limit ({})",
                         name, line, MAX_SOURCE_EXPR_OPS
                     ));
                 }
-                // Consume 2-char compound operators (`//`, `**`, `<=`, `>=`, `<<`, `>>`, `+=`, etc.) as one op.
                 if i + 1 < n && matches!(b[i + 1], b'=' | b'/' | b'*' | b'<' | b'>') {
                     i += 2;
                 } else {

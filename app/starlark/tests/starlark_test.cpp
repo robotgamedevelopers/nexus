@@ -769,6 +769,67 @@ void test_c1_stack_overflow_guards() {
         CHECK(!r_rec.ok && !r_rec.error.empty());
     }
 
+    // 4. Compile-time vector C: 5000 backslash-continued `+ 1` lines & parenthesized chain must not bypass op limit.
+    std::string e5000_bs = "def f_bs():\n    x = 1";
+    for (int i = 0; i < 5000; ++i) e5000_bs += " \\\n + 1";
+    e5000_bs += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000_bs.star", e5000_bs}});
+        CHECK(!rep.ok && !rep.error.empty());
+    }
+    std::string e5000_paren = "def f_p():\n    x = (1)";
+    for (int i = 0; i < 5000; ++i) e5000_paren += " + (1)";
+    e5000_paren += "\n    return x\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"e5000_paren.star", e5000_paren}});
+        CHECK(!rep.ok && !rep.error.empty());
+    }
+
+    // 5. Runtime vector B: json.decode on 10,000-deep JSON must fail cleanly BEFORE serde_json overflows.
+    // 6. Runtime vector C: json.encode on 100-deep nested struct must NOT bypass depth limit via to_json().
+    // 7. Runtime vector D: 10,000-deep nested list with str(), repr(), and == must never overflow the stack.
+    const std::string deep_rt =
+        "def h_decode_deep():\n"
+        "    s = \"[\" * 10000 + \"]\" * 10000\n"
+        "    return json.decode(s)\n"
+        "def h_struct_deep():\n"
+        "    a = struct(v=1)\n"
+        "    for i in range(100):\n"
+        "        a = struct(k=a)\n"
+        "    return json.encode(a)\n"
+        "def h_deep_str():\n"
+        "    x = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "    return len(str(x))\n"
+        "def h_deep_repr():\n"
+        "    x = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "    return len(repr(x))\n"
+        "def h_deep_eq():\n"
+        "    x = []\n"
+        "    y = []\n"
+        "    for _ in range(10000):\n"
+        "        x = [x]\n"
+        "        y = [y]\n"
+        "    return x == y\n";
+    {
+        const auto rep = host.load_modules({ModuleSource{"deep_rt.star", deep_rt}});
+        CHECK(rep.ok);
+        const auto r_dec = host.call("deep_rt.star", "h_decode_deep", "[]");
+        CHECK(!r_dec.ok && r_dec.error.find("depth") != std::string::npos);
+        const auto r_st = host.call("deep_rt.star", "h_struct_deep", "[]");
+        CHECK(!r_st.ok && r_st.error.find("depth") != std::string::npos);
+        // str, repr, == on 10,000-deep list must never abort the host:
+        const auto r_str = host.call("deep_rt.star", "h_deep_str", "[]");
+        CHECK(r_str.ok);
+        const auto r_repr = host.call("deep_rt.star", "h_deep_repr", "[]");
+        CHECK(r_repr.ok);
+        const auto r_eq = host.call("deep_rt.star", "h_deep_eq", "[]");
+        CHECK(!r_eq.ok && r_eq.error.find("recursion") != std::string::npos);
+    }
+
     std::printf("[PASS] test_c1_stack_overflow_guards\n");
 }
 
