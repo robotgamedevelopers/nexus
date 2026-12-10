@@ -118,6 +118,79 @@ class Verdict(unittest.TestCase):
         self.assertEqual(v.marker, "not verified: 1 timed out at 2m, 2 did not run, 1 cancelled, 1 did not finish")
         self.assertRegex(v.title, MARKER_RE)
 
+    # Job 149575075440 (nexus#1327's run, core (windows-msvc)): "Core's tests" finished red at 23:13:46, every step had
+    # completed by 23:13:51, and GitHub still concluded the job cancelled at 23:13:53 (2m03s, past the 2m limit).
+    JOB_149575075440 = {
+        "name": "core (windows-msvc)", "status": "completed", "conclusion": "cancelled",
+        "runner_name": "captain-win-robotgamedevelopers-nexus-2",
+        "started_at": "2026-12-10T23:11:50Z", "completed_at": "2026-12-10T23:13:53Z",
+        "steps": [
+            {"name": "Set up job", "number": 1, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:11:50Z", "completed_at": "2026-12-10T23:11:52Z"},
+            {"name": "Set up runner", "number": 2, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:11:52Z", "completed_at": "2026-12-10T23:11:53Z"},
+            {"name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 3,
+             "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:11:53Z", "completed_at": "2026-12-10T23:12:04Z"},
+            {"name": "Build core alone, with its checks", "number": 4, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:12:04Z", "completed_at": "2026-12-10T23:13:12Z"},
+            {"name": "Core's tests", "number": 5, "status": "completed", "conclusion": "failure",
+             "started_at": "2026-12-10T23:13:12Z", "completed_at": "2026-12-10T23:13:46Z"},
+            {"name": "Post Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "number": 9,
+             "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:13:46Z", "completed_at": "2026-12-10T23:13:49Z"},
+            {"name": "Complete runner", "number": 10, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:13:49Z", "completed_at": "2026-12-10T23:13:50Z"},
+            {"name": "Complete job", "number": 11, "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-10T23:13:50Z", "completed_at": "2026-12-10T23:13:51Z"},
+        ],
+    }
+    CORE_GREEN = [leg("core (linux-gcc)", "success"), leg("core (macos)", "success")]
+
+    def test_cancelled_after_a_red_step_is_red(self):
+        v = everywhere.judge("core-everywhere", "2m", needs(linux="success", macos="success", windows="cancelled"),
+                             self.CORE_GREEN + [self.JOB_149575075440], [])
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("core (windows-msvc)", 'failed (step "Core\'s tests"; then cancelled at the limit)')])
+        # The needed job's cancelled result is that red leg: no second, not-verified row for it, and no marker.
+        self.assertEqual(v.marker, "")
+        self.assertEqual(v.title, "core-everywhere")
+        self.assertNotIn("needed job", " ".join(r["name"] for r in v.rows))
+
+    def test_timed_out_after_a_red_step_is_red(self):
+        job = dict(self.JOB_149575075440, conclusion="timed_out")
+        v = everywhere.judge("core-everywhere", "2m", GREEN_NEEDS, self.CORE_GREEN + [job], [])
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("core (windows-msvc)", 'failed (step "Core\'s tests"; then timed out)')])
+
+    def test_cancelled_with_every_step_green_is_timed_out(self):
+        steps = [dict(st, conclusion="success") for st in self.JOB_149575075440["steps"]]
+        job = dict(self.JOB_149575075440, steps=steps)
+        v = everywhere.judge("core-everywhere", "2m", needs(linux="success", macos="success", windows="cancelled"),
+                             self.CORE_GREEN + [job], [])
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(bad(v), [("core (windows-msvc)", "timed out (limit 2m)")])
+        self.assertEqual(v.title, "core-everywhere (not verified: 1 timed out at 2m)")
+
+    def test_optional_red_leg_does_not_hide_a_cancelled_required_job(self):
+        # The only red leg is optional, so it decides nothing; the required job "ios", cancelled with no leg of it
+        # listed, still shows as not verified, and the check is never passed.
+        v = judge(ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "failure")],
+                  needs(linux="success", macos="success", windows="failure", ios="cancelled"),
+                  optional=["app-ui-kit (windows-msvc)", "windows"])
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(bad(v), [("ios (needed job; no leg of it listed)",
+                                   "cancelled (timed out, no runner or cancelled)")])
+        self.assertEqual(v.title, f"{OWN} (not verified: 1 cancelled)")
+
+    def test_optional_cancelled_leg_does_not_hide_a_cancelled_required_job(self):
+        v = judge(ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "cancelled", runner="", steps=False)],
+                  needs(linux="success", macos="success", windows="cancelled", ios="cancelled"),
+                  optional=["app-ui-kit (windows-msvc)", "windows"])
+        self.assertEqual(v.state, "not-verified")
+        self.assertEqual(bad(v), [("ios (needed job; no leg of it listed)",
+                                   "cancelled (timed out, no runner or cancelled)")])
+
     def test_needed_job_missing_from_the_list(self):
         v = judge(ALL_GREEN[:2], needs(linux="success", macos="success", windows="cancelled"))
         self.assertEqual(v.state, "not-verified")
@@ -152,15 +225,24 @@ class Verdict(unittest.TestCase):
 
     def test_optional_leg_is_named_and_excused(self):
         v = judge(ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "cancelled", runner="", steps=False)],
-                  needs(linux="success", macos="success", windows="cancelled"), optional=["app-ui-kit (windows-*)"])
+                  needs(linux="success", macos="success", windows="cancelled"),
+                  optional=["app-ui-kit (windows-*)", "windows"])
         self.assertEqual((v.state, v.marker, v.title), ("passed", "", OWN))
         self.assertIn("optional, not passed: app-ui-kit (windows-msvc) (did not run (no runner))", v.line)
         self.assertIn("app-ui-kit (windows-msvc)  did not run (no runner) (optional)", "\n".join(v.table()))
 
     def test_optional_red_leg_is_excused(self):
         v = judge(ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "failure")],
-                  needs(linux="success", macos="success", windows="failure"), optional=["app-ui-kit (windows-msvc)"])
+                  needs(linux="success", macos="success", windows="failure"),
+                  optional=["app-ui-kit (windows-msvc)", "windows"])
         self.assertEqual(v.state, "passed")
+
+    def test_optional_leg_alone_does_not_excuse_its_needed_job(self):
+        # OPTIONAL names the leg but not its needed job: the job still decides (a needed job is matched by its id).
+        v = judge(ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "failure")],
+                  needs(linux="success", macos="success", windows="failure"), optional=["app-ui-kit (windows-msvc)"])
+        self.assertEqual(v.state, "red")
+        self.assertEqual(bad(v), [("windows (needed job; no leg of it listed)", "failed")])
 
     def test_optional_does_not_excuse_another_leg(self):
         v = judge([leg("app-ui-kit (linux-gcc)", "success"), leg("app-ui-kit (macos)", "cancelled", took=120),
@@ -251,7 +333,7 @@ class Main(unittest.TestCase):
     def test_optional_named_in_summary(self):
         legs = ALL_GREEN[:2] + [leg("app-ui-kit (windows-msvc)", "cancelled", took=120)]
         code, out, md, o = self.run_main(legs, needs(linux="success", macos="success", windows="cancelled"),
-                                         optional="app-ui-kit (windows-msvc)")
+                                         optional="app-ui-kit (windows-msvc),windows")
         self.assertEqual((code, o["state"], o["marker"]), (0, "passed", ""))
         self.assertIn("(optional, so it does not decide", out)
         self.assertIn("| app-ui-kit (windows-msvc) | timed out (limit 2m) | optional |", md)
