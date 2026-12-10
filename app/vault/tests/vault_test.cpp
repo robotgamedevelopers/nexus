@@ -734,6 +734,51 @@ void test_stream_redactor_long_tokens_h14() {
         CHECK(contains(out, "redis://:[REDACTED:URL_CREDENTIAL]@cache.internal:6379/0"));
         CHECK(contains(out, " done"));
     }
+
+    // 9. Long PEM END line (> 64 bytes) in 40 KiB PEM: must match END and emit trailing normal text
+    {
+        const std::string long_label = "VERY LONG CUSTOM VENDOR ENCRYPTED HSM BACKUP RSA PRIVATE KEY";
+        std::string long_pem = "head -----BEGIN " + long_label + "-----\n";
+        for (int line = 0; line < 400; ++line) {
+            long_pem.append(64, static_cast<char>('A' + (line % 26)));
+            long_pem.push_back('\n');
+        }
+        long_pem += "-----END " + long_label + "----- after_long_end";
+        for (std::size_t csz : {std::size_t(1), std::size_t(4096)}) {
+            const std::string out = stream_chunks(long_pem, csz);
+            CHECK(contains(out, "head "));
+            CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+            CHECK(!contains(out, "AAAAAAAAAAAAAAAAAAAA"));
+            CHECK(contains(out, " after_long_end"));
+        }
+    }
+
+    // 10. Unclosed BEGIN PRIVATE KEY followed by base64 + non-key prose (both >16 KiB and short):
+    //     must redact key body and preserve subsequent non-key prose instead of dropping until finish()
+    {
+        std::string unclosed_big = "start -----BEGIN RSA PRIVATE KEY-----\n";
+        for (int line = 0; line < 320; ++line) {
+            unclosed_big.append(64, 'M');
+            unclosed_big.push_back('\n');
+        }
+        unclosed_big += "Normal log message after unclosed key.\n";
+        const std::string out = stream_chunks(unclosed_big, 4096);
+        CHECK(contains(out, "start "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "MMMMMMMMMMMMMMMMMMMM"));
+        CHECK(contains(out, "Normal log message after unclosed key."));
+    }
+    {
+        const std::string unclosed_short =
+            "pre -----BEGIN EC PRIVATE KEY-----\n" + std::string(64, 'Q') + "\n" + std::string(64, 'R') +
+            "\nNormal short prose at EOF";
+        const std::string out = stream_chunks(unclosed_short, 32);
+        CHECK(contains(out, "pre "));
+        CHECK(contains(out, "[REDACTED:PRIVATE_KEY]"));
+        CHECK(!contains(out, "QQQQQQQQQQQQQQQQQQQQ"));
+        CHECK(!contains(out, "RRRRRRRRRRRRRRRRRRRR"));
+        CHECK(contains(out, "Normal short prose at EOF"));
+    }
 }
 
 void test_concurrent_redactor_and_lock() {

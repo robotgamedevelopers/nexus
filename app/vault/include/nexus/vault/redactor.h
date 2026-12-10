@@ -57,7 +57,6 @@ private:
     struct Candidate {
         std::string needle;
         std::string replacement;
-        bool is_pem = false;
     };
 
     void rebuild_order();
