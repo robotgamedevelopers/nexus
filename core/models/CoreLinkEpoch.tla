@@ -90,6 +90,9 @@ MintFrom(p, n) ==
 Mint(p) == MintFrom(p, next[p])
 
 UsesStore == ~KeepsNoEpoch /\ Mode # "wrapepoch"
+\* The nonces sealed are kept only where a store fault can occur: with none, every send is above all before
+\* (NoNonceReuse), which implies NoNonceTwice, and the set would only multiply the states.
+Faults == MaxLosses > 0
 \* key_is_new at an open after the first (Init's): the server's key was made at its first start; the client's is new
 \* while it has no record of adopting it (before 19311e1f it passed true on every start).
 KeyIsNew(p) == p = "c" /\ (Mode = "noadopted" \/ ~adopted)
@@ -147,8 +150,8 @@ Send(p) ==
           /\ seq' = [seq EXCEPT ![p] = n.seq] /\ next' = [next EXCEPT ![p] = n.next]
           /\ maxSent' = [maxSent EXCEPT ![p] = Max(maxSent[p], n.seq)]
           /\ reused' = (reused \/ n.seq <= maxSent[p])
-          /\ twice' = (twice \/ <<p, n.seq>> \in sent)
-          /\ sent' = sent \cup {<<p, n.seq>>}
+          /\ twice' = (twice \/ IF Faults THEN <<p, n.seq>> \in sent ELSE n.seq <= maxSent[p])
+          /\ sent' = IF Faults THEN sent \cup {<<p, n.seq>>} ELSE sent
           /\ file' = Saved(p, n.next # next[p])
     /\ nudge' = [nudge EXCEPT ![p] = FALSE]
     /\ quiet' = [quiet EXCEPT ![p] = IF quiet[p] < QuietMax THEN quiet[p] + 1 ELSE quiet[p], ![Other(p)] = 0]

@@ -132,6 +132,12 @@ core_tlc(core_tlc_link_epoch_oldorder CoreLinkEpoch witnesses/WLinkEpochOldOrder
 core_tlc(core_tlc_link_epoch_nofloor CoreLinkEpoch witnesses/WLinkEpochNoFloor.cfg invariant PROPERTY NoReplayAcrossRestart NODEADLOCK)
 core_tlc(core_tlc_link_epoch_nonudge CoreLinkEpoch witnesses/WLinkEpochNoNudge.cfg temporal PROPERTY ReconnectAfterRestart NODEADLOCK)
 core_tlc(core_tlc_link_epoch_appowned CoreLinkEpoch witnesses/WLinkEpochAppOwned.cfg invariant PROPERTY ConnectionSurvivesSwap NODEADLOCK)
+# The store's open (FileEpochStore::open, the client's link-client.adopted): deleted, foreign and stale files.
+core_tlc(core_tlc_link_epoch_store CoreLinkEpoch CoreLinkEpochStore.cfg pass NODEADLOCK)
+core_tlc(core_tlc_link_epoch_oldopen CoreLinkEpoch witnesses/WLinkEpochOldOpen.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
+core_tlc(core_tlc_link_epoch_noadopted CoreLinkEpoch witnesses/WLinkEpochNoAdopted.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
+# The code's residual, held red on purpose: an older copy of a side's own file opens (nothing on disk can tell).
+core_tlc(core_tlc_link_epoch_stale CoreLinkEpoch witnesses/WLinkEpochStale.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_link_epoch_trace_${seed} CoreLinkEpochTrace CoreLinkEpochTrace.cfg pass NODEADLOCK
              WALK core_link_epoch_walk DATA CoreLinkEpochTraceData SEED ${seed} STEPS 200)
