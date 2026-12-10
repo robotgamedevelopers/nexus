@@ -764,6 +764,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     wall_plan_ = wall::build_plan(wall_spec, host_caps);
 
     // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
+    // Note: held_mgr_->open() currently starts with an empty held table (live cross-restart adoption
+    // waits on core/held table persistence); on full restart, adopt_swap() terminates any surviving
+    // orphan child PIDs, marks them lost without auto-restarting, and queues ended-work notices.
     held_mgr_ = std::make_unique<core::held::Manager>();
     if (Status hs = held_mgr_->open(); !hs.ok()) {
         for (const auto& bad : bad_seat_reasons) {
@@ -772,17 +775,32 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         }
         return hs;
     }
+    core::held::Epoch held_ep = 0;
+    if (Status bs = held_mgr_->begin_app(held_ep); !bs.ok()) return bs;
     jobs_clock_ = std::make_unique<EngineJobsClock>();
-    jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
+    jobs_audit_sink_ = std::make_unique<jobs::FileAuditSink>(cfg_.state_dir + "/jobs_audit.tsv");
     jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
     for (const auto& bad : bad_seat_reasons) {
         (void)jobs_audit_->record(jobs::AuditKind::capability_refused, bad.first,
                                   "vault.seat.unusable", "refused", bad.second);
     }
-    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_, nullptr, nullptr, nullptr,
-                                                  nullptr, shared_redactor_.get());
-    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
-    (void)owned_ledger_->load();
+    jobs_ended_store_ = std::make_unique<A2EndedWorkStore>(*store_);
+    jobs_record_store_ = std::make_unique<A2JobStore>(*store_);
+    jobs_timer_store_ = std::make_unique<A2TimerStore>(*store_);
+    jobs_owned_store_ = std::make_unique<A2OwnedStore>(*store_);
+    jobs_reserve_store_ = std::make_unique<A2ReserveStore>(*store_);
+    ended_work_ = std::make_unique<jobs::EndedWorkTracker>(*jobs_clock_, *jobs_audit_, jobs_ended_store_.get());
+    if (Status es = ended_work_->load(); !es.ok()) return es;
+    job_mgr_ = std::make_unique<jobs::JobManager>(
+        *held_mgr_, *jobs_clock_, *jobs_audit_, jobs_record_store_.get(), nullptr, cfg_.jobs_wall,
+        ended_work_.get(), shared_redactor_.get());
+    if (Status js = job_mgr_->adopt_swap(); !js.ok()) return js;
+    timer_wheel_ = std::make_unique<jobs::TimerWheel>(*jobs_clock_, *jobs_audit_, jobs_timer_store_.get());
+    if (Status ts = timer_wheel_->load(); !ts.ok()) return ts;
+    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_, jobs_owned_store_.get());
+    if (Status os = owned_ledger_->load(); !os.ok()) return os;
+    reserve_pool_ = std::make_unique<jobs::ReservePool>(*jobs_clock_, *jobs_audit_, jobs_reserve_store_.get());
+    if (Status rs = reserve_pool_->load(); !rs.ok()) return rs;
     edges::GitPolicy git_pol;
     git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
     edges::PlaysConfig plays_cfg;
@@ -848,6 +866,10 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
         { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
     }
 
+    // Deliver any pending ended-work notices (e.g., jobs marked lost during restart recovery)
+    // to the submitting AI via BusEngine so no lost job goes unreported.
+    (void)deliver_pending_ended_work_notices();
+
     // A10: SessionCursorEngine over A2 Store
     cursor_ = std::make_unique<sync::SessionCursorEngine>(*store_);
     if (const auto cs = cursor_->open(is_restart_recovery); !cs.is_ok()) {
@@ -891,6 +913,53 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
 
     open_ = true;
     return Status{};
+}
+
+std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
+    if (!ended_work_ || !bus_) return 0;
+    std::size_t delivered = 0;
+    const auto all_sessions = ended_work_->all();
+    const auto all_jobs = job_mgr_ ? job_mgr_->list() : std::vector<jobs::JobRecord>{};
+    for (const auto& st : all_sessions) {
+        if (st.pending_lines.empty() && st.updates.empty() && st.later_updates.empty()) continue;
+        std::uint64_t notice_id = 0;
+        std::string block;
+        bool has_notice = false;
+        if (!ended_work_->write_notice(st.session_id, notice_id, block, has_notice).ok() || !has_notice) {
+            continue;
+        }
+        // Resolve recipient AI: prefer st.session_id directly, falling back to the submitting job's principal.
+        std::string target_ai = st.session_id;
+        bus::SendRequest req;
+        req.from_ai = "system";
+        req.to = target_ai;
+        req.subject = "ended-work:" + st.session_id;
+        req.body = block;
+        auto rc = bus_->send(req);
+        if (!rc.status.ok) {
+            for (const auto& jr : all_jobs) {
+                if (jr.session_id == st.session_id && !jr.principal.empty() && jr.principal != target_ai) {
+                    req.to = jr.principal;
+                    rc = bus_->send(req);
+                    if (rc.status.ok) break;
+                }
+            }
+        }
+        if (rc.status.ok) {
+            const Status ma = ended_work_->mark_pipe_arrived(st.session_id);
+            if (!ma.ok()) {
+                std::fprintf(stderr, "nexus engine: mark_pipe_arrived failed for %s: %s\n",
+                             st.session_id.c_str(), ma.what.c_str());
+            }
+            const Status cn = ended_work_->confirm_notice(st.session_id, notice_id);
+            if (!cn.ok()) {
+                std::fprintf(stderr, "nexus engine: confirm_notice failed for %s (%llu): %s\n",
+                             st.session_id.c_str(), static_cast<unsigned long long>(notice_id), cn.what.c_str());
+            }
+            ++delivered;
+        }
+    }
+    return delivered;
 }
 
 void UnifiedServerEngine::close() {
