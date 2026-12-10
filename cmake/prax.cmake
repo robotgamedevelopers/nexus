@@ -93,12 +93,28 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # only nexus's directories see it; the fork pin defines nothing, so its builds are unchanged.
     add_compile_definitions(NEXUS_PRAX_UPSTREAM=1)
 
+    # Libraries that moved: the kit and the terminal left lib/studio (#161) for lib/components/kit
+    # (prax::components_kit, which links the icons, prax::icons, publicly) and lib/terminal (prax::terminal). nexus's
+    # targets link them by their fork names, and at this pin each name stands for the library it became, so a target is
+    # written once for both pins. Same headers (pr/kit*.h, pr/terminal.h); the API changes they bring are in
+    # src/prax_compat.h. The flip (the plan's N8) renames the links and deletes these.
+    foreach(moved studio_kit:components_kit studio_terminal:terminal)
+        string(REPLACE ":" ";" moved "${moved}")
+        list(GET moved 0 old_name)
+        list(GET moved 1 new_name)
+        if(NOT TARGET prax::${old_name})
+            add_library(nexus_prax_moved_${old_name} INTERFACE)
+            target_link_libraries(nexus_prax_moved_${old_name} INTERFACE prax::${new_name})
+            add_library(prax::${old_name} ALIAS nexus_prax_moved_${old_name})
+        endif()
+    endforeach()
+
     # Libraries upstream deleted that nexus still links until the port's slices replace them: the studio app and window
-    # (#131), the kit and terminal under lib/studio (moved by #161), and the QuickJS script engine and its binds (#140,
-    # #141). Each is an empty stand-in here, so the configure goes through and each target that still needs one fails
-    # in its own compile (its headers are gone) rather than the whole configure failing: the prax-upstream job's
-    # per-target table then says which targets compile. The fork pin has the real libraries.
-    foreach(gone studio_app studio_kit studio_terminal html_quickjs svg_quickjs url_quickjs)
+    # (#131), and the QuickJS script engine and its binds (#140, #141). Each is an empty stand-in here, so the configure
+    # goes through and each target that still needs one fails in its own compile (its headers are gone) rather than the
+    # whole configure failing: the prax-upstream job's per-target table then says which targets compile. The fork pin
+    # has the real libraries.
+    foreach(gone studio_app html_quickjs svg_quickjs url_quickjs)
         if(NOT TARGET prax::${gone})
             add_library(nexus_prax_gone_${gone} INTERFACE)
             add_library(prax::${gone} ALIAS nexus_prax_gone_${gone})
