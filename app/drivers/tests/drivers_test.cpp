@@ -3306,8 +3306,9 @@ namespace pr1280 {
 
 class ScriptedHandle final : public ProcessHandle {
 public:
-    explicit ScriptedHandle(const bool* fail) : fail_(fail) {}
+    ScriptedHandle(const bool* fail, int* attempts) : fail_(fail), attempts_(attempts) {}
     Status write_line(std::string_view line) override {
+        ++*attempts_;
         if (*fail_) return Status::failed("simulated EPIPE");
         written.emplace_back(line);
         return Status::ok();
@@ -3325,14 +3326,16 @@ public:
 
 private:
     const bool* fail_;
+    int* attempts_;
 };
 
 class ScriptedHost final : public ProcessHost {
 public:
     bool fail_writes = false;
+    int write_attempts = 0;  // every write_line, failed or not: one try per event, never a hot loop
     ScriptedHandle* last = nullptr;
     Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
-        auto h = std::make_unique<ScriptedHandle>(&fail_writes);
+        auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts);
         last = h.get();
         out = std::move(h);
         return Status::ok();
@@ -3344,6 +3347,21 @@ std::string mock_done(std::uint64_t turn) {
     d.turn = turn;
     d.outcome = proto::Outcome::Ok;
     return proto::encode_driver_message(d) + "\n";
+}
+
+std::string mock_hello() {
+    proto::Hello h;
+    h.harness = "mock";
+    return proto::encode_driver_message(h) + "\n";
+}
+
+bool has_notice(const SessionSnapshot& snap, std::string_view needle) {
+    for (const auto& t : snap.transcript) {
+        if (t.kind == SessionSnapshot::TranscriptItem::Kind::Notice && t.text.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 const std::string kClaudeResult = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"r\"}\n";
@@ -3395,22 +3413,76 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().queue.size() == 1 && r.snap().queue.front() == "queued one");
         const auto stored = r.stored_queue();
         CHECK(stored.size() == 1 && stored.front() == "queued one");
+
+        // Gap (b): a new prompt goes behind it, never past it. The submit is accepted (queued); its event's one
+        // try at the queue's oldest fails, once: no loop on a write that fails every time.
+        const int tries = r.host.write_attempts;
+        std::uint64_t t = 99;
+        CHECK(r.mgr->submit_prompt("s", "another", &t).is_ok());
+        CHECK(t == 0);
+        CHECK(r.host.write_attempts == tries + 1);
+        CHECK(r.snap().open_turn == 0);
+        CHECK(r.snap().queue.size() == 2 && r.snap().queue.front() == "queued one" && r.snap().queue.back() == "another");
+        CHECK(r.stored_queue().size() == 2);
+
+        // Writes work again: the next event, here a driver's hello, opens the oldest; the rest wait for its end.
+        r.host.fail_writes = false;
+        CHECK(r.feed(pr1280::mock_hello(), 3000).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue.front() == "another");
+        CHECK(r.host.last->written.back().find("queued one") != std::string::npos);
+        CHECK(r.feed(pr1280::mock_done(2), 4000).is_ok());
+        CHECK(r.snap().open_turn == 3);
+        CHECK(r.snap().queue.empty());
     }
 
-    // Finding 1, Done path, refused for size: a prompt under the cap whose encoded line is over it (every
-    // quote escaped) is refused at the open and stays queued, ahead of the prompt behind it.
+    // Gap (b), admin start: with prompts stalled in the queue the driver is not down, yet an admin start is the
+    // event that tries again (8e8641ec refused it: "Driver is not down; nothing to start").
     {
-        Rig r("/1280-done-size", Harness::Mock);
+        Rig r("/1280-admin-stalled", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        CHECK(r.mgr->submit_prompt("s", "stalled").is_ok());
+        r.host.fail_writes = true;
+        CHECK(!r.feed(pr1280::mock_done(1)).is_ok());
+        CHECK(!r.snap().driver_down && r.snap().open_turn == 0 && r.snap().queue.size() == 1);
+        r.host.fail_writes = false;
+        CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.empty());
+    }
+
+    // Gap (a), submit time: a prompt under the cap whose encoded line is over it (every quote escaped) is
+    // refused before it is queued (8e8641ec queued it, then refused it at every turn's end, blocking the queue).
+    {
+        Rig r("/1280-queue-encoded", Harness::Mock);
         CHECK(r.mgr->submit_prompt("s", "first").is_ok());
         const std::string quotes(600u * 1024u, '"');
         CHECK(quotes.size() <= max_write_line_bytes(Harness::Mock));
-        CHECK(r.mgr->submit_prompt("s", quotes).is_ok());
+        CHECK(!r.mgr->submit_prompt("s", quotes).is_ok());
+        CHECK(r.snap().queue.empty());
         CHECK(r.mgr->submit_prompt("s", "behind it").is_ok());
-        CHECK(!r.feed(pr1280::mock_done(1)).is_ok());
-        CHECK(r.snap().open_turn == 0);
-        CHECK(r.snap().queue.size() == 2);
-        CHECK(r.snap().queue.front() == quotes);
-        CHECK(r.stored_queue().size() == 2);
+        CHECK(r.feed(pr1280::mock_done(1)).is_ok());
+        CHECK(r.snap().open_turn == 2);
+    }
+
+    // Gap (a), open time: a prompt that fit when queued is over the cap at its open (a RETURNED notice owed
+    // since). It is not retried: it leaves the queue with a notice the person sees, and the next one opens.
+    {
+        Rig r("/1280-open-too-large", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "first").is_ok());
+        const std::string near_cap(max_write_line_bytes(Harness::Mock) - 1024u, 'A');
+        CHECK(r.mgr->submit_prompt("s", near_cap).is_ok());
+        CHECK(r.mgr->submit_prompt("s", "behind it").is_ok());
+        CHECK(r.mgr->handle_driver_crash("s", std::string(2048u, 'r')).is_ok());
+        CHECK(r.snap().return_owed > 0 && r.snap().queue.size() == 2);
+        const int tries = r.host.write_attempts;
+        CHECK(r.mgr->admin_start("s", true, 2000).is_ok());
+        CHECK(r.snap().open_turn == 2);
+        CHECK(r.snap().queue.empty());
+        CHECK(pr1280::has_notice(r.snap(), "was not sent"));
+        CHECK(r.host.write_attempts == tries + 1);  // only "behind it" was written
+        CHECK(r.host.last->written.back().find("behind it") != std::string::npos);
+        CHECK(r.stored_queue().empty());
     }
 
     // Finding 1, queue time: a prompt over the cap is refused as it would be with no turn open, never queued.

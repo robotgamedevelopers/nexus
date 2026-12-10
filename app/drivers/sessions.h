@@ -244,6 +244,11 @@ private:
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
     Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
     Status open_queued_turn(Runtime& rt, std::uint64_t now_ms);
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt) const;
+    std::string turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
+                          std::uint64_t p0_req_id, bool is_wake, bool is_peer) const;
+    bool queued_prompt_fits(const Runtime& rt, std::string_view prompt) const;
+    static constexpr std::string_view kPromptLineTooLarge = "prompt line exceeds harness max write line bytes";
     void sync_steer_tracking(Runtime& rt);
     void seal_growing_internal(Runtime& rt, bool cut = false);
     void reset_dead_driver(Runtime& rt);

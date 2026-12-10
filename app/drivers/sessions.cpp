@@ -559,6 +559,36 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     return Status::ok();
 }
 
+std::string DriverSessionManager::turn_prompt(const Runtime& rt, std::string_view prompt) const {
+    std::string full_prompt;
+    if (rt.snap.return_owed > 0) {
+        const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
+        full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
+    }
+    full_prompt += prompt;
+    return full_prompt;
+}
+
+std::string DriverSessionManager::turn_line(const Runtime& rt, const std::string& full_prompt, std::uint64_t turn,
+                                            std::uint64_t p0_req_id, bool is_wake, bool is_peer) const {
+    if (rt.snap.config.harness == Harness::Mock) {
+        return proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
+    }
+    return rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id, full_prompt,
+                                         rt.snap.config.model, rt.snap.config.effort);
+}
+
+bool DriverSessionManager::queued_prompt_fits(const Runtime& rt, std::string_view prompt) const {
+    // The line its queued open would write, with the widest turn and request ids and the RETURNED notice owed
+    // now (with its "possibly repeated"): only a notice owed after this, or a pasted image that changes, can
+    // make the open's own line larger.
+    std::string full_prompt;
+    if (rt.snap.return_owed > 0) full_prompt += "[" + rt.snap.last_return_notice + " (possibly repeated)]\n\n";
+    full_prompt += prompt;
+    const std::string line = turn_line(rt, full_prompt, proto::kMaxTurn, proto::kMaxInteger, false, false);
+    return line.size() <= max_write_line_bytes(rt.snap.config.harness);
+}
+
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
                                                 std::uint64_t now_ms, std::uint64_t* turn_out,
                                                 bool is_peer) {
@@ -575,24 +605,12 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
         if (!ss.is_ok()) return ss;
     }
 
-    std::string full_prompt;
-    if (rt.snap.return_owed > 0) {
-        const std::string repeat = rt.snap.return_sent_count > 0 ? " (possibly repeated)" : "";
-        full_prompt += "[" + rt.snap.last_return_notice + repeat + "]\n\n";
-    }
-    full_prompt += prompt;
-
+    const std::string full_prompt = turn_prompt(rt, prompt);
     const std::uint64_t turn = rt.snap.next_turn;
     const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id;
-    std::string line;
-    if (rt.snap.config.harness == Harness::Mock) {
-        line = proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
-    } else {
-        line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id,
-                                             full_prompt, rt.snap.config.model, rt.snap.config.effort);
-    }
+    const std::string line = turn_line(rt, full_prompt, turn, p0_req_id, is_wake, is_peer);
     if (line.size() > max_write_line_bytes(rt.snap.config.harness)) {
-        return Status::refused("prompt line exceeds harness max write line bytes");
+        return Status::refused(std::string(kPromptLineTooLarge));
     }
 
     // Narrow O(1) rollback snapshot (never copies transcript vector) + adapter turn-context snapshot.
@@ -704,17 +722,32 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 }
 
 Status DriverSessionManager::open_queued_turn(Runtime& rt, std::uint64_t now_ms) {
-    // The prompt leaves the queue before the open, so the open persists the queue without it; a refused or
-    // failed open puts it back at the front, as it was, so a queued prompt is never lost.
-    std::string next_p = std::move(rt.snap.queue.front());
-    rt.snap.queue.pop_front();
-    std::string kept = next_p;
-    Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
-    if (!os.is_ok()) {
+    // The prompt leaves the queue before the open, so the open persists the queue without it. An open that
+    // fails (a write, a driver down) puts it back at the front, as it was, so a queued prompt is never lost; it
+    // is tried again at the next event (a turn's end, a driver's hello, an admin start, a new prompt), once per
+    // event. A prompt whose line is over the cap can never be sent: it leaves the queue with a notice the person
+    // sees, and the next one is tried, so it never holds up the prompts behind it.
+    while (!rt.snap.queue.empty()) {
+        std::string next_p = std::move(rt.snap.queue.front());
+        rt.snap.queue.pop_front();
+        std::string kept = next_p;
+        Status os = open_turn_internal(rt, std::move(next_p), false, now_ms, nullptr);
+        if (os.is_ok()) return os;
+        if (os.message() == kPromptLineTooLarge) {
+            rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+                SessionSnapshot::TranscriptItem::Kind::Notice, 0,
+                "A queued prompt of " + std::to_string(kept.size()) + " bytes was not sent: with what goes with it, "
+                "its line is over this harness's limit of " +
+                    std::to_string(max_write_line_bytes(rt.snap.config.harness)) +
+                    " bytes. It was taken out of the queue."});
+            (void)persist_session(rt.snap);
+            continue;
+        }
         rt.snap.queue.push_front(std::move(kept));
         (void)persist_session(rt.snap);  // the quarantine path persisted the queue without it
+        return os;
     }
-    return os;
+    return Status::ok();
 }
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
@@ -723,13 +756,19 @@ Status DriverSessionManager::submit_prompt(const std::string& session_id, std::s
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
-    if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
-        if (prompt.size() > max_write_line_bytes(rt.snap.config.harness)) {
-            return Status::refused("prompt exceeds harness max write line bytes");
-        }
+    // With a turn open, or prompts still queued from an open that failed, the prompt goes behind them, never
+    // past them; one that could never be sent is refused now, before it is queued.
+    const bool turn_open = rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns;
+    if (turn_open || (rt.snap.open_turn == 0 && !rt.snap.queue.empty())) {
+        if (!queued_prompt_fits(rt, prompt)) return Status::refused(std::string(kPromptLineTooLarge));
         rt.snap.queue.push_back(std::move(prompt));
         if (turn_out) *turn_out = 0;
-        return persist_session(rt.snap);
+        Status ps = persist_session(rt.snap);
+        if (!ps.is_ok() || turn_open) return ps;
+        // Queued, so accepted: the open of the queue's oldest is this event's one try, and its failure leaves the
+        // prompts queued for the next event, not refused.
+        (void)open_queued_turn(rt, 0);
+        return Status::ok();
     }
     return open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
 }
@@ -991,6 +1030,11 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
                                                   std::uint64_t now_ms) {
     if (const auto* h = std::get_if<proto::Hello>(&msg)) {
         rt.snap.features = h->features;
+        // A driver ready with prompts queued and no turn open (an earlier open failed): one try now.
+        if (rt.snap.open_turn == 0 && !rt.snap.queue.empty() && !rt.snap.driver_down && !rt.snap.sign_in_held &&
+            rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
+            return open_queued_turn(rt, now_ms);
+        }
         return Status::ok();
     }
     if (const auto* tx = std::get_if<proto::Text>(&msg)) {
@@ -1331,7 +1375,8 @@ Status DriverSessionManager::admin_start(const std::string& session_id, bool req
     if (!faults_.allow_admin_start_zero_quota) {
         AdminStartCheckInput chk;
         chk.is_requester_admin = requester_is_admin;
-        chk.driver_down = rt.snap.driver_down;
+        // Prompts queued with no turn open (an earlier open failed) are something to start, driver down or not.
+        chk.driver_down = rt.snap.driver_down || (rt.snap.open_turn == 0 && !rt.snap.queue.empty());
         chk.sign_in_held = rt.snap.sign_in_held;
         chk.credits_out = rt.snap.credits.holds(now_ms, account_has_fallback_credits(
                                                             rt.snap.config.harness,
