@@ -483,7 +483,7 @@ namespace {
 
 Status spawn_darwin(const WallConfig& cfg, const plan::Paths& paths, Prepared& p, WrappedSpawn& out) {
     const std::vector<std::string> args_after(p.argv.begin() + 1, p.argv.end());
-    plan::DarwinPlan d = plan::darwin_plan(paths, cfg.proxy_port, cfg.mcp_port, args_after);
+    plan::DarwinPlan d = plan::darwin_plan(paths, cfg.proxy_port, cfg.mcp_port, args_after, cfg.harness == Harness::agy);
     p.argv = d.argv;
     p.finish_arrays();
     int keep[1] = {p.exec_err[1]};

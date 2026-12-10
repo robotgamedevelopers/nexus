@@ -160,6 +160,10 @@ void test_darwin_profile() {
     CHECK(d.argv[8] == p);
     CHECK(d.argv[9] == "/opt/stella/harness/claude/claude");
     CHECK(d.argv[10] == "--print");
+    // Fork is denied unless the harness needs it (agy).
+    CHECK(p.find("process-fork") == std::string::npos);
+    const plan::DarwinPlan forks = plan::darwin_plan(paths(), 41001, 41002, {}, /*allow_fork=*/true);
+    CHECK(forks.profile.find("(allow process-fork)") != std::string::npos);
     const plan::DarwinPlan no_mcp = plan::darwin_plan(paths(), 41001, 0, {});
     CHECK(no_mcp.profile.find("localhost:0") == std::string::npos);
 }

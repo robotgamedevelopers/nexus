@@ -54,7 +54,7 @@ Status wrap_argv(const WallConfig& cfg, const WallHost& host, const std::string&
     }
     if (host.os == WallHost::Os::macos) {
         const std::vector<std::string> rest(in.argv.begin() + 1, in.argv.end());
-        out_argv = plan::darwin_plan(paths, cfg.proxy_port, cfg.mcp_port, rest).argv;
+        out_argv = plan::darwin_plan(paths, cfg.proxy_port, cfg.mcp_port, rest, cfg.harness == Harness::agy).argv;
         return Status::good();
     }
     if (host.os != WallHost::Os::linux_os) return Status::refused("wall_unavailable", "no OS wall on this platform");

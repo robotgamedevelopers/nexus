@@ -36,8 +36,11 @@ struct DarwinPlan {
     std::vector<std::string> argv;    // /usr/bin/sandbox-exec -D ... -p <profile> <binary> <args...>
 };
 
+// allow_fork: only for a harness that needs to fork (agy). claude 2.1.341 and codex 0.153.4 start and pass part A's
+// game-only check with process-fork denied, so their profiles deny it: the walled tree is the CLI alone, and libnexus's
+// stop has no forked process to miss (app/embed/src/proc_tree.h).
 DarwinPlan darwin_plan(const Paths& p, std::uint16_t proxy_port, std::uint16_t mcp_port,
-                       const std::vector<std::string>& args_after_binary);
+                       const std::vector<std::string>& args_after_binary, bool allow_fork = false);
 
 // ---- Linux: Landlock rules and a seccomp program ----
 

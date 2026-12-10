@@ -36,14 +36,15 @@ bool under(const std::string& path, const std::string& dir) {
 // macOS
 
 DarwinPlan darwin_plan(const Paths& p, std::uint16_t proxy_port, std::uint16_t mcp_port,
-                       const std::vector<std::string>& args_after_binary) {
+                       const std::vector<std::string>& args_after_binary, bool allow_fork) {
     DarwinPlan d;
     std::string s;
     s += "(version 1)\n";
     s += "(deny default)\n";
     s += "(import \"system.sb\")\n";
-    // A harness may fork (agy does); the forked child is under this same profile and may exec only BINARY.
-    s += "(allow process-fork)\n";
+    // Fork only for a harness that needs it (agy); its forked child is under this same profile and may exec only
+    // BINARY. claude and codex run with fork denied (deny default covers process-fork).
+    if (allow_fork) s += "(allow process-fork)\n";
     s += "(allow process-exec (literal (param \"BINARY\")))\n";
     s += "(allow signal (target same-sandbox))\n";
     s += "(allow process-info* (target same-sandbox))\n";
