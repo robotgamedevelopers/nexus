@@ -4,7 +4,7 @@ Work spread over many tabs of one AI "tends to shmear": after a while nobody kno
 owner, 2026-12-08: "I am working in lots of tabs, and the work tends to shmear", "after a while i don't know what each
 session is doing, and just want to merge them all"). Two commands, typed in any tab of an AI, gather that AI's
 sessions into one. Neither ever asks a question, neither refuses a busy tab, and neither touches another AI's
-sessions.
+sessions. `/merge` stops a busy tab; `/close all` waits for it.
 
 ## /merge
 
@@ -12,20 +12,25 @@ sessions.
    session opens in the tab with a light blue **Merging** bubble, drawn like the compaction bubble
    (`transcript_style.compaction.merging`). The bubble stays in the transcript for good, and the conversation goes on
    below it, in that same tab.
-2. A session whose AI is working is **waited for**, never stopped: nexus archives it once its live work ends (its turn,
-   its child agents, its background work while no turn runs, prompts queued in it). Work that will resume (a turn
-   waiting to start or a continuation to resume with `--resume`) is waited for even while the session is down, out of
-   credits or held at a model limit for the person's choice of model, and the new session says which. Every wait it
-   names says the person may archive that session to merge it as it stands. Messages
+2. A session whose AI is working is **stopped** first, then archived with the rest, never waited for (Glenn,
+   2026-12-09, about 23:00 ET: "I think in order to actually do a merge, you have to first actualyl stop the sessions
+   and anything they're running... you can' tjust wait"; asked to confirm, 2026-12-10, about 08:57 ET: "Yes it should
+   stop."; and: "Merge is a somewhat destructive action. It is up to the user to ask the AI to stop and save work
+   nicely ahead of it. But when the user says do it, we do it."). This supersedes the 12-08 design, which waited for a
+   busy session and spared its background programs. The stop is the blank slate's, one session at a time
+   (`Hub::blankSession`, the step `/stop all` takes in each session): its turn is stopped at the harness, its child
+   agents and its background work while no turn runs are stopped, its queued prompts are dropped, and what waits for
+   its driver is dropped (another AI's message excepted), and with no turn open so is a continuation it would resume,
+   whether the session is up, down, out of credits or held at a model limit (`blankDriverState`). The archive then ends the session's driver, and with it every
+   program the driver started, as any archive does: nothing a merged session ran outlives it. The merge asks nothing
+   first: no confirmation, no grace period, no request to the AI to save its work, and no warning. Saving work
+   beforehand is the person's to ask for. Unlike `/stop all`, the merge does not stop the AI itself: its declarations
+   and its wakes stay, and the merged session goes on. Messages
    held for a session (its AI off duty, its account signed out or out of credits) are never waited on: they move to the
    new session with it (two steps, which a restart settles if the server stopped between them, so none is given
    twice), and go there once it can take them, after its opening. A merge that fails gives them back to their
-   sessions, and says so. The new
-   session says which sessions it waits for and why, whenever that changes; a long wait is never a failure, and there
-   is no timer. A session that is down, out of credits or held at a model limit with nothing to resume is merged
-   from its transcript as it stands. Background programs a merged session's driver started are **not killed** when it is archived: each goes on
-   the AI's ledger (`nexus_own list`) at once, with its pid, its process group and how to stop it, and the driver's end,
-   or the server's stop, spares it.
+   sessions, and says so. The only wait left is the person's own doing: while the new session is archived, a session
+   holding messages stays open until it is loaded back, and the new session says so.
    Until the merged session's opening has gone out, a prompt the person sends it waits (shown where it was sent) and
    goes after the opening, in order (the mark that it went rides in the same step as its sending, and a restart sends
    what had not gone, each once); another AI's message or a wake for the AI waits too. If the new session is archived
@@ -36,7 +41,8 @@ sessions.
    be archived until it is back, since the messages move to it. `/compact` waits in it until its opening has gone.
    `/clear` in it (Glenn, 2026-12-08: "/clear doesn't cancel the merge. it clears the current session, and all the
    sessions that are merging are archived.") ends the merge as `/close all`: no summary (a pass running is dropped),
-   nothing restored, a busy session archived once its turn ends; the session is cleared and goes on as an ordinary
+   nothing restored, a busy session archived once its turn ends (by then the merge has stopped and archived every
+   one); the session is cleared and goes on as an ordinary
    one, its held prompts dropped with one line saying how many, the messages moved to it kept. The summary pass's
    session takes no prompt.
 3. Nexus does the compaction itself, the same on every harness: it takes every session's transcript, orders all their
@@ -80,7 +86,10 @@ sessions.
 ## /close all
 
 The same machine with no summary (the owner, 2026-12-08: "clears all sessions for the current AI", then named
-"/close all"): every session of the AI is archived (a busy one waited for; background programs carried to the ledger),
+"/close all"): every session of the AI is archived (a busy one waited for, never stopped, as /merge did before
+2026-12-10: its live work, said in the new session with why, a long wait never a failure and no timer, each wait
+saying the person may archive that session to close it as it stands; background programs carried to the AI's ledger,
+`nexus_own list`, with pid, process group and how to stop each, and spared by the driver's end),
 and one fresh session is left in the tab, so the AI always has somewhere to type. It has an empty context, a permanent
 **Closed all** bubble (`transcript_style.compaction.closed_all`), the AI's current model and effort (those of the tab it
 was typed in, never the highest across tabs), and the name a new session has. Nothing is sent to the AI. If it fails, it
@@ -119,18 +128,24 @@ session, so the merge completes as above.
   moved; like every receipt the store keeps, these stay, a few dozen bytes each). A server that starts again takes up every merge not ended: those
   archived stay archived, a pass's session left open is archived, and the pass starts again, once. An ended merge,
   /close all's included, is never taken up again.
-- `models/Merge.tla` is the specification: nothing busy is archived (`NothingKilled`), the pass reads every session
+- `models/Merge.tla` is the specification: a merge stops a busy session before it archives it, so no archived
+  session's work runs on (`StoppedBeforeArchived`), the server's pass never leaves a merge waiting on a session at
+  work (`BusyNeverWaited`, an action property; /close all waits), a merge's Waiting always ends under the server's pass
+  unless the person keeps its new session archived (`WaitingEnds`, liveness, `models/MergeLive.cfg`), the pass reads
+  every session
   (`CompactAfterAll`), one loaded back is never archived again (`LoadedBackStays`), held messages move and are
   never lost (`MailKept`) nor held twice, a crash between a move's two steps included (`NoDoubleMail`), one pass (`OnePass`), none for /close all (`NoPassForCloseAll`), the opening goes out exactly
   when a merge is done (`OpenedOnlyDone`), no turn before it (`NoTurnBeforeOpening`), and a failure gives every session
-  back (`FailedRestored`); each has a reversed witness (`models/witnesses/WMerge*.cfg`). `tests/sync/merge_walk.cpp`
+  back (`FailedRestored`); each has a reversed witness (`models/witnesses/WMerge*.cfg`: `WMergeNoStop` archives a
+  busy session unstopped, `WMergeWait` and `WMergeWaitLive` wait for it as the 12-08 design did). `tests/sync/merge_walk.cpp`
   drives the real hub over a store in memory (several merges, sessions archived by the person, prompts to the new
   session, restarts as a new hub over the same store) and writes traces TLC checks against it
-  (`models/MergeTrace.tla`). Unit tests: `tests/sync/merge_test.cpp`; the entry's time: `store_unit_entry_time`
+  (`models/MergeTrace.tla`; a walk whose stop is lost, `--faulty-nostop`, is rejected). Unit tests: `tests/sync/merge_test.cpp`; the entry's time: `store_unit_entry_time`
   (with a fixture of the bytes, `tests/store/fixtures/entry_time_store.h`) and `durable_unit_entry_time`.
 - End to end, `tests/server/merge_functional.py` runs a real nexus-server with its store on disk, the fake harness
   (`nexus_fake_driver`, a script) and a window linked as a window links (`tests/server/merge_probe.cpp`), on every pull
   request: `merge` (a session at work, one down holding another AI's message, the bubble, the one pass, the opening,
-  the message given after it, the name), `closeall` (a background job lives on and is on the ledger), `restart` (the
-  server killed between an archive and the pass: done once), `failure` (the pass errs: sessions back, said), `clear`
-  (/clear: ends as /close all, no pass) and `archived` (the Merging tab archived: the merge completes in it).
+  the message given after it, the name; the session at work stopped and archived at once), `closeall` (a background
+  job lives on and is on the ledger), `restart` (the server killed while the pass runs: the pass again once, the
+  opening once), `failure` (the pass errs: sessions back, said), `clear` (/clear: ends as /close all, the pass
+  dropped) and `archived` (the Merging tab archived: the merge completes in it).
