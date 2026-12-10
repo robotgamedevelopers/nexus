@@ -36,6 +36,7 @@ public:
     virtual ProcessExit poll_exit() = 0;
     virtual Status terminate(bool force = false) = 0;
     virtual std::int64_t pid() const = 0;
+    virtual std::size_t take_dropped_oversized_lines() { return 0; }
     virtual Status detach_for_handover(HandoverProcessState& out) {
         (void)out;
         return Status::refused("detach_for_handover unsupported on this ProcessHandle");
