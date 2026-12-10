@@ -63,15 +63,7 @@ public:
         }
         return "{" + out + "}";
     }
-    int tried_starts(const std::string& id) const {
-        std::string text;
-        if (!platform::read_file(root + "/cores/" + id + "/tried", 64, text).ok()) return 0;
-        if (text.rfind("tried ", 0) == 0) {
-            const int n = std::atoi(text.c_str() + 6);
-            return n < 1 ? 1 : n;
-        }
-        return 1;
-    }
+    int tried_starts(const std::string& id) const { return boot::first_starts(root, id); }
     std::string starts_seq() const {
         std::vector<int> by_num(ids.size(), 0);
         for (const auto& [id, n] : ids) {
@@ -101,8 +93,9 @@ public:
     }
     void seen(boot::Step step, const std::string& id, const char* next) override {
         static const char* names[] = {"",      "start",    "prepromote", "spawnfirst", "spawn", "seen",
-                                      "exit",  "deadline", "judge",      "promote",    "place", "link"};
-        if (step == boot::Step::seen || step == boot::Step::ended || step == boot::Step::deadline) catch_up();
+                                      "exit",  "deadline", "judge",      "promote",    "place", "link", "termstop"};
+        if (step == boot::Step::seen || step == boot::Step::ended || step == boot::Step::deadline ||
+            step == boot::Step::termstop) catch_up();
         if (step == boot::Step::start && std::string(next) == "spawnfirst") {
             if (!platform::Lock::try_acquire(root + "/walk_gate.lock", gate).ok()) std::abort();
         }
@@ -112,8 +105,21 @@ public:
             faulted = true;
         }
         emit(names[static_cast<int>(step)], id, next);
-        if (step == boot::Step::spawnfirst || step == boot::Step::ended) gate.release();
+        if (step == boot::Step::spawnfirst || step == boot::Step::ended || step == boot::Step::termstop) gate.release();
+        if (step == boot::Step::termstop) {
+            saw_termstop = true;
+        }
+        if (trigger_termstop_on_spawn && (step == boot::Step::spawn || step == boot::Step::spawnfirst)) {
+            trigger_termstop_on_spawn = false;
+#if !defined(_WIN32)
+            ::raise(SIGTERM);
+#else
+            boot::request_stop();
+#endif
+        }
     }
+    bool trigger_termstop_on_spawn = false;
+    bool saw_termstop = false;
 };
 
 bool stopped(const platform::Status& s) { return s.what.rfind("stopped after step", 0) == 0; }
@@ -156,6 +162,7 @@ int main(int argc, char** argv) {
     recorder.emit("init", first);
     walk::Random random(args.seed);
     int installs = 0, deaths = 0;
+    boot::install_stop_signals();
     static const char* plans[] = {"good", "crash", "hang"};
     while (static_cast<int>(recorder.records.size()) - 1 < args.steps || (recorder.early_promote && !recorder.faulted)) {
         if (random.below(10) < 3 && installs < 8) {
@@ -171,12 +178,20 @@ int main(int argc, char** argv) {
                 return fail("install", s);
             }
         } else {
-            const char* plan = plans[random.below(3)];
+            const char* plan = (!recorder.early_promote && !recorder.saw_termstop) ? "hang" : plans[random.below(3)];
             if (!boot_core::set_plan(root, plan)) return 1;
             clock.hang = std::string(plan) == "hang";
-            recorder.stop_after = random.below(5) == 0 ? 1 + static_cast<int>(random.below(6)) : 0;
+            const bool do_termstop = (!recorder.early_promote && !recorder.saw_termstop && std::string(plan) == "hang");
+            recorder.stop_after = do_termstop ? 0 : (random.below(5) == 0 ? 1 + static_cast<int>(random.below(6)) : 0);
+            recorder.trigger_termstop_on_spawn = do_termstop;
+            const bool had_termstop_before = recorder.saw_termstop;
             s = boot::launch(root, clock, options, ended, &recorder);
+            boot::clear_stop_signal();
+            recorder.trigger_termstop_on_spawn = false;
             recorder.gate.release();
+            if (!had_termstop_before && recorder.saw_termstop) {
+                ++deaths;
+            }
             if (recorder.faulted) break;  // the planted fault is in the trace; what follows it is not the code's
             if (stopped(s)) {
                 recorder.catch_up();
@@ -187,6 +202,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    if (!recorder.early_promote && !recorder.saw_termstop) return 1;
     const std::string bounds = "TraceCores == 1.." + std::to_string(recorder.ids.size()) +
                                "\nTraceMaxCrashes == " + std::to_string(deaths + 1) + "\n";
     return walk::write(args.out, "CoreBootTraceData", recorder.records, bounds) ? 0 : 1;

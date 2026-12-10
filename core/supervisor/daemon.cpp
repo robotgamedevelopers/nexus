@@ -1,5 +1,7 @@
 // nexus core: the daemon, `core run`. See daemon.h.
 #include "supervisor/daemon.h"
+#include <chrono>
+#include <thread>
 
 #include <utility>
 #include <vector>
@@ -349,6 +351,9 @@ void Daemon::mark_good(std::int64_t now) {
             if (s.code != platform::Code::busy) {
                 note("good mark", s);
                 mark_retry_ms_ = now + 1000;
+                if (observer_ != nullptr) {
+                    observer_->on_daemon("mark_retry");
+                }
             }
             return;
         }
@@ -356,6 +361,18 @@ void Daemon::mark_good(std::int64_t now) {
     marked_ = true;
     if (observer_ != nullptr) {
         observer_->on_daemon("mark");
+    }
+}
+
+Status acquire_supervisor_lock(const std::string& root, platform::Lock& out_lock, int wait_ms) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms < 0 ? 0 : wait_ms);
+    platform::Status ls;
+    for (;;) {
+        ls = platform::Lock::try_acquire(root + "/supervisor.lock", out_lock);
+        if (ls.code != platform::Code::busy || std::chrono::steady_clock::now() >= deadline) {
+            return ls;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 }
 

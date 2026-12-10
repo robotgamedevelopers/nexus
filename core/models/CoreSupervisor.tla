@@ -802,7 +802,6 @@ DaemonLockTransient ==
 DaemonMarkError ==
     /\ daemon = "up"
     /\ ~marked
-    /\ diskFull
     /\ IF Mode = "markdrop"
          THEN /\ marked' = TRUE /\ markDropped' = TRUE
          ELSE /\ UNCHANGED <<marked, markDropped>>
