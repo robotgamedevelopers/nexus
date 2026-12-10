@@ -11206,6 +11206,372 @@ void bareHost(Harness& h, FrameHost& host, HandLoader& loader) {
     host.pollAttachments();
 }
 
+// Issue #1098: the one paragraph-image-paragraph fixture every image interaction is checked on. A reply of the AI
+// "Above the picture.", a real 64 x 32 PNG it names by path (sent by the fake server, as `nexus-server reply-image`
+// sends a file's bytes), and "Below the picture.". The clipboard is a recorder (View::copyClip and View::copy), the
+// cues a list, the attachments' loads run by hand; no real time, sockets or network.
+struct ImageFixture {
+    Harness h{std::vector<AIInfo>{}};
+    ImageLink link;
+    FrameHost host;
+    HandLoader loader;
+    std::string png;
+    std::vector<ClipContent> clips;
+    std::vector<std::string> texts;
+    std::vector<Chirp> cues;
+
+    ImageFixture() {
+        host.model = &h.model;
+        host.view = &h.view;
+        host.ui = h.ui;
+        loader.attach(host);
+        host.connect(&link, "test");
+        link.ais({});
+        host.pollLink();
+        host.pollAttachments();
+        std::vector<uint8_t> pixels(64 * 32 * 4, 0x40);
+        std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> codecs(prCompressCodecSetCreateDefault(),
+            prCompressCodecSetDestroy);
+        const PrPixelView view{pixels.data(), 64 * 4, {64, 32}};
+        png.assign(prPngEncode(view, 0, codecs.get(), nullptr, 0), '\0');
+        prPngEncode(view, 0, codecs.get(), reinterpret_cast<uint8_t*>(png.data()), png.size());
+        link.answers["/ai/alex/chart.png"] = {{}, ImageAnswer::Bytes, png};
+        auto session = std::make_shared<sync::SessionView>();
+        session->id = 41;
+        session->info.aiName = kPrimaryChat;
+        session->info.harness = "claude";
+        session->entries = {std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI,
+            "Above the picture.\n\n![chart](/ai/alex/chart.png)\n\nBelow the picture.", true})};
+        sync::Sessions state({session});
+        state.setAIs({});
+        host.showState(state, false);
+        h.frame();
+        h.frame();
+        for (int i = 0; i < 3; ++i) {
+            host.stepImages();
+            h.frame();
+            h.frame();
+        }
+        if (getenv("IQ_DEBUG")) {
+            for (const auto& t : allTexts(h)) std::fprintf(stderr, "text: %s\n", t.c_str());
+            for (const auto& [ref, slot] : h.view.images.slots()) std::fprintf(stderr, "slot %s %d %s\n", ref.path.c_str(), int(slot.state), slot.why.c_str());
+            std::fprintf(stderr, "asked %zu\n", link.asked.size());
+        }
+        h.view.copyClip = [this](const ClipContent& c) { clips.push_back(c); return true; };
+        h.view.copy = [this](const std::string& s) { texts.push_back(s); return true; };
+        h.view.playChirp = [this](const Chirp& c) { cues.push_back(c); };
+    }
+
+    PrLayoutNode image() const {
+        std::vector<PrLayoutNode> images;
+        imageNodes(h, h.window(), images);
+        return images.size() == 1 ? images.front() : kPrLayoutNodeNone;
+    }
+    PrVec2 centre(PrLayoutNode node) const {
+        const PrRect b = h.bounds(node);
+        return {(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+    }
+    bool event(PrAppEvent e) {
+        const bool taken = host.event(e);
+        if (!taken) h.push(e);
+        return taken;
+    }
+    void press(PrVec2 at, std::uint8_t button = 0, int clicks = 1, PrAppPointerType type = PrAppPointerType_Mouse) {
+        auto e = pointerEvent(PrAppEventKind_PointerDown, at);
+        e.pointer.button = button;
+        e.pointer.clicks = std::uint8_t(clicks);
+        e.pointer.type = type;
+        event(e);
+    }
+    void lift(PrVec2 at, std::uint8_t button = 0, PrAppPointerType type = PrAppPointerType_Mouse) {
+        auto e = pointerEvent(PrAppEventKind_PointerUp, at);
+        e.pointer.button = button;
+        e.pointer.type = type;
+        event(e);
+    }
+    void key(PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
+        event(keyEvent(PrAppEventKind_KeyDown, k, code, modifiers));
+        event(keyEvent(PrAppEventKind_KeyUp, k, code, modifiers));
+    }
+    // The copy cues played: the window's own copy cue (sounds.copy, built in), which a copy of an image plays too.
+    int copies() const {
+        const Chirp& s = h.view.windowApp.surface.copyChirp;
+        return int(std::count_if(cues.begin(), cues.end(), [&](const Chirp& c) {
+            return c.startHz == s.startHz && c.endHz == s.endHz && c.durationMs == s.durationMs && c.gain == s.gain;
+        }));
+    }
+    // What the transcript and the image menu draw, node by node (its text, its place and its fill), leaving out
+    // whatever stands inside `skip`: two frames that give the same list look the same there. (The prompt's caret
+    // breathes by design, so it is not in it.)
+    std::vector<std::string> still(const PrRect* skip = nullptr) const {
+        std::vector<std::string> out;
+        std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            const PrRect b = h.bounds(n);
+            const bool inside = skip && b.left >= skip->left - 0.5f && b.right <= skip->right + 0.5f &&
+                b.top >= skip->top - 0.5f && b.bottom <= skip->bottom + 0.5f;
+            if (!inside) {
+                std::string line = std::to_string(int(std::lround(b.left))) + "," + std::to_string(int(std::lround(b.top))) +
+                    "," + std::to_string(int(std::lround(b.right))) + "," + std::to_string(int(std::lround(b.bottom)));
+                if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) {
+                    const auto t = prLayoutNodeText(h.tree, n);
+                    line += " " + std::string(t.data, t.size);
+                } else {
+                    auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+                    const auto d = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+                    const PrColor c = prColorFromColor16(d.background);
+                    line += " bg" + std::to_string(int(std::lround(c.r * 1000))) + "." + std::to_string(int(std::lround(c.g * 1000))) +
+                        "." + std::to_string(int(std::lround(c.b * 1000))) + "." + std::to_string(int(std::lround(c.a * 1000)));
+                }
+                out.push_back(std::move(line));
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                walk(c);
+        };
+        walk(h.view.transcript);
+        if (h.view.imageMenu.node != kPrLayoutNodeNone) {
+            out.push_back("menu");
+            walk(h.view.imageMenu.node);
+        }
+        return out;
+    }
+    // The flash's opacity drawn over the image now: the alpha of the white mark inside its frame, or 0.
+    float flash() const {
+        const PrRect at = h.bounds(image());
+        float alpha = 0;
+        std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            const PrRect b = h.bounds(n);
+            if (prLayoutNodeKind(h.tree, n) == PrLayoutNodeKind_Text) return;
+            auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, n));
+            const auto d = prLayoutDecorationStyleRecord(h.tree, record.groups[PrLayoutGroup_Decoration]);
+            const PrColor c = prColorFromColor16(d.background);
+            if (near(b.left, at.left) && near(b.right, at.right) && near(b.top, at.top) && near(b.bottom, at.bottom) &&
+                    c.r > 0.99f && c.g > 0.99f && c.b > 0.99f && c.a > 0)
+                alpha = std::max(alpha, c.a);
+            for (auto k = prLayoutNodeFirstChild(h.tree, n); k != kPrLayoutNodeNone; k = prLayoutNodeNextSibling(h.tree, k))
+                walk(k);
+        };
+        walk(h.view.transcript);
+        return alpha;
+    }
+};
+
+// A double-click on the image quotes the image itself: its original bytes staged with the draft as a pasted image
+// is, the draft's text and the clipboard untouched, the prompt focused, nothing moving; a double-click on its text
+// quotes the text exactly as before.
+void imageDoubleClickQuotesTheImage() {
+    ImageFixture f;
+    const auto image = f.image();
+    CHECK(image);
+    if (!image) return;
+    f.h.model.set_draft(f.h.model.active(), "Draft kept.");
+    f.h.view.prompted = ~std::size_t(0);
+    f.h.frame();
+    const auto before = f.still();
+    f.press(f.centre(image), 0, 2);
+    f.lift(f.centre(image));
+    f.h.frame();
+    const auto list = f.host.attachments().of(f.h.active().id);
+    CHECK(list.size() == 1 && list[0]->name == "chart.png");
+    f.loader.run(f.host);
+    const auto ready = f.host.attachments().of(f.h.active().id);
+    CHECK(ready.size() == 1 && ready[0]->state == AttachmentState::Ready && ready[0]->bytes && *ready[0]->bytes == f.png);
+    CHECK(f.h.active().draft == "Draft kept.");
+    CHECK(f.clips.empty() && f.texts.empty());
+    CHECK(prUiFocus(f.h.ui) == f.h.view.prompt);
+    // Still: frame after frame the transcript draws the same (the stamp above the prompt is the one change).
+    f.h.frame();
+    const auto shown = f.still();
+    int moved = 0;
+    for (int i = 0; i < 30; ++i) { f.h.frame(); moved += f.still() != shown; }
+    CHECK(moved == 0);
+    (void)before;
+    // Text as ever: a double-click on a paragraph quotes it.
+    const auto above = f.h.findText(f.h.window(), "Above the picture.");
+    CHECK(above);
+    if (!above) return;
+    const PrRect b = f.h.bounds(above);
+    f.press({b.right - 4, (b.top + b.bottom) / 2}, 0, 2);
+    f.lift({b.right - 4, (b.top + b.bottom) / 2});
+    f.h.frame();
+    CHECK(f.h.active().draft == "Draft kept.\n\n> Above the picture.\n\n");
+    CHECK(f.host.attachments().of(f.h.active().id).size() == 1);
+}
+
+// A right press on the image opens the one-row menu at the pointer; a click on Copy Image copies the original bytes
+// (the very bytes the server sent), plays the copy cue once, and flashes the image white, subtly, inside its
+// frame alone; nothing outside the image changes and nothing moves. Escape closes the menu with nothing done, and the
+// arrows and Enter copy as the click does. The menu stands still while it shows.
+void imageMenuCopiesTheOriginal() {
+    ImageFixture f;
+    const auto image = f.image();
+    CHECK(image);
+    if (!image) return;
+    const PrRect frame = f.h.bounds(image);
+    const auto at = f.centre(image);
+    const auto before = f.still();
+    const auto beforeOutside = f.still(&frame);
+    // A plain press on it opens nothing.
+    f.press(at);
+    f.lift(at);
+    f.h.frame();
+    CHECK(!f.h.hasText(f.h.window(), "Copy Image") && f.clips.empty());
+    // The right press: the menu, and nothing copied; its lift where it went down leaves it open (a click).
+    f.press(at, 1);
+    f.lift(at, 1);
+    f.h.frame();
+    CHECK(f.h.hasText(f.h.window(), "Copy Image"));
+    CHECK(f.clips.empty() && f.cues.empty());
+    {
+        const auto shown = f.still();
+        int moved = 0;
+        for (int i = 0; i < 30; ++i) { f.h.frame(); moved += f.still() != shown; }
+        CHECK(moved == 0);
+    }
+    // Escape: closed, nothing done.
+    f.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    f.h.frame();
+    CHECK(!f.h.hasText(f.h.window(), "Copy Image") && f.clips.empty());
+    CHECK(f.still() == before);
+    // A click on the row copies.
+    f.press(at, 1);
+    f.lift(at, 1);
+    f.h.frame();
+    const auto row = f.h.findText(f.h.window(), "Copy Image");
+    CHECK(row);
+    if (!row) return;
+    const auto onRow = f.centre(row);
+    f.press(onRow);
+    f.lift(onRow);
+    CHECK(f.clips.size() == 1);
+    if (f.clips.size() != 1) return;
+    CHECK(f.clips[0].image && *f.clips[0].image == f.png);
+    CHECK(f.clips[0].facts.width == 64 && f.clips[0].facts.height == 32);
+    CHECK(f.clips[0].text == "[Image: chart (/ai/alex/chart.png)]");
+    CHECK(f.clips[0].html.find("<img src=\"data:image/png;base64," + base64(f.png) + "\"") != std::string::npos);
+    CHECK(f.copies() == 1 && f.cues.size() == 1);
+    // The flash: on the copy's frame already, rising to its peak, gone by ui_style image_copy_flash_ms; inside the
+    // image's frame alone (the window outside it is the frame before the menu opened).
+    const auto& ui = f.h.look.ui;
+    f.h.frame();
+    const float first = f.flash();
+    CHECK(first > 0 && first <= ui.image_copy_flash_opacity + 0.01f);
+    float peak = first;
+    bool outsideStill = f.still(&frame) == beforeOutside;
+    for (int i = 0; i < 12; ++i) {
+        f.h.frame();
+        peak = std::max(peak, f.flash());
+        outsideStill = outsideStill && f.still(&frame) == beforeOutside;
+    }
+    CHECK(outsideStill);
+    CHECK(peak > first && std::abs(peak - ui.image_copy_flash_opacity) < 0.02f);
+    CHECK(f.flash() == 0);     // 12 frames of 1/60 s: 200 ms, past 150
+    CHECK(f.still() == before);
+    CHECK(f.copies() == 1);   // once per copy, never again for the frames after it
+    // The arrows and Enter.
+    f.press(at, 1);
+    f.lift(at, 1);
+    f.h.frame();
+    f.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    f.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    CHECK(f.clips.size() == 2 && f.copies() == 2);
+    // Off: ui_flags image_copy false opens no menu, and the right press does what it did before (nothing).
+    f.h.view.windowApp.surface.flags.image_copy = false;
+    f.press(at, 1);
+    f.lift(at, 1);
+    f.h.frame();
+    CHECK(!f.h.hasText(f.h.window(), "Copy Image") && f.clips.size() == 2);
+}
+
+// A selection from the paragraph above the image through the paragraph below copies once, in reading order: HTML with
+// the image itself between the two paragraphs, and plain text with the image's words in its place. With no rich
+// clipboard (copyClip unset) the plain text alone is the floor. A selection of text alone copies as ever.
+void selectionAcrossTheImageCopiesEveryFlavour() {
+    ImageFixture f;
+    const auto above = f.h.findText(f.h.window(), "Above the picture.");
+    const auto below = f.h.findText(f.h.window(), "Below the picture.");
+    CHECK(above && below && f.image());
+    if (!above || !below) return;
+    const auto drag = [&](PrVec2 from, PrVec2 to) {
+        f.press(from);
+        f.event(pointerEvent(PrAppEventKind_PointerMove, to));
+        f.lift(to);
+        f.h.frame();
+    };
+    const PrRect a = f.h.bounds(above), b = f.h.bounds(below);
+    const PrVec2 start{a.left + 1, (a.top + a.bottom) / 2}, end{b.right - 1, (b.top + b.bottom) / 2};
+    drag(start, end);
+    f.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand);
+    const std::string plain = "Above the picture.\n\n[Image: chart (/ai/alex/chart.png)]\n\nBelow the picture.";
+    CHECK(f.clips.size() == 1 && f.texts.empty());
+    if (f.clips.size() == 1) {
+        CHECK(f.clips[0].text == plain);
+        const auto& html = f.clips[0].html;
+        const auto p1 = html.find("<p>Above the picture.</p>");
+        const auto img = html.find("<img src=\"data:image/png;base64," + base64(f.png) + "\" alt=\"chart\">");
+        const auto p2 = html.find("<p>Below the picture.</p>");
+        CHECK(p1 != std::string::npos && img != std::string::npos && p2 != std::string::npos && p1 < img && img < p2);
+        CHECK(!f.clips[0].image);
+    }
+    // The floor: no rich clipboard, the words in place.
+    f.h.view.copyClip = nullptr;
+    drag(start, end);
+    f.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand);
+    CHECK(f.texts.size() == 1 && f.texts[0] == plain);
+    // Text alone: the text, through copy, as ever.
+    f.h.view.copyClip = [&](const ClipContent& c) { f.clips.push_back(c); return true; };
+    drag(start, {a.right - 1, (a.top + a.bottom) / 2});
+    f.key(PrAppKey('C'), PrAppKeyCode_KeyC, style::kCommand);
+    CHECK(f.clips.size() == 1 && f.texts.size() == 2 && f.texts[1] == "Above the picture.");
+}
+
+// On a touch screen a finger held still on the image for ui_style image_long_press_ms (1000) copies it, as Copy Image
+// does, with the same copy cue and flash; 999 ms copies nothing, and a finger that moves past the slop (a scroll)
+// copies nothing however long it stays. Time is the argument: the frame's time handed to the tick.
+void imageLongPressCopiesOnTouch() {
+    ImageFixture f;
+    const auto image = f.image();
+    CHECK(image);
+    if (!image) return;
+    const auto at = f.centre(image);
+    const double t0 = f.h.view.time;
+    f.press(at, 0, 1, PrAppPointerType_Touch);
+    tickImageLongPress(f.h.view, f.h.ui, t0 + 0.999);
+    CHECK(f.clips.empty() && f.cues.empty());
+    tickImageLongPress(f.h.view, f.h.ui, t0 + 1.0);
+    CHECK(f.clips.size() == 1 && f.clips[0].image && *f.clips[0].image == f.png && f.copies() == 1);
+    tickImageLongPress(f.h.view, f.h.ui, t0 + 2.0);    // once per press
+    CHECK(f.clips.size() == 1);
+    f.lift(at, 0, PrAppPointerType_Touch);
+    // Lifted at 999 ms: nothing.
+    const double t1 = f.h.view.time;
+    f.press(at, 0, 1, PrAppPointerType_Touch);
+    tickImageLongPress(f.h.view, f.h.ui, t1 + 0.999);
+    f.lift(at, 0, PrAppPointerType_Touch);
+    tickImageLongPress(f.h.view, f.h.ui, t1 + 1.5);
+    CHECK(f.clips.size() == 1);
+    // Moved past the slop: a scroll, nothing.
+    const double t2 = f.h.view.time;
+    f.press(at, 0, 1, PrAppPointerType_Touch);
+    auto move = pointerEvent(PrAppEventKind_PointerMove, {at.x, at.y + float(kSlopPixels) + 2});
+    move.pointer.type = PrAppPointerType_Touch;
+    f.event(move);
+    tickImageLongPress(f.h.view, f.h.ui, t2 + 1.5);
+    CHECK(f.clips.size() == 1 && f.copies() == 1);
+    // A mouse held as long copies nothing: the long press is a finger's.
+    const double t3 = f.h.view.time;
+    f.lift(at, 0, PrAppPointerType_Touch);
+    f.press(at);
+    tickImageLongPress(f.h.view, f.h.ui, t3 + 1.5);
+    f.lift(at);
+    CHECK(f.clips.size() == 1);
+    // A double tap quotes the image, as the double-click does (the touch screens' existing double tap).
+    f.press(at, 0, 1, PrAppPointerType_Touch);
+    f.lift(at, 0, PrAppPointerType_Touch);
+    f.press(at, 0, 2, PrAppPointerType_Touch);
+    f.lift(at, 0, PrAppPointerType_Touch);
+    CHECK(f.host.attachments().of(f.h.active().id).size() == 1);
+}
+
 // A paste as main.cpp's pasted hands it over: a Paste event through the host first.
 void pasteText(Harness& h, FrameHost& host, const std::string& text) {
     PrAppEvent e = textEvent(PrAppEventKind_Paste, PrStringView{text.data(), text.size()});
@@ -14712,6 +15078,10 @@ const InputCase kInputCases[] = {
     {"refusedSendMakesNoBlip", [] { refusedSendMakesNoBlip(); }},
     {"busyStartsOnThePress", [] { busyStartsOnThePress(); }},
     {"replyImagesShowThroughTheServer", [] { replyImagesShowThroughTheServer(); }},
+    {"imageDoubleClickQuotesTheImage", [] { imageDoubleClickQuotesTheImage(); }},
+    {"imageMenuCopiesTheOriginal", [] { imageMenuCopiesTheOriginal(); }},
+    {"selectionAcrossTheImageCopiesEveryFlavour", [] { selectionAcrossTheImageCopiesEveryFlavour(); }},
+    {"imageLongPressCopiesOnTouch", [] { imageLongPressCopiesOnTouch(); }},
     {"longTranscriptDeclaresWhatIsInSight", [] { longTranscriptDeclaresWhatIsInSight(); }},
     {"promptCutKeepsWholeCharacters", [] { promptCutKeepsWholeCharacters(); }},
     {"promptRoomCountsTheSelection", [] { promptRoomCountsTheSelection(); }},
@@ -14845,6 +15215,14 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--reply-measure") { replyParagraphsAndBulletsShareTheMeasure(); replyMeasureLeavesCodeWholeAndTakesPlainReplies(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--balance") { sentBubblesBalanceShortWraps(); sentBalanceMeasuresOnce(); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--sent-image") { sentImageStandsInFromTheCorner(); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--image-quote-copy") {
+        imageDoubleClickQuotesTheImage();
+        imageMenuCopiesTheOriginal();
+        selectionAcrossTheImageCopiesEveryFlavour();
+        imageLongPressCopiesOnTouch();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--image-bubbles") {
         sentImageStandsInFromTheCorner();
         pendingImagesAreTheirOwnBubbles();

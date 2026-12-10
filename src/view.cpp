@@ -10867,8 +10867,9 @@ bool copyImage(View& view, const ClipImage& image) {
         view.problem = uiFormat(surface.words.image_copy_failed, {{"image", image.path}});
         return false;
     }
-    // Once per copy: the copy cue where sounds.copy is set, otherwise the generic selection sound, the tab's bloop
-    // (Glenn, 2026-12-10: "you should make a sound and flash the image white very briefly"); and the image's flash.
+    // Once per copy, on the press: the window's own copy cue (sounds.copy, built in: the cue Command-C plays), or the
+    // generic selection sound, the tab's bloop, where a profile silenced it (Glenn, 2026-12-10: "you should make a
+    // sound and flash the image white very briefly"); and the image's flash.
     view.chirp(surface.copyChirp.gain > 0 ? surface.copyChirp : surface.selectChirp);
     view.flashPath = image.path;
     view.flashStart = view.time;

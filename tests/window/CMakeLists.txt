@@ -552,6 +552,11 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_unit_profile_knobs PROPERTIES LABELS unit TIMEOUT 30)
     # A pasted image is its own rounded bubble, above the prompt and in a sent message: nothing painted behind it, the
     # prompt's left edge, one spacing around and between, no click that removes it, Command-Delete takes them all.
+    # Issue #1098, on one paragraph-image-paragraph fixture: a double-click on a reply's image quotes the image itself,
+    # Copy Image (the right press's menu, or a finger held 1 s) copies its original bytes with a bloop and a subtle
+    # flash inside its frame alone, and a selection across it copies HTML and text in reading order; all still.
+    add_test(NAME window_unit_image_quote_copy COMMAND nexus_input_tests --image-quote-copy)
+    set_tests_properties(window_unit_image_quote_copy PROPERTIES LABELS unit TIMEOUT 30)
     add_test(NAME window_unit_image_bubbles COMMAND nexus_input_tests --image-bubbles)
     set_tests_properties(window_unit_image_bubbles PROPERTIES LABELS unit TIMEOUT 30)
     set_tests_properties(window_functional_cursor_states PROPERTIES LABELS functional TIMEOUT 30)
