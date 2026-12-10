@@ -109,7 +109,7 @@ int run_jobs_helper(int argc, char** argv) {
     }
     if (mode == "job-big-stdout") {
         const std::string chunk(1024, 'A');
-        for (int i = 0; i < 16; ++i) {
+        for (int i = 0; i < 128; ++i) {
             (void)std::fwrite(chunk.data(), 1, chunk.size(), stdout);
         }
         std::fflush(stdout);
