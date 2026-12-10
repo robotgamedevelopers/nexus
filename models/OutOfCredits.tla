@@ -184,10 +184,11 @@ ShowsOutWith(mode) ==
 ShowsOut == ShowsOutWith("fixed")
 
 \* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while a turn runs (`o`), the
-\* blue strip pulses ("pulse"); at rest while out, none at all, the bubble being the one status display (Glenn,
-\* 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine." and "red prompt is just a
-\* convenient way to signal ai is broken somehow"); otherwise as GreyCursor.tla draws it (an error is red, idle is
-\* grey). This model has no crash: a driver that is broken while out stays red (Supervisor::shownActivity), which
+\* blue strip pulses ("pulse"); at rest while out, the grey pip under the bubble (Glenn, 2026-12-10, re-5627d95c: "I
+\* always want to see the grey pip, even if out of credits.", which supersedes 2026-11-30's "No cursor is fine." and
+\* its "none"; still never red for the credits alone: "red prompt is just a convenient way to signal ai is broken
+\* somehow"); otherwise as GreyCursor.tla draws it (an error is red, idle is grey). The "trying" mode keeps the rule
+\* before 2026-12-06 for its witness, as it was. This model has no crash: a driver that is broken while out stays red (Supervisor::shownActivity), which
 \* supervisor_unit_credits_cursor checks.
 LookOfWith(mode, c, o, e) ==
     IF mode = "trying"
@@ -197,7 +198,6 @@ LookOfWith(mode, c, o, e) ==
          ELSE "grey"
     ELSE IF o THEN "pulse"
          ELSE IF e THEN "red"
-         ELSE IF c = "out" THEN "none"
          ELSE "grey"
 LookOf(c, o, e) == LookOfWith("fixed", c, o, e)
 LookWith(mode) == LookOfWith(mode, IF ShowsOutWith(mode) THEN "out" ELSE "have", open, errored)
@@ -609,9 +609,10 @@ AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => out
 \* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
 BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
-\* At rest while out, no cursor: the bubble alone says it. While a turn runs (`open`), the bubble hides and the blue
-\* working strip pulses (TryingIsBlue).
-NoCursorWhileOut == ShowsOut /\ ~errored => Look = "none"
+\* At rest while out, the grey pip under the bubble, which says why (Glenn, 2026-12-10: "I always want to see the grey
+\* pip, even if out of credits."). While a turn runs (`open`), the bubble hides and the blue working strip pulses
+\* (TryingIsBlue).
+GreyWhileOut == ShowsOut /\ ~errored => Look = "grey"
 TryingIsBlueWith(mode) == open => LookWith(mode) = "pulse" /\ ~ShowsOutWith(mode)
 TryingIsBlue == TryingIsBlueWith("fixed")
 

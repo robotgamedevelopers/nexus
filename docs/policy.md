@@ -1357,7 +1357,7 @@ out, with its bubble and its reset time, and holds what the person did not ask f
 (`Config::outAtStart`). `nexus-server check-ais` and the window's readiness say "out of credits until <time>", not
 signed out (Studio, 2026-12-03: an Antigravity account out for days read as signed out after a restart whose first
 start found no network). Out with no reset time is held in memory, like the activity. `models/OutOfCredits.tla` states it (`OneBubble`, `NothingSaidWhileOut`, `BubbleOnlyWhileOut`,
-`NoCursorWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
+`GreyWhileOut`, `HeldOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`,
 `AccountNamed`, `BlockedOnlyByItsAccount`), with a reversed witness for each of `OneBubble`, `NothingSaidWhileOut`,
 `BubbleOnlyWhileOut`, `NothingSentWhileHeld`, `ResetKept`, `HeldWhileAhead`, `AccountNamed` and
 `BlockedOnlyByItsAccount` (`WCreditsStack`, `WCreditsSaid`, `WCreditsStays`, `WCreditsSent`, `WCreditsResetLost`,

@@ -38,11 +38,9 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 }
 
 CursorState withCredits(CursorState state, const Credits& credits) {
-    if (!credits.out) return state;
-    switch (state) {
-        case CursorState::Idle: return CursorState::None;
-        default: return state;
-    }
+    // Out of credits at rest is grey, as any stop (Glenn, 2026-12-10, re-5627d95c): the bubble says why.
+    (void)credits;
+    return state;
 }
 
 bool showsOutOfCredits(CursorState state, const Credits& credits) {

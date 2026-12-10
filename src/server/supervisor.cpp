@@ -1,6 +1,7 @@
 #include "server/supervisor.h"
 #include "server/driver_messages.h"
 #include "sync/bus_peer.h"
+#include "sync/stop_rule.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -700,11 +701,17 @@ sync::Activity Supervisor::activity() const {
     // owed or not, until work runs (Glenn, 2026-11-29: "if the session is broken, just make the cursor red. the end.";
     // models/Supervisor.tla BrokenNeverBusy): the recovery and its backoffs go on underneath. A recovery still owed
     // once the break is mended (a sign-in, a hello, an admin start) is work about to run, and shows busy.
-    if (state_.openTurn != 0 || harnessBusy_ || (deliverable() && !state_.modelLimitPending && config_.here &&
-            config_.present) ||
-        phase_ == Phase::Starting || (owed_ && !crashed_ && !turnErrored_ && !creditsHeld() &&
+    // The one rule (sync/stop_rule.h; models/StopGrey.tla Blue): what runs shows at work (a turn open, the harness's
+    // own work, a driver starting for a prompt, the child agents above); what is only pending (a prompt that waits, a
+    // recovery owed, a wake kept, a limit's wake) shows at work only while it may open a turn by itself and the
+    // account is not out of credits (Glenn, 2026-12-09: "stay stopped."; 2026-12-10: "I always want to see the grey
+    // pip, even if out of credits."). The person's own queue, which goes while the AI is stopped, is work about to run.
+    const bool pending = sync::pendingShowsWork(stoppedNow(), credits_.out());
+    if (state_.openTurn != 0 || harnessBusy_ ||
+        (deliverable() && (pending || personNext_) && !state_.modelLimitPending && config_.here && config_.present) ||
+        phase_ == Phase::Starting || (pending && owed_ && !crashed_ && !turnErrored_ && !creditsHeld() &&
                                       !config_.command.empty() && config_.here && config_.present) ||
-        (!credits_.out() && (heldWake_.has_value() || (limitWake_ && !state_.modelLimitPending)) && !turnErrored_ &&
+        (pending && (heldWake_.has_value() || (limitWake_ && !state_.modelLimitPending)) && !turnErrored_ &&
          !crashed_ && !config_.command.empty() && config_.here && config_.present)) {
         return sync::Activity::Busy;
     }
@@ -733,7 +740,7 @@ sync::Activity Supervisor::shownActivity() const {
     if (!credits_.out()) return a;
     // Out of credits is no break (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
     // fine." and "red prompt is just a convenient way to signal ai is broken somehow"): the window's bubble is the one
-    // status and it draws no cursor (sync::withCredits, OutOfCredits.tla NoCursorWhileOut). So the limit's own marks,
+    // status, over the grey pip (sync::withCredits, OutOfCredits.tla GreyWhileOut). So the limit's own marks,
     // the turn that ended in it (turnErrored_) and the start held after it (held_, rotationExhausted), show idle here;
     // Down stays only for a break besides the credits: no driver configured, the AI's place or presence gone, a crash,
     // starts that keep failing, no login, a model limit waiting on the person's choice, or a turn that
@@ -770,7 +777,7 @@ void Supervisor::liftCreditsHold() {
 }
 
 bool Supervisor::tryLimitWake() const {
-    return limitWake_ && !creditsHeld() && !down_ && config_.here && config_.present && !config_.command.empty() &&
+    return limitWake_ && !creditsHeld() && !stoppedNow() && !down_ && config_.here && config_.present && !config_.command.empty() &&
         (phase_ == Phase::None || phase_ == Phase::Idle) && state_.openTurn == 0 && !held_ &&
         !state_.modelLimitPending && !awaitingRotation() && state_.continuationPrompt.empty() && !owed_ && !crashed_;
 }
@@ -805,7 +812,7 @@ std::optional<Millis> Supervisor::deadline() const {
 // recovery is a turn the person did not type: while the credits are held it waits for their reset time.
 std::optional<Millis> Supervisor::recoveryDue() const {
     if (!owed_ || (phase_ != Phase::None && phase_ != Phase::Idle) || held_ || down_ || !config_.here ||
-        !config_.present || config_.command.empty() || creditsHeld()) {
+        !config_.present || config_.command.empty() || creditsHeld() || stoppedNow()) {
         return std::nullopt;
     }
     return recoverAt_;
@@ -827,7 +834,14 @@ bool Supervisor::mailHeld() const {
     return config_.presence && config_.presence() == sync::Duty::Off;
 }
 
+bool Supervisor::stoppedNow() const {
+    return config_.stopped && !sync::opensByItself(config_.stopped());
+}
+
 bool Supervisor::deliverable() const {
+    // Stopped by the person (models/StopGrey.tla NoTurnWhileStopped): only the person's own queued prompt, taken after
+    // the stopped turn (take), goes; a continuation, a wake, another AI's message and the server's own prompt wait.
+    if (stoppedNow()) return personNext_ && !state_.waiting.empty() && state_.continuationPrompt.empty();
     if (!state_.continuationPrompt.empty()) return true;
     if (!mailHeld()) return !state_.waiting.empty();
     return std::any_of(state_.waiting.begin(), state_.waiting.end(),
@@ -855,14 +869,28 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         effect(Effect::What::Notice, notSent + sentence(line.error));
     } else {
         effect(Effect::What::Prompt, text);
-        if (goalCommand) state_.waitingGoals.push_back(state_.waiting.size());
+        // The person's prompt that ended the AI's stop (lastStopped_, as the last step saw it) opens the turn: it goes
+        // ahead of other AIs' messages and wakes held here while it was stopped, which follow it (models/StopGrey.tla
+        // Prompt, MailGiven).
+        std::size_t at = state_.waiting.size();
+        if (person && lastStopped_ && !stoppedNow() && state_.openTurn == 0) {
+            const auto bus = std::find_if(state_.waiting.begin(), state_.waiting.end(),
+                                          [](const std::string& p) { return sync::busPrompt(p); });
+            at = static_cast<std::size_t>(bus - state_.waiting.begin());
+        }
+        for (auto& pos : state_.waitingGoals)
+            if (pos >= at) ++pos;
+        if (goalCommand) {
+            state_.waitingGoals.push_back(at);
+            std::sort(state_.waitingGoals.begin(), state_.waitingGoals.end());
+        }
         // Another AI's message waits for a turn of its own: that turn is peer talk (models/PeerTalk.tla Admit).
         out_.effects.back().peer = peer;
         if (peer) {
             peerWaiting_.push_back(text);
             if (peerWaiting_.size() > kPeerWaiting) peerWaiting_.pop_front();
         }
-        state_.waiting.push_back(text);
+        state_.waiting.insert(state_.waiting.begin() + static_cast<std::ptrdiff_t>(at), text);
         out_.durable = true;
         if (held_) {
             held_ = false;
@@ -1020,6 +1048,7 @@ Output Supervisor::blankSlate(Millis now) {
         }
         if (kept.size() != state_.waiting.size()) {
             if (kept.empty() || state_.waiting.front() != kept.front()) wakeNext_ = false;
+            personNext_ = false;
             state_.waiting = std::move(kept);
             state_.waitingGoals = std::move(goals);
             out_.durable = true;
@@ -1609,6 +1638,7 @@ void Supervisor::giveBack() {
         state_.waitingGoals.insert(state_.waitingGoals.begin(), goals.begin(), goals.end());
         state_.waiting.insert(state_.waiting.begin(), std::make_move_iterator(back.begin()),
             std::make_move_iterator(back.end()));
+        personNext_ = false;    // what goes first now is what the harness did not take in, not the person's queue
         out_.durable = true;
     }
     clearSteering();
@@ -1651,7 +1681,8 @@ Output Supervisor::bus(const std::string& text, Millis now) {
     lastNow_ = now;
     // Available or off duty (docs/coming-back.md): never into a turn the AI is in; it waits for the next.
     const bool onDuty = !config_.presence || config_.presence() == sync::Duty::On;
-    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty) {
+    // Stopped (stoppedNow): never into a turn either, the person's own queued one included; it waits for them.
+    if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty && !stoppedNow()) {
         return into(text, false, now, false);
     }
     return prompt(text, now, false, false, true);
@@ -1809,9 +1840,19 @@ Output Supervisor::exited(const std::string& how, Millis now) {
 }
 
 bool Supervisor::wakeable(const std::string& prompt, bool allowCreditsHold) const {
-    return phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
+    // Never while the person has the AI stopped: a harness's own wake opens no turn (the driver gives the next turn
+    // what it held), and a wake kept through a credits hold waits for the person (models/StopGrey.tla).
+    return !stoppedNow() && phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
         state_.continuationPrompt.empty() && (!held_ || (allowCreditsHold && creditsHold_)) && !down_ &&
         config_.here && config_.present && encode(sendOf(state_.nextTurn, prompt)).error.empty();
+}
+
+Output Supervisor::stoppedSeen(Millis now) {
+    lastNow_ = now;
+    // finish() keeps lastStopped_; a stop ended since (the person's prompt in another session of the AI): what was
+    // held here goes on.
+    if (lastStopped_ && !stoppedNow()) advance(now);
+    return finish();
 }
 
 Output Supervisor::presenceSeen(Millis now) {
@@ -2370,6 +2411,7 @@ void Supervisor::take() {
             effect(Effect::What::Prompt, joined);
             if (goal) state_.waitingGoals.push_back(state_.waiting.size());
             state_.waiting.push_back(std::move(joined));
+            personNext_ = true;     // waiting was empty: the person's own, first (deliverable)
             out_.durable = true;
         }
     }
@@ -2391,6 +2433,7 @@ void Supervisor::take() {
         effect(Effect::What::Prompt, text);
         if (goal) state_.waitingGoals.push_back(state_.waiting.size());
         state_.waiting.push_back(std::move(text));
+        personNext_ = true;         // waiting was empty: the person's own, first (deliverable)
         out_.durable = true;
     }
 }
@@ -2562,6 +2605,7 @@ void Supervisor::popQueued(std::size_t count) {
 }
 
 void Supervisor::popWaiting() {
+    personNext_ = false;
     state_.waiting.erase(state_.waiting.begin());
     std::erase(state_.waitingGoals, std::uint64_t(0));
     for (auto& pos : state_.waitingGoals) --pos;
@@ -2571,6 +2615,7 @@ void Supervisor::popWaiting() {
 // shows, and no effect is made, so nothing in the transcript is the person's or a notice (Glenn, 2026-11-30:
 // "standardize this so it follows the other pass \"Please continue\""; Supervisor.tla NoSystemPromptAsPerson).
 void Supervisor::putFirst(std::string prompt) {
+    personNext_ = false;
     for (auto& pos : state_.waitingGoals) ++pos;
     state_.waiting.insert(state_.waiting.begin(), std::move(prompt));
     out_.durable = true;
@@ -2656,6 +2701,7 @@ std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines, st
 
 Output Supervisor::finish() {
     markWorking();
+    lastStopped_ = stoppedNow();
     Output o = std::move(out_);
     out_ = Output{};
     return o;

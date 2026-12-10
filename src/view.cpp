@@ -5779,7 +5779,14 @@ struct Builder {
         // sweep keeps its own time whichever session or tab shows (View::scanners, by session). Its strip is drawn
         // settled when it shows again: spread out while working, one cell when not.
         const auto follow = [&](std::uint64_t key, CursorLook away, unsigned agents) {
-            // As the showing tab's strip, which only these looks move: working, stopped, unknown.
+            // As the showing tab's strip, which these looks move: working, stopped, unknown. A look that draws no strip
+            // (none) is not working either: a strip that pulsed settles, never left glowing (re-5627d95c: the pip
+            // "never goes away" under the out-of-credits card); red keeps the strip as it was, as the showing tab does.
+            if (away == CursorLook::None) {
+                const auto kept = view.scanners.find(key);
+                if (kept == view.scanners.end() || !kept->second.busy) return;
+                away = CursorLook::Grey;
+            }
             if (away != CursorLook::Pulse && away != CursorLook::Grey && away != CursorLook::Outline) return;
             const bool working = away == CursorLook::Pulse;
             auto [entry, fresh] = view.scanners.try_emplace(key);

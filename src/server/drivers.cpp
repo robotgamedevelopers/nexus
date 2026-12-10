@@ -1054,6 +1054,8 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     // Coming back (docs/coming-back.md): the AI's presence and its return summary, both the hub's.
     if (hub_) {
         c.presence = [this, name = c.name] { return hub_->presenceOf(name).duty; };
+        // Stay stopped (Hub::stopped): the person's stop of the AI, which only the person's prompt ends.
+        c.stopped = [this, name = c.name] { return hub_->stopped(name); };
         c.returnSummary = [this, id](const std::vector<std::string>& waiting) { return hub_->returnSummary(id, &waiting); };
         c.interrupted = [this, id](const std::string& why) { hub_->interrupted(id, why); };
         c.readyFriendNotes = [this, id](std::uint64_t* at) { return hub_->takeNotesCheck(id, at); };
@@ -1756,7 +1758,7 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
         const bool listedNow = listed(id);
         if (!driver.problem.empty() || !listedNow || stored == nullptr || stored->queue.empty()) {
             const sync::Activity base = driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down;
-            hub_->setWaiting(id, waitingInSession(id));
+            hub_->setWaiting(id, waitingInSession(id), fileJobIn(id));
             hub_->setActivity(id, base);
             hub_->setTurnOpen(id, false);
             return true;
@@ -1945,7 +1947,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             unresolved_.insert(id);
         }
         const sync::Activity base = r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down;
-        hub_->setWaiting(id, waitingInSession(id));
+        hub_->setWaiting(id, waitingInSession(id), fileJobIn(id));
         hub_->setActivity(id, base);
         hub_->setTurnOpen(id, false);
     }
@@ -2192,6 +2194,11 @@ bool Drivers::waitingInSession(sync::SessionId id) {
     const std::uint64_t start = hub_->conversationStart(id);
     for (const sync::Ownership& own : hub_->ownedBy(ai))
         if (hub_->wakeSession(ai, own.session) == id && own.since >= start) return true;
+    return false;
+}
+
+// A file job of session `id` that runs: work that runs, shown at work whatever holds (Hub::setWaiting `running`).
+bool Drivers::fileJobIn(sync::SessionId id) const {
     return std::any_of(fileJobs_.begin(), fileJobs_.end(), [id](const FileJob& j) { return j.id == id; });
 }
 
@@ -2199,7 +2206,7 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing(), t.sup.peerTurn());
     const bool credits = hub_->setCredits(id, t.sup.credits());
     if (credits) keepBook(t);
-    const bool waiting = hub_->setWaiting(id, waitingInSession(id));
+    const bool waiting = hub_->setWaiting(id, waitingInSession(id), fileJobIn(id));
     hub_->setTurnOpen(id, t.sup.turnOpen());
     hub_->setSessionUsage(id, t.sup.sessionUsage());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
@@ -3087,6 +3094,7 @@ bool Drivers::serve(Millis now, bool* changed) {
             append(out, t.sup.closed(t.proc->broken, now));
         }
         append(out, t.sup.presenceSeen(now));
+        append(out, t.sup.stoppedSeen(now));
         append(out, t.sup.tick(now));
         // An admin AI's start (adminStart), asked since the last serve: told to the AI first of its next send.
         if (const std::string by = std::exchange(t.startAskedBy, {}); !by.empty() && t.sup.adminStartable()) {

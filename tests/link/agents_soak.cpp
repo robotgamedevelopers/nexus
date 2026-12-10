@@ -803,9 +803,9 @@ private:
             if (!tab.queue.empty())
                 violation("final-queue-" + a.name, "stuck-ai", a.name, std::to_string(tab.queue.size()) +
                     " prompts still queued after 4 min of quiet");
-            // At rest: grey with credits in, no cursor while out (sync::withCredits, NoCursorWhileOut in
+            // At rest: grey, with credits in or out (sync::withCredits, GreyWhileOut in
             // models/OutOfCredits.tla), red only for a broken session, out of credits or not (RedWhenBroken).
-            const CursorState rest = a.creditsOut ? CursorState::None : CursorState::Idle;
+            const CursorState rest = CursorState::Idle;
             if (a.shown != rest && !(a.shown == CursorState::Down && recentCrashes(a) >= 3))
                 violation("final-cursor-" + a.name, "grey-means-stopped", a.name,
                     std::string("at rest the cursor is ") + cursorName(a.shown) + ", not " + cursorName(rest));

@@ -179,6 +179,12 @@ struct Config {
     // message that waits here is not written until the AI is back; the person's prompt behind it goes (writeNext), and
     // the AI shows stopped meanwhile (activity).
     std::function<sync::Duty()> presence{};
+    // Stay stopped (sync/stop_rule.h; Hub::stopped; models/StopGrey.tla stoppedAI): whether the person has stopped the
+    // session's AI and not prompted it since; not stopped when empty. While it is, nothing waiting here is written but
+    // the person's own queue, taken after the stopped turn (take, the locked queue contract: models/TurnStop.tla
+    // StopKeepsQueue); no limit's wake, held wake, recovery or harness's wake opens a turn; and only what runs shows
+    // at work (activity). The person's prompt that ends the stop goes ahead of the other AIs' messages held here.
+    std::function<bool()> stopped{};
     std::function<std::string(const std::vector<std::string>& waiting)> returnSummary{};
     // The AI is told to go on (kInterruptedPrompt) after a turn this server did not let finish: a recovery after a
     // turn's error or a driver's failure, or the end of a usage limit's wait. `why` is what ended that turn, as nexus
@@ -377,6 +383,9 @@ public:
     // The AI's presence changed since the last look (Config::presence; docs/coming-back.md): back from off duty, what
     // waited goes on. Nothing when it has not changed.
     Output presenceSeen(Millis now);
+    // The AI's stop (Config::stopped) seen: ended since the last look (by the person's prompt to another session of
+    // the AI), what was held here goes on. Nothing when it has not changed.
+    Output stoppedSeen(Millis now);
     // The server is stopping: the driver is ended, and none is started again.
     Output shutdown(Millis now);
     // Seals any uncommitted streaming text of the open turn into a closed Reply entry ahead of a mid-turn notice.
@@ -548,6 +557,8 @@ public:
     bool limitWake() const { return limitWake_; }
     // Off duty: other AIs' messages that wait are not written (Config::presence).
     bool mailHeld() const;
+    // The person has stopped the AI (Config::stopped): nothing opens a turn by itself (sync::opensByItself).
+    bool stoppedNow() const;
     // Something waits that may be written now: a prompt that is not another AI's message held by mailHeld.
     bool deliverable() const;
 
@@ -856,6 +867,10 @@ private:
     std::uint64_t lastWokeResetAt_ = 0; // last resetAt (Unix sec) we already auto-woke for, to prevent retry loops
     Millis lastNow_ = 0;                // most recent monotonic timestamp seen, for computing creditDeadline()
     sync::Duty lastDuty_ = sync::Duty::On;   // the presence presenceSeen last saw
+    bool lastStopped_ = false;               // the stop stoppedSeen (or any step) last saw (Config::stopped)
+    // The front of what waits is the person's own queued prompt, taken while the AI is stopped (take): it goes, as the
+    // queue contract keeps it; nothing else waiting does.
+    bool personNext_ = false;
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.
     std::optional<std::string> joinNext_;
