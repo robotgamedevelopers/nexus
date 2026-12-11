@@ -115,7 +115,8 @@ std::string hexField(bool has, const std::string& bytes) {
         return ".";
     static const char* digits = "0123456789abcdef";
     std::string out;
-    for (unsigned char c : bytes) {
+    for (char raw_c : bytes) {
+        const auto c = static_cast<unsigned char>(raw_c);
         out += digits[c >> 4];
         out += digits[c & 15];
     }
@@ -273,6 +274,9 @@ void copy_clear_and_defaults() {
     CHECK(!a.has_old_num() && !a.has_diff() && a.new_num() == 1);
     std::string out = "stale";
     CHECK(a.SerializeToString(&out) && out == std::string("\x18\x01", 2));
+    CHECK(a.ParseFromArray(nullptr, 0) && !a.has_new_num() && a.SerializeAsString().empty());
+    a.set_new_num(7);
+    CHECK(!a.ParseFromArray(nullptr, 4) && !a.has_new_num() && a.SerializeAsString().empty());
 }
 
 // Every prefix of every message is either a whole message or refused, never read past.

@@ -842,7 +842,7 @@ if(NEXUS_LINK)
     # The link over mosh's transport: its sessions (both ends), the ssh bootstrap, and the window's link thread.
     add_library(nexus_link STATIC src/link/mosh_link.cpp src/link/bootstrap.cpp src/link/client.cpp)
     target_include_directories(nexus_link PUBLIC src)
-    target_compile_options(nexus_link PRIVATE ${NEXUS_WARNINGS})
+    target_compile_options(nexus_link PRIVATE ${NEXUS_WARNINGS} $<$<NOT:$<BOOL:${MSVC}>>:-Wconversion -Wswitch-enum>)
     target_link_libraries(nexus_link PUBLIC nexus_sync nexus_window_logic mosh_transport)
 
     # The server the window talks to with --server: headless, on the machine that keeps going.
@@ -935,7 +935,7 @@ if(NEXUS_LINK)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
-    target_compile_options(nexus_link_relay_main PRIVATE ${NEXUS_WARNINGS})
+    target_compile_options(nexus_link_relay_main PRIVATE ${NEXUS_WARNINGS} $<$<NOT:$<BOOL:${MSVC}>>:-Wconversion -Wswitch-enum>)
     target_link_libraries(nexus_link_relay_main PUBLIC nexus_link nexus_relay_wire)
     # A test's alone, never shipped: nexus-server built to write each forwarded sign-in callback's query to its log, the
     # reversed witness that link_e2e_signin's search of server.log finds such a leak (link_e2e_signin_leaky). Built

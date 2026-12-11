@@ -7,6 +7,9 @@
 #               HOME of the test's own, with no --dir. server_lock_functional: the store's lock in the real server.
 
 set(warnings ${NEXUS_WARNINGS})
+if(NOT MSVC)
+    list(APPEND warnings -Wconversion -Wswitch-enum)
+endif()
 set(NEXUS_E2E_TAILNET "" CACHE STRING "This machine's tailnet address or name, for the functional round trip over it")
 
 add_executable(link_unit link_unit.cpp)
