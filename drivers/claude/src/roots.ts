@@ -63,12 +63,29 @@ export function simpleCommands(line: string): Simple[] {
         if (c === '\\' && i + 1 < line.length) {
             word += line.charAt(++i);
             inWord = true;
-        } else if (c === '\'' || c === '"') {
+        } else if (c === '\'') {
             const close = line.indexOf(c, i + 1);
             const stop = close < 0 ? line.length : close;
             word += line.slice(i + 1, stop);
             inWord = true;
             i = stop;
+        } else if (c === '"') {
+            let j = i + 1;
+            while (j < line.length) {
+                const ch = line.charAt(j);
+                if (ch === '\\' && j + 1 < line.length) {
+                    const next = line.charAt(j + 1);
+                    word += next === '"' || next === '\\' ? next : `\\${next}`;
+                    j += 2;
+                } else if (ch === '"') {
+                    break;
+                } else {
+                    word += ch;
+                    j++;
+                }
+            }
+            inWord = true;
+            i = j;
         } else if (c === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
             flush();
             const m = /^<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/.exec(line.slice(i));

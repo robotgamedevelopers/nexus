@@ -3,13 +3,15 @@
 // socket or network.
 
 import assert from 'node:assert/strict';
+import { type spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { brokerSpecs, brokerTools, callBroker, kBrokerPython, type BrokerContext, type BrokerRun } from '../../src/broker.js';
+import { brokerSpecs, brokerTools, callBroker, kBrokerPython, runBrokerOn, type BrokerContext, type BrokerRun } from '../../src/broker.js';
 import { secretMcpServer } from '../../src/driver.js';
 import { line, settle, started } from './host.js';
 
@@ -113,4 +115,23 @@ void test('the broker\'s log line reaches the server log, and a failure says why
     const crashed = await callBroker(context, 'nexus_ssh', {}, () => Promise.resolve({code: 1, stdout: '', stderr: 'Traceback: boom\n'}), log);
     assert.match(crashed.content[0]?.text ?? '', /exit 1.*boom/);
     assert.equal((await callBroker(undefined, 'nexus_ssh', {}, () => Promise.reject(new Error('never run')), log)).isError, true);
+});
+
+void test('runBrokerOn does not kill process group 0 when child.pid is undefined and preserves split UTF-8 chunks', async () => {
+    const child = Object.assign(new EventEmitter(), {
+        pid: undefined as number | undefined,
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        stdin: Object.assign(new EventEmitter(), {end: () => undefined}),
+    });
+    const run = runBrokerOn((() => child) as unknown as typeof spawn, 10)('{}');
+    await new Promise(resolve => { setTimeout(resolve, 25); });
+    const utf8 = Buffer.from('{"content":[{"type":"text","text":"café 🚀"}],"isError":false}');
+    const cut = utf8.indexOf(0xf0) + 2;
+    child.stdout.emit('data', utf8.subarray(0, cut));
+    child.stdout.emit('data', utf8.subarray(cut));
+    child.emit('close', 0, null);
+    const result = await run;
+    assert.equal(result.code, 0);
+    assert.equal(result.stdout, utf8.toString('utf8'));
 });

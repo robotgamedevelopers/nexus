@@ -5,6 +5,7 @@
 // when N is not 0, as project_shell's is.
 
 import {spawn} from 'node:child_process';
+import {StringDecoder} from 'node:string_decoder';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
 import {served, servedTimeout} from './served.js';
 import {logLine} from './tool-helper.js';
@@ -31,10 +32,10 @@ export function novaArgv(context: NovaContext, name: NovaName): string[] {
 export type NovaRun = (argv: string[], body: string, line: (text: string) => Promise<void>) => Promise<{code: number | string; text: string}>;
 
 /** runNova with `start` in place of spawn: a seam for the unit tests. */
-export const runNovaOn = (start: typeof spawn): NovaRun => (argv, body, line) => new Promise(resolve => {
+export const runNovaOn = (start: typeof spawn, timeoutMs = kNovaTimeoutMs): NovaRun => (argv, body, line) => new Promise(resolve => {
     const [program, ...args] = argv;
     const child = start(program ?? '', args, {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
-    let kept = '', cut = false, partial = '', pending = Promise.resolve(), waiting = 0, skipped = 0;
+    let kept = '', cut = false, settled = false, pending = Promise.resolve(), waiting = 0, skipped = 0;
     // Each line streams once the one before it has. At most kNovaLinesQueued wait: a line past that is not streamed,
     // and the next streamed says how many were not. The result keeps the output's end whatever streams.
     const queue = (text: string) => {
@@ -53,25 +54,50 @@ export const runNovaOn = (start: typeof spawn): NovaRun => (argv, body, line) =>
         notice();
         queue(l);
     };
-    const take = (chunk: Buffer) => {
-        const lines = (partial + chunk.toString('utf8')).split('\n');
-        partial = lines.pop() ?? '';
-        // A line with no end yet streams in pieces of kNovaKeep, never held whole.
-        while (partial.length > kNovaKeep) {
-            lines.push(partial.slice(0, kNovaKeep));
-            partial = partial.slice(kNovaKeep);
-        }
-        for (const l of lines) stream(l);
-        kept += chunk.toString('utf8');
-        if (kept.length > kNovaKeep) { kept = kept.slice(kept.length - kNovaKeep); cut = true; }
+    const makeStream = () => {
+        const decoder = new StringDecoder('utf8');
+        let partial = '';
+        const pushText = (text: string) => {
+            if (text === '') return;
+            const lines = (partial + text).split('\n');
+            partial = lines.pop() ?? '';
+            // A line with no end yet streams in pieces of kNovaKeep, never held whole.
+            while (partial.length > kNovaKeep) {
+                lines.push(partial.slice(0, kNovaKeep));
+                partial = partial.slice(kNovaKeep);
+            }
+            for (const l of lines) stream(l);
+            kept += text;
+            if (kept.length > kNovaKeep) { kept = kept.slice(kept.length - kNovaKeep); cut = true; }
+        };
+        return {
+            take: (chunk: Buffer) => { pushText(decoder.write(chunk)); },
+            flush: () => {
+                pushText(decoder.end());
+                if (partial) { stream(partial); partial = ''; }
+            },
+        };
     };
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
-    const timer = setTimeout(() => { try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* gone */ } }, kNovaTimeoutMs);
-    child.on('error', error => { clearTimeout(timer); resolve({code: 'error', text: `nexus-nova: ${error.message}\n`}); });
-    child.on('close', (code, signal) => {
+    const outStream = makeStream(), errStream = makeStream();
+    child.stdout.on('data', outStream.take);
+    child.stderr.on('data', errStream.take);
+    const timer = setTimeout(() => {
+        if (child.pid !== undefined && child.pid > 0) {
+            try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+        }
+    }, timeoutMs);
+    child.on('error', error => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
-        if (partial) stream(partial);
+        resolve({code: 'error', text: `nexus-nova: ${error.message}\n`});
+    });
+    child.on('close', (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        outStream.flush();
+        errStream.flush();
         notice();
         void pending.then(() => { resolve({code: code ?? signal ?? 'error', text: (cut ? '[earlier output cut]\n' : '') + kept}); });
     });

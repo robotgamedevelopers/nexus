@@ -224,3 +224,42 @@ void test('a connection opened for a client that has gone is closed', async () =
         assert.equal(upstream.destroyed, true, request.toString('latin1'));
     }
 });
+
+void test('bare LF or CR in an HTTP proxy header and extra request-line tokens are refused', () => {
+    assert.deepEqual(httpRequest(Buffer.from('GET http://host-a/ HTTP/1.1\r\nX-Ok: 1\nEvil: 2\r\n\r\n')),
+        { refuse: 'malformed HTTP header' });
+    assert.deepEqual(httpRequest(Buffer.from('GET http://host-a/ HTTP/1.1\nHost: evil\r\n\r\n')),
+        { refuse: 'malformed HTTP header' });
+    assert.match((httpRequest(Buffer.from('GET http://host-a/ HTTP/1.1 extra\r\n\r\n')) as { refuse: string }).refuse,
+        /not a proxy request/);
+});
+
+void test('a client that closes while open() is connecting destroys upstream immediately and a hung open() times out', async () => {
+    const upstream = Object.assign(new Duplex({ read() { /* nothing */ }, write(_c, _e, done) { done(); } }),
+        { localAddress: '10.0.0.1', remoteAddress: '10.0.0.9' });
+    const egress = new Egress(() => Promise.resolve(['10.0.0.9']), () => kOwn, fakeAfter().after, 5000,
+        () => upstream as unknown as Socket);
+    const c = fakeClient();
+    egress.accept(c.client);
+    c.send('CONNECT host-a:443 HTTP/1.1\r\n\r\n');
+    await settle();
+    await settle();
+    c.stream.destroy();
+    await settle();
+    assert.equal(upstream.destroyed, true, 'destroyed before upstream emits connect');
+
+    const t = fakeAfter();
+    const silent = new Duplex({ read() { /* nothing */ }, write(_c, _e, done) { done(); } });
+    const hung = new Egress(() => Promise.resolve(['10.0.0.9']), () => kOwn, t.after, 5000,
+        () => silent as unknown as Socket);
+    const c2 = fakeClient();
+    hung.accept(c2.client);
+    c2.send('CONNECT host-a:443 HTTP/1.1\r\n\r\n');
+    await settle();
+    await settle();
+    assert.equal(silent.destroyed, false);
+    t.fire();
+    await settle();
+    assert.equal(silent.destroyed, true);
+    assert.match(Buffer.concat(c2.written).toString(), /^HTTP\/1\.1 403 Forbidden[\s\S]*timed out/);
+});
