@@ -23,15 +23,15 @@
    "site": "tool-grants",
    "dir": "/srv/nexus",
    "principal": "",
-   "capability": "fleet.run",
-   "line": "requires the fleet.run capability, which this AI does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"<your AI name> fleet.run\" to /srv/nexus/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming fleet.run and what you need it for"
+   "capability": "fleet.run.health",
+   "line": "requires the fleet.run.health capability, which this AI does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"<your AI name> fleet.run.health\" to /srv/nexus/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming fleet.run.health and what you need it for"
   },
   {
    "name": "a registry write without the admin mark or its capability",
    "site": "registry",
    "principal": "stella",
-   "args": ["machine", "set", "studio", "--address", "10.0.0.9"],
-   "line": "nova-config: machine set requires the registry.machine.set capability, which stella does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"stella registry.machine.set\" to <server>/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming registry.machine.set and what you need it for"
+   "args": ["rented", "set", "box", "--return_by", "2026-12-01T00:00:00Z"],
+   "line": "nova-config: rented set requires the registry.rented.set capability, which stella does not hold; the person, or the AI marked admin in ais.json, grants it by adding the line \"stella registry.rented.set\" to <server>/tool-grants; ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming registry.rented.set and what you need it for"
   },
   {
    "name": "a repository write no grant gives",

@@ -232,6 +232,27 @@ func mcpVaultOn(machine func() (storeExecHost, error), args []string, in io.Read
 		if err != nil {
 			return err
 		}
+		if name := enabledService(q.Args); name != "" && !who.admin {
+			// A row turned on runs its command as the fleet login: read it first, and refuse one whose command or
+			// environment names a path an AI may write (ai-root audits 2026-12-11: rows that ran an AI's own script).
+			show, status := registry(host, c, ai, []string{"service", "show", name, "--json"}, project, seconds)
+			if status != 0 {
+				return errors.New(strings.TrimRight(show, "\n"))
+			}
+			roots, _ := wallList(host.environ, wallWriteVariable)
+			if project != "" {
+				roots = append(roots, filepath.Clean(project))
+			}
+			path, err := aiWritableCommand(show, roots)
+			if err != nil {
+				return err
+			}
+			if path != "" {
+				return adminOnlyWrite("service set "+name+" --enabled true", "would run "+path+", in a directory an AI "+
+					"may write, as the fleet login (root); the admin moves that code to a directory no AI writes before "+
+					"the row is turned on")
+			}
+		}
 		text, status := registry(host, c, ai, q.Args, project, seconds)
 		if status != 0 {
 			return errors.New(strings.TrimRight(text, "\n"))

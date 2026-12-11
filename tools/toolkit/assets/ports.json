@@ -268,7 +268,7 @@
     "verb": "machine add",
     "status": "available",
     "nexus": "nexus_registry machine add (the fleet's registry); also nexus_config machine add (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.machine.add; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a machine row is a host the fleet's plays log into as the fleet login, and its runners; no capability grants it); nexus_config machine add with config.machine.add",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -284,7 +284,7 @@
     "verb": "machine remove",
     "status": "available",
     "nexus": "nexus_registry machine remove (the fleet's registry); also nexus_config machine remove (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.machine.remove; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a machine row is a host the fleet's plays log into as the fleet login, and its runners; no capability grants it); nexus_config machine remove with config.machine.remove",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -292,7 +292,7 @@
     "verb": "machine set",
     "status": "available",
     "nexus": "nexus_registry machine set (the fleet's registry); also nexus_config machine set (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.machine.set; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a machine row is a host the fleet's plays log into as the fleet login, and its runners; no capability grants it); nexus_config machine set with config.machine.set",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -348,7 +348,7 @@
     "verb": "provider add",
     "status": "available",
     "nexus": "nexus_registry provider add (the fleet's registry); also nexus_config provider add (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.provider.add; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.provider.add; recorded under the AI's name; without the admin mark never --url, --models_url, --balance_url or --key",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -372,7 +372,7 @@
     "verb": "provider set",
     "status": "available",
     "nexus": "nexus_registry provider set (the fleet's registry); also nexus_config provider set (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.provider.set; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.provider.set; recorded under the AI's name; without the admin mark never --url, --models_url, --balance_url or --key",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -436,7 +436,7 @@
     "verb": "service add",
     "status": "available",
     "nexus": "nexus_registry service add (the fleet's registry); also nexus_config service add (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.service.add; recorded under the AI's name",
+    "scope": "The admin only in nexus_registry (a new row is a new command run as the fleet login; no capability grants it); nexus_config service add with config.service.add",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -452,7 +452,7 @@
     "verb": "service remove",
     "status": "available",
     "nexus": "nexus_registry service remove (the fleet's registry); also nexus_config service remove (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.service.remove; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.service.remove.<name> for that row; recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
@@ -460,7 +460,7 @@
     "verb": "service set",
     "status": "available",
     "nexus": "nexus_registry service set (the fleet's registry); also nexus_config service set (nexus's own records)",
-    "scope": "The admin, or an AI granted registry.service.set; recorded under the AI's name",
+    "scope": "The admin, or an AI granted registry.service.set.<name> for that row, setting only --enabled, --every and --keepalive (a row turned on whose command or environment names a path an AI may write is refused); recorded under the AI's name",
     "evidence": "tools/secrets/store_exec_test.go"
   },
   {
