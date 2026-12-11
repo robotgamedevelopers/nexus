@@ -98,6 +98,7 @@ inline bool is_base64_line(std::string_view line) noexcept {
 // Scans a PEM/PGP private key span starting at `pos` in `s`. Sets `closed_out = true` iff an END marker closed it.
 inline std::size_t scan_pem_span(std::string_view s, std::size_t pos, bool& closed_out) noexcept {
     closed_out = false;
+    if (pos >= s.size()) return 0;
     std::size_t blen = 0;
     const std::size_t fb = next_line_break(s, pos, blen);
     const std::size_t hdr_end = find_marker_end((fb == std::string_view::npos) ? s.substr(pos) : s.substr(pos, fb - pos),
@@ -136,13 +137,15 @@ struct PemStreamState {
     bool used_blank = false;
     bool line_saw_end = false;
     bool line_oversized = false;
+    bool prev_cr = false;
 
-    void enter() noexcept {
+    void enter(bool ended_with_cr = false) noexcept {
         active = true;
         saw_armor = false;
         used_blank = false;
         line_saw_end = false;
         line_oversized = false;
+        prev_cr = ended_with_cr;
     }
 
     // Returns true if still inside PEM (caller should wipe `drop_bytes` and wait for more chunks).
@@ -150,6 +153,14 @@ struct PemStreamState {
     bool consume(std::string_view buf, std::size_t& drop_bytes) noexcept {
         drop_bytes = 0;
         while (active) {
+            if (prev_cr) {
+                if (drop_bytes >= buf.size()) return true;
+                prev_cr = false;
+                if (buf[drop_bytes] == '\n') {
+                    ++drop_bytes;
+                    continue;
+                }
+            }
             std::size_t blen = 0;
             const std::size_t brk = next_line_break(buf, drop_bytes, blen);
             const std::string_view line = (brk == std::string_view::npos)
@@ -161,6 +172,7 @@ struct PemStreamState {
                 active = false;
                 line_saw_end = false;
                 line_oversized = false;
+                prev_cr = false;
                 return false;
             }
             if (brk == std::string_view::npos) {
@@ -171,46 +183,61 @@ struct PemStreamState {
                 }
                 return true;
             }
+            const bool trailing_cr = (blen == 1 && buf[brk] == '\r' && brk + 1 == buf.size());
             if (line_oversized) {
                 drop_bytes = brk + blen;
                 line_saw_end = false;
                 line_oversized = false;
+                prev_cr = trailing_cr;
                 continue;
             }
             if (is_armor_header(line)) {
                 saw_armor = true;
                 used_blank = false;
                 drop_bytes = brk + blen;
+                prev_cr = trailing_cr;
             } else if (line.empty() && saw_armor && !used_blank) {
                 used_blank = true;
                 drop_bytes = brk + blen;
+                prev_cr = trailing_cr;
             } else if (is_base64_line(line)) {
                 saw_armor = false;
                 drop_bytes = brk + blen;
+                prev_cr = trailing_cr;
             } else {
                 active = false;
+                prev_cr = false;
                 return false;
             }
         }
         return false;
     }
 
-    // Called at EOF (finish()): sets `drop_bytes` to wipe; returns true if entire buffer was PEM body.
+    // Called at EOF (finish()): drains any complete lines first, then evaluates the trailing fragment.
+    // Sets `drop_bytes` to wipe; returns true if entire buffer was PEM body.
     bool finish(std::string_view buf, std::size_t& drop_bytes) noexcept {
         drop_bytes = 0;
-        active = false;
-        const std::size_t eend = line_saw_end ? find_marker_tail(buf) : find_marker_end(buf, "-----END ");
-        const bool was_oversized = line_oversized;
-        line_saw_end = false;
-        line_oversized = false;
-        if (eend != std::string_view::npos) {
-            drop_bytes = eend;
+        if (consume(buf, drop_bytes)) {
+            const std::string_view tail = buf.substr(drop_bytes);
+            const std::size_t eend = line_saw_end ? find_marker_tail(tail) : find_marker_end(tail, "-----END ");
+            const bool was_oversized = line_oversized;
+            active = false;
+            line_saw_end = false;
+            line_oversized = false;
+            prev_cr = false;
+            if (eend != std::string_view::npos) {
+                drop_bytes += eend;
+                return false;
+            }
+            if (was_oversized || is_armor_header(tail) || is_base64_line(tail)) {
+                drop_bytes = buf.size();
+                return true;
+            }
             return false;
         }
-        if (was_oversized || is_armor_header(buf) || is_base64_line(buf)) {
-            drop_bytes = buf.size();
-            return true;
-        }
+        line_saw_end = false;
+        line_oversized = false;
+        prev_cr = false;
         return false;
     }
 };

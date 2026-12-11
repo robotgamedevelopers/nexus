@@ -15,6 +15,10 @@ function(vault_test name source label)
 endfunction()
 
 vault_test(vault_unit_test vault_test.cpp unit)
+vault_test(vault_common_test common_test.cpp unit)
+if(NOT MSVC)
+    target_compile_options(vault_common_test PRIVATE -Wconversion)
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(vault_unit_test PRIVATE Threads::Threads)
 
