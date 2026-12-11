@@ -75,7 +75,7 @@ add_library(nexus_app_drivers_base STATIC
 )
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store PRIVATE nexus_core_crypto)
+target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store nexus_core_crypto)
 target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
 
 add_library(nexus_app_drivers STATIC sessions.h sessions.cpp)
