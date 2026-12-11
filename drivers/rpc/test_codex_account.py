@@ -16,7 +16,9 @@ from pathlib import Path
 from unittest import mock
 
 from nexus_rpc.account_runtime import process_env, without_browser
-from nexus_rpc.codex_account import PROFILE, chat_command, grant_stamp, login_command, staged_login, user_temp_dir
+from nexus_rpc.codex_account import (
+    PROFILE, chat_command, grant_stamp, login_command, permission_settings, staged_login, user_temp_dir,
+)
 from nexus_rpc.driver import Rpc
 
 BINARY = shutil.which("codex")
@@ -310,6 +312,65 @@ class Accounts(unittest.TestCase):
             with self.assertRaises(OSError):
                 promote()
         self.assertFalse((self.home / ".codex/auth.json").exists())
+
+    @unittest.skipUnless(
+        BINARY and sys.platform == "darwin" and os.environ.get("NEXUS_TEST_CODEX_SEATBELT_NESTING") == "1",
+        "requires an unsandboxed macOS test bench and NEXUS_TEST_CODEX_SEATBELT_NESTING=1",
+    )
+    def test_native_seatbelt_nesting(self):
+        """Codex reports sandbox_apply EPERM under outer Seatbelt in openai/codex#45657.
+
+        Run the native command path with both layers to check whether this macOS/Codex pair can nest them.
+        An app-server integration still needs separate qualification if this probe passes.
+        """
+        # This compatibility probe uses only fixture files. The outer policy intentionally grants ordinary runtime
+        # operations so an outer runtime allowlist omission cannot be mistaken for unsupported nesting.
+        (self.home / ".codex").mkdir()
+        allowed = self.cwd / "allowed"
+        inner_only = self.cwd / "inner-denied"
+        outer_only = self.cwd / "outer-denied"
+        sibling = self.operator / "sibling-home"
+        sibling.mkdir()
+        sibling_file = sibling / "synthetic-state"
+        for path in (allowed, inner_only, outer_only, sibling_file):
+            path.write_text(path.name)
+        env = {"HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex"), "PATH": os.defpath}
+        _, profile, _ = permission_settings(
+            self.home, self.cwd, limited=True, keep_out=[inner_only], read_dirs=[sibling],
+        )
+        profile = [setting for setting in profile
+                   if not setting.startswith((f"permissions.{PROFILE}.network.", "features.network_proxy="))]
+        profile.extend((f"permissions.{PROFILE}.network.enabled=false", "features.network_proxy=false"))
+        native = [BINARY, "sandbox", *(arg for setting in profile for arg in ("-c", setting)), "-P", PROFILE, "--"]
+
+        def check_read(wrapper, path, permitted):
+            result = subprocess.run(
+                [*wrapper, "/bin/cat", str(path)], cwd=self.cwd, env=env, capture_output=True, timeout=10,
+            )
+            if permitted:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, path.name.encode())
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(os.fsencode(path), result.stderr)
+                self.assertIn(b"Operation not permitted", result.stderr)
+
+        for rule, target, outside in (("literal", outer_only, outer_only), ("subpath", sibling, sibling_file)):
+            with self.subTest(outer_rule=rule):
+                outer = [
+                    "/usr/bin/sandbox-exec", "-D", f"FIXTURE={target}", "-p",
+                    '(version 1)(allow default)(deny network*)'
+                    f'(deny file-read* ({rule} (param "FIXTURE")))',
+                ]
+                # Each layer must independently run the reader and enforce its own denial.
+                check_read(outer, inner_only, True)
+                check_read(outer, outside, False)
+                check_read(native, outside, True)
+                check_read(native, inner_only, False)
+                nested = [*outer, *native]
+                check_read(nested, allowed, True)
+                check_read(nested, inner_only, False)
+                check_read(nested, outside, False)
 
     @unittest.skipUnless(BINARY and sys.platform == "darwin", "requires native Codex on macOS")
     def test_real_sandbox(self):

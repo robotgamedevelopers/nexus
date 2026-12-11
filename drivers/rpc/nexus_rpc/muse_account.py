@@ -5,13 +5,62 @@ import errno
 import json
 import os
 import stat
+import sys
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
-from .account_runtime import DIRECTORY, process_env
+from .account_runtime import DIRECTORY, SANDBOX_EXEC, process_env
 
 from .backends import Failure
 
 SUPPORTS_LIMIT = True
+
+# Muse's own process may use its private account state. Its project commands instead run through the
+# driver's MCP socket, with the separate project wall.
+_PROFILE = """(version 1)
+(deny default)
+(import "system.sb")
+(deny file-read* file-write* process-exec network-outbound)
+(allow signal (target self))
+(allow process-info* (target self))
+(allow process-exec file-read* file-map-executable (literal (param "BINARY")))
+(allow file-read-metadata (path-ancestors (param "ACCOUNT")) (path-ancestors (param "BINARY")))
+(allow file-read* (literal (param "ACCOUNT")) (subpath (param "ROOM"))
+    (subpath "/System/Library") (subpath "/usr/lib") (subpath "/usr/share/zoneinfo")
+    (subpath "/private/var/db/timezone") (literal "/private/etc/hosts")
+    (literal "/private/etc/resolv.conf") (literal "/private/var/run/resolv.conf")
+    (literal "/private/etc/ssl/cert.pem"))
+(allow file-read* file-write* (subpath (param "CONFIG")) (subpath (param "DATA"))
+    (subpath (param "CACHE")) (subpath (param "TMP")))
+(allow file-read* file-write-data (literal "/dev/null"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow mach-lookup (global-name "com.apple.SystemConfiguration.configd")
+    (global-name "com.apple.dnssd.service"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder") (remote tcp "*:*"))
+(deny mach-lookup (global-name-prefix "com.apple.securityd")
+    (global-name-prefix "com.apple.security.") (global-name-prefix "com.apple.AppSSO"))
+"""
+
+_PROJECT_PROFILE = """
+(allow process-fork)
+(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))
+(allow file-read-metadata (literal (param "SOCKET")))
+(allow network-outbound (literal (param "SOCKET")))
+"""
+
+
+def chat_env(home, *, admin=False):
+    env = process_env("muse", home)
+    if sys.platform == "darwin" and not admin:
+        env["TMPDIR"] = str(home / "tmp")
+    return env
+
+
+def _private_directory(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise Failure(f"Muse needs a private directory owned by the nexus server at {path}.")
 
 
 # What every Muse sub-agent is told about its tools. Muse's own prompt for a child, from --disable-shell and
@@ -49,12 +98,9 @@ _EXCLUDED = ("workflow", "read_file", "search", "read_memory", "work_stop", "wor
              "snooze_reminder")
 
 
-def chat_command(binary, home, cwd, *, project_socket=None):
+def chat_command(binary, home, cwd, *, project_socket=None, admin=False):
     room = home / "room"
-    room.mkdir(mode=0o700, exist_ok=True)
-    info = room.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise Failure("Muse needs a private chat directory owned by the nexus server.")
+    _private_directory(room)
     # The runtime supplies a private HOME/XDG tree and intentionally omits API keys.
     # --trust-workspace: Muse withholds a session's MCP servers (the tools the driver serves) from an untrusted
     # workspace. The workspace is this private chat room, which holds no skills or rules but the driver's.
@@ -76,12 +122,30 @@ def chat_command(binary, home, cwd, *, project_socket=None):
         # The empty preset and toolset remove every built-in tool.
         command[5:5] = ["--preset", "empty"]
         command += ["-c", "run.toolset=[]"]
-    return command + [
+    command += [
         "-c", "run.reminder_roster=[]",
         "-c", "local_session_messaging.enabled=false",
         "-c", "feature_config.enabled=false",
         "-c", "telemetry.enabled=false",
     ]
+    if sys.platform != "darwin" or admin:
+        return command
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        raise ValueError("Isolated Muse conversations require /usr/bin/sandbox-exec on macOS.")
+    _private_directory(home / "tmp")
+    account = home.resolve(strict=True)
+    executable = Path(binary).resolve()
+    paths = {"BINARY": executable, "ACCOUNT": account, "ROOM": account / "room",
+             "CONFIG": account / ".config", "DATA": account / ".local", "CACHE": account / ".cache",
+             "TMP": account / "tmp"}
+    profile = _PROFILE
+    if project_socket:
+        paths["SOCKET"] = Path(project_socket).resolve()
+        profile += _PROJECT_PROFILE
+    wrapped = [SANDBOX_EXEC]
+    for key, path in paths.items():
+        wrapped.extend(["-D", f"{key}={path}"])
+    return [*wrapped, "-p", profile, str(executable), *command[1:]]
 
 
 async def session_probe(rpc, home):
@@ -223,7 +287,7 @@ def check_grant(binary, stage):
 
     async def probe():
         command = chat_command(binary, stage, stage / "room")
-        proc = await asyncio.create_subprocess_exec(*command, cwd=stage / "room", env=process_env("muse", stage),
+        proc = await asyncio.create_subprocess_exec(*command, cwd=stage / "room", env=chat_env(stage),
                                                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.DEVNULL)
         try:

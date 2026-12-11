@@ -8,6 +8,7 @@ prompts on Glenn's screen."""
 import asyncio
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -55,7 +56,6 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
         h, w, t = self.home, self.work, self.tmp
         return (f"cat {h}/Music/song.m4a >/dev/null 2>&1 && echo MUSIC-READ; "
                 f"cat {h}/Documents/letter.txt >/dev/null 2>&1 && echo DOCUMENTS-READ; "
-                f"ls {h} >/dev/null 2>&1 && echo HOME-LISTED; "
                 f"echo x > {h}/Music/new 2>/dev/null && echo MUSIC-WRITTEN; "
                 f"cat {w}/notes.txt >/dev/null && echo WORK-READ; "
                 f"echo x > {w}/made && echo WORK-WRITTEN; "
@@ -65,7 +65,7 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
     def assert_walled(self, output):
         for done in ("WORK-READ", "WORK-WRITTEN", "TMP-WRITTEN", "TMPDIR-WRITTEN"):
             self.assertIn(done, output)
-        for refused in ("MUSIC-READ", "DOCUMENTS-READ", "HOME-LISTED", "MUSIC-WRITTEN"):
+        for refused in ("MUSIC-READ", "DOCUMENTS-READ", "MUSIC-WRITTEN"):
             self.assertNotIn(refused, output)
 
     def nova(self, arguments):
@@ -79,20 +79,17 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
     def test_nexus_sandbox_refuses_a_grant_outside_the_wall(self):
         for read in ([str(self.home)], [str(self.home / "Music")], [str(self.home / "Documents")], ["/"]):
             with self.subTest(read=read):
-                res = self.nova({"action": "run", "read": read, "argv": ["/bin/ls", read[0]]})
+                res = self.nova({"action": "run", "read": read, "argv": ["/bin/ls", "-d", read[0]]})
                 self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
                 self.assertIn("outside the process wall", res.stdout)
 
     def test_nexus_sandbox_inside_the_wall_reads_and_writes_work_and_tmp_only(self):
         grants = {"action": "run", "read": [str(self.work)], "write": [str(self.work), str(self.tmp)], "env": ["TMPDIR"]}
-        # The probe lists the directory above the work directory, which the root rule refuses before it runs
-        # (tools/nova/roots.go); without that listing the wall answers for the rest.
-        res = self.nova({**grants, "argv": ["/bin/sh", "-c", self.probe()]})
+        # Request only metadata if preflight unexpectedly lets this command run.
+        res = self.nova({**grants, "argv": ["/bin/ls", "-d", str(self.home)]})
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertIn("nexus forbids any command that acts on the root directory", res.stdout)
-        unlisted = self.probe().replace(f"ls {self.home} >/dev/null 2>&1 && echo HOME-LISTED; ", "")
-        self.assertNotEqual(unlisted, self.probe())
-        res = self.nova({**grants, "argv": ["/bin/sh", "-c", unlisted]})
+        res = self.nova({**grants, "argv": ["/bin/sh", "-c", self.probe()]})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assert_walled(res.stdout)
 
@@ -132,16 +129,40 @@ class ProcessWall(unittest.IsolatedAsyncioTestCase):
         patcher = mock.patch.object(project_tools, "MACHINE_TMP", self.machine_tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
-        # The probe lists the directory above the work directory, which the root rule refuses before it runs (roots.py).
-        refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        metadata = f"/bin/ls -d {shlex.quote(str(self.home))}"
+        refused = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, metadata), 60)
         self.assertTrue(refused["isError"])
         self.assertTrue(refused["content"][0]["text"].startswith(roots.RULE))
-        # The wall alone, under the rule: what such a command would reach if the rule let it run.
-        with mock.patch.object(roots, "refusal", return_value=None):
-            result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
+        result = await asyncio.wait_for(shell(self.bin / "nexus-sandbox", self.work, self.tmp, self.probe()), 60)
         text = result["content"][0]["text"]
         self.assertFalse(result["isError"], text)
         self.assert_walled(text)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS Seatbelt")
+    async def test_project_shell_and_substitution_deny_directory_reads(self):
+        from unittest.mock import patch
+        from nexus_rpc import project_tools
+        from test_provider_process_wall import EXPECTED, compile_probe
+
+        probe = self.work / "process-wall-probe"
+        compile_probe(probe)
+        setup = {"path": project_tools.SYSTEM_PATH, "reads": [], "env": {
+            "NEXUS_TEST_ROOM": str(self.work),
+            "NEXUS_TEST_OPERATOR_HOME": str(self.home),
+            "NEXUS_TEST_PEER_HOME": str(self.home / "Documents"),
+        }}
+        invocation = shlex.quote(str(probe))
+        scripts = (f"/bin/sh -c {shlex.quote(invocation)}", f'output="$({invocation})" && printf "%s\\n" "$output"')
+        with patch.object(project_tools, "MACHINE_TMP", self.machine_tmp):
+            for script in scripts:
+                with self.subTest(script=script):
+                    result = await asyncio.wait_for(
+                        project_tools.shell(self.bin / "nexus-sandbox", self.work, self.tmp, script, setup=setup), 60
+                    )
+                    output = result["content"][0]["text"]
+                    self.assertFalse(result["isError"], output)
+                    for line in EXPECTED:
+                        self.assertIn(line, output.splitlines())
 
 
 if __name__ == "__main__":

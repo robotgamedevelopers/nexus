@@ -447,7 +447,12 @@ slot in the host's one ledger, counted with every other build on the machine, an
   `:minimal` and the wall's read list, the nova stand-ins and the person's git and shell settings files, never `:root`
   (the whole disk). A limited AI keeps `:minimal` and its own directory. Both read the system perl runtime
   (`/System/Library/Perl`, read only), which `:minimal` leaves out and `/usr/bin/shasum` and the other `/usr/bin` perl
-  scripts need to start.
+  scripts need to start. The RPC driver requires Codex to confirm the named profile, workspace and approval policy
+  when it starts or resumes a thread. Codex applies the profile's Seatbelt rules to model commands. The driver
+  launches the app server directly with its private account home, where Codex reads its login and thread state.
+  Whole-provider containment on macOS would need to preserve the MCP connection and Git grant and demonstrate that
+  Codex can still install its own tool sandbox inside the outer Seatbelt profile. The native thread profile check
+  confirms configuration selection only.
 - Claude, for an AI that is not limited (`drivers/claude/src/wall.ts` `processWallDirs`): its sandbox and file tools
   get a limited AI's reads and writes, widened to its own wall's directories, never all of the home directory; with
   no wall named it is walled all the same, to its own directory and the temporary ones. On macOS its sandbox's reads
@@ -492,7 +497,10 @@ slot in the host's one ledger, counted with every other build on the machine, an
   reachable in the wall. Where Linux says less than macOS: Landlock filters TCP by port, not host, so port 443 (and
   for Antigravity the ephemeral range) is reachable on any host, where macOS allows the ephemeral ports on localhost
   only; DNS goes over UDP, which stays open, where macOS allows the system resolver only; and a fork is not refused
-  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
+  (macOS refuses Grok's fork without project tools). Muse has its shell, writes and file reads off. On macOS its
+  non-admin conversation process also starts in a Seatbelt allow-list (`muse_account.chat_command`), with private
+  account state and scratch, a read-only room, and only its own project-tool socket when those tools are served.
+  Each RPC driver's login-shell probe for PATH (`project_tools.login_path`) starts
   in `/`, not the home directory.
 - `deny_write` (a directory readable but never writable inside a write grant) differs by platform. On macOS it is a
   path-based `deny file-write*` rule, in v1 (`profile.go`) and in the v2 engine wall alike. Being path-based, it falls
