@@ -57,6 +57,7 @@ bool match_glob(const char* pat, const char* txt) noexcept {
 namespace {
 
 bool is_allowed_pq_tls_kex(std::string_view group) noexcept {
+    // Hybrids preferred (default X25519MLKEM768); pure MLKEM1024 is opt-in only, never default.
     return group == "X25519MLKEM768" || group == "SecP256r1MLKEM768" ||
            group == "SecP384r1MLKEM1024" || group == "MLKEM1024";
 }
@@ -66,7 +67,8 @@ bool is_allowed_pq_tls_cipher(std::string_view cipher) noexcept {
 }
 
 bool is_allowed_pq_ssh_kex(std::string_view alg) noexcept {
-    return alg == "mlkem768x25519-sha256" || alg == "mlkem1024nistp384-sha384";
+    // OpenSSH 10.5 on the fleet supports mlkem768x25519-sha256; mlkem1024nistp384-sha384 waits on a future OpenSSH.
+    return alg == "mlkem768x25519-sha256";
 }
 
 bool is_allowed_pq_ssh_cipher(std::string_view alg) noexcept {

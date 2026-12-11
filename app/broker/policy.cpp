@@ -57,9 +57,10 @@ std::string upper_secret_ai(std::string_view ai) {
 }
 
 bool is_allowed_pq_kex(std::string_view kex) {
-    static constexpr std::array<const char*, 7> kAllowed = {
-        "x25519mlkem768", "mlkem768x25519", "mlkem768", "mlkem1024",
-        "secp256r1mlkem768", "secp384r1mlkem1024", "sntrup761x25519",
+    // TLS PQ key-exchange groups: ML-KEM hybrids plus opt-in pure MLKEM1024 (never default).
+    // Dead SSH names, standalone MLKEM768, and sntrup761 are refused.
+    static constexpr std::array<const char*, 5> kAllowed = {
+        "x25519mlkem768", "mlkem768x25519", "secp256r1mlkem768", "secp384r1mlkem1024", "mlkem1024",
     };
     const std::string low = to_lower(kex);
     for (const char* item : kAllowed) if (low == item) return true;

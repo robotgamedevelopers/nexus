@@ -918,13 +918,12 @@ void slice1_null_guards_and_ocb_zeroization() {
     CHECK(b_len == 0);
 }
 
-void cnsa2_key_size_guards() {
-    static_assert(kCnsa2MinSymmetricKeySize == kAes256KeySize);
-    static_assert(kCnsa2MinHashBytes == 48);
-    CHECK(is_cnsa2_symmetric_key_size(kAes256KeySize));
-    CHECK(!is_cnsa2_symmetric_key_size(kAes128KeySize));
-    CHECK(!is_cnsa2_symmetric_key_size(0));
-    CHECK(!is_cnsa2_symmetric_key_size(24));
+void pq_hybrid_key_size_guards() {
+    static_assert(kPqHybridMinSymmetricKeySize == kAes256KeySize);
+    CHECK(is_pq_hybrid_symmetric_key_size(kAes256KeySize));
+    CHECK(!is_pq_hybrid_symmetric_key_size(kAes128KeySize));
+    CHECK(!is_pq_hybrid_symmetric_key_size(0));
+    CHECK(!is_pq_hybrid_symmetric_key_size(24));
 
     std::array<std::uint8_t, kAes256KeySize> key256{};
     key256[0] = 0x42;
@@ -968,6 +967,6 @@ int main() {
     concurrent_stateless_seal_open();
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
-    cnsa2_key_size_guards();
+    pq_hybrid_key_size_guards();
     return check::finish("core_crypto_test");
 }
