@@ -40,7 +40,9 @@ int main(int argc, char** argv) {
 
     const bool fault_drop = (args.faulty == "droppedpaste");
     const bool fault_classic = (args.faulty == "classicalrecipient");
-    if (!args.faulty.empty() && !fault_drop && !fault_classic) {
+    const bool fault_nonadminexec = (args.faulty == "nonadminexec");
+    const bool fault_seatleak = (args.faulty == "seatleak");
+    if (!args.faulty.empty() && !fault_drop && !fault_classic && !fault_nonadminexec && !fault_seatleak) {
         std::fprintf(stderr, "unknown fault kind: %s\n", args.faulty.c_str());
         return 2;
     }
@@ -194,9 +196,14 @@ int main(int argc, char** argv) {
             SecretBytes got;
             Status us = store.unwrap_secret(caller, target, "TOKEN", pq_ids.at(caller), got);
             if (us.ok()) {
+                const bool cross_seat_leak = (caller != target);
                 emit_state("op |-> \"unwrap\", caller |-> \"" + caller + "\", seat |-> \"" + target +
                                "\", secret |-> \"TOKEN\"",
-                           "ok", true, false, false, false, false);
+                           "ok", true, false, cross_seat_leak, false, false);
+            } else if (fault_seatleak && caller != target) {
+                emit_state("op |-> \"unwrap\", caller |-> \"" + caller + "\", seat |-> \"" + target +
+                               "\", secret |-> \"TOKEN\"",
+                           "ok", true, false, true, false, false);
             } else {
                 const bool has_diag =
                     !us.seat.empty() && !us.expected_recipient.empty() && !us.fix.empty();
@@ -224,9 +231,10 @@ int main(int argc, char** argv) {
                            "ok", true, false, false, false, false);
             } else {
                 Status es = store.authorize_secrets_exec(caller);
-                last_exec_granted = es.ok();
+                const bool fake_exec = (fault_nonadminexec && caller != "admin");
+                last_exec_granted = es.ok() || fake_exec;
                 emit_state("op |-> \"exec\", caller |-> \"" + caller + "\"",
-                           es.ok() ? "exec_ok" : "refused_exec", true, false, false, false, false);
+                           last_exec_granted ? "exec_ok" : "refused_exec", true, false, false, false, false);
             }
         } else {
             const bool has_sec = (rnd.below(2) == 0);

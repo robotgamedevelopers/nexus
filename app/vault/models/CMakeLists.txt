@@ -47,3 +47,7 @@ vault_tlc(vault_tlc_trace_faulty_dropped AppVaultTrace AppVaultTrace.cfg invaria
           WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY droppedpaste)
 vault_tlc(vault_tlc_trace_faulty_classical AppVaultTrace AppVaultTrace.cfg invariant PROPERTY Matches
           WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY classicalrecipient)
+vault_tlc(vault_tlc_trace_faulty_nonadminexec AppVaultTrace AppVaultTrace.cfg invariant PROPERTY Matches
+          WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY nonadminexec)
+vault_tlc(vault_tlc_trace_faulty_seatleak AppVaultTrace AppVaultTrace.cfg invariant PROPERTY Matches
+          WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY seatleak)
