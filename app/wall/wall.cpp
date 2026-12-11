@@ -412,6 +412,13 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
     };
     bool saw_sec = false;
     bool saw_counts = false;
+    bool saw_abi = false, saw_hfs = false, saw_hnet = false, saw_scp = false;
+    // The serialiser writes each header line once; a second one is never ours, so it is refused, not last-wins.
+    auto first_time = [](bool& seen) {
+        if (seen) return false;
+        seen = true;
+        return true;
+    };
     std::uint64_t want_r = 0, want_p = 0, want_b = 0, want_f = 0;
     while (std::getline(iss, line)) {
         if (line == "END") {
@@ -419,12 +426,14 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             break;
         }
         if (line.rfind("sec=", 0) == 0) {
+            if (saw_sec) return fail("duplicated header line");
             if (line != "sec=0" && line != "sec=1") return fail("invalid sec");
             out.seccomp_required = (line == "sec=1");
             saw_sec = true;
             continue;
         }
         if (line.rfind("n=", 0) == 0) {
+            if (saw_counts) return fail("duplicated header line");
             const std::string v = line.substr(2);
             const std::size_t c1 = v.find(',');
             const std::size_t c2 = c1 == std::string::npos ? c1 : v.find(',', c1 + 1);
@@ -438,14 +447,18 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             continue;
         }
         if (line.rfind("abi=", 0) == 0) {
+            if (!first_time(saw_abi)) return fail("duplicated header line");
             std::uint64_t v = 0;
             if (!parse_u64(line.substr(4), v) || v > 1000) return fail("invalid abi");
             out.abi = static_cast<int>(v);
         } else if (line.rfind("hfs=", 0) == 0) {
+            if (!first_time(saw_hfs)) return fail("duplicated header line");
             if (!parse_u64(line.substr(4), out.handled_fs)) return fail("invalid hfs");
         } else if (line.rfind("hnet=", 0) == 0) {
+            if (!first_time(saw_hnet)) return fail("duplicated header line");
             if (!parse_u64(line.substr(5), out.handled_net)) return fail("invalid hnet");
         } else if (line.rfind("scp=", 0) == 0) {
+            if (!first_time(saw_scp)) return fail("duplicated header line");
             if (!parse_u64(line.substr(4), out.scoped)) return fail("invalid scp");
         } else if (line.rfind("R\t", 0) == 0) {
             const std::size_t t1 = line.find('\t', 2);
@@ -460,6 +473,11 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             r.must = (must_v == 1);
             r.path = line.substr(t2 + 1);
             if (r.path.empty() || r.path[0] != '/') return fail("non-absolute R rule path");
+            // The serialiser's own check, mirrored: NUL, tab, CR, DEL or any other control byte is refused here too.
+            for (char ch : r.path) {
+                const auto c = static_cast<unsigned char>(ch);
+                if (c < 0x20 || c == 0x7f) return fail("R rule path holds a control character");
+            }
             out.rules.push_back(std::move(r));
         } else if (line.rfind("F\t", 0) == 0) {
             std::uint64_t fd_v = 0;
@@ -502,6 +520,14 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
         return fail("plan sections do not match their counts (truncated or rewritten plan)");
     }
     if (out.seccomp_required && out.seccomp_program.empty()) return fail("plan requires seccomp but carries no program");
+    // Last, the parser stands on its own: it accepts only what serialize_linux_plan would emit for the plan it read,
+    // byte for byte. Header order, section order, a missing header, a leading zero, a CR, a missing final newline:
+    // anything the serialiser never writes is refused, whoever wrote it.
+    std::string canonical;
+    if (!serialize_linux_plan(out, canonical, nullptr) || canonical != encoded) {
+        out = LinuxWallPlan{};
+        return fail("plan is not in the serialiser's canonical form");
+    }
     return true;
 }
 
