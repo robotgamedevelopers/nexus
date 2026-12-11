@@ -740,6 +740,51 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_ui_text_single_sentence_table() {
+    ViewsHost host;
+    LoadReport rep = host.load(load_sources(ViewsHost::default_module_paths(true)));
+    check_str(rep.ok, "load failed: " + rep.error);
+
+    // 1. Placeholder formatting across sign-in, attachments, archive confirm, and terminal exit
+    CallOutcome si = host.call("game/views/ui_text.star", "ui_format", R"(["sign_in.completed", {"account": "user@example.org"}])");
+    check_str(si.ok, "ui_format sign_in.completed failed: " + si.error);
+    check(si.result_json == "\"Signed in as user@example.org.\"", "unexpected sign_in.completed: " + si.result_json);
+
+    CallOutcome att = host.call("game/views/ui_text.star", "ui_format", R"(["attachments.too_large", {"name": "clip.png", "limit": "10 MiB"}])");
+    check_str(att.ok, "ui_format attachments.too_large failed: " + att.error);
+    check(att.result_json.find("clip.png") != std::string::npos && att.result_json.find("10 MiB") != std::string::npos,
+          "unexpected attachments.too_large: " + att.result_json);
+
+    CallOutcome term = host.call("game/views/ui_text.star", "ui_format", R"(["terminals.exited", {"code": 130}])");
+    check_str(term.ok, "ui_format terminals.exited failed: " + term.error);
+    check(term.result_json == "\"Terminal exited with status 130.\"", "unexpected terminals.exited: " + term.result_json);
+
+    // 2. Single canonical sign-out gate returns blocking key + formatted sentence, or unblocked when idle
+    CallOutcome blk = host.call("game/views/ui_text.star", "sign_out_blocked_message", R"([{"held_processes": 3}])");
+    check_str(blk.ok, "sign_out_blocked_message failed: " + blk.error);
+    check(blk.result_json.find("\"blocked\":true") != std::string::npos &&
+              blk.result_json.find("\"key\":\"sign_out_blocked.held_processes\"") != std::string::npos &&
+              blk.result_json.find("3 background task(s)") != std::string::npos,
+          "sign_out_blocked_message must return canonical held_processes key and count");
+
+    CallOutcome ok_out = host.call("game/views/ui_text.star", "sign_out_blocked_message", R"([{}])");
+    check_str(ok_out.ok, "sign_out_blocked_message idle failed: " + ok_out.error);
+    check(ok_out.result_json.find("\"blocked\":false") != std::string::npos, "idle state must allow sign-out");
+
+    // 3. Fork override replaces wording without touching C++, and unknown keys fail closed
+    CallOutcome ov = host.call(
+        "game/views/ui_text.star", "resolve_ui_text",
+        R"(["archive_confirm.title", {}, {"archive_confirm.title": "Store thread?"}])");
+    check_str(ov.ok, "resolve_ui_text override failed: " + ov.error);
+    check(ov.result_json.find("\"ok\":true") != std::string::npos &&
+              ov.result_json.find("Store thread?") != std::string::npos,
+          "override must replace default ui_text wording");
+
+    CallOutcome miss = host.call("game/views/ui_text.star", "resolve_ui_text", R"(["does.not.exist"])");
+    check_str(miss.ok, "resolve_ui_text miss failed: " + miss.error);
+    check(miss.result_json.find("\"ok\":false") != std::string::npos, "unknown ui_text key must fail closed");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +804,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_ui_text_single_sentence_table();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

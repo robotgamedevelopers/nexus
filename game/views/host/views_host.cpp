@@ -635,6 +635,7 @@ std::vector<std::string> ViewsHost::default_module_paths(
         "game/views/workspace.star",
         "game/views/fleet_app.star",
         "game/views/mail_app.star",
+        "game/views/ui_text.star",
     };
     if (include_sprint) {
         std::vector<std::string> sprint = {
