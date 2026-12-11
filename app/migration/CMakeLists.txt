@@ -35,7 +35,7 @@ if(MSVC)
         set(app_migration_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
     endif()
 else()
-    set(app_migration_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+    set(app_migration_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-enum)
 endif()
 
 # Bring in certified Core (L1/L2/L3/L7) and Engine (A2 Store, A3 Vault, A9 Bus) without registering their tests here.
