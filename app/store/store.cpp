@@ -506,7 +506,7 @@ Status Store::poll_watches(std::uint64_t after_tx_seq, std::vector<WatchEvent>& 
     out.clear();
     const bool truncated =
         (history_floor_seq_ > 0) &&
-        (history_.empty() ? (after_tx_seq < seq_) : (after_tx_seq + 1 < history_floor_seq_));
+        (history_.empty() ? (after_tx_seq < seq_) : (after_tx_seq < history_floor_seq_ - 1));
     if (truncated) {
         return Status::not_found("history truncated before seq " + std::to_string(history_floor_seq_) +
                                  "; resync from get()");
@@ -721,6 +721,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
         sv.major = r.u16();
         sv.minor = r.u16();
         sv.min_reader_major = r.u16();
+        if (!r.ok()) break;
         disk_kinds_[kind] = sv;
     }
 
@@ -737,6 +738,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
         rec.schema.minor = r.u16();
         rec.schema.min_reader_major = r.u16();
         rec.value = r.bytes();
+        if (!r.ok()) break;
         records_.emplace(RecordKey{rec.kind, rec.key}, std::move(rec));
     }
 
@@ -761,6 +763,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
         h.schema.minor = r.u16();
         h.schema.min_reader_major = r.u16();
         h.value = r.bytes();
+        if (!r.ok()) break;
         history_.push_back(std::move(h));
     }
 
@@ -782,6 +785,7 @@ Status Store::decode_snapshot(ByteSpan payload) {
             frec.schema.minor = r.u16();
             frec.schema.min_reader_major = r.u16();
             frec.value = r.bytes();
+            if (!r.ok()) break;
             floor_records_.emplace(RecordKey{frec.kind, frec.key}, std::move(frec));
         }
         if (!r.ok() || !r.done()) {

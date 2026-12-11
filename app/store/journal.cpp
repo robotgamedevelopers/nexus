@@ -210,7 +210,7 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
                                    std::to_string(sh.min_reader_major) + ", build supports major " +
                                    std::to_string(reader_major));
         }
-        if (snap.size() != kSnapshotHeaderBytes + sh.payload_bytes) {
+        if (snap.size() - kSnapshotHeaderBytes != sh.payload_bytes) {
             return Status::failed("journal " + dir_ + ": corrupt snapshot size (expected " +
                                   std::to_string(kSnapshotHeaderBytes + sh.payload_bytes) + " bytes, got " +
                                   std::to_string(snap.size()) + "); restore from backup");

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 namespace nexus::app::store {
 
@@ -288,6 +289,9 @@ public:
     }
 
     Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
+        if (bytes > static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())) {
+            return Status::refused("truncate_and_sync size out of range for " + path);
+        }
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, 0, &sa, OPEN_EXISTING,
                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
