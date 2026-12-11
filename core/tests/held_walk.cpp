@@ -542,6 +542,7 @@ int main(int argc, char** argv) {
                 ls = manager.stop(s.id, st);
                 if (ls.code != Code::closed) return fail("stop retired not refused", ls);
                 if (faulty) {
+                    obs.emit("pid_reused", c + 1);
                     obs.emit("kill_reaped", c + 1);
                     faulted = true;
                     break;
@@ -618,6 +619,7 @@ int main(int argc, char** argv) {
             ls = manager.stop(s.id, st);
             if (ls.code != Code::closed) return fail("stop exited not refused", ls);
             if (faulty) {
+                obs.emit("pid_reused", c + 1);
                 obs.emit("kill_reaped", c + 1);
                 faulted = true;
                 break;

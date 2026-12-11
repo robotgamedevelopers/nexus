@@ -106,7 +106,8 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
              WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
 endforeach()
-core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invariant PROPERTY Matches NODEADLOCK
+core_tlc(core_tlc_record_trace_faulty CoreRecordTrace witnesses/WRecordTraceDropheld.cfg invariant
+         PROPERTY HeldPreserved NODEADLOCK
          WALK core_record_walk DATA CoreRecordTraceData SEED 1 STEPS 1 FAULTY dropheld)
 
 # The connection (CoreConnection.tla, layer 4).
@@ -122,7 +123,8 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass
              WALK core_link_walk DATA CoreConnectionTraceData SEED ${seed} STEPS 120)
 endforeach()
-core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY Matches NODEADLOCK
+core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace witnesses/WConnectionTraceNoAuth.cfg invariant
+         PROPERTY AllPacketsAuthenticated NODEADLOCK
          WALK core_link_walk DATA CoreConnectionTraceData SEED 1 STEPS 1 FAULTY noauth)
 # The mutation: the same walk on link code whose replay check accepts everything (NEXUS_CORE_FAULT_ACCEPT_REPLAY).
 core_tlc(core_tlc_connection_trace_mut_replay CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY NoReplayAccepted
@@ -174,7 +176,8 @@ foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_held_trace_${seed} CoreHeldTrace CoreHeldTrace.cfg pass
              WALK core_held_walk DATA CoreHeldTraceData SEED ${seed} STEPS 300)
 endforeach()
-core_tlc(core_tlc_held_trace_faulty CoreHeldTrace CoreHeldTrace.cfg deadlock
+core_tlc(core_tlc_held_trace_faulty CoreHeldTrace witnesses/WHeldTraceKillReaped.cfg invariant
+         PROPERTY NoStrangerKilled NODEADLOCK
          WALK core_held_walk DATA CoreHeldTraceData SEED 1 STEPS 1 FAULTY killreaped)
 
 # Core/application interface (CoreInterface.tla, layer 6).

@@ -29,6 +29,7 @@ Step(r) ==
       [] r.op = "reconcile"      -> Reconcile(r.c)
       [] r.op = "install_out"    -> CoreInstallOutside
       [] r.op = "install_held"   -> CoreInstallFromHeld(r.c)
+      [] r.op = "pid_reused"     -> PidReused(r.c)
       [] r.op = "kill_reaped"    -> KillReaped(r.c)
       [] OTHER                   -> FALSE
 
