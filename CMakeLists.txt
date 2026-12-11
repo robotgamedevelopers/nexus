@@ -68,6 +68,12 @@ if(NOT NEXUS_V1_LEGACY)
         COMMAND "${CMAKE_COMMAND}" "-DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/vendor_provenance_test.cmake")
     set_tests_properties(v2_vendor_provenance_check PROPERTIES LABELS check)
+    if(UNIX)
+        add_test(NAME build_unit_mobile_tools
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/build/mobile_tools_test.sh"
+                    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/mobile_tools_test_work")
+        set_tests_properties(build_unit_mobile_tools PROPERTIES LABELS "unit;check" TIMEOUT 30)
+    endif()
 
     # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
     # and Game (game/ S1-S9) on macOS client + macOS/Linux server cutover targets.
@@ -1337,6 +1343,10 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_node_modules_check.cmake")
     set_tests_properties(build_unit_deploy_node_modules_detects_skip_missing PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_nm:FAIL")
+    add_test(NAME build_unit_mobile_tools
+        COMMAND sh "${PROJECT_SOURCE_DIR}/tests/build/mobile_tools_test.sh"
+                "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/mobile_tools_test_work")
+    set_tests_properties(build_unit_mobile_tools PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a

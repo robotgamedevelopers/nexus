@@ -28,7 +28,11 @@ keystore=$3
 : "${ANDROID_NDK_ROOT:?set ANDROID_NDK_ROOT to the Android NDK r30 (its llvm-strip)}"
 tools=$ANDROID_HOME/build-tools/37.0.0
 platform=$ANDROID_HOME/platforms/android-35/android.jar
-strip=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+case $(uname -s) in
+    Darwin) ndk_host=darwin-x86_64 ;;
+    *) ndk_host=linux-x86_64 ;;
+esac
+strip=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/$ndk_host/bin/llvm-strip
 manifest=$build/android/AndroidManifest.xml
 library=$build/libnexus.so
 java=$(cd "$(dirname "$0")/.." && pwd)/src/android
@@ -48,12 +52,15 @@ fi
 
 stage=$build/apk
 rm -rf "$stage"
+trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/lib/arm64-v8a" "$stage/classes" "$stage/dex"
 # The activity's class, against the platform's classes alone (Java 8's language, which needs no desugaring and lets
 # android.jar stand as the boot class path), then dex'd for the manifest's minSdk, 33.
 find "$java" -name '*.java' > "$stage/sources.txt"
+[ -s "$stage/sources.txt" ] || { echo "tools/android-apk.sh: no .java sources under $java" >&2; exit 1; }
 javac -source 8 -target 8 -Xlint:-options -Werror -bootclasspath "$platform" -d "$stage/classes" @"$stage/sources.txt"
 find "$stage/classes" -name '*.class' > "$stage/class-files.txt"
+[ -s "$stage/class-files.txt" ] || { echo "tools/android-apk.sh: javac produced no .class files" >&2; exit 1; }
 "$tools/d8" --release --min-api 33 --lib "$platform" --output "$stage/dex" @"$stage/class-files.txt"
 # The manifest alone, against the platform's resources (the theme it names); --debug-mode makes it debuggable, so that
 # `adb shell run-as` reaches the app's files.
@@ -68,7 +75,8 @@ with zipfile.ZipFile("unaligned.apk", "a") as apk:
 ')
 "$tools/zipalign" -f -P 16 4 "$stage/unaligned.apk" "$stage/aligned.apk"
 "$tools/apksigner" sign --ks "$keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
-    --out "$out" "$stage/aligned.apk"
-"$tools/apksigner" verify "$out"
-rm -rf "$stage"
+    --out "$stage/signed.apk" "$stage/aligned.apk"
+"$tools/apksigner" verify "$stage/signed.apk"
+mkdir -p "$(dirname "$out")"
+mv -f "$stage/signed.apk" "$out"
 echo "tools/android-apk.sh: $out ($(wc -c < "$out") bytes)"

@@ -72,7 +72,7 @@ jobs:
           # run_walled_command and a walled driver). Linux only: app.yml builds app/ alone, where
           # NEXUS_UNIFIED_ENGINE is off, so these legs are the ones that build the engine.
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|app_engine_.*)$"
+            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|app_engine_.*|build_unit_mobile_tools)$"
 
   macos:
     name: v2-unified (macos-arm64)
@@ -104,7 +104,7 @@ jobs:
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
             v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+            -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|build_unit_mobile_tools)$"
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
