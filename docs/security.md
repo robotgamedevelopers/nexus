@@ -75,6 +75,14 @@ machine; one whose exit was never returned stays.
 An AI's own ssh alias (`github_ssh_alias` in its registry row) replaces the person's login for that AI; moving
 every AI to a fleet login with fewer permissions is on the roadmap (`ai-github-own-login` in `docs/roadmap.sexp`).
 
+github.com is not the only git host an AI's home may be on. The hosts git reaches through the driver are a closed
+list: github.com, and the hosts the person names under `git_hosts` with each one's ssh user, port and the name its key
+is pinned under (`docs/policy.md`, "Git hosts"). The launcher reads the host from the AI's own registry row, never from
+the walled side, and a host that is not on the list gets no grant. Toward a second host there is no person's login to
+fall back on: the driver runs ssh on the AI's own alias for that host (`git_hosts.<host>.aliases.<ai>`), whose key is
+that AI's alone, and an AI with no alias of its own has no git there. The driver pins the host's key by name
+(`-oHostKeyAlias`, `StrictHostKeyChecking=yes`), and the AI still reads neither key nor token.
+
 ### The push guard
 
 The push guard is a set of git hooks (`push-guard.yml` installs them, `tools/toolkit/assets/fleet`): its `pre-push`

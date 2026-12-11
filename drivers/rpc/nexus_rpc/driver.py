@@ -1403,6 +1403,11 @@ class Turn:
                 grant_kwargs = {"ai": ai}
                 if self.harness == "codex":
                     grant_kwargs["base"] = codex_socket_root()
+                if getattr(self, "git_host", None):
+                    # The AI's home on a second git host of the server's closed list (--git-host, the launcher's):
+                    # the grant takes over that host's URLs too, on the AI's own alias for it.
+                    from .git_grant import parse_route
+                    grant_kwargs["route"] = parse_route(self.git_host)
                 grant = await resources.enter_async_context(
                     GitGrant(getattr(self, "git_alias", None) or "github.com", **grant_kwargs))
                 if self.harness == "codex":
@@ -2240,6 +2245,8 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
     parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
+    parser.add_argument("--git-host", help="The AI's home on a second git host of the server's closed list, as the "
+                        "launcher read it: a JSON object of host, user, port, host_key, alias and repository")
     # The AI's own memory directory (src/server/home.h addMemoryDir; memory.py): its shell writes it.
     parser.add_argument("--memory-dir")
     parser.add_argument("--resume")
@@ -2275,6 +2282,9 @@ def main():
         if args.git_alias:
             from .git_grant import parse_alias
             parse_alias(args.git_alias)
+        if args.git_host:
+            from .git_grant import parse_route
+            parse_route(args.git_host)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         if args.memory_dir and args.no_memory:

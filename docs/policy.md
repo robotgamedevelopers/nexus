@@ -607,7 +607,8 @@ unit-test seams.
 Glenn, 2026-11-30: one central configuration chooses every key and login an AI's work runs on, a default for all
 AIs and an optional entry per AI; no driver or harness chooses one, and nothing falls back to the person's own gh
 login or ssh keys. The file is `nexus-config/credentials.json` in the server directory, read at every call of
-nexus_github, nexus_ssh and git-connect; an entry names a nova-secrets key, never a value:
+nexus_github, nexus_ssh and git-connect (whose hosts are a closed list: "Git hosts" below); an entry names a
+nova-secrets key, never a value:
 
 ```json
 {
@@ -637,13 +638,71 @@ a call that runs names its credential by names only (the key a nova-secrets key'
 logs the policy's one line, names only. `models/Credentials.tla` is the model; `tests/server/credentials_walk.cpp`
 binds it to this module through the server's own call.
 
+## Git hosts
+
+An AI's git reaches its repositories' remote through git-connect, and git-connect reaches only the hosts of a closed
+list: `github.com`, always (user `git`, port 22, its key known as `github.com`; it cannot be redefined), and the hosts
+the person names under `git_hosts`. With no `git_hosts` there is one host, github.com, reached exactly as it was
+before there was a list.
+
+```json
+{"git_hosts": {"git-mas.tailbd3740.ts.net": {"user": "git", "port": 22, "host_key": "git-mas.tailbd3740.ts.net",
+                                              "aliases": {"rowan": "git-mas-rowan"}}}}
+```
+
+`user` is the login git's ssh uses on the host, `port` its ssh port, and `host_key` the name its key is pinned under
+in the known_hosts file: the key is never learned at a call (`StrictHostKeyChecking=yes`), and a host whose key is not
+there is not reached. `aliases` gives each AI its own ssh alias for the host, an entry of the server login's ssh
+configuration whose key is that AI's alone; no two AIs of a host may hold the same one.
+
+The rules, each with a test and a model behind it (`models/Credentials.tla`):
+
+- **The list is closed.** A host that is not on it is refused, whoever asks, the admin too, and whatever asks for it
+  (`GitHostClosed`). Host names are lower case and exact: no patterns, no addresses in place of a name.
+- **The server names the host.** It is read from the remote the server holds for the repository (the AI's registry
+  row, `startup.repository`), spelled `git@host:owner/name.git`, `ssh://git@host/owner/name.git` or, for github.com,
+  `https://github.com/owner/name`, each with or without `.git`; a user or port in the remote must be the list's.
+  Nothing the walled side says adds a host: what it names is only matched against the hosts the server chose.
+- **The identity is the AI's own.** Toward a second host an AI's git runs on its own identity for that host and no
+  other: never a default, never the person's login, never another AI's, never one two entries share (`GitOwnOnly`); an
+  AI with none of its own is refused and told what to add. An identity for one host is never used toward another
+  (`GitIdentForHost`). The AI's session never sees a key.
+- **The same gate per repository.** `github_git` decides clone, fetch and push per repository on every host the same
+  way (a push writes), and the credential's `repos` grant is the one a GitHub call needs.
+
+Two readers take the list, in the same form, and answer the same cases (`tests/policy/git_host_cases.json`):
+
+- **The drivers' grant, which carries every AI's git today.** The launcher (`policy/nexus_policy.py` `git_route`)
+  reads `git_hosts` from its profile's `config.json` (the directory the `drivers` file names after `ai-driver`, beside
+  `identities.json`). For an AI whose home is on a listed host and who has an alias of its own there, it gives the
+  driver one route (`--git-host`: the host's address, user, port and pinned key name, the alias, the repository). The
+  driver runs `ssh -oHostname=<host> -oHostKeyAlias=<host_key> -p <port> <user>@<alias>` outside the wall for Git's
+  two services. An RPC driver's grant then takes over that host's ssh URLs beside GitHub's, and refuses by name any
+  repository there but the home; the Claude driver's takes over the home's own URLs. Either way a connection reaches
+  the home and no other repository the alias's key could read. A refusal, or an ssh that ends before the host said
+  anything, is answered with one Git error packet (`ERR nexus: <why>`), so the AI's git says "remote error" and ends
+  rather than waiting. No alias, an unknown host or a list that does not read: no grant, one line in the server
+  log saying why (`nexus_policy: no git grant for <ai>'s home: ...`), and the AI's driver still starts. A home on
+  github.com is granted as before (`github_ssh_alias`), flag for flag.
+- **The server rules, for git-connect inside nexus-server** (`src/server/ssh_call.h`; roadmap `t-fn-ssh-gh-mcp`). They
+  read `git_hosts` from the server policy's `config.json` (`policy/rules/server/git_hosts.star`; `aliases` is not
+  theirs). `github_git` asked by `host` or by `remote` answers the target; `credentials` with op `git` resolves the
+  identity from `nexus-config/credentials.json`: toward github.com the first of the AI's own that is for it, else the
+  default's; toward any other host the AI's own alone, and one the default or another AI's entry also names is
+  refused. An identity is for a git host when its `hosts` match and its `user` is the host's. The plan
+  (`gitConnectPlan`) runs ssh with no ssh configuration, the one key loaded by name from nova-secrets into the call's
+  own agent, and `HostKeyAlias` the pinned name.
+
+The list is read strictly: an unknown field, a malformed name or port, `github.com` named, or one alias given to two
+AIs refuses every configured host, naming the place; github.com still answers.
+
 ## Events available in the native hosts
 
 | Host and event | Context | Result |
 |---|---|---|
 | Client `text_zoom` | Integer `current` text scale step, signed key `delta`, inclusive `min` and `max` supported by the renderer | An integer in range. On an invalid answer the window keeps the current scale and reports the error. |
 | Server `account_after_limit` | `current` account name, `linked` names in configuration order, and `eligible` names of other signed-in linked subscriptions that have not exhausted this request | An eligible name, or `None` to stay. An invalid answer keeps the session on its current account and adds a notice. |
-| Server `credentials` | `op` (`github`, `ssh` or `show`), `file` (`credentials.json` parsed, or `None` when there is none); for a call `ai`, `admin`, `target` (owner/name, or a host) and `write`; for show `ais` (`{name: admin}`) | For a call `{outcome, line}` and, when it runs, `kind`, `name`, `account`, `secret` (a nova-secrets key's name), `from` (`ai` or `default`), else `why` starting `CREDENTIALS REFUSED`; for show `{text}`. The server refuses any other answer (see "Credentials" above). |
+| Server `credentials` | `op` (`github`, `ssh`, `git` or `show`), `file` (`credentials.json` parsed, or `None` when there is none); for a call `ai`, `admin`, `target` (owner/name, or a host) and `write`, and for `git` also `host` (the git host); for show `ais` (`{name: admin}`) | For a call `{outcome, line}` and, when it runs, `kind`, `name`, `account`, `secret` (a nova-secrets key's name), `from` (`ai` or `default`), else `why` starting `CREDENTIALS REFUSED`; for show `{text}`. A `git` call names an ssh identity (`kind` `ssh`), toward any host but github.com only `from` `ai`, and is `refused-host` toward a host that is not on the closed list (see "Git hosts" above). The server refuses any other answer (see "Credentials" above). |
 | Server `long_turn_seconds` | none | A whole number of seconds from 0 to 86400: a turn that ran at least this long marks its session "needs you" when it ends (`src/sync/attention.h`); 0 turns it off. Stock policy reads `attention.long_turn_seconds`, 120 by default. Any other answer reads 120. |
 | Server `credits_reuse_seconds` | none | A whole number of seconds from 0 to 86400: how long what the server knows of an account's credits is used again without asking, so that switching back to an account shows its state at once (`src/sync/credit_checks.h`, "Credits at a switch" below); 0 uses nothing again. It never makes a usage lookup more often than once per account per five minutes: that is the rule, not a setting. Stock policy reads `credits.reuse_seconds`, 300 by default. Any other answer reads 300. |
 | Server `harness_updates` | none | `{every_seconds, pins}`: how often, in whole seconds from 0 to 31622400 (366 days), the server checks each harness an AI uses for a newer version and installs it at a moment no AI on that harness works (0: never on a timer; a start refused for a version too old still checks once a version), and `pins`, a dictionary of harness name to version: a harness named there is never updated (`docs/harness-updates.md`). Stock policy reads `harness_updates`, a day and no pins by default. A failing or invalid answer checks and installs nothing until the policy answers, and is logged once. |
@@ -655,7 +714,7 @@ binds it to this module through the server's own call.
 | Server `server_limits` | none | An object of the keys of `config.json` `server_limits` (see "Server timers and limits" below), each a whole number in its range. A value outside its range, an unknown key or a value that is not a whole number refuses the whole answer: the limits in use stay, the refusal is logged once, and `nexus-server config reload` reports it as `refused:`. |
 | Server `github_call` | `args` (an AI's nexus_github arguments, without `gh`), `home` (the conversation has a home) | `{"refused": why}`, or `{args, operation, access, files}`: gh's arguments, the log's name for the call, each repository it reaches with whether it writes (`""` for an account-wide call), and a release's files for the server to copy out of the home. See "GitHub for an AI" above. |
 | Server `github_release` | `repository`, `version`, `commit` (its full hash), `files` (the release checkout's files) | `{"refused": why}`, or `{argv, operation, access}`: the repository's own release tool, run in that checkout; never a bare tag. |
-| Server `github_git` | `operation` (`clone`, `fetch` or `push`), `repository` | `{"refused": why}`, or `{operation, access}`: what git-connect checks the credential's grant against; a push writes. |
+| Server `github_git` | `operation` (`clone`, `fetch` or `push`), `repository`; or with `host` (a git host) beside them, or `remote` (the repository's configured remote) in place of both | `{"refused": why}`, or `{operation, access}`: what git-connect checks the credential's grant against; a push writes. Asked with neither `host` nor `remote` it is github.com's answer, as it always was. With one, the answer also names `host`, `repository` and `target` (`{host, address, user, port, host_key}`) from the closed list, and a host that is not on it is refused (see "Git hosts" above). |
 
 The shipped client advances a tab by the key's delta. A server-side relative account command uses the linked accounts in order.
 The server reads a bundle at the decision and reuses the compiled module while its contents are the same. The window reads and compiles updates off its frame thread. The

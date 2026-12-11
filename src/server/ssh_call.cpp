@@ -315,7 +315,15 @@ SshTarget gitHubTarget() { return {"github.com", "github.com", "git", "github.co
 
 SshCallPlan gitConnectPlan(const std::string& repository, const std::string& service, const SshKey& key,
     const SshCallFolder& folder, std::string& why) {
-    why.clear();
+    return gitConnectPlan(gitHubTarget(), kGitHubPort, repository, service, key, folder, why);
+}
+
+SshCallPlan gitConnectPlan(const SshTarget& target, int port, const std::string& repository,
+    const std::string& service, const SshKey& key, const SshCallFolder& folder, std::string& why) {
+    why = checkSshTarget(target);
+    if (why.empty() && target.hostKeyAlias.empty()) why = "The git host's key must be pinned by a name.";
+    if (why.empty() && (port < 1 || port > 65535)) why = "The git host's port must be from 1 to 65535.";
+    if (!why.empty()) return {};
     if (service != kGitUploadPack && service != kGitReceivePack) {
         why = "Unknown Git service.";
         return {};
@@ -327,11 +335,11 @@ SshCallPlan gitConnectPlan(const std::string& repository, const std::string& ser
     plan.write = service == kGitReceivePack;
     // A Git stream runs as long as the AI's git does; the key is needed only to authenticate, at its start.
     plan.timeoutSeconds = 0;
-    const auto target = gitHubTarget();
     const auto options = sshOptions(target, folder, plan.agentSocket, plan.publicKey);
     SshStep transfer{SshStep::Kind::Transfer, {kSsh, "-T"}, transferEnvironment(folder, plan.agentSocket), {}};
     transfer.argv.insert(transfer.argv.end(), options.begin(), options.end());
-    transfer.argv.insert(transfer.argv.end(), {"-p", "22", "--", target.address, service + " '" + name + ".git'"});
+    transfer.argv.insert(transfer.argv.end(),
+        {"-p", std::to_string(port), "--", target.address, service + " '" + name + ".git'"});
     plan.steps.push_back(std::move(transfer));
     plan.steps.push_back({SshStep::Kind::StopAgent, {}, {}, {}});
     return plan;

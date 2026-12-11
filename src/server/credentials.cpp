@@ -206,7 +206,8 @@ bool readCredentialsFile(const std::string& path, std::string& text, bool& prese
 
 CredentialAnswer decideCredential(policy::Host& host, const std::string& bundlePath, const CredentialAsk& ask,
     std::string_view text, bool present) {
-    if (ask.op != "github" && ask.op != "ssh" && ask.op != "bsky" && ask.op != "discord" && ask.op != "mail")
+    if (ask.op != "github" && ask.op != "ssh" && ask.op != "git" && ask.op != "bsky" && ask.op != "discord" &&
+        ask.op != "mail")
         return policyRefusal(ask, "no operation named " + ask.op);
     Writer w(prJsonWriterCreate(), prJsonWriterDestroy);
     std::string why;
@@ -226,6 +227,10 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
     prJsonWriterString(w.get(), pr(ask.target));
     prJsonWriterKey(w.get(), pr("write"));
     prJsonWriterBool(w.get(), ask.write);
+    if (ask.op == "git") {
+        prJsonWriterKey(w.get(), pr("host"));
+        prJsonWriterString(w.get(), pr(ask.host));
+    }
     prJsonWriterEndObject(w.get());
     const auto ctx = prJsonWriterText(w.get());
     const auto answer = host.decide(bundlePath, "credentials", std::string(ctx.data, ctx.size), why);
@@ -273,6 +278,18 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
                     "a bsky call that runs must name its own AI bsky entry, handle, BSKY_ secret, and pds");
             return a;
         }
+        if (ask.op == "git") {
+            // git-connect runs ssh: an ssh identity, by names only, and toward every git host but github.com the AI's
+            // own, never the default's, whatever the policy answers.
+            if (a.kind != "ssh" || !isNamePart(a.name) || !isNamePart(a.account) || !isSecretName(a.secret) ||
+                (a.from != "ai" && a.from != "default") || !a.why.empty())
+                return policyRefusal(ask, "a git call that runs must name its ssh identity by names only: kind, "
+                    "name, account, secret (a nova-secrets key name) and from");
+            if (a.from != "ai" && ask.host != kGitHubHost)
+                return policyRefusal(ask, "a git call toward " + ask.host + " runs only on the AI's own identity "
+                    "(ais.<ai>.ssh), never the default's");
+            return a;
+        }
         if (a.kind != ask.op || !isNamePart(a.name) || !isNamePart(a.account) || !isSecretName(a.secret) ||
             (a.from != "ai" && a.from != "default") || !a.why.empty())
             return policyRefusal(ask, "a call that runs must name its " + ask.op +
@@ -283,7 +300,8 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
                 "and name an https API URL when set");
         return a;
     }
-    if (a.outcome != "refused-grant" && a.outcome != "refused-credential" && a.outcome != "refused-config")
+    if (a.outcome != "refused-grant" && a.outcome != "refused-credential" && a.outcome != "refused-config" &&
+        !(ask.op == "git" && a.outcome == "refused-host"))
         return policyRefusal(ask, "no outcome named \"" + a.outcome + "\"");
     if (!a.secret.empty() || !a.name.empty() || a.why.rfind(std::string(kCredentialsRefused) + ": ", 0) != 0)
         return policyRefusal(ask, "a refusal names no credential and says why, starting " + std::string(kCredentialsRefused));

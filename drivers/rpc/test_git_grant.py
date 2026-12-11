@@ -15,8 +15,13 @@ from unittest import mock
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
-from nexus_rpc.git_grant import (CODEX_SOCKET_ROOT_MAX, SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant,
-                                 codex_socket_root, socket_root, git_env, parse_alias, parse_repository, ssh_argv)
+from nexus_rpc.git_grant import (CODEX_SOCKET_ROOT_MAX, GITHUB_URLS, SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant, GitRoute,
+                                 codex_socket_root, socket_root, git_env, git_error, parse_alias, parse_repository, parse_route,
+                                 split_request, ssh_argv)
+
+MAS = "git-mas.tailbd3740.ts.net"
+MAS_ROUTE = json.dumps({"host": MAS, "user": "git", "port": 22, "host_key": MAS, "alias": "git-mas-rowan",
+                        "repository": "mas-bandwidth/rowan"})
 
 
 FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
@@ -260,6 +265,121 @@ class Grant(unittest.TestCase):
         with self.assertRaises(ValueError):
             ssh_argv("github.com", "mas-bandwidth/stella", "sh")
 
+    def test_github_is_reached_exactly_as_before_a_second_host_existed(self):
+        # The argv and the settings of a grant with no route, written out: what they were when github.com was the only
+        # host. A grant with a route keeps every one of them, in place, and adds its own after.
+        self.assertEqual(ssh_argv("github-rowan", "robotgamedevelopers/nexus.git", "git-upload-pack"),
+                         ["/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                          "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oHostname=github.com", "-p", "22",
+                          "git@github-rowan", "git-upload-pack 'robotgamedevelopers/nexus.git'"])
+        self.assertEqual(ssh_argv("github-rowan", "o/r", "git-receive-pack", None),
+                         ssh_argv("github-rowan", "o/r", "git-receive-pack"))
+        directory = Path("/private/var/tmp/nexus-git-x")
+        base = "url.ext::/bin/sh /private/var/tmp/nexus-git-x/git-connect /private/var/tmp/nexus-git-x %S .insteadOf"
+        plain = git_env(directory)
+        expected = {"GIT_CONFIG_COUNT": str(1 + len(GITHUB_URLS)), "NEXUS_GIT_GRANT": str(directory),
+                    "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "user"}
+        for i, url in enumerate(("git@github.com:", "ssh://git@github.com/", "https://github.com/", "github.com:",
+                                 "ssh://github.com/", "git://github.com/", "http://github.com/",
+                                 "git+ssh://git@github.com/", "ssh+git://git@github.com/"), 1):
+            expected[f"GIT_CONFIG_KEY_{i}"], expected[f"GIT_CONFIG_VALUE_{i}"] = base, url
+        self.assertEqual(plain, expected)
+        self.assertEqual(git_env(directory, None, None), plain)
+        routed = git_env(directory, route=parse_route(MAS_ROUTE))
+        for key, value in plain.items():
+            if key != "GIT_CONFIG_COUNT":
+                self.assertEqual(routed[key], value)
+        for value in plain.values():
+            self.assertNotIn(MAS, value)
+        self.assertEqual(split_request("o/r.git"), (None, "o/r"))
+        self.assertEqual(split_request("o/r.git", parse_route(MAS_ROUTE)), (None, "o/r"))
+
+    def test_a_second_git_host_is_taken_over_for_its_ssh_urls(self):
+        route = parse_route(MAS_ROUTE)
+        directory = Path("/private/var/tmp/nexus-git-x")
+        env = git_env(directory, route=route)
+        count = int(env["GIT_CONFIG_COUNT"])
+        self.assertEqual(count, 1 + len(GITHUB_URLS) + len(route.urls()))
+        pairs = [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
+        base = (f"url.ext::/bin/sh /private/var/tmp/nexus-git-x/git-connect /private/var/tmp/nexus-git-x %S @{MAS}/"
+                ".insteadOf")
+        # Every way git spells an ssh URL there, the user and the port the list gives; each rewritten to name the host
+        # before the repository, so the driver knows which host was asked for from the rewrite, not from the helper.
+        for url in (f"git@{MAS}:", f"ssh://git@{MAS}/", f"{MAS}:", f"ssh://{MAS}/", f"ssh://git@{MAS}:22/",
+                    f"ssh://{MAS}:22/", f"git+ssh://git@{MAS}/", f"ssh+git://git@{MAS}/"):
+            self.assertIn((base, url), pairs)
+        self.assertEqual([value for key, value in pairs if MAS in key], list(route.urls()))
+        # Nothing of another host, and no https: the host is reached by ssh alone.
+        for key, value in pairs:
+            if MAS in value:
+                self.assertEqual(key, base)
+                self.assertFalse(value.startswith("http"))
+        # Another user and port are the route's, never git and 22 by default.
+        alt = GitRoute("git.alt.example", "forge", 2222, "git-alt", "alt-rowan", "team/tool.kit")
+        self.assertIn("forge@git.alt.example:", alt.urls())
+        self.assertIn("ssh://forge@git.alt.example:2222/", alt.urls())
+        self.assertNotIn("git@git.alt.example:", alt.urls())
+
+    def test_ssh_to_a_second_host_is_the_lists_address_user_port_and_pinned_key_on_the_ais_alias(self):
+        route = parse_route(MAS_ROUTE)
+        self.assertEqual(ssh_argv("github-rowan", "mas-bandwidth/rowan.git", "git-receive-pack", route),
+                         ["/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                          "-oClearAllForwardings=yes", "-oForwardAgent=no", f"-oHostname={MAS}",
+                          f"-oHostKeyAlias={MAS}", "-p", "22", "git@git-mas-rowan",
+                          "git-receive-pack 'mas-bandwidth/rowan.git'"])
+        # The AI's alias for that host, never its github one; nothing names github.com.
+        for part in ssh_argv("github-rowan", "mas-bandwidth/rowan", "git-upload-pack", route):
+            self.assertNotIn("github", part)
+        alt = GitRoute("git.alt.example", "forge", 2222, "git-alt", "alt-rowan", "team/tool.kit")
+        argv = ssh_argv("github.com", "team/tool.kit", "git-upload-pack", alt)
+        self.assertEqual(argv[6:], ["-oHostname=git.alt.example", "-oHostKeyAlias=git-alt", "-p", "2222",
+                                    "forge@alt-rowan", "git-upload-pack 'team/tool.kit.git'"])
+        with self.assertRaises(ValueError):
+            ssh_argv("github.com", "mas-bandwidth/rowan", "sh", route)
+        with self.assertRaises(ValueError):
+            ssh_argv("github.com", "mas-bandwidth/../rowan", "git-upload-pack", route)
+
+    def test_only_the_route_the_server_gave_is_a_host_the_walled_side_can_name(self):
+        route = parse_route(MAS_ROUTE)
+        self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/rowan.git", route), (route, "mas-bandwidth/rowan"))
+        self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/rowan", route), (route, "mas-bandwidth/rowan"))
+        # The route is the AI's home and nothing else on that host: another repository its alias's key can read, a
+        # sibling under the same owner or one that differs only in case, is refused by name before any ssh (Johnny,
+        # 2026-12-10, on #1338: "the rpc grant fetches any repository on the routed host").
+        for asked in (f"@{MAS}/mas-bandwidth/other", f"@{MAS}/mas-bandwidth/other.git", f"@{MAS}/mas-bandwidth/Rowan",
+                      f"@{MAS}/mas-bandwidth/rowan-tools", f"@{MAS}/other/rowan", f"@{MAS}/mas-bandwidth/rowa"):
+            with self.assertRaises(ValueError, msg=asked):
+                split_request(asked, route)
+        # Any other host, however spelled, and any host at all for a driver with no route: refused.
+        for asked in ("@git.example.net/o/r", "@github.com/o/r", f"@{MAS}.evil.example/o/r", f"@{MAS.upper()}/o/r",
+                      f"@{MAS}", f"@{MAS}/", "@/o/r", "@", f"@-oProxyCommand=id/o/r", f"@{MAS}:22/o/r",
+                      f"@git@{MAS}/o/r", f"@{MAS}/o/../r", f"@{MAS}/o/r x", f"@{MAS}/a/b/c"):
+            with self.assertRaises(ValueError, msg=asked):
+                split_request(asked, route)
+        for asked in (f"@{MAS}/mas-bandwidth/rowan.git", "@github.com/o/r"):
+            with self.assertRaises(ValueError, msg=asked):
+                split_request(asked, None)
+
+    def test_a_route_is_the_launchers_whole_object_or_refused(self):
+        route = parse_route(MAS_ROUTE)
+        self.assertEqual((route.host, route.user, route.port, route.host_key, route.alias, route.repository),
+                         (MAS, "git", 22, MAS, "git-mas-rowan", "mas-bandwidth/rowan"))
+        good = json.loads(MAS_ROUTE)
+        for change in ({"host": "github.com"}, {"host": "-oProxyCommand=id"}, {"host": "Git-Mas.example"},
+                       {"host": "a..b"}, {"host": ""}, {"host_key": "-oProxyCommand=id"}, {"host_key": ""},
+                       {"alias": "-oProxyCommand=id"}, {"alias": "git@x"}, {"alias": ""}, {"user": "-l"},
+                       {"user": "git user"}, {"user": ""}, {"port": 0}, {"port": 65536}, {"port": "22"},
+                       {"port": True}, {"port": 22.0}, {"repository": "o/../r"}, {"repository": "o"},
+                       {"repository": 7}, {"key": "/Users/x/.ssh/id"}):
+            with self.assertRaises(ValueError, msg=str(change)):
+                parse_route(json.dumps({**good, **change}))
+        for missing in good:
+            with self.assertRaises(ValueError, msg=missing):
+                parse_route(json.dumps({k: v for k, v in good.items() if k != missing}))
+        for text in ("", "[]", "null", "{", '"x"', None):
+            with self.assertRaises(ValueError, msg=str(text)):
+                parse_route(text)
+
     def test_every_github_url_goes_to_the_grant(self):
         env = git_env(Path("/private/var/tmp/nexus-git-x"))
         pairs = {(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(int(env["GIT_CONFIG_COUNT"]))}
@@ -323,6 +443,97 @@ class GrantClose(unittest.TestCase):
         self.assertEqual(err.getvalue().splitlines(),
                          ["nexus broker: ai=t tool=git target=github.com command=close result=1 connection(s) still open "
                           "0 s after the grant closed, their ssh to github.com not ended: killed"])
+
+
+class GrantRefusal(unittest.TestCase):
+    """A connection the driver ends before ssh said anything ends the AI's git at once. git-connect's printf|cat|nc -U
+    gives git nothing when the driver closes the socket, and git waits for the host's first line for ever (Johnny,
+    2026-12-10, on #1338: any AI could cause it with a name the grant refuses). The driver answers one Git error
+    packet ("ERR <why>", which git reads before anything else and dies on), so git ends, its pipe closes, and the helper
+    ends with it. No socket and no real time: a fed StreamReader, a writer that keeps what it was given, a fake ssh."""
+
+    class Writer:
+        def __init__(self):
+            self.data, self.closed = b"", False
+
+        def write(self, data):
+            self.data += data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    def serve(self, asked, spawn=None, route=MAS_ROUTE):
+        async def run():
+            grant = GitGrant("github-rowan", ai="t", spawn=spawn, route=parse_route(route) if route else None)
+            reader = asyncio.StreamReader()
+            reader.feed_data(asked + b"\n")
+            reader.feed_eof()
+            writer = self.Writer()
+            with mock.patch.object(sys, "stderr", io.StringIO()):
+                await grant._serve("git-upload-pack", reader, writer)
+            return writer
+        return asyncio.run(run())
+
+    @staticmethod
+    def packet(text):
+        body = text.encode() + b"\n"
+        return b"%04x" % (len(body) + 4) + body
+
+    def test_a_refused_name_is_one_git_error_packet_then_the_end(self):
+        def spawn(argv):
+            raise AssertionError("no ssh for a refused name")
+        for asked, why in ((f"@{MAS}/mas-bandwidth/other".encode(), "Not this AI's home on that git host."),
+                           (b"@git.example.net/o/r", "Unknown git host."), (b"o/../r", "Invalid GitHub repository."),
+                           (b"\xff", "Invalid GitHub repository.")):
+            writer = self.serve(asked, spawn)
+            self.assertEqual(writer.data, self.packet("ERR nexus: refused: " + why), asked)
+            self.assertTrue(writer.closed)
+
+    def test_an_ssh_that_ends_before_any_answer_is_one_git_error_packet(self):
+        class Out:
+            async def read(self, n):
+                return b""
+
+        class Ssh:
+            returncode = None
+
+            def __init__(self):
+                self.stdin, self.stdout = mock.Mock(drain=mock.AsyncMock()), Out()
+
+            async def wait(self):
+                self.returncode = 255
+                return 255
+
+        async def spawn(argv):
+            return Ssh()
+        writer = self.serve(f"@{MAS}/mas-bandwidth/rowan".encode(), spawn)
+        self.assertEqual(writer.data, self.packet("ERR nexus: the git host's ssh ended with exit 255 before any answer"))
+        self.assertTrue(writer.closed)
+
+    def test_an_ssh_that_answered_is_passed_through_untouched(self):
+        class Out:
+            chunks = [b"0000"]
+
+            async def read(self, n):
+                return self.chunks.pop(0) if self.chunks else b""
+
+        class Ssh:
+            returncode = None
+
+            def __init__(self):
+                self.stdin, self.stdout = mock.Mock(drain=mock.AsyncMock()), Out()
+
+            async def wait(self):
+                self.returncode = 128
+                return 128
+
+        async def spawn(argv):
+            return Ssh()
+        writer = self.serve(f"@{MAS}/mas-bandwidth/rowan".encode(), spawn)
+        self.assertEqual(writer.data, b"0000")
 
 
 class Broker(unittest.TestCase):
@@ -1030,6 +1241,92 @@ class GrantFunctional(unittest.TestCase):
         self.assertEqual(head, subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout)
         self.assertEqual([a[-1].split()[0] for a in seen], ["git-receive-pack"] + ["git-upload-pack"] * 3)
 
+
+    @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
+    def test_push_and_fetch_to_a_second_git_host_through_the_grant(self):
+        # The same grant, with a route: two local bare repositories stand in for github.com and for the second host,
+        # and each URL reaches its own, on its own ssh; a host the driver was not given reaches nothing.
+        root = Path(tempfile.mkdtemp(dir="/private/tmp" if sys.platform == "darwin" else None))
+        self.addCleanup(shutil.rmtree, root)
+        bares = {}
+        for name in ("github", "mas"):
+            bares[name] = root / f"{name}.git"
+            subprocess.run(["git", "init", "-q", "--bare", str(bares[name])], check=True)
+        work = root / "work"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+        (work / "a").write_text("a\n")
+        git = ["git", "-C", str(work), "-c", "user.name=T", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "add", "a"], check=True)
+        subprocess.run([*git, "commit", "-qm", "a"], check=True)
+        seen = []
+
+        async def spawn(argv):
+            seen.append(argv)
+            service, _ = argv[-1].split()
+            there = "mas" if f"-oHostname={MAS}" in argv else "github"
+            return await asyncio.create_subprocess_exec(service, str(bares[there]), stdin=asyncio.subprocess.PIPE,
+                                                        stdout=asyncio.subprocess.PIPE)
+
+        async def run():
+            route = parse_route(MAS_ROUTE)
+            logged = io.StringIO()
+            with mock.patch("sys.stderr", logged):
+                async with GitGrant("github-rowan", ai="t", spawn=spawn, base=str(root), route=route) as grant:
+                    env = {**os.environ, **grant.env, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_SSH_COMMAND": "/usr/bin/false",
+                           "GIT_TERMINAL_PROMPT": "0"}
+                    for args in (["push", "-q", f"git@{MAS}:mas-bandwidth/rowan.git", "main"],
+                                 ["fetch", "-q", f"ssh://git@{MAS}/mas-bandwidth/rowan", "main"],
+                                 ["fetch", "-q", f"{MAS}:mas-bandwidth/rowan.git", "main"],
+                                 ["fetch", "-q", f"ssh://git@{MAS}:22/mas-bandwidth/rowan.git", "main"]):
+                        proc = await asyncio.create_subprocess_exec(*git, *args, env=env, stderr=asyncio.subprocess.PIPE)
+                        _, err = await asyncio.wait_for(proc.communicate(), 30)
+                        self.assertEqual(proc.returncode, 0, err)
+                    mas_calls = len(seen)
+                    # github.com is not there yet: nothing was pushed to it. A push to it goes to its own ssh.
+                    proc = await asyncio.create_subprocess_exec(*git, "push", "-q", "git@github.com:o/r.git", "main",
+                                                                env=env, stderr=asyncio.subprocess.PIPE)
+                    _, err = await asyncio.wait_for(proc.communicate(), 30)
+                    self.assertEqual(proc.returncode, 0, err)
+                    # A host the driver was given no route for, named on the grant's socket as the rewrite would name
+                    # it, or another repository on the routed host: the driver answers one Git error packet and closes
+                    # the connection before any ssh, whatever it names.
+                    before = len(seen)
+                    for asked, why in (("@git.example.net/mas-bandwidth/rowan.git", "Unknown git host."),
+                                       ("@github.com/o/r.git", "Unknown git host."),
+                                       (f"@{MAS}/mas-bandwidth/other.git", "Not this AI's home on that git host.")):
+                        reader, writer = await asyncio.open_unix_connection(str(grant.sockets[0]))
+                        writer.write(asked.encode() + b"\n0000")
+                        await writer.drain()
+                        self.assertEqual(await asyncio.wait_for(reader.read(), 10),
+                                         git_error("refused: " + why))
+                        writer.close()
+                    self.assertEqual(len(seen), before)
+                    # The AI's own git, refused the same way through git-connect, ends with the host's error and does
+                    # not wait (Johnny, 2026-12-10): before the error packet it waited for ever on nc.
+                    proc = await asyncio.create_subprocess_exec(*git, "fetch", "-q",
+                                                                f"git@{MAS}:mas-bandwidth/other.git", "main", env=env,
+                                                                stderr=asyncio.subprocess.PIPE)
+                    _, err = await asyncio.wait_for(proc.communicate(), 30)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(b"remote error: nexus: refused: Not this AI's home on that git host.", err)
+            return mas_calls, logged.getvalue()
+
+        mas_calls, logged = asyncio.run(run())
+        head = subprocess.run([*git, "rev-parse", "main"], capture_output=True, text=True).stdout
+        for name in ("github", "mas"):
+            self.assertEqual(subprocess.run(["git", "-C", str(bares[name]), "rev-parse", "main"], capture_output=True,
+                                            text=True).stdout, head)
+        self.assertEqual(mas_calls, 4)
+        for argv in seen[:4]:
+            self.assertEqual(argv[6:10], [f"-oHostname={MAS}", f"-oHostKeyAlias={MAS}", "-p", "22"])
+            self.assertEqual(argv[10], "git@git-mas-rowan")
+        self.assertEqual(seen[4][6:10], ["-oHostname=github.com", "-p", "22", "git@github-rowan"])
+        # One line per connection, naming the host reached; a refused host is not echoed.
+        self.assertIn(f"target={MAS}/mas-bandwidth/rowan command=git-receive-pack result=exit 0", logged)
+        self.assertIn("target=github.com/o/r command=git-receive-pack result=exit 0", logged)
+        self.assertIn("target=?/? command=git-upload-pack result=refused", logged)
+        self.assertEqual(logged.count("target=?/? command=git-upload-pack result=refused"), 4)
+        self.assertNotIn("git.example.net", logged)
 
     @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")
     def test_a_remote_kept_from_a_turn_that_did_not_hold_the_directory_fetches_the_next_turn(self):

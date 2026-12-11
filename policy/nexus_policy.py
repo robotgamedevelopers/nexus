@@ -115,6 +115,183 @@ def project_agents(project, room):
 PUSH_GUARD = ".nexus/server/push-guard"
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The git hosts an AI's git reaches through its driver's grant: a closed list (docs/policy.md, "Git hosts").
+#
+# github.com is always on it, as it was when it was the only one (the github_ssh_alias grant in main, unchanged). Every
+# other host is one the person names in this profile's config.json:
+#
+#   "git_hosts": {"git.example.net": {"user": "git", "port": 22, "host_key": "git.example.net",
+#                                     "aliases": {"<ai>": "<that AI's own ssh alias for this host>"}}}
+#
+# The launcher reads the host from the AI's own registry row (startup.repository, the remote the server holds for its
+# home), never from anything the walled side says, and gives the driver one route: the host's address, user, port and
+# the name its key is pinned under, the AI's own ssh alias for it, and the repository. An AI with no alias of its own
+# for the host gets no grant: nothing falls back to the person's login or to another AI's alias, and no two AIs share
+# one. The same list, in the same form, is read by the server rules (policy/rules/server/git_hosts.star); the cases
+# both answer are tests/policy/git_host_cases.json. Pure functions: no files, no time, no network. A refusal is a
+# value, (None, why), never an exception: it costs the AI its git grant and is logged, and never stops its driver.
+
+
+GITHUB_HOST = "github.com"
+GIT_HOSTS_KEY = "git_hosts"
+
+_GIT_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+_GIT_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+_GIT_AI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_GIT_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+_GIT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def is_git_host(text):
+    """A host's name as the list and a remote spell it: lower case, never an option, never two spellings of one."""
+    return isinstance(text, str) and bool(_GIT_HOST.fullmatch(text)) and ".." not in text
+
+
+def _is_git_user(text):
+    return isinstance(text, str) and bool(_GIT_USER.fullmatch(text))
+
+
+def git_hosts(config):
+    """(the configured hosts, None), each {host, address, user, port, host_key, aliases}, or (None, the error naming
+    the place) when the list does not read. github.com is not among them: it is built in."""
+    listed = config.get(GIT_HOSTS_KEY, {}) if isinstance(config, dict) else {}
+    if not isinstance(listed, dict):
+        return None, (f"config.json: {GIT_HOSTS_KEY} must be an object of host names")
+    out = {}
+    for host, entry in listed.items():
+        place = f"config.json: {GIT_HOSTS_KEY}.{host}"
+        if not is_git_host(host):
+            return None, (f"config.json: {GIT_HOSTS_KEY}: {host!r} is not a host name (lower case letters, digits, '.' and '-')")
+        if host == GITHUB_HOST:
+            return None, (f"{place} is built in (user git, port 22, its key known as github.com) and cannot be redefined")
+        if not isinstance(entry, dict):
+            return None, (f"{place} must be an object of user, port, host_key and aliases")
+        for key in entry:
+            if key not in ("user", "port", "host_key", "aliases"):
+                return None, (f"{place}: unknown field {key!r} (it may hold user, port, host_key, aliases)")
+        if not _is_git_user(entry.get("user")):
+            return None, (f"{place}.user must be the login git's ssh uses there (as \"git\")")
+        port = entry.get("port")
+        if type(port) is not int or not 1 <= port <= 65535:
+            return None, (f"{place}.port must be the host's ssh port, a whole number from 1 to 65535")
+        if not is_git_host(entry.get("host_key")):
+            return None, (f"{place}.host_key must be the name the host's key is pinned under in known_hosts")
+        aliases = entry.get("aliases", {})
+        if not isinstance(aliases, dict):
+            return None, (f"{place}.aliases must be an object of AI name: that AI's own ssh alias")
+        owner = {}
+        for ai, alias in aliases.items():
+            if not _GIT_AI.fullmatch(ai) or not is_git_host(alias):
+                return None, (f"{place}.aliases: {ai!r}: {alias!r} is not an AI's name and its ssh alias")
+            if alias in owner:
+                return None, (f"{place}.aliases gives {alias!r} to {owner[alias]} and {ai}: an AI's identity for a "
+                                 "git host is its own, never shared")
+            owner[alias] = ai
+        out[host] = {"host": host, "address": host, "user": entry["user"], "port": port,
+                     "host_key": entry["host_key"], "aliases": dict(aliases)}
+    return out, None
+
+
+def _git_repository(path):
+    """owner/name from a remote's path (owner/name or owner/name.git, one trailing '/'), or None."""
+    path = path.removesuffix("/").removesuffix(".git")
+    owner, slash, name = path.partition("/")
+    if (slash != "/" or not _GIT_OWNER.fullmatch(owner) or not _GIT_NAME.fullmatch(name) or name == "." or ".." in name
+            or len(path) > 512):
+        return None
+    return path
+
+
+def split_git_remote(remote):
+    """A repository's remote as git spells it, taken apart: {scheme, user, host, port, repository}, port 0 when the
+    remote names none; None when it is no spelling this reads. The spellings: scp-like ([user@]host:owner/name),
+    ssh:// (ssh://[user@]host[:port]/owner/name) and https:// (https://host/owner/name), each with or without .git."""
+    if not isinstance(remote, str) or len(remote) > 1024 or any(c <= " " or c in "\\\x7f" for c in remote):
+        return None
+    scheme, user, port = "scp", "", 0
+    if remote.startswith(("ssh://", "https://")):
+        scheme = "ssh" if remote.startswith("ssh://") else "https"
+        authority, slash, path = remote[len(scheme) + 3:].partition("/")
+        if slash != "/":
+            return None
+        if "@" in authority:
+            user, _, authority = authority.partition("@")
+            if scheme == "https" or not _is_git_user(user):
+                return None
+        host, colon, digits = authority.partition(":")
+        if colon:
+            if scheme == "https" or not re.fullmatch(r"[1-9][0-9]{0,4}", digits) or int(digits) > 65535:
+                return None
+            port = int(digits)
+    else:
+        if "://" in remote:
+            return None
+        authority, colon, path = remote.partition(":")
+        if colon != ":" or path.startswith("/"):
+            return None
+        host = authority
+        if "@" in authority:
+            user, _, host = authority.partition("@")
+            if not _is_git_user(user):
+                return None
+    repository = _git_repository(path)
+    if not is_git_host(host) or repository is None:
+        return None
+    return {"scheme": scheme, "user": user, "host": host, "port": port, "repository": repository}
+
+
+def git_remote(config, remote):
+    """Where a repository's configured remote is: ({host, repository, target}, None), the host on the closed list and
+    the remote's own user and port, when it names them, the list's; (None, why) otherwise."""
+    parts = split_git_remote(remote)
+    if parts is None:
+        return None, ("The remote is not one this reads: git@host:owner/name.git, ssh://git@host/owner/name.git or "
+                         "https://github.com/owner/name, with or without .git.")
+    host = parts["host"]
+    if host == GITHUB_HOST:
+        target = {"host": GITHUB_HOST, "address": GITHUB_HOST, "user": "git", "port": 22, "host_key": GITHUB_HOST}
+    else:
+        listed, why = git_hosts(config)
+        if why:
+            return None, why
+        if host not in listed:
+            return None, (f"{host} is not a git host this server reaches: the list is closed (github.com, and the "
+                             f"hosts of {GIT_HOSTS_KEY} in the server profile's config.json).")
+        target = {key: listed[host][key] for key in ("host", "address", "user", "port", "host_key")}
+    if parts["scheme"] == "https" and host != GITHUB_HOST:
+        return None, (f"{host} is reached by ssh: spell the remote {target['user']}@{host}:owner/name.git.")
+    if parts["scheme"] != "https":
+        if parts["user"] and parts["user"] != target["user"]:
+            return None, (f"{host} is reached as {target['user']}, not {parts['user']}.")
+        if parts["port"] and parts["port"] != target["port"]:
+            return None, (f"{host} is reached on port {target['port']}, not {parts['port']}.")
+    return {"host": host, "repository": parts["repository"], "target": target}, None
+
+
+def git_route(config, ai, remote):
+    """The route the launcher gives `ai`'s driver for its home's remote on a second git host: {host, user, port,
+    host_key, alias, repository}, as (route, None). (None, None) when the remote is nothing this takes over: no remote,
+    one this does not read, or github.com's (that grant is the launcher's own, as it always was). (None, why) when the
+    remote names a host that is not on the list, or one for which the AI has no ssh alias of its own: then there is no
+    grant, and never another's."""
+    parts = split_git_remote(remote)
+    if parts is None or parts["host"] == GITHUB_HOST:
+        return None, None
+    where, why = git_remote(config, remote)
+    if why:
+        return None, why
+    host = where["host"]
+    alias = git_hosts(config)[0][host]["aliases"].get(ai)
+    if not alias:
+        return None, (f"{ai} has no ssh alias of its own for {host}: add \"{ai}\": \"<alias>\" to {GIT_HOSTS_KEY}.{host}.aliases "
+                         "in the server profile's config.json (an alias whose key is that AI's alone; never the "
+                         "person's login, never another AI's)")
+    target = where["target"]
+    return {"host": host, "user": target["user"], "port": target["port"], "host_key": target["host_key"],
+            "alias": alias, "repository": where["repository"]}, None
+
+
 def push_guard(environ, home=None):
     """Add core.hooksPath = the push guard's git-hooks to `environ`, after the git settings it already carries
     (GIT_CONFIG_COUNT and its pairs), as with-push-guard did for Claude alone. Returns the hooks directory, or None,
@@ -413,6 +590,14 @@ def cli():
                         routes = {}
                     if args.ai in routes:
                         os.environ["NEXUS_WORK_ROUTES"] = json.dumps(routes[args.ai])
+                # The closed list of git hosts beyond github.com (git_hosts.py): the profile's config.json, when it
+                # names any. Read here, outside every wall; a profile with no config.json names none.
+                git_config = {}
+                if args.command == "ai-driver":
+                    try:
+                        git_config = json.loads(read_profile_file(directory, "config.json"))
+                    except FileNotFoundError:
+                        git_config = {}
             finally:
                 os.close(directory)
             if args.command in ("bus-grants", "bus-roster"):
@@ -478,6 +663,17 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
+            elif not admin and (args.harness != "claude" or option("--limit") == "cwd" or "--limit" in extra):
+                # A home on a second git host (git_hosts.py, docs/policy.md "Git hosts"): the host is read here from
+                # the AI's own registry row and must be on the closed list; the driver is given the list's address,
+                # user, port and pinned key name and the AI's own ssh alias for that host. With no alias of its own
+                # the AI gets no grant, and the server's log says why: nothing falls back to the person's login or
+                # another AI's alias. A remote on github.com is never taken here: its grant is the one above.
+                route, refusal = git_route(git_config, args.ai, identity.get("repository") or "")
+                if refusal:
+                    print(f"nexus_policy: no git grant for {args.ai}'s home: {refusal}", file=sys.stderr)
+                if route:
+                    extra.extend(["--git-host", json.dumps(route, sort_keys=True, separators=(",", ":"))])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
             if not checking:

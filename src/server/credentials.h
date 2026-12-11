@@ -25,20 +25,29 @@ inline constexpr const char* kCredentialsFile = "credentials.json";
 // Every refusal's prefix.
 inline constexpr const char* kCredentialsRefused = "CREDENTIALS REFUSED";
 
-// One call: a GitHub call of `ai`'s on `target` (owner/name; `write` for a push or any other write), or an ssh call to
-// `target` (a host). `admin` is whether `ai` is the admin AI (ais.json, as the server decides it).
+// One call: a GitHub call of `ai`'s on `target` (owner/name; `write` for a push or any other write), an ssh call to
+// `target` (a host), or a git-connect call ("git") on `target` (owner/name; `write` for a push) toward the git host
+// `host`. `admin` is whether `ai` is the admin AI (ais.json, as the server decides it).
 struct CredentialAsk {
-    std::string op;  // "github", "ssh", "bsky", "discord", or "mail"
+    std::string op;  // "github", "ssh", "git", "bsky", "discord", or "mail"
     std::string ai;
     bool admin = false;
     std::string target;
     bool write = false;
+    std::string host{}; // "git": the git host, as the server read it from the repository's configured remote
 };
+
+// github.com as a git host: the one git-connect reached before there was a list, and the only one whose identity may
+// be the default's.
+inline constexpr const char* kGitHubHost = "github.com";
 
 // The decision. outcome is "ran" (kind, name, account, secret, from, plus pds when kind is "bsky", api when Discord
 // overrides the REST API base URL, and host/imapPort/smtpPort/tls when kind is "mail"), "refused-grant",
-// "refused-credential", "refused-config" (credentials.json does not parse: why names the place) or "refused-policy" (the
-// policy failed or answered something this check refuses: why says what). why starts with kCredentialsRefused whenever
+// "refused-credential", "refused-config" (credentials.json does not parse: why names the place), "refused-host" (a
+// "git" call toward a host that is not on the closed list of git hosts) or "refused-policy" (the policy failed or
+// answered something this check refuses: why says what). A "git" call that runs names an ssh identity (kind "ssh"),
+// and toward any host but github.com one from the AI's own entry (from "ai"): whatever the policy answers, the default's
+// never runs there. why starts with kCredentialsRefused whenever
 // it does not run. line is the decision as one line of the server's log, names only.
 struct CredentialAnswer {
     std::string outcome;
