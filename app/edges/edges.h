@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <map>
 #include <vector>
 
 #include "jobs/jobs.h"
@@ -574,6 +575,11 @@ struct PlaysConfig {
     WallSpec wall;
     PqSshPolicy ssh_policy;
     std::int64_t default_deadline_seconds = 600;
+    // security.md H12: authoritative server-owned host registry (name -> FleetHostRecord).
+    // When non-empty or require_registered_hosts is true, caller-supplied host domains/endpoints
+    // are ignored in favor of the registry entry and unknown hosts are refused fail-closed.
+    std::map<std::string, FleetHostRecord> host_registry = {};
+    bool require_registered_hosts = false;
 };
 
 class PlaysRunner {

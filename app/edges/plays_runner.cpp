@@ -24,10 +24,38 @@ std::string json_esc(const std::string& s) {
     return out;
 }
 
-std::string fingerprint_spec(const PlaySpec& spec) {
+bool ci_eq(std::string_view a, std::string_view lower_b) noexcept {
+    if (a.size() != lower_b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(a[i]);
+        const char lc = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+        if (lc != lower_b[i]) return false;
+    }
+    return true;
+}
+
+bool is_forbidden_ansible_extra_var_key(std::string_view key) noexcept {
+    if (key.empty() || key.size() > 128) return true;
+    for (unsigned char c : key) {
+        if (c < 0x20u || c == 0x7Fu || c == ' ' || c == '\t' || c == '=') return true;
+    }
+    if (key.size() >= 8 && ci_eq(key.substr(0, 8), "ansible_")) return true;
+    return ci_eq(key, "hostvars") || ci_eq(key, "groups") || ci_eq(key, "group_names") ||
+           ci_eq(key, "inventory_hostname") || ci_eq(key, "inventory_hostname_short");
+}
+
+bool is_safe_limit_host_token(std::string_view tok) noexcept {
+    if (tok.empty() || tok[0] == '-') return false;
+    for (unsigned char c : tok) {
+        if (c <= 0x20u || c == 0x7Fu || c == ',' || c == ';') return false;
+    }
+    return true;
+}
+
+std::string fingerprint_spec(const PlaySpec& spec, const std::vector<FleetHostRecord>& resolved_hosts) {
     std::ostringstream oss;
     oss << spec.playbook_repo_dir << "|" << spec.playbook_path << "|" << (spec.check_mode ? "1" : "0") << "|";
-    for (const FleetHostRecord& h : spec.hosts) {
+    for (const FleetHostRecord& h : resolved_hosts) {
         oss << h.name << ":" << h.ansible_host << ":" << h.ansible_user << ":" << h.ssh_port << ":"
             << access_domain_name(h.domain) << ";";
     }
@@ -55,7 +83,8 @@ std::string build_ssh_common_args(const std::vector<std::string>& opts) {
     return out;
 }
 
-std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, const std::vector<std::string>& ssh_opts) {
+std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, const std::vector<std::string>& ssh_opts,
+                                 const std::string& pinned_ssh_bin) {
     std::vector<std::string> group_names;
     for (const FleetHostRecord& h : hosts) {
         for (const std::string& g : h.groups) {
@@ -74,6 +103,7 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
             << "\"ansible_host\":" << json_esc(h.ansible_host) << ","
             << "\"ansible_user\":" << json_esc(h.ansible_user) << ","
             << "\"ansible_port\":" << h.ssh_port << ","
+            << "\"ansible_ssh_executable\":" << json_esc(pinned_ssh_bin) << ","
             << "\"ansible_ssh_common_args\":" << json_esc(common_args);
         if (!h.identity_key_path.empty()) {
             oss << ",\"ansible_ssh_private_key_file\":" << json_esc(h.identity_key_path);
@@ -169,14 +199,44 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
                       "refused", ssh_why);
         return Status{Code::invalid, 0, ssh_why};
     }
+    // security.md H12: resolve hosts against authoritative host_registry when configured so
+    // caller-supplied domains/endpoints cannot bypass domain ownership checks.
+    std::vector<FleetHostRecord> resolved_hosts;
+    resolved_hosts.reserve(spec.hosts.size());
+    const bool use_registry = !cfg_.host_registry.empty() || cfg_.require_registered_hosts;
     for (const FleetHostRecord& h : spec.hosts) {
+        if (use_registry) {
+            const auto it = cfg_.host_registry.find(h.name);
+            if (it == cfg_.host_registry.end()) {
+                (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
+                              "refused", "unregistered host");
+                return Status{Code::invalid, 0, "plays: host '" + h.name + "' is not in authoritative host_registry"};
+            }
+            resolved_hosts.push_back(it->second);
+        } else {
+            resolved_hosts.push_back(h);
+        }
+    }
+    for (const FleetHostRecord& h : resolved_hosts) {
         if (h.domain == AccessDomain::mas && spec.caller.owner != AiOwner::glenn) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
                           "refused", "non-glenn owner denied mas host");
             return Status{Code::invalid, 0, "plays: robot/patrick caller denied mas host '" + h.name + "'"};
         }
     }
+    for (const std::string& lim : spec.limit_hosts) {
+        if (!is_safe_limit_host_token(lim)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:limit:" + lim,
+                          "refused", "invalid limit_hosts token");
+            return Status{Code::invalid, 0, "plays: invalid limit_hosts entry"};
+        }
+    }
     for (const auto& kv : spec.extra_vars) {
+        if (is_forbidden_ansible_extra_var_key(kv.first)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
+                          "refused", "ansible control variable forbidden");
+            return Status{Code::invalid, 0, "plays: ansible control variable forbidden in extra_vars: " + kv.first};
+        }
         if (Redactor::contains_secret_shape(kv.second)) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
                           "refused", "raw secret forbidden");
@@ -184,7 +244,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         }
     }
 
-    const std::string fp = fingerprint_spec(spec);
+    const std::string fp = fingerprint_spec(spec, resolved_hosts);
     if (const PlayRunResult* prev = find_run(spec.run_id)) {
         if (prev->spec_fingerprint != fp) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
@@ -220,7 +280,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
 
     const std::string inv_path = spec.scratch_dir + "/inv-" + spec.run_id + ".json";
     const std::string vars_path = spec.scratch_dir + "/vars-" + spec.run_id + ".json";
-    const std::string inv_json = build_inventory_json(spec.hosts, ssh_opts);
+    const std::string inv_json = build_inventory_json(resolved_hosts, ssh_opts, cfg_.pinned_ssh_bin);
     const std::string vars_json = build_vars_json(spec.extra_vars);
 
     Status ws = core::platform::durable_replace(inv_path, inv_json.data(), inv_json.size(), false);
@@ -258,6 +318,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         "PATH=/usr/bin:/bin",
         "ANSIBLE_HOST_KEY_CHECKING=True",
         "ANSIBLE_LOCAL_TEMP=" + spec.scratch_dir,
+        "ANSIBLE_SSH_EXECUTABLE=" + cfg_.pinned_ssh_bin,
     };
 
     out.run_id = spec.run_id;
@@ -265,6 +326,17 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     out.check_mode = spec.check_mode;
     out.playbook_head_sha = head40;
     out.inventory_path = inv_path;
+    out.state = "running";
+    out.reason = "running";
+
+    // fable-whole.md M22: persist the run record BEFORE spawning the playbook so crash recovery
+    // and idempotency observe in-flight runs.
+    runs_.push_back(out);
+    Status pre_ss = store_->upsert(out);
+    if (!pre_ss.ok()) {
+        runs_.pop_back();
+        return pre_ss;
+    }
 
     const std::int64_t deadline = spec.deadline_seconds > 0 ? spec.deadline_seconds : cfg_.default_deadline_seconds;
     CommandResult cr;
@@ -277,7 +349,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     if (!rs.ok()) {
         out.state = "failed";
         out.reason = rs.what;
-        runs_.push_back(out);
+        if (PlayRunResult* slot = find_run(spec.run_id)) *slot = out;
         (void)store_->upsert(out);
         return rs;
     }
@@ -296,7 +368,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         out.reason = "plays: non-zero exit";
     }
 
-    runs_.push_back(out);
+    if (PlayRunResult* slot = find_run(spec.run_id)) *slot = out;
     Status ss = store_->upsert(out);
     if (!ss.ok()) return ss;
     (void)audit_.record(AuditKind::job_exit, spec.caller.principal, "edge:plays:" + spec.run_id, out.state,

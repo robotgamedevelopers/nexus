@@ -2175,10 +2175,53 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
     CHECK_REFUSED(runner.run(spec, res), Code::invalid);
     fs::remove(repo + "/uncommitted.txt");
 
+    // security.md H12: ansible_* control variables and hostvars/groups in extra_vars MUST be refused!
+    for (const std::string& bad_key : {
+             std::string("ansible_connection"),
+             std::string("ANSIBLE_SSH_EXECUTABLE"),
+             std::string("ansible_ssh_common_args"),
+             std::string("ansible_become_exe"),
+             std::string("hostvars"),
+             std::string("groups"),
+         }) {
+        PlaySpec bad_ev = spec;
+        bad_ev.extra_vars.push_back({bad_key, "local"});
+        CHECK_REFUSED(runner.run(bad_ev, res), Code::invalid);
+    }
+
+    // security.md H12: authoritative host_registry overrides caller-supplied domain and refuses unregistered hosts!
+    {
+        PlaysConfig reg_cfg = cfg;
+        reg_cfg.host_registry = {{"vision", h_robot}, {"studio", h_mas}};
+        reg_cfg.require_registered_hosts = true;
+        MemoryPlayRunStore reg_store;
+        PlaysRunner reg_runner(jobs, git, clock, audit, reg_cfg, &reg_store);
+
+        FleetHostRecord spoofed_mas = h_mas;
+        spoofed_mas.domain = AccessDomain::robot;  // caller tries to downgrade mas -> robot
+        PlaySpec spoof_spec = spec;
+        spoof_spec.run_id = "run-spoof-dom";
+        spoof_spec.caller = patrick;
+        spoof_spec.hosts = {spoofed_mas};
+        CHECK_REFUSED(reg_runner.run(spoof_spec, res), Code::invalid);
+
+        FleetHostRecord unknown_host{"rogue-box", "10.0.0.99", "root", 22, {}, AccessDomain::robot, ""};
+        PlaySpec unk_spec = spec;
+        unk_spec.run_id = "run-unknown-host";
+        unk_spec.hosts = {unknown_host};
+        CHECK_REFUSED(reg_runner.run(unk_spec, res), Code::invalid);
+    }
+
     // Clean --check run succeeds, captures 40-hex HEAD and writes PQ SSH inventory.
     CHECK_OK(runner.run(spec, res));
     CHECK(res.state == "completed" && res.check_mode && !res.idempotent_replay && res.exit_code == 0);
     CHECK(is_hex40(res.playbook_head_sha));
+    // fable-whole.md M22: pinned ssh binary must be wired into the generated inventory.
+    {
+        std::string inv_contents;
+        CHECK_OK(nexus::core::platform::read_file(res.inventory_path, 16384, inv_contents));
+        CHECK(inv_contents.find("\"ansible_ssh_executable\":\"" + ssh_bin + "\"") != std::string::npos);
+    }
 
     // Re-running identical run_id replays idempotently WITHOUT invoking playbook twice!
     PlayRunResult replay;
