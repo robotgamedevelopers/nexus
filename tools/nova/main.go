@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"nexus.local/capabilities"
@@ -132,16 +133,76 @@ func execRunner(ctx context.Context, path, dir string, args, env []string, out i
 	return 0, nil
 }
 
-// fleetCapability is what an AI other than the admin needs in the server's tool-grants (tools/capabilities) to run a
-// play, up, commit-guard or any arguments beyond the read-only shapes (readOnlyFleet).
-const fleetCapability = "fleet.run"
+// fleetPlayCapability is the prefix of what an AI other than the admin needs in the server's tool-grants
+// (tools/capabilities) to run one play: fleet.run.<play>, one line per play (2026-12-11, the owner: "No other AIs
+// should be able to get root."). nova-fleet runs outside the wall as the server's login, and every play becomes root
+// on the hosts it reaches, so a grant names the play it lets run, never every play.
+const fleetPlayCapability = "fleet.run."
+
+// retiredFleetCapability is the grant that once let an AI run every play, up and commit-guard with any arguments
+// (an inventory script, ansible-playbook's -e or --vault-password-file: code run as the server's login). It grants
+// nothing now; a refusal to an AI that still holds it says so and names the per-play line instead.
+const retiredFleetCapability = "fleet.run"
+
+// fleetVerbs are nova-fleet's own verbs. Every other action is a play's name (nova-fleet refuses one it does not know).
+var fleetVerbs = map[string]bool{"plays": true, "show": true, "check": true, "up": true, "rented": true,
+	"commit-guard": true, "help": true}
+
+// playValue is a play's one plain argument (join <machine>, install <machine>): nova-fleet hands it to the play as a
+// JSON extra variable, so it holds no template ({{ }}), no file (@, /) and no flag.
+var playValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:,-]{0,254}$`)
+
+// limitPattern is an ansible-playbook --limit: host and group names joined by , : ! & with * wildcards; never @file
+// (a file of hosts) and never ~regex.
+var limitPattern = regexp.MustCompile(`^[A-Za-z0-9_*!][A-Za-z0-9_.*:,!&-]{0,999}$`)
+
+// playArgsRefusal is "" when args, a play's arguments after its name, are ones an AI other than the admin may give:
+// --check, --diff, --help, at most one plain argument (playValue), and after -- only -l/--limit <pattern>, --check,
+// --diff and -v..-vvvv. Anything else (--inventory in any spelling, -e, -i, -M, --vault-password-file, a path,
+// install's --repo/--tag/--names) points nova-fleet or ansible-playbook at a file or code the caller chose, which then
+// runs as the server's login: the reason it is refused.
+func playArgsRefusal(play string, args []string) string {
+	refuse := func(a string) string {
+		return fmt.Sprintf("%s %q: without the admin mark a play takes only --check, --diff, --help, one plain argument "+
+			"(letters, digits and . _ : , -) and, after --, -l or --limit <hosts>, --check, --diff and -v; --inventory, "+
+			"ansible-playbook's other flags (-e, -i, -M, --vault-password-file, ...) and file paths choose code that runs "+
+			"as the server's login, so only the AI marked admin in ais.json gives them: ask it with nexus_bus_send to "+
+			"the admin AI, naming the play and the arguments you need", play, a)
+	}
+	plain := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--check" || a == "--diff" || a == "-h" || a == "--help":
+		case a == "--":
+			pass := args[i+1:]
+			for j := 0; j < len(pass); j++ {
+				switch p := pass[j]; {
+				case p == "--check" || p == "--diff" || p == "-v" || p == "-vv" || p == "-vvv" || p == "-vvvv":
+				case (p == "-l" || p == "--limit") && j+1 < len(pass) && limitPattern.MatchString(pass[j+1]):
+					j++
+				case strings.HasPrefix(p, "--limit=") && limitPattern.MatchString(strings.TrimPrefix(p, "--limit=")):
+				default:
+					return refuse(p)
+				}
+			}
+			return ""
+		case !plain && playValue.MatchString(a):
+			plain = true
+		default:
+			return refuse(a)
+		}
+	}
+	return ""
+}
 
 // fleetAllowed decides a nexus_fleet call from what the driver (never the AI) put in the helper's context:
 //
 //	[--admin] [<server's fleet-config directory> <the AI's name>]
 //
 // --admin is ais.json's admin mark, which the server gives the driver as --no-sandbox; the directory and name are the
-// server's own fleetStore and toolPrincipal, whose parent holds tool-grants. A read-only call needs neither.
+// server's own fleetStore and toolPrincipal, whose parent holds tool-grants. A read-only call needs neither. Any other
+// AI runs a play only with that play's capability (fleet.run.<play>) and only the arguments playArgsRefusal allows;
+// up, commit-guard and a verb's other arguments are the admin's alone, and no grant gives them.
 func fleetAllowed(cmd command, context []string) error {
 	admin := len(context) > 0 && context[0] == "--admin"
 	if admin {
@@ -156,15 +217,30 @@ func fleetAllowed(cmd command, context []string) error {
 	if cmd.ReadOnly || admin {
 		return nil
 	}
-	if len(context) == 2 && capabilities.Granted(filepath.Dir(context[0]), context[1], fleetCapability) {
-		return nil
-	}
 	grants, principal := "<server-dir>", ""
 	if len(context) == 2 {
 		grants, principal = filepath.Dir(context[0]), context[1]
 	}
-	return errors.New("only plays, show, check, rented and help, with their own arguments, run without the admin " +
-		"mark; this call " + capabilities.Refusal(grants, principal, fleetCapability).Error())
+	verb, args := cmd.Args[0], cmd.Args[1:]
+	if fleetVerbs[verb] {
+		return errors.New("only plays, show [<play|file>], check [--runners https://...], rented [--json] and help " +
+			"[<topic>] run without the admin mark; nova-fleet " + verb + " with these arguments runs as the server's " +
+			"login outside the wall, so it is the AI marked admin in ais.json's alone and no capability grants it: " +
+			"ask the admin AI with nexus_bus_send, naming the call and what you need it for")
+	}
+	capability := fleetPlayCapability + verb
+	if principal == "" || !capabilities.Granted(grants, principal, capability) {
+		retired := ""
+		if principal != "" && capabilities.Granted(grants, principal, retiredFleetCapability) {
+			retired = retiredFleetCapability + " alone grants no play (each play has its own line); "
+		}
+		return errors.New("a play runs without the admin mark only with its own capability; " + retired + "this call " +
+			capabilities.Refusal(grants, principal, capability).Error())
+	}
+	if why := playArgsRefusal(verb, args); why != "" {
+		return errors.New(why)
+	}
+	return nil
 }
 
 // mcpCall runs one tool call: its arguments decoded, its command found and run. The exit status is the command's,
@@ -219,6 +295,11 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 	} else if tool == "fleet" {
 		if err := fleetAllowed(cmd, context); err != nil {
 			return refuse(err)
+		}
+		if !cmd.ReadOnly && (len(context) == 0 || context[0] != "--admin") {
+			// A granted play runs from /, never the driver's working directory (the AI's own, which it writes): no
+			// ansible.cfg, inventory or vars file of the caller's sits where nova-fleet or ansible-playbook looks.
+			cmd.Dir = "/"
 		}
 	} else if len(context) != 0 {
 		return refuse(errors.New("takes no context"))
