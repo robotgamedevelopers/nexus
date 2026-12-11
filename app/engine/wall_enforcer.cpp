@@ -399,6 +399,16 @@ Status PlatformWallEnforcer::wrap(const jobs::WallSpec& spec, core::held::SpawnR
     return wrap_with_plan(pspec, request.argv, &request, nullptr);
 }
 
+std::string PlatformWallEnforcer::seat_harness_home(const std::string& login_home,
+                                                    drivers::Harness harness,
+                                                    const std::string& seat_name) {
+    const std::string hname(drivers::harness_name(harness));
+    if (login_home.empty() || !is_valid_single_segment(hname) || !is_valid_single_segment(seat_name)) {
+        return {};
+    }
+    return canonical_clean(login_home) + "/.nexus/server/harness/" + hname + "/" + seat_name;
+}
+
 drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& scfg,
                                                   const drivers::HarnessLaunchOptions& lopts,
                                                   std::vector<std::string>& argv,
@@ -420,13 +430,7 @@ drivers::Status PlatformWallEnforcer::wrap_driver(const drivers::SessionConfig& 
     }
     pspec.tmp_dir = state_dir_ + "/tmp";
     pspec.cwd = !scfg.project_dir.empty() ? scfg.project_dir : pspec.ai_home;
-    {
-        const std::string hname(drivers::harness_name(scfg.harness));
-        if (!pspec.login_home.empty() && is_valid_single_segment(hname) && is_valid_single_segment(scfg.account)) {
-            pspec.own_harness_home =
-                canonical_clean(pspec.login_home) + "/.nexus/server/harness/" + hname + "/" + scfg.account;
-        }
-    }
+    pspec.own_harness_home = seat_harness_home(pspec.login_home, scfg.harness, pspec.seat_name);
     pspec.extra_read_dirs = scfg.read_dirs;
     if (!scfg.memory_dir.empty() && scfg.memory_dir != pspec.ai_home) {
         pspec.extra_write_dirs.push_back(scfg.memory_dir);

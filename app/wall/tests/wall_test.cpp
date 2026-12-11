@@ -1395,6 +1395,10 @@ int main(int argc, char** argv) {
         fs::create_directories(mroot / "tmp");
         fs::create_directories(mroot / ".nexus/server/harness/claude/acct1/other");
         fs::create_directories(mroot / ".nexus/server/harness/claude/other");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/rowan");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/stella");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/claude");
+        fs::create_directories(mroot / ".nexus/server/harness/codex/codex");
         fs::create_directories(mroot / ".nexus/server/HARNESS/claude/acct1");
         fs::create_directories(mroot / ".nexus/server/builds/v2");
         fs::create_directories(mroot / ".nexus/server/keys");
@@ -1520,6 +1524,45 @@ int main(int argc, char** argv) {
             const WallPlan pl = build_plan(s, lin);
             CHECK(!pl.ok());
             CHECK(contains_code(pl.refusals, "grant_inside_deny"));
+        }
+
+        // 8) Two named seats (rowan, stella) sharing the same login account get distinct per-seat
+        //    harness homes and cannot read each other's harness home on macOS or Linux.
+        {
+            WallPolicySpec rowan = make_base_spec();
+            rowan.seat_name = "rowan";
+            rowan.own_harness_home = (mroot / ".nexus/server/harness/claude/rowan").string();
+            rowan.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/rowan").string()};
+            CHECK(build_plan(rowan, mac).ok());
+            CHECK(build_plan(rowan, lin).ok());
+
+            rowan.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/stella").string()};
+            const WallPlan r_mac = build_plan(rowan, mac);
+            CHECK(!r_mac.ok() && contains_code(r_mac.refusals, "grant_inside_deny"));
+            const WallPlan r_lin = build_plan(rowan, lin);
+            CHECK(!r_lin.ok() && contains_code(r_lin.refusals, "grant_inside_deny"));
+        }
+
+        // 9) Unnamed setup (seat == driver: harness/claude/claude, harness/codex/codex) is allowed
+        //    with zero seat==driver collision refusal, and remains isolated from other drivers/seats.
+        {
+            WallPolicySpec claude = make_base_spec();
+            claude.seat_name = "claude";
+            claude.own_harness_home = (mroot / ".nexus/server/harness/claude/claude").string();
+            claude.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/claude").string()};
+            CHECK(build_plan(claude, mac).ok());
+            CHECK(build_plan(claude, lin).ok());
+
+            claude.extra_read_dirs = {(mroot / ".nexus/server/harness/codex/codex").string()};
+            CHECK(!build_plan(claude, mac).ok());
+            CHECK(!build_plan(claude, lin).ok());
+
+            WallPolicySpec codex = make_base_spec();
+            codex.seat_name = "codex";
+            codex.own_harness_home = (mroot / ".nexus/server/harness/codex/codex").string();
+            codex.extra_read_dirs = {(mroot / ".nexus/server/harness/codex/codex").string()};
+            CHECK(build_plan(codex, mac).ok());
+            CHECK(build_plan(codex, lin).ok());
         }
 
         fs::remove_all(mroot);

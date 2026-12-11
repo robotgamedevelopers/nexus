@@ -23,6 +23,12 @@ public:
                                               std::vector<std::string>& argv,
                                               std::vector<int>& preserve_fds) const;
 
+    // Per-seat harness home (~/.nexus/server/harness/<driver>/<seat>), keyed by seat name (never account).
+    // Unnamed setups where seat == driver (e.g. harness/claude/claude, harness/codex/codex) are allowed.
+    [[nodiscard]] static std::string seat_harness_home(const std::string& login_home,
+                                                       drivers::Harness harness,
+                                                       const std::string& seat_name);
+
 private:
     [[nodiscard]] core::platform::Status validate_policy_paths(const wall::WallPolicySpec& pspec,
                                                                const std::string& account_home) const;

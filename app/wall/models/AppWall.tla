@@ -45,7 +45,7 @@ NonAdminSeats == {"ai1", "ai2", "child1"}
 Paths == {
     "root", "parent", "sdk", "ssh_dir", "server_dir", "private_dir",
     "ai1_home", "ai1_tmp", "ai2_home", "ai2_tmp", "child1_cwd",
-    "server_harness_own", "server_harness_denied", "server_harness_other"
+    "server_harness_own", "server_harness_denied", "server_harness_other"  \* per-seat harness/<driver>/<seat>
 }
 
 Protected == {"ssh_dir", "server_dir", "private_dir", "server_harness_denied"}

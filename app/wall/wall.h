@@ -110,7 +110,7 @@ struct WallPolicySpec {
     std::string ai_home;
     std::string tmp_dir;
     std::string cwd;
-    // Engine-populated path to this seat's own harness home (~/.nexus/server/harness/<driver>/<account>).
+    // Engine-populated path to this seat's own harness home (~/.nexus/server/harness/<driver>/<seat>).
     // Empty refuses all harness carve-outs; non-empty admits only grants inside this exact subtree.
     std::string own_harness_home;
     std::vector<std::string> sibling_homes;

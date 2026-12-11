@@ -1555,7 +1555,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     auto eq_os_path = [&](const std::string& a, const std::string& b) -> bool {
         return (host.os == TargetOS::macos) ? eq_casefolded(a, b) : (a == b);
     };
-    auto is_valid_harness_account_shape = [&](const std::string& cand) -> bool {
+    auto is_valid_harness_seat_shape = [&](const std::string& cand) -> bool {
         for (const std::string& lh : login_home_forms) {
             if (lh.empty()) continue;
             const std::string harness = lh + "/.nexus/server/harness";
@@ -1578,9 +1578,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         const std::string clean_oh = (host.os == TargetOS::macos) ? fold_firmlink(clean_oh_raw) : clean_oh_raw;
         const std::string real_oh =
             real_oh_raw.empty() ? std::string{} : ((host.os == TargetOS::macos) ? fold_firmlink(real_oh_raw) : real_oh_raw);
-        // Require BOTH lexical clean and canonical real paths to lie at ~/.nexus/server/harness/<driver>/<account>.
-        if (is_valid_harness_account_shape(clean_oh) &&
-            (real_oh.empty() || is_valid_harness_account_shape(real_oh))) {
+        // Require BOTH lexical clean and canonical real paths to lie at ~/.nexus/server/harness/<driver>/<seat>.
+        if (is_valid_harness_seat_shape(clean_oh) &&
+            (real_oh.empty() || is_valid_harness_seat_shape(real_oh))) {
             push_unique(own_harness_forms, clean_oh);
             if (!real_oh.empty()) push_unique(own_harness_forms, real_oh);
         }
@@ -1597,7 +1597,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 return true;
             }
         }
-        // Harness carve-out is strictly bound to this seat's own_harness_home (never another seat's account).
+        // Harness carve-out is strictly bound to this seat's own_harness_home (never another seat's harness home).
         for (const std::string& oh : own_harness_forms) {
             if (under_os_path(cand, oh)) {
                 return true;
@@ -1966,7 +1966,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 plan.darwin.params.push_back("DENY" + std::to_string(i) + "=" + plan.deny_dirs[i]);
             }
         }
-        // 2) Re-allow verified ~/.nexus/server/{harness/<driver>/<account>,builds/<child>} carve-outs
+        // 2) Re-allow verified ~/.nexus/server/{harness/<driver>/<seat>,builds/<child>} carve-outs
         //    BEFORE emitting all non-implicit caller/protected denies, so no carve-out can ever
         //    override an explicit caller deny.
         auto under_non_implicit_deny = [&](const std::string& path) -> bool {

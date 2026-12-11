@@ -52,7 +52,7 @@ struct EagerToolDef {
 };
 
 struct AntigravityRoomConfig {
-    std::string home_dir;       // isolated account home (~/.nexus/server/harness/antigravity/<acct>)
+    std::string home_dir;       // isolated per-seat harness home (~/.nexus/server/harness/antigravity/<seat>)
     std::string project_dir;    // assigned project directory (passed into instructions, NOT chat room)
     std::string instructions;   // committed standing instructions (HEAD^{commit} + MEMORY.md)
     std::string mcp_socket;     // optional MCP socket
