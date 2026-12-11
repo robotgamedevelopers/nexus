@@ -19,6 +19,17 @@
 namespace nexus::app::application {
 namespace {
 
+[[maybe_unused]] inline std::string pick_errno_msg(int rc, const char* buf, int err) {
+    return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err));
+}
+[[maybe_unused]] inline std::string pick_errno_msg(const char* msg, const char*, int err) {
+    return (msg != nullptr && msg[0] != '\0') ? std::string(msg) : ("errno " + std::to_string(err));
+}
+inline std::string safe_strerror(int err) {
+    char buf[128] = {};
+    return pick_errno_msg(::strerror_r(err, buf, sizeof(buf)), buf, err);
+}
+
 std::atomic<std::uint64_t> g_shm_seq{1};
 
 int create_anonymous_shm_fd(std::size_t bytes) noexcept {
@@ -118,7 +129,7 @@ public:
         std::atomic_thread_fence(std::memory_order_release);
         const int dup_fd = ::fcntl(slots_[slot].fd, F_DUPFD_CLOEXEC, 0);
         if (dup_fd < 0) {
-            out_error = std::string("linux surface: F_DUPFD_CLOEXEC failed: ") + std::strerror(errno);
+            out_error = std::string("linux surface: F_DUPFD_CLOEXEC failed: ") + safe_strerror(errno);
             return false;
         }
         cursor_ = (slot + 1u) % static_cast<std::uint32_t>(kBridgeSlotCount);

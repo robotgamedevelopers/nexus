@@ -448,6 +448,17 @@ bool erase_dir_at(int parent_fd, const char* name, dev_t expected_dev, uid_t uid
     return err_out == 0;
 }
 
+[[maybe_unused]] inline std::string pick_errno_msg(int rc, const char* buf, int err) {
+    return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err));
+}
+[[maybe_unused]] inline std::string pick_errno_msg(const char* msg, const char*, int err) {
+    return (msg != nullptr && msg[0] != '\0') ? std::string(msg) : ("errno " + std::to_string(err));
+}
+inline std::string safe_strerror(int err) {
+    char buf[128] = {};
+    return pick_errno_msg(::strerror_r(err, buf, sizeof(buf)), buf, err);
+}
+
 class PosixHousekeepFs final : public HousekeepFs {
 public:
     PosixHousekeepFs(std::vector<std::string> busy, std::vector<std::string> roots)
@@ -570,7 +581,7 @@ public:
             return false;
         }
         if (::renameat(sp.fd, sl.c_str(), dp.fd, dl.c_str()) != 0) {
-            why = std::strerror(errno);
+            why = safe_strerror(errno);
             return false;
         }
         return true;
@@ -588,7 +599,7 @@ public:
         int err = 0;
         std::string failed;
         if (!erase_dir_at(pf.fd, leaf.c_str(), st.st_dev, uid_, path, err, failed)) {
-            why = failed + ": " + std::strerror(err);
+            why = failed + ": " + safe_strerror(err);
             return false;
         }
         return true;
