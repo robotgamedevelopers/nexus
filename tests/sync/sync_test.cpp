@@ -1189,6 +1189,46 @@ void usage_of_acp_harnesses() {
 // text is the person's prompt: sent as one, so the check while out of credits and refused, with the reason as the
 // answer, while signed out. Plant: build a command answer with entry(EntryKind::Notice, ...) in Hub::applyMessage, or
 // drop a row from SERVER_COMMANDS, and this goes red.
+// /restart (Drivers::restartAI behind the responder): typed in a session's tab, it reaches the responder for that session
+// alone, whose answer is the one notice in that session, marked as the command's; nothing is sent to the AI as a prompt,
+// nothing queued, and the other AI's session is untouched. Words after it are one line, and reach nothing. The window's
+// side sends "/restart" to the shown session only to a server that says restart-ai (or one whose capabilities it does
+// not know). Plant: route restart_ai to Delivery::Send in Hub::applyMessage, or answer for the wrong session.
+void restart_reaches_only_its_ai() {
+    class Restarts : public RecordingResponder {
+    public:
+        std::string restartAI(SessionId id) override {
+            asked.push_back(id);
+            return "Restarting ada's driver: it ends now and starts again.";
+        }
+        std::vector<SessionId> asked;
+    };
+    Restarts responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    withSessions(hub, {"ada", "bea"});
+    const auto before = store.find(2)->transcript.size();
+    const auto other = store.find(1)->transcript.size();
+    CHECK(hub.apply(act(ActionKind::Send, 2, "/restart")));
+    CHECK(responder.asked == std::vector<SessionId>{2});
+    const auto* s = store.find(2);
+    CHECK(s->transcript.size() == before + 1 && s->transcript.back()->kind == EntryKind::Notice &&
+          s->transcript.back()->answer && s->transcript.back()->text.find("Restarting ada") != std::string::npos);
+    CHECK(s->queue.empty() && s->driver.waiting.empty() && store.find(1)->transcript.size() == other);
+    CHECK(hub.apply(act(ActionKind::Queue, 2, "/restart")) && responder.asked.size() == 2 && store.find(2)->queue.empty());
+    hub.apply(act(ActionKind::Send, 2, "/restart now"));
+    CHECK(responder.asked.size() == 2 && store.find(2)->transcript.back()->text.find("/restart window") != std::string::npos);
+    // The window's send.
+    Action send;
+    std::string why;
+    CHECK(restartAI("ada", 2, &send, &why) && send.kind == ActionKind::Send && send.session == 2 && send.text == "/restart");
+    CHECK(restartAI("ada", 2, &send, &why, std::string("merge blank-slate stop-blank restart-ai")));
+    CHECK(!restartAI("ada", 2, &send, &why, std::string("merge blank-slate stop-blank")) &&
+          why.find("update nexus-server") != std::string::npos);
+    CHECK(!restartAI("ada", 0, &send, &why) && !why.empty());
+    CHECK(hasCapability(kHello.capabilities, kCapRestartAI));
+}
+
 void every_command_answered_out_of_credits_and_signed_out() {
     class CatalogResponder : public RecordingResponder {
         std::string catalog(const SessionInfo&) const override {
@@ -4710,6 +4750,7 @@ const Case kCases[] = {
     {"conversation_commands", conversation_commands},
     {"settings_are_the_sessions_own", settings_are_the_sessions_own},
     {"usage_of_acp_harnesses", usage_of_acp_harnesses},
+    {"restart_reaches_only_its_ai", restart_reaches_only_its_ai},
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out,
      kSlow},  // 1.1 s macOS Debug, 9 to 17 s qemu (shard 3)
     {"model_command_forms", model_command_forms},
