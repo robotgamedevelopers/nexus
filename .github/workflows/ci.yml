@@ -222,7 +222,8 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap cairn reserve; do
+          (cd tools/cairn && sh build.sh tool "$runtime/nexus-cairn") &
+          for helper in roadmap reserve; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
           python3 -m venv "$runtime/venv"

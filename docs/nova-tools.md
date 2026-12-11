@@ -59,17 +59,17 @@ Primitives (`op` values a module returns), and what exists today:
 
 | Upstream verb | Status | nexus operation | Scope | Evidence |
 | --- | --- | --- | --- | --- |
-| `append` | adapted | nexus_cairn append (session store) | Session corpus or supplied text | tools/cairn/call_test.go |
+| `append` | adapted | nexus_cairn append (session store) | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
 | `help` | available | nexus_tools help | Read-only bundled data | tools/toolkit/check_ports.py |
-| `index` | adapted | nexus_cairn index (session store) | Session corpus or supplied text | tools/cairn/call_test.go |
-| `memory check` | adapted | nexus_cairn check | Session corpus or supplied text | tools/cairn/call_test.go |
-| `memory search` | adapted | nexus_cairn search (session) or document-search (supplied corpus) | Session corpus or supplied text | tools/cairn/call_test.go |
-| `memory stats` | adapted | nexus_cairn stats | Session corpus or supplied text | tools/cairn/call_test.go |
-| `memory verify` | adapted | nexus_cairn verify | Session corpus or supplied text | tools/cairn/call_test.go |
-| `open` | adapted | nexus_cairn open | Session corpus or supplied text | tools/cairn/call_test.go |
-| `receipt` | adapted | nexus_cairn receipt (session store) | Session corpus or supplied text | tools/cairn/call_test.go |
-| `self-talk` | adapted | nexus_cairn self-talk | Session corpus or supplied text | tools/cairn/call_test.go |
-| `version` | available | nexus_cairn version | Session corpus or supplied text | tools/cairn/call_test.go |
+| `index` | adapted | nexus_cairn index (session store) | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `memory check` | adapted | nexus_cairn check | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `memory search` | adapted | nexus_cairn search (session) or document-search (supplied corpus) | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `memory stats` | adapted | nexus_cairn stats | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `memory verify` | adapted | nexus_cairn verify | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `open` | adapted | nexus_cairn open | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `receipt` | adapted | nexus_cairn receipt (session store) | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `self-talk` | adapted | nexus_cairn self-talk | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
+| `version` | available | nexus_cairn version | Session corpus or supplied text | tools/cairn/cairn_test.cpp |
 
 ## nova-config
 

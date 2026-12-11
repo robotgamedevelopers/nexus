@@ -529,11 +529,9 @@ if(TARGET nexus_roadmap_tool)
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
-if(TARGET nexus_cairn_tool)
-    nexus_go_tests_compiled(cairn ${PROJECT_SOURCE_DIR}/tools/cairn)
-    add_test(NAME driver_cairn COMMAND ${NEXUS_GO} test ./...)
-    set_tests_properties(driver_cairn PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/cairn
-        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+if(TARGET nexus_cairn_test)
+    add_test(NAME driver_cairn COMMAND nexus_cairn_test "${PROJECT_SOURCE_DIR}/tools/cairn")
+    set_tests_properties(driver_cairn PROPERTIES LABELS unit TIMEOUT 120)
 endif()
 
 if(TARGET nexus_reserve_tool)
