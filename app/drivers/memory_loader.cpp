@@ -5,12 +5,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -160,8 +163,93 @@ Status posix_realpath(const std::string& path, std::string& real_out) {
 #endif
 }
 
+std::vector<std::string> build_hardened_git_argv(std::string_view git_bin, std::string_view repo_dir,
+                                                 const std::vector<std::string>& git_args, bool is_windows) {
+    const std::string null_dev = is_windows ? "NUL" : "/dev/null";
+    std::vector<std::string> argv;
+    argv.reserve(26 + git_args.size());
+    argv.emplace_back(git_bin);
+    argv.emplace_back("--no-optional-locks");
+    // Neutralise repo-controlled .git/config execution vectors (fable-whole.md H13).
+    argv.emplace_back("-c"); argv.emplace_back("protocol.allow=never");
+    argv.emplace_back("-c"); argv.emplace_back("protocol.ext.allow=never");
+    argv.emplace_back("-c"); argv.emplace_back("core.fsmonitor=false");
+    argv.emplace_back("-c"); argv.emplace_back("core.hooksPath=" + null_dev);
+    argv.emplace_back("-c"); argv.emplace_back("core.sshCommand=false");
+    argv.emplace_back("-c"); argv.emplace_back("core.pager=cat");
+    argv.emplace_back("-c"); argv.emplace_back("credential.helper=");
+    argv.emplace_back("-c"); argv.emplace_back("diff.external=");
+    argv.emplace_back("-c"); argv.emplace_back("core.attributesFile=" + null_dev);
+    argv.emplace_back("-c"); argv.emplace_back("core.excludesFile=" + null_dev);
+    argv.emplace_back("-c"); argv.emplace_back("safe.bareRepository=explicit");
+    argv.emplace_back("-C");
+    argv.emplace_back(repo_dir);
+    for (const auto& a : git_args) argv.push_back(a);
+    return argv;
+}
+
+std::vector<std::string> build_hardened_git_env(bool is_windows) {
+    const std::string null_dev = is_windows ? "NUL" : "/dev/null";
+    std::vector<std::string> env;
+    // Block promisor lazy-fetch, all transport protocols, system/global configs, and prompts (fable-whole.md H13).
+    env.emplace_back("GIT_NO_LAZY_FETCH=1");
+    env.emplace_back("GIT_ALLOW_PROTOCOL=");
+    env.emplace_back("GIT_CONFIG_NOSYSTEM=1");
+    env.emplace_back("GIT_CONFIG_GLOBAL=" + null_dev);
+    env.emplace_back("GIT_TERMINAL_PROMPT=0");
+    env.emplace_back("GIT_ASKPASS=");
+    env.emplace_back("GIT_SSH_COMMAND=false");
+    env.emplace_back("GIT_PAGER=cat");
+    env.emplace_back("LC_ALL=C");
+    if (!is_windows) {
+        env.emplace_back("PATH=/usr/bin:/bin");
+    }
+    return env;
+}
+
+namespace {
+#if !defined(_WIN32)
+std::string resolve_trusted_posix_git() {
+    static constexpr const char* kTrustedGitPaths[] = {
+        "/usr/bin/git",
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/bin/git",
+    };
+    for (const char* p : kTrustedGitPaths) {
+        if (::access(p, X_OK) == 0) return std::string(p);
+    }
+    return {};
+}
+
+std::uint64_t monotonic_ms() noexcept {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
+#endif
+} // namespace
+
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out) {
 #if !defined(_WIN32)
+    out = GitExecResult{};
+    const std::string git_bin = resolve_trusted_posix_git();
+    if (git_bin.empty()) {
+        return Status::failed("trusted absolute git binary not found");
+    }
+
+    // Build argv and scrubbed envp strictly before fork() (async-signal-safe; never inherits parent environ).
+    std::vector<std::string> arg_storage = build_hardened_git_argv(git_bin, repo_dir, git_args, false);
+    std::vector<char*> argv;
+    argv.reserve(arg_storage.size() + 1);
+    for (auto& s : arg_storage) argv.push_back(s.data());
+    argv.push_back(nullptr);
+
+    std::vector<std::string> env_storage = build_hardened_git_env(false);
+    std::vector<char*> envp;
+    envp.reserve(env_storage.size() + 1);
+    for (auto& s : env_storage) envp.push_back(s.data());
+    envp.push_back(nullptr);
+
     int out_pipe[2]{-1, -1};
     int err_pipe[2]{-1, -1};
     if (::pipe(out_pipe) != 0) return Status::failed("pipe failed");
@@ -169,6 +257,9 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         return Status::failed("pipe failed");
     }
+    (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
+    (void)::fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
+
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(out_pipe[0]); ::close(out_pipe[1]);
@@ -176,45 +267,97 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         return Status::failed("fork failed for git");
     }
     if (pid == 0) {
+        (void)::setpgid(0, 0);
         ::dup2(out_pipe[1], STDOUT_FILENO);
         ::dup2(err_pipe[1], STDERR_FILENO);
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         ::close(err_pipe[0]); ::close(err_pipe[1]);
         const int devnull = ::open("/dev/null", O_RDONLY);
         if (devnull >= 0) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
-
-        std::vector<char*> argv;
-        std::vector<std::string> storage;
-        storage.push_back("git");
-        storage.push_back("-C");
-        storage.push_back(repo_dir);
-        for (const auto& a : git_args) storage.push_back(a);
-        for (auto& s : storage) argv.push_back(s.data());
-        argv.push_back(nullptr);
-        ::execvp("git", argv.data());
+        ::execve(git_bin.c_str(), argv.data(), envp.data());
         ::_exit(127);
     }
+    (void)::setpgid(pid, pid);
     ::close(out_pipe[1]);
     ::close(err_pipe[1]);
+    (void)::fcntl(out_pipe[0], F_SETFL, ::fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
+    (void)::fcntl(err_pipe[0], F_SETFL, ::fcntl(err_pipe[0], F_GETFL) | O_NONBLOCK);
 
-    auto read_all = [](int fd, std::string& dst) {
+    // Drain stdout and stderr concurrently via poll() with a bounded deadline (drivers.md L5).
+    static constexpr std::uint64_t kGitDeadlineMs = 10000;
+    const std::uint64_t deadline_ms = monotonic_ms() + kGitDeadlineMs;
+    int out_fd = out_pipe[0];
+    int err_fd = err_pipe[0];
+    bool timed_out = false;
+
+    auto drain_fd = [](int& fd, std::string& dst) {
         char buf[4096];
         for (;;) {
             const ssize_t n = ::read(fd, buf, sizeof(buf));
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
+            if (n > 0) {
+                const std::size_t cap = kMaxStartupContextBytes * 2;
+                if (dst.size() < cap) {
+                    const std::size_t room = cap - dst.size();
+                    dst.append(buf, std::min<std::size_t>(static_cast<std::size_t>(n), room));
+                }
+                continue;
             }
-            if (n == 0) break;
-            if (dst.size() < kMaxStartupContextBytes * 2) {
-                dst.append(buf, static_cast<std::size_t>(n));
+            if (n == 0) {
+                ::close(fd);
+                fd = -1;
+                return;
             }
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            ::close(fd);
+            fd = -1;
+            return;
         }
-        ::close(fd);
     };
-    out = GitExecResult{};
-    read_all(out_pipe[0], out.stdout_bytes);
-    read_all(err_pipe[0], out.stderr_bytes);
+
+    while (out_fd >= 0 || err_fd >= 0) {
+        const std::uint64_t now = monotonic_ms();
+        if (now >= deadline_ms) {
+            timed_out = true;
+            break;
+        }
+        struct pollfd pfds[2]{};
+        nfds_t nfds = 0;
+        int out_slot = -1;
+        int err_slot = -1;
+        if (out_fd >= 0) {
+            out_slot = static_cast<int>(nfds);
+            pfds[nfds++] = pollfd{out_fd, POLLIN, 0};
+        }
+        if (err_fd >= 0) {
+            err_slot = static_cast<int>(nfds);
+            pfds[nfds++] = pollfd{err_fd, POLLIN, 0};
+        }
+        const std::uint64_t rem = deadline_ms - now;
+        const int wait_ms = static_cast<int>(std::min<std::uint64_t>(rem, 100));
+        const int pr = ::poll(pfds, nfds, wait_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (out_slot >= 0 && (pfds[out_slot].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+            drain_fd(out_fd, out.stdout_bytes);
+        }
+        if (err_slot >= 0 && (pfds[err_slot].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+            drain_fd(err_fd, out.stderr_bytes);
+        }
+    }
+
+    if (out_fd >= 0) ::close(out_fd);
+    if (err_fd >= 0) ::close(err_fd);
+
+    if (timed_out) {
+        (void)::kill(-pid, SIGKILL);
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return Status::failed("git timed out after " + std::to_string(kGitDeadlineMs) + " ms");
+    }
 
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
@@ -238,8 +381,7 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
     HANDLE nul_in = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 
-    std::vector<std::string> full_args = {"git", "-C", repo_dir};
-    full_args.insert(full_args.end(), git_args.begin(), git_args.end());
+    std::vector<std::string> full_args = build_hardened_git_argv("git", repo_dir, git_args, true);
     std::wstring cmdline;
     for (std::size_t i = 0; i < full_args.size(); ++i) {
         if (i > 0) cmdline.push_back(L' ');
@@ -247,6 +389,30 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
     }
     std::vector<wchar_t> cmd_mut(cmdline.begin(), cmdline.end());
     cmd_mut.push_back(L'\0');
+
+    // Minimal scrubbed Unicode environment block (only OS loader vars + hardened GIT_* vars).
+    std::vector<std::wstring> env_entries;
+    static constexpr const wchar_t* kKeepWinVars[] = {L"SYSTEMROOT", L"WINDIR", L"TEMP", L"TMP", L"PATH"};
+    for (const wchar_t* k : kKeepWinVars) {
+        const DWORD len = ::GetEnvironmentVariableW(k, nullptr, 0);
+        if (len > 0) {
+            std::wstring val(len, L'\0');
+            const DWORD got = ::GetEnvironmentVariableW(k, val.data(), len);
+            if (got > 0) {
+                val.resize(got);
+                env_entries.push_back(std::wstring(k) + L"=" + val);
+            }
+        }
+    }
+    for (const auto& kv : build_hardened_git_env(true)) {
+        env_entries.push_back(widen_utf8(kv));
+    }
+    std::wstring env_block;
+    for (const auto& e : env_entries) {
+        env_block.append(e);
+        env_block.push_back(L'\0');
+    }
+    env_block.push_back(L'\0');
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -256,8 +422,9 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
     si.hStdError = err_wr;
 
     PROCESS_INFORMATION pi{};
-    const BOOL ok = ::CreateProcessW(nullptr, cmd_mut.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                     nullptr, nullptr, &si, &pi);
+    const BOOL ok = ::CreateProcessW(nullptr, cmd_mut.data(), nullptr, nullptr, TRUE,
+                                     CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                     env_block.data(), nullptr, &si, &pi);
     ::CloseHandle(out_wr);
     ::CloseHandle(err_wr);
     if (nul_in != INVALID_HANDLE_VALUE) ::CloseHandle(nul_in);
