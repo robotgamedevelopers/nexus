@@ -2461,11 +2461,24 @@ Status check_link_bind_address(const std::string& host) {
 
 namespace {
 
+#if !defined(_WIN32)
+[[maybe_unused]] inline std::string pick_errno_msg(int rc, const char* buf, int err) {
+    return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err));
+}
+[[maybe_unused]] inline std::string pick_errno_msg(const char* msg, const char*, int err) {
+    return (msg != nullptr && msg[0] != '\0') ? std::string(msg) : ("errno " + std::to_string(err));
+}
+inline std::string safe_strerror(int err) {
+    char buf[128] = {};
+    return pick_errno_msg(::strerror_r(err, buf, sizeof(buf)), buf, err);
+}
+#endif
+
 // A file holding a key is the owner's alone: refused if group or others may read or write it.
 Status check_owner_only(const std::string& path) {
 #if !defined(_WIN32)
     struct stat st {};
-    if (::stat(path.c_str(), &st) != 0) return Status{Code::not_found, errno, path + ": " + std::strerror(errno)};
+    if (::stat(path.c_str(), &st) != 0) return Status{Code::not_found, errno, path + ": " + safe_strerror(errno)};
     if ((st.st_mode & 077) != 0) {
         char mode[8];
         std::snprintf(mode, sizeof mode, "%03o", static_cast<unsigned>(st.st_mode & 0777));
