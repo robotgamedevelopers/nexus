@@ -1188,44 +1188,44 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         const PolicyDecision dec = policy.evaluate(pq);
         if (!dec.allowed) return make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason);
         // The Go helper's request: action, tool, name, full. Anything else fails closed.
+        const std::string act = action.empty() ? "help" : action;
         std::string tool;
         std::string name;
         bool full = false;
         for (const auto& kv : args.object_val) {
             if (kv.first != "action" && kv.first != "tool" && kv.first != "name" && kv.first != "full") {
                 return BrokerInfraResult{false, false, "invalid toolkit request", dec.capability, "nova-tools",
-                                         action.empty() ? "help" : action, dec.domain, {}};
+                                         act, dec.domain, {}};
             }
         }
         if (const JsonValue* tv = args.find("tool")) {
             if (!tv->is_string()) {
                 return BrokerInfraResult{false, false, "invalid toolkit request", dec.capability, "nova-tools",
-                                         action, dec.domain, {}};
+                                         act, dec.domain, {}};
             }
             tool = tv->string_val;
         }
         if (const JsonValue* nv = args.find("name")) {
             if (!nv->is_string()) {
                 return BrokerInfraResult{false, false, "invalid toolkit request", dec.capability, "nova-tools",
-                                         action, dec.domain, {}};
+                                         act, dec.domain, {}};
             }
             name = nv->string_val;
         }
         if (const JsonValue* fv = args.find("full")) {
             if (!fv->is_bool()) {
                 return BrokerInfraResult{false, false, "invalid toolkit request", dec.capability, "nova-tools",
-                                         action, dec.domain, {}};
+                                         act, dec.domain, {}};
             }
             full = fv->bool_val;
         }
         if (const JsonValue* av = args.find("action")) {
             if (!av->is_string()) {
                 return BrokerInfraResult{false, false, "invalid toolkit request", dec.capability, "nova-tools",
-                                         action, dec.domain, {}};
+                                         act, dec.domain, {}};
             }
         }
         const nexus::app::toolkit::CallResult ran = nexus::app::toolkit::call_fields(action, tool, name, full);
-        const std::string act = action.empty() ? "help" : action;
         if (!ran.ok) {
             return BrokerInfraResult{false, false, ran.text, dec.capability, "nova-tools", act, dec.domain, {}};
         }

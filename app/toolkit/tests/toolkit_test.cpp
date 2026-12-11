@@ -235,6 +235,62 @@ void test_fail_closed_no_spawn() {
     CHECK(caps.text.find("reserve.set") != std::string::npos);
 }
 
+void test_edge_cases() {
+    // Malformed, trailing, duplicate, case-colliding, wrong-typed, and boundary-sized requests fail closed.
+    for (const char* bad_json : {
+             "",
+             "[]",
+             "{\"action\":\"help\"} {}",
+             "{\"action\":\"help\",\"action\":\"catalog\"}",
+             "{\"action\":\"help\",\"Action\":\"catalog\"}",
+             "{\"action\":123}",
+             "{\"action\":\"help\",\"tool\":123}",
+             "{\"action\":\"help\",\"name\":true}",
+             "{\"action\":\"help\",\"full\":\"yes\"}",
+             "{\"action\":\"help\",\"tool\":null}",
+         }) {
+        const auto res = nexus::app::toolkit::call_json(bad_json);
+        CHECK(!res.ok);
+        CHECK(res.text == "invalid toolkit request");
+    }
+    // Exactly 4096 bytes is accepted; 4097 bytes is rejected.
+    std::string exact_4096 = "{\"action\":\"help\",\"tool\":\"reserve\"}";
+    exact_4096.resize(4096u, ' ');
+    const auto ok_4096 = nexus::app::toolkit::call_json(exact_4096);
+    CHECK(ok_4096.ok);
+    CHECK(ok_4096.text.find("reserve (nova-reserve)") != std::string::npos);
+
+    // Subcommand / argv validation and output clearing in mcp_main.
+    char arg0[] = "nexus-tools";
+    char wrong[] = "help";
+    char* wrong_argv[] = {arg0, wrong, nullptr};
+    std::string out = "stale";
+    std::string err = "stale";
+    CHECK(nexus::app::toolkit::mcp_main(2, wrong_argv, "", out, err) == 2);
+    CHECK(out.empty() && err.empty());
+    CHECK(nexus::app::toolkit::mcp_main(2, nullptr, "", out, err) == 2);
+
+    // Remaining fail-closed and unknown-topic paths in call_fields.
+    CHECK(!ask("plan", "fleet", "").ok && ask("plan", "fleet", "").text == "unknown fleet operation or play");
+    CHECK(!ask("check", "fleet", "prompt").ok &&
+          ask("check", "fleet", "prompt").text == "unknown fleet operation or play");
+    CHECK(!ask("probe", "fleet", "").ok &&
+          starts_with(ask("probe", "fleet", "").text, "unsupported toolkit operation"));
+    CHECK(!ask("plan", "sandbox", "").ok &&
+          starts_with(ask("plan", "sandbox", "").text, "sandbox plan refused"));
+    CHECK(!ask("check", "sandbox", "extra").ok &&
+          starts_with(ask("check", "sandbox", "extra").text, "unsupported toolkit operation"));
+    CHECK(!ask("plays", "fleet", "extra").ok &&
+          starts_with(ask("plays", "fleet", "extra").text, "unsupported toolkit operation"));
+    CHECK(!ask("show", "fleet", "").ok &&
+          starts_with(ask("show", "fleet", "").text, "unsupported toolkit operation"));
+    CHECK(!ask("schema", "config", "extra").ok &&
+          starts_with(ask("schema", "config", "extra").text, "unsupported toolkit operation"));
+    CHECK(!ask("catalog", "nope", "").ok && ask("catalog", "nope", "").text == "unknown upstream tool or verb");
+    CHECK(!ask("catalog", "reserve", "nope").ok &&
+          ask("catalog", "reserve", "nope").text == "unknown upstream tool or verb");
+}
+
 }  // namespace
 
 int main() {
@@ -245,6 +301,7 @@ int main() {
     test_refusal_names_operations_and_parens();
     test_default_answers_are_small();
     test_fail_closed_no_spawn();
+    test_edge_cases();
     if (g_passes + g_fails == 0) {
         std::fprintf(stderr, "app_toolkit_test: no check ran\n");
         return 1;

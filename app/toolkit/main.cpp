@@ -3,10 +3,13 @@
 
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 int main(int argc, char** argv) {
+    if (argc != 2 || argv == nullptr || argv[1] == nullptr || std::string_view(argv[1]) != "mcp-call") return 2;
     char buf[4097];
     const std::size_t n = std::fread(buf, 1, sizeof buf, stdin);
+    if (std::ferror(stdin)) return 1;
     const std::string in(buf, n);
     std::string out;
     std::string err;

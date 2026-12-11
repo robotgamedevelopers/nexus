@@ -1158,6 +1158,31 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
         call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat list"})"), is_err);
     CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat list") != std::string::npos);
 
+    // 4. nexus_tools runs in-process (no nova-tools binary in bin_dir) and fails closed on fleet/sandbox exec & bad requests.
+    const std::string tools_help = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"help","tool":"reserve"})"), is_err);
+    CHECK(!is_err && tools_help.find("reserve (nova-reserve)") != std::string::npos);
+
+    const std::string tools_cat = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"catalog","tool":"reserve","name":"set"})"), is_err);
+    CHECK(!is_err && tools_cat.find("reserve.set") != std::string::npos);
+
+    const std::string tools_plan = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"plan","tool":"fleet","name":"prompt"})"), is_err);
+    CHECK(is_err && tools_plan.find("fleet controller refused") != std::string::npos);
+
+    const std::string tools_sb = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"check","tool":"sandbox"})"), is_err);
+    CHECK(is_err && tools_sb.find("sandbox check refused") != std::string::npos);
+
+    const std::string tools_bad_extra = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":"help","args":["x"]})"), is_err);
+    CHECK(is_err && tools_bad_extra.find("invalid toolkit request") != std::string::npos);
+
+    const std::string tools_bad_type = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_tools", R"({"action":123})"), is_err);
+    CHECK(is_err && tools_bad_type.find("invalid toolkit request") != std::string::npos);
+
     for (const auto& b : binaries) ::unlink((bin_dir + "/" + b).c_str());
     ::rmdir(bin_dir.c_str());
 #endif

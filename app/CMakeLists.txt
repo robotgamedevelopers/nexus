@@ -52,6 +52,10 @@ target_include_directories(nexus_app_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(nexus_app_runtime PUBLIC nexus_core_interface nexus_core_platform ${CMAKE_DL_LIBS})
 target_compile_options(nexus_app_runtime PRIVATE ${app_warnings})
 
+if(NEXUS_APP_TESTS)
+    enable_testing()
+endif()
+
 add_subdirectory(toolkit)
 
 add_library(nexus_app_broker STATIC
