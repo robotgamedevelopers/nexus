@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "crypto/pq_sign.h"
+#include "supervisor/live_swap.h"
 #include "supervisor/supervisor.h"
 
 #if !defined(_WIN32)
@@ -1003,6 +1004,174 @@ void test_candidate_handover_isolated_until_promotion() {
     CHECK(done_disk.handover == v2_ho);
 }
 
+
+void test_live_swap_caller() {
+    std::printf("-- live swap: hold probation, roll back to last-known-good, fail closed\n");
+    auto opts = Env::opts_default();
+    opts.probation_ms = 2000;
+    opts.heartbeat_timeout_ms = 5000;
+
+    struct Rig {
+        std::string root;
+        FakeClock clock;
+        supervisor::FileRecordStore store;
+        FakeHeldHost held;
+        FakePeer peer;
+        supervisor::Supervisor sup;
+        std::string base;
+        Rig(const std::string& dir, supervisor::Options o)
+            : root(fs::absolute(dir).string()),
+              store(root),
+              sup(root, store, held, peer, clock, o, supervisor::default_verifier()) {
+            fs::remove_all(root);
+            test_signer().install_trusted_keys(root);
+            CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("lkg"), base));
+            supervisor::SupervisorRecord rec;
+            rec.last_good = base;
+            CHECK_OK(store.save(rec));
+            CHECK_OK(sup.start());
+            peer.pass_check(sup.snapshot().last_good_pair, 100);
+            CHECK_OK(sup.step());
+            sup.on_frame_tick();
+            CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        }
+        std::string place(const std::string& tag) {
+            std::string id;
+            CHECK_OK(sup.place(make_pkg(tag), id));
+            return id;
+        }
+    };
+
+    {
+        Rig r("t_live_swap_hold", opts);
+        const std::string lkg = r.base;
+        const std::string cand = r.place("cand");
+        supervisor::LiveSwap live;
+        CHECK_OK(live.begin(r.sup, cand));
+        CHECK(live.in_progress());
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::in_progress);
+        CHECK(live.last_known_good() == lkg);
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::checking);
+        r.peer.pass_check(r.sup.snapshot().candidate_pair, 501);
+        const std::int64_t t0 = r.clock.now;
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.clock.now == t0);
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK(live.in_progress());
+        r.clock.now += 1000;
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::in_progress);
+        r.clock.now += 1000;
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == cand);
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::promoted);
+        CHECK(!live.in_progress());
+        CHECK_REFUSED(live.abort(r.sup), Code::invalid);
+        CHECK(r.sup.snapshot().last_good == cand);
+        CHECK(r.peer.pair_alive(r.sup.snapshot().last_good_pair));
+    }
+
+    {
+        Rig r("t_live_swap_abort_probation", opts);
+        const std::string lkg = r.base;
+        const auto lg = r.sup.snapshot().last_good_pair;
+        const std::string cand = r.place("abortp");
+        supervisor::LiveSwap live;
+        CHECK_OK(live.begin(r.sup, cand));
+        r.peer.pass_check(r.sup.snapshot().candidate_pair, 502);
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK_REFUSED(live.begin(r.sup, cand), Code::busy);
+        CHECK(live.in_progress());
+        CHECK(r.sup.snapshot().candidate == cand);
+        CHECK_OK(live.abort(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK(r.sup.is_shunned(cand));
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::rolled_back);
+        CHECK(!live.in_progress());
+        CHECK(r.peer.pair_alive(lg));
+        CHECK(r.held.active == lg);
+    }
+
+    {
+        Rig r("t_live_swap_abort_check", opts);
+        const std::string lkg = r.base;
+        const std::string cand = r.place("abortc");
+        supervisor::LiveSwap live;
+        CHECK_OK(live.begin(r.sup, cand));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::checking);
+        CHECK_OK(live.abort(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK(r.sup.is_shunned(cand));
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::rolled_back);
+    }
+
+    {
+        Rig r("t_live_swap_refuse", opts);
+        const std::string lkg = r.base;
+        supervisor::LiveSwap live;
+        CHECK_REFUSED(live.begin(r.sup, "not-a-build"), Code::invalid);
+        CHECK(!live.in_progress());
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::refused);
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK_REFUSED(live.begin(r.sup, "0123456789abcdef"), Code::not_found);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK_REFUSED(live.begin(r.sup, lkg), Code::exists);
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK_REFUSED(live.abort(r.sup), Code::invalid);
+    }
+
+    {
+        Rig r("t_live_swap_crash", opts);
+        const std::string lkg = r.base;
+        const auto lg = r.sup.snapshot().last_good_pair;
+        const std::string cand = r.place("crash");
+        supervisor::LiveSwap live;
+        CHECK_OK(live.begin(r.sup, cand));
+        const auto cid = r.sup.snapshot().candidate_pair;
+        r.peer.pass_check(cid, 503);
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::probation);
+        r.peer.live[cid].alive = false;
+        r.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == lkg);
+        CHECK(r.sup.is_shunned(cand));
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::rolled_back);
+        CHECK(r.peer.pair_alive(lg));
+    }
+
+    {
+        auto tight = opts;
+        tight.crash_loop_limit = 1;
+        Rig r("t_live_swap_rescue", tight);
+        const std::string cand = r.place("bothdead");
+        supervisor::LiveSwap live;
+        CHECK_OK(live.begin(r.sup, cand));
+        const auto cid = r.sup.snapshot().candidate_pair;
+        const auto lg = r.sup.snapshot().last_good_pair;
+        r.peer.pass_check(cid, 504);
+        CHECK_OK(live.poll(r.sup));
+        r.peer.live[cid].alive = false;
+        r.peer.live[lg].alive = false;
+        r.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::rescue);
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::rescue);
+        CHECK(!live.in_progress());
+    }
+}
+
 int main() {
     test_place_and_refusals();
     test_acceptance_failure_modes();
@@ -1012,6 +1181,7 @@ int main() {
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();
     test_candidate_handover_isolated_until_promotion();
+    test_live_swap_caller();
 
     // Checked-Status bug fixes:
     // 1) rollback_to returns save failure and preserves rescue state;
