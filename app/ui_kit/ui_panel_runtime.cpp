@@ -43,6 +43,14 @@ bool extract_err_location(std::string_view text, std::string& mod, uint32_t& lin
 
 } // namespace
 
+void UiPanelRuntime::ensure_error_fallback_rendered(float viewport_height_px) {
+    if (has_last_good_) return;
+    std::string detail = "View error (" + banner_.module + ":" + std::to_string(banner_.line) + ":" +
+                         std::to_string(banner_.col) + "): " + banner_.message;
+    last_good_.build_error_fallback(panel_id_, "View Error", detail);
+    reconciler_.reconcile(last_good_, local_state_, viewport_height_px);
+}
+
 void UiPanelRuntime::reserve_steady_state(
     size_t bytes_cap,
     size_t node_cap,
@@ -83,6 +91,7 @@ PanelEvalOutcome UiPanelRuntime::evaluate(
         banner_.line = res.err_line;
         banner_.col = res.err_col;
         banner_.message = res.error;
+        ensure_error_fallback_rendered(viewport_height_px);
         out.ok = false;
         out.used_last_good = has_last_good_;
         out.live_revision = live_revision_;
@@ -98,6 +107,7 @@ PanelEvalOutcome UiPanelRuntime::evaluate(
         banner_.line = 1u;
         banner_.col = 1u;
         banner_.message = err_scratch_;
+        ensure_error_fallback_rendered(viewport_height_px);
         out.ok = false;
         out.used_last_good = has_last_good_;
         out.live_revision = live_revision_;
@@ -151,6 +161,7 @@ void UiPanelRuntime::record_compile_failure(
         banner_.line = 1u;
         banner_.col = 1u;
     }
+    ensure_error_fallback_rendered();
 }
 
 bool UiPanelRuntime::should_wake_on_store_write(std::string_view mutated_key) const noexcept {

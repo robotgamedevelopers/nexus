@@ -641,4 +641,51 @@ ArenaCapacitySnapshot UiNodeArena::capacity_snapshot() const noexcept {
     };
 }
 
+
+void UiNodeArena::build_error_fallback(
+    std::string_view surface_id,
+    std::string_view title,
+    std::string_view message) {
+    clear();
+    auto intern = [&](std::string_view s) -> uint32_t {
+        const uint32_t off = static_cast<uint32_t>(utf8_.size());
+        const uint32_t len = static_cast<uint32_t>(s.size());
+        utf8_.insert(utf8_.end(), s.begin(), s.end());
+        const uint32_t idx = static_cast<uint32_t>(spans_.size());
+        spans_.push_back(UiStringSpan{off, len});
+        return idx;
+    };
+
+    surface_id_str_ = intern(surface_id);
+    title_str_ = intern(title);
+    const uint32_t root_key = intern("__nexus_error_panel");
+    const uint32_t text_key = intern("__nexus_error_text");
+    const uint32_t msg_str = intern(message);
+
+    UiNode root{};
+    root.kind = WidgetKind::Card;
+    root.tone = Tone::Danger;
+    root.id = 1u;
+    root.key_str = root_key;
+    root.label_str = title_str_;
+    root.parent_idx = kInvalidIdx;
+    root.child_start = 0u;
+    root.child_count = 1u;
+
+    UiNode text{};
+    text.kind = WidgetKind::Text;
+    text.tone = Tone::Danger;
+    text.id = 2u;
+    text.key_str = text_key;
+    text.label_str = msg_str;
+    text.value_str = msg_str;
+    text.parent_idx = 0u;
+
+    nodes_.push_back(root);
+    nodes_.push_back(text);
+    child_indices_.push_back(1u);
+    root_idx_ = 0u;
+    valid_ = true;
+}
+
 } // namespace nexus::ui_kit
