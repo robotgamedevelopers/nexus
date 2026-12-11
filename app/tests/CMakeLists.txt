@@ -202,3 +202,10 @@ app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
 app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
     $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)
+
+app_check_test(app_host_reject_negative_expected_held "usage:"
+    $<TARGET_FILE:nexus_app_host> server --expected-held -1 --check-only)
+app_check_test(app_host_reject_overflow_expected_held "usage:"
+    $<TARGET_FILE:nexus_app_host> server --expected-held 4294967296 --check-only)
+app_check_test(app_host_reject_negative_timeout "usage:"
+    $<TARGET_FILE:nexus_app_host> server --heartbeat-timeout-ms -1 --check-only)

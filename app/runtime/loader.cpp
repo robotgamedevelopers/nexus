@@ -282,9 +282,11 @@ void AppModule::reset() {
 
 Status AppModule::load(const std::string& path, AppModule& out, std::uint32_t core_major, std::uint32_t core_minor,
                        std::uint64_t expected_schema_build) {
+    // Copy before out.reset() in case `path` aliases `out.path()`.
+    const std::string path_copy = path;
     out.reset();
     void* raw_handle = nullptr;
-    if (Status s = open_native_library(path, raw_handle); !s.ok()) return s;
+    if (Status s = open_native_library(path_copy, raw_handle); !s.ok()) return s;
 
     auto cleanup_on_fail = [&](Status err) {
         close_native_library(raw_handle);
@@ -311,7 +313,7 @@ Status AppModule::load(const std::string& path, AppModule& out, std::uint32_t co
     }
 
     out.handle_ = raw_handle;
-    out.path_ = path;
+    out.path_ = path_copy;
     out.manifest_ = std::move(parsed);
     out.run_server_ = run_server_fn;
     out.run_window_ = run_window_fn;
@@ -331,8 +333,12 @@ Status AppModule::run(core::interface::Side side, const core::platform::Handle& 
     opts.expected_held = expected_held;
     opts.heartbeat_timeout_ms = heartbeat_timeout_ms;
 
-    NexusAppRunFn fn = side == core::interface::Side::server ? run_server_ : run_window_;
-    if (fn == nullptr) return fail(Code::invalid, "app run: missing side entry point");
+    NexusAppRunFn fn = nullptr;
+    switch (side) {
+        case core::interface::Side::server: fn = run_server_; break;
+        case core::interface::Side::window: fn = run_window_; break;
+    }
+    if (fn == nullptr) return fail(Code::invalid, "app run: invalid side or missing side entry point");
 
     const int rc = fn(&opts);
     if (rc == 0) return Status{};
