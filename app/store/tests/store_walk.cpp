@@ -2,7 +2,7 @@
 // against app/store/models/AppStoreTrace.tla.
 //
 // Usage:
-//   app_store_walk SEED STEPS OUT.tla [--faulty-watchbefore|--faulty-ignoremid]
+//   app_store_walk SEED STEPS OUT.tla [--faulty-watchbefore|--faulty-ignoremid|--faulty-nolock]
 
 #include "store.h"
 
@@ -22,8 +22,8 @@ using namespace nexus::app::store;
 
 const char* kDir = "s";
 
-// Recording wrapper around MemFs: intercepts exact append/sync/compact steps and can simulate a sudden
-// process crash (abandoning in-memory Store state and applying MemFs::CrashPlan) right at a chosen step.
+// Recording wrapper around MemFs: intercepts exact append/sync/write/rename steps and can simulate
+// a sudden process crash (abandoning in-memory Store state and applying MemFs::CrashPlan).
 class WalkFs : public Fs {
 public:
     explicit WalkFs(MemFs& inner) : inner_(inner) {}
@@ -41,7 +41,11 @@ public:
     Status list(const std::string& dir, std::vector<std::string>& names) override { return inner_.list(dir, names); }
     Status read_whole(const std::string& path, Bytes& out) override { return inner_.read_whole(path, out); }
     Status write_new(const std::string& path, ByteSpan data) override {
-        return inner_.write_new(path, data);
+        Status s = inner_.write_new(path, data);
+        if (s.is_ok() && on_write_new_) {
+            on_write_new_(path);
+        }
+        return s;
     }
     Status rename(const std::string& from, const std::string& to) override {
         Status s = inner_.rename(from, to);
@@ -79,7 +83,10 @@ public:
         return inner_.adopt_lock(dir, descriptor, out);
     }
 
+    std::function<void()> on_after_append_;
+    std::function<void()> on_before_sync_;
     std::function<void()> on_sync_fail;
+    std::function<void(const std::string&)> on_write_new_;
     std::function<void(const std::string&, const std::string&)> on_rename_;
 
 private:
@@ -88,6 +95,9 @@ private:
         WalkAppend(WalkFs& wfs, std::unique_ptr<AppendFile> base) : wfs_(wfs), base_(std::move(base)) {}
         Status append(ByteSpan data) override {
             Status s = base_->append(data);
+            if (s.is_ok() && wfs_.on_after_append_) {
+                wfs_.on_after_append_();
+            }
             if (s.is_ok() && wfs_.crash_kind_ == 1) {
                 wfs_.crash_kind_ = 0;
                 wfs_.crashed_ = true;
@@ -97,6 +107,9 @@ private:
             return s;
         }
         Status sync() override {
+            if (wfs_.on_before_sync_) {
+                wfs_.on_before_sync_();
+            }
             Status s = base_->sync();
             if (!s.is_ok() && wfs_.on_sync_fail) {
                 wfs_.on_sync_fail();
@@ -125,7 +138,6 @@ std::string state_record(const Store* store) {
                 val = r->value.empty() ? 1 : static_cast<int>(r->value[0]);
                 ver = r->version;
             } else {
-                // Check history for most recent Erase version matching AppStore.tla ApplyOps
                 auto hist = store->history("t", k, 0, 10000);
                 if (!hist.empty()) {
                     ver = hist.back().tx_seq;
@@ -141,12 +153,65 @@ std::string ops_record(int v1, int v2) {
     return "[k1 |-> " + std::to_string(v1) + ", k2 |-> " + std::to_string(v2) + "]";
 }
 
+std::string history_record(const Store* store) {
+    if (store == nullptr) return "<<>>";
+    const auto hist = store->history("", "", 0, 10000);
+    if (hist.empty()) return "<<>>";
+
+    std::ostringstream os;
+    os << "<<";
+    std::size_t i = 0;
+    bool first = true;
+    while (i < hist.size()) {
+        const std::uint64_t s = hist[i].tx_seq;
+        int v1 = -1;
+        int v2 = -1;
+        while (i < hist.size() && hist[i].tx_seq == s) {
+            const int v = (hist[i].op == HistoryOp::Erase)
+                              ? 0
+                              : (hist[i].value.empty() ? 1 : static_cast<int>(hist[i].value[0]));
+            if (hist[i].key == "k1") v1 = v;
+            else if (hist[i].key == "k2") v2 = v;
+            ++i;
+        }
+        if (!first) os << ", ";
+        first = false;
+        os << "[seq |-> " << s << ", ops |-> " << ops_record(v1, v2) << "]";
+    }
+    os << ">>";
+    return os.str();
+}
+
+struct DiskSnapshotObs {
+    bool has_snap = false;
+    std::uint64_t snap_seq = 0;
+    bool log_empty = true;
+};
+
+DiskSnapshotObs observe_disk(MemFs& mem) {
+    DiskSnapshotObs obs;
+    std::vector<std::string> names;
+    if (mem.list(kDir, names).is_ok()) {
+        if (std::find(names.begin(), names.end(), "snapshot") != names.end()) {
+            Bytes snap;
+            if (mem.read_whole(std::string(kDir) + "/snapshot", snap).is_ok() &&
+                snap.size() >= Journal::kSnapshotHeaderBytes) {
+                obs.has_snap = true;
+                obs.snap_seq = get_u64(snap.data() + 8);
+            }
+        }
+    }
+    obs.log_empty = (mem.durable_size(std::string(kDir) + "/log") == 0);
+    return obs;
+}
+
 struct TraceWriter {
     std::vector<std::string> records;
 
     void push(const std::string& op, const std::string& p, bool observed, std::uint64_t mem_seq,
-              const std::string& st, const std::string& open_p, bool refused, const std::string& lock_p,
-              std::size_t watch_count, std::uint64_t seq = 0, const std::string& ops = "[k1 |-> -1, k2 |-> -1]",
+              const std::string& st, const std::string& hist, const std::string& open_p, bool refused,
+              bool failed, const std::string& lock_p, std::size_t watch_count, const DiskSnapshotObs& disk,
+              std::uint64_t seq = 0, const std::string& ops = "[k1 |-> -1, k2 |-> -1]",
               int min_maj = 1, int minor = 0, bool watch_early = false, bool torn = false) {
         std::ostringstream os;
         os << "[op |-> \"" << op << "\", "
@@ -154,10 +219,15 @@ struct TraceWriter {
            << "observed |-> " << (observed ? "TRUE" : "FALSE") << ", "
            << "memSeq |-> " << mem_seq << ", "
            << "state |-> " << st << ", "
+           << "history |-> " << hist << ", "
            << "open |-> \"" << open_p << "\", "
            << "refused |-> " << (refused ? "TRUE" : "FALSE") << ", "
+           << "failed |-> " << (failed ? "TRUE" : "FALSE") << ", "
            << "lock |-> \"" << lock_p << "\", "
            << "watches |-> " << watch_count << ", "
+           << "hasSnap |-> " << (disk.has_snap ? "TRUE" : "FALSE") << ", "
+           << "snapSeq |-> " << disk.snap_seq << ", "
+           << "logEmpty |-> " << (disk.log_empty ? "TRUE" : "FALSE") << ", "
            << "seq |-> " << seq << ", "
            << "ops |-> " << ops << ", "
            << "minMaj |-> " << min_maj << ", "
@@ -172,7 +242,7 @@ struct TraceWriter {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: %s SEED STEPS OUT.tla [--faulty-KIND]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s SEED STEPS OUT.tla [--faulty-watchbefore|--faulty-ignoremid|--faulty-nolock]\n", argv[0]);
         return 1;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
@@ -193,12 +263,10 @@ int main(int argc, char** argv) {
     std::string open_p = "none";
     std::unique_ptr<Store> store;
     const std::string empty_state = state_record(nullptr);
-    tw.push("start", "none", true, 0, empty_state, "none", false, "none", 0);
+    const DiskSnapshotObs init_disk;
+    tw.push("start", "none", true, 0, empty_state, "<<>>", "none", false, false, "none", 0, init_disk);
 
     auto open_proc = [&](const std::string& p) -> bool {
-        tw.push("lock", p, false, 0, empty_state, "none", false, p, watches_seen);
-        lock_p = p;
-
         OpenOptions opts;
         opts.max_history_entries = 10000;
         opts.auto_compact_bytes = 0;
@@ -206,32 +274,48 @@ int main(int argc, char** argv) {
             opts.fault_watch_before_sync = true;
         } else if (faulty == "ignoremid") {
             opts.journal_fault = Journal::Fault::IgnoreMidCorrupt;
+        } else if (faulty == "nolock") {
+            opts.fault_skip_lock = true;
         }
         Status s = Store::open(wfs, kDir, opts, store);
+        const bool got_lock = mem.is_locked_exclusive(kDir);
+        const DiskSnapshotObs pre_disk = observe_disk(mem);
+        if (got_lock) {
+            lock_p = p;
+            tw.push("lock", p, false, 0, empty_state, "<<>>", "none", false, false, p, watches_seen, pre_disk);
+        }
         if (!s.is_ok()) {
-            tw.push("open", p, true, 0, empty_state, "none", true, p, watches_seen);
-            tw.push("unlock", p, true, 0, empty_state, "none", true, "none", watches_seen);
-            lock_p = "none";
-            open_p = "none";
+            const std::string cur_lock = mem.is_locked_exclusive(kDir) ? p : "none";
+            tw.push("open", p, true, 0, empty_state, "<<>>", "none", true, false, cur_lock, watches_seen, observe_disk(mem));
             store.reset();
+            if (!mem.is_locked_exclusive(kDir)) {
+                lock_p = "none";
+                tw.push("unlock", p, true, 0, empty_state, "<<>>", "none", true, false, "none", watches_seen, observe_disk(mem));
+            }
+            open_p = "none";
             return false;
         }
         open_p = p;
         store->watch(WatchFilter{}, [&](const WatchBatch&) { ++watches_seen; });
-        tw.push("open", p, true, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
+        const std::string cur_lock = mem.is_locked_exclusive(kDir) ? p : "none";
+        tw.push("open", p, true, store->seq(), state_record(store.get()), history_record(store.get()),
+                open_p, false, false, cur_lock, watches_seen, observe_disk(mem));
         return true;
     };
 
     auto close_proc = [&]() {
-        if (lock_p == "none") return;
-        const std::string p = lock_p;
+        if (lock_p == "none" && open_p == "none") return;
+        const std::string p = (lock_p != "none") ? lock_p : open_p;
         if (store != nullptr) {
             (void)store->close();
             store.reset();
         }
-        lock_p = "none";
         open_p = "none";
-        tw.push("unlock", p, true, 0, empty_state, "none", false, "none", watches_seen);
+        const bool still_locked = mem.is_locked_exclusive(kDir);
+        if (!still_locked) {
+            lock_p = "none";
+            tw.push("unlock", p, true, 0, empty_state, "<<>>", "none", false, false, "none", watches_seen, observe_disk(mem));
+        }
     };
 
     bool mid_corrupt_injected = false;
@@ -239,7 +323,6 @@ int main(int argc, char** argv) {
 
     for (int iter = 0; static_cast<int>(tw.records.size() - 1) < min_steps && iter < min_steps * 4; ++iter) {
         if (mid_corrupt_injected) {
-            // Re-establish clean store state after proving mid-log corruption refusal.
             break;
         }
 
@@ -256,7 +339,7 @@ int main(int argc, char** argv) {
             close_proc();
             mem.corrupt_durable(std::string(kDir) + "/log", 33, 0x5Au);
             mid_corrupt_injected = true;
-            tw.push("midcorrupt", "none", true, 0, empty_state, "none", false, "none", watches_seen);
+            tw.push("midcorrupt", "none", true, 0, empty_state, "<<>>", "none", false, false, "none", watches_seen, observe_disk(mem));
             (void)open_proc("p1");
             continue;
         }
@@ -269,7 +352,11 @@ int main(int argc, char** argv) {
             if (v1 == 0 && v2 == 0) {
                 v1 = 1;
             }
-            const std::uint64_t next_seq = store->seq() + 1;
+            const std::uint64_t pre_seq = store->seq();
+            const std::uint64_t next_seq = pre_seq + 1;
+            const std::string pre_state = state_record(store.get());
+            const std::string pre_hist = history_record(store.get());
+            const DiskSnapshotObs pre_disk = observe_disk(mem);
             const std::string ops_s = ops_record(v1, v2);
             const bool do_torn_crash = (choice < 8) && faulty.empty();
             const bool do_sync_fail = (!do_torn_crash && choice >= 8 && choice < 13 && faulty.empty());
@@ -286,10 +373,14 @@ int main(int argc, char** argv) {
                 wfs.on_sync_fail = [&]() {};
             }
 
-            // Record begin before sync
-            const bool watch_early = (faulty == "watchbefore");
-            tw.push("begin", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                    watches_seen, next_seq, ops_s, 1, 0, watch_early);
+            const std::size_t watches_before = watches_seen;
+            bool watch_before_sync = false;
+            wfs.on_after_append_ = [&]() {
+                if (watches_seen > watches_before) watch_before_sync = true;
+            };
+            wfs.on_before_sync_ = [&]() {
+                if (watches_seen > watches_before) watch_before_sync = true;
+            };
 
             auto tx = store->begin();
             if (v1 == 0) (void)tx->erase("t", "k1");
@@ -298,26 +389,41 @@ int main(int argc, char** argv) {
             else (void)tx->put("t", "k2", {static_cast<std::uint8_t>(v2)});
 
             Status cs = tx->commit();
+            wfs.on_after_append_ = nullptr;
+            wfs.on_before_sync_ = nullptr;
             wfs.clear_crash();
             mem.clear_faults();
 
+            if (wfs.crashed_this_op() && watches_seen > watches_before) {
+                watch_before_sync = true;
+            }
+            const std::size_t watches_after_begin = watch_before_sync ? watches_seen : watches_before;
+            tw.push("begin", open_p, false, pre_seq, pre_state, pre_hist, open_p, false, false, lock_p,
+                    watches_after_begin, pre_disk, next_seq, ops_s, 1, 0, watch_before_sync);
+
             if (wfs.crashed_this_op()) {
                 wfs.reset_crashed();
-                // Abandon Store without normal close/release (OS crash dropped lock & memory)
                 store->abandon_lock_for_test();
                 store.reset();
                 lock_p = "none";
                 open_p = "none";
-                tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen,
+                tw.push("crash", "none", true, 0, empty_state, "<<>>", "none", false, false,
+                        mem.is_locked_exclusive(kDir) ? lock_p : "none", watches_seen, observe_disk(mem),
                         0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, true);
             } else if (!cs.is_ok()) {
-                // SyncFail: store failed in-memory, log trimmed to durable bytes
-                tw.push("syncfail", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                        watches_seen);
+                // Probe real Store to verify failed_ prevents subsequent commits.
+                auto probe_tx = store->begin();
+                Status ps = probe_tx->put("t", "k1", {1});
+                Status pcs = ps.is_ok() ? probe_tx->commit() : ps;
+                const bool store_failed = (pcs.code() == Status::Code::Failed);
+                const std::string cur_lock = mem.is_locked_exclusive(kDir) ? lock_p : "none";
+                tw.push("syncfail", open_p, true, store->seq(), state_record(store.get()), history_record(store.get()),
+                        open_p, false, store_failed, cur_lock, watches_seen, observe_disk(mem));
                 close_proc();
             } else {
-                tw.push("sync", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                        watches_seen);
+                const std::string cur_lock = mem.is_locked_exclusive(kDir) ? lock_p : "none";
+                tw.push("sync", open_p, true, store->seq(), state_record(store.get()), history_record(store.get()),
+                        open_p, false, false, cur_lock, watches_seen, observe_disk(mem));
                 did_compact_this_round = false;
             }
         } else if (choice < 72 && store->seq() > 0 && !did_compact_this_round && store->log_bytes() > 0 &&
@@ -328,38 +434,64 @@ int main(int argc, char** argv) {
                 plan.keep_dir_ops = {true, true}; // snapshot renamed, log still old
                 wfs.arm_crash(2, plan);
             }
-            bool wrote_snap = false;
-            bool renamed_snap = false;
+            bool saw_write_snap = false;
+            bool saw_rename_snap = false;
+            bool saw_swap_log = false;
+            wfs.on_write_new_ = [&](const std::string& path) {
+                if (name_of(path) == "snapshot.tmp") {
+                    saw_write_snap = true;
+                }
+            };
             wfs.on_rename_ = [&](const std::string& from, const std::string& to) {
                 if (name_of(from) == "snapshot.tmp" && name_of(to) == "snapshot") {
-                    wrote_snap = true;
-                    renamed_snap = true;
+                    saw_rename_snap = true;
+                }
+                if (name_of(from) == "log.new" && name_of(to) == "log") {
+                    saw_swap_log = true;
                 }
             };
             Status cs = store->compact();
+            wfs.on_write_new_ = nullptr;
             wfs.on_rename_ = nullptr;
             wfs.clear_crash();
             mem.clear_faults();
 
+            const std::uint64_t cseq = store->seq();
+            const std::string cst = state_record(store.get());
+            const std::string chist = history_record(store.get());
+            const std::string cur_lock = mem.is_locked_exclusive(kDir) ? lock_p : "none";
+            const DiskSnapshotObs disk_now = observe_disk(mem);
+
             if (wfs.crashed_this_op()) {
                 wfs.reset_crashed();
-                tw.push("compact_write", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
-                tw.push("compact_rename", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
+                if (saw_write_snap) {
+                    tw.push("compact_write", open_p, false, cseq, cst, chist, open_p, false, false, cur_lock, watches_seen, disk_now);
+                }
+                if (saw_rename_snap) {
+                    tw.push("compact_rename", open_p, false, cseq, cst, chist, open_p, false, false, cur_lock, watches_seen, disk_now);
+                }
+                if (saw_swap_log) {
+                    tw.push("compact_swap", open_p, false, cseq, cst, chist, open_p, false, false, cur_lock, watches_seen, disk_now);
+                }
                 store->abandon_lock_for_test();
                 store.reset();
                 lock_p = "none";
                 open_p = "none";
-                tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen);
+                tw.push("crash", "none", true, 0, empty_state, "<<>>", "none", false, false,
+                        mem.is_locked_exclusive(kDir) ? lock_p : "none", watches_seen, observe_disk(mem));
             } else if (cs.is_ok()) {
-                (void)wrote_snap;
-                (void)renamed_snap;
-                tw.push("compact_write", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
-                tw.push("compact_rename", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
-                tw.push("compact_swap", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
+                if (saw_write_snap) {
+                    tw.push("compact_write", open_p, false, cseq, cst, chist, open_p, false, false, cur_lock, watches_seen, disk_now);
+                }
+                if (saw_rename_snap) {
+                    tw.push("compact_rename", open_p, false, cseq, cst, chist, open_p, false, false, cur_lock, watches_seen, disk_now);
+                }
+                if (saw_swap_log) {
+                    tw.push("compact_swap", open_p, true, cseq, cst, chist, open_p, false, false, cur_lock, watches_seen, disk_now);
+                }
                 did_compact_this_round = true;
             }
         } else {
-            // Clean close / process switch or clean crash
             if (rng.below(2) == 0) {
                 close_proc();
             } else {
@@ -368,12 +500,12 @@ int main(int argc, char** argv) {
                 mem.clean_reboot();
                 lock_p = "none";
                 open_p = "none";
-                tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen);
+                tw.push("crash", "none", true, 0, empty_state, "<<>>", "none", false, false,
+                        mem.is_locked_exclusive(kDir) ? lock_p : "none", watches_seen, observe_disk(mem));
             }
         }
     }
 
-    // Write AppStoreTraceData.tla
     std::FILE* f = std::fopen(out_path.c_str(), "wb");
     if (f == nullptr) {
         std::fprintf(stderr, "cannot write %s\n", out_path.c_str());
