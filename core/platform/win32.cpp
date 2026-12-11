@@ -63,6 +63,7 @@ bool has_nul(const std::string& s) { return s.find('\0') != std::string::npos; }
 bool widen(const std::string& s, std::wstring& out) {
     out.clear();
     if (s.empty()) return true;
+    if (s.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) return false;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
     if (n <= 0) return false;
     out.resize(static_cast<std::size_t>(n));
@@ -70,7 +71,7 @@ bool widen(const std::string& s, std::wstring& out) {
 }
 
 std::string narrow(const std::wstring& s) {
-    if (s.empty()) return std::string();
+    if (s.empty() || s.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) return std::string();
     int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
     std::string out(static_cast<std::size_t>(n > 0 ? n : 0), '\0');
     if (n > 0) WideCharToMultiByte(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0], n, nullptr, nullptr);
@@ -492,11 +493,17 @@ Status file_size(const std::string& path, std::uint64_t& size_out) {
 namespace internal {
 Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std::uint64_t fail_after_chunks) {
     const std::string call = "preallocate_file " + path;
+    if (bytes > static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())) {
+        return refuse(Code::too_long, 0, call + ": size exceeds file offset limit");
+    }
     auto open_reg = [&](const std::string& p, DWORD acc, DWORD disp, LPSECURITY_ATTRIBUTES sa, Handle& out_h, std::wstring& wp) -> Status {
         if (Status s = file_path(call, p, wp); !s.ok()) return s;
-        if (is_directory(wp)) return refuse(Code::invalid, 0, call + ": a directory");
-        out_h = Handle(as_native(CreateFileW(wp.c_str(), acc, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, disp, FILE_ATTRIBUTE_NORMAL, nullptr)));
-        return out_h.valid() ? Status{} : from_last(call);
+        if (is_directory(wp) || is_reparse(wp)) return refuse(Code::invalid, 0, call + ": unsafe target");
+        out_h = Handle(as_native(CreateFileW(wp.c_str(), acc, FILE_SHARE_READ | FILE_SHARE_WRITE, sa, disp,
+                                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+        if (!out_h.valid()) return from_last(call);
+        if (!is_regular_non_reparse(as_handle(out_h.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
+        return Status{};
     };
     OwnerOnly owner;
     if (owner.get() == nullptr) return from_last(call + ": owner security");
@@ -543,10 +550,11 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
     const std::string call = "overwrite_file_inplace " + path;
     std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
-    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe target");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
     if (!file.valid()) return from_last(call);
+    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     LARGE_INTEGER cur{};
     if (!GetFileSizeEx(as_handle(file.get()), &cur)) return from_last(call + ": GetFileSizeEx");
     if (static_cast<std::uint64_t>(size) > static_cast<std::uint64_t>(cur.QuadPart)) {
@@ -570,11 +578,15 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path;
+    if (size > static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())) {
+        return refuse(Code::too_long, 0, call + ": size exceeds file offset limit");
+    }
     std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
-    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe target");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
     if (!file.valid()) return from_last(call);
+    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     LARGE_INTEGER pos{};
     pos.QuadPart = static_cast<LONGLONG>(size);
     if (!SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN) || !SetEndOfFile(as_handle(file.get()))) {
@@ -608,7 +620,13 @@ Status random_bytes(void* dst, std::size_t count) {
         return r;
     }();
     if (fn == nullptr) return refuse(Code::os, 0, "random_bytes: SystemFunction036 unavailable");
-    if (!fn(dst, static_cast<ULONG>(count))) return refuse(Code::os, 0, "random_bytes: RtlGenRandom failed");
+    auto* out = static_cast<unsigned char*>(dst);
+    std::size_t done = 0;
+    while (done < count) {
+        const ULONG chunk = static_cast<ULONG>(std::min<std::size_t>(count - done, 1u << 30));
+        if (!fn(out + done, chunk)) return refuse(Code::os, 0, "random_bytes: RtlGenRandom failed");
+        done += chunk;
+    }
     return Status{};
 }
 
@@ -817,6 +835,9 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         limits.ProcessMemoryLimit = static_cast<SIZE_T>(options.limits.max_memory_bytes);
     }
     if (options.limits.max_processes > 0) {
+        if (options.limits.max_processes > std::numeric_limits<DWORD>::max()) {
+            return refuse(Code::invalid, 0, call + ": max_processes overflows DWORD");
+        }
         limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
         limits.BasicLimitInformation.ActiveProcessLimit = static_cast<DWORD>(options.limits.max_processes);
     }
@@ -944,7 +965,7 @@ Status self_path(std::string& out) {
     }
 }
 
-bool is_lifeline_handle(native_handle h) { return h != invalid_handle && GetFileType(as_handle(h)) == FILE_TYPE_PIPE; }
+bool is_lifeline_handle(native_handle h) { return h != invalid_handle && h != 0 && GetFileType(as_handle(h)) == FILE_TYPE_PIPE; }
 
 native_handle standard_handle(int which) {
     static const DWORD ids[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
@@ -1213,7 +1234,8 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
 
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got) {
     got = 0;
-    if (capacity == 0) return Status{};
+    if (!connection.valid()) return refuse(Code::closed, 0, "read: closed");
+    if (capacity == 0 || data == nullptr) return refuse(Code::invalid, 0, "read: invalid buffer");
     HANDLE h = as_handle(connection.get());
     DWORD n = 0;
     DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(capacity, 1u << 30));
@@ -1332,6 +1354,7 @@ Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, U
 // Pull-model [C-02] safe handle transfer: sender stages a non-inheritable duplicate owned by its channel until
 // consumed (intra-process take_staged / cross-process DUPLICATE_CLOSE_SOURCE + ACK) or channel close/disconnect.
 Status send_handle(const Handle& connection, native_handle handle) {
+    if (!connection.valid()) return refuse(Code::closed, 0, "send_handle: closed");
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) return refuse(Code::invalid, 0, "send_handle: not an open handle");
     HANDLE pipe = as_handle(connection.get()); Handle peer_proc; ULONG peer = 0;
