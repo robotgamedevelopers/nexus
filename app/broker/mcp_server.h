@@ -71,7 +71,8 @@ private:
         std::set<std::string> seen;
     };
 
-    bool claim_request_id(const std::string& session_id, const std::string& id_key);
+    bool claim_request_id(const std::string& window_key, const std::string& id_key);
+    void reset_request_id_window(const std::string& window_key);
     std::string make_error_response(const JsonValue* id, int code, const std::string& message) const;
     std::string make_tool_response(const JsonValue* id, const std::string& tool_name, const BrokerInfraResult& res,
                                    const CallerContext& caller, std::uint64_t start_ms);
