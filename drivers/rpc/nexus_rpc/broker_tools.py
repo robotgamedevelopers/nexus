@@ -8,6 +8,7 @@ local file but a release's files from the AI's home, copied first. Each call is 
 (git_grant.log)."""
 from . import served
 import asyncio
+import functools
 import ipaddress
 import json
 import os
@@ -444,6 +445,7 @@ def scan_gh_args(args, cmd, sub):
             raise ValueError(f"Name targets by number, ref or owner/name, not URL {pos!r}.")
         if (cmd, sub) == ("repo", "view") and _repository(pos) is None:
             raise ValueError("gh repo view: name the repository as owner/name.")
+    return repos
 
 
 def gh_argv(args, gh=None, *, home=None, cwd=None):
@@ -466,6 +468,121 @@ def gh_argv(args, gh=None, *, home=None, cwd=None):
     if args[0] == "release" and args[1] in ("create", "upload"):
         args = release_assets(args, home, cwd)
     return [gh or shutil.which("gh") or "/opt/homebrew/bin/gh", *args]
+
+
+# What an AI other than the admin may do with gh (owner, 2026-12-11: "No other AIs should be able to get root."): gh runs
+# on the person's GitHub login, and a workflow file it writes, or a run it starts, runs on the self-hosted runners,
+# some of which run as the person (sudo). So for such an AI: no workflow is started, enabled, disabled or rerun; no
+# write under .github/ and no git data written through the API (its pushes go through its own git grant); no GraphQL
+# mutation; and every other write names its repository (--repo OWNER/NAME, or the API path) and holds that
+# repository's grant, the line `<ai> github.repo.<owner>.<name>` in the server's tool-grants. Reads stay as they are.
+# Until each AI has a GitHub identity of its own (roadmap ai-github-own-login) this is the guard.
+GH_READS = ({("pr", s) for s in ("checks", "diff", "list", "status", "view")}
+            | {("issue", s) for s in ("list", "status", "view")} | {("run", s) for s in ("list", "view", "watch")}
+            | {("workflow", s) for s in ("list", "view")} | {("repo", s) for s in GH_SUBCOMMANDS["repo"]}
+            | {("release", s) for s in ("list", "verify", "view")} | {("search", s) for s in GH_SUBCOMMANDS["search"]}
+            | {("label", "list"), ("cache", "list"), ("status", None)})
+GH_ADMIN_ONLY = {("workflow", "run"), ("workflow", "enable"), ("workflow", "disable"), ("run", "rerun"),
+                 ("issue", "transfer"), ("label", "clone")}
+API_ADMIN_ONLY = re.compile(REPO + r"/(actions/(runs/\d+/(rerun|rerun-failed-jobs)|jobs/\d+/rerun|workflows/[^/]+/"
+                            r"dispatches)|git/.*|contents/\.github(/.*)?)", re.IGNORECASE)
+GRANT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
+
+
+def tool_granted(server, principal, capability):
+    """Whether the operator's <server>/tool-grants holds the line `<principal> <capability>`, read as
+    tools/capabilities Granted reads it: a regular file of this login's alone (0600, one link), every line two names."""
+    if not server or not GRANT.fullmatch(principal or "") or not GRANT.fullmatch(capability):
+        return False
+    try:
+        fd = os.open(os.path.join(server, "tool-grants"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.geteuid()
+                or info.st_nlink != 1):
+            return False
+        raw = f.read(65537)
+    if len(raw) > 65536:
+        return False
+    allow = False
+    for line in raw.decode(errors="replace").split("\n"):
+        row = line.strip()
+        if not row or row.startswith("#"):
+            continue
+        fields = row.split()
+        if len(fields) != 2 or not all(GRANT.fullmatch(x) for x in fields):
+            return False
+        allow |= fields[0] == principal and fields[1] == capability
+    return allow
+
+
+def capability_refusal(server, principal, capability):
+    """tools/capabilities Refusal's words, for a capability a broker call needs."""
+    line = f"{principal} {capability}"
+    return (f"requires the {capability} capability, which {principal} does not hold; the person, or the AI marked "
+            f"admin in ais.json, grants it by adding the line {line!r} to {os.path.join(server or '<server-dir>', 'tool-grants')}; "
+            f"ask for it with nexus_bus_send to the admin AI, or ask the person in your tab, naming {capability} and "
+            "what you need it for")
+
+
+def server_dir(registry):
+    """The server's directory from the call's vault binding ([helper, <server>/vault/<ai>/<account>, ...]), or None."""
+    if not registry or len(registry) < 2:
+        return None
+    slot = Path(registry[1])
+    return str(slot.parents[2]) if len(slot.parents) > 2 and slot.parent.parent.name == "vault" else None
+
+
+def _graphql_query(args):
+    for i, arg in enumerate(args):
+        value = None
+        if arg in ("-f", "--raw-field") and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith("--raw-field="):
+            value = arg[len("--raw-field="):]
+        elif arg.startswith("-f") and len(arg) > 2:
+            value = arg[2:]
+        if value is not None and value.startswith("query="):
+            return value[len("query="):]
+    return ""
+
+
+def github_repo_capability(repo):
+    owner, _, name = repo.partition("/")
+    return f"github.repo.{owner}.{name}"
+
+
+def gh_for_ai(args, ai, server):
+    """ValueError when an AI other than the admin may not make this gh call (args gh_argv accepted)."""
+    cmd = args[0]
+    sub = None if GH_SUBCOMMANDS[cmd] is None else args[1]
+    if (cmd, sub) in GH_ADMIN_ONLY:
+        raise ValueError(f"gh {cmd} {sub} is the admin's alone: a workflow run, or a change to which run, starts code "
+                         "on the self-hosted runners as the person's login.")
+    repos = scan_gh_args(args, cmd, sub)
+    if cmd == "api":
+        method, path = api_args(args[1:]).split(" ", 1)
+        if path == "graphql":
+            if graphql_mutations(_graphql_query(args[1:])):
+                raise ValueError("A GraphQL mutation is the admin's alone; use gh's own commands, which name the "
+                                 "repository.")
+            return
+        if method in ("GET", "HEAD"):
+            return
+        if API_ADMIN_ONLY.fullmatch(path):
+            raise ValueError(f"gh api: {method} {path} is the admin's alone: a workflow run, a file under .github/ or "
+                             "git data through the API reaches the self-hosted runners; push through your own git.")
+        repos = ["/".join(path.split("/")[1:3])]
+    elif (cmd, sub) in GH_READS:
+        return
+    if len(set(repos)) != 1:
+        raise ValueError(f"gh {' '.join(args[:1] if sub is None else args[:2])}: name the repository with --repo "
+                         "OWNER/NAME: a change is made only in a repository granted to you.")
+    capability = github_repo_capability(repos[0])
+    if not GRANT.fullmatch(capability) or not tool_granted(server, ai, capability):
+        raise ValueError(f"gh in {repos[0]} " + capability_refusal(server, ai, capability) + ".")
 
 
 def fd_path(fd):
@@ -793,6 +910,89 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
     raise ValueError("The action is run, wait, copy_to or copy_from.")
 
 
+# nexus_ssh for an AI other than the admin (owner, 2026-12-11: "No other AIs should be able to get root."): it reaches
+# the machine as the AI's own login there, with the AI's own key, never the person's ssh config, keys, agent or
+# ControlMaster sockets (each of which logs in as a login with sudo). The ai-logins play (Linux) and ai-users-macos
+# (Macs) make each AI a login of its name, holding its own public key and no sudo; its private key is ID_<NAME> in the
+# server login's store, seat nexus-server, which the vault helper (nexus-secrets ai-ssh) reads into a file of its own
+# for the one client call and removes. The call goes to the machine's address from the registry with no ssh config
+# (-F /dev/null), as the AI's user, and nothing else: a machine where the AI has no login refuses it, and there is no
+# fallback. The client is nova-fleet openssh's (/usr/local/bin) where it is, else the system's.
+LOGIN = re.compile(r"[a-z][a-z0-9]{0,31}")
+OWN_FORCED = ("stricthostkeychecking", "controlpath", "controlmaster", "identityagent", "identitiesonly", "user")
+
+
+def own_options(ai):
+    return ["-F", "/dev/null", f"-oUser={ai}", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oControlPath=none",
+            "-oControlMaster=no", "-oStrictHostKeyChecking=yes"]
+
+
+def own_client(program, exists=lambda p: os.access(p, os.X_OK)):
+    """The client the AI's own call runs: nova-fleet openssh's link when the machine has it, else the system's."""
+    local = f"/usr/local/bin/{program}"
+    return local if exists(local) else f"/usr/bin/{program}"
+
+
+def fleet_address(host, machines):
+    """The registry's address for the machine `host` names (its name, <name>.<tailnet>.ts.net, or its address)."""
+    low = host.lower().rstrip(".")
+    for name, address in machines:
+        name_low = name.lower().rstrip(".")
+        if low in (name_low, address.lower().rstrip(".")) or re.fullmatch(re.escape(name_low) + r"\.[^.]+\.ts\.net", low):
+            return address or host
+    return host
+
+
+def own_argv(argv, ai, host, address, helper, *, client=own_client):
+    """ssh_argv's ssh or scp argv as the AI's own call through the vault helper: [helper, ai-ssh, ai, --, client,
+    -F /dev/null, -oUser=<ai>, ...]. The destination is the registry's address."""
+    if not LOGIN.fullmatch(ai or ""):
+        raise ValueError(f"nexus_ssh runs as your own login on the machine, and {ai!r} is no login name.")
+    if not helper:
+        raise ValueError("nexus_ssh needs this conversation's vault binding to reach your own key; none is bound.")
+    program = posixpath.basename(argv[0])
+    if program not in ("ssh", "scp") or "--" not in argv:
+        raise ValueError("nexus_ssh: no client call to make.")
+    end = argv.index("--")
+    options = [o for o in argv[1:end]
+               if not (o.startswith("-o") and o[2:].split("=", 1)[0].lower() in OWN_FORCED)]
+    dest = argv[end + 1:]
+    if program == "ssh":
+        dest = [address, *dest[1:]] if dest and dest[0] == host else dest
+    else:
+        dest = [address + d[len(host):] if d.startswith(host + ":") else d for d in dest]
+    return [helper, "ai-ssh", ai, "--", client(program), *own_options(ai), *options,
+            "--", *dest]
+
+
+def own_mkdir_argv(argv, remote):
+    """For an own scp argv (own_argv), the own ssh argv that makes its remote folder, or None."""
+    folder = remote_folder(remote)
+    if folder is None:
+        return None
+    prefix, inner = argv[:4], argv[4:]
+    end = inner.index("--")
+    options = [o for o in inner[1:end] if o != "-q"]
+    address = inner[-1].split(":", 1)[0]
+    return [*prefix, own_client("ssh"), *options, "--", address, f"mkdir -p -- {shlex.quote(folder)}"]
+
+
+def own_failure(output, ai, host):
+    """What an AI's own client call's failure means, in words, or None: no login there, a client that cannot read the
+    key, or the helper's refusal."""
+    if output.startswith(b"nexus-ai-ssh:"):
+        return output.decode(errors="replace").strip()
+    if b"unknown or unsupported key type" in output or b"invalid format" in output:
+        return (f"nexus_ssh could not use your own key: this machine's ssh client ({own_client('ssh')}) cannot read "
+                "its type. The operator installs a client that can (nova-fleet openssh's, at /usr/local/bin/ssh). "
+                "nexus_ssh never falls back to the person's keys.")
+    if b"Permission denied (publickey" in output:
+        return (f"{host} has no login for {ai} that takes your own key: nexus_ssh reaches a machine only as your own "
+                "login (the ai-logins and ai-users-macos plays make one on each fleet machine), never as the person's "
+                "or the fleet's login.")
+    return None
+
+
 # A run on a fleet machine is a job there (models/SshJob.tla): the command runs detached from the ssh connection, under
 # nohup in a session of its own (setsid, or perl's on a Mac), its output and then its exit code written into
 # ~/.nexus-jobs/<job>/ on the machine. So a call that ends, whatever ends it (its own timeoutSeconds, the harness's
@@ -1069,8 +1269,9 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
                 await proc.wait()
 
 
-async def ssh_checked(arguments, home, cwd, registry, tmp=()):
-    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
+async def ssh_checked(arguments, home, cwd, registry, tmp=(), *, own=None):
+    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop. With `own`
+    (the AI's name, for every AI but the admin) the call is the AI's own login with its own key (own_argv)."""
     machines = await asyncio.to_thread(fleet_machines, registry)
     host = arguments.get("host")
     # The registered server machine can run an approved fleet process itself.
@@ -1086,7 +1287,11 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
             verb, job, seconds, command = job_call(arguments)
             script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
             return ["/bin/sh", "-c", script], None
-    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
+    argv, finish = await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine,
+                                           tmp=tmp)
+    if own is not None:
+        argv = own_argv(argv, own, host, fleet_address(host, machines), registry[0] if registry else None)
+    return argv, finish
 
 
 def _clean_preview(text):
@@ -1197,13 +1402,13 @@ async def sweep_ssh_jobs(ledger, ended):
     return held
 
 
-async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
+async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=None, admin=False):
     """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
     None when the machine was not reached. A wait of no seconds, through the same path as the AI's own."""
     meta = {}
     try:
         await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
-                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta)
+                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta, admin=admin)
     except Exception:
         return None
     state = meta.get("job_state")
@@ -1257,11 +1462,16 @@ async def _run_preemptable(runner_coro, preempt):
             await asyncio.gather(waiter, return_exceptions=True)
 
 
-async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-                ledger=None, ssh_jobs=None, meta_out=None, preempt=None):
+async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=None, job=new_job,
+                ledger=None, ssh_jobs=None, meta_out=None, preempt=None, admin=False):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
-    from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
+    from or land in besides its home. `job` names a new run's job (tests give a fixed one). `admin` is the server's
+    admin mark for the AI (the driver's, never the AI's word): without it, nexus_ssh is the AI's own login with its own
+    key (own_argv) and nexus_github keeps to gh_for_ai."""
+    own = None if admin else ai
+    if ssh is None:
+        ssh = functools.partial(ssh_checked, own=own)
     arguments = arguments if isinstance(arguments, dict) else {}
     unknown = sorted(set(arguments) - set(SCHEMAS[name]["properties"]))
     if unknown:
@@ -1286,6 +1496,8 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
             finish = None
             if name == GITHUB:
                 argv = gh_argv(arguments.get("args"), home=home, cwd=cwd)
+                if not admin:
+                    gh_for_ai(arguments["args"], ai, server_dir(registry))
                 target, command = "github.com", gh_operation(arguments["args"])
             else:
                 if not home:
@@ -1312,6 +1524,10 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                     await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, False)
                     return result
                 code, output, truncated = outcome
+                why = own_failure(output, ai, target) if own is not None and code else None
+                if why:
+                    log(ai, name, target, command, "refused")
+                    return refused(why)
                 lines = output.split(b"\n")
                 head_line = next((line for line in lines[:8] if line.startswith((
                     b"nexus-job-exit ", b"nexus-job-running ", b"nexus-job-unknown ", b"nexus-job-refused "))), None)
@@ -1333,7 +1549,10 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 log(ai, name, target, command, "interrupted")
                 return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
             code, output, truncated = outcome
-            mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
+            mkdir = None
+            if name == SSH and command == "copy_to":
+                mkdir = (own_mkdir_argv(argv, arguments["remote"]) if argv[1:2] == ["ai-ssh"]
+                         else mkdir_argv(target, arguments["remote"]))
             if code and mkdir and no_folder(output):
                 # The remote folder is not there yet: make it, then copy once more.
                 outcome2, preempted = await _run_preemptable(runner(mkdir, cwd, timeout=seconds), preempt)
@@ -1350,6 +1569,10 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                     log(ai, name, target, command, "interrupted")
                     return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
                 code, output, truncated = outcome3
+            why = own_failure(output, ai, target) if name == SSH and own is not None and code else None
+            if why:
+                log(ai, name, target, command, "refused")
+                return refused(why)
             if code is None:
                 log(ai, name, target, command, "timeout")
                 return refused(timed_out_words(f"{name} {command}", seconds))
@@ -1366,10 +1589,10 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
     return text(code, output, truncated)
 
 
-async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-               ledger=None, ssh_jobs=None, preempt=None):
+async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=None, job=new_job,
+               ledger=None, ssh_jobs=None, preempt=None, admin=False):
     return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
-                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
+                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt, admin=admin)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -107,5 +108,39 @@ func TestAISSHKeyForms(t *testing.T) {
 	}
 	if !slices.Contains(aiSSHClients, "/usr/bin/scp") {
 		t.Error("scp is a client")
+	}
+}
+
+// The broker's own client calls (tests/driver/ai_ssh_cases.json, made by broker_tools.own_argv) are what ai-ssh takes.
+func TestAISSHTakesTheBrokersCalls(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "driver", "ai_ssh_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range cases {
+		if name == "note" {
+			continue
+		}
+		var one struct {
+			AI   string   `json:"ai"`
+			Argv []string `json:"argv"`
+		}
+		if err := json.Unmarshal(c, &one); err != nil {
+			t.Fatal(err)
+		}
+		if one.Argv[1] != "ai-ssh" || one.Argv[2] != one.AI || one.Argv[3] != "--" {
+			t.Fatalf("%s: %v", name, one.Argv)
+		}
+		ran := false
+		h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return testAIKey, nil },
+			run: func([]string, []string) (int, error) { ran = true; return 0, nil }}
+		var stderr bytes.Buffer
+		if code := aiSSH(h, one.Argv[2:], &stderr); code != 0 || !ran {
+			t.Errorf("%s: exit %d %q", name, code, stderr.String())
+		}
 	}
 }

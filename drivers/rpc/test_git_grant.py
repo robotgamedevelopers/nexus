@@ -814,7 +814,7 @@ class Broker(unittest.TestCase):
 
         with mock.patch("sys.stderr"):
             result = asyncio.run(broker_tools.call("nexus_github", {"args": ["release", "upload", "v1", "app.tar"]},
-                                                   ai="stella", home=str(home), runner=runner))
+                                                   ai="stella", home=str(home), runner=runner, admin=True))
         self.assertFalse(result["isError"])
         self.assertEqual(seen, [("tar", True)])
 
@@ -1076,7 +1076,8 @@ class Broker(unittest.TestCase):
                  ("nexus_ssh", {"action": "run", "host": "SECRET7", "command": "echo x"})]
         with mock.patch("sys.stderr") as stderr:
             for name, arguments in calls:
-                asyncio.run(broker_tools.call(name, arguments, ai="stella", home=str(home), runner=runner, ssh=ssh))
+                asyncio.run(broker_tools.call(name, arguments, ai="stella", home=str(home), runner=runner, ssh=ssh,
+                                              admin=True))
         lines = "".join(c.args[0] for c in stderr.write.call_args_list)
         self.assertNotIn("SECRET", lines)
         for line in ("tool=nexus_github target=github.com command=api POST repos/o/r/issues/1/comments result=exit 0",
@@ -1597,6 +1598,168 @@ class GrantDirectory(unittest.TestCase):
         stable.chmod(0o755)
         directory, _, _ = self.open(GitGrant(ai="emma", base=str(self.base)))
         self.assertNotEqual(directory, stable)
+
+
+class AIsOwn(unittest.TestCase):
+    """nexus_ssh and nexus_github for an AI other than the admin (owner, 2026-12-11: "No other AIs should be able to get
+    root."): ssh as the AI's own login with its own key through nexus-secrets ai-ssh, never the person's ssh setup; gh
+    with no workflow started, nothing under .github/, and writes only in a granted repository."""
+
+    CASES = json.loads((Path(__file__).resolve().parents[2] / "tests/driver/ai_ssh_cases.json").read_text())
+
+    def server(self, grants="", mode=0o600):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        (root / "vault" / "stella").mkdir(parents=True)
+        if grants is not None:
+            (root / "tool-grants").write_text(grants)
+            os.chmod(root / "tool-grants", mode)
+        return root, ("/srv/bin/nexus-secrets", str(root / "vault" / "stella" / "work"))
+
+    def test_the_ais_own_client_call_is_the_cases(self):
+        run, copy = self.CASES["run"], self.CASES["copy"]
+        system = lambda path: False
+        argv = broker_tools.own_argv(
+            ["/usr/bin/ssh", *broker_tools.SSH_OPTIONS, "--", run["host"], "uptime"], run["ai"], run["host"],
+            run["address"], run["helper"], client=lambda p: broker_tools.own_client(p, system))
+        self.assertEqual(argv, run["argv"])
+        argv = broker_tools.own_argv(
+            ["/usr/bin/scp", "-q", *broker_tools.SSH_OPTIONS, "--", "/tmp/call/f.txt", f"{copy['host']}:out/f.txt"],
+            copy["ai"], copy["host"], copy["address"], copy["helper"], client=lambda p: broker_tools.own_client(p, system))
+        self.assertEqual(argv, copy["argv"])
+        mkdir = broker_tools.own_mkdir_argv(argv, "out/f.txt")
+        self.assertEqual(mkdir[:4], argv[:4])
+        self.assertEqual(mkdir[-3:], ["--", copy["address"], "mkdir -p -- out"])
+        self.assertNotIn("-q", mkdir)
+
+    def test_the_ais_own_call_never_carries_the_persons_settings(self):
+        argv = broker_tools.own_argv(
+            ["/usr/bin/ssh", *broker_tools.SSH_OPTIONS, "-T", "-oStrictHostKeyChecking=no", "-oControlPath=/x",
+             "--", "hetzner2", "x"], "stella", "hetzner2", "hetzner2.t.ts.net", "/h")
+        self.assertEqual(argv[5:8], ["-F", "/dev/null", "-oUser=stella"])
+        self.assertNotIn("-oStrictHostKeyChecking=no", argv)
+        self.assertNotIn("-oControlPath=/x", argv)
+        self.assertEqual(argv.count("-oControlPath=none"), 1)
+        for bad in ("Stella", "glenn-x", "", "../a"):
+            with self.assertRaises(ValueError, msg=bad):
+                broker_tools.own_argv(["/usr/bin/ssh", "--", "h", "x"], bad, "h", "h", "/h")
+        with self.assertRaises(ValueError):
+            broker_tools.own_argv(["/usr/bin/ssh", "--", "h", "x"], "stella", "h", "h", None)
+
+    def test_ssh_for_an_ai_is_its_own_login_and_for_the_admin_as_before(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        machines = [("hetzner2", "hetzner2.t.ts.net"), ("studio", "studio.t.ts.net")]
+        arguments = {"action": "run", "host": "hetzner2", "command": "uptime", "job": JOB}
+        with mock.patch.object(broker_tools, "fleet_machines", lambda registry: machines), \
+                mock.patch.object(broker_tools, "this_machine", lambda host: False):
+            own, _ = asyncio.run(broker_tools.ssh_checked(arguments, str(root), str(root), ("/h", "/s/vault/a/b"),
+                                                          own="stella"))
+            admin, _ = asyncio.run(broker_tools.ssh_checked(arguments, str(root), str(root), ("/h", "/s/vault/a/b")))
+        self.assertEqual(own[:4], ["/h", "ai-ssh", "stella", "--"])
+        self.assertEqual(own[own.index("--", 5) + 1], "hetzner2.t.ts.net")
+        self.assertEqual(admin[0], "/usr/bin/ssh")
+        self.assertNotIn("-F", admin)
+
+    def test_an_ais_ssh_refusals_are_said_and_never_fall_back(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, root)
+        machines = [("hetzner2", "hetzner2.t.ts.net")]
+        for output, words in ((b"stella@h: Permission denied (publickey).\n", "has no login for stella"),
+                              (b'Load key "/k": unknown or unsupported key type\nPermission denied (publickey).',
+                               "cannot read its type"),
+                              (b"nexus-ai-ssh: stella has no key of its own\n", "has no key of its own")):
+            seen = []
+
+            async def runner(argv, cwd, timeout=None, stdin=None, output=output):
+                seen.append(argv)
+                return 255, output, False
+
+            with mock.patch("sys.stderr"), mock.patch.object(broker_tools, "fleet_machines", lambda r: machines), \
+                    mock.patch.object(broker_tools, "this_machine", lambda host: False):
+                result = asyncio.run(broker_tools.call("nexus_ssh", {"action": "run", "host": "hetzner2",
+                                                                     "command": "id"}, ai="stella", home=str(root),
+                                                       registry=("/h", "/s/vault/stella/w"), runner=runner,
+                                                       job=lambda: JOB))
+            self.assertTrue(result["isError"])
+            self.assertIn(words, result["content"][0]["text"])
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0][1], "ai-ssh")
+
+    def test_gh_for_an_ai_starts_no_workflow_and_writes_only_where_granted(self):
+        root, registry = self.server("stella github.repo.robotgamedevelopers.inky\n")
+        server = str(root)
+        allowed = [["pr", "list", "--repo", "o/r"], ["run", "view", "1", "-R", "o/r"], ["api", "repos/o/r/pulls"],
+                   ["api", "graphql", "-f", "query={ viewer { login } }"], ["search", "prs", "x"],
+                   ["pr", "create", "--repo", "robotgamedevelopers/inky", "--title", "t", "--body", "b"],
+                   ["api", "-X", "POST", "repos/robotgamedevelopers/inky/issues", "-f", "title=t"],
+                   ["api", "-X", "PUT", "repos/robotgamedevelopers/inky/contents/src/a.c", "-f", "message=m"],
+                   ["run", "cancel", "5", "--repo", "robotgamedevelopers/inky"]]
+        for args in allowed:
+            broker_tools.gh_argv(args, gh="/gh")
+            broker_tools.gh_for_ai(args, "stella", server)
+        refused = {
+            "admin's alone": [["workflow", "run", "ci.yml", "--repo", "robotgamedevelopers/inky"],
+                              ["workflow", "enable", "ci", "-R", "robotgamedevelopers/inky"],
+                              ["run", "rerun", "5", "--repo", "robotgamedevelopers/inky"],
+                              ["api", "-X", "POST", "repos/robotgamedevelopers/inky/actions/workflows/ci.yml/dispatches",
+                               "-f", "ref=main"],
+                              ["api", "-X", "POST", "repos/robotgamedevelopers/inky/actions/runs/5/rerun"],
+                              ["api", "-X", "PUT", "repos/robotgamedevelopers/inky/contents/.github/workflows/x.yml",
+                               "-f", "message=m"],
+                              ["api", "-X", "POST", "repos/robotgamedevelopers/inky/git/trees", "-f", "base_tree=x"],
+                              ["api", "-X", "POST", "repos/robotgamedevelopers/inky/git/refs", "-f", "ref=x"],
+                              ["api", "graphql", "-f", "query=mutation { mergePullRequest(input: {}) { clientMutationId } }"]],
+            "name the repository": [["pr", "create", "--title", "t", "--body", "b"]],
+            "github.repo.robotgamedevelopers.nexus": [
+                ["pr", "create", "--repo", "robotgamedevelopers/nexus", "--title", "t", "--body", "b"],
+                ["pr", "merge", "5", "--repo", "robotgamedevelopers/nexus"],
+                ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/issues", "-f", "title=t"]],
+        }
+        for words, cases in refused.items():
+            for args in cases:
+                broker_tools.gh_argv(args, gh="/gh")
+                with self.assertRaises(ValueError, msg=args) as caught:
+                    broker_tools.gh_for_ai(args, "stella", server)
+                self.assertIn(words, str(caught.exception), msg=args)
+        with self.assertRaises(ValueError) as caught:
+            broker_tools.gh_for_ai(["pr", "create", "--repo", "o/r", "--title", "t", "--body", "b"], "stella", server)
+        self.assertIn(f"'stella github.repo.o.r' to {server}/tool-grants", str(caught.exception))
+
+    def test_a_grants_file_anyone_else_can_read_or_write_grants_nothing(self):
+        for mode in (0o644, 0o620):
+            root, _ = self.server("stella github.repo.o.r\n", mode)
+            self.assertFalse(broker_tools.tool_granted(str(root), "stella", "github.repo.o.r"))
+        root, _ = self.server("stella github.repo.o.r\n")
+        self.assertTrue(broker_tools.tool_granted(str(root), "stella", "github.repo.o.r"))
+        self.assertFalse(broker_tools.tool_granted(str(root), "johnny", "github.repo.o.r"))
+        root, _ = self.server("stella github.repo.o.r extra\n")
+        self.assertFalse(broker_tools.tool_granted(str(root), "stella", "github.repo.o.r"))
+        self.assertFalse(broker_tools.tool_granted(None, "stella", "github.repo.o.r"))
+
+    def test_the_call_keeps_gh_to_the_ai_and_the_admin_as_before(self):
+        root, registry = self.server("")
+        seen = []
+
+        async def runner(argv, cwd, timeout=None):
+            seen.append(argv)
+            return 0, b"", False
+
+        args = {"args": ["workflow", "run", "ci.yml", "--repo", "o/r"]}
+        with mock.patch("sys.stderr"):
+            ai = asyncio.run(broker_tools.call("nexus_github", args, ai="stella", home=str(root), registry=registry,
+                                               runner=runner))
+            admin = asyncio.run(broker_tools.call("nexus_github", args, ai="rowan", home=str(root), registry=registry,
+                                                  runner=runner, admin=True))
+        self.assertTrue(ai["isError"])
+        self.assertFalse(admin["isError"])
+        self.assertEqual(len(seen), 1)
+
+    def test_the_driver_binds_the_admin_mark_only_for_the_admin(self):
+        from nexus_rpc.driver import broker_binding
+        self.assertNotIn("admin", broker_binding("codex", False, "stella", "/w", None))
+        self.assertTrue(broker_binding("codex", False, "rowan", "/w", None, True)["admin"])
+        self.assertIsNone(broker_binding("grok", False, "johnny", "/w", None, False))
 
 
 if __name__ == "__main__":

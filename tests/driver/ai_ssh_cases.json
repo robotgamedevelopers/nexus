@@ -1,0 +1,25 @@
+{
+  "note": "nexus_ssh for an AI other than the admin: the client call drivers/rpc/nexus_rpc/broker_tools.py own_argv makes, which tools/secrets ai_ssh.go (nexus-secrets ai-ssh) must take, and calls the helper must refuse. Held by drivers/rpc/test_git_grant.py AIsOwn and tools/secrets/ai_ssh_test.go.",
+  "run": {
+    "ai": "stella",
+    "host": "hetzner2",
+    "address": "hetzner2.example.ts.net",
+    "helper": "/srv/bin/nexus-secrets",
+    "client": "/usr/bin/ssh",
+    "argv": ["/srv/bin/nexus-secrets", "ai-ssh", "stella", "--", "/usr/bin/ssh", "-F", "/dev/null", "-oUser=stella",
+             "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oControlPath=none", "-oControlMaster=no",
+             "-oStrictHostKeyChecking=yes", "-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes",
+             "-oForwardAgent=no", "--", "hetzner2.example.ts.net", "uptime"]
+  },
+  "copy": {
+    "ai": "johnny",
+    "host": "mini-m5",
+    "address": "mini-m5.example.ts.net",
+    "helper": "/srv/bin/nexus-secrets",
+    "client": "/usr/bin/scp",
+    "argv": ["/srv/bin/nexus-secrets", "ai-ssh", "johnny", "--", "/usr/bin/scp", "-F", "/dev/null", "-oUser=johnny",
+             "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oControlPath=none", "-oControlMaster=no",
+             "-oStrictHostKeyChecking=yes", "-q", "-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes",
+             "-oForwardAgent=no", "--", "/tmp/call/f.txt", "mini-m5.example.ts.net:out/f.txt"]
+  }
+}
