@@ -4,7 +4,11 @@ READ_VERBS = ["machines", "host", "tailnet", "rented", "status"]
 WRITE_VERBS = ["deploy", "restart", "sync", "play", "update"]
 
 def decide_fleet_play(context):
+    if type(context) != "dict":
+        return {"allowed": False, "reason": "FLEET REFUSED: invalid fleet request"}
     verb = context.get("verb", "")
+    if type(verb) != "string":
+        return {"allowed": False, "reason": "FLEET REFUSED: invalid fleet verb type"}
     is_admin = bool(context.get("is_admin", False))
     is_child = bool(context.get("is_child", False))
 
@@ -17,12 +21,21 @@ def decide_fleet_play(context):
     return {"allowed": False, "reason": "FLEET REFUSED: unknown fleet verb '" + verb + "'"}
 
 def decide_reserve_grant(context):
-    slots = int(context.get("slots", 1))
-    capacity = int(context.get("capacity", 8))
+    if type(context) != "dict":
+        return {"allowed": False, "reason": "RESERVE REFUSED: invalid reserve request"}
+    raw_slots = context.get("slots", 1)
+    raw_cap = context.get("capacity", 8)
+    raw_mins = context.get("minutes", 30)
+    if type(raw_slots) != "int" or type(raw_cap) != "int" or type(raw_mins) != "int":
+        return {"allowed": False, "reason": "RESERVE REFUSED: slots, capacity, and minutes must be integers"}
+    slots = raw_slots
+    capacity = raw_cap
     exclusive = bool(context.get("exclusive", False))
     is_child = bool(context.get("is_child", False))
-    minutes = int(context.get("minutes", 30))
+    minutes = raw_mins
 
+    if capacity < 1 or capacity > 1024:
+        return {"allowed": False, "reason": "RESERVE REFUSED: capacity must be 1..1024"}
     if slots < 1 or slots > capacity:
         return {"allowed": False, "reason": "RESERVE REFUSED: slots must be 1.." + str(capacity)}
     if minutes < 1 or minutes > 180:
@@ -40,12 +53,16 @@ def test_fleet_hooks_policy():
         fail("non-admin deploy must refuse")
     if decide_fleet_play({"verb": "deploy", "is_admin": True, "is_child": True})["allowed"]:
         fail("child admin deploy must refuse")
+    if decide_fleet_play({"verb": 123})["allowed"]:
+        fail("non-string fleet verb must refuse cleanly")
     if not decide_fleet_play({"verb": "deploy", "is_admin": True, "is_child": False})["allowed"]:
         fail("admin deploy should succeed")
     if decide_reserve_grant({"slots": 1, "capacity": 8, "exclusive": True, "is_child": True})["allowed"]:
         fail("child exclusive reserve must refuse")
     if decide_reserve_grant({"slots": 4, "capacity": 8, "exclusive": False, "is_child": True})["allowed"]:
         fail("child >2 slots must refuse")
+    if decide_reserve_grant({"slots": True, "capacity": 8})["allowed"] or decide_reserve_grant({"slots": 1, "capacity": 0})["allowed"]:
+        fail("bool slots or zero capacity must refuse cleanly")
     g = decide_reserve_grant({"slots": 2, "capacity": 8, "exclusive": True, "is_child": False, "minutes": 60})
     if not g["allowed"] or g["slots"] != 8:
         fail("admin exclusive reserve should take full capacity")
