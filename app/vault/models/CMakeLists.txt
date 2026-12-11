@@ -43,7 +43,11 @@ foreach(seed 1 2 3)
     vault_tlc(vault_tlc_trace_${seed} AppVaultTrace AppVaultTrace.cfg pass
               WALK vault_walk DATA AppVaultTraceData SEED ${seed} STEPS 300)
 endforeach()
-vault_tlc(vault_tlc_trace_faulty_dropped AppVaultTrace AppVaultTrace.cfg invariant PROPERTY Matches
+vault_tlc(vault_tlc_trace_faulty_dropped AppVaultTrace AppVaultTrace.cfg invariant PROPERTY ReceivedNeverDropped NODEADLOCK
           WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY droppedpaste)
-vault_tlc(vault_tlc_trace_faulty_classical AppVaultTrace AppVaultTrace.cfg invariant PROPERTY Matches
+vault_tlc(vault_tlc_trace_faulty_classical AppVaultTrace AppVaultTrace.cfg invariant PROPERTY PostQuantumOnly NODEADLOCK
           WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY classicalrecipient)
+vault_tlc(vault_tlc_trace_faulty_nonadminexec AppVaultTrace AppVaultTrace.cfg invariant PROPERTY ExecAdminOnly NODEADLOCK
+          WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY nonadminexec)
+vault_tlc(vault_tlc_trace_faulty_seatleak AppVaultTrace AppVaultTrace.cfg invariant PROPERTY SeatIsolation NODEADLOCK
+          WALK vault_walk DATA AppVaultTraceData SEED 1 STEPS 300 FAULTY seatleak)
