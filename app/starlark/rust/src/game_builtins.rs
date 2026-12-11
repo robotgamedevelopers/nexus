@@ -215,6 +215,26 @@ where
     local_fn(&mut ctx.game_state).map_err(starlark::Error::new_other)
 }
 
+/// Gate test-only builtins (`game.md` H9): unconditionally refused outside `test_*` dry runs,
+/// never forwarded to any live host or custom dispatcher.
+fn require_test_mode<'v, F>(
+    eval: &mut Evaluator<'v, '_, '_>,
+    cap: &str,
+    local_fn: F,
+) -> starlark::Result<JsonValue>
+where
+    F: FnOnce(&mut DryRunGameState) -> anyhow::Result<JsonValue>,
+{
+    let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+    if !ctx.is_test_mode {
+        return Err(starlark::Error::new_other(anyhow::anyhow!(
+            "refused: test-only builtin '{}' is disabled outside test_* dry runs",
+            cap
+        )));
+    }
+    local_fn(&mut ctx.game_state).map_err(starlark::Error::new_other)
+}
+
 #[starlark_module]
 pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
     fn assert_true(cond: bool, #[starlark(default = "")] msg: &str) -> starlark::Result<bool> {
@@ -247,7 +267,7 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
         if ms < 0 {
             return Err(starlark::Error::new_other(anyhow::anyhow!("negative timestamp")));
         }
-        let _ = try_live_or_local(eval, "host_clock_set", json!({"ms": ms}), |st| {
+        let _ = require_test_mode(eval, "host_clock_set", |st| {
             st.now_ms = ms as u64;
             Ok(JsonValue::Null)
         })?;
@@ -270,7 +290,7 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
     }
 
     fn host_store_reset<'v>(eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<NoneType> {
-        let _ = try_live_or_local(eval, "host_store_reset", json!({}), |st| {
+        let _ = require_test_mode(eval, "host_store_reset", |st| {
             let fault = st.fault_mode.clone();
             *st = DryRunGameState::default();
             st.fault_mode = fault;
@@ -416,7 +436,7 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
 
     fn host_grants_set<'v>(actor: &str, grants: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<NoneType> {
         let jv = starlark_to_plain_json(grants, 0).map_err(starlark::Error::new_other)?;
-        let _ = try_live_or_local(eval, "host_grants_set", json!({"actor": actor, "grants": jv}), |st| {
+        let _ = require_test_mode(eval, "host_grants_set", |st| {
             let arr = jv.as_array().ok_or_else(|| anyhow::anyhow!("grants must be list"))?;
             let set: BTreeSet<String> = arr.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect();
             st.grants.insert(actor.to_owned(), set);
@@ -434,7 +454,7 @@ pub fn register_game_builtins(globals: &mut GlobalsBuilder) {
 
     fn host_edges_seed_commits<'v>(project: &str, commits: Value<'v>, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<NoneType> {
         let jv = starlark_to_plain_json(commits, 0).map_err(starlark::Error::new_other)?;
-        let _ = try_live_or_local(eval, "host_edges_seed_commits", json!({"project": project, "commits": jv}), |st| {
+        let _ = require_test_mode(eval, "host_edges_seed_commits", |st| {
             let arr = jv.as_array().ok_or_else(|| anyhow::anyhow!("commits must be list"))?;
             st.commits.insert(project.to_owned(), arr.clone());
             Ok(JsonValue::Null)
