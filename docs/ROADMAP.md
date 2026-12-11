@@ -153,6 +153,37 @@ possible in Starlark.
 
 <!-- nova-work:v2:end -->
 
+## Patrick v2 delivery: L1 to L6
+
+Glenn-approved delivery sequence to bring `v2` to a fresh-Mac real Claude turn for Patrick (L1 -> L2 -> L3(a)/(b)/(c) in parallel with one owner merging in turn -> L4 -> L5 -> L6), followed by the v1 behaviour parity rows Patrick will notice (scheduled after L3).
+
+**Out of scope for Patrick:** cutover from v1, Windows/Linux, moving the link into core.
+
+<!-- nova-work:patrick:start -->
+
+| feature | done |
+|---|:---:|
+| L1: Clear the queue (open v2 PRs, close/re-port stale #952/#959/#960/#1128, fix overclaiming docs, record layer list) | ❌ |
+| L2: Roster and owner from config (remove hard-coded emma/rowan/glenn in engine.cpp and application_module.cpp; AIs from ais.json/accounts.json, first AI admin, owner from config; every MCP call carries real caller identity: security C2, fable C7, whole H7) | ❌ |
+| L3(a) (in parallel after L2; one owner merges in turn): Window <-> server (WindowSync over core channels, AI tabs from roster, sending prompts, transcripts: t-v2-a10, a11, whole H5) | ❌ |
+| L3(b) (in parallel after L2; one owner merges in turn): Real driver turns against Claude and Codex CLIs with sign-in (t-v2-a8, t-n2-fold-*, fable H19) | ❌ |
+| L3(c) (in parallel after L2; one owner merges in turn): Live Starlark reload where a broken script never bricks the server (fable C10, game C3, #1247) | ❌ |
+| L4: Real interactive Nexus.app (core window + app window, hotkey overlay, real launch: macos_client_main.mm, app/CMakeLists.txt:208-237) | ❌ |
+| L5: Fresh-Mac install (signing, TCC, replacing first-use trust of signing key, v2 setup.md an AI can follow cold: t-v2-macos-tcc-reset, t-v2-tcc-preflight, t-v2-install-audit-fixes, whole H8) | ❌ |
+| L6: Acceptance (a fresh macOS login follows the README and has a real Claude turn) | ❌ |
+| Post-L3 v1 behaviour: stop as a blank slate (v2-v1-stop-blank-slate, v2-v1-stop-all-last-tab) | ❌ |
+| Post-L3 v1 behaviour: stay stopped until the person acts (v2-v1-stay-stopped) | ❌ |
+| Post-L3 v1 behaviour: grey pip whenever stopped or idle (v2-v1-grey-pip) | ❌ |
+| Post-L3 v1 behaviour: /usage card and non-waiting lookup (v2-v1-usage-card-locked, v2-v1-usage-never-waits) | ❌ |
+| Post-L3 v1 behaviour: /restart restarts the AI's driver cleanly without losing the conversation | ❌ |
+| Post-L3 v1 behaviour: provider notices (usage limits, revoked network permission, account notices; v2-v1-provider-notices) | ❌ |
+| Post-L3 v1 behaviour: v1.0.65-1.0.69 behaviours ported to v2 | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:patrick:end -->
+
 ## nexus 2: core, application, scripting
 
 The next major release, on branch `v2`: nexus core (never breaks; as small as possible, minimal dependencies,

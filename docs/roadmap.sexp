@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("v2" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ :page (:roadmaps ("v2" "patrick" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("v2" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("v2" "patrick" "nexus-2" "layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "before-login" "parked" "watch-voice"))
   ; The v2 milestone: what nexus 2.0 ships (Glenn, 2026-12-04): "We do our whole security roadmap, in v2." "nexus becomes
   ; secure. v2." "(plus the whole layer rework: nexus core, application layer, scripting layer)" and "plus the whole
   ; integration of nova-tools/nova-sprint, reimplemented from scratch inside application layer and scripting layer (with
@@ -430,6 +430,59 @@
    :note "Moved to v2, 2026-12-10 (Glenn: v1.0.x takes only real bug fixes): open v1 PR #1018 (branch rowan/ui-spec, docs only, written against v1.0.19) is the first edition, kept open and unmerged. v2 already carries a later edition (docs/ui-spec.md and docs/ui-spec/, baselined at v1.0.35, with the rulings appendix through R267), so #1018 is not merged as is: what it has that v2's edition lacks is brought across, then each v1 release's rulings are synced as they land. The survey that sizes the C++ still to move is open v1 PR #1226 (t-mn-20).")
   (:id "t-v2-one-presets" :type :task :title "One set of CMake configure presets for CI (build, beside core L1)" :state :todo :doc ("docs/design/nexus-2-layers.md")
    :note "Sites at main 04523ae9 (audit: nexus-briefs-20261204/ONE-THING-AUDIT.md; owner, 2026-12-04: 'What else should be one thing, and not repeated?' and 'I have no problem if we defer the cleanup of UI repeats to v2, as long as we capture them now and put in roadmap'). nightly.yml configures inline 12 times with overlapping flags (lines 75, 199, 292, 326, 391, 557, 594, 963, 1223, 1416, 1485); the watch configure is in both watch.yml:52-63 and cache-warm.yml:226-231. Shape: CMakePresets.json (server-only, tlc-uncapped, watch-sim, watch-device), each step cmake --preset. Could land on 1.0.x when CI is next touched.")
+  ; Patrick v2 delivery: Glenn-approved L1-L6 layer list and post-L3 v1 behaviour parity rows.
+  ; Out of scope for Patrick: cutover from v1, Windows/Linux, moving the link into core.
+  (:id "patrick" :type :roadmap :title "Patrick v2 delivery: L1 to L6"
+   :rows (
+     ("patrick-l1" "L1: Clear the queue (open v2 PRs, close/re-port stale #952/#959/#960/#1128, fix overclaiming docs, record layer list)")
+     ("patrick-l2" "L2: Roster and owner from config (remove hard-coded emma/rowan/glenn in engine.cpp and application_module.cpp; AIs from ais.json/accounts.json, first AI admin, owner from config; every MCP call carries real caller identity: security C2, fable C7, whole H7)")
+     ("patrick-l3a" "L3(a) (in parallel after L2; one owner merges in turn): Window <-> server (WindowSync over core channels, AI tabs from roster, sending prompts, transcripts: t-v2-a10, a11, whole H5)")
+     ("patrick-l3b" "L3(b) (in parallel after L2; one owner merges in turn): Real driver turns against Claude and Codex CLIs with sign-in (t-v2-a8, t-n2-fold-*, fable H19)")
+     ("patrick-l3c" "L3(c) (in parallel after L2; one owner merges in turn): Live Starlark reload where a broken script never bricks the server (fable C10, game C3, #1247)")
+     ("patrick-l4" "L4: Real interactive Nexus.app (core window + app window, hotkey overlay, real launch: macos_client_main.mm, app/CMakeLists.txt:208-237)")
+     ("patrick-l5" "L5: Fresh-Mac install (signing, TCC, replacing first-use trust of signing key, v2 setup.md an AI can follow cold: t-v2-macos-tcc-reset, t-v2-tcc-preflight, t-v2-install-audit-fixes, whole H8)")
+     ("patrick-l6" "L6: Acceptance (a fresh macOS login follows the README and has a real Claude turn)")
+     ("patrick-v1-stop-blank-slate" "Post-L3 v1 behaviour: stop as a blank slate (v2-v1-stop-blank-slate, v2-v1-stop-all-last-tab)")
+     ("patrick-v1-stay-stopped" "Post-L3 v1 behaviour: stay stopped until the person acts (v2-v1-stay-stopped)")
+     ("patrick-v1-grey-pip" "Post-L3 v1 behaviour: grey pip whenever stopped or idle (v2-v1-grey-pip)")
+     ("patrick-v1-usage" "Post-L3 v1 behaviour: /usage card and non-waiting lookup (v2-v1-usage-card-locked, v2-v1-usage-never-waits)")
+     ("patrick-v1-restart" "Post-L3 v1 behaviour: /restart restarts the AI's driver cleanly without losing the conversation")
+     ("patrick-v1-provider-notices" "Post-L3 v1 behaviour: provider notices (usage limits, revoked network permission, account notices; v2-v1-provider-notices)")
+     ("patrick-v1-065-069" "Post-L3 v1 behaviour: v1.0.65-1.0.69 behaviours ported to v2")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("patrick-l1" "done" "t-patrick-l1")
+     ("patrick-l2" "done" "t-patrick-l2")
+     ("patrick-l3a" "done" "t-patrick-l3a")
+     ("patrick-l3b" "done" "t-patrick-l3b")
+     ("patrick-l3c" "done" "t-patrick-l3c")
+     ("patrick-l4" "done" "t-patrick-l4")
+     ("patrick-l5" "done" "t-patrick-l5")
+     ("patrick-l6" "done" "t-patrick-l6")
+     ("patrick-v1-stop-blank-slate" "done" "t-patrick-v1-stop-blank-slate")
+     ("patrick-v1-stay-stopped" "done" "t-patrick-v1-stay-stopped")
+     ("patrick-v1-grey-pip" "done" "t-patrick-v1-grey-pip")
+     ("patrick-v1-usage" "done" "t-patrick-v1-usage")
+     ("patrick-v1-restart" "done" "t-patrick-v1-restart")
+     ("patrick-v1-provider-notices" "done" "t-patrick-v1-provider-notices")
+     ("patrick-v1-065-069" "done" "t-patrick-v1-065-069")
+     ))
+  (:id "t-patrick-l1" :type :task :title "L1: Clear the queue (open v2 PRs, close/re-port stale #952/#959/#960/#1128, fix overclaiming docs, record layer list)" :state :todo)
+  (:id "t-patrick-l2" :type :task :title "L2: Roster and owner from config (remove hard-coded emma/rowan/glenn in engine.cpp and application_module.cpp; AIs from ais.json/accounts.json, first AI admin, owner from config; every MCP call carries real caller identity: security C2, fable C7, whole H7)" :state :todo)
+  (:id "t-patrick-l3a" :type :task :title "L3(a): Window <-> server (WindowSync over core channels, AI tabs from roster, sending prompts, transcripts: t-v2-a10, a11, whole H5)" :state :todo)
+  (:id "t-patrick-l3b" :type :task :title "L3(b): Real driver turns against Claude and Codex CLIs with sign-in (t-v2-a8, t-n2-fold-*, fable H19)" :state :todo)
+  (:id "t-patrick-l3c" :type :task :title "L3(c): Live Starlark reload where a broken script never bricks the server (fable C10, game C3, #1247)" :state :todo)
+  (:id "t-patrick-l4" :type :task :title "L4: Real interactive Nexus.app (core window + app window, hotkey overlay, real launch: macos_client_main.mm, app/CMakeLists.txt:208-237)" :state :todo)
+  (:id "t-patrick-l5" :type :task :title "L5: Fresh-Mac install (signing, TCC, replacing first-use trust of signing key, v2 setup.md an AI can follow cold: t-v2-macos-tcc-reset, t-v2-tcc-preflight, t-v2-install-audit-fixes, whole H8)" :state :todo)
+  (:id "t-patrick-l6" :type :task :title "L6: Acceptance (a fresh macOS login follows the README and has a real Claude turn)" :state :todo)
+  (:id "t-patrick-v1-stop-blank-slate" :type :task :title "Post-L3 v1 behaviour: stop as a blank slate (v2-v1-stop-blank-slate, v2-v1-stop-all-last-tab)" :state :todo)
+  (:id "t-patrick-v1-stay-stopped" :type :task :title "Post-L3 v1 behaviour: stay stopped until the person acts (v2-v1-stay-stopped)" :state :todo)
+  (:id "t-patrick-v1-grey-pip" :type :task :title "Post-L3 v1 behaviour: grey pip whenever stopped or idle (v2-v1-grey-pip)" :state :todo)
+  (:id "t-patrick-v1-usage" :type :task :title "Post-L3 v1 behaviour: /usage card and non-waiting lookup (v2-v1-usage-card-locked, v2-v1-usage-never-waits)" :state :todo)
+  (:id "t-patrick-v1-restart" :type :task :title "Post-L3 v1 behaviour: /restart restarts the AI's driver cleanly without losing the conversation" :state :todo)
+  (:id "t-patrick-v1-provider-notices" :type :task :title "Post-L3 v1 behaviour: provider notices (usage limits, revoked network permission, account notices; v2-v1-provider-notices)" :state :todo)
+  (:id "t-patrick-v1-065-069" :type :task :title "Post-L3 v1 behaviour: v1.0.65-1.0.69 behaviours ported to v2" :state :todo)
   ; nexus 2, the next major release, on branch v2 (Glenn, 2026-12-04): nexus core -> application layer -> scripting layer.
   ; The core's internal layers were settled with Glenn on 2026-12-04 (docs/design/nexus-2.md).
   (:id "nexus-2" :type :roadmap :title "nexus 2: core, application, scripting"
