@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "edges/audit_gate.h"
 
 #include <algorithm>
 
@@ -82,9 +83,11 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     if (!validate_pq_tls_handshake(req.channel_tls, cfg_.channel_tls_policy, tls_why)) {
         out.verdict = Verdict::refused;
         out.reason = tls_why;
-        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:pq-tls:" + req.deal_id,
-                      "refused", tls_why);
-        return Status{Code::invalid, 0, tls_why};
+        const Status au = audit_.record(AuditKind::capability_refused, req.caller.principal,
+                                        "bench:pq-tls:" + req.deal_id, "refused", tls_why);
+        const Status refusal = audit_gate::refused(Status{Code::invalid, 0, tls_why}, au);
+        out.reason = refusal.what;
+        return refusal;
     }
 
     // 2. Domain & mirror authorization MUST succeed before claiming slots or cloning.
@@ -100,9 +103,11 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     if (cfg_.worker_wall.admin_unwalled || cfg_.worker_wall.profile_id.empty()) {
         out.verdict = Verdict::refused;
         out.reason = "bench: worker requires non-admin WallSpec.profile_id";
-        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:wall:" + req.deal_id,
-                      "refused", out.reason);
-        return Status{Code::invalid, 0, out.reason};
+        const Status au = audit_.record(AuditKind::capability_refused, req.caller.principal,
+                                        "bench:wall:" + req.deal_id, "refused", out.reason);
+        const Status refusal = audit_gate::refused(Status{Code::invalid, 0, out.reason}, au);
+        out.reason = refusal.what;
+        return refusal;
     }
 
     // 4. Acquire A6 ReservePool slots before spawning any work.
@@ -166,6 +171,18 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         "NEXUS_CARD_ID=" + req.card_id,
     };
 
+    // The deal's command is not undone once it has run, so its record is written before it starts, and a record that
+    // cannot be written stops it: the worktree is removed and the slot released (audit_gate.h).
+    const std::string subject = "edge:bench:" + req.deal_id;
+    const Status intent = audit_.record(AuditKind::job_exit, req.caller.principal, subject, "intent",
+                                        "card=" + req.card_id + ",branch=" + req.branch);
+    if (!intent.ok()) {
+        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        const Status refusal = audit_gate::not_done("bench " + req.deal_id, intent);
+        out.verdict = Verdict::refused;
+        out.reason = refusal.what;
+        return refusal;
+    }
     CommandResult cr;
     Status exec_s = run_walled_command(jobs_, clock_, req.caller.principal, "bench-" + req.deal_id,
                                        req.caller.session_id, req.command_argv, worktree, wall, env, deadline,
@@ -191,6 +208,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     append_unique(out.touched_files, diff_list);
     append_unique(out.touched_files, dirty_list);
 
+    Status paths_audit;
     for (const std::string& rel : out.touched_files) {
         if (!path_matches_allowed_patterns(rel, req.allowed_paths)) {
             out.violated_paths.push_back(rel);
@@ -211,15 +229,21 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     } else if (!out.violated_paths.empty()) {
         out.verdict = Verdict::fail;
         out.reason = "bench: PATHS escape detected (" + out.violated_paths[0] + ")";
-        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:paths:" + req.deal_id,
-                      "refused", out.violated_paths[0]);
+        const Status au = audit_.record(AuditKind::capability_refused, req.caller.principal,
+                                        "bench:paths:" + req.deal_id, "refused", out.violated_paths[0]);
+        if (!au.ok()) paths_audit = au;
+        out.reason = audit_gate::refused(Status{Code::invalid, 0, out.reason}, au).what;
     } else {
         out.verdict = Verdict::pass;
         out.reason = "ok";
     }
 
-    (void)audit_.record(AuditKind::job_exit, req.caller.principal, "edge:bench:" + req.deal_id,
-                  verdict_name(out.verdict), "head=" + out.head_sha);
+    // The command has run: an outcome record (or the PATHS refusal's) that is not written is the caller's error, with
+    // the verdict still in out; the intent record stands for the run.
+    const Status au = audit_.record(AuditKind::job_exit, req.caller.principal, subject, verdict_name(out.verdict),
+                                    "head=" + out.head_sha);
+    if (!au.ok()) return audit_gate::done_unrecorded("bench " + req.deal_id, au);
+    if (!paths_audit.ok()) return audit_gate::done_unrecorded("bench " + req.deal_id, paths_audit);
     return Status{};
 }
 

@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "edges/audit_gate.h"
 
 #include <cctype>
 #include <cmath>
@@ -310,13 +311,14 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
                               HttpResponse& out) {
     std::string why;
     if (!check_forge_domain(cfg_.domain_grants, caller, repo, why)) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:" + audit_op, "refused", why);
-        return Status{Code::invalid, 0, why};
+        const Status au =
+            audit_.record(AuditKind::capability_refused, caller.principal, "forge:" + audit_op, "refused", why);
+        return audit_gate::refused(Status{Code::invalid, 0, why}, au);
     }
 
     if (!is_valid_https_base_url(cfg_.api_base_url, why)) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:tls", "refused", why);
-        return Status{Code::invalid, 0, "forge tls: " + why};
+        const Status au = audit_.record(AuditKind::capability_refused, caller.principal, "forge:tls", "refused", why);
+        return audit_gate::refused(Status{Code::invalid, 0, "forge tls: " + why}, au);
     }
 
     const std::string full_url = cfg_.api_base_url + path;
@@ -332,9 +334,10 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
             Status cs = creds_.token_for(caller, repo, token);
             if (!cs.ok() || token.empty()) {
                 cred_failed = true;
-                (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred", "refused",
-                                    cs.ok() ? "empty token" : cs.what);
-                return cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs;
+                const Status au = audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred",
+                                                "refused", cs.ok() ? "empty token" : cs.what);
+                return audit_gate::refused(cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs,
+                                           au);
             }
             red.add_secret(token);
             req.method = method;
@@ -350,23 +353,27 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
     if (!hs.ok()) {
         if (cred_failed) return hs;
         const bool is_tls_refusal = (hs.code == Code::invalid && hs.what.find("pq-tls") != std::string::npos);
-        (void)audit_.record(is_tls_refusal ? AuditKind::capability_refused : AuditKind::job_exit,
-                            caller.principal, is_tls_refusal ? "forge:pq-tls" : ("forge:" + audit_op),
-                            is_tls_refusal ? "refused" : "transport_error", red.redact(hs.what));
-        return Status{hs.code, hs.os_error, red.redact(hs.what)};
+        const Status au = audit_.record(is_tls_refusal ? AuditKind::capability_refused : AuditKind::job_exit,
+                                        caller.principal, is_tls_refusal ? "forge:pq-tls" : ("forge:" + audit_op),
+                                        is_tls_refusal ? "refused" : "transport_error", red.redact(hs.what));
+        return audit_gate::refused(Status{hs.code, hs.os_error, red.redact(hs.what)}, au);
     }
 
     if (!validate_pq_tls_handshake(out.tls, cfg_.tls_policy, why)) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal, "forge:pq-tls", "refused", why);
-        return Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"};
+        const Status au =
+            audit_.record(AuditKind::capability_refused, caller.principal, "forge:pq-tls", "refused", why);
+        return audit_gate::refused(
+            Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"}, au);
     }
 
     if (out.status_code < 200 || out.status_code >= 300) {
         const std::string cleaned = red.redact(out.body);
-        (void)audit_.record(AuditKind::job_exit, caller.principal, "forge:" + audit_op,
-                      "http_" + std::to_string(out.status_code), cleaned.substr(0, 120));
-        return Status{Code::os, out.status_code,
-                      "forge " + audit_op + " http " + std::to_string(out.status_code) + ": " + cleaned};
+        const Status au = audit_.record(AuditKind::job_exit, caller.principal, "forge:" + audit_op,
+                                        "http_" + std::to_string(out.status_code), cleaned.substr(0, 120));
+        return audit_gate::refused(
+            Status{Code::os, out.status_code,
+                   "forge " + audit_op + " http " + std::to_string(out.status_code) + ": " + cleaned},
+            au);
     }
     out.body = red.redact(out.body);
     return Status{};
@@ -384,6 +391,12 @@ Status ForgeClient::create_pr(const CallerIdentity& caller, const CreatePrReques
         << ",\"base\":" << json_escape(req.base)
         << ",\"draft\":" << (req.draft ? "true" : "false") << "}";
 
+    // A pull request once opened is not taken back, so its record is written before the request is sent, and a
+    // record that cannot be written stops it (audit_gate.h). Its number is not known yet: the intent names the repo.
+    const Status intent =
+        audit_.record(AuditKind::job_spawn, caller.principal, "forge:pr#new", "intent",
+                      "repo=" + req.repo.org + "/" + req.repo.name + ",head=" + req.head + ",base=" + req.base);
+    if (!intent.ok()) return audit_gate::not_done("forge create_pr", intent);
     HttpResponse resp;
     const std::string path = "/repos/" + req.repo.org + "/" + req.repo.name + "/pulls";
     Status s = call_json(caller, req.repo, "create_pr", "POST", path, oss.str(), resp);
@@ -392,8 +405,9 @@ Status ForgeClient::create_pr(const CallerIdentity& caller, const CreatePrReques
     JsonVal j;
     if (!JsonParser(resp.body).parse(j)) return Status{Code::invalid, 0, "forge create_pr: invalid JSON"};
     out = pr_from_json(j);
-    (void)audit_.record(AuditKind::job_spawn, caller.principal,
-                  "forge:pr#" + std::to_string(out.number), "created", out.head_sha);
+    const Status au = audit_.record(AuditKind::job_spawn, caller.principal, "forge:pr#" + std::to_string(out.number),
+                                    "created", out.head_sha);
+    if (!au.ok()) return audit_gate::done_unrecorded("forge create_pr #" + std::to_string(out.number), au);
     return Status{};
 }
 
@@ -553,10 +567,11 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
         return Status{Code::closed, 0, "forge merge_pr: PR is not open"};
     }
     if (live.head_sha != req.expected_head_sha) {
-        (void)audit_.record(AuditKind::capability_refused, caller.principal,
-                      "forge:pr#" + std::to_string(req.pr_number), "refused",
-                      "head_sha moved " + req.expected_head_sha + " -> " + live.head_sha);
-        return Status{Code::busy, 0, "forge merge_pr: head SHA moved since review (" + live.head_sha + ")"};
+        const Status au = audit_.record(AuditKind::capability_refused, caller.principal,
+                                        "forge:pr#" + std::to_string(req.pr_number), "refused",
+                                        "head_sha moved " + req.expected_head_sha + " -> " + live.head_sha);
+        return audit_gate::refused(
+            Status{Code::busy, 0, "forge merge_pr: head SHA moved since review (" + live.head_sha + ")"}, au);
     }
 
     if (req.require_ci_green || !req.required_checks.empty()) {
@@ -564,14 +579,16 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
         Status cs = ci_status(caller, req.repo, req.expected_head_sha, ci);
         if (!cs.ok()) return cs;
         if (req.require_ci_green && !ci.all_passed) {
-            (void)audit_.record(AuditKind::capability_refused, caller.principal,
-                          "forge:pr#" + std::to_string(req.pr_number), "refused",
-                          "ci=" + ci.overall_state);
-            return Status{Code::invalid, 0,
-                          ci.overall_state == "not_verified"
-                              ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
-                                    " (a check's legs did not all finish): run it again"
-                              : "forge merge_pr: CI is not green at " + req.expected_head_sha};
+            const Status au = audit_.record(AuditKind::capability_refused, caller.principal,
+                                            "forge:pr#" + std::to_string(req.pr_number), "refused",
+                                            "ci=" + ci.overall_state);
+            return audit_gate::refused(
+                Status{Code::invalid, 0,
+                       ci.overall_state == "not_verified"
+                           ? "forge merge_pr: CI is not verified at " + req.expected_head_sha +
+                                 " (a check's legs did not all finish): run it again"
+                           : "forge merge_pr: CI is not green at " + req.expected_head_sha},
+                au);
         }
         for (const std::string& req_name : req.required_checks) {
             bool ok = false;
@@ -582,10 +599,11 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
                 }
             }
             if (!ok) {
-                (void)audit_.record(AuditKind::capability_refused, caller.principal,
-                              "forge:pr#" + std::to_string(req.pr_number), "refused",
-                              "missing required check " + req_name);
-                return Status{Code::invalid, 0, "forge merge_pr: required check '" + req_name + "' not passing"};
+                const Status au = audit_.record(AuditKind::capability_refused, caller.principal,
+                                                "forge:pr#" + std::to_string(req.pr_number), "refused",
+                                                "missing required check " + req_name);
+                return audit_gate::refused(
+                    Status{Code::invalid, 0, "forge merge_pr: required check '" + req_name + "' not passing"}, au);
             }
         }
     }
@@ -596,6 +614,12 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
     if (!req.commit_title.empty()) oss << ",\"commit_title\":" << json_escape(req.commit_title);
     oss << "}";
 
+    // A merge is not undone, so its record is written before the request is sent, and a record that cannot be
+    // written stops it (audit_gate.h).
+    const std::string subject = "forge:pr#" + std::to_string(req.pr_number);
+    const Status intent = audit_.record(AuditKind::job_exit, caller.principal, subject, "intent",
+                                        "sha=" + req.expected_head_sha + ",method=" + merge_method_name(req.method));
+    if (!intent.ok()) return audit_gate::not_done("forge merge_pr #" + std::to_string(req.pr_number), intent);
     HttpResponse resp;
     const std::string path =
         "/repos/" + req.repo.org + "/" + req.repo.name + "/pulls/" + std::to_string(req.pr_number) + "/merge";
@@ -610,8 +634,8 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
     if (!out.merged) {
         return Status{Code::busy, 0, "forge merge_pr: remote declined merge: " + out.message};
     }
-    (void)audit_.record(AuditKind::job_exit, caller.principal,
-                  "forge:pr#" + std::to_string(req.pr_number), "merged", out.sha);
+    const Status au = audit_.record(AuditKind::job_exit, caller.principal, subject, "merged", out.sha);
+    if (!au.ok()) return audit_gate::done_unrecorded("forge merge_pr #" + std::to_string(req.pr_number), au);
     return Status{};
 }
 
