@@ -1570,8 +1570,8 @@ void test_h9_test_only_builtins_refused_in_production() {
     std::vector<ModuleSource> mods = {
         {"h9.star", R"(
 def test_dry_run_allows_test_builtins():
-    host_clock_set(1000)
     host_store_reset()
+    host_clock_set(1000)
     host_grants_set("worker", ["admin"])
     host_edges_seed_commits("demo", [])
     assert_true(host_clock_now() == 1000)
