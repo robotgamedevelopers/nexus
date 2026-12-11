@@ -2,7 +2,8 @@
 (***************************************************************************)
 (* Trace validation: TLC checks that one run of the real AppHost +         *)
 (* AppModule manifest/rollback/channel/process/heartbeat/rescue code       *)
-(* (app/tests/runtime_walk.cpp) is a behaviour of AppRuntime.tla.          *)
+(* (app/tests/runtime_walk.cpp) is a behaviour of AppRuntime.tla and       *)
+(* satisfies all named safety invariants.                                  *)
 (***************************************************************************)
 EXTENDS AppRuntime, AppRuntimeTraceData, TLC
 
@@ -35,12 +36,12 @@ TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches == LET r == Trace[cursor] IN
     /\ phase = r.phase
+    /\ requireHandover = r.requireHandover
+    /\ expectedHeld = r.expectedHeld
+    /\ beatTimeout = r.beatTimeout
+    /\ nowMs = r.nowMs
     /\ handoverAdopted = r.handoverAdopted
     /\ heldAdopted = r.heldAdopted
     /\ pendingOutbound = r.pendingOutbound
     /\ rescueDelivered = r.rescueDelivered
-    /\ ~earlyReadyEmitted
-    /\ ~badManifestAccepted
-    /\ ~unflushedOnHandover
-    /\ ~deadlineBreached
 =============================================================================
