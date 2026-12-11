@@ -634,3 +634,43 @@ func TestTheAdminRunsUpAndTakesTheSeat(t *testing.T) {
 		}
 	}
 }
+
+// The coordinator's role: the admin's, or an AI's with its own sprint.coordinator line in tool-grants; up and
+// --take-over stay the admin's whatever the grant.
+func TestTheCoordinatorsRoleNeedsTheAdminOrItsGrant(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tool-grants"), []byte("emma sprint.coordinator\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hook := `{"action":"hook","args":["--role","coordinator"]}`
+	for _, c := range []struct {
+		who  caller
+		body string
+		runs bool
+	}{
+		{caller{Name: "emma", Grants: dir}, hook, true},
+		{caller{Name: "emma", Grants: dir}, `{"action":"hook","args":["--role=Coordinator","--reason","x"]}`, true},
+		{caller{Name: "stella", Grants: dir}, hook, false},
+		{caller{Name: "emma"}, hook, false},
+		{caller{Name: "emma", Grants: t.TempDir()}, hook, false},
+		{caller{Name: "emma", Grants: dir}, `{"action":"up"}`, false},
+		{caller{Name: "emma", Grants: dir}, `{"action":"hook","args":["--role","coordinator","--take-over","--reason","x"]}`, false},
+		{caller{Name: "rowan", Admin: true}, hook, true},
+	} {
+		f := &fake{}
+		_, err := call(context.Background(), c.who, strings.NewReader(c.body), testLauncher(t), f.run)
+		if ran := err == nil && len(f.calls) == 1; ran != c.runs {
+			t.Fatalf("%s %s: ran %v (err %v), want %v", c.who.Name, c.body, ran, err, c.runs)
+		}
+		if !c.runs && c.body == hook && !strings.Contains(err.Error(), `"`+c.who.Name+` sprint.coordinator"`) {
+			t.Fatalf("%s: the refusal does not name the grant line: %v", c.who.Name, err)
+		}
+	}
+	// A grants file anyone else may write grants nothing.
+	if err := os.Chmod(filepath.Join(dir, "tool-grants"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(context.Background(), caller{Name: "emma", Grants: dir}, strings.NewReader(hook), testLauncher(t), (&fake{}).run); err == nil {
+		t.Fatal("a 0644 tool-grants granted the coordinator's role")
+	}
+}

@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"nexus.local/capabilities"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -156,7 +157,13 @@ type caller struct {
 	Name    string
 	Project string
 	Admin   bool
+	// Grants is the server's directory, whose tool-grants the operator's capabilities are read from (the directory of
+	// the services.json the driver names); "" grants none.
+	Grants string
 }
+
+// coordinatorCapability lets an AI that is not the admin take the coordinator's role, by its line in tool-grants.
+const coordinatorCapability = "sprint.coordinator"
 
 // parseContext reads the context after mcp-call: [--admin] <ai> <services.json> [<dir>].
 func parseContext(args []string) (caller, string, error) {
@@ -201,7 +208,9 @@ var takeOver = regexp.MustCompile(`(?i)^-+take-over(=|$)`)
 // adminOnly refuses, for any AI but ais.json's admin, what runs plays and starts services as the server's login
 // outside the wall: up (its steps run nova-fleet's runner-packages, netwatch and services plays on every bench and
 // start the sprint's services), which nexus_fleet gives no AI but the admin (tools/nova fleetAllowed), and up's
-// --take-over, which takes the coordinator's seat (2026-12-11: "No other AIs should be able to get root.").
+// --take-over, which takes the coordinator's seat (2026-12-11: "No other AIs should be able to get root."). The
+// coordinator's role (hook --role coordinator), whose land merges with no CI gate of its own, needs the admin mark or
+// the operator's sprint.coordinator line in tool-grants for the AI.
 func adminOnly(c caller, verb string, args []string) error {
 	if c.Admin {
 		return nil
@@ -211,10 +220,13 @@ func adminOnly(c caller, verb string, args []string) error {
 			"login, outside the wall, so only the AI marked admin in ais.json runs it and no capability grants it; ask " +
 			"the admin AI with nexus_bus_send, naming what the sprint lacks (check names it: nexus_sprint {\"action\":\"check\"})")
 	}
-	if coordinatorRole(args) {
-		return errors.New("the coordinator's seat lands cards (land merges with no CI gate of its own) and deals the " +
-			"sprint, so only the AI marked admin in ais.json takes the role; ask the admin AI with nexus_bus_send, " +
-			"naming why you need it, or hook in with another role")
+	if coordinatorRole(args) && !(c.Grants != "" && capabilities.Granted(c.Grants, c.Name, coordinatorCapability)) {
+		dir := c.Grants
+		if dir == "" {
+			dir = "<server-dir>"
+		}
+		return fmt.Errorf("the coordinator's seat lands cards (land merges with no CI gate of its own) and deals the "+
+			"sprint, so --role coordinator %v", capabilities.Refusal(dir, c.Name, coordinatorCapability))
 	}
 	if slices.ContainsFunc(args, takeOver.MatchString) {
 		return errors.New("--take-over takes the coordinator's seat, which only the AI marked admin in ais.json does; ask " +
@@ -555,6 +567,9 @@ func main() {
 		os.Exit(2)
 	}
 	who, servicesFile, err := parseContext(os.Args[2:])
+	if err == nil {
+		who.Grants = filepath.Dir(servicesFile)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
