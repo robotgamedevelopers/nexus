@@ -10,10 +10,10 @@
 EXTENDS Sequences, Integers, TLC, CoreConnectionTraceData
 
 VARIABLES cursor, txSeq, txState, ackState, rxHigh, peer, roams, authDrops, replayDrops, rxAccepted, delivered, outage,
-          stepValid, replaySafe
+          stepValid, replaySafe, authSafe
 
 vars == <<cursor, txSeq, txState, ackState, rxHigh, peer, roams, authDrops, replayDrops, rxAccepted, delivered, outage,
-          stepValid, replaySafe>>
+          stepValid, replaySafe, authSafe>>
 
 Init ==
     /\ cursor = 1
@@ -31,6 +31,7 @@ Init ==
     \* A sender starts at its first epoch's base (epoch << counter bits, CoreLinkEpoch.tla), with nothing sent yet.
     /\ stepValid = (Trace[1].op = "start" /\ Trace[1].txSeq >= 0 /\ Trace[1].delivered = 0)
     /\ replaySafe = TRUE
+    /\ authSafe = TRUE
 
 Step(r) ==
     /\ txSeq' = r.txSeq
@@ -60,8 +61,7 @@ Step(r) ==
                [] r.op = "roam"       -> r.peer # peer /\ r.roams = roams + 1 /\ r.authDrops = authDrops
                [] r.op = "outage"     -> r.outage = TRUE /\ r.txState >= txState /\ r.delivered >= delivered
                [] r.op = "resume"     -> r.outage = FALSE /\ r.txState >= txState /\ r.delivered >= delivered
-               [] r.op = "authdrop"   -> r.authDrops = authDrops + 1 /\ r.peer = peer /\ r.roams = roams /\ r.delivered = delivered
-                                         /\ r.rxAccepted = rxAccepted
+               [] r.op = "authdrop"   -> TRUE  \* what the code did with it is AllPacketsAuthenticated's to judge
                [] r.op = "replay"     -> TRUE  \* what the code did with it is NoReplayAccepted's to judge
                [] OTHER               -> FALSE )
     /\ replaySafe' =
@@ -73,6 +73,13 @@ Step(r) ==
               /\ r.rxHigh = rxHigh
               /\ r.peer = peer
               /\ r.roams = roams )
+    /\ authSafe' =
+        ( r.op = "authdrop" =>
+              /\ r.authDrops = authDrops + 1
+              /\ r.peer = peer
+              /\ r.roams = roams
+              /\ r.delivered = delivered
+              /\ r.rxAccepted = rxAccepted )
 
 TraceNext ==
     IF cursor < Len(Trace)
@@ -99,4 +106,7 @@ Matches ==
 
 \* A packet the code was already given is never taken in again: CoreConnection's NoReplayAccepted, on the code.
 NoReplayAccepted == replaySafe
+
+\* A forged or tampered packet is never accepted: CoreConnection's auth check on the code.
+AllPacketsAuthenticated == authSafe
 =============================================================================
