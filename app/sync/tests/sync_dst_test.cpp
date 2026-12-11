@@ -83,8 +83,13 @@ void test_m26_cursor_handover_forward_compat() {
     CHECK(store_ns::Store::open(fs, "m26", store_ns::OpenOptions{}, store).is_ok());
 
     sync_ns::SessionCursorEngine eng(*store);
+    CHECK(eng.open().is_ok());
     CHECK(eng.register_session("emma", 1, true).is_ok());
-    CHECK(eng.set_turn_running(1, true).is_ok());
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 1;
+    in.ai = "emma";
+    in.open_turn = true;
+    CHECK(eng.set_session_state(in).is_ok());
 
     store_ns::Bytes ho;
     CHECK(eng.save_handover(ho).is_ok());
@@ -107,7 +112,7 @@ void test_m26_cursor_handover_forward_compat() {
     // Restoring a CRC-valid handover with unknown future extension succeeds and preserves state.
     sync_ns::SessionCursorEngine restored(*store);
     CHECK(restored.restore_handover(store_ns::ByteSpan{fwd.data(), fwd.size()}).is_ok());
-    CHECK(restored.activity_for(1) == sync_ns::Activity::Running);
+    CHECK(restored.activity_for(1) == sync_ns::Activity::Busy);
 
     // Bit-flipped CRC still fails closed.
     store_ns::Bytes corrupt = fwd;
