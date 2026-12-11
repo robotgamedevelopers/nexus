@@ -296,6 +296,44 @@ Hub::Hub(SessionStore& store, Limits limits, Responder* responder, std::function
     for (SessionId id : store_.ids()) {
         refresh(id);
     }
+    carryNotifyKinds(false);
+}
+
+namespace {
+// Set once nexus has carried the notify settings kept before stopped was renamed (Hub::carryNotifyKinds).
+constexpr std::string_view kNotifyCarried = "nexus:notify-carried";
+constexpr std::string_view kNotifyPrefix = "nexus:notify:";
+} // namespace
+
+// Before 2026-12-11 the kind stopped meant a turn ending, a session breaking or going off duty; now it is the person's
+// stop alone (NoteKind). An AI that had turned the old stopped off gets what it meant then: turn-ended, session-broke
+// and off-duty off, and stopped (new to it) on. Once per store: the marker says it was done, so a stopped an AI turns
+// off later is never carried. Written at the start only when there is something to carry, and always before the first
+// notify change, so no later setting is ever read as an old one.
+void Hub::carryNotifyKinds(bool always) {
+    if (store_.applied(std::string(kNotifyCarried)) != 0) return;
+    std::vector<std::string> carry;
+    const std::string suffix = std::string(":") + kindName(NoteKind::Stopped);
+    for (const auto& [key, count] : store_.appliedFrom(std::string(kNotifyPrefix)))
+        if (count % 2 == 1 && key.size() > kNotifyPrefix.size() + suffix.size() && key.ends_with(suffix))
+            carry.push_back(key.substr(kNotifyPrefix.size(), key.size() - kNotifyPrefix.size() - suffix.size()));
+    if (carry.empty() && !always) return;
+    std::string problem;
+    const auto flip = [&](const std::string& key) {
+        return storeCommit(0, {}, key, store_.applied(key) + 1, &problem);
+    };
+    for (const std::string& ai : carry) {
+        for (const NoteKind kind : {NoteKind::TurnEnded, NoteKind::SessionBroke, NoteKind::OffDuty}) {
+            const std::string key = std::string(kNotifyPrefix) + ai + ":" + kindName(kind);
+            if (store_.applied(key) % 2 == 0 && !flip(key)) break;
+        }
+        if (problem.empty()) flip(std::string(kNotifyPrefix) + ai + suffix);
+        if (!problem.empty()) break;
+    }
+    if (problem.empty()) flip(std::string(kNotifyCarried));
+    if (!problem.empty() && quietLog_)
+        quietLog_("ERROR: the notify settings kept before stopped meant the person's stop were not all carried (" +
+                  problem + "); nexus carries them again at its next start");
 }
 
 namespace {
@@ -553,12 +591,12 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
     }
     std::vector<std::string> notes;
     if ((action.kind == ActionKind::Send || action.kind == ActionKind::Queue) && !client.empty()) {
-        // A person typing to the AI drives it (FriendStatus::driven). The friend notes held for it ride on the turn this
-        // prompt starts, never in a turn of their own the prompt would wait behind, and never into one that runs
-        // (models/FriendPush.tla Give, Open). A slash command opens no turn of its own.
+        // The friend notes held for the AI ride on the turn this prompt starts, never in a turn of their own the prompt
+        // would wait behind, and never into one that runs (models/FriendPush.tla Give, Open). A slash command opens no
+        // turn of its own. Friends are told nothing of a person typing (Glenn, 2026-12-11, of the note that said a person
+        // drove an AI: "This is fully invented. I never asked for this."): only the stop's end, below, changes what
+        // they read.
         const bool wasDirty = friendsDirty_;
-        typed_[session->info.aiName] = goalClock_();
-        friendsChanged();
         const auto start = action.text.find_first_not_of(" \t\r\n");
         // The person's prompt ends the AI's stop (stopped()) before the notes are weighed, so they ride on the turn
         // it opens; a slash command is weighed in applyMessage, where its kind is known (/stop is a stop).
@@ -1021,6 +1059,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
         // Which friend notes this AI gets (Glenn, 2026-12-02: "OK so each AI can filter them then"): every kind on
         // unless it turned it off, kept in the store so a restart keeps it.
         const std::string& ai = source->info.aiName;
+        if (action != "notify") carryNotifyKinds(true);
         KindsOff off = notifyOff(ai);
         if (action != "notify") {
             const bool on = action.starts_with("notify on ");
@@ -1082,12 +1121,15 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     ? "last online " + busSentLine(*f.lastOnlineMs).substr(6)
                     : "not online since this server started " + busSentLine(startedMs_).substr(6));
             }
+            if (!f.offline.empty() && f.state == "stopped") head += "\tstopped";
             if (f.blocked) head += "\tblocked on prompt";
             // Its presence, when it said one (docs/coming-back.md).
             if (const auto presence = presenceOf(f.name); presence.duty != Duty::On || presence.until || !presence.note.empty())
                 head += "\t" + presenceLine(presence, goalClock_());
             line(head);
             if (!named.empty()) {
+                if (f.state == "stopped")
+                    line(f.name + "\tstopped\tnexus holds messages and wakes for it until the person prompts it");
                 line(f.name + "\tgoal\t" + (f.goal.empty() ? "none" : f.goal));
                 line(f.name + "\tmodel\t" + (f.model.empty() ? "default" : f.model) + "\teffort " +
                      (f.effort.empty() ? "default" : f.effort));
@@ -1118,7 +1160,6 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                 line(f.name + "\twaiting\t" + std::to_string(f.waiting) + " messages from other AIs");
                 line(f.name + "\trestarts today\t" + std::to_string(f.restartsToday));
                 line(f.name + "\tlast driver end\t" + (f.lastEnd.empty() ? "none since this server started" : f.lastEnd));
-                line(f.name + "\tperson\t" + (f.driven ? "a person is driving it now" : "no person typed to it in 10 minutes"));
                 line(f.name + "\tsays\t" + (f.note.empty() ? "nothing" : f.note) + "\t" +
                      (f.taking.empty() ? "not said if taking new work" : f.taking + " for new work"));
                 std::string seat;
@@ -1248,8 +1289,6 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
         f.name = name;
         if (const auto said = notes_.find(name); said != notes_.end()) std::tie(f.note, f.taking) = said->second;
         f.maxSubagents = accounts_->maxSubagents(name);
-        if (const auto typed = typed_.find(name); typed != typed_.end() && now < typed->second + kDrivenMs)
-            f.driven = true;
         if (const auto resets = contextResets_.find(name); resets != contextResets_.end())
             f.contextResets = resets->second;
         // Before it has a session: the harness of that account.
@@ -1356,6 +1395,15 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
         if (admin_ && admin_(seat)) f.seat.push_back("admin");
         else if (accounts::limitedFor(&*accounts_, seat.aiName, seat.account)) f.seat.push_back("limited");
         f.offDuty = presenceOf(name).duty == Duty::Off;
+        // The person's stop (stopped()): stopped whatever runs, never idle, never working (the pips still count what
+        // runs), for as long as this run has held it.
+        if (stopped(name)) {
+            f.state = "stopped";
+            f.forMs.reset();
+            if (const auto since = stopSince_.find(name);
+                    since != stopSince_.end() && since->second != 0 && now >= since->second)
+                f.forMs = now - since->second;
+        }
         if (f.offline.empty()) lastOnline_[f.name] = now;
         if (const auto seen = lastOnline_.find(f.name); seen != lastOnline_.end()) f.lastOnlineMs = seen->second;
         out.push_back(std::move(f));
@@ -5830,6 +5878,8 @@ void Hub::setStopped(const std::string& ai, bool on, const std::string& why) {
     // The hub's state first, so that neither a stop nor the person's prompt depends on the record's write: a stop
     // whose record failed still holds what it holds, and the person's prompt still ends it (Johnny's walk of #1272).
     stopIntent_[ai] = on;
+    if (on) stopSince_[ai] = goalClock_();
+    else stopSince_.erase(ai);
     writeStop(ai);
     if (quietLog_)
         quietLog_(ai + (on ? ": stopped (" + why + "): nothing but the person's prompt opens a turn of it; its wakes and "
@@ -6085,7 +6135,8 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
         const bool relied = reliesOn(ai, f.name);
         const bool hard = f.outOfCredits || friendZeroCredits(f) || friendDownOrSignedOut(f) || f.blocked;
         const NoteKind kind = (f.outOfCredits || friendZeroCredits(f)) ? NoteKind::Credits
-            : (f.blocked && !friendDownOrSignedOut(f)) ? NoteKind::Blocked : NoteKind::Stopped;
+            : friendDownOrSignedOut(f) ? NoteKind::SessionBroke
+            : f.blocked ? NoteKind::Blocked : NoteKind::OffDuty;
         if (!relied && (!hard || (muted & bit(kind)) != 0)) continue;
         std::string line = f.offDuty && !f.outOfCredits && !friendZeroCredits(f) && !friendDownOrSignedOut(f)
             ? friendUnavailableLine(f, presenceLine(presenceOf(f.name), view.now))

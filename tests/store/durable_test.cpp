@@ -1123,6 +1123,20 @@ void test_friend_status() {
     const auto friends = hub.friends();
     CHECK(friends.size() == 3 && friends[0].name == "ada" && friends[0].state == "idle" && friends[0].offline.empty() &&
           friends[2].state == "configured" && friends[2].offline == "never started" && !friends[2].lastOnlineMs);
+    // The person's stop: who reads stopped, a fifth state, for as long as the stop has held, and who with its name says
+    // what it means; never idle (Glenn, 2026-12-10: "All friends are stopped except you. You should be able to see
+    // this?"). No line says a person drives it (removed 2026-12-11). The person's prompt ends it.
+    CHECK(hub.apply(act(5, ActionKind::Stop, bo), &why, "w"));
+    CHECK(has(hub.busStatus(ada, "who"), "\nbo\tstopped\tpips 0\tfor 0s\n"));
+    now += 7'000;
+    const std::string stoppedFull = hub.busStatus(ada, "who bo");
+    CHECK(has(stoppedFull, "\nbo\tstopped\tpips 0\tfor 7s\nbo\tstopped\tnexus holds messages and wakes for it until "
+                           "the person prompts it\nbo\tgoal\t"));
+    CHECK(stoppedFull.find("\tperson\t") == std::string::npos && full.find("\tperson\t") == std::string::npos);
+    CHECK(hub.friends()[1].state == "stopped");
+    CHECK(hub.apply(act(6, ActionKind::Send, bo, "go on"), &why, "w"));
+    const std::string prompted = hub.busStatus(ada, "who bo");
+    CHECK(has(prompted, "\nbo\tidle\tpips 0") && prompted.find("\tstopped") == std::string::npos);
 
     // 0% credits left (`leastLeft == 0`) marks non-fallback accounts offline in `who` (both Down and Idle), skips
     // harnesses with fallback credits (`antigravity`, or `creditsAvailable_`), and clears on answered turn.
@@ -1248,10 +1262,10 @@ void test_friend_notes() {
         CHECK(kinds(now, more).empty());
         auto idle = more;
         idle.state = "idle";
-        CHECK(kinds(now, idle) == "stopped: ada stopped working.\n");
+        CHECK(kinds(now, idle) == "turn-ended: ada finished its turn and is at rest.\n");
         auto down = idle;
         down.state = "down";
-        CHECK(kinds(idle, down) == "stopped: Ada offline (driver down); zero children running.\n");
+        CHECK(kinds(idle, down) == "session-broke: Ada offline (driver down); zero children running.\n");
         CHECK(kinds(down, idle) == "online: Ada is back online.\n");
         const auto out = idle;
         auto outCredits = idle;
@@ -1266,7 +1280,7 @@ void test_friend_notes() {
         auto signedOut = idle;
         signedOut.offline = "signed out of a@example.com";
         CHECK(kinds(idle, signedOut) ==
-              "stopped: Ada offline (signed out of a@example.com); zero children running.\n");
+              "session-broke: Ada offline (signed out of a@example.com); zero children running.\n");
         CHECK(kinds(signedOut, idle) == "online: Ada is back online.\n");
         // Direct drop to 0% left without outOfCredits fires `credits`, never `credits-low`, and dedups against a
         // subsequent outOfCredits on the same account until credits recover above 0%.
@@ -1304,10 +1318,24 @@ void test_friend_notes() {
         both.model = "sonnet";
         both.effort = "high";
         CHECK(kinds(idle, both) == "model: ada now runs sonnet, effort high.\n");
-        auto driven = idle;
-        driven.driven = true;
-        CHECK(kinds(idle, driven) == "human: A person is driving ada now: hold back from piling in.\n");
-        CHECK(kinds(driven, idle) == "human: The person driving ada has typed nothing for 10 minutes.\n");
+        // Off duty is its own kind (the AI chose it), never a turn ending or a session breaking.
+        auto offDuty = idle;
+        offDuty.offDuty = true;
+        CHECK(kinds(idle, offDuty) == "off-duty: Ada is off duty; zero children running.\n");
+        CHECK(kinds(offDuty, idle) == "online: Ada is back online.\n");
+        // The person's stop (Glenn, 2026-12-10: "All friends are stopped except you. You should be able to see
+        // this?"): stopped, alone, from idle, from a turn the stop ends (never a turn ending) and from a broken session
+        // (never back online); its end at the person's prompt before the turn it opens.
+        auto stopped = idle;
+        stopped.state = "stopped";
+        const std::string stopLine =
+            "stopped: ada is stopped: nexus holds what you send it until the person prompts it; do not wait on it.\n";
+        CHECK(kinds(idle, stopped) == stopLine);
+        CHECK(kinds(now, stopped) == stopLine);
+        CHECK(kinds(down, stopped) == stopLine);
+        CHECK(kinds(stopped, idle) == "stopped: ada was prompted again: its stop is over.\n");
+        CHECK(kinds(stopped, now) == "stopped: ada was prompted again: its stop is over.\nworking: ada started working.\n");
+        CHECK(kinds(stopped, stopped).empty());
         auto goal = idle;
         goal.goal = "Ship it";
         CHECK(kinds(idle, goal) == "goal: ada set its goal: Ship it\n");
@@ -1410,14 +1438,14 @@ void test_friend_notes() {
               given[0] == "Your friends since your last turn:\n- ada is idle since 1970-01-01T00:16:43Z (it went "
                           "between working and idle 2 times since your last turn).");
         CHECK(notes.ready("cy", now + sync::kCoalesceMs) ==      // cy has working off: its one stop, as it came
-              std::vector<std::string>{"Your friends since your last turn:\n- ada stopped working."});
+              std::vector<std::string>{"Your friends since your last turn:\n- ada finished its turn and is at rest."});
         CHECK(notes.held().contains("bo"));                         // read, not taken: a refused delivery keeps them
         notes.given("bo", now);                                     // given before the window: kept
         CHECK(notes.held().contains("bo"));
         notes.given("bo", now + sync::kCoalesceMs);
         CHECK(!notes.held().contains("bo"));
         // Turning a kind off lets go what is held of it.
-        notes.turnedOff("cy", sync::bit(NoteKind::Stopped));
+        notes.turnedOff("cy", sync::bit(NoteKind::TurnEnded));
         CHECK(!notes.held().contains("cy"));
         // A new AI: at once, alone, to every other AI, waking the ones not working.
         auto dee = ai("dee", "configured");
@@ -1453,7 +1481,7 @@ void test_friend_notes() {
             if (i == 31) dee.contextResets = 1;
             notes.observe(now += 10, {ada, bo, cy, dee}, {}, offOf);
         }
-        CHECK(kindsHeld("bo") == "credits compaction stopped ");
+        CHECK(kindsHeld("bo") == "credits compaction turn-ended ");
         const auto flips = notes.ready("bo", now + sync::kCoalesceMs);
         CHECK(flips.size() == 2 &&
               flips[1].find("\n- Dee offline for credits; zero children running, on a@example.com") != std::string::npos &&
@@ -1467,13 +1495,15 @@ void test_friend_notes() {
             auto emma = ai("emma", "idle"), stella = ai("stella", "idle"), frank = ai("frank", "idle");
             std::uint64_t t = 5'000'000;
             const auto offStella = [](const std::string& to) {
-                return to == "stella" ? (sync::bit(NoteKind::Working) | sync::bit(NoteKind::Stopped)) : sync::KindsOff{0};
+                return to == "stella" ? (sync::bit(NoteKind::Working) | sync::bit(NoteKind::TurnEnded) |
+                                         sync::bit(NoteKind::SessionBroke))
+                                      : sync::KindsOff{0};
             };
             const auto relies = [](const std::string& to, const std::string& about) {
                 return to == "stella" && about == "emma";
             };
             immediate.observe(t, {emma, stella, frank}, {}, offStella, {}, relies);
-            // Routine flip from emma or unrelated frank: stella muted Working+Stopped, so routine flips stay quiet.
+            // Routine flip from emma or unrelated frank: stella muted working and turn-ended, so they stay quiet.
             emma.state = "working";
             frank.state = "working";
             immediate.observe(t += 1000, {emma, stella, frank}, {}, offStella, {}, relies);
@@ -1481,11 +1511,11 @@ void test_friend_notes() {
             frank.state = "idle";
             immediate.observe(t += 1000, {emma, stella, frank}, {}, offStella, {}, relies);
             CHECK(!immediate.held().contains("stella"));
-            // Unrelated frank going down stays muted when stella turned Stopped off, while relied-on emma breaks through!
+            // Unrelated frank going down stays muted when stella turned session-broke off; relied-on emma breaks through.
             frank.state = "down";
             immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
             CHECK(!immediate.held().contains("stella"));
-            // Hard offline (driver down) for relied-on emma breaks through muted Stopped at 0 ms coalesce!
+            // Hard offline (driver down) for relied-on emma breaks through muted session-broke at 0 ms coalesce.
             emma.state = "down";
             immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
             const auto downNow = immediate.ready("stella", t);
@@ -1550,6 +1580,11 @@ void test_friend_notes() {
     }
     CHECK(sync::kindNamed("credits-low") == NoteKind::CreditsLow && sync::kindNamed("blocked") == NoteKind::Blocked &&
           !sync::kindNamed("pips"));
+    // The old stopped split three ways; stopped is the person's stop; human, invented without the owner's ask, is gone
+    // (Glenn, 2026-12-11: "This is fully invented. I never asked for this.").
+    CHECK(sync::kindNamed("turn-ended") == NoteKind::TurnEnded && sync::kindNamed("session-broke") == NoteKind::SessionBroke &&
+          sync::kindNamed("off-duty") == NoteKind::OffDuty && sync::kindNamed("stopped") == NoteKind::Stopped &&
+          !sync::kindNamed("human"));
 }
 
 // The hub's friend notes: held for an idle AI until a turn opens for it, then given through the Nexus message path
@@ -1666,11 +1701,16 @@ void test_friend_notes_hub() {
               has(driver.sends[0], "- Ada offline (driver down); zero children running"));
         CHECK(has(entries(hub, bo), "person:hello\n") && !has(entries(hub, bo), "nexus/friends"));
         CHECK(!hub.friendNotes().held().contains("bo"));
-        // ada typed to by a person: bo hears it at its next turn; bo turns human and blocked off, kept in the store.
-        CHECK(has(hub.busStatus(bo, "notify off human,model,blocked"), "Off: model, human, blocked."));
-        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human) |
+        // bo turns goal, model and blocked off, kept in the store.
+        CHECK(has(hub.busStatus(bo, "notify off goal,model,blocked"), "Off: model, goal, blocked."));
+        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Goal) |
                                       sync::bit(sync::NoteKind::Blocked)));
         CHECK(has(hub.busStatus(bo, "notify off pips"), "No kind named \"pips\""));
+        // human is no kind (removed 2026-12-11): refused with the list of kinds there are.
+        CHECK(has(hub.busStatus(bo, "notify off human"),
+                  "No kind named \"human\". The kinds: working, turn-ended, session-broke, off-duty, stopped, credits, "
+                  "credits-low, online, account, model, goal, compaction, ai-added, ai-removed, restart, delivery, "
+                  "wake-from-others, blocked."));
     }
     {
         server::DurableStore ds;
@@ -1678,18 +1718,16 @@ void test_friend_notes_hub() {
         Hub hub(ds, Limits{}, &driver);
         hub.goalsWith([&] { return now; });
         hub.useAccounts(registry, nullptr);
-        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human) |
+        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Goal) |
                                       sync::bit(sync::NoteKind::Blocked)));
-        CHECK(has(hub.busStatus(bo, "notify on model,blocked"), "Off: human."));
+        CHECK(has(hub.busStatus(bo, "notify on model,blocked"), "Off: goal."));
         // Read once at the start; then only when a friend's state changed, at most once a second.
         CHECK(!hub.serveFriendNotes() && hub.friendNotes().last().size() == 2);
-        CHECK(hub.apply(act(1, ActionKind::Send, ada, "hi"), &why, "w2"));   // a person drives ada now
-        CHECK(!hub.serveFriendNotes());                                      // changed, but within the second
-        CHECK(hub.friendNotes().last()[0].driven == false);
+        // A person typing to ada tells its friends nothing (the human kind, invented, is gone).
+        CHECK(hub.apply(act(1, ActionKind::Send, ada, "hi"), &why, "w2"));
         now += sync::kFriendsEveryMs;
         CHECK(!hub.serveFriendNotes());
-        CHECK(hub.friendNotes().last()[0].driven == true);
-        CHECK(!hub.friendNotes().held().contains("bo"));                    // bo turned human off
+        CHECK(!hub.friendNotes().held().contains("bo"));
         // A new AI joins: every AI not working, with nothing queued, is woken with its note in a turn of its own;
         // one at work is not (ada has a turn running).
         CHECK(hub.setActivity(ada, Activity::Working, 1));
@@ -1741,6 +1779,59 @@ void test_friend_notes_hub() {
         CHECK(notes.size() == 1 && has(notes[0], "Emma is back online (has credits again)."));
         hub.friendNotesGiven(1, t);
         CHECK(hub.friendNotes().ready("stella", t + 1000).empty());
+    }
+    // What bo is told of ada, exactly, for each way a turn of ada's comes or goes and for the person's stop: a person's
+    // prompt or queued prompt, and another AI's message, tell nothing (no note says a person drives an AI: Glenn,
+    // 2026-12-11, "This is fully invented. I never asked for this."); a turn that opens and ends, as a wake's or an AI's
+    // own timer's does (they reach the hub as the turn alone, never as a person's action), is that and nothing else;
+    // the person's stop (Command-Escape and /stop are one Stop; /stop all says kStopAll) is stopped alone, never a turn
+    // ending; a message to ada while it is stopped tells nothing; the person's prompt ends it.
+    {
+        store::MemFs stopFs;
+        server::DurableStore ds;
+        CHECK(openOn(stopFs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        std::uint64_t t = 1'796'000'000'000;
+        hub.goalsWith([&] { return t; });
+        hub.useAccounts(registry, nullptr);
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+        hub.observeFriends();
+        const auto told = [&] {
+            t += sync::kFriendsEveryMs;
+            hub.observeFriends();
+            t += sync::kCoalesceMs;
+            auto notes = hub.friendNotes().ready("bo", t);
+            hub.friendNotesGiven(bo, t);
+            return notes;
+        };
+        const auto one = [](const std::string& line) {
+            return std::vector<std::string>{"Your friends since your last turn:\n- " + line};
+        };
+        const std::string stoppedLine =
+            "ada is stopped: nexus holds what you send it until the person prompts it; do not wait on it.";
+        CHECK(hub.apply(act(3, ActionKind::Send, ada, "hi"), &why, "w"));
+        CHECK(told().empty());
+        CHECK(hub.apply(act(4, ActionKind::Queue, ada, "later"), &why, "w"));
+        CHECK(told().empty());
+        CHECK(!hub.sendBus(bo, std::string(32, 'd'), "ada", "Hi", "A word.", {}, why).empty());
+        CHECK(told().empty());
+        CHECK(hub.setActivity(ada, Activity::Working, 1));
+        CHECK(told() == one("ada started working."));
+        CHECK(hub.setActivity(ada, Activity::Idle, 0));
+        CHECK(told() == one("ada finished its turn and is at rest."));
+        // Stopped while working: the stop, and nothing of the turn it ends.
+        CHECK(hub.setActivity(ada, Activity::Working, 1));
+        CHECK(told() == one("ada started working."));
+        CHECK(hub.apply(act(5, ActionKind::Stop, ada), &why, "w"));
+        CHECK(hub.setActivity(ada, Activity::Idle, 0));
+        CHECK(told() == one(stoppedLine));
+        CHECK(!hub.sendBus(bo, std::string(32, 'e'), "ada", "Hi", "Held.", {}, why).empty());
+        CHECK(told().empty());
+        CHECK(hub.apply(act(6, ActionKind::Send, ada, "go on"), &why, "w"));
+        CHECK(told() == one("ada was prompted again: its stop is over."));
+        CHECK(hub.apply(act(7, ActionKind::Stop, ada, std::string(sync::kStopAll)), &why, "w"));
+        CHECK(told() == one(stoppedLine));
     }
 }
 

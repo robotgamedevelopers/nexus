@@ -654,6 +654,9 @@ public:
     // again on each of the server's passes (deliverHeld), so a stop never drops held work and the person's prompt is
     // never left behind a stop the store kept.
     void setStopped(const std::string& ai, bool on, const std::string& why);
+    // The notify settings kept before stopped became the person's stop, carried once to what they meant then
+    // (turn-ended, session-broke, off-duty); `always`: mark it done even with nothing to carry.
+    void carryNotifyKinds(bool always);
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
     // The mail held is read from the store first, so the ledger is whole from a server's first moment.
@@ -1301,6 +1304,7 @@ private:
     std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake or ledger own (pending)
     std::set<SessionId> running_;            // sessions with a file job running (live)
     std::map<std::string, bool> stopIntent_;     // each AI's stop as this run set it (stopped, setStopped)
+    std::map<std::string, std::uint64_t> stopSince_;  // when this run stopped each AI it holds stopped (who's for Ns)
     std::set<std::string> stopUnwritten_;        // those whose record the store has not taken yet (writeStop)
     bool writeStop(const std::string& ai);       // the record of `ai`'s stop, written if it differs; false on failure
     void writeStops();                           // each one unwritten, again
@@ -1319,7 +1323,6 @@ private:
     std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended
     std::map<std::string, std::pair<std::string, std::string>> notes_; // by AI: its status text, and open or busy
     FriendNotes friendNotes_;
-    std::map<std::string, std::uint64_t> typed_;          // by AI: when a person last typed a prompt to it
     std::map<std::string, unsigned> contextResets_;       // by AI: its compactions and clears since the start
     std::map<std::string, std::uint64_t> stuckSeen_;      // by message id: when it was first seen not yet in a turn
     std::map<std::string, std::pair<SessionId, Undelivered>> stuckTold_; // by message id: reported stuck, not yet in a turn

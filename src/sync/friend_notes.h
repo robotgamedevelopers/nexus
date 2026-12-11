@@ -23,7 +23,10 @@ namespace nexus::sync {
 // What one Nexus AI is doing, from state the hub already holds (Hub::friends; nexus_bus_status who).
 struct FriendStatus {
     std::string name;
-    std::string state = "configured";      // working, idle, down (red: broken), or configured (no session yet)
+    // working, idle, down (red: broken), configured (no session yet), or stopped: the person stopped it (Hub::stopped),
+    // whatever runs, until the person prompts it (Glenn, 2026-12-10: "All friends are stopped except you. You should be
+    // able to see this?")
+    std::string state = "configured";
     std::uint32_t pips = 0;                // cells of the working strip the window draws: the AI's turn and each child
     std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
     std::vector<std::uint64_t> childSessions;  // in children's order: the session of the AI that started each one
@@ -43,7 +46,6 @@ struct FriendStatus {
     std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
     std::vector<std::string> seat;         // what its seat grants, by name only: admin (Hub::adminWith), limited
     unsigned maxSubagents = 1024;          // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
-    bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     bool blocked = false;                  // a prompt to the person (secret, sign-in, model-limit) holds it now
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
@@ -57,8 +59,6 @@ struct FriendStatus {
     bool operator==(const FriendStatus&) const = default;
 };
 
-// A person who has typed nothing to an AI for this long has stopped driving it (the coordinator's 10 minutes).
-inline constexpr std::uint64_t kDrivenMs = 10 * 60'000;
 // Changes within this long of a note's first go as one note.
 inline constexpr std::uint64_t kCoalesceMs = 30'000;
 // Friend notes are read (Hub::serveFriendNotes) only when a friend's state changed, at most this often, and at least
@@ -78,10 +78,13 @@ inline constexpr std::size_t kMaxHeld = 50;
 inline constexpr unsigned kLowCreditsPercent = 10;
 
 // The kinds an AI chooses among (nexus_bus_status notify), by the names it uses. wake-from-others is a setting other
-// work reads (whether timed notes from others wake it); no change is told by it.
+// work reads (whether timed notes from others wake it); no change is told by it. stopped is the person's stop and its
+// end, nothing else (Glenn, 2026-12-10: "Nobody else but me can stop an AI so the name seems somewhat redundant."); a
+// turn ending, a session breaking and going off duty are kinds of their own ("it seems that a turn ended, and a
+// session broke are different states."). The names are what the store keeps (Hub::notifyOff); the order is not.
 enum class NoteKind : std::uint8_t {
-    Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
-    Restart, Delivery, WakeFromOthers, Blocked, Count
+    Working, TurnEnded, SessionBroke, OffDuty, Stopped, Credits, CreditsLow, Online, Account, Model, Goal, Compaction,
+    AiAdded, AiRemoved, Restart, Delivery, WakeFromOthers, Blocked, Count
 };
 const char* kindName(NoteKind kind);
 std::optional<NoteKind> kindNamed(const std::string& name);
@@ -137,8 +140,8 @@ public:
     // the one it is about (a delivery only to its sender), that has not turned its kind off (`off`), held for it.
     // `landed`: messages told stuck that have since reached their turn; each sender is told so, once (Johnny,
     // 2026-12-05: notes "sat queued for hours with no signal when they landed").
-    // `reliesOn(recipient, about)`: when true, hard offline changes (`down`, signed out, off duty) still deliver even if
-    // routine `stopped` fleet chatter was turned off.
+    // `reliesOn(recipient, about)`: when true, hard offline changes (session-broke: driver down or signed out; off-duty;
+    // blocked) still deliver even if the recipient turned their kind off.
     void observe(std::uint64_t now, const std::vector<FriendStatus>& after, const std::vector<Undelivered>& stuck,
                  const std::function<KindsOff(const std::string&)>& off, const std::vector<Undelivered>& landed = {},
                  const std::function<bool(const std::string&, const std::string&)>& reliesOn = {});

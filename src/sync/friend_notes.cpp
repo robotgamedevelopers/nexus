@@ -9,9 +9,9 @@ namespace nexus::sync {
 
 namespace {
 
-constexpr const char* kNames[] = {"working", "stopped", "credits", "credits-low", "online", "account", "model", "human",
-                                  "goal", "compaction", "ai-added", "ai-removed", "restart", "delivery",
-                                  "wake-from-others", "blocked"};
+constexpr const char* kNames[] = {"working", "turn-ended", "session-broke", "off-duty", "stopped", "credits",
+                                  "credits-low", "online", "account", "model", "goal", "compaction", "ai-added",
+                                  "ai-removed", "restart", "delivery", "wake-from-others", "blocked"};
 static_assert(std::size(kNames) == static_cast<std::size_t>(NoteKind::Count));
 
 const FriendStatus* named(const std::vector<FriendStatus>& all, const std::string& name) {
@@ -40,7 +40,7 @@ std::string back(std::uint64_t resetAt) {
 
 // A friend going offline (driver down, signed out, off duty), coming back, or restarted to recover it: the changes
 // that repeat when it goes down again and again.
-bool offline(const FriendEvent& e) { return e.kind == NoteKind::Stopped && !e.flip; }
+bool offline(const FriendEvent& e) { return e.kind == NoteKind::SessionBroke || e.kind == NoteKind::OffDuty; }
 bool outage(const FriendEvent& e) {
     return offline(e) || e.kind == NoteKind::Online || e.kind == NoteKind::Restart;
 }
@@ -185,23 +185,31 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::AiAdded, a, line + (what.empty() ? "" : " (" + what + ")") + ". Say hello.");
             continue;
         }
-        // Working and stopped: the strip going from grey to working and back (never its pips: a child coming or
-        // going is no change here).
+        // The person's stop, and its end at the person's prompt (Hub::stopped; AGENTS.md "Stay stopped"), before
+        // the turn that prompt opens.
+        if (was->state != "stopped" && now.state == "stopped")
+            say(NoteKind::Stopped, a,
+                a + " is stopped: nexus holds what you send it until the person prompts it; do not wait on it.");
+        if (was->state == "stopped" && now.state != "stopped")
+            say(NoteKind::Stopped, a, a + " was prompted again: its stop is over.");
+        // Working and turn-ended: the strip going from grey to working and back (never its pips: a child coming or
+        // going is no change here). An AI the person stopped is stopped, never idle: its stop is told above, and a turn
+        // the stop ends is no turn ending (models/FriendPush.tla StopNotTurnEnded).
         if (!running(*was) && running(now)) {
             say(NoteKind::Working, a, a + " started working.");
             out.back().flip = true;
         }
         if (running(*was) && now.state == "idle") {
-            say(NoteKind::Stopped, a, a + " stopped working.");
+            say(NoteKind::TurnEnded, a, a + " finished its turn and is at rest.");
             out.back().flip = true;
         }
         if (!friendDownOrSignedOut(*was) && friendDownOrSignedOut(now)) {
-            say(NoteKind::Stopped, a, friendUnavailableLine(now));
+            say(NoteKind::SessionBroke, a, friendUnavailableLine(now));
             out.back().immediate = true;
             out.back().cause = now.offline.empty() ? now.state == "down" ? "driver down" : "signed out" : now.offline;
         }
         if (!was->offDuty && now.offDuty) {
-            say(NoteKind::Stopped, a, friendUnavailableLine(now));
+            say(NoteKind::OffDuty, a, friendUnavailableLine(now));
             out.back().immediate = true;
             out.back().cause = "off duty";
         }
@@ -227,7 +235,8 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
         }
         const bool wasHardOut = was->outOfCredits || friendDownOrSignedOut(*was) || was->offDuty;
         const bool nowHardOut = now.outOfCredits || friendDownOrSignedOut(now) || now.offDuty;
-        if (wasHardOut && !nowHardOut && now.state != "configured") {
+        // A broken AI the person stopped is not back: it is stopped (told above).
+        if (wasHardOut && !nowHardOut && now.state != "configured" && now.state != "stopped") {
             say(NoteKind::Online, a,
                 displayAiName(a) + (was->outOfCredits ? " is back online (has credits again)." : " is back online."));
             out.back().immediate = true;
@@ -248,10 +257,6 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             if (was->effort != now.effort) line += "effort " + (now.effort.empty() ? std::string("default") : now.effort);
             say(NoteKind::Model, a, line + ".");
         }
-        if (!was->driven && now.driven)
-            say(NoteKind::Human, a, "A person is driving " + a + " now: hold back from piling in.");
-        if (was->driven && !now.driven)
-            say(NoteKind::Human, a, "The person driving " + a + " has typed nothing for 10 minutes.");
         if (!was->blocked && now.blocked) {
             say(NoteKind::Blocked, a,
                 displayAiName(a) + " is waiting on a prompt; " + childrenCountText(now.children.size()) + ".");
@@ -306,7 +311,8 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
             if (!event.only.empty() && to != event.only) continue;
             const bool muted = off && (off(to) & bit(event.kind)) != 0;
             const bool reliedHardOffline =
-                ((event.kind == NoteKind::Stopped && !event.flip) || event.kind == NoteKind::Blocked) &&
+                (event.kind == NoteKind::SessionBroke || event.kind == NoteKind::OffDuty ||
+                 event.kind == NoteKind::Blocked) &&
                 reliesOn && reliesOn(to, event.about);
             if (muted && !reliedHardOffline) continue;                             // filtered before it is held
             if (event.kind == NoteKind::AiAdded) {
