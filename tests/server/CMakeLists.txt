@@ -2115,6 +2115,31 @@ foreach(fault personal default-first no-grant git-default git-any-host)
     tlc_test(tlc_credentials_trace_faulty_${name}_rejected CredentialsTrace CredentialsTrace.cfg invariant
              PROPERTY TraceMatches SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# The live git route (models/GitRoutes.tla): what the launcher gives a walled AI's driver from git_hosts (the home's
+# route and the extra routes, policy/nexus_policy.py git_host_flags) and what each driver's grant reaches; a reversed
+# witness each for a grant that takes any repository on a routed host, an owner/* that takes any owner, another AI's
+# alias, a list that does not read still routed, a host the walled side names taken on trust, and the home's route
+# widened by the list. The binding: tests/policy/git_routes_walk.py over the launcher and both drivers' grants (the
+# Claude driver's from its build), each seed's trace a behaviour of the spec and each fault planted in the walk
+# rejected.
+tlc_test(tlc_git_routes GitRoutes GitRoutes.cfg pass)
+foreach(witness AnyRepo:RouteListed AnyOwner:RouteListed OtherAlias:RouteOwnAlias
+        MalformedFallback:RouteNeedsReadableList AnyHost:RouteHostClosed HomeTakesList:HomeUnchanged)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 which)
+    list(GET parts 1 property)
+    string(TOLOWER "${which}" lower)
+    tlc_test(tlc_git_routes_witness_${lower} GitRoutes witnesses/WGitRoutes${which}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3)
+    tlc_test(tlc_git_routes_trace_seed_${seed} GitRoutesTrace GitRoutesTrace.cfg pass PYWALK
+             PYSCRIPT tests/policy/git_routes_walk.py DATA GitRoutesTraceData SEED ${seed} STEPS 400)
+endforeach()
+foreach(fault any-repo any-owner other-alias fallback)
+    string(REPLACE "-" "_" name "${fault}")
+    tlc_test(tlc_git_routes_trace_faulty_${name}_rejected GitRoutesTrace GitRoutesTrace.cfg invariant PROPERTY TraceMatches
+             PYWALK PYSCRIPT tests/policy/git_routes_walk.py DATA GitRoutesTraceData SEED 1 STEPS 400 FAULTY ${fault})
+endforeach()
 # nexus_ssh and git-connect's primitives (server/ssh_call.h) and the fleet as the server reads it (server/fleet_read.h),
 # with the shipped server policy's ssh_target and fleet (policy/rules/server/fleet.star) on a made-up inventory and
 # tailnet. Unit groups run no process and open no socket; ssh_here_shell runs the ssh_here command under /bin/sh in its

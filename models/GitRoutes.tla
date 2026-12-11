@@ -20,7 +20,7 @@
 \* "malformed-fallback" (a list that does not read still routed), "any-host" (a host the walled side names taken on
 \* trust), "home-takes-list" (the home's route widened by the AI's list). Bound to the code by GitRoutesTrace.tla, over
 \* tests/policy/git_routes_walk.py.
-EXTENDS FiniteSets, TLC
+EXTENDS FiniteSets, Naturals, TLC
 
 CONSTANTS
     AIs,        \* the AIs
@@ -140,7 +140,7 @@ RouteOwnAlias == Ran => last.host \in Hosts /\ last.alias # None /\ last.alias =
 
 \* Only the home, or a repository the AI's own list for that host takes; owner/* within that owner alone.
 RouteListed ==
-    Ran => \/ Home[last.ai] = <<last.host, last.repo>>
+    Ran => \/ Home[last.ai] # None /\ Home[last.ai] = <<last.host, last.repo>>
            \/ last.host \in Hosts /\ \E p \in repos[last.host][last.ai] : Matches(p, last.repo)
 
 \* A list that does not read routes nothing: no fall back to a broader route, the home's included.

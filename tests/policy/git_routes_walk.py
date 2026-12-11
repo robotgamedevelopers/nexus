@@ -185,7 +185,7 @@ def walk(seed, steps, faulty):
             roll = rng.random()
             if roll < 0.2:
                 h, a = rng.choice(sorted(HOSTS)), rng.choice(sorted(AIS))
-                v = rng.choice([None, *ALIASES])
+                v = rng.choice([None, *ALIASES, *ALIASES])
                 world.alias[h][a] = v
                 rows.append({"op": "edit-alias", "host": h, "ai": a, "val": v or "none"})
             elif roll < 0.4:
@@ -194,14 +194,16 @@ def walk(seed, steps, faulty):
                 world.repos[h][a] = s
                 rows.append({"op": "edit-repos", "host": h, "ai": a, "val": s})
             elif roll < 0.45:
-                world.bad = rng.random() < 0.3
+                world.bad = rng.random() < 0.25
                 rows.append({"op": "edit-bad", "val": world.bad})
             else:
                 a = rng.choice(sorted(AIS))
-                h = rng.choice([*sorted(HOSTS), OTHER[0]])
+                h = rng.choice([*sorted(HOSTS), *sorted(HOSTS), OTHER[0]])
                 host = HOSTS.get(h, OTHER[1])
-                # Mostly the repositories the lists and homes name, so runs are common; any of them all the same.
-                o, n = rng.choice(REPOS)
+                # Half the time a repository the AI's list or home there names, so runs are common; else any.
+                named = sorted({(o, n) for (o, n) in REPOS for p in world.repos.get(h, {}).get(a, ())
+                                if p[0] == o and p[1] in (n, STAR)} | ({("o1", "n1")} if (a, h) == ("a", "h1") else set()))
+                o, n = rng.choice(named) if named and rng.random() < 0.5 else rng.choice(REPOS)
                 asked = f"@{host}/{OWNERS[o]}/{NAMES[n]}" + rng.choice(["", ".git"])
                 values = world.flags(a)
                 mine = world.rpc(values, asked)
