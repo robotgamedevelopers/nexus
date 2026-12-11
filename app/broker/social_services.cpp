@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <cstdio>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -910,18 +911,28 @@ MailHeaders parse_rfc5322_headers(const std::vector<std::string>& lines) {
     MailHeaders hdrs;
     std::vector<std::string> unfolded;
     unfolded.reserve(lines.size());
-    for (const std::string& raw : lines) {
-        std::string line = trim_cr_lf(raw);
-        if (line.empty()) continue;
-        if ((line[0] == ' ' || line[0] == '\t') && !unfolded.empty()) {
-            const std::string cont = trim_ws(line);
-            if (!cont.empty()) {
-                unfolded.back().push_back(' ');
-                unfolded.back().append(cont);
+    for (const std::string& raw_elem : lines) {
+        std::size_t pos = 0;
+        while (pos <= raw_elem.size()) {
+            const std::size_t nl = raw_elem.find('\n', pos);
+            const std::string_view piece = (nl == std::string::npos)
+                                               ? std::string_view(raw_elem).substr(pos)
+                                               : std::string_view(raw_elem).substr(pos, nl - pos);
+            std::string line = trim_cr_lf(piece);
+            if (!line.empty()) {
+                if ((line[0] == ' ' || line[0] == '\t') && !unfolded.empty()) {
+                    const std::string cont = trim_ws(line);
+                    if (!cont.empty()) {
+                        unfolded.back().push_back(' ');
+                        unfolded.back().append(cont);
+                    }
+                } else {
+                    unfolded.push_back(std::move(line));
+                }
             }
-            continue;
+            if (nl == std::string::npos) break;
+            pos = nl + 1;
         }
-        unfolded.push_back(std::move(line));
     }
     for (const std::string& line : unfolded) {
         const std::size_t colon = line.find(':');
@@ -947,7 +958,9 @@ bool parse_imap_trailing_literal_len(std::string_view line, std::size_t& out_len
     if (start == 0 || start == end || line[start - 1] != '{' || end - start > 10) return false;
     std::size_t val = 0;
     for (std::size_t i = start; i < end; ++i) {
-        val = val * 10u + static_cast<std::size_t>(line[i] - '0');
+        const std::size_t d = static_cast<std::size_t>(line[i] - '0');
+        if (val > (std::numeric_limits<std::size_t>::max() - d) / 10u) return false;
+        val = val * 10u + d;
     }
     out_len = val;
     return true;
@@ -955,48 +968,57 @@ bool parse_imap_trailing_literal_len(std::string_view line, std::size_t& out_len
 
 bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::string& out_error, int expected_tags) {
     std::array<std::string, 4> last_status{};
-    std::size_t literal_skip_min = 0;
-    std::size_t literal_skip_max = 0;
-    for (const std::string& raw : resps) {
-        if (literal_skip_max > 0) {
-            const bool has_lf = (!raw.empty() && raw.back() == '\n');
-            const std::size_t min_bytes = has_lf ? raw.size() : (raw.size() + 1u);
-            const std::size_t max_bytes = has_lf ? raw.size() : (raw.size() + 2u);
-            const bool definitely_in = (literal_skip_min > 0);
-            literal_skip_min = (max_bytes >= literal_skip_min) ? 0u : (literal_skip_min - max_bytes);
-            if (definitely_in) {
-                literal_skip_max = (min_bytes >= literal_skip_max) ? 0u : (literal_skip_max - min_bytes);
-                continue;
+    std::size_t literal_rem = 0;
+
+    auto process_protocol_line = [&](std::string_view raw_line) {
+        const std::string line = trim_cr_lf(raw_line);
+        // Match ONLY our exact sent command tags (A001..A004) at column 0 outside literals.
+        if (line.size() >= 7 && line[0] == 'A' && line[1] == '0' && line[2] == '0' &&
+            line[3] >= '1' && line[3] <= '4' && line[4] == ' ') {
+            const std::size_t idx = static_cast<std::size_t>(line[3] - '1');
+            const std::string_view rest = std::string_view(line).substr(5);
+            const std::size_t sp2 = rest.find(' ');
+            const std::string status = ascii_lower_copy(sp2 == std::string_view::npos ? rest : rest.substr(0, sp2));
+            if (status == "ok" || status == "no" || status == "bad") {
+                if (last_status[idx] != "no" && last_status[idx] != "bad") {
+                    last_status[idx] = status;
+                }
             }
-            if (trim_cr_lf(raw) == ")") {
-                literal_skip_max = 0;
-                continue;
-            }
-            if (min_bytes <= literal_skip_max) {
-                literal_skip_max -= min_bytes;
-                continue;
-            }
-            literal_skip_max = 0;
+            return;
         }
-        const std::string line = trim_cr_lf(raw);
         std::size_t lit_len = 0;
         if (parse_imap_trailing_literal_len(line, lit_len)) {
-            literal_skip_min = lit_len;
-            literal_skip_max = lit_len;
+            literal_rem = lit_len;
+        }
+    };
+
+    for (const std::string& raw : resps) {
+        if (literal_rem > 0) {
+            if (raw.size() == literal_rem) {
+                // Exact-length literal unit (or exact final wire chunk).
+                literal_rem = 0;
+                continue;
+            }
+            if (raw.empty() || raw.back() != '\n') {
+                // Uncertain byte count (stripped terminator or partial un-terminated chunk): refuse, never guess.
+                out_error = "IMAP server literal framing has uncertain length";
+                return false;
+            }
+            if (raw.size() < literal_rem) {
+                literal_rem -= raw.size();
+                continue;
+            }
+            // raw.size() > literal_rem && raw.back() == '\n': literal ended mid-line, tail is protocol data.
+            const std::string_view tail = std::string_view(raw).substr(literal_rem);
+            literal_rem = 0;
+            process_protocol_line(tail);
             continue;
         }
-        // Match ONLY our exact sent command tags (A001..A004) at column 0 outside literals.
-        if (line.size() < 7 || line[0] != 'A' || line[1] != '0' || line[2] != '0' ||
-            line[3] < '1' || line[3] > '4' || line[4] != ' ') {
-            continue;
-        }
-        const std::size_t idx = static_cast<std::size_t>(line[3] - '1');
-        const std::string_view rest = std::string_view(line).substr(5);
-        const std::size_t sp2 = rest.find(' ');
-        const std::string status = ascii_lower_copy(sp2 == std::string_view::npos ? rest : rest.substr(0, sp2));
-        if (status == "ok" || status == "no" || status == "bad") {
-            last_status[idx] = status;
-        }
+        process_protocol_line(raw);
+    }
+    if (literal_rem > 0) {
+        out_error = "IMAP server response truncated inside literal";
+        return false;
     }
     for (std::size_t i = 0; i < last_status.size(); ++i) {
         if (last_status[i] == "no" || last_status[i] == "bad") {
@@ -1018,7 +1040,6 @@ bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::str
 
 bool check_smtp_responses(const std::vector<std::string>& resps, std::string& out_error) {
     bool saw_any_code = false;
-    bool saw_any_250 = false;
     bool saw_354 = false;
     bool saw_250_after_data = false;
     for (const std::string& raw : resps) {
@@ -1039,7 +1060,6 @@ bool check_smtp_responses(const std::vector<std::string>& resps, std::string& ou
             saw_354 = true;
             saw_250_after_data = false;
         } else if (code == "250") {
-            saw_any_250 = true;
             if (saw_354) saw_250_after_data = true;
         }
     }
@@ -1047,12 +1067,12 @@ bool check_smtp_responses(const std::vector<std::string>& resps, std::string& ou
         out_error = "SMTP server returned no response";
         return false;
     }
-    if (saw_354 && !saw_250_after_data) {
-        out_error = "SMTP server did not confirm 250 completion after DATA";
+    if (!saw_354) {
+        out_error = "SMTP server did not accept DATA (missing 354)";
         return false;
     }
-    if (!saw_any_250) {
-        out_error = "SMTP server did not confirm 250 completion";
+    if (!saw_250_after_data) {
+        out_error = "SMTP server did not confirm 250 completion after DATA";
         return false;
     }
     return true;

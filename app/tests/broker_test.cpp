@@ -108,7 +108,8 @@ public:
                              "A003 OK SEARCH", "A004 OK LOGOUT"};
             }
         } else {
-            out_resps = {"250 Ok queued"};
+            out_resps = {"220 mail ESMTP", "250 OK", "235 Auth ok", "250 OK", "250 OK", "354 End data",
+                         "250 Ok queued", "221 Bye"};
         }
         return true;
     }
@@ -386,6 +387,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.tls_transport = &tls;
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100000ULL; };
     cfg.inherited_env = {"PATH=/usr/bin", "GH_TOKEN=should-be-stripped", "GITHUB_TOKEN=strip2"};
     McpServer srv(std::move(cfg));
 
@@ -1034,6 +1036,7 @@ void test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing() {
     cfg.directory = sample_directory();
     cfg.directory.raw_secrets_for_tests["MOX_EMMA"] = "pw\"with\\special";
     cfg.tls_transport = &tls;
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100000ULL; };
     McpServer srv(std::move(cfg));
 
     int id = 10;
@@ -2553,19 +2556,20 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         CHECK(err.find("A001 NO") != std::string::npos);
         CHECK(!check_imap_tagged_responses({"A003 BAD unknown argument LIMIT"}, err));
         // Fetched message bodies and headers with "no"/"bad" as 2nd word MUST NOT trip IMAP rejection!
+        // Under the settled transport contract, multi-line literals carry exact terminators (\n or \r\n).
         CHECK(check_imap_tagged_responses({
-            "* 1 FETCH (UID 42 FLAGS () BODY[] {120}",
-            "From: No Reply <noreply@example.org>",
-            "Subject: no",
-            "X-Spam-Flag: NO",
-            "",
-            "Not bad at all",
-            "A001 NO body line that looks like a tag",
-            ")",
-            "A001 OK LOGIN completed",
-            "A003 OK FETCH completed",
+            "* 1 FETCH (UID 42 FLAGS () BODY[] {120}\n",
+            "From: No Reply <noreply@example.org>\n",
+            "Subject: no\n",
+            "X-Spam-Flag: NO\n",
+            "\n",
+            "Not bad at all\n",
+            "A001 NO body line that looks like a tag\n",
+            ")\n",
+            "A001 OK LOGIN completed\n",
+            "A003 OK FETCH completed\n",
         }, err));
-        // IMAP {N} literal skipping: "A001 NO" inside a literal is NEVER parsed as a tagged rejection!
+        // Exact-length literal delivered as one N-byte unit: "A001 NO" inside is skipped.
         CHECK(check_imap_tagged_responses({
             "A001 OK LOGIN",
             "A002 OK EXAMINE",
@@ -2582,6 +2586,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             "* 1 FETCH (UID 42)",
         }, err, 4));
 
+        // Regression (Fix 3): SMTP MUST require 354 and then 250 after DATA (truncated pre-DATA sequence fails!)
         CHECK(check_smtp_responses({"220 mail.example.org ESMTP", "250 OK", "354 End data with <CR><LF>.<CR><LF>", "250 Queued"}, err));
         CHECK(!check_smtp_responses({"220 mail", "535 5.7.8 Authentication credentials invalid"}, err));
         CHECK(err.find("535") != std::string::npos);
@@ -2589,11 +2594,13 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         CHECK(!check_smtp_responses({"421 4.7.0 Try again later"}, err));
         CHECK(!check_smtp_responses({}, err));
         CHECK(!check_smtp_responses({"220 mail", "221 Bye"}, err));
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "235 OK", "250 OK", "250 OK"}, err));
         CHECK(!check_smtp_responses({"220 mail", "250 OK", "354 Go"}, err));
         CHECK(!check_smtp_responses({"220 mail", "250 OK", "354 Go", "250 Queued", "354 Go"}, err));
         CHECK(!check_smtp_responses({"220 mail", std::string("550 \xED\xA0\x80 bad", 11)}, err));
         CHECK(err.find("???") != std::string::npos);
-        // Bare-LF IMAP literal skip (both raw LF and multi-line stripped bare-LF without overcount)
+
+        // Regression (Fix 2): exact bare-LF literal succeeds, while stripped-terminator uncertain lines REFUSE (never guess).
         CHECK(check_imap_tagged_responses({
             "A001 OK LOGIN\n",
             "A002 OK EXAMINE\n",
@@ -2603,7 +2610,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             "A003 OK FETCH completed\n",
             "A004 OK LOGOUT\n",
         }, err, 4));
-        CHECK(check_imap_tagged_responses({
+        CHECK(!check_imap_tagged_responses({
             "A001 OK LOGIN", "A002 OK EXAMINE",
             "* 1 FETCH (UID 42 BODY[] {28}",
             "a", "a", "a", "a", "a", "a", "a", "a", "a", "a",
@@ -2611,6 +2618,80 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             ")",
             "A003 OK FETCH completed", "A004 OK LOGOUT",
         }, err, 4));
+        CHECK(err.find("uncertain") != std::string::npos);
+
+        // Regression (Fix 2a): normal 45-line message followed by " UID 1)" does NOT swallow real A003 OK.
+        for (const bool inline_uid_tail : {false, true}) {
+            std::vector<std::string> resps45 = {"A001 OK LOGIN\r\n", "A002 OK EXAMINE\r\n"};
+            std::vector<std::string> body_lines;
+            std::size_t lit_bytes = 0;
+            for (int ln = 0; ln < 45; ++ln) {
+                std::string l = (ln < 44 || !inline_uid_tail) ? ("line-" + std::to_string(ln) + "\r\n") : ("line-44");
+                lit_bytes += l.size();
+                body_lines.push_back(std::move(l));
+            }
+            resps45.push_back("* 1 FETCH (BODY[] {" + std::to_string(lit_bytes) + "}\r\n");
+            for (std::size_t k = 0; k < body_lines.size(); ++k) {
+                if (inline_uid_tail && k + 1 == body_lines.size()) {
+                    resps45.push_back(body_lines[k] + " UID 1)\r\n");
+                } else {
+                    resps45.push_back(body_lines[k]);
+                }
+            }
+            if (!inline_uid_tail) resps45.push_back(" UID 1)\r\n");
+            resps45.push_back("A003 OK FETCH completed\r\n");
+            resps45.push_back("A004 OK LOGOUT\r\n");
+            CHECK(check_imap_tagged_responses(resps45, err, 4));
+        }
+
+        // Regression (Fix 2b): hostile mail containing {999999} inside literal does NOT cause false failure for any offset.
+        for (std::size_t prefix_len = 0; prefix_len <= 40; ++prefix_len) {
+            const std::string l1 = std::string(prefix_len, 'x') + "\r\n";
+            const std::string l2 = "{999999}\r\n";
+            const std::string l3 = "trailing\r\n";
+            const std::size_t tot = l1.size() + l2.size() + l3.size();
+            CHECK(check_imap_tagged_responses({
+                "A001 OK LOGIN\r\n",
+                "A002 OK EXAMINE\r\n",
+                "* 1 FETCH (UID 42 BODY[] {" + std::to_string(tot) + "}\r\n",
+                l1,
+                l2,
+                l3,
+                " UID 42)\r\n",
+                "A003 OK FETCH completed\r\n",
+                "A004 OK LOGOUT\r\n",
+            }, err, 4));
+        }
+
+        // Regression (Fix 2c): hostile mail containing A003 OK, A004 OK, {999999} NEVER hides a real A003 NO!
+        {
+            const std::string h1 = "A003 OK\r\n";
+            const std::string h2 = "A004 OK\r\n";
+            const std::string h3 = "{999999}\r\n";
+            const std::size_t tot = h1.size() + h2.size() + h3.size();
+            CHECK(!check_imap_tagged_responses({
+                "A001 OK LOGIN\r\n",
+                "A002 OK EXAMINE\r\n",
+                "* 1 FETCH (UID 42 BODY[] {" + std::to_string(tot) + "}\r\n",
+                h1,
+                h2,
+                h3,
+                ")\r\n",
+                "A003 NO fetch failed\r\n",
+                "A004 OK LOGOUT\r\n",
+            }, err, 4));
+            CHECK(err.find("A003 NO") != std::string::npos);
+
+            // Truncated literal (server claimed {999999} outside or truncated body) must refuse too.
+            CHECK(!check_imap_tagged_responses({
+                "A001 OK LOGIN\r\n",
+                "A002 OK EXAMINE\r\n",
+                "* 1 FETCH (UID 42 BODY[] {999999}\r\n",
+                "A003 OK\r\n",
+                "A004 OK\r\n",
+            }, err, 4));
+            CHECK(err.find("truncated") != std::string::npos);
+        }
     }
 
     // 3. Deterministic end-to-end McpServer nexus_mail tests (zero sockets, zero real time)
@@ -2658,6 +2739,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     BrokerConfig cfg;
     cfg.directory = sample_directory();
     cfg.tls_transport = &tls;
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100000ULL; };
     McpServer srv(std::move(cfg));
     CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-mail", false, {}, {}, ""};
     bool is_err = false;
@@ -2665,11 +2747,11 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     // 3a. RFC 3501 list: UID SEARCH ALL (no invalid LIMIT) -> caps to newest 2 -> UID FETCH 40,30
     tls.next_imap_search_resps = {"* SEARCH 10 20 30 40", "A003 OK SEARCH completed"};
     tls.next_imap_fetch_resps = {
-        "* 4 FETCH (UID 40 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {57}",
-        "From: bob@example.org",
-        "Subject: Newest mail-secret-pass",
-        ")",
-        "A003 OK FETCH completed",
+        "* 4 FETCH (UID 40 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {57}\r\n",
+        "From: bob@example.org\r\n",
+        "Subject: Newest mail-secret-pass\r\n",
+        ")\r\n",
+        "A003 OK FETCH completed\r\n",
     };
     const std::string list_out = extract_text(
         call_tool_json(srv, emma, 1, "nexus_mail", R"({"action":"list","limit":2})"), is_err);
@@ -2733,16 +2815,16 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     // MUST succeed across list, read, and reply, and outbound mail MUST include Date: & Message-ID:!
     tls.next_imap_search_resps = {"* SEARCH 77", "A003 OK SEARCH completed"};
     tls.next_imap_fetch_resps = {
-        "* 1 FETCH (UID 77 FLAGS () BODY[] {155}",
-        "From: No Reply <noreply@example.org>",
-        "Subject: no",
-        "X-Spam-Flag: NO",
-        "Date: Fri, 11 Dec 2026 18:40:00 +0000",
-        "Message-ID: <m77@example.org>",
-        "",
-        "Not bad at all",
-        ")",
-        "A003 OK FETCH completed",
+        "* 1 FETCH (UID 77 FLAGS () BODY[] {155}\r\n",
+        "From: No Reply <noreply@example.org>\r\n",
+        "Subject: no\r\n",
+        "X-Spam-Flag: NO\r\n",
+        "Date: Fri, 11 Dec 2026 18:40:00 +0000\r\n",
+        "Message-ID: <m77@example.org>\r\n",
+        "\r\n",
+        "Not bad at all\r\n",
+        ")\r\n",
+        "A003 OK FETCH completed\r\n",
     };
     const std::string list_nb = extract_text(
         call_tool_json(srv, emma, 50, "nexus_mail", R"({"action":"list","limit":5})"), is_err);
