@@ -257,6 +257,10 @@ private:
             } else if (hold_tail) {
                 emit_len = tail_start;
             }
+            const std::size_t env_hold = structural_scan::env_tail_holdback_len(buf_);
+            if (env_hold > 0 && buf_.size() - env_hold < emit_len) {
+                emit_len = buf_.size() - env_hold;
+            }
             if (emit_len == 0) return {};
             const std::string_view slice(buf_.data(), emit_len);
             const std::size_t pb = slice.rfind("-----BEGIN ");

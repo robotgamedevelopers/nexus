@@ -202,6 +202,7 @@ std::size_t Redactor::max_holdback_len_with(const NeedleTable& tbl, std::string_
         (u.size() >= 2 && u.substr(u.size() - 2) == ":/")) {
         hold = std::max(hold, std::min<std::size_t>(u.size(), 16384));
     }
+    hold = std::max(hold, structural_scan::env_tail_holdback_len(tail));
     return std::min(hold, tail.size());
 }
 

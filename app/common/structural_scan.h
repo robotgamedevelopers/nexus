@@ -42,8 +42,12 @@ inline bool at_boundary(std::string_view s, std::size_t pos) noexcept {
     return pos == 0 || !is_word_token_char(static_cast<unsigned char>(s[pos - 1]));
 }
 
+inline bool is_env_name_char(unsigned char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
 inline bool might_start_structural(char c) noexcept {
-    return c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    return c == '-' || c == '"' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
 struct StructuralOptions {
@@ -70,9 +74,12 @@ inline constexpr PrefixRule kPrefixRules[] = {
     // Anthropic, OpenAI, Stripe keys
     {"sk-ant-", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
     {"sk-proj-", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
+    {"sk-svcacct-", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
     {"sk-live-", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
+    {"sk_live_", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
     {"sk_test_", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
     {"rk_live_", 6u, false, TailChars::word, "[REDACTED:API_KEY]"},
+    {"whsec_", 12u, false, TailChars::word, "[REDACTED:API_KEY]"},
     // GitHub & GitLab tokens
     {"github_pat_", 3u, false, TailChars::word, "[REDACTED:GITHUB_TOKEN]"},
     {"ghp_", 3u, false, TailChars::alnum, "[REDACTED:GITHUB_TOKEN]"},
@@ -87,10 +94,141 @@ inline constexpr PrefixRule kPrefixRules[] = {
     {"xoxa-", 10u, false, TailChars::word, "[REDACTED:SLACK_TOKEN]"},
     {"xoxr-", 10u, false, TailChars::word, "[REDACTED:SLACK_TOKEN]"},
     {"xoxs-", 10u, false, TailChars::word, "[REDACTED:SLACK_TOKEN]"},
+    {"xapp-", 10u, false, TailChars::word, "[REDACTED:SLACK_TOKEN]"},
+    // Package registry, ML, and cloud provider tokens
+    {"npm_", 16u, false, TailChars::alnum, "[REDACTED:NPM_TOKEN]"},
+    {"pypi-", 16u, false, TailChars::word, "[REDACTED:PYPI_TOKEN]"},
+    {"hf_", 16u, false, TailChars::alnum, "[REDACTED:HF_TOKEN]"},
+    {"dop_v1_", 16u, false, TailChars::alnum, "[REDACTED:DO_TOKEN]"},
+    {"doo_v1_", 16u, false, TailChars::alnum, "[REDACTED:DO_TOKEN]"},
 };
 
 inline constexpr std::string_view kAuthSchemes[] = {"bearer ", "basic "};
 inline constexpr std::string_view kFixedShapeLeads[] = {"-----begin", "akia", "asia", "aiza", "eyj"};
+
+
+// Classify POSIX uppercase environment variable names that carry secrets (secrets/no-env-print).
+// Splits on '_' into segments so non-secret names (PATH, HOME, SSH_AUTH_SOCK, PUBLIC_KEY, TOKEN_COUNT,
+// PASSWORD_FILE, HAS_KEY) are never falsely redacted.
+inline bool is_secret_env_name(std::string_view name) noexcept {
+    if (name.size() < 3 || name.size() > 128) return false;
+    if (name[0] < 'A' || name[0] > 'Z') return false;
+    std::size_t seg_count = 0;
+    std::string_view last_seg;
+    bool has_public = false;
+    bool has_direct_secret = false;
+    bool has_pat = false;
+    bool has_private = false;
+    bool has_private_mate = false;
+    bool has_key = false;
+    bool has_key_qualifier = false;
+
+    std::size_t i = 0;
+    while (i < name.size()) {
+        while (i < name.size() && name[i] == '_') ++i;
+        if (i >= name.size()) break;
+        const std::size_t start = i;
+        while (i < name.size() && name[i] != '_') {
+            if (!is_env_name_char(static_cast<unsigned char>(name[i]))) return false;
+            ++i;
+        }
+        const std::string_view seg = name.substr(start, i - start);
+        last_seg = seg;
+        ++seg_count;
+
+        if (seg == "PUBLIC" || seg == "PUB") {
+            has_public = true;
+        } else if (seg == "SECRET" || seg == "SECRETS" || seg == "PASSWORD" || seg == "PASSWD" ||
+                   seg == "PASS" || seg == "TOKEN" || seg == "TOKENS" || seg == "APIKEY" ||
+                   seg == "CREDENTIAL" || seg == "CREDENTIALS" || seg == "CREDS" || seg == "BEARER" ||
+                   seg == "JWT" || seg == "PRIVKEY" || seg == "DSN" || seg == "COOKIE" ||
+                   seg == "COOKIES") {
+            has_direct_secret = true;
+        } else if (seg == "PAT") {
+            has_pat = true;
+        } else if (seg == "PRIVATE") {
+            has_private = true;
+            has_key_qualifier = true;
+        }
+
+        if (seg == "KEY") {
+            has_key = true;
+            has_private_mate = true;
+        } else if (seg == "PEM" || seg == "CERT" || seg == "SIGNING") {
+            has_private_mate = true;
+        }
+
+        if (seg == "API" || seg == "ACCESS" || seg == "SECRET" || seg == "SIGNING" ||
+            seg == "ENCRYPTION" || seg == "ENCRYPT" || seg == "MASTER" || seg == "AUTH" ||
+            seg == "SESSION" || seg == "SSH" || seg == "AGE" || seg == "SOPS" || seg == "VAULT" ||
+            seg == "CLIENT" || seg == "APP" || seg == "BOT" || seg == "WEBHOOK" ||
+            seg == "SERVICE" || seg == "ADMIN" || seg == "ROOT" || seg == "DB" ||
+            seg == "DATABASE" || seg == "REDIS" || seg == "OPENAI" || seg == "ANTHROPIC" ||
+            seg == "CLAUDE" || seg == "STRIPE" || seg == "AWS" || seg == "GCP" || seg == "AZURE" ||
+            seg == "GOOGLE" || seg == "GITHUB" || seg == "GITLAB" || seg == "DISCORD" ||
+            seg == "SLACK" || seg == "MOX" || seg == "BSKY" || seg == "BLUESKY" ||
+            seg == "NEXUS" || seg == "NOVA") {
+            has_key_qualifier = true;
+        }
+    }
+    if (seg_count == 0 || has_public) return false;
+    if (last_seg == "PATH" || last_seg == "DIR" || last_seg == "FILE" || last_seg == "FILES" ||
+        last_seg == "SOCK" || last_seg == "PORT" || last_seg == "HOST" || last_seg == "HOSTNAME" ||
+        last_seg == "USER" || last_seg == "USERNAME" || last_seg == "NAME" || last_seg == "COUNT" ||
+        last_seg == "LEN" || last_seg == "LENGTH" || last_seg == "SIZE" || last_seg == "TIMEOUT" ||
+        last_seg == "TTL" || last_seg == "MODE" || last_seg == "TYPE" || last_seg == "FORMAT" ||
+        last_seg == "ENABLED" || last_seg == "ENABLE" || last_seg == "DISABLE" ||
+        last_seg == "DISABLED" || last_seg == "DEBUG" || last_seg == "VERSION" ||
+        last_seg == "PUBLIC" || last_seg == "PUB" || last_seg == "FINGERPRINT" ||
+        last_seg == "ID" || last_seg == "IDS" || last_seg == "PREFIX" || last_seg == "SUFFIX" ||
+        last_seg == "HEADER" || last_seg == "FIELD" || last_seg == "LABEL" || last_seg == "URL") {
+        return false;
+    }
+    return has_direct_secret || (has_pat && seg_count >= 2) || (has_private && has_private_mate) ||
+           (has_key && has_key_qualifier);
+}
+
+inline bool is_already_redacted_value(std::string_view val) noexcept {
+    if (val.size() >= 2 && ((val.front() == '"' && val.back() == '"') ||
+                            (val.front() == ''' && val.back() == '''))) {
+        val = val.substr(1, val.size() - 2);
+    } else if (val.size() >= 4 && val.substr(0, 2) == "\"" && val.substr(val.size() - 2) == "\"") {
+        val = val.substr(2, val.size() - 4);
+    }
+    if (val.empty()) return true;
+    if (val.size() >= 11 && val.substr(0, 10) == "[REDACTED:" && val.back() == ']') return true;
+    if (val.size() >= 3 && val.front() == '<' && val.back() == '>') {
+        for (std::size_t i = 1; i + 1 < val.size(); ++i) {
+            if (!is_word_token_char(static_cast<unsigned char>(val[i]))) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+inline bool at_env_assignment_boundary(std::string_view s, std::size_t pos) noexcept {
+    if (pos == 0) return true;
+    const char prev = s[pos - 1];
+    if (prev == '
+' || prev == '' || prev == '"') return true;
+    if (pos >= 2 && s[pos - 2] == '\' && (prev == 'n' || prev == 'r')) return true;
+    if (prev != ' ' && prev != '	') return false;
+    const std::size_t limit = (pos > 64) ? (pos - 64) : 0;
+    std::size_t line_start = pos;
+    while (line_start > limit) {
+        const char ch = s[line_start - 1];
+        if (ch == '
+' || ch == '' || ch == '"') break;
+        if (line_start >= 2 && s[line_start - 2] == '\' && (ch == 'n' || ch == 'r')) break;
+        --line_start;
+    }
+    std::string_view prefix = s.substr(line_start, pos - line_start);
+    while (!prefix.empty() && (prefix.front() == ' ' || prefix.front() == '	')) prefix.remove_prefix(1);
+    if (prefix.empty()) return true;
+    while (!prefix.empty() && (prefix.back() == ' ' || prefix.back() == '	')) prefix.remove_suffix(1);
+    return prefix == "export" || prefix == "declare -x" || prefix == "declare -rx" ||
+           prefix == "declare -xr" || prefix == "typeset -x";
+}
 
 // Canonical structural secret matcher shared by vault::Redactor, edges::Redactor, and drivers::StructuralTurnRedactor.
 // Returns total length to replace at s[pos], setting `repl`; returns 0 if no structural secret starts at pos.
@@ -210,6 +348,104 @@ inline std::size_t match_structural(std::string_view s, std::size_t pos, std::st
         }
     }
 
+    // 9. Environment-dump assignments: VAR_NAME=value (env, printenv, export -p, declare -x, .env, JSON stdout)
+    if (s[pos] >= 'A' && s[pos] <= 'Z' && at_env_assignment_boundary(s, pos)) {
+        std::size_t eq = pos;
+        while (eq < s.size() && is_env_name_char(static_cast<unsigned char>(s[eq])) && (eq - pos) <= 128) ++eq;
+        if (eq < s.size() && s[eq] == '=' && is_secret_env_name(s.substr(pos, eq - pos))) {
+            const std::size_t val_start = eq + 1;
+            if (val_start < s.size()) {
+                std::size_t val_end = val_start;
+                if (s[val_start] == '"' || s[val_start] == ''') {
+                    const char q = s[val_start];
+                    std::size_t p = val_start + 1;
+                    while (p < s.size() && s[p] != '
+' && s[p] != '') {
+                        if (q == '"' && s[p] == '\' && p + 1 < s.size() && s[p + 1] != '
+' && s[p + 1] != '') {
+                            p += 2;
+                            continue;
+                        }
+                        if (s[p] == q) {
+                            ++p;
+                            break;
+                        }
+                        ++p;
+                    }
+                    val_end = p;
+                } else if (val_start + 1 < s.size() && s[val_start] == '\' && s[val_start + 1] == '"') {
+                    std::size_t p = val_start + 2;
+                    while (p < s.size() && s[p] != '
+' && s[p] != '') {
+                        if (s[p] == '\' && p + 1 < s.size()) {
+                            if (s[p + 1] == '"') {
+                                p += 2;
+                                break;
+                            }
+                            if (s[p + 1] == 'n' || s[p + 1] == 'r') break;
+                            p += 2;
+                            continue;
+                        }
+                        if (s[p] == '"') break;
+                        ++p;
+                    }
+                    val_end = p;
+                } else {
+                    std::size_t p = val_start;
+                    while (p < s.size() && s[p] != '
+' && s[p] != '' && s[p] != '"') {
+                        if (s[p] == '\' && p + 1 < s.size() && (s[p + 1] == 'n' || s[p + 1] == 'r')) break;
+                        ++p;
+                    }
+                    val_end = p;
+                }
+                if (val_end > val_start && !is_already_redacted_value(s.substr(val_start, val_end - val_start))) {
+                    repl.assign(s.data() + pos, val_start - pos);
+                    repl.append("[REDACTED:ENV_SECRET]");
+                    return val_end - pos;
+                }
+            }
+        }
+    }
+
+    // 10. JSON-encoded environment-dump pairs: "VAR_NAME": "value"
+    if (s[pos] == '"' && pos + 6 < s.size() && s[pos + 1] >= 'A' && s[pos + 1] <= 'Z') {
+        std::size_t k_end = pos + 1;
+        while (k_end < s.size() && is_env_name_char(static_cast<unsigned char>(s[k_end])) &&
+               (k_end - (pos + 1)) <= 128) {
+            ++k_end;
+        }
+        if (k_end < s.size() && s[k_end] == '"' && is_secret_env_name(s.substr(pos + 1, k_end - (pos + 1)))) {
+            std::size_t p = k_end + 1;
+            while (p < s.size() && (s[p] == ' ' || s[p] == '	')) ++p;
+            if (p < s.size() && s[p] == ':') {
+                ++p;
+                while (p < s.size() && (s[p] == ' ' || s[p] == '	')) ++p;
+                if (p < s.size() && s[p] == '"') {
+                    const std::size_t val_open = p;
+                    ++p;
+                    while (p < s.size() && s[p] != '
+' && s[p] != '') {
+                        if (s[p] == '\' && p + 1 < s.size()) {
+                            p += 2;
+                            continue;
+                        }
+                        if (s[p] == '"') break;
+                        ++p;
+                    }
+                    if (p < s.size() && s[p] == '"') {
+                        const std::string_view raw_val = s.substr(val_open + 1, p - (val_open + 1));
+                        if (!raw_val.empty() && !is_already_redacted_value(raw_val)) {
+                            repl.assign(s.data() + pos, (val_open + 1) - pos);
+                            repl.append("[REDACTED:ENV_SECRET]"");
+                            return (p + 1) - pos;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -276,6 +512,88 @@ inline bool could_be_secret_word(std::string_view word) noexcept {
         if (ok) return true;
     }
     return false;
+}
+
+
+// Streaming holdback for incomplete environment-dump lines or JSON secret-key pairs (capped at 4096 bytes).
+inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
+    if (tail.empty()) return 0;
+    const std::size_t max_scan = std::min<std::size_t>(tail.size(), 4096u);
+    const std::size_t min_start = tail.size() - max_scan;
+    std::size_t line_start = tail.size();
+    while (line_start > min_start) {
+        const char ch = tail[line_start - 1];
+        if (ch == '
+' || ch == '') break;
+        if (line_start >= 2 && tail[line_start - 2] == '\' && (ch == 'n' || ch == 'r')) break;
+        --line_start;
+    }
+    const std::string_view line = tail.substr(line_start);
+    if (line.empty()) return 0;
+
+    // 1. Line has an in-progress secret env assignment (VAR_NAME=value...)
+    const std::size_t eq = line.find('=');
+    if (eq != std::string_view::npos && eq > 0) {
+        std::size_t var_start = eq;
+        while (var_start > 0 && is_env_name_char(static_cast<unsigned char>(line[var_start - 1]))) --var_start;
+        if (var_start < eq && is_secret_env_name(line.substr(var_start, eq - var_start)) &&
+            at_env_assignment_boundary(tail, line_start + var_start)) {
+            return tail.size() - (line_start + var_start);
+        }
+    }
+
+    // 2. Line ends with an uppercase env-name prefix that may be split before '='
+    if (is_env_name_char(static_cast<unsigned char>(line.back()))) {
+        std::size_t var_start = line.size();
+        while (var_start > 0 && is_env_name_char(static_cast<unsigned char>(line[var_start - 1]))) --var_start;
+        if (var_start < line.size() && line[var_start] >= 'A' && line[var_start] <= 'Z' &&
+            (line.size() - var_start) <= 128 && at_env_assignment_boundary(tail, line_start + var_start)) {
+            return tail.size() - (line_start + var_start);
+        }
+    }
+
+    // 3. Line has an in-progress JSON secret-env pair ("VAR_NAME": "val...)
+    for (std::size_t q = line.rfind('"'); q != std::string_view::npos; ) {
+        if (q + 1 < line.size() && line[q + 1] >= 'A' && line[q + 1] <= 'Z') {
+            std::size_t k_end = q + 1;
+            while (k_end < line.size() && is_env_name_char(static_cast<unsigned char>(line[k_end])) &&
+                   (k_end - (q + 1)) <= 128) {
+                ++k_end;
+            }
+            if (k_end == line.size()) {
+                return tail.size() - (line_start + q);
+            }
+            if (line[k_end] == '"' && is_secret_env_name(line.substr(q + 1, k_end - (q + 1)))) {
+                std::size_t p = k_end + 1;
+                while (p < line.size() && (line[p] == ' ' || line[p] == '	')) ++p;
+                if (p == line.size()) return tail.size() - (line_start + q);
+                if (line[p] == ':') {
+                    ++p;
+                    while (p < line.size() && (line[p] == ' ' || line[p] == '	')) ++p;
+                    if (p == line.size()) return tail.size() - (line_start + q);
+                    if (line[p] == '"') {
+                        ++p;
+                        bool closed = false;
+                        while (p < line.size()) {
+                            if (line[p] == '\' && p + 1 < line.size()) {
+                                p += 2;
+                                continue;
+                            }
+                            if (line[p] == '"') {
+                                closed = true;
+                                break;
+                            }
+                            ++p;
+                        }
+                        if (!closed) return tail.size() - (line_start + q);
+                    }
+                }
+            }
+        }
+        if (q == 0) break;
+        q = line.rfind('"', q - 1);
+    }
+    return 0;
 }
 
 } // namespace nexus::app::structural_scan
