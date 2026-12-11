@@ -1,4 +1,7 @@
 #include "views_host.h"
+#if NEXUS_HAVE_GENERATED_BINDINGS_FALLBACK
+#include "generated_bindings_fallback.h"
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -740,6 +743,127 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_bindings_single_key_table() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
+    check_str(rep.ok, "load failed: " + rep.error);
+
+    // 1. Session menu keys (Up/Down/Enter/Escape)
+    CallOutcome m_up = host.call("game/views/bindings.star", "resolve_binding", R"(["session_menu_keys", "Up"])");
+    check_str(m_up.ok, "session_menu_keys Up failed: " + m_up.error);
+    check(m_up.result_json.find("\"handled\":true") != std::string::npos &&
+              m_up.result_json.find("\"action\":\"menu.prev\"") != std::string::npos,
+          "Up must dispatch menu.prev");
+
+    // 2. Help scroll keys (PageDown, Escape)
+    CallOutcome h_pgdn = host.call("game/views/bindings.star", "resolve_binding", R"(["help_scroll_keys", "PgDn"])");
+    check_str(h_pgdn.ok, "help_scroll_keys PgDn failed: " + h_pgdn.error);
+    check(h_pgdn.result_json.find("\"action\":\"help.page_down\"") != std::string::npos,
+          "PgDn must normalize and dispatch help.page_down");
+
+    // 3. Confirm keys (Y/N/Enter/Escape) + repeat guard
+    CallOutcome c_yes = host.call("game/views/bindings.star", "resolve_binding", R"(["confirm_keys", "y"])");
+    check_str(c_yes.ok, "confirm_keys y failed: " + c_yes.error);
+    check(c_yes.result_json.find("\"action\":\"confirm.accept\"") != std::string::npos,
+          "y must dispatch confirm.accept");
+
+    CallOutcome c_rep = host.call("game/views/bindings.star", "resolve_binding", R"(["confirm_keys", "Return", true, {}, true])");
+    check_str(c_rep.ok, "confirm_keys repeat failed: " + c_rep.error);
+    check(c_rep.result_json.find("\"action\":\"noop_repeat\"") != std::string::npos,
+          "held Return on confirm modal must be suppressed as noop_repeat");
+
+    // 4. Disconnected gate keys + non-Mac Command -> Ctrl translation
+    CallOutcome d_rec = host.call("game/views/bindings.star", "resolve_binding", R"(["disconnected_keys", "r"])");
+    check_str(d_rec.ok, "disconnected_keys r failed: " + d_rec.error);
+    check(d_rec.result_json.find("\"action\":\"link.reconnect\"") != std::string::npos,
+          "r must dispatch link.reconnect");
+
+    CallOutcome hide_linux = host.call("game/views/bindings.star", "resolve_binding", R"(["hide_mode_keys", "Ctrl+h", false])");
+    check_str(hide_linux.ok, "hide_mode_keys Ctrl+h failed: " + hide_linux.error);
+    check(hide_linux.result_json.find("\"action\":\"view.toggle_hide\"") != std::string::npos,
+          "Ctrl+h on non-macOS must dispatch view.toggle_hide");
+
+    // 5. /help rows come from the same table (omitting listed=false entries like Home/End/link.dismiss)
+    CallOutcome rows = host.call("game/views/bindings.star", "list_binding_help_rows", R"(["", false])");
+    check_str(rows.ok, "list_binding_help_rows failed: " + rows.error);
+    check(rows.result_json.find("\"action\":\"menu.prev\"") != std::string::npos &&
+              rows.result_json.find("\"action\":\"confirm.accept\"") != std::string::npos &&
+              rows.result_json.find("\"key\":\"Ctrl+H\"") != std::string::npos &&
+              rows.result_json.find("\"action\":\"help.top\"") == std::string::npos &&
+              rows.result_json.find("\"action\":\"link.dismiss\"") == std::string::npos,
+          "list_binding_help_rows must reflect canonical bindings with listed filtering and platform modifier");
+
+    // 6. workspace.star::dispatch_key routes active_group and locked hide_mode_keys/model_effort_keys through bindings.star,
+    //    rejects overrides on locked groups, and normalizes modifier order (Shift+Ctrl+H == Ctrl+Shift+H).
+    CallOutcome ws_menu = host.call("game/views/workspace.star", "dispatch_key",
+                                    R"(["Up", "ai", true, false, {}, [], false, "session_menu_keys", {}])");
+    check_str(ws_menu.ok, "workspace dispatch_key session_menu_keys failed: " + ws_menu.error);
+    check(ws_menu.result_json.find("\"command\":\"menu.prev\"") != std::string::npos,
+          "workspace.star::dispatch_key must dispatch session_menu_keys via bindings.star");
+
+    CallOutcome ws_locked = host.call(
+        "game/views/workspace.star", "dispatch_key",
+        R"(["Command+H", "ai", true, false, {"Command+H": "hijack"}, [], false, "", {"hide_mode_keys": [{"key": "X", "action": "hijack"}]}])");
+    check_str(ws_locked.ok, "workspace dispatch_key locked hide_mode_keys failed: " + ws_locked.error);
+    check(ws_locked.result_json.find("\"command\":\"view.toggle_hide\"") != std::string::npos,
+          "locked hide_mode_keys must remain Command+H -> view.toggle_hide even with overrides");
+
+    CallOutcome ws_me = host.call(
+        "game/views/workspace.star", "dispatch_key",
+        R"(["Command+M", "ai", true, false, {}, [], false, "", {"model_effort_keys": [{"key": "X", "action": "hijack"}]}])");
+    check_str(ws_me.ok, "workspace dispatch_key locked model_effort_keys failed: " + ws_me.error);
+    check(ws_me.result_json.find("\"command\":\"picker.model\"") != std::string::npos,
+          "locked model_effort_keys must remain Command+M -> picker.model even with overrides");
+
+    CallOutcome ws_help = host.call("game/views/workspace.star", "workspace_binding_help_rows", R"([false, {}])");
+    check_str(ws_help.ok, "workspace_binding_help_rows failed: " + ws_help.error);
+    check(ws_help.result_json.find("\"action\":\"open_terminal\"") != std::string::npos &&
+              ws_help.result_json.find("\"action\":\"stop\"") != std::string::npos &&
+              ws_help.result_json.find("\"action\":\"view.toggle_hide\"") != std::string::npos,
+          "workspace_binding_help_rows must expose _WINDOW_KEYS and hide_mode_keys from bindings.star");
+
+    // 7. Re-review checks: Alt+M in mac_mode -> picker.model, Command+Shift++ preserved,
+    //    locked groups win BEFORE active_group, and rebinding onto Command+H / Escape is refused.
+    CallOutcome alt_m = host.call("game/views/workspace.star", "dispatch_key",
+                                  R"(["Alt+M", "ai", true, false, {}, [], false, "session_menu_keys", {}])");
+    check_str(alt_m.ok, "Alt+M in mac_mode failed: " + alt_m.error);
+    check(alt_m.result_json.find("\"command\":\"picker.model\"") != std::string::npos,
+          "PC Alt+M in mac_mode must hit locked picker.model even with active_group open");
+
+    CallOutcome plus_norm = host.call("game/views/bindings.star", "normalize_key", R"(["Command+Shift++", true])");
+    check_str(plus_norm.ok, "normalize_key Command+Shift++ failed: " + plus_norm.error);
+    check_str(plus_norm.result_json == "\"Command+Shift++\"",
+              "normalize_key must preserve trailing '+' in Command+Shift++: " + plus_norm.result_json);
+
+    CallOutcome hijack_h = host.call(
+        "game/views/bindings.star", "resolve_binding",
+        R"(["window_keys", "Command+H", true, {"window_keys": {"Command+H": "quick_switcher", "Escape": "find"}}])");
+    check_str(hijack_h.ok, "hijack_h call failed: " + hijack_h.error);
+    check(hijack_h.result_json.find("\"handled\":false") != std::string::npos,
+          "rebinding unlocked window_keys onto locked Command+H must be refused");
+
+    // 8. Final wiring checks: Command+Escape (stop) is locked against find takeover,
+    //    and off-Mac Command+1 selects tab 0 while Ctrl+Backquote does not collide with rescue.
+    CallOutcome hijack_stop = host.call(
+        "game/views/bindings.star", "resolve_binding",
+        R"(["window_keys", "Command+Escape", true, {"window_keys": {"Command+Escape": "find"}}])");
+    check_str(hijack_stop.ok, "hijack_stop call failed: " + hijack_stop.error);
+    check(hijack_stop.result_json.find("\"action\":\"stop\"") != std::string::npos,
+          "locked Command+Escape stop must not be taken over by find");
+
+    CallOutcome tab1_linux = host.call("game/views/workspace.star", "dispatch_key",
+                                       R"(["Command+1", "ai", false, false, {}, [], false, "", {}])");
+    check_str(tab1_linux.ok, "off-Mac Command+1 failed: " + tab1_linux.error);
+    check(tab1_linux.result_json.find("\"intent\":\"select_tab\"") != std::string::npos,
+          "off-Mac Command+1 must still select tab 1");
+
+    CallOutcome ctrl_bq = host.call("game/views/workspace.star", "dispatch_key",
+                                    R"(["Ctrl+Backquote", "ai", false, false, {}, [], false, "", {}])");
+    check_str(ctrl_bq.ok, "off-Mac Ctrl+Backquote failed: " + ctrl_bq.error);
+    check(ctrl_bq.result_json.find("\"intent\":\"window.rescue\"") == std::string::npos,
+          "off-Mac Ctrl+Backquote must not collide with rescue");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +883,46 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_bindings_single_key_table();
+#if NEXUS_HAVE_GENERATED_BINDINGS_FALLBACK
+    {
+        ViewsHost parity_host;
+        CompileReport parity_rep = parity_host.load_from_sources(read_default_sources(g_repo_root));
+        check_str(parity_rep.ok, "parity load failed: " + parity_rep.error);
+        CallOutcome exp = parity_host.call("game/views/bindings.star", "export_config_json", "[]");
+        check_str(exp.ok, "export_config_json failed: " + exp.error);
+
+        detail::JsonValue gen_v, live_v;
+        std::string err;
+        check_str(detail::parse_json(std::string(nexus::app::window::kGeneratedBindingsFallbackJson), gen_v, err),
+                  "parse generated fallback json failed: " + err);
+        check_str(detail::parse_json(exp.result_json, live_v, err),
+                  "parse export_config_json failed: " + err);
+        auto extract_str_map = [&](const detail::JsonValue& v, const char* key) {
+            std::map<std::string, std::string> out;
+            const auto* obj = v.as_object();
+            check(obj != nullptr, "expected JSON object");
+            const auto it = obj->find(key);
+            check(it != obj->end(), "missing expected top-level key");
+            const auto* sub = it->second.as_object();
+            check(sub != nullptr, "expected nested JSON object");
+            for (const auto& kv : *sub) {
+                const auto* sv = kv.second.as_string();
+                check(sv != nullptr, "expected string value in bindings map");
+                out[kv.first] = *sv;
+            }
+            return out;
+        };
+        check(gen_v.as_object() != nullptr && gen_v.as_object()->size() == 2u,
+              "generated fallback must expose exactly window_keys and ui_keys");
+        check(live_v.as_object() != nullptr && live_v.as_object()->size() == 2u,
+              "export_config_json must expose exactly window_keys and ui_keys");
+        check(extract_str_map(gen_v, "window_keys") == extract_str_map(live_v, "window_keys"),
+              "generated fallback window_keys must match bindings.star::export_config_json()");
+        check(extract_str_map(gen_v, "ui_keys") == extract_str_map(live_v, "ui_keys"),
+              "generated fallback ui_keys must match bindings.star::export_config_json()");
+    }
+#endif
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

@@ -816,7 +816,7 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
                                                                : std::string_view("ask_pill_retry"),
                             0};
         }
-        if (ev.key == KeyCode::Escape) {
+        if (renderer_.key_bindings().matches_dismiss(ev)) {
             (void)cancel_secret_dialog(false);
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "ask_card_cancelled", 0};
         }
@@ -827,7 +827,7 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         }
     }
     if (active_tab_menu() != TabMenuKind::None) {
-        if (ev.key == KeyCode::Escape) {
+        if (renderer_.key_bindings().matches_dismiss(ev)) {
             close_tab_menu();
             return UiAction{UiActionKind::DismissModal, kInvalidNode, "tab_menu_dismissed", 0};
         }

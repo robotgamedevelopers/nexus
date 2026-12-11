@@ -120,6 +120,10 @@ public:
     RenderedFrame render_active_frame(std::uint64_t anim_step = 0);
     UiAction click(float px, float py, double now_sec);
     UiAction key_press(const KeyEvent& ev, double now_sec);
+    KeyBindingTable& key_bindings() noexcept { return renderer_.key_bindings(); }
+    const KeyBindingTable& key_bindings() const noexcept { return renderer_.key_bindings(); }
+    bool load_key_bindings_config(std::string_view config_json) noexcept { return renderer_.key_bindings().apply_config_json(config_json); }
+    bool reload_key_bindings_config(std::string_view config_json) noexcept { return renderer_.key_bindings().reload_config_json(config_json); }
 
     // Core L7 Engine swap handover:
     [[nodiscard]] store::Bytes save_handover() const;
