@@ -206,9 +206,7 @@ def _host_matches_pattern(raw_host_full, norm_host, pattern):
         return raw_host_full.startswith(prefix) or norm_host.startswith(prefix)
     if "*" in pat:
         return False
-    if "." in pat:
-        return raw_host_full == pat
-    return norm_host == pat or raw_host_full == pat
+    return raw_host_full == pat
 
 def _host_allowed_by_patterns(raw_host_full, norm_host, patterns):
     if type(patterns) != "list":
@@ -287,9 +285,11 @@ def _lookup_long_flag(cmd, flag):
         return (flag, cmd_tbl[flag])
     return None
 
-def _lookup_short_flag(cmd, ch):
+def _lookup_short_flag(cmd, sub_hint, ch):
     if cmd == "api":
         return GH_API_SHORT_FLAGS.get(ch, None)
+    if cmd == "pr" and sub_hint == "review" and ch == "a":
+        return ("--approve", False)
     if ch in GH_COMMON_SHORT_FLAGS:
         return GH_COMMON_SHORT_FLAGS[ch]
     return GH_CMD_SHORT_FLAGS.get(cmd, {}).get(ch, None)
@@ -415,8 +415,26 @@ def decide_github_call(context):
     api_raw_fields = []
     saw_raw_field = False
     saw_admin_flag = False
+    saw_approve_flag = False
     requires_write_grant = False
     after_double_dash = False
+    sub_hint = ""
+    if cmd != "api":
+        sh_skip = False
+        for sh_i in range(1, len(args)):
+            if sh_skip:
+                sh_skip = False
+                continue
+            sh_a = args[sh_i]
+            if sh_a == "--":
+                break
+            if sh_a in ["-R", "--repo", "--hostname"]:
+                sh_skip = True
+                continue
+            if sh_a.startswith("-"):
+                continue
+            sub_hint = sh_a.lower()
+            break
     positionals = [args[0]]
 
     skip_next = False
@@ -443,6 +461,8 @@ def decide_github_call(context):
                     return {"allowed": False, "reason": "SEC-02 REFUSED: boolean flag " + flag + " does not accept a value"}
                 if lname == "--admin":
                     saw_admin_flag = True
+                elif lname == "--approve":
+                    saw_approve_flag = True
                 continue
             if has_eq:
                 val = a[eq + 1:]
@@ -472,11 +492,13 @@ def decide_github_call(context):
         if not after_double_dash and a.startswith("-") and len(a) >= 2 and not a.startswith("--"):
             for j in range(1, len(a)):
                 ch = a[j]
-                spec = _lookup_short_flag(cmd, ch)
+                spec = _lookup_short_flag(cmd, sub_hint, ch)
                 if spec == None:
                     return {"allowed": False, "reason": "SEC-02 REFUSED: short flag -" + ch + " is not allowed for gh " + cmd}
                 lname, takes_value = spec
                 if not takes_value:
+                    if lname == "--approve":
+                        saw_approve_flag = True
                     continue
                 if j + 1 < len(a):
                     val = a[j + 1:]
@@ -519,10 +541,12 @@ def decide_github_call(context):
             return {"allowed": False, "reason": "SEC-02 REFUSED: invalid gh api endpoint '" + ep + "'"}
         ep = ep.lstrip("/")
         q_idx = ep.find("?")
-        if q_idx >= 0:
+        has_query = q_idx >= 0
+        if has_query:
             ep = ep[:q_idx]
         h_idx = ep.find("#")
-        if h_idx >= 0:
+        has_fragment = h_idx >= 0
+        if has_fragment:
             ep = ep[:h_idx]
         ep_low = ep.lower()
         ep_parts = [p for p in ep_low.split("/") if p != ""]
@@ -548,6 +572,8 @@ def decide_github_call(context):
             _add_ref_repo(target_owner, target_repo)
             rest_parts = ep_parts[3:]
             if writes:
+                if has_query or has_fragment:
+                    return {"allowed": False, "reason": "SEC-02 REFUSED: query/fragment parameters are disallowed on mutating gh api endpoints"}
                 if not _is_allowed_api_write_endpoint(method, rest_parts):
                     return {"allowed": False, "reason": "SEC-02 REFUSED: mutating gh api endpoint '" + "/".join(rest_parts) + "' is not in write allowlist"}
                 # Non-admins cannot submit APPROVE reviews via POST pulls/<n>/reviews (COMMENT & REQUEST_CHANGES allowed).
@@ -625,13 +651,22 @@ def decide_github_call(context):
             if not ok_grant:
                 return {"allowed": False, "reason": grant_reason}
 
+    if cmd == "pr" and sub == "review":
+        if not is_admin and saw_approve_flag:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: non-admin cannot approve PRs"}
+
     if cmd == "pr" and sub == "merge":
         if is_child:
             return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
         if saw_admin_flag:
             return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge --admin is forbidden"}
-        # Take base_branch ONLY from broker-supplied context (never from caller argv --base/-B).
-        pr_base_norm = str(context.get("base_branch", "")).strip().lower().rstrip(".")
+        # Take base_branch ONLY from broker-supplied context (never coerce non-string types with str()).
+        raw_base = context.get("base_branch", None)
+        if type(raw_base) != "string":
+            return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge requires string broker-supplied base_branch"}
+        pr_base_norm = raw_base.strip().lower().rstrip(".")
+        if pr_base_norm.startswith("refs/heads/"):
+            pr_base_norm = pr_base_norm[len("refs/heads/"):].strip().rstrip(".")
         if not pr_base_norm:
             return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge requires broker-supplied base_branch"}
         if pr_base_norm in PROTECTED_BRANCHES:
@@ -826,6 +861,33 @@ def test_ssh_github_policy():
         fail("pr merge into broker base_branch main. must be refused")
     if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "base_branch": "feature/foo", "args": ["pr", "merge", "42", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
         fail("pr merge into broker non-protected base_branch without --admin should succeed")
+
+    # Regressions: pr review --approve / -a refused for non-admin, allowed for admin; -a still works as --assignee on pr list.
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "review", "1", "--approve", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("non-admin pr review --approve must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "review", "1", "-a", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("non-admin pr review -a must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "review", "1", "--approve=true", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("non-admin pr review --approve=true must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "review", "1", "-ab", "lgtm", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("non-admin pr review -ab must be refused")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "is_admin": True, "args": ["pr", "review", "1", "-a", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("admin pr review -a should succeed")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "list", "-a", "emma", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr list -a emma should still work as --assignee")
+
+    # Regressions: non-string base_branch & refs/heads/ protected branch must be refused.
+    for bad_base in [None, ["feat"], 123, "refs/heads/v2", "refs/heads/main.", "refs/heads/"]:
+        if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "base_branch": bad_base, "args": ["pr", "merge", "42", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+            fail("pr merge must refuse invalid/protected base_branch")
+
+    # Regression: query string on mutating POST pulls/1/reviews?event=APPROVE must be refused.
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/pulls/1/reviews?event=APPROVE"]})["allowed"]:
+        fail("POST pulls/1/reviews?event=APPROVE must be refused")
+
+    # Regression: exact host pattern "vision" must refuse "vision.evil.ts.net".
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "vision.evil.ts.net", "identity": {"user": "robot", "hosts": ["vision"]}, "hosts": ["vision"]}, fleet)["allowed"]:
+        fail("exact host pattern vision must refuse vision.evil.ts.net")
 
     # Per-AI repo grants (read vs write, exact owner/repo matching)
     if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
