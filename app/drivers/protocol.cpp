@@ -129,7 +129,8 @@ namespace {
 std::string sanitize_bounded_line(std::string_view raw, std::size_t max_bytes) {
     std::string out;
     out.reserve(std::min(raw.size(), max_bytes));
-    for (unsigned char c : raw) {
+    for (char c_raw : raw) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (out.size() >= max_bytes) break;
         if (c == '\r' || c == '\n' || c < 0x20u || c == 0x7Fu) {
             out.push_back(' ');
@@ -141,7 +142,8 @@ std::string sanitize_bounded_line(std::string_view raw, std::size_t max_bytes) {
 }
 
 bool has_line_breaker(std::string_view s) {
-    for (unsigned char c : s) {
+    for (char c_raw : s) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (c == '\r' || c == '\n' || c < 0x20u || c == 0x7Fu) return true;
     }
     return false;

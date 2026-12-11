@@ -92,7 +92,8 @@ namespace {
 
 void append_escaped_string(std::string& out, std::string_view s) {
     out.push_back('"');
-    for (unsigned char c : s) {
+    for (char c_raw : s) {
+        const auto c = static_cast<unsigned char>(c_raw);
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
@@ -190,7 +191,7 @@ private:
     Status parse_hex4(std::uint32_t& code) {
         if (pos_ + 4 > s_.size()) return Status::failed("truncated \\uXXXX escape");
         code = 0;
-        for (int i = 0; i < 4; ++i) {
+        for (std::size_t i = 0; i < 4; ++i) {
             unsigned nib = 0;
             if (!is_hex(s_[pos_ + i], nib)) return Status::failed("invalid hex digit in \\uXXXX escape");
             code = (code << 4) | nib;

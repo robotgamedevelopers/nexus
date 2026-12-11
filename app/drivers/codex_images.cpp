@@ -223,7 +223,8 @@ std::optional<Bytes> decode_result_base64(std::string_view raw) {
     const std::size_t max_compact = ((kMaxGeneratedImageBytes + 2u) / 3u) * 4u;
     std::string compact;
     compact.reserve(std::min(raw.size(), max_compact));
-    for (unsigned char ch : raw) {
+    for (char ch_raw : raw) {
+        const auto ch = static_cast<unsigned char>(ch_raw);
         if (std::isspace(ch)) continue;
         if (compact.size() >= max_compact) return std::nullopt;
         compact.push_back(static_cast<char>(ch));
@@ -806,7 +807,8 @@ BasenameParts make_safe_basename(std::string_view candidate, ImageKind kind) {
     std::string cleaned;
     cleaned.reserve(raw.size());
     bool prev_dash = false;
-    for (unsigned char ch : raw) {
+    for (char ch_raw : raw) {
+        const auto ch = static_cast<unsigned char>(ch_raw);
         const bool ok = std::isalnum(ch) || ch == '.' || ch == '_' || ch == '-';
         if (ok) {
             cleaned.push_back(static_cast<char>(ch));
@@ -879,7 +881,8 @@ std::string sanitize_alt(const JsonValue* prompt_val) {
     std::string collapsed;
     collapsed.reserve(filtered.size());
     bool in_ws = true;
-    for (unsigned char ch : filtered) {
+    for (char ch_raw : filtered) {
+        const auto ch = static_cast<unsigned char>(ch_raw);
         if (std::isspace(ch)) {
             if (!in_ws && !collapsed.empty()) {
                 collapsed.push_back(' ');
@@ -918,7 +921,8 @@ std::string sanitize_alt(const JsonValue* prompt_val) {
 std::string format_image_markdown(std::string_view alt, std::string_view abs_path) {
     bool needs_angle = false;
     if (abs_path.find('<') == std::string_view::npos && abs_path.find('>') == std::string_view::npos) {
-        for (unsigned char ch : abs_path) {
+        for (char ch_raw : abs_path) {
+        const auto ch = static_cast<unsigned char>(ch_raw);
             if (std::isspace(ch) || ch == '(' || ch == ')') {
                 needs_angle = true;
                 break;

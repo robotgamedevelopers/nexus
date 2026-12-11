@@ -12,7 +12,8 @@ namespace {
 bool parse_uint_part(std::string_view sv, std::uint64_t& out) {
     if (sv.empty() || sv.size() > 16) return false;
     out = 0;
-    for (unsigned char c : sv) {
+    for (char c_raw : sv) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!std::isdigit(c)) return false;
         out = out * 10u + static_cast<std::uint64_t>(c - '0');
     }

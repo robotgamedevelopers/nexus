@@ -35,7 +35,8 @@ bool is_valid_identifier(std::string_view s) {
     if (s.empty() || s.size() > 128) return false;
     const unsigned char f = static_cast<unsigned char>(s.front());
     if (!std::isalnum(f)) return false;
-    for (unsigned char c : s) {
+    for (char c_raw : s) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == ':' || c == '/' || c == '-')) return false;
     }
     return true;
@@ -49,7 +50,8 @@ bool is_valid_rel_file(std::string_view rel) {
         const std::string_view seg = (slash == std::string_view::npos) ? rel.substr(start)
                                                                        : rel.substr(start, slash - start);
         if (seg.empty() || seg == "." || seg == "..") return false;
-        for (unsigned char c : seg) {
+        for (char c_raw : seg) {
+        const auto c = static_cast<unsigned char>(c_raw);
             if (!(std::isalnum(c) || c == '_' || c == '.' || c == '-')) return false;
         }
         if (slash == std::string_view::npos) break;
@@ -66,7 +68,8 @@ std::string trim_right_ws(std::string s) {
 }
 
 bool has_non_ws(std::string_view s) {
-    for (unsigned char c : s) {
+    for (char c_raw : s) {
+        const auto c = static_cast<unsigned char>(c_raw);
         if (!std::isspace(c)) return true;
     }
     return false;
