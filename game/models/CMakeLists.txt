@@ -1,4 +1,4 @@
-# Game Layer S2+S4 TLA+ model checks: GamePolicyBus.tla, 5 reversed witnesses, and traced Starlark walks.
+# Game Layer S2+S4 TLA+ model checks: GamePolicyBus.tla, 7 reversed witnesses, and traced Starlark walks.
 if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
     message(FATAL_ERROR "NEXUS_GAME_MODELS is ON but TLA2TOOLS_JAR ('$ENV{TLA2TOOLS_JAR}') is not tla2tools.jar")
 endif()
@@ -50,5 +50,17 @@ foreach(seed 1 2 3)
     game_tlc(game_tlc_trace_${seed} GamePolicyBusTrace GamePolicyBusTrace.cfg pass
              WALK_DATA GamePolicyBusTraceData SEED ${seed} STEPS 400)
 endforeach()
-game_tlc(game_tlc_trace_faulty GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY Matches
+game_tlc(game_tlc_trace_faulty GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY CairnAppendImmutable
          WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY overwrite)
+game_tlc(game_tlc_trace_faulty_wrongowner GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY OwnerScopedCreds
+         WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY wrongowner)
+game_tlc(game_tlc_trace_faulty_childwiden GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY ChildWallBounded
+         WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY childwiden)
+game_tlc(game_tlc_trace_faulty_proseedit GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY RoadmapProseIntact
+         WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY proseedit)
+game_tlc(game_tlc_trace_faulty_quietleak GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY QuietPeerTurn
+         WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY quietleak)
+game_tlc(game_tlc_trace_faulty_rawsecret GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY SecretsSetSafe
+         WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY rawsecret)
+game_tlc(game_tlc_trace_faulty_stealfocus GamePolicyBusTrace GamePolicyBusTrace.cfg invariant PROPERTY SessionOpenSafe
+         WALK_DATA GamePolicyBusTraceData SEED 1 STEPS 400 FAULTY stealfocus)
