@@ -114,9 +114,9 @@ A terminal is a shell as the server's user. The server gives one only to a link 
   so that a later way of making links cannot hand out shells by accident.
 - The windows reach the control socket through ssh as that user (`nexus-server new`, `docs/ios.md`): so the link is
   already authenticated by ssh, by the person's key. Terminals add no new port, no new key and no new way in.
-- The iPhone's and iPad's key runs only `nexus-server new` and `nexus-server history-page` on the server's machine
-  (`tools/nexus-ios-gate`, unchanged): no shell, no forwarding. Through the link that command makes, it can now open
-  terminals; this is the design, and the gate is not widened for it.
+- The device key uses the [mobile SSH gate](ios.md), which allows a fixed set of `nexus-server` commands
+  and uses SSH's `restrict` option to disable forwarding. The app opens terminals through the authenticated
+  link established by `nexus-server new`. Direct SSH shell requests are refused by the forced command.
 - The AIs nexus runs cannot reach the control socket: a limited AI's sandbox denies `~/.nexus` and unix sockets
   (`drivers/claude/src/wall.ts`), so no AI opens a terminal through nexus.
 - A terminal's pseudoterminal is closed on exec in the server, so the AIs' drivers and other children never inherit
