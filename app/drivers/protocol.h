@@ -165,6 +165,7 @@ enum class ErrorCode {
     ModelLimit,
     RateLimit,
     Unreachable,
+    ProviderAccessDenied,
     Other,
 };
 

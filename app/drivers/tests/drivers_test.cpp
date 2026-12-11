@@ -5347,6 +5347,194 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+static void test_provider_notices_antigravity_and_codex() {
+    std::printf("  test_provider_notices_antigravity_and_codex...\n");
+    constexpr std::uint64_t kNowSec = 1796000000ULL;
+    constexpr std::uint64_t kNowMs = kNowSec * 1000ULL;
+
+    auto agy_chunk = [](std::string_view text) {
+        JsonValue::Object content;
+        content["type"] = JsonValue("text");
+        content["text"] = JsonValue(std::string(text));
+        JsonValue::Object upd;
+        upd["sessionUpdate"] = JsonValue("agent_message_chunk");
+        upd["content"] = JsonValue(std::move(content));
+        JsonValue::Object params;
+        params["update"] = JsonValue(std::move(upd));
+        JsonValue::Object doc;
+        doc["jsonrpc"] = JsonValue("2.0");
+        doc["method"] = JsonValue("session/update");
+        doc["params"] = JsonValue(std::move(params));
+        return JsonValue(std::move(doc)).dump();
+    };
+    const std::string agy_done =
+        R"({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})";
+
+    // 1. Antigravity "Individual quota reached..." with warning sign and Resets in tail -> UsageLimit, no Text.
+    {
+        HarnessAdapter a(Harness::Antigravity);
+        a.begin_turn_context(1, "hi", false, false, kNowMs);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(a.feed_vendor_line(
+            agy_chunk("\xE2\x9A\xA0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h29m53s."),
+            1, evs, kNowMs).is_ok());
+        CHECK(evs.empty()); // buffered, not emitted as Text
+        CHECK(a.feed_vendor_line(agy_done, 1, evs, kNowMs).is_ok());
+        bool saw_text = false, saw_limit = false, saw_done_err = false;
+        std::optional<std::uint64_t> got_resets;
+        for (const auto& m : evs) {
+            if (std::holds_alternative<proto::Text>(m)) saw_text = true;
+            if (const auto* e = std::get_if<proto::Error>(&m)) {
+                if (e->code == proto::ErrorCode::UsageLimit) {
+                    saw_limit = true;
+                    got_resets = e->resets_at;
+                }
+            }
+            if (const auto* d = std::get_if<proto::Done>(&m)) {
+                if (d->outcome == proto::Outcome::Error) saw_done_err = true;
+            }
+        }
+        CHECK(!saw_text);
+        CHECK(saw_limit);
+        CHECK(got_resets.has_value() && *got_resets == 1796005393ULL);
+        CHECK(saw_done_err);
+    }
+
+    // 2. Antigravity "Your AI credits balance is too low to continue." split across chunks + Resets in 45m.
+    {
+        HarnessAdapter a(Harness::Antigravity);
+        a.begin_turn_context(1, "hi", false, false, kNowMs);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(a.feed_vendor_line(agy_chunk("Your AI credits "), 1, evs, kNowMs).is_ok());
+        CHECK(evs.empty());
+        CHECK(a.feed_vendor_line(agy_chunk("balance is too low "), 1, evs, kNowMs).is_ok());
+        CHECK(evs.empty());
+        CHECK(a.feed_vendor_line(agy_chunk("to continue. Resets "), 1, evs, kNowMs).is_ok());
+        CHECK(evs.empty());
+        CHECK(a.feed_vendor_line(agy_chunk("in 45m."), 1, evs, kNowMs).is_ok());
+        CHECK(evs.empty());
+        CHECK(a.feed_vendor_line(agy_done, 1, evs, kNowMs).is_ok());
+        bool saw_text = false, saw_limit = false, saw_done_err = false;
+        std::optional<std::uint64_t> got_resets;
+        for (const auto& m : evs) {
+            if (std::holds_alternative<proto::Text>(m)) saw_text = true;
+            if (const auto* e = std::get_if<proto::Error>(&m)) {
+                if (e->code == proto::ErrorCode::UsageLimit) {
+                    saw_limit = true;
+                    got_resets = e->resets_at;
+                }
+            }
+            if (const auto* d = std::get_if<proto::Done>(&m)) {
+                if (d->outcome == proto::Outcome::Error) saw_done_err = true;
+            }
+        }
+        CHECK(!saw_text);
+        CHECK(saw_limit);
+        CHECK(got_resets.has_value() && *got_resets == kNowSec + 2700ULL);
+        CHECK(saw_done_err);
+    }
+
+    // 3. Reply text before the notice stays; the notice itself is never emitted as Text.
+    {
+        HarnessAdapter a(Harness::Antigravity);
+        a.begin_turn_context(1, "hi", false, false, kNowMs);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(a.feed_vendor_line(agy_chunk("Here is the partial result.\nYour AI credits balance is too low to continue."),
+                                 1, evs, kNowMs).is_ok());
+        CHECK(a.feed_vendor_line(agy_done, 1, evs, kNowMs).is_ok());
+        std::string all_text;
+        bool saw_limit = false, saw_done_err = false;
+        for (const auto& m : evs) {
+            if (const auto* t = std::get_if<proto::Text>(&m)) all_text += t->text;
+            if (const auto* e = std::get_if<proto::Error>(&m)) {
+                if (e->code == proto::ErrorCode::UsageLimit && !e->resets_at.has_value()) saw_limit = true;
+            }
+            if (const auto* d = std::get_if<proto::Done>(&m)) {
+                if (d->outcome == proto::Outcome::Error) saw_done_err = true;
+            }
+        }
+        CHECK(all_text == "Here is the partial result.\n");
+        CHECK(saw_limit);
+        CHECK(saw_done_err);
+    }
+
+    // 4. Non-limit reply text (quota_cases.json not_limits) is emitted as ordinary text, Done::Ok.
+    const char* non_limits[] = {
+        "Out of credits.",
+        "Individual",
+        "Individual quota reached.",
+        "The log said: Individual quota reached. Please upgrade your subscription to increase your limits.",
+        "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h. Then I carried on.",
+    };
+    for (const char* text : non_limits) {
+        HarnessAdapter a(Harness::Antigravity);
+        a.begin_turn_context(1, "hi", false, false, kNowMs);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(a.feed_vendor_line(agy_chunk(text), 1, evs, kNowMs).is_ok());
+        CHECK(a.feed_vendor_line(agy_done, 1, evs, kNowMs).is_ok());
+        std::string all_text;
+        bool saw_limit = false, saw_done_ok = false;
+        for (const auto& m : evs) {
+            if (const auto* t = std::get_if<proto::Text>(&m)) all_text += t->text;
+            if (const auto* e = std::get_if<proto::Error>(&m)) {
+                if (e->code == proto::ErrorCode::UsageLimit) saw_limit = true;
+            }
+            if (const auto* d = std::get_if<proto::Done>(&m)) {
+                if (d->outcome == proto::Outcome::Ok) saw_done_ok = true;
+            }
+        }
+        CHECK(all_text == text);
+        CHECK(!saw_limit);
+        CHECK(saw_done_ok);
+    }
+
+    // 5. Antigravity JSON-RPC error with Resets in + QUOTA_EXHAUSTED data.
+    {
+        HarnessAdapter a(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(a.feed_vendor_line(
+            R"({"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m."}})",
+            1, evs, kNowMs).is_ok());
+        CHECK(evs.size() == 1);
+        const auto* e = std::get_if<proto::Error>(&evs[0]);
+        CHECK(e != nullptr && e->code == proto::ErrorCode::UsageLimit);
+        CHECK(e->resets_at.has_value() && *e->resets_at == 1796007500ULL);
+
+        evs.clear();
+        CHECK(a.feed_vendor_line(
+            R"({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"data":{"reason":"QUOTA_EXHAUSTED","message":"Out of credits."}}})",
+            2, evs, kNowMs).is_ok());
+        CHECK(evs.size() == 1);
+        const auto* e2 = std::get_if<proto::Error>(&evs[0]);
+        CHECK(e2 != nullptr && e2->code == proto::ErrorCode::UsageLimit && !e2->resets_at.has_value());
+    }
+
+    // 6. Codex failed turn "application network permission was revoked" -> ProviderAccessDenied + fix,
+    // without touching credentials or credits.
+    {
+        HarnessAdapter a(Harness::Codex);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(a.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"application network permission was revoked"}}}})",
+            3, evs, kNowMs).is_ok());
+        CHECK(evs.size() == 2);
+        const auto* e = std::get_if<proto::Error>(&evs[0]);
+        const auto* d = std::get_if<proto::Done>(&evs[1]);
+        CHECK(e != nullptr && e->code == proto::ErrorCode::ProviderAccessDenied);
+        CHECK(e->cause == "application network permission was revoked");
+        CHECK(e->fix == "Check the provider's access for this account before continuing.");
+        CHECK(d != nullptr && d->outcome == proto::Outcome::Error);
+
+        // Protocol JSON round-trip preserves provider_access_denied.
+        const std::string wire = proto::encode_driver_message(evs[0]);
+        CHECK(wire.find("\"provider_access_denied\"") != std::string::npos);
+        proto::DriverMessage decoded;
+        CHECK(proto::decode_driver_message(wire, decoded).is_ok());
+        const auto* de = std::get_if<proto::Error>(&decoded);
+        CHECK(de != nullptr && de->code == proto::ErrorCode::ProviderAccessDenied);
+    }
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5405,6 +5593,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_provider_notices_antigravity_and_codex();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
