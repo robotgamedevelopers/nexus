@@ -1344,7 +1344,14 @@ Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, s
     (void)rows;
     return refuse(Code::invalid, 0, "open_terminal: no terminal on this OS");
 #else
+#if defined(O_CLOEXEC) && !defined(__APPLE__)
+    int m = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (m < 0 && errno == EINVAL) {
+        m = ::posix_openpt(O_RDWR | O_NOCTTY);
+    }
+#else
     const int m = ::posix_openpt(O_RDWR | O_NOCTTY);
+#endif
     if (m < 0) {
         return from_errno("open_terminal: posix_openpt");
     }
@@ -1365,7 +1372,8 @@ Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, s
     if (Status s = resize_terminal(ctl, cols, rows); !s.ok()) {
         return s;
     }
-    if (::fcntl(m, F_SETFL, ::fcntl(m, F_GETFL) | O_NONBLOCK) != 0) {
+    const int fl = ::fcntl(m, F_GETFL);
+    if (fl < 0 || ::fcntl(m, F_SETFL, fl | O_NONBLOCK) != 0) {
         return from_errno("open_terminal: nonblocking");
     }
     controller = std::move(ctl);
