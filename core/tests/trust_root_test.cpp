@@ -11,26 +11,46 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <cstring>
 #if defined(_WIN32)
 #include <process.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#else
+extern char** environ;
+#endif
 #endif
 
 namespace {
 
 void clear_origin_env() {
+#if defined(_WIN32)
     static const char* kVars[] = {
         "NEXUS_SESSION", "NEXUS_CONNECTION", "NEXUS_CORE_HELD", "NEXUS_GIT_GRANT",
         "NEXUS_AGENT", "NEXUS_PARENT", "NEXUS_CHILD",
     };
-    for (const char* v : kVars) {
-#if defined(_WIN32)
-        (void)_putenv_s(v, "");
+    for (const char* v : kVars) (void)_putenv_s(v, "");
 #else
-        (void)::unsetenv(v);
+#if defined(__APPLE__)
+    char** envp = *_NSGetEnviron();
+#else
+    char** envp = environ;
 #endif
+    std::vector<std::string> to_unset;
+    if (envp) {
+        for (char** p = envp; *p != nullptr; ++p) {
+            const char* entry = *p;
+            if (std::strncmp(entry, "NEXUS_", 6) == 0) {
+                const char* eq = std::strchr(entry, '=');
+                if (eq && eq > entry) to_unset.emplace_back(entry, static_cast<std::size_t>(eq - entry));
+            }
+        }
     }
+    for (const auto& name : to_unset) (void)::unsetenv(name.c_str());
+#endif
 }
 
 std::string read_tmp(std::FILE* f) {
@@ -151,7 +171,7 @@ int main() {
     }
     // With --replace: succeeds, prints old & new sha256 fingerprints, and switches pin to key-b.
     if (run_verb({"trust-key", "--root", root1, "--key-file", keys_b_file, "--replace"}, &out_s, &err_s) != 0 ||
-        out_s.find("old_sha256=") == std::string::npos || out_s.find("new_sha256=") == std::string::npos) {
+        out_s.find("old_sha256=") == std::string::npos || out_s.find("new_sha256=") == std::string::npos || out_s.find("last-good recovery will fail") == std::string::npos) {
         std::fprintf(stderr, "H8 FAIL: trust-key --replace failed or missed fingerprints (out=%s err=%s)\n", out_s.c_str(), err_s.c_str());
         return 15;
     }
@@ -181,6 +201,64 @@ int main() {
         std::fprintf(stderr, "H8 FAIL: place-app --signature-file failed: %s\n", err_s.c_str());
         return 20;
     }
+
+    // 7. Verify --replace warning and trusted_keys.log append on root1.
+    std::string log_text;
+    if (!plat::read_file(root1 + "/trusted_keys.log", 65536, log_text).ok() ||
+        log_text.find("replace old_sha256=") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: trusted_keys.log missing replace entry\n");
+        return 21;
+    }
+
+    // 8. keygen refuses overwrite without --force, rejects bad --id, and allows overwrite with --force.
+    if (run_verb({"keygen", "--id", "cold-mac", "--out-key", priv_key, "--out-pub", pub_key}, &out_s, &err_s) == 0 ||
+        err_s.find("--force") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: keygen overwrote existing key without --force (err=%s)\n", err_s.c_str());
+        return 22;
+    }
+    if (run_verb({"keygen", "--id", "bad id", "--out-key", (base / "bad.key").string(), "--out-pub", (base / "bad.pub").string()}, &out_s, &err_s) == 0) {
+        std::fprintf(stderr, "H8 FAIL: keygen accepted whitespace in --id\n");
+        return 23;
+    }
+    if (run_verb({"keygen", "--id", "cold-mac-2", "--out-key", priv_key, "--out-pub", pub_key, "--force"}, &out_s, &err_s) != 0) {
+        std::fprintf(stderr, "H8 FAIL: keygen --force failed: %s\n", err_s.c_str());
+        return 24;
+    }
+
+#if !defined(_WIN32)
+    // 9. sign-app refuses group/world-readable private key.
+    if (::chmod(priv_key.c_str(), 0644) != 0) return 25;
+    if (run_verb({"sign-app", "--key", priv_key, "--app", fake_app, "--out", sig_file}, &out_s, &err_s) == 0 ||
+        err_s.find("0600") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: sign-app accepted 0644 private key (err=%s)\n", err_s.c_str());
+        return 26;
+    }
+
+    // 10. Symlinked trusted_keys is refused with explicit symlink message (not "missing").
+    const std::string sym_root = (base / "sym_root").string();
+    fs::create_directories(sym_root, ec);
+    fs::create_symlink(keys_a_file, fs::path(sym_root) / "trusted_keys", ec);
+    if (run_verb({"place-app", "--root", sym_root, "--app", fake_app, "--sign-seeds", seeds_a}, &out_s, &err_s) == 0 ||
+        err_s.find("symlink") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: symlinked trusted_keys not refused as symlink (err=%s)\n", err_s.c_str());
+        return 27;
+    }
+
+    // 11. --replace fails closed if trusted_keys.log cannot be appended (e.g. directory in its place).
+    const std::string log_fail_root = (base / "log_fail_root").string();
+    if (run_verb({"trust-key", "--root", log_fail_root, "--key-file", keys_a_file}, &out_s, &err_s) != 0) return 28;
+    fs::create_directories(fs::path(log_fail_root) / "trusted_keys.log", ec);
+    if (run_verb({"trust-key", "--root", log_fail_root, "--key-file", keys_b_file, "--replace"}, &out_s, &err_s) == 0 ||
+        err_s.find("trusted_keys.log") == std::string::npos) {
+        std::fprintf(stderr, "H8 FAIL: --replace succeeded despite unwritable trusted_keys.log (err=%s)\n", err_s.c_str());
+        return 29;
+    }
+    std::string still_a;
+    if (!plat::read_file(log_fail_root + "/trusted_keys", 4096, still_a).ok() || still_a != tk_a) {
+        std::fprintf(stderr, "H8 FAIL: failed --replace mutated trusted_keys\n");
+        return 30;
+    }
+#endif
 
     fs::remove_all(base, ec);
     std::printf("[PASS] core_trust_root_test\n");

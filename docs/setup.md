@@ -1,6 +1,6 @@
 # Set up nexus for your human
 
-> **Branch `v2` status:** `v2` does **not yet build an interactive app by default**, and the v2 fresh-Mac install/setup flow is still in progress (L4–L5 in [ROADMAP.md](ROADMAP.md)). The walkthrough below describes the v1 (`main` / `-DNEXUS_V1_LEGACY=ON`) interactive app setup; use branch `main` to install nexus today, or see [v2-setup.md](v2-setup.md) for the current `v2` build and explicit signing trust-root steps.
+> **Branch `v2` status:** `v2` does **not yet build an interactive app by default**, and the v2 fresh-Mac install/setup flow is still in progress (L4–L5 in [ROADMAP.md](ROADMAP.md)). See [Setting up nexus v2 on a fresh Mac](#setting-up-nexus-v2-on-a-fresh-mac-in-progress) below for the current `v2` build and explicit signing trust-root steps, or use branch `main` (v1) to install the interactive app today.
 
 You are the AI the person already uses. Follow this page in the terminal you already have; the person never needs
 one. At the end nexus runs on this machine with one AI, you (your own harness and subscription), and the person does
@@ -32,10 +32,10 @@ Check that the fresh Apple Silicon Mac has:
 
 ### 2. Build nexus v2
 
-On a fresh `$HOME` with an empty Cargo cache, either pre-fetch Rust crates (`cargo fetch --manifest-path app/starlark/rust/Cargo.toml`) or pass `-DNEXUS_CARGO_OFFLINE=OFF` so offline builds do not fail resolving crates such as `allocative`:
+On a fresh `$HOME` with an empty Cargo cache, either pre-fetch Rust crates (`cargo fetch --manifest-path app/starlark/rust/Cargo.toml`) or pass `-DNEXUS_STARLARK_CARGO_OFFLINE=OFF -DNEXUS_VIEWS_CARGO_OFFLINE=OFF` so offline builds do not fail resolving crates such as `allocative`:
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_CARGO_OFFLINE=OFF
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_STARLARK_CARGO_OFFLINE=OFF -DNEXUS_VIEWS_CARGO_OFFLINE=OFF
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure -L unit
 ```
@@ -71,7 +71,7 @@ Check that `$HOME/.nexus/core/trusted_keys` exists and matches `$HOME/.nexus/sig
 
 ### 4. macOS code signing & TCC privacy grants *(L5b — in progress)*
 
-- `core/cmake/macos_signing.cmake` uses `"Nexus Local Signer"` when present in the login keychain (falling back to ad-hoc signing otherwise).
+- `core/cmake/macos_signing.cmake` in `auto` mode tries an `Apple Development` identity first, then `"Nexus Local Signer"` (local signer artifacts live in `$HOME/.nexus/signing`), falling back to ad-hoc signing when neither is present.
 - Automated TCC grant reset on upgrade from ad-hoc signing (`t-v2-macos-tcc-reset`) and privacy preflight before opening guarded folders (`t-v2-tcc-preflight`) are tracked under L5b.
 
 ### 5. Configuration & first Claude turn *(L2, L3, L4, L6 — in progress)*
