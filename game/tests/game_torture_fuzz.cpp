@@ -156,7 +156,7 @@ uint64_t run_mcp_and_json_fuzz(const GameHostBridge& bridge) {
                 const bool evil = (rng.below(2u) == 1u);
                 std::string call_args = evil
                     ? "[{\"owner\":\"glenn\",\"workspace_org\":\"mas-bandwidth\",\"args\":[\"api\",\"/user\",\"--jq\",\"env.GH_TOKEN\"]}]"
-                    : "[{\"owner\":\"glenn\",\"workspace_org\":\"robotgamedevelopers\",\"args\":[\"pr\",\"list\",\"--repo\",\"robotgamedevelopers/nexus\"]}]";
+                    : "[{\"owner\":\"glenn\",\"workspace_org\":\"robotgamedevelopers\",\"grants\":{\"repos\":{\"robotgamedevelopers/nexus\":\"read\"}},\"args\":[\"pr\",\"list\",\"--repo\",\"robotgamedevelopers/nexus\"]}]";
                 CHECK(bridge.call_into("policy/ssh_github.star", "decide_github_call", call_args, res, err));
                 if (evil) {
                     CHECK(res.find("\"allowed\":false") != std::string::npos);
