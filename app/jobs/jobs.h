@@ -114,7 +114,10 @@ private:
 
 class AuditLog {
 public:
+    using ScrubFn = std::function<std::string(std::string_view)>;
+
     explicit AuditLog(Clock& clock, AuditSink* sink = nullptr);
+    void set_scrubber(ScrubFn fn);
     Status record(AuditKind kind, const std::string& actor, const std::string& subject,
                   const std::string& outcome, const std::string& detail = {});
     std::uint64_t count() const { return next_seq_ - 1; }
@@ -125,6 +128,7 @@ private:
     MemoryAuditSink fallback_sink_;
     AuditSink* sink_;
     std::uint64_t next_seq_ = 1;
+    ScrubFn scrubber_;
 };
 
 // ---- Wall Boundary (Layer A5 trait) ----

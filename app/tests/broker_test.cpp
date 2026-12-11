@@ -118,10 +118,13 @@ BrokerDirectory sample_directory() {
     d.broker_agent_socket = "/var/nexus/agent.sock";
     static const std::string gh_dir = []() {
         std::error_code ec;
-        const std::filesystem::path p = std::filesystem::temp_directory_path(ec) / "nexus-broker-test-gh-0700";
-        std::filesystem::remove_all(p, ec);
+        const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
+        const std::filesystem::path parent = tmp_root / "nexus-broker-test-priv";
+        const std::filesystem::path p = parent / "gh-0700";
+        std::filesystem::remove_all(parent, ec);
         std::filesystem::create_directories(p, ec);
 #if !defined(_WIN32)
+        ::chmod(parent.c_str(), 0700);
         ::chmod(p.c_str(), 0700);
 #endif
         return p.string();
@@ -1186,7 +1189,7 @@ void test_h7_ssh_copy_local_path_confinement() {
     auto make_srv = [&](const std::vector<std::string>& roots, RecordingProcessRunner& runner) {
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         if (!roots.empty()) cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1288,7 +1291,7 @@ void test_h7_ssh_copy_local_path_confinement() {
         } ok_runner;
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1335,7 +1338,7 @@ void test_h7_ssh_copy_local_path_confinement() {
 
         BrokerConfig cfg;
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ai_work_root_base = base;
         cfg.directory.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1548,7 +1551,7 @@ void test_h7_ssh_copy_middle_component_symlink_race() {
     auto make_dir = [&]() {
         BrokerDirectory d;
         d.owner = "glenn";
-        d.known_hosts_path = "/tmp/nexus-h7-kh";
+        d.known_hosts_path = "/var/nexus/known_hosts";
         d.broker_agent_socket = "/var/nexus/agent.sock";
         d.ai_work_root_base = base;
         d.ssh_hosts["vision"] = SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -1783,7 +1786,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
         BrokerConfig cfg;
         cfg.directory = eng;  // engine-shaped: the fence is on, and emma's own dir is still reachable
         cfg.directory.owner = "glenn";
-        cfg.directory.known_hosts_path = "/tmp/nexus-h7-kh";
+        cfg.directory.known_hosts_path = "/var/nexus/known_hosts";
         cfg.directory.broker_agent_socket = "/var/nexus/agent.sock";
         cfg.directory.ssh_hosts["vision"] =
             SshHostEntry{"vision", "vision.local", "emma", "", AccessDomain::robotgamedevelopers};
@@ -2161,6 +2164,308 @@ void test_github_floor_h10_all_six_bypasses() {
     CHECK(!is_err && runner.specs.size() == 6);
 }
 
+
+void test_h8_openssh_accepts_argv_and_blocks_server_user_keys() {
+    // Preferred PQ host/pubkey list MUST retain ML-DSA algorithms (fleet policy).
+    CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa44-ed25519") != std::string_view::npos);
+    CHECK(std::string_view(kPqSshHostKeys).find("ssh-mldsa65-ed25519") != std::string_view::npos);
+
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+
+    const std::filesystem::path h8_root =
+        std::filesystem::temp_directory_path() / ("nexus-h8-ws-" + std::to_string(
+#if defined(_WIN32)
+            static_cast<unsigned long>(::GetCurrentProcessId())
+#else
+            static_cast<unsigned long>(::getpid())
+#endif
+        ));
+    std::error_code h8_ec;
+    std::filesystem::create_directories(h8_root, h8_ec);
+    const std::filesystem::path h8_file = h8_root / "fictional.txt";
+    {
+        std::ofstream ofs(h8_file, std::ios::binary);
+        ofs << "ok\n";
+    }
+    const std::string h8_root_str = h8_root.string();
+    const std::string h8_file_str = h8_file.string();
+
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.allowed_workspace_roots = {h8_root_str};
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "HOME=/Users/fictional-server-user",
+        "SSH_AUTH_SOCK=/tmp/fictional-server-user-agent.sock",
+        "LANG=C.UTF-8",
+    };
+    McpServer srv(std::move(cfg));
+
+    CallerContext caller;
+    caller.ai_name = "emma";
+    caller.owner = "glenn";
+    caller.workspace_org = "robotgamedevelopers";
+    caller.session_id = "sess-h8";
+
+    bool is_err = false;
+    (void)extract_text(call_tool_json(srv, caller, 1, "nexus_ssh",
+                                      R"({"action":"run","host":"vision","command":"true"})"),
+                       is_err);
+    CHECK(!is_err);
+    std::string h8_file_json;
+    for (char ch : h8_file_str) {
+        if (ch == '\\' || ch == '"') h8_file_json.push_back('\\');
+        h8_file_json.push_back(ch);
+    }
+    (void)extract_text(call_tool_json(srv, caller, 2, "nexus_ssh",
+                                      std::string(R"({"action":"copy_to","host":"vision","path":")") + h8_file_json +
+                                          R"(","remote":"/tmp/out.txt"})"),
+                       is_err);
+    std::filesystem::remove_all(h8_root, h8_ec);
+    CHECK(!is_err);
+    CHECK(runner.specs.size() == 2);
+
+    // Both ssh and scp must scrub HOME to /nonexistent and pass IdentityFile=none + IdentitiesOnly=yes.
+    for (std::size_t idx = 0; idx < 2; ++idx) {
+        const CommandSpec& sp = runner.specs[idx];
+        bool saw_home_nonexistent = false, saw_server_home = false, saw_identity_none = false;
+        for (const auto& e : sp.env) {
+            if (e == "HOME=/nonexistent") saw_home_nonexistent = true;
+            if (e.find("fictional-server-user") != std::string::npos) saw_server_home = true;
+        }
+        for (const auto& a : sp.argv) {
+            if (a == "IdentityFile=none") saw_identity_none = true;
+        }
+        CHECK(saw_home_nonexistent);
+        CHECK(!saw_server_home);
+        CHECK(saw_identity_none);
+    }
+
+    // verify_pq_ssh_argv must reject argv missing IdentityFile=none.
+    {
+        std::vector<std::string> no_id_none;
+        for (const auto& a : runner.specs[0].argv) {
+            if (a != "IdentityFile=none") no_id_none.push_back(a);
+        }
+        std::string why;
+        CHECK(!verify_pq_ssh_argv(no_id_none, why));
+    }
+
+    // Verify runtime intersection against OpenSSH 10.6-style list WITH ML-DSA vs 10.2-style WITHOUT ML-DSA.
+    {
+        BrokerConfig cfg106;
+        cfg106.directory = sample_directory();
+        cfg106.directory.supported_ssh_key_algorithms = {
+            "ssh-mldsa44-ed25519", "ssh-mldsa65-ed25519", "ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"};
+        cfg106.audit_sink = &audit;
+        RecordingProcessRunner r106;
+        r106.next_output.exit_code = 0;
+        r106.next_output.stdout_text = "ok\n";
+        cfg106.process_runner = &r106;
+        cfg106.inherited_env = {"PATH=/usr/bin", "HOME=/Users/fictional-server-user"};
+        McpServer srv106(std::move(cfg106));
+        bool err106 = false;
+        (void)extract_text(call_tool_json(srv106, caller, 10, "nexus_ssh",
+                                          R"({"action":"run","host":"vision","command":"true"})"),
+                           err106);
+        CHECK(!err106 && r106.specs.size() == 1);
+        bool saw_mldsa44 = false, saw_mldsa65 = false;
+        for (const auto& a : r106.specs[0].argv) {
+            if (a == "HostKeyAlgorithms=ssh-mldsa44-ed25519,ssh-mldsa65-ed25519,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519") {
+                saw_mldsa44 = true;
+            }
+            if (a == "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519,ssh-mldsa65-ed25519,ssh-ed25519-cert-v01@openssh.com,ssh-ed25519") {
+                saw_mldsa65 = true;
+            }
+        }
+        CHECK(saw_mldsa44 && saw_mldsa65);
+        std::string why106;
+        CHECK(verify_pq_ssh_argv(r106.specs[0].argv, why106));
+    }
+    {
+        BrokerConfig cfg102;
+        cfg102.directory = sample_directory();
+        cfg102.directory.supported_ssh_key_algorithms = {"ssh-ed25519-cert-v01@openssh.com", "ssh-ed25519"};
+        cfg102.audit_sink = &audit;
+        RecordingProcessRunner r102;
+        r102.next_output.exit_code = 0;
+        r102.next_output.stdout_text = "ok\n";
+        cfg102.process_runner = &r102;
+        cfg102.inherited_env = {"PATH=/usr/bin", "HOME=/Users/fictional-server-user"};
+        McpServer srv102(std::move(cfg102));
+        bool err102 = false;
+        (void)extract_text(call_tool_json(srv102, caller, 11, "nexus_ssh",
+                                          R"({"action":"run","host":"vision","command":"true"})"),
+                           err102);
+        CHECK(!err102 && r102.specs.size() == 1);
+        bool saw_filtered = false;
+        for (const auto& a : r102.specs[0].argv) {
+            if (a == "HostKeyAlgorithms=ssh-ed25519-cert-v01@openssh.com,ssh-ed25519") saw_filtered = true;
+        }
+        CHECK(saw_filtered);
+        std::string why102;
+        CHECK(verify_pq_ssh_argv(r102.specs[0].argv, why102));
+    }
+
+#if !defined(_WIN32)
+    // Feed the exact generated ssh option list to real /usr/bin/ssh -G (gated on OpenSSH >= 9.9,
+    // which introduced mlkem768x25519-sha256) to prove OpenSSH accepts every flag and resolves zero
+    // default ~/.ssh/id_* keys.
+    if (::access("/usr/bin/ssh", X_OK) == 0) {
+        HostProcessRunner real_runner;
+        CommandSpec ver_spec;
+        ver_spec.program = "/usr/bin/ssh";
+        ver_spec.argv = {"/usr/bin/ssh", "-V"};
+        ver_spec.env = runner.specs[0].env;
+        const CommandOutput vout = real_runner.run(ver_spec, 10, {});
+        const std::string vstr = vout.stderr_text + vout.stdout_text;
+        int major = 0, minor = 0;
+        const std::size_t pos = vstr.find("OpenSSH_");
+        if (pos != std::string::npos) {
+            (void)std::sscanf(vstr.c_str() + pos + 8, "%d.%d", &major, &minor);
+        }
+        if (major < 9 || (major == 9 && minor < 9)) {
+            std::printf("SKIP ssh -G PQ check: OpenSSH %d.%d < 9.9\n", major, minor);
+        } else {
+            CommandSpec check_spec;
+            check_spec.program = "/usr/bin/ssh";
+            check_spec.argv.push_back("/usr/bin/ssh");
+            check_spec.argv.push_back("-G");
+            for (std::size_t i = 1; i < runner.specs[0].argv.size(); ++i) {
+                if (runner.specs[0].argv[i] == "--") break;
+                check_spec.argv.push_back(runner.specs[0].argv[i]);
+            }
+            check_spec.argv.push_back("--");
+            check_spec.argv.push_back("localhost");
+            check_spec.env = runner.specs[0].env;
+
+            const CommandOutput out = real_runner.run(check_spec, 10, {});
+            CHECK(out.spawn_error.empty());
+            CHECK(out.exit_code == 0);
+            CHECK(out.stdout_text.find("identitiesonly yes\n") != std::string::npos);
+            CHECK(out.stdout_text.find("identityfile none\n") != std::string::npos);
+            CHECK(out.stdout_text.find("identityagent /var/nexus/agent.sock\n") != std::string::npos);
+            CHECK(out.stdout_text.find("/.ssh/id_") == std::string::npos);
+        }
+    }
+#endif
+}
+
+void test_h9_no_tmp_defaults_for_github_and_ssh() {
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0; runner.next_output.stdout_text = "ok\n";
+
+    // 1. Empty github_config_dir / known_hosts_path / broker_agent_socket MUST refuse fail-closed (never /tmp!).
+    BrokerConfig cfg_empty;
+    cfg_empty.directory = sample_directory();
+    cfg_empty.directory.github_config_dir.clear();
+    cfg_empty.directory.known_hosts_path.clear();
+    cfg_empty.directory.broker_agent_socket.clear();
+    cfg_empty.process_runner = &runner;
+    cfg_empty.inherited_env = {"PATH=/usr/bin:/bin"};  // no HOME
+    McpServer srv_empty(std::move(cfg_empty));
+
+    CallerContext emma;
+    emma.ai_name = "emma";
+    emma.owner = "glenn";
+    emma.session_id = "sess-h9-empty";
+    bool is_err = false;
+
+    const std::string gh_empty = extract_text(
+        call_tool_json(srv_empty, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(runner.specs.empty());
+    CHECK(gh_empty.find("github_config_dir") != std::string::npos);
+
+    const std::string ssh_empty = extract_text(
+        call_tool_json(srv_empty, emma, 2, "nexus_ssh",
+                       R"({"action":"run","host":"vision","command":"echo hi"})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(runner.specs.empty());
+    CHECK(ssh_empty.find("known_hosts_path") != std::string::npos ||
+          ssh_empty.find("broker_agent_socket") != std::string::npos);
+
+    // 2. Shared /tmp direct child (e.g. /tmp/nexus-gh-empty) MUST be refused!
+    RecordingProcessRunner runner_tmp;
+    BrokerConfig cfg_tmp;
+    cfg_tmp.directory = sample_directory();
+    cfg_tmp.directory.github_config_dir = "/tmp/nexus-gh-empty";
+    cfg_tmp.process_runner = &runner_tmp;
+    McpServer srv_tmp(std::move(cfg_tmp));
+    const std::string gh_tmp = extract_text(
+        call_tool_json(srv_tmp, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(runner_tmp.specs.empty());
+
+#if !defined(_WIN32)
+    // 3. World-writable existing directory MUST be refused; private 0700 directory SUCCEEDS with safe env + cwd!
+    char tmpl[] = "/tmp/nexus-h9-test-XXXXXX";
+    char* base_raw = ::mkdtemp(tmpl);
+    CHECK(base_raw != nullptr);
+    std::error_code h9_ec;
+    const std::string base = std::filesystem::weakly_canonical(std::filesystem::path(base_raw), h9_ec).string();
+    const std::string bad_dir = base + "/world_writable";
+    const std::string good_dir = base + "/gh_private";
+    CHECK(::mkdir(bad_dir.c_str(), 0777) == 0);
+    CHECK(::chmod(bad_dir.c_str(), 0777) == 0);
+    CHECK(::mkdir(good_dir.c_str(), 0700) == 0);
+    CHECK(::chmod(good_dir.c_str(), 0700) == 0);
+
+    RecordingProcessRunner r_bad;
+    BrokerConfig cfg_bad;
+    cfg_bad.directory = sample_directory();
+    cfg_bad.directory.github_config_dir = bad_dir;
+    cfg_bad.process_runner = &r_bad;
+    McpServer srv_bad(std::move(cfg_bad));
+    const std::string gh_bad = extract_text(
+        call_tool_json(srv_bad, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(is_err);
+    CHECK(r_bad.specs.empty());
+
+    RecordingProcessRunner r_good;
+    r_good.next_output.exit_code = 0; r_good.next_output.stdout_text = "pr-list-ok\n";
+    BrokerConfig cfg_good;
+    cfg_good.directory = sample_directory();
+    cfg_good.directory.github_config_dir = good_dir;
+    cfg_good.process_runner = &r_good;
+    cfg_good.inherited_env = {"PATH=/usr/bin:/bin"};  // no HOME
+    McpServer srv_good(std::move(cfg_good));
+    const std::string gh_good = extract_text(
+        call_tool_json(srv_good, emma, 1, "nexus_github",
+                       R"({"args":["pr","list","-R","robotgamedevelopers/nexus"]})"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(r_good.specs.size() == 1);
+    CHECK(r_good.specs[0].cwd == good_dir);
+    bool saw_cfg = false, saw_nonexistent_home = false, saw_no_git_disc = false;
+    for (const auto& e : r_good.specs[0].env) {
+        if (e == "GH_CONFIG_DIR=" + good_dir) saw_cfg = true;
+        if (e == "HOME=/nonexistent") saw_nonexistent_home = true;
+        if (e == "GIT_DISCOVERY_ACROSS_FILESYSTEM=0") saw_no_git_disc = true;
+        CHECK(e != "HOME=/tmp");
+        CHECK(e.find("/tmp/nexus-gh-empty") == std::string::npos);
+    }
+    CHECK(saw_cfg && saw_nonexistent_home && saw_no_git_disc);
+
+    ::rmdir(good_dir.c_str());
+    ::rmdir(bad_dir.c_str());
+    ::rmdir(base.c_str());
+#endif
+}
+
+
 }  // namespace
 
 int main() {
@@ -2182,5 +2487,7 @@ int main() {
     test_h7_ssh_copy_per_ai_root_and_deny_floor();
     test_h7_ssh_copy_name_aliases_and_missing_fence();
     test_github_floor_h10_all_six_bypasses();
+    test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
+    test_h9_no_tmp_defaults_for_github_and_ssh();
     return check::finish("app_broker_test");
 }

@@ -104,6 +104,8 @@ public:
 
     void set_trace_sink(std::function<void(const TraceRecord&)> sink);
     void set_custom_dispatcher(CustomDispatcher dispatcher);
+    using ScrubFn = std::function<std::string(std::string_view)>;
+    void set_scrubber(ScrubFn fn);
 
     [[nodiscard]] bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
     void reset_dry_run_state();
@@ -155,6 +157,7 @@ private:
     std::deque<AuditEntry> audits_;
     std::function<void(const TraceRecord&)> trace_sink_;
     CustomDispatcher custom_dispatcher_;
+    ScrubFn scrubber_;
 };
 
 class CompiledBundle {

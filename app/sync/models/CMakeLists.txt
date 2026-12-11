@@ -34,13 +34,45 @@ function(app_sync_tlc name module cfg expect)
     set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
+# Per PR, two configurations within the usual limit: AppSync.cfg checks the command half (three
+# seqs, two epochs, a failure, a restart, a take, one held command, the queues toward the window
+# filling once) with no store transactions, and
+# AppSyncStore.cfg the store half at the full store dimensions (two keys, three transactions, a
+# compaction, a swap) with no commands. The two halves share only the wires a reconnect clears.
+# AppSyncFull.cfg, both at once (two keys, three transactions, two seqs), and AppSyncLiveCmdFull.cfg
+# (liveness with three seqs, so a command held and one stalled) run in the nightly,
+# which has no time limit.
 app_sync_tlc(app_sync_tlc_model AppSync AppSync.cfg pass)
+app_sync_tlc(app_sync_tlc_model_store AppSync AppSyncStore.cfg pass)
+# Liveness under fairness (FairSpec), per PR at small dimensions, with the invariants: every
+# command is answered with the queues toward the window filling up (two seqs), and both windows
+# (wire 2, and wire 1 with dedup-only transactions in the store) converge.
+app_sync_tlc(app_sync_tlc_live_cmd AppSync AppSyncLiveCmd.cfg pass)
+app_sync_tlc(app_sync_tlc_live_store AppSync AppSyncLiveStore.cfg pass)
+# The outbox cap alone (bug no-state-gate: sync.state read while its frames wait) keeps it bounded.
+app_sync_tlc(app_sync_tlc_cap_only AppSync AppSyncCapOnly.cfg pass)
+app_sync_tlc(app_sync_tlc_model_full AppSync AppSyncFull.cfg pass)
+app_sync_tlc(app_sync_tlc_live_cmd_full AppSync AppSyncLiveCmdFull.cfg pass)
+set_property(TEST app_sync_tlc_model_full app_sync_tlc_live_cmd_full APPEND PROPERTY LABELS nightly)
+set_tests_properties(app_sync_tlc_model_full app_sync_tlc_live_cmd_full PROPERTIES TIMEOUT 0)
 app_sync_tlc(app_sync_tlc_outoforderseq AppSync witnesses/WAppSyncOutOfOrderSeq.cfg invariant PROPERTY OrderedSeq)
 app_sync_tlc(app_sync_tlc_stalecompacted AppSync witnesses/WAppSyncStaleCompacted.cfg invariant PROPERTY NoStaleCompactedResume)
 app_sync_tlc(app_sync_tlc_duplicatecmd AppSync witnesses/WAppSyncDuplicateCmd.cfg invariant PROPERTY CmdAtMostOnce)
 app_sync_tlc(app_sync_tlc_losthandover AppSync witnesses/WAppSyncLostHandover.cfg invariant PROPERTY HandoverIntegrity)
 app_sync_tlc(app_sync_tlc_uncommittedsync AppSync witnesses/WAppSyncUncommittedSync.cfg invariant PROPERTY OnlyCommittedSynced)
 app_sync_tlc(app_sync_tlc_versionmismatch AppSync witnesses/WAppSyncVersionMismatch.cfg invariant PROPERTY VersionGate)
+app_sync_tlc(app_sync_tlc_restart_adopts_claim AppSync witnesses/WAppSyncRestartAdoptsClaim.cfg invariant PROPERTY CmdAtMostOnce)
+app_sync_tlc(app_sync_tlc_accept_foreign_hello AppSync witnesses/WAppSyncAcceptForeignHello.cfg invariant PROPERTY NoForeignHello)
+app_sync_tlc(app_sync_tlc_split_commit AppSync witnesses/WAppSyncSplitCommit.cfg invariant PROPERTY CmdAtMostOnce)
+app_sync_tlc(app_sync_tlc_hello_claims_pending AppSync witnesses/WAppSyncHelloClaimsPending.cfg invariant PROPERTY AckHasOutcome)
+app_sync_tlc(app_sync_tlc_failed_keeps_seq AppSync witnesses/WAppSyncFailedKeepsSeq.cfg invariant PROPERTY NoCmdWedge)
+app_sync_tlc(app_sync_tlc_cmd_before_hello AppSync witnesses/WAppSyncCmdBeforeHello.cfg invariant PROPERTY AckHasOutcome)
+app_sync_tlc(app_sync_tlc_erase_undrained AppSync witnesses/WAppSyncEraseUndrained.cfg invariant PROPERTY CmdAtMostOnce)
+app_sync_tlc(app_sync_tlc_drop_when_full AppSync witnesses/WAppSyncDropWhenFull.cfg invariant PROPERTY NoCmdLost)
+app_sync_tlc(app_sync_tlc_hello_seen_before_reply AppSync witnesses/WAppSyncHelloSeenBeforeReply.cfg invariant PROPERTY AckHasOutcome)
+app_sync_tlc(app_sync_tlc_tick_skips_read AppSync witnesses/WAppSyncTickSkipsRead.cfg liveness PROPERTY CmdsAnswered)
+app_sync_tlc(app_sync_tlc_gapped_dedup AppSync witnesses/WAppSyncGappedDedup.cfg liveness PROPERTY WindowsConverge)
+app_sync_tlc(app_sync_tlc_unbounded_outbox AppSync witnesses/WAppSyncUnboundedOutbox.cfg invariant PROPERTY OutboxBounded)
 
 app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
 app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
@@ -63,5 +95,7 @@ endforeach()
 
 app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
+app_sync_tlc(app_sync_tlc_trace_faulty_wedge AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY wedge)
 app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)

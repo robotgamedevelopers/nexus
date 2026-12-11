@@ -135,12 +135,21 @@ Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPoli
     Status s = build_pq_ssh_options(policy, identity_file, opts);
     if (!s.ok()) return s;
     std::string cmd = shell_quote_posix(pinned_ssh_path);
+    // No ssh config file: the server user's ~/.ssh/config (HostName, ProxyCommand, aliases) must not change which
+    // host is dialled, so allowed_hosts names exactly the host ssh connects to.
+#if defined(_WIN32)
+    cmd += " -F NUL";
+#else
+    cmd += " -F /dev/null";
+#endif
     for (const std::string& opt : opts) {
         cmd += " -o " + shell_quote_posix(opt);
     }
     out_cmd = std::move(cmd);
     return Status{};
 }
+
+void Redactor::set_scrubber(ScrubFn fn) { scrubber_ = std::move(fn); }
 
 void Redactor::add_secret(std::string secret) {
     if (secret.size() >= 6 && std::find(secrets_.begin(), secrets_.end(), secret) == secrets_.end()) {
@@ -152,6 +161,9 @@ std::string Redactor::redact(const std::string& input) const {
     std::string out = input;
     for (const std::string& sec : secrets_) {
         replace_all(out, sec, "[REDACTED]");
+    }
+    if (scrubber_) {
+        return scrubber_(out);
     }
     structural_scan::StructuralOptions opts;
     opts.pem_label = "[REDACTED:PEM_KEY]";
