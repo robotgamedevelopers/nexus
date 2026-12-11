@@ -123,12 +123,17 @@ std::vector<wchar_t> build_env_block(const std::map<std::string, std::string>& e
 
 class Win32Handle final : public ProcessHandle {
 public:
-    Win32Handle(HANDLE proc, DWORD pid, HANDLE in_wr, HANDLE out_rd)
-        : proc_(proc), pid_(pid), in_wr_(in_wr), out_rd_(out_rd), reader_(proto::kMaxLineBytes) {}
+    Win32Handle(HANDLE proc, DWORD pid, HANDLE job, HANDLE in_wr, HANDLE out_rd)
+        : proc_(proc), pid_(pid), job_(job), in_wr_(in_wr), out_rd_(out_rd), reader_(proto::kMaxLineBytes) {}
 
     ~Win32Handle() override {
         if (in_wr_ != INVALID_HANDLE_VALUE) ::CloseHandle(in_wr_);
         if (out_rd_ != INVALID_HANDLE_VALUE) ::CloseHandle(out_rd_);
+        if (job_ != nullptr) {
+            (void)::TerminateJobObject(job_, 1);
+            ::CloseHandle(job_);
+            job_ = nullptr;
+        }
         if (proc_ != INVALID_HANDLE_VALUE) {
             if (!reaped_) {
                 if (::WaitForSingleObject(proc_, 0) == WAIT_TIMEOUT) {
@@ -240,7 +245,9 @@ public:
 
     Status terminate(bool force) override {
         (void)force;
-        if (proc_ != INVALID_HANDLE_VALUE && !reaped_) {
+        if (job_ != nullptr) {
+            (void)::TerminateJobObject(job_, 1);
+        } else if (proc_ != INVALID_HANDLE_VALUE && !reaped_) {
             (void)::TerminateProcess(proc_, 1);
         }
         return Status::ok();
@@ -257,6 +264,7 @@ public:
 private:
     HANDLE proc_ = INVALID_HANDLE_VALUE;
     DWORD pid_ = 0;
+    HANDLE job_ = nullptr;
     HANDLE in_wr_ = INVALID_HANDLE_VALUE;
     HANDLE out_rd_ = INVALID_HANDLE_VALUE;
     bool reaped_ = false;
@@ -299,12 +307,80 @@ public:
         (void)::SetHandleInformation(in_wr, HANDLE_FLAG_INHERIT, 0);
         (void)::SetHandleInformation(out_rd, HANDLE_FLAG_INHERIT, 0);
 
-        HANDLE nul_err = INVALID_HANDLE_VALUE;
-        HANDLE err_handle = ::GetStdHandle(STD_ERROR_HANDLE);
-        if (err_handle == nullptr || err_handle == INVALID_HANDLE_VALUE) {
-            nul_err = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
-                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            err_handle = nul_err;
+        // Obtain an inheritable kernel handle for stderr so we can pass an explicit
+        // PROC_THREAD_ATTRIBUTE_HANDLE_LIST (never mutating the parent's STD_ERROR_HANDLE).
+        HANDLE err_owned = INVALID_HANDLE_VALUE;
+        HANDLE raw_err = ::GetStdHandle(STD_ERROR_HANDLE);
+        if (raw_err != nullptr && raw_err != INVALID_HANDLE_VALUE) {
+            if (!::DuplicateHandle(::GetCurrentProcess(), raw_err, ::GetCurrentProcess(), &err_owned,
+                                   0, TRUE, DUPLICATE_SAME_ACCESS)) {
+                err_owned = INVALID_HANDLE_VALUE;
+            }
+        }
+        if (err_owned == INVALID_HANDLE_VALUE) {
+            err_owned = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+
+        auto close_child_ends = [&]() {
+            if (in_rd != INVALID_HANDLE_VALUE) { ::CloseHandle(in_rd); in_rd = INVALID_HANDLE_VALUE; }
+            if (out_wr != INVALID_HANDLE_VALUE) { ::CloseHandle(out_wr); out_wr = INVALID_HANDLE_VALUE; }
+            if (err_owned != INVALID_HANDLE_VALUE) { ::CloseHandle(err_owned); err_owned = INVALID_HANDLE_VALUE; }
+        };
+        auto close_parent_ends = [&]() {
+            if (in_wr != INVALID_HANDLE_VALUE) { ::CloseHandle(in_wr); in_wr = INVALID_HANDLE_VALUE; }
+            if (out_rd != INVALID_HANDLE_VALUE) { ::CloseHandle(out_rd); out_rd = INVALID_HANDLE_VALUE; }
+        };
+
+        // Create a Job Object with KILL_ON_JOB_CLOSE so terminating or destroying
+        // the handle tears down the entire process tree including grandchildren.
+        HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+        if (job == nullptr) {
+            const DWORD err = ::GetLastError();
+            close_child_ends();
+            close_parent_ends();
+            return Status::failed("CreateJobObjectW failed: win32 error " + std::to_string(err));
+        }
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
+            const DWORD err = ::GetLastError();
+            ::CloseHandle(job);
+            close_child_ends();
+            close_parent_ends();
+            return Status::failed("SetInformationJobObject failed: win32 error " + std::to_string(err));
+        }
+
+        // Restrict inherited handles strictly to the child stdio handles so unrelated
+        // parent handles (sockets, other drivers' pipes, locks) are never leaked.
+        SIZE_T attr_size = 0;
+        (void)::InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+        std::vector<BYTE> attr_buf(attr_size);
+        auto* attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attr_buf.data());
+        if (!::InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+            const DWORD err = ::GetLastError();
+            ::CloseHandle(job);
+            close_child_ends();
+            close_parent_ends();
+            return Status::failed("InitializeProcThreadAttributeList failed: win32 error " + std::to_string(err));
+        }
+
+        HANDLE inherit_handles[3];
+        DWORD inherit_count = 0;
+        inherit_handles[inherit_count++] = in_rd;
+        inherit_handles[inherit_count++] = out_wr;
+        if (err_owned != INVALID_HANDLE_VALUE) {
+            inherit_handles[inherit_count++] = err_owned;
+        }
+        if (!::UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                         inherit_handles, sizeof(HANDLE) * inherit_count,
+                                         nullptr, nullptr)) {
+            const DWORD err = ::GetLastError();
+            ::DeleteProcThreadAttributeList(attr_list);
+            ::CloseHandle(job);
+            close_child_ends();
+            close_parent_ends();
+            return Status::failed("UpdateProcThreadAttribute failed: win32 error " + std::to_string(err));
         }
 
         std::wstring cmdline;
@@ -319,32 +395,54 @@ public:
         const wchar_t* cwd_ptr = wcwd.empty() ? nullptr : wcwd.c_str();
         std::vector<wchar_t> env_block = build_env_block(spec.env);
 
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = in_rd;
-        si.hStdOutput = out_wr;
-        si.hStdError = err_handle;
+        STARTUPINFOEXW siex{};
+        siex.StartupInfo.cb = sizeof(siex);
+        siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        siex.StartupInfo.hStdInput = in_rd;
+        siex.StartupInfo.hStdOutput = out_wr;
+        siex.StartupInfo.hStdError = err_owned;
+        siex.lpAttributeList = attr_list;
 
         const std::wstring wexe = widen_utf8(exe);
         PROCESS_INFORMATION pi{};
+        const DWORD creation_flags = CREATE_SUSPENDED | CREATE_NO_WINDOW |
+                                     CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
         const BOOL ok = ::CreateProcessW(
             wexe.c_str(), cmd_mut.data(), nullptr, nullptr, TRUE,
-            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env_block.data(), cwd_ptr, &si, &pi);
+            creation_flags, env_block.data(), cwd_ptr, &siex.StartupInfo, &pi);
 
-        ::CloseHandle(in_rd);
-        ::CloseHandle(out_wr);
-        if (nul_err != INVALID_HANDLE_VALUE) ::CloseHandle(nul_err);
+        ::DeleteProcThreadAttributeList(attr_list);
+        close_child_ends();
 
         if (!ok) {
             const DWORD err = ::GetLastError();
-            ::CloseHandle(in_wr);
-            ::CloseHandle(out_rd);
+            ::CloseHandle(job);
+            close_parent_ends();
             return Status::failed("CreateProcessW failed: win32 error " + std::to_string(err));
         }
 
+        if (!::AssignProcessToJobObject(job, pi.hProcess)) {
+            const DWORD err = ::GetLastError();
+            (void)::TerminateProcess(pi.hProcess, 1);
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+            ::CloseHandle(job);
+            close_parent_ends();
+            return Status::failed("AssignProcessToJobObject failed: win32 error " + std::to_string(err));
+        }
+
+        if (::ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
+            const DWORD err = ::GetLastError();
+            (void)::TerminateJobObject(job, 1);
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+            ::CloseHandle(job);
+            close_parent_ends();
+            return Status::failed("ResumeThread failed: win32 error " + std::to_string(err));
+        }
+
         ::CloseHandle(pi.hThread);
-        out = std::make_unique<Win32Handle>(pi.hProcess, pi.dwProcessId, in_wr, out_rd);
+        out = std::make_unique<Win32Handle>(pi.hProcess, pi.dwProcessId, job, in_wr, out_rd);
         return Status::ok();
     }
 };
