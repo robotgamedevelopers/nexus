@@ -118,10 +118,13 @@ BrokerDirectory sample_directory() {
     d.broker_agent_socket = "/var/nexus/agent.sock";
     static const std::string gh_dir = []() {
         std::error_code ec;
-        const std::filesystem::path p = std::filesystem::temp_directory_path(ec) / "nexus-broker-test-gh-0700";
-        std::filesystem::remove_all(p, ec);
+        const std::filesystem::path tmp_root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path(ec), ec);
+        const std::filesystem::path parent = tmp_root / "nexus-broker-test-priv";
+        const std::filesystem::path p = parent / "gh-0700";
+        std::filesystem::remove_all(parent, ec);
         std::filesystem::create_directories(p, ec);
 #if !defined(_WIN32)
+        ::chmod(parent.c_str(), 0700);
         ::chmod(p.c_str(), 0700);
 #endif
         return p.string();
@@ -2218,7 +2221,8 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
     char tmpl[] = "/tmp/nexus-h9-test-XXXXXX";
     char* base_raw = ::mkdtemp(tmpl);
     CHECK(base_raw != nullptr);
-    const std::string base(base_raw);
+    std::error_code h9_ec;
+    const std::string base = std::filesystem::weakly_canonical(std::filesystem::path(base_raw), h9_ec).string();
     const std::string bad_dir = base + "/world_writable";
     const std::string good_dir = base + "/gh_private";
     CHECK(::mkdir(bad_dir.c_str(), 0777) == 0);
