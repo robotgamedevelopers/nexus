@@ -101,6 +101,46 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # nova-sprint (tools/sprint): the standalone C++17 helper. The binary is nexus-sprint.
+    if(UNIX)
+        if(MSVC)
+            set(nexus_sprint_warnings /W4 /WX)
+        else()
+            set(nexus_sprint_warnings -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        set(nexus_sprint_core_srcs
+            tools/sprint/json.cpp
+            tools/sprint/hints.cpp
+            tools/sprint/shape.cpp
+            tools/sprint/sprint.cpp)
+        add_executable(nexus_sprint_tool tools/sprint/main.cpp ${nexus_sprint_core_srcs})
+        target_compile_options(nexus_sprint_tool PRIVATE ${nexus_sprint_warnings})
+        set_target_properties(nexus_sprint_tool PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            OUTPUT_NAME nexus-sprint
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+        add_executable(nexus_sprint_test tools/sprint/sprint_test.cpp ${nexus_sprint_core_srcs})
+        target_compile_options(nexus_sprint_test PRIVATE ${nexus_sprint_warnings})
+        set_target_properties(nexus_sprint_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME sprint_test COMMAND nexus_sprint_test)
+        set_tests_properties(sprint_test PROPERTIES LABELS unit TIMEOUT 120)
+
+        add_executable(nexus_sprint_walk tools/sprint/sprint_walk.cpp ${nexus_sprint_core_srcs})
+        target_compile_options(nexus_sprint_walk PRIVATE ${nexus_sprint_warnings})
+        set_target_properties(nexus_sprint_walk PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME sprint_walk_test COMMAND nexus_sprint_walk)
+        set_tests_properties(sprint_walk_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -897,7 +937,33 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    # nova-sprint, folded to standalone C++17. Same target name and output path the server finds beside itself.
+    set(nexus_sprint_core_srcs
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/json.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/hints.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/shape.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint.cpp)
+    add_executable(nexus_sprint_tool ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/main.cpp ${nexus_sprint_core_srcs})
+    target_compile_options(nexus_sprint_tool PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_sprint_tool PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_NAME nexus-sprint
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    add_executable(nexus_sprint_test ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_test.cpp ${nexus_sprint_core_srcs})
+    target_compile_options(nexus_sprint_test PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_sprint_test PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    add_executable(nexus_sprint_walk ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprint/sprint_walk.cpp ${nexus_sprint_core_srcs})
+    target_compile_options(nexus_sprint_walk PRIVATE ${NEXUS_WARNINGS})
+    set_target_properties(nexus_sprint_walk PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    foreach(helper IN ITEMS tools sandbox secrets config nova)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()

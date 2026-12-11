@@ -543,11 +543,13 @@ if(TARGET nexus_reserve_tool)
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
-if(TARGET nexus_sprint_tool)
-    nexus_go_tests_compiled(sprint ${PROJECT_SOURCE_DIR}/tools/sprint)
-    add_test(NAME driver_sprint COMMAND ${NEXUS_GO} test -count=1 ./...)
-    set_tests_properties(driver_sprint PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/sprint
-        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+if(TARGET nexus_sprint_test)
+    add_test(NAME driver_sprint COMMAND nexus_sprint_test)
+    set_tests_properties(driver_sprint PROPERTIES LABELS unit TIMEOUT 120)
+endif()
+if(TARGET nexus_sprint_walk)
+    add_test(NAME driver_sprint_walk COMMAND nexus_sprint_walk)
+    set_tests_properties(driver_sprint_walk PROPERTIES LABELS unit TIMEOUT 120)
 endif()
 
 if(TARGET nexus_tools_tool)
