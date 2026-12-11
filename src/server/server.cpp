@@ -1539,6 +1539,23 @@ void Server::control(int fd) {
         }
         return;
     }
+    // `nexus-server restart-ai <ai>`: the person's /restart of that AI, for an admin AI or a shell with no window
+    // (Drivers::restartAI). Only the AI named; all its live sessions or none.
+    if (request.starts_with("restart-ai ")) {
+        const std::string name = request.substr(11);
+        if (!accounts::isName(name)) {
+            writeAll(fd, "ERROR an AI's name is 1 to 64 letters, digits, -, _ or .: nexus_bus_status who lists them\n");
+        } else if (!drivers_) {
+            writeAll(fd, "ERROR this server runs no drivers: there is nothing to restart\n");
+        } else if (hub_ && hub_->accounts() != nullptr && !hub_->accounts()->aiNamed(name)) {
+            writeAll(fd, "ERROR no AI named " + name + " is in this nexus's ais.json: nexus_bus_status who lists them\n");
+        } else {
+            bool restarted = false;
+            const std::string answer = drivers_->restartAI(name, "nexus-server restart-ai", &restarted);
+            writeAll(fd, std::string(restarted ? "OK " : "NO ") + answer + "\n");
+        }
+        return;
+    }
     if (request == "stop") {
         supervision::noteIntentionalStopAt(dirNow(supervision::kSuperviseDir));
         writeAll(fd, "OK\n");
@@ -4282,6 +4299,33 @@ int stopTurn(const Paths& p, const std::vector<std::string>& args) {
     }
     std::printf("stop sent to %s; the server log says what it stopped\n", reply.substr(3).c_str());
     return 0;
+}
+
+int restartAI(const Paths& p, const std::vector<std::string>& args) {
+    signal(SIGPIPE, SIG_IGN);
+    if (args.size() != 1 || !accounts::isName(args[0])) {
+        std::fprintf(stderr, "usage: nexus-server restart-ai <AI name> [--dir DIR]\n"
+                             "  ends that AI's driver at a quiet point and starts it again on the files as they are now "
+                             "(what /restart does in its tab)\n");
+        return 2;
+    }
+    std::string reply;
+    std::string why;
+    if (!ask(p, "restart-ai " + args[0], std::string(), &reply, &why)) {
+        std::fprintf(stderr, "nexus-server: %s; nothing was restarted\n", why.c_str());
+        return 1;
+    }
+    if (reply.starts_with("OK ")) {
+        std::printf("%s\n", reply.substr(3).c_str());
+        return 0;
+    }
+    if (reply.starts_with("NO ")) {
+        std::printf("%s\n", reply.substr(3).c_str());
+        return 1;
+    }
+    std::fprintf(stderr, "nexus-server: %s\n", reply.starts_with("ERROR ") ? reply.substr(6).c_str() :
+                 ("the server answered `restart-ai` with: " + reply + " (a server built before the verb has none)").c_str());
+    return 1;
 }
 
 int housekeep(const Paths& p, const std::vector<std::string>& args) {

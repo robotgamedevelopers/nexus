@@ -147,6 +147,10 @@ bool canaryReadiness(const Paths& p, const std::string& build, std::vector<insta
 int housekeep(const Paths& p, const std::vector<std::string>& args);
 // `nexus-server stop-turn <session|ai>`: a stop of that session's current turn, sent through the server.
 int stopTurn(const Paths& p, const std::vector<std::string>& args);
+// `nexus-server restart-ai <ai>`: the person's /restart of that AI, through the server (Drivers::restartAI): its driver
+// ended at a quiet point and started again on the files as they are now, or why not. Prints the server's answer; exit 0
+// when it restarts, 1 when it was not restarted (or nothing answers), 2 for wrong arguments.
+int restartAI(const Paths& p, const std::vector<std::string>& args);
 // Asks the running server whether it serves, and from which build: prints its answer, `SERVING` and then
 // `build <hash>` (or `build none`, a program outside the placed builds; ` draining` appended while draining). Exit 0
 // when it serves, else 1.

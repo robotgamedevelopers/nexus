@@ -87,6 +87,45 @@ An AI's memory directory is named to every driver by `--memory-dir` (`src/server
 same directory after a driver restart and under a new build's server over the same store, both for nexus's own place
 and for one set in ais.json. `tests/server/driver_jobs_test.cpp` (`memoryIsTheSameAcrossRestarts`) holds this.
 
+## Restarting an AI's driver
+
+A driver reads the drivers file, its launcher's profile and the grants in that profile's `config.json` (a new
+`git_hosts` route, say) when it starts, so a change to them reaches an AI at its driver's next launch. The person
+causes that launch with `/restart` typed in the AI's tab (the owner, live, 2026-12-11: "I have no way to restart
+tabs." / "Maybe there should be a new slash command /restart"); an admin AI, or a shell with no window, with
+`nexus-server restart-ai <ai>` (exit 0 restarted, 1 not, 2 wrong arguments). Both are `Drivers::restartAI`, and reach
+only that AI: every live session of it, never another AI's. `/restart window` restarts the window itself.
+
+It never cuts work, and it never asks: the server decides against what runs when it gets the command, and answers in
+the session, in one line, what it did or why not (all of the AI's sessions or none):
+
+- **idle** (a driver alive, nothing running): the driver is ended quietly, as an account change ends one (never a
+  failed start, nothing in the transcript), and started again at once, with nothing to send, resuming the same harness
+  session (`--resume`) on the files as they are now. Nothing is sent to the AI, so no turn opens and nothing is spent.
+  The log says who asked; `who <name>`'s last driver end says `ended by the person's restart`.
+- **mid-turn**, or with **child agents or background programs** running, or the harness's own work (busy), or prompts
+  or a continuation waiting: refused, naming what runs (`a turn is open`, `2 child agents or background programs
+  run`), and nothing changes. The person lets the work finish, or stops it with `/stop`, then types `/restart` again.
+  Refusing rather than asking: the window's view of what runs may be behind the server's, and a question answered on
+  it could cut work that started since; the refusal is decided on the server's state, and `/stop` then `/restart` is
+  the explicit way to end work first.
+- **down** (no driver alive: failed starts held back, a failed driver, a turn that ended in an error), nothing
+  waiting: the hold lifts and the failure clears, as an admin's start clears them, and the driver starts at once.
+  Held for a sign-in or a missing login: refused, saying only the person's sign-in mends it; out of credits, a model
+  limit waiting for the person's choice, no driver in the drivers file, its place on another machine, its AI not in
+  ais.json, or the server stopping: refused, saying which.
+- **stopped** (the person's stop): its driver was ended at the stop, so there is nothing to restart; the answer says
+  its next prompt starts one, which reads the files then. If its driver is still alive and quiet it is restarted as
+  idle is, and it stays stopped: the new driver opens no turn.
+- **no driver** and nothing down: nothing to restart; its next prompt starts one on the files as they are then.
+
+The model is `models/Supervisor.tla` (`PersonRestart`, `RestartQuiet`, `rl`; `RestartNeverCutsWork`,
+`RestartOwedOnlyByStart`, `RestartRelaunches`), checked on `MCSupervisorRestartAI.cfg` (nightly), with the reversed
+witnesses `WSupRestartCutsWork` (a restart taken mid-turn cuts the turn) and `WSupRestartNeverStarts` (the owed driver
+is never started), and bound to the code by the supervisor's trace walk with `--restarts` (`restart-ai` steps; a
+restart asked where it is refused must change nothing). A swap waits while a restart's start is owed
+(`Drivers::swappable`).
+
 ## Why a driver is down, and starting it again
 
 An AI whose driver is down says why, to every friend that asks (`nexus_bus_status who`; rough edge re-8ef092a8,
@@ -104,7 +143,8 @@ offline line is `driver down since <UTC>: <reason>`, the supervisor's reason now
 Out of credits is not down: the line is `out of credits, back <time>`. `who <name>` adds `last driver end`: the last
 driver's exit as the host said it (`exited with status 0`, `killed by signal 9`) and the server's reason for it
 (`its harness had no login it can use`, `retired at idle for a new build`, `retired at idle to renew its account's
-login`, `ended at idle to recover the session`, `nexus-server stopped`, `it ended by itself, with nobody ending it`, or
+login`, `ended at idle to recover the session`, `ended by the person's restart, to start again on the files as they are
+now`, `nexus-server stopped`, `it ended by itself, with nobody ending it`, or
 the failure that made nexus end it). Both are in the server's memory: a restart or a swap starts with none, and the
 log keeps every end (`driver P exited with status S`).
 

@@ -240,12 +240,21 @@ screenshot fixture builds the desktop lock.
 
 Type `/help` in an AI tab to open the help sheet; no key opens it (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get it to work. I don't think we need a hotkey for help anyway so please remove it."). The sheet, which names keys as the platform's keyboard prints them (a PC keyboard's on Linux and Windows), is a compact popup card in the window's middle, the whole window behind it (tabs included) darkened by `help.dim`, fully modal, that only Escape closes, with the draft untouched. It works while signed out. It shows the slash commands and the keys in groups by function, flowing down balanced columns (one when the window is narrow), one short row per command or key: the keys drawn as keys, then what it does. While it is open it takes every key, click and scroll; the arrows, Page Up and Page Down, Space, Home and End and a trackpad scroll it. The prompt handler answers `/help` with the client-only operation `help`; the window then asks the client policy's `help` event (`app.help`, `_help_sheet` in `client/window.star`) for the sheet as data, made from the live command table (`_COMMAND_HELP`, `_COMMANDS`) and the config's key bindings, so a rebound key shows as rebound. Its groups, words, colours and layout numbers are config (`docs/ui-configuration.md`, "The help sheet"), changed live by asking an AI (`nexus_ui`, docs/ui-configuration.md). A fork can reword or add command rows with the client config's `command_help` map.
 
-`/restart` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock prompt
-handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
+`/restart` restarts the tab's AI's driver (the owner, live, 2026-12-11: "I have no way to restart tabs." / "Maybe there
+should be a new slash command /restart"): the stock prompt handler returns `{"op": "restart_ai"}`, alone, and the window
+sends "/restart" to the session the tab shows, only to a server whose Hello names `restart-ai` (docs/formats.md
+"Capabilities in the Hello"; to one known to lack it, one line under the prompt says to update nexus-server). The
+server's `_command` answers it with `restart_ai`, which `Hub::applyMessage` hands to `Drivers::restartAI`; the answer is
+one line in that session, marked as the command's (docs/continuity.md, "Restarting an AI's driver", says what it does in
+each case). It never asks: the server decides against what runs when it gets it, and refuses rather than cut work.
+
+`/restart window` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock
+prompt handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
 window keeps what a quit would lose: every AI tab's unsent draft and held message (through the kept drafts), the
 selected tab, the layout and the terminals, whether the overlay showed, and a normal window's place. The old window
 ends only once the new one is up; if the new one cannot start, the old one stays and says why. An applied bundle from
-before `/restart` sends it as a message: the window takes it as the command anyway, never sending it to an AI. On
+before `/restart` sends it as a message: the window takes it as `/restart` of the AI anyway, never sending it to the AI
+as a prompt. On
 Windows the handover is the same, over an inherited pipe and the old window's process handle in place of the socket
 pair. Not supported on iOS yet, where it says so.
 
@@ -1163,7 +1172,9 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/new <name>` | makes a new session, as Command-N does, and names it `<name>`, as `/name <name>` does |
 | `/terminal <anything>` | one line: it takes nothing after it |
 | `/close <anything>` | one line: it takes nothing after it |
-| `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
+| `/restart window` | restarts the window (`/restart` alone restarts the tab's AI's driver) |
+| `/restart <anything else>` | one line: "Use /restart on its own to restart this AI's driver, or /restart window to restart this window." |
+| `/quit <anything>` | one line: it takes nothing after it |
 | `/select`, `/select <email>` | Retired. Shows "Use /account <email>." in the window. |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
 | `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /account <email>.", never sent |
@@ -1192,7 +1203,8 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/terminal` | window | no | opens a terminal tab, as Command-T | opens a terminal tab, as Command-T |
 | `/close` | window | no | closes the session, or on the last clears it | closes the session, or on the last clears the window's own copy |
 | `/close all` | window, then server | no | archives every session of the AI, one fresh one left (docs/merge.md) | the same (docs/merge.md) |
-| `/restart` | window | no | restarts the window | restarts the window |
+| `/restart` | window, then server | no | restarts the AI's driver at a quiet point, or says what runs (docs/continuity.md) | the same |
+| `/restart window` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
 A typed `/model` or `/effort` takes an alias (`opus`, `sonnet`, `haiku`, `fable`: the newest model of that family in
