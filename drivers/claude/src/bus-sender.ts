@@ -32,7 +32,7 @@ function notesArgs(a: StatusArgs): string {
     if (a.action !== 'board save' && given('name')) return 'Only board save takes name.';
     return '';
 }
-// The other actions, asked as one line ("who ada", "status text …", "notify off human"), as before the notes.
+// The other actions, asked as one line ("who ada", "status text …", "notify off turn-ended"), as before the notes.
 function statusLine(a: StatusArgs): {line: string; problem: string} {
     const {action, id, name, text, taking, on, off} = a;
     const refuse = (problem: string) => ({line: '', problem});

@@ -1955,10 +1955,10 @@ void test('nexus_bus_status notify shows the kinds friends push, and turns them 
     });
     const none = {id: undefined, name: undefined, text: undefined, taking: undefined, on: undefined, off: undefined, to: undefined, attach: undefined};
     assert.ok(!(await status.handler({...none, action: 'notify'}, {})).isError);
-    assert.ok(!(await status.handler({...none, action: 'notify', off: 'human,model'}, {})).isError);
+    assert.ok(!(await status.handler({...none, action: 'notify', off: 'turn-ended,model'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'notify', on: 'ai-added'}, {})).isError);
-    assert.deepEqual(asked, ['notify', 'notify off human,model', 'notify on ai-added']);
-    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'human'},
+    assert.deepEqual(asked, ['notify', 'notify off turn-ended,model', 'notify on ai-added']);
+    for (const bad of [{...none, action: 'notify', on: 'a', off: 'b'}, {...none, action: 'who', off: 'turn-ended'},
         {...none, action: 'notify', name: 'ada'}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
     assert.equal(asked.length, 3);

@@ -2712,12 +2712,12 @@ class DeliveryQuery(unittest.TestCase):
     def test_notify_shows_and_sets_the_kinds_friends_push(self):
         from nexus_rpc.bus_tool import status_action, STATUS_TOOL
         self.assertEqual(status_action({"action": "notify"}), "notify")
-        self.assertEqual(status_action({"action": "notify", "off": "human,model"}), "notify off human,model")
+        self.assertEqual(status_action({"action": "notify", "off": "turn-ended,model"}), "notify off turn-ended,model")
         self.assertEqual(status_action({"action": "notify", "on": "ai-added"}), "notify on ai-added")
         for bad in ({"action": "notify", "on": "a", "off": "b"}, {"action": "notify", "off": "Human"},
-                    {"action": "notify", "off": "human,"}, {"action": "notify", "off": "x" * 257},
+                    {"action": "notify", "off": "turn-ended,"}, {"action": "notify", "off": "x" * 257},
                     {"action": "notify", "off": 3}, {"action": "notify", "name": "ada"},
-                    {"action": "who", "off": "human"}):
+                    {"action": "who", "off": "turn-ended"}):
             self.assertIsNone(status_action(bad), bad)
         self.assertIn("notify", STATUS_TOOL["description"])
 
