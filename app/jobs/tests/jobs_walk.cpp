@@ -544,6 +544,8 @@ int main(int argc, char** argv) {
     // Helper lambdas reading clean_audit and walk_* components cleanly:
     int due_override[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     std::int64_t audit_override = -1;
+    int res_held_override[2] = {-1, -1};
+    int said_override = -1;
     auto emit_clean = [&](const std::string& op, int t = 1, int k = 1, int o = 1, int n = 1) {
         int rh[2] = {0, 0};
         bool rx[2] = {false, false};
@@ -551,6 +553,7 @@ int main(int argc, char** argv) {
             const int idx = l.owner == "o1" ? 0 : (l.owner == "o2" ? 1 : -1);
             if (idx >= 0) { rh[idx] = l.exclusive ? 2 : l.slots; rx[idx] = l.exclusive; }
         }
+        for (int i = 0; i < 2; ++i) { if (res_held_override[i] >= 0) rh[i] = res_held_override[i]; }
         EndedSessionState est;
         const std::size_t owed = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
         const bool own_now = !ds.ledger->list("walk-owner").empty();
@@ -593,7 +596,7 @@ int main(int argc, char** argv) {
                               ", timerDue |-> " + td +
                               ", resHeld |-> <<" + std::to_string(rh[0]) + ", " + std::to_string(rh[1]) + ">>" +
                               ", resExcl |-> <<" + walk::boolean(rx[0]) + ", " + walk::boolean(rx[1]) + ">>" +
-                              ", resSaid |-> " + std::to_string(env.last_said) +
+                              ", resSaid |-> " + std::to_string(said_override >= 0 ? said_override : env.last_said) +
                               ", ownActive |-> " + walk::boolean(own_now) +
                               ", auditLen |-> " + std::to_string(audit_override >= 0 ? static_cast<std::uint64_t>(audit_override) : ds.audit->count()) + "]");
     };
@@ -758,9 +761,14 @@ int main(int argc, char** argv) {
                     env.res_tokens[oi] = rep.your_lease.token;
                     env.res_expires[oi] = rep.your_lease.expires_unix;
                     emit_clean(try_excl ? "res_excl" : "res_acq", 1, 1, oi + 1, want);
-                } else if (faulty_overcap && want == 2 && rep.state == "busy" && rep.available == 1) {
-                    // Faulty trace lies that a 2-slot acquire succeeded when only 1 slot was free!
+                } else if (faulty_overcap && !faulted && static_cast<int>(env.records.size()) - 1 >= args.steps - 1 && want == 2 && rep.state == "busy" && rep.available == 1) {
+                    // Faulty trace lies that a 2-slot acquire succeeded when only 1 slot was free,
+                    // violating ReserveWithinCapacity while keeping Matches true!
+                    res_held_override[oi] = 2;
+                    said_override = 0;
                     emit_clean("res_acq", 1, 1, oi + 1, 2);
+                    res_held_override[oi] = -1;
+                    said_override = -1;
                     faulted = true;
                     break;
                 }
