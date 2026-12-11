@@ -120,6 +120,7 @@ jobs:
           $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $caches = "$root\$runner"
           $build = "$caches\build-views-$env:COMPILER"
+          & ./.github/windows-clean-dir.ps1 -Dir $build
           $cargoTarget = "$caches\cargo-target-views-$env:COMPILER"
           & ./.github/msvc-stale-build-dir.ps1 $build
           New-Item -ItemType Directory -Force -Path $build, $cargoTarget | Out-Null
@@ -133,8 +134,7 @@ jobs:
             -DNEXUS_VIEWS_MODELS=OFF `
             -DNEXUS_VIEWS_CARGO_OFFLINE=ON
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build $build --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $build
           "GAME_VIEWS_BUILD=$build" >> $env:GITHUB_ENV
           "CARGO_BIN_DIR=$cargoBin" >> $env:GITHUB_ENV
       - name: Game views unit tests & reload bench

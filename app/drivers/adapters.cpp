@@ -2138,10 +2138,150 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
 
     if (harness_ == Harness::Claude) {
         const auto type = doc.get_str("type").value_or("");
-        if (type == "system" && doc.get_str("subtype").value_or("") == "init") {
-            if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
-                vendor_sid_ = *sid;
-                events_out.push_back(proto::Session{*sid});
+        if (type == "system") {
+            const auto subtype = doc.get_str("subtype").value_or("");
+            if (subtype == "init") {
+                if (auto sid = doc.get_str("session_id"); sid && !sid->empty()) {
+                    vendor_sid_ = *sid;
+                    events_out.push_back(proto::Session{*sid});
+                }
+                return Status::ok();
+            }
+            if (subtype == "task_started" && !doc.get_bool("ambient").value_or(false)) {
+                const auto task_id = doc.get_str("task_id").value_or("");
+                if (task_id.empty()) return Status::ok();
+                const auto run_id = doc.get_str("run_id").value_or("");
+                const auto task_type = doc.get_str("task_type").value_or("");
+                const bool is_agent = (task_type == "local_agent") ||
+                                      !doc.get_str("subagent_type").value_or("").empty() ||
+                                      (doc.get_i64("spawn_depth").value_or(0) > 0);
+                const auto is_bg_opt = doc.get_bool("is_backgrounded");
+                const bool has_parent = !doc.get_str("parent_task_id").value_or("").empty();
+                const std::size_t before = active_children_.size();
+                const bool is_bg_task = is_bg_opt.value_or(false) ||
+                                        (!is_bg_opt.has_value() && task_type != "local_bash");
+                const bool counted = is_agent || is_bg_task;
+                bool migrated = false;
+                const auto tuid = doc.get_str("tool_use_id");
+                if (tuid && !tuid->empty()) {
+                    // Migrated from tool_use_id to canonical task_id: release pending bg tool_use marker.
+                    claude_bg_tool_uses_.erase(*tuid);
+                    claude_fg_tool_to_task_.erase(*tuid);
+                    if (record_child_end(*tuid)) migrated = true;
+                }
+                claude_foreground_.erase(task_id);
+                claude_background_.erase(task_id);
+                claude_commands_.erase(task_id);
+                if (counted) {
+                    claude_task_run_id_[task_id] = run_id;
+                    if (!is_agent) claude_commands_.insert(task_id);
+                    if (is_bg_task && !has_parent) {
+                        claude_background_.insert(task_id);
+                    } else if (is_agent && !is_bg_task && tuid && !tuid->empty()) {
+                        claude_fg_tool_to_task_[*tuid] = task_id;
+                    }
+                    record_child_start(task_id, doc.get_str("description").value_or(""));
+                } else {
+                    (void)record_child_end(task_id);
+                    claude_task_run_id_.erase(task_id);
+                    claude_foreground_[task_id] = run_id;
+                }
+                if (active_children_.size() != before || migrated) {
+                    events_out.push_back(make_child_agents_msg());
+                }
+                return Status::ok();
+            }
+            if (subtype == "task_updated") {
+                const JsonValue* patch = doc.get("patch");
+                if (patch && patch->get_bool("is_backgrounded").value_or(false)) {
+                    const auto task_id = doc.get_str("task_id").value_or("");
+                    const auto run_id = doc.get_str("run_id").value_or("");
+                    const bool has_parent = !doc.get_str("parent_task_id").value_or("").empty();
+                    if (!task_id.empty()) {
+                        const std::size_t before = active_children_.size();
+                        if (auto it = claude_foreground_.find(task_id);
+                            it != claude_foreground_.end() && (run_id.empty() || it->second == run_id)) {
+                            claude_task_run_id_[task_id] = it->second;
+                            claude_foreground_.erase(it);
+                            claude_commands_.insert(task_id);
+                            record_child_start(task_id, task_id);
+                        }
+                        if (active_children_.count(task_id) > 0 &&
+                            (run_id.empty() || claude_task_run_id_[task_id] == run_id) && !has_parent) {
+                            claude_background_.insert(task_id);
+                        }
+                        if (active_children_.size() != before) {
+                            events_out.push_back(make_child_agents_msg());
+                        }
+                    }
+                }
+                return Status::ok();
+            }
+            if (subtype == "task_notification") {
+                const auto task_id = doc.get_str("task_id").value_or("");
+                const auto run_id = doc.get_str("run_id").value_or("");
+                const auto status = doc.get_str("status").value_or("");
+                if (auto it = claude_foreground_.find(task_id);
+                    it != claude_foreground_.end() && (run_id.empty() || it->second == run_id)) {
+                    claude_foreground_.erase(it);
+                }
+                const auto rit = claude_task_run_id_.find(task_id);
+                if (!task_id.empty() &&
+                    (run_id.empty() || (rit != claude_task_run_id_.end() && rit->second == run_id))) {
+                    const bool was_bg = claude_background_.erase(task_id) > 0;
+                    claude_commands_.erase(task_id);
+                    claude_task_run_id_.erase(task_id);
+                    for (auto fit = claude_fg_tool_to_task_.begin(); fit != claude_fg_tool_to_task_.end();) {
+                        if (fit->second == task_id) fit = claude_fg_tool_to_task_.erase(fit);
+                        else ++fit;
+                    }
+                    if (record_child_end(task_id)) {
+                        const bool wake = was_bg && status != "stopped" && active_children_.empty() && active_turn == 0;
+                        events_out.push_back(make_child_agents_msg(wake));
+                    }
+                }
+                return Status::ok();
+            }
+            if (subtype == "background_tasks_changed") {
+                if (const JsonValue* tasks = doc.get("tasks"); tasks && tasks->as_array()) {
+                    std::set<std::string> live_ids;
+                    for (const auto& t : *tasks->as_array()) {
+                        if (t.get_bool("ambient").value_or(false)) continue;
+                        if (auto tid = t.get_str("task_id"); tid && !tid->empty()) live_ids.insert(*tid);
+                    }
+                    bool changed = false;
+                    bool ended_bg = false;
+                    std::vector<std::string> to_remove;
+                    for (const auto& kv : active_children_) {
+                        if (live_ids.count(kv.first) > 0) continue;
+                        if (claude_commands_.count(kv.first) > 0 || claude_background_.count(kv.first) > 0) {
+                            to_remove.push_back(kv.first);
+                        }
+                    }
+                    for (const auto& id : to_remove) {
+                        if (claude_background_.erase(id) > 0) ended_bg = true;
+                        claude_commands_.erase(id);
+                        claude_task_run_id_.erase(id);
+                        if (record_child_end(id)) changed = true;
+                    }
+                    for (const auto& t : *tasks->as_array()) {
+                        if (t.get_bool("ambient").value_or(false)) continue;
+                        const auto tid = t.get_str("task_id").value_or("");
+                        if (tid.empty() || active_children_.count(tid) > 0) continue;
+                        claude_foreground_.erase(tid);
+                        claude_task_run_id_[tid] = t.get_str("run_id").value_or("");
+                        const bool is_agent = (t.get_str("task_type").value_or("") == "local_agent") ||
+                                              !t.get_str("subagent_type").value_or("").empty();
+                        if (!is_agent) claude_commands_.insert(tid);
+                        if (t.get_str("parent_task_id").value_or("").empty()) claude_background_.insert(tid);
+                        record_child_start(tid, t.get_str("description").value_or(""));
+                        changed = true;
+                    }
+                    if (changed) {
+                        events_out.push_back(make_child_agents_msg(ended_bg && active_children_.empty() && active_turn == 0));
+                    }
+                }
+                return Status::ok();
             }
             return Status::ok();
         }
@@ -2168,12 +2308,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             const auto name = blk.get_str("name").value_or("tool");
                             const auto id = blk.get_str("id").value_or("");
                             std::string summary;
+                            bool run_in_bg = false;
                             if (const JsonValue* inp = blk.get("input")) {
                                 summary = inp->get_str("description")
                                               .value_or(inp->get_str("command").value_or(inp->get_str("path").value_or("")));
+                                run_in_bg = inp->get_bool("run_in_background").value_or(false);
                             }
                             events_out.push_back(proto::Tool{active_turn, name, safe_label_trunc(summary)});
-                            if ((name == "Task" || name == "Agent") && !id.empty()) {
+                            if (!id.empty() &&
+                                ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
+                                if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
                                 record_child_start(id, summary);
                                 events_out.push_back(make_child_agents_msg());
                             }
@@ -2189,7 +2333,22 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     bool changed = false;
                     for (const auto& blk : *content->as_array()) {
                         if (blk.get_str("type").value_or("") == "tool_result") {
-                            if (auto tid = blk.get_str("tool_use_id"); tid && record_child_end(*tid)) changed = true;
+                            if (auto tid = blk.get_str("tool_use_id"); tid && !tid->empty()) {
+                                const bool is_err = blk.get_bool("is_error").value_or(false);
+                                const bool was_bg_launch = claude_bg_tool_uses_.erase(*tid) > 0;
+                                if (!was_bg_launch || is_err) {
+                                    if (record_child_end(*tid)) changed = true;
+                                }
+                                if (auto fit = claude_fg_tool_to_task_.find(*tid);
+                                    fit != claude_fg_tool_to_task_.end()) {
+                                    const std::string fg_task_id = fit->second;
+                                    claude_fg_tool_to_task_.erase(fit);
+                                    claude_task_run_id_.erase(fg_task_id);
+                                    claude_commands_.erase(fg_task_id);
+                                    claude_background_.erase(fg_task_id);
+                                    if (record_child_end(fg_task_id)) changed = true;
+                                }
+                            }
                         }
                     }
                     if (changed) events_out.push_back(make_child_agents_msg());

@@ -225,14 +225,12 @@ jobs:
           $core = & ./.github/v2-build-dir.ps1 "nightly-core-$env:COMPILER"
           cmake -S core -B $core -A x64 @toolset -DNEXUS_TLC_UNCAPPED=ON
           if ($LASTEXITCODE -ne 0) { throw "cmake configure (core) exited $LASTEXITCODE" }
-          cmake --build $core --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build (core) exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $core
           $kit = & ./.github/v2-build-dir.ps1 "nightly-ui-kit-$env:COMPILER"
           $env:NEXUS_CARGO_TARGET_DIR = "$kit-cargo-target"
           cmake -S app/ui_kit -B $kit -A x64 @toolset -DAPP_UI_KIT_TESTS=ON -DAPP_UI_KIT_MODELS=OFF -DNEXUS_STARLARK_CARGO_OFFLINE=ON -DNEXUS_TLC_UNCAPPED=ON
           if ($LASTEXITCODE -ne 0) { throw "cmake configure (ui_kit) exited $LASTEXITCODE" }
-          cmake --build $kit --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build (ui_kit) exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $kit
           "V2_CORE=$core" >> $env:GITHUB_ENV
           "V2_UI_KIT=$kit" >> $env:GITHUB_ENV
       - name: The nightly tier

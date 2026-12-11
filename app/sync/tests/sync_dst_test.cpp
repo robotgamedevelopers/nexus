@@ -60,6 +60,20 @@ void converge(sync_ns::ServerSync& srv, sync_ns::WindowSync& win) {
     }
 }
 
+// Caught up: anything after applied_seq touches only the dedup kind, which is never streamed
+// (a command's drained mark is such a transaction).
+bool caught_up(nexus::app::store::Store& store, const sync_ns::WindowSync& win) {
+    const std::uint64_t applied = win.applied_seq();
+    if (applied == store.seq()) return true;
+    if (applied > store.seq()) return false;
+    std::vector<nexus::app::store::WatchEvent> evs;
+    if (!store.poll_watches(applied, evs).is_ok()) return false;
+    for (const auto& ev : evs) {
+        if (ev.kind != sync_ns::kSyncDedupKind) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -89,12 +103,12 @@ int main(int argc, char** argv) {
         auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
 
         std::uint64_t cmd_execs = 0;
-        srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+        srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
             ++cmd_execs;
-            (void)st.transact([&](store_ns::Transaction& tx) {
-                return tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
-            });
-            return sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+            auto pst = tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
+            if (!pst.is_ok()) return pst;
+            r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+            return store_ns::Status::ok();
         });
         CHECK(srv->start().is_ok());
 
@@ -215,12 +229,12 @@ int main(int argc, char** argv) {
                 in.child_agents = 0;
 
                 srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
-                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
                     ++cmd_execs;
-                    (void)st.transact([&](store_ns::Transaction& tx) {
-                        return tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
-                    });
-                    return sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    auto pst = tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
+                    if (!pst.is_ok()) return pst;
+                    r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    return store_ns::Status::ok();
                 });
                 CHECK(srv->start().is_ok());
 
@@ -235,12 +249,12 @@ int main(int argc, char** argv) {
                 srv->stop();
 
                 srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side(), sopt);
-                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+                srv->set_command_handler([&](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
                     ++cmd_execs;
-                    (void)st.transact([&](store_ns::Transaction& tx) {
-                        return tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
-                    });
-                    return sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    auto pst = tx.put("cmd_log", std::to_string(cmd.cmd_seq), cmd.payload);
+                    if (!pst.is_ok()) return pst;
+                    r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, cmd.payload};
+                    return store_ns::Status::ok();
                 });
                 CHECK(srv->restore_handover(srv_ho).is_ok());
                 CHECK(srv->start().is_ok());
@@ -264,8 +278,8 @@ int main(int argc, char** argv) {
 
             converge(*srv, *win);
 
-            // Invariant 1: Replica sequence converges to store sequence.
-            CHECK(win->applied_seq() == store->seq());
+            // Invariant 1: Replica sequence converges to store sequence (dedup-only tail excepted).
+            CHECK(caught_up(*store, *win));
 
             // Invariant 2 (R239): Whenever any pending wait is active, cursor look MUST be Pulse (never Grey!).
             const bool any_wait = in.open_turn || in.child_agents > 0 || has_own || has_ssh || has_wake || !in.goal.empty();

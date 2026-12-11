@@ -171,6 +171,7 @@ public:
     std::string effective_parent_model() const;
     std::string effective_parent_effort() const;
     std::size_t active_child_count() const { return active_children_.size(); }
+    std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
@@ -209,6 +210,12 @@ private:
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
+    std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
+    std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
+    std::set<std::string> claude_background_;                // non-nested background Claude task_ids
+    std::set<std::string> claude_commands_;                  // shell/Monitor Claude task_ids
+    std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
+    std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
     std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}

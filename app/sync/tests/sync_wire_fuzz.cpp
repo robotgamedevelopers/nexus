@@ -55,7 +55,7 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     (void)win.restore_handover(span);
 
     if (size >= 1) {
-        const auto mtype = static_cast<sync_ns::wire::MsgType>(1 + (data[0] % 12));
+        const auto mtype = static_cast<sync_ns::wire::MsgType>(1 + (data[0] % 13));
         const store_ns::ByteSpan body(data + 1, size - 1);
         const store_ns::Bytes valid_frame = sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, mtype, body);
         ch.inject_server_to_window(sync_ns::kChannelState, valid_frame);

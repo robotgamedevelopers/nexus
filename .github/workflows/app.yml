@@ -94,8 +94,7 @@ jobs:
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app -B $dir -A x64 @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build $dir --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir $dir
           foreach ($made in @('nexus_app_runtime.lib', 'nexus_app_broker.lib', 'nexus_application.dll', 'nexus_app_host.exe', 'nexus_broker_host.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }

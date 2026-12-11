@@ -4,6 +4,7 @@
 // BenchWorker (ReservePool + isolated worktree + wall + PATHS confinement), and pinned PlaysRunner (S5 JSON
 // inventory, PQ SSH args, clean git check, --check mode, runId idempotency, cancel). Zero sleep calls.
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <thread>
@@ -47,7 +48,9 @@ public:
 
 class TagWallEnforcer final : public WallEnforcer {
 public:
+    std::vector<std::vector<std::string>> wrapped_argvs;
     Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        wrapped_argvs.push_back(req.argv);
         if (spec.profile_id == "deny") return Status{Code::invalid, 0, "wall denied"};
         req.environment.push_back("NEXUS_EDGE_WALL=" + spec.profile_id);
 #if !defined(_WIN32)
@@ -357,6 +360,8 @@ void pq_crypto_and_redactor() {
     CHECK(cmd.find("mlkem768x25519-sha256") != std::string::npos);
     CHECK(cmd.find("ForwardAgent=no") != std::string::npos);
     CHECK(cmd.find("IdentitiesOnly=yes") != std::string::npos);
+    // [PR #1285 hardening] No ssh config file, so ~/.ssh/config cannot change the host dialled.
+    CHECK(cmd.find(" -F /dev/null ") != std::string::npos);
 
     Redactor red;
     red.add_secret("topsecretvalue999");
@@ -569,6 +574,26 @@ void domain_isolation_caches_and_ssh_keys(const std::string& git_bin, const std:
     // Unknown org -> REFUSED until granted
     CHECK_REFUSED(git.authorize_domain(emma, unknown_repo, {}, dec), Code::invalid);
 
+    // [PR #1285 follow-up] Allowed hosts: a policy that names none allows exactly github.com, in https, ssh:// and
+    // scp-style ssh forms. Any other host is refused, including userinfo and suffix tricks.
+    {
+        RepoRef r;
+        CHECK_OK(git.parse_repo("https://github.com/mas-bandwidth/nexus.git", r));
+        CHECK(r.org == "mas-bandwidth" && r.name == "nexus");
+        CHECK_OK(git.parse_repo("git@github.com:mas-bandwidth/nexus.git", r));
+        CHECK_OK(git.parse_repo("ssh://git@github.com/mas-bandwidth/nexus.git", r));
+        CHECK_OK(git.parse_repo("ssh://git@github.com:22/mas-bandwidth/nexus.git", r));
+        CHECK_OK(git.parse_repo("https://GitHub.com/robotgamedevelopers/arena", r));
+        CHECK(r.org == "robotgamedevelopers" && r.name == "arena");
+        CHECK_REFUSED(git.parse_repo("https://evil.example/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("git@evil.example:mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("ssh://git@evil.example/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("https://github.com@evil.example/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("git@github.com.evil.example:mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("github-rowan:mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_REFUSED(git.parse_repo("https://github.com./mas-bandwidth/nexus.git", r), Code::invalid);
+    }
+
     CHECK_OK(held.shutdown());
 }
 
@@ -618,7 +643,14 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
 
     {
         std::ofstream hk(base + "/guard/git-hooks/pre-push");
-        hk << "#!/bin/sh\nif git log -1 --format=%s | grep -q HOOK_DENY; then exit 1; fi\nexit 0\n";
+        // The swap lines serve test 3k: they put a workspace object back after the guard ran and before
+        // pack-objects, as a concurrent writer racing the push would.
+        hk << "#!/bin/sh\n"
+           << "if [ -f '" << base << "/swap/target' ]; then\n"
+           << "  t=$(cat '" << base << "/swap/target'); rm -f \"$t\"; cp '" << base << "/swap/real' \"$t\";\n"
+           << "  rm -f '" << base << "/swap/target'\n"
+           << "fi\n"
+           << "if git log -1 --format=%s | grep -q HOOK_DENY; then exit 1; fi\nexit 0\n";
     }
 #if !defined(_WIN32)
     ::chmod((base + "/guard").c_str(), 0700);
@@ -689,10 +721,833 @@ void real_git_clone_branch_merge_push_and_push_guard(const std::string& git_bin,
     PushRequest p_del{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, true};
     CHECK_REFUSED(git.push(emma, p_del, p_res), Code::invalid);
 
+    // 3b. [fable-whole.md H14 Bypass 1] heads/main, +refspec, and non-heads refs/tags/* MUST be refused!
+    {
+        PushRequest p_heads_main{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "heads/main", false, false};
+        CHECK_REFUSED(git.push(emma, p_heads_main, p_res), Code::invalid);
+        PushRequest p_plus{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "+feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_plus, p_res), Code::invalid);
+        PushRequest p_tag{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "refs/tags/v9", false, false};
+        CHECK_REFUSED(git.push(emma, p_tag, p_res), Code::invalid);
+    }
+
+    // 3c. [fable-whole.md H14 Bypass 2] Fake local refs/remotes/origin/fake MUST NOT hide guarded-email commit!
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/fake-remote-bypass", "HEAD", true));
+        {
+            std::ofstream f(emma_ws + "/guarded_bypass.txt");
+            f << "bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "guarded_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded commit"}) == 0);
+        // Plant fake local remote tracking ref pointing at HEAD to try to fool --not --remotes=origin.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "update-ref", "refs/remotes/origin/fake-bypass", "HEAD"}) == 0);
+        PushRequest p_fake{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/fake-remote-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_fake, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "update-ref", "-d", "refs/remotes/origin/fake-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3d. [fable-whole.md H14 Remote-Config Bypass] Poisoned .git/config remote.origin.url / pushurl
+    // MUST NOT fool ls-remote or redirect push; empty/unsafe remote_url MUST be refused!
+    {
+        PushRequest p_empty_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_empty_url, p_res), Code::invalid);
+        PushRequest p_dash_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "-u=evil", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_dash_url, p_res), Code::invalid);
+        PushRequest p_ext_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "ext::sh -c true", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_ext_url, p_res), Code::invalid);
+        PushRequest p_http_url{emma_ws, {"mas-bandwidth", "nexus"}, "origin", "http://example.com/mas-bandwidth/nexus.git", "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_http_url, p_res), Code::invalid);
+
+        const std::string fork_bare = base + "/fork.git";
+        CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", fork_bare}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/cfg-bypass", "HEAD", true));
+        {
+            std::ofstream f(emma_ws + "/cfg_bypass.txt");
+            f << "cfg bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "cfg_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded cfg bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", fork_bare, "HEAD:refs/heads/feat/cfg-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", fork_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.pushurl", mas_bare}) == 0);
+
+        PushRequest p_cfg{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/cfg-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_cfg, p_res), Code::invalid);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--unset", "remote.origin.pushurl"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", mas_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3e. [PR #1285 review, finding 1] url.<fork>.insteadOf=<remote_url> plus url.<remote_url>.pushInsteadOf in the
+    // workspace's .git/config made ls-remote list the fork (which already holds the guarded commit) while push
+    // still went to the real remote. The guard and the push now run in a clean scratch GIT_DIR that borrows only
+    // the workspace's objects, so no workspace config can rewrite either URL.
+    {
+        const std::string fork_iof = base + "/fork-insteadof.git";
+        CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", fork_iof}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/insteadof-bypass", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/insteadof_bypass.txt");
+            f << "insteadOf bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "insteadof_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded insteadOf bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", fork_iof, "HEAD:refs/heads/feat/insteadof-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "url." + fork_iof + ".insteadOf", mas_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "url." + mas_bare + ".pushInsteadOf", mas_bare}) == 0);
+
+        PushRequest p_iof{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/insteadof-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_iof, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/insteadof-bypass"}) != 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--remove-section", "url." + fork_iof}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--remove-section", "url." + mas_bare}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3f. [same class as finding 1] refs/replace/* in the workspace made `git log <sha>` show a clean commit's
+    // author for the guarded commit, while pack-objects (which ignores replace refs) sent the guarded commit.
+    // The scratch GIT_DIR has no refs/replace, no info/grafts and no shallow file.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/replace-clean", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/replace_clean.txt");
+            f << "clean\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "replace_clean.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean twin"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/replace-bypass", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/replace_bypass.txt");
+            f << "replace bypass attempt\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "replace_bypass.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded replace bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "replace", "feat/replace-bypass", "feat/replace-clean"}) == 0);
+
+        PushRequest p_rep{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/replace-bypass", false, false};
+        CHECK_REFUSED(git.push(emma, p_rep, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/replace-bypass"}) != 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "replace", "-d", "feat/replace-bypass"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3g. [PR #1285 review, finding 2] The domain was authorised on req.repo while the push went to remote_url,
+    // and the two were never compared: repo={mas-bandwidth,nexus} with remote_url=<robot repo> used the mas key on
+    // the robot repo. remote_url must now parse (URL or local grant) to exactly req.repo, for push and for clone.
+    {
+        PushRequest p_cross{emma_ws, {"mas-bandwidth", "nexus"}, "origin", robot_bare, "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_cross, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + robot_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/a12"}) != 0);
+
+        const std::string ungranted_bare = base + "/ungranted.git";
+        CHECK(run_sync_git(git_bin, {"init", "--bare", "-q", ungranted_bare}) == 0);
+        PushRequest p_ungr{emma_ws, {"mas-bandwidth", "nexus"}, "origin", ungranted_bare, "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_ungr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + ungranted_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/a12"}) != 0);
+
+        CloneRequest cl_cross{robot_bare, {"mas-bandwidth", "nexus"}, base + "/emma-cross", "main", "", ""};
+        CHECK_REFUSED(git.clone(emma, cl_cross, cl_res), Code::invalid);
+        CHECK(!fs::exists(base + "/emma-cross"));
+    }
+
+    // 3h. [PR #1285 follow-up] A host outside the allowed list is refused by push and clone before any git command
+    // runs (nothing is spawned, so nothing reaches the network with the domain key).
+    {
+        const std::string off_host = "https://nexus-no-such-host.invalid/mas-bandwidth/nexus.git";
+        wall.wrapped_argvs.clear();
+        PushRequest p_host{emma_ws, {"mas-bandwidth", "nexus"}, "origin", off_host, "feat/a12", false, false};
+        CHECK_REFUSED(git.push(emma, p_host, p_res), Code::invalid);
+        CloneRequest cl_host{off_host, {"mas-bandwidth", "nexus"}, base + "/emma-off-host", "main", "", ""};
+        CHECK_REFUSED(git.clone(emma, cl_host, cl_res), Code::invalid);
+        CHECK(wall.wrapped_argvs.empty());
+        CHECK(!fs::exists(base + "/emma-off-host"));
+    }
+
+    // 3i. [PR #1285 follow-up] fetch() takes an explicit remote_url, checks it against the repo and the allowed
+    // hosts like push, and runs the network fetch in a scratch GIT_DIR: a poisoned remote.origin.url or
+    // url.*.insteadOf in the workspace cannot make it fetch from a fork. Results land in refs/remotes/<remote>/.
+    {
+        const std::string fork_f = base + "/fork-fetch.git";
+        CHECK(run_sync_git(git_bin, {"clone", "--bare", "-q", mas_bare, fork_f}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "checkout", "-q", "-b", "feat/fetch-real"}) == 0);
+        {
+            std::ofstream f(seed + "/fetch_real.txt");
+            f << "real\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", seed, "add", "fetch_real.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "commit", "-q", "-m", "real remote branch"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "push", "-q", mas_bare, "HEAD:refs/heads/feat/fetch-real"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "push", "-q", fork_f, "HEAD:refs/heads/feat/fetch-fork"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", seed, "checkout", "-q", "-"}) == 0);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", fork_f}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "url." + fork_f + ".insteadOf", mas_bare}) == 0);
+
+        FetchRequest f_ok{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "origin", ""};
+        CHECK_OK(git.fetch(emma, f_ok));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rev-parse", "-q", "--verify",
+                                     "refs/remotes/origin/feat/fetch-real^{commit}"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rev-parse", "-q", "--verify",
+                                     "refs/remotes/origin/feat/fetch-fork"}) != 0);
+
+        // One branch by name.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "update-ref", "-d", "refs/remotes/origin/feat/fetch-real"}) == 0);
+        FetchRequest f_one{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "origin", "feat/fetch-real"};
+        CHECK_OK(git.fetch(emma, f_one));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rev-parse", "-q", "--verify",
+                                     "refs/remotes/origin/feat/fetch-real^{commit}"}) == 0);
+
+        // Same repo and host checks as push.
+        FetchRequest f_cross{emma_ws, {"mas-bandwidth", "nexus"}, robot_bare, "origin", ""};
+        CHECK_REFUSED(git.fetch(emma, f_cross), Code::invalid);
+        FetchRequest f_host{emma_ws, {"mas-bandwidth", "nexus"},
+                            "https://nexus-no-such-host.invalid/mas-bandwidth/nexus.git", "origin", ""};
+        CHECK_REFUSED(git.fetch(emma, f_host), Code::invalid);
+        FetchRequest f_badname{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "-x", ""};
+        CHECK_REFUSED(git.fetch(emma, f_badname), Code::invalid);
+        FetchRequest f_badspec{emma_ws, {"mas-bandwidth", "nexus"}, mas_bare, "origin", "+refs/heads/*:refs/heads/*"};
+        CHECK_REFUSED(git.fetch(emma, f_badspec), Code::invalid);
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "--remove-section", "url." + fork_f}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "remote.origin.url", mas_bare}) == 0);
+    }
+
+    // 3j. A policy naming its own hosts allows exactly those.
+    {
+        GitPolicy hosts_pol = pol;
+        hosts_pol.allowed_hosts = {"git.example.org"};
+        GitEngine git_hosts(jobs, clock, audit, hosts_pol);
+        RepoRef r;
+        CHECK_OK(git_hosts.parse_repo("git@git.example.org:mas-bandwidth/nexus.git", r));
+        CHECK_REFUSED(git_hosts.parse_repo("https://github.com/mas-bandwidth/nexus.git", r), Code::invalid);
+        CHECK_OK(git_hosts.parse_repo(mas_bare, r));  // local granted paths are unaffected
+    }
+
+    // 3k. [PR #1285 review 3, witness against fc9622e3] P (guarded) sits under a clean tip S. P's loose object is
+    // swapped for a clean twin's bytes before the push; on fc9622e3 the guard's walk through the workspace read the
+    // twin's author for P, and the pre-push hook (after the guard, before pack-objects) put the real P back, so P
+    // was pushed. Now the one ingest hashes the swapped bytes, they no longer name P, and the push is refused there:
+    // the hook never runs (the cleanup below restores P). 3l races every phase of the current code.
+    {
+        fs::create_directories(base + "/swap");
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/race-twin", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/race_twin.txt");
+            f << "twin\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_twin.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean twin"}) == 0);
+        std::string twin_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, twin_sha));
+
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/race", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/race_guarded.txt");
+            f << "guarded\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_guarded.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded parent"}) == 0);
+        std::string p_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, p_sha));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        {
+            std::ofstream f(emma_ws + "/race_tip.txt");
+            f << "tip\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race_tip.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean tip"}) == 0);
+
+        const std::string objs = emma_ws + "/.git/objects/";
+        const std::string p_file = objs + p_sha.substr(0, 2) + "/" + p_sha.substr(2);
+        const std::string twin_file = objs + twin_sha.substr(0, 2) + "/" + twin_sha.substr(2);
+        CHECK(fs::exists(p_file) && fs::exists(twin_file));
+        fs::copy_file(p_file, base + "/swap/real", fs::copy_options::overwrite_existing);
+        fs::remove(p_file);
+        fs::copy_file(twin_file, p_file);
+        {
+            std::ofstream t(base + "/swap/target");
+            t << p_file;
+        }
+
+        PushRequest p_race{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/race", false, false};
+        const Status race_st = git.push(emma, p_race, p_res);
+        CHECK(!race_st.ok() && race_st.code == Code::invalid &&
+              race_st.what.find("failed verification on ingest") != std::string::npos);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/race"}) != 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", p_sha}) != 0);
+
+        if (fs::exists(base + "/swap/target")) {  // the hook never ran: put the real P back here
+            fs::remove(p_file);
+            fs::copy_file(base + "/swap/real", p_file);
+            fs::remove(base + "/swap/target");
+        }
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3l. [PR #1285 review 4] A concurrent writer races the current code: a thread flips the bytes stored under P
+    // (real / clean twin, each by an atomic rename) for the whole of several pushes, across ingest, guard and push.
+    // Whatever it catches, P is guarded and an ancestor of S, so every push must be refused and P never reaches
+    // the remote: either the ingest hashed the twin's bytes and P is missing, or it got P and the guard read it.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/race2-twin", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/race2_twin.txt");
+            f << "twin\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race2_twin.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean twin 2"}) == 0);
+        std::string twin_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, twin_sha));
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/race2", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/race2_guarded.txt");
+            f << "guarded\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "glenn@masbandwidth.com"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race2_guarded.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "guarded parent 2"}) == 0);
+        std::string p_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, p_sha));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "config", "user.email", "emma@example.com"}) == 0);
+        {
+            std::ofstream f(emma_ws + "/race2_tip.txt");
+            f << "tip\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "race2_tip.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean tip 2"}) == 0);
+
+        const std::string objs = emma_ws + "/.git/objects/";
+        const std::string p_file = objs + p_sha.substr(0, 2) + "/" + p_sha.substr(2);
+        const std::string twin_file = objs + twin_sha.substr(0, 2) + "/" + twin_sha.substr(2);
+        const std::string real_keep = base + "/swap/race2-real";
+        const std::string twin_keep = base + "/swap/race2-twin";
+        fs::create_directories(base + "/swap");
+        fs::copy_file(p_file, real_keep, fs::copy_options::overwrite_existing);
+        fs::copy_file(twin_file, twin_keep, fs::copy_options::overwrite_existing);
+
+        std::atomic<bool> stop{false};
+        std::atomic<long> flips{0};
+        std::thread writer([&] {
+            const std::string tmp = p_file + ".flip";
+            bool twin = true;
+            while (!stop.load()) {
+                std::error_code ec;
+                fs::copy_file(twin ? twin_keep : real_keep, tmp, fs::copy_options::overwrite_existing, ec);
+                if (!ec) fs::rename(tmp, p_file, ec);
+                if (!ec) flips.fetch_add(1);
+                twin = !twin;
+                std::this_thread::yield();
+            }
+        });
+        int refused = 0;
+        for (int i = 0; i < 6; ++i) {
+            PushRequest p_r2{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/race2", false, false};
+            const Status st = git.push(emma, p_r2, p_res);
+            if (!st.ok() && st.code == Code::invalid) ++refused;
+        }
+        stop.store(true);
+        writer.join();
+        std::error_code ec;
+        fs::remove(p_file + ".flip", ec);
+        fs::remove(p_file, ec);
+        fs::copy_file(real_keep, p_file, ec);
+        CHECK(flips.load() > 0);
+        CHECK(refused == 6);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/race2"}) != 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", p_sha}) != 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3m. [PR #1285 review 4, finding 1] A '|' in an ident split %H|%ae|%ce wrongly: author "evil|x" with committer
+    // glenn@masbandwidth.com parsed as ae="evil", ce="x|glenn@...", and passed. The guard now reads
+    // %H%x00%ae%x00%ce%x00 and refuses any record without exactly that shape.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/pipe", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/pipe.txt");
+            f << "pipe\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "pipe.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "commit", "-q",
+                                     "--author=Evil <evil|x>", "-m", "pipe in author email"}) == 0);
+        PushRequest p_pipe{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/pipe", false, false};
+        CHECK_REFUSED(git.push(emma, p_pipe, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/pipe"}) != 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3n. [PR #1285 review 4, finding 2] Glenn pushes wip (G, his own), a push refreshes the engine's copy, Glenn
+    // deletes wip and the remote collects G. The AI commits S on G and lists S in .git/shallow, so the ingest
+    // carries S alone. On 23b16896 (reused copy, guard over the ingest only) the copy still held G and the push
+    // sent S and G. Now the copy is fetched fresh per push (no G), the guard reads rev-list S --not <heads> in the
+    // scratch, and the push is refused.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/wip-glenn", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/wip.txt");
+            f << "glenn wip\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "wip.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "commit", "-q",
+                                     "--author=Glenn <glenn@masbandwidth.com>", "-m", "glenn wip"}) == 0);
+        std::string g_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, g_sha));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", mas_bare, "HEAD:refs/heads/wip"}) == 0);
+
+        // Any push now (on 23b16896 this refreshed the reused copy while wip existed).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/refresh", "feat/a12", true));
+        PushRequest p_refresh{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/refresh", false, false};
+        CHECK_OK(git.push(emma, p_refresh, p_res));
+
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "update-ref", "-d", "refs/heads/wip"}) == 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "-c", "gc.reflogExpire=now", "-c",
+                                     "gc.reflogExpireUnreachable=now", "gc", "-q", "--prune=now"}) == 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", g_sha}) != 0);
+
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/resurrect", "feat/wip-glenn", true));
+        {
+            std::ofstream f(emma_ws + "/resurrect.txt");
+            f << "clean tip on glenn's deleted wip\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "resurrect.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "clean tip"}) == 0);
+        std::string s_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, s_sha));
+        {
+            std::ofstream sh(emma_ws + "/.git/shallow", std::ios::trunc);
+            sh << s_sha << "\n";
+        }
+        PushRequest p_res2{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/resurrect", false, false};
+        CHECK_REFUSED(git.push(emma, p_res2, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/resurrect"}) != 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", g_sha}) != 0);
+
+        // Without the shallow file the ingest carries G too, and the guard refuses it by its identity.
+        fs::remove(emma_ws + "/.git/shallow");
+        CHECK_REFUSED(git.push(emma, p_res2, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "cat-file", "-e", g_sha}) != 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+#if !defined(_WIN32)
+    // 3o. [PR #1285 review 5, finding 1] git log re-encodes the whole commit from its encoding header before
+    // formatting; under IBM037 %ae and %ce came back empty and the record <sha>\0\0\0 passed. On 20da1ee8 this push
+    // landed glenn@masbandwidth.com on the remote. The guard now reads the raw object (edges/commit_identity.h) and
+    // refuses any encoding but UTF-8.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/enc", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/enc.txt");
+            f << "enc\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "enc.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "-c",
+                                     "i18n.commitEncoding=IBM037", "commit", "-q",
+                                     "--author=Glenn <glenn@masbandwidth.com>", "-m", "looks clean"}) == 0);
+        PushRequest p_enc{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/enc", false, false};
+        CHECK_REFUSED(git.push(emma, p_enc, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/enc"}) != 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3p. [PR #1285 review 5, finding 2] The guard's git log came back through the job's 64 KiB log ring, which keeps
+    // the tail: a clean parent whose record is exactly 65536 bytes pushed the guarded tip's record (printed first) out
+    // of it. On 20da1ee8 this push landed. The guard now reads rev-list and cat-file output from files, count-checked.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/ring", "feat/a12", true));
+        std::string pad_email;  // '!' every 8 chars, so the stream redactor's >=16 KiB token rule leaves it alone
+        while (pad_email.size() < 65476 - 2) pad_email += (pad_email.size() % 8 == 7) ? '!' : 'a';
+        pad_email += "@x";
+        {
+            std::ofstream f(emma_ws + "/ring.txt");
+            f << "pad\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "ring.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q",
+                                     "--author=Pad <" + pad_email + ">", "-m", "clean padded parent"}) == 0);
+        {
+            std::ofstream f(emma_ws + "/ring.txt", std::ios::app);
+            f << "tip\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "ring.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "commit", "-q",
+                                     "--author=Glenn <glenn@masbandwidth.com>", "-m", "guarded tip"}) == 0);
+        PushRequest p_ring{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/ring", false, false};
+        CHECK_REFUSED(git.push(emma, p_ring, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/ring"}) != 0);
+        // The padded parent alone is clean, and its 65 KB identity is read whole: that push goes through.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "reset", "-q", "--hard", "HEAD~1"}) == 0);
+        CHECK_OK(git.push(emma, p_ring, p_res));
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3q. [PR #1285 review 5, not blocking] GitHub credits Co-authored-by trailers, so a guarded address there is the
+    // guarded person's name on the remote. On 20da1ee8 this clean commit pushed; the trailer is now held to the same
+    // policy as author and committer (any case, well-formed or not).
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/coauthor", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/coauthor.txt");
+            f << "coauthor\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "coauthor.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "-m",
+                                     "clean work\n\nCo-Authored-By: Glenn <Glenn@MasBandwidth.com>"}) == 0);
+        PushRequest p_co{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/coauthor", false, false};
+        CHECK_REFUSED(git.push(emma, p_co, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/coauthor"}) != 0);
+        // Malformed (no angle brackets) is refused too.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m",
+                                     "clean work\n\nco-authored-by:glenn@masbandwidth.com"}) == 0);
+        CHECK_REFUSED(git.push(emma, p_co, p_res), Code::invalid);
+        // Another co-author is fine.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m",
+                                     "clean work\n\nCo-authored-by: Patrick <patrick@example.com>"}) == 0);
+        CHECK_OK(git.push(emma, p_co, p_res));
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3t. [PR #1285 review 6] A folded Co-authored-by line, from plain git commit and fsck --strict clean: git's
+    // trailer parser joins the continuation, but at 3f9d66e8 the module kept only the first line ("Glenn", "",
+    // "Glenn <glenn@"), so the guard's match on it missed the address and each of these pushed. The value is now
+    // unfolded as git does and matched with every blank removed ("glenn@ masbandwidth.com" too).
+    {
+        const std::vector<std::string> shapes = {"Co-authored-by:\n\rGlenn <glenn@masbandwidth.com>",
+                                                 "Co-authored-by: Glenn\n <glenn@masbandwidth.com>",
+                                                 "Co-authored-by:\n\tglenn@masbandwidth.com",
+                                                 "Co-authored-by: Glenn <glenn@\n masbandwidth.com>",
+                                                 "co-authored-by: Glenn <Glenn @ MasBandwidth.com>"};
+        int n = 0;
+        for (const std::string& shape : shapes) {
+            const std::string branch = "feat/folded-" + std::to_string(n++);
+            CHECK_OK(git.checkout_branch(emma, emma_ws, branch, "feat/a12", true));
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q",
+                                         "--allow-empty", "-m", "looks clean", "-m", shape}) == 0);
+            PushRequest p_fold{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, branch, false, false};
+            CHECK_REFUSED(git.push(emma, p_fold, p_res), Code::invalid);
+            CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                         "refs/heads/" + branch}) != 0);
+        }
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3u. [PR #1285 review 7] A .mailmap mapping the AI's address to a guarded one makes git log, shortlog and blame
+    // name the guarded person as author of this commit and every earlier one (log.mailmap defaults on), with no
+    // header saying so. On aeab09ac this pushed. Any commit adding, changing or removing a .mailmap (any directory, any
+    // case) is now refused, its reason said plainly.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mailmap", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/.mailmap");
+            f << "Glenn <glenn@masbandwidth.com> <emma@example.com>\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", ".mailmap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "-m",
+                                     "tidy"}) == 0);
+        PushRequest p_mm{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mailmap", false, false};
+        const Status mm = git.push(emma, p_mm, p_res);
+        CHECK(mm.code == Code::invalid && mm.what.find(".mailmap") != std::string::npos &&
+              mm.what.find("author") != std::string::npos);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/mailmap"}) != 0);
+        // Under a directory, in another case, and removing one already pushed by a human: all refused.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", ".mailmap"}) == 0);
+        std::filesystem::create_directories(emma_ws + "/docs");
+        {
+            std::ofstream f(emma_ws + "/docs/.MailMap");
+            f << "x\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "docs/.MailMap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "tidy docs"}) == 0);
+        CHECK_REFUSED(git.push(emma, p_mm, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", "docs/.MailMap"}) == 0);
+        // [PR #1285 review 8] A directory named like a hash: on 105e40ed the parser took "<40-hex>/.mailmap" for a
+        // commit line and never tested it. Paths are now the only tokens (--no-commit-id -z), at any hash length.
+        for (const std::string& dir : {std::string("0123456789abcdef0123456789abcdef01234567"),
+                                      std::string("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")}) {
+            std::filesystem::create_directories(emma_ws + "/" + dir);
+            {
+                std::ofstream f(emma_ws + "/" + dir + "/.mailmap");
+                f << "x\n";
+            }
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", dir + "/.mailmap"}) == 0);
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "hex dir"}) == 0);
+            const Status hx = git.push(emma, p_mm, p_res);
+            CHECK(hx.code == Code::invalid && hx.what.find(dir + "/.mailmap") != std::string::npos);
+            CHECK(run_sync_git(git_bin, {"-C", emma_ws, "rm", "-q", dir + "/.mailmap"}) == 0);
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "--allow-empty", "-m", "nothing"}) == 0);
+        CHECK_OK(git.push(emma, p_mm, p_res));  // the same branch with no .mailmap goes through
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3w. [PR #1285 review 9] A merge changes .mailmap only when its .mailmap differs from every parent's (diff-tree
+    // -c), as the fleet guards count it. On 7447239a (-m) a merge that takes a human's .mailmap unchanged from one side
+    // listed it against the other parent and was refused; it now pushes, from either side. A merge that writes a
+    // .mailmap of its own is still refused.
+    {
+        auto g = [&](std::vector<std::string> a) {
+            a.insert(a.begin(), {"-C", emma_ws, "-c", "user.email=emma@example.com", "-c", "user.name=Emma"});
+            return run_sync_git(git_bin, a);
+        };
+        // A human's .mailmap, already on the remote.
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "mm-human", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/.mailmap");
+            f << "Human <human@example.org>\n";
+        }
+        CHECK(g({"add", ".mailmap"}) == 0);
+        CHECK(g({"commit", "-q", "-m", "human mailmap"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", mas_bare, "HEAD:refs/heads/mm-human"}) == 0);
+
+        // The AI's branch merges it in (its .mailmap is the second parent's).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-merge", "feat/a12", true));
+        CHECK(g({"commit", "-q", "--allow-empty", "-m", "clean work"}) == 0);
+        CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "mm-human"}) == 0);
+        PushRequest p_m2{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mm-merge", false, false};
+        CHECK_OK(git.push(emma, p_m2, p_res));
+
+        // A branch carrying the human's .mailmap merges a side without one (its .mailmap is the first parent's).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-side", "feat/a12", true));
+        CHECK(g({"commit", "-q", "--allow-empty", "-m", "side work"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-first", "mm-human", true));
+        CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "feat/mm-side"}) == 0);
+        PushRequest p_m1{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mm-first", false, false};
+        CHECK_OK(git.push(emma, p_m1, p_res));
+
+        // An evil merge: its .mailmap is neither parent's.
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/mm-evil", "feat/a12", true));
+        CHECK(g({"commit", "-q", "--allow-empty", "-m", "more work"}) == 0);
+        CHECK(g({"merge", "-q", "--no-ff", "--no-edit", "mm-human"}) == 0);
+        {
+            std::ofstream f(emma_ws + "/.mailmap");
+            f << "Glenn <glenn@masbandwidth.com> <emma@example.com>\n";
+        }
+        CHECK(g({"add", ".mailmap"}) == 0);
+        CHECK(g({"commit", "-q", "--amend", "--no-edit"}) == 0);
+        PushRequest p_me{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/mm-evil", false, false};
+        const Status me = git.push(emma, p_me, p_res);
+        CHECK(me.code == Code::invalid && me.what.find(".mailmap") != std::string::npos);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/mm-evil"}) != 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "update-ref", "-d", "refs/heads/mm-human"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3v. [PR #1285 review 7] A guarded GitHub noreply entry stands for its login: "<id>+login@users.noreply..." and
+    // "login@users.noreply..." are one account. Example login only; no real address is in any list.
+    {
+        GitPolicy nr_pol = pol;
+        nr_pol.push_guard.guarded_author_emails = {"4242+nexus-guarded-login@users.noreply.github.com"};
+        GitEngine git_nr(jobs, clock, audit, nr_pol);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/noreply", "feat/a12", true));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=nexus-guarded-login@users.noreply.github.com",
+                                     "commit", "-q", "--allow-empty", "-m", "as the bare login"}) == 0);
+        PushRequest p_nr{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/noreply", false, false};
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "--amend",
+                                     "--reset-author", "--allow-empty", "-m",
+                                     "clean\n\nCo-authored-by: L <77+Nexus-Guarded-Login@users.noreply.github.com>"}) == 0);
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/noreply"}) != 0);
+        // [PR #1285 review 8] GitHub credits "<id>+<any login>@users.noreply.github.com" to the account with that id:
+        // the guarded id under another login, as author or co-author, is refused too. On 105e40ed both pushed.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=4242+another-login@users.noreply.github.com",
+                                     "commit", "-q", "--amend", "--reset-author", "--allow-empty", "-m",
+                                     "same id, other login"}) == 0);
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "--amend",
+                                     "--reset-author", "--allow-empty", "-m",
+                                     "clean\n\nCo-authored-by: R <4242+renamed@users.noreply.github.com>"}) == 0);
+        CHECK_REFUSED(git_nr.push(emma, p_nr, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/noreply"}) != 0);
+        // Another id with another login is another account: it pushes.
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=emma@example.com", "commit", "-q", "--amend",
+                                     "--reset-author", "--allow-empty", "-m",
+                                     "clean\n\nCo-authored-by: P <4243+someone-else@users.noreply.github.com>"}) == 0);
+        CHECK_OK(git_nr.push(emma, p_nr, p_res));
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+
+    // 3r. [PR #1285 review 5] head_sha took any 40-hex rev-parse HEAD: a detached HEAD holding an annotated tag's SHA
+    // pinned the tag, and the push sent the tag object (tagger unchecked) to the remote's store. HEAD must now be a
+    // commit itself.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/tagged", "feat/a12", true));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "-c", "user.email=glenn@masbandwidth.com", "tag", "-a", "-m",
+                                     "tagged by glenn", "nexus-tag-head"}) == 0);
+        CHECK(run_sync_git("/bin/sh", {"-c", "\"$1\" -C \"$2\" rev-parse nexus-tag-head >\"$2/.git/HEAD.new\" && "
+                                             "mv \"$2/.git/HEAD.new\" \"$2/.git/HEAD\"",
+                                       "sh", git_bin, emma_ws}) == 0);
+        std::string tag_head;
+        const Status hs = git.head_sha(emma, emma_ws, tag_head);
+        CHECK(hs.code == Code::invalid && tag_head.empty());
+        PushRequest p_tag{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/tagged", false, false};
+        CHECK_REFUSED(git.push(emma, p_tag, p_res), Code::invalid);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify",
+                                     "refs/heads/feat/tagged"}) != 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "checkout", "-q", "-f", "feat/a12"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "tag", "-d", "nexus-tag-head"}) == 0);
+    }
+
+    // 3s. [PR #1285 review 5] for-each-ref over the remote copy came back through the 64 KiB log ring too: with
+    // ~1100 heads its alphabetically first ~300 were lost, and a push to one of them saw "branch absent", leased on
+    // absence and was refused. The listing is now read from a file: every head is a negative and a lease, and the
+    // update goes through.
+    {
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "aaa-0000-target", "feat/a12", true));
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "push", "-q", mas_bare, "HEAD:refs/heads/aaa-0000-target"}) == 0);
+        const std::string heads_in = base + "/many-heads.in";
+        const std::string heads_out = base + "/many-heads.out";
+        {
+            std::ofstream in(heads_in), out(heads_out);
+            for (int i = 0; i < 1100; ++i) {
+                const std::string ref = "refs/heads/aaa-many-" + std::to_string(1000 + i) + "-with-a-long-branch-name";
+                in << "create " << ref << " refs/heads/aaa-0000-target\n";
+                out << "delete " << ref << "\n";
+            }
+        }
+        auto update_refs = [&](const std::string& file) {
+            return run_sync_git("/bin/sh", {"-c", "exec \"$1\" --git-dir=\"$2\" update-ref --stdin <\"$3\"", "sh",
+                                            git_bin, mas_bare, file});
+        };
+        CHECK(update_refs(heads_in) == 0);
+        {
+            std::ofstream f(emma_ws + "/many.txt");
+            f << "many heads\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "many.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "update a branch listed first"}) == 0);
+        std::string many_sha;
+        CHECK_OK(git.head_sha(emma, emma_ws, many_sha));
+        PushRequest p_many{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "aaa-0000-target", false, false};
+        CHECK_OK(git.push(emma, p_many, p_res));
+        CHECK(p_res.head_sha == many_sha);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "merge-base", "--is-ancestor", many_sha,
+                                     "refs/heads/aaa-0000-target"}) == 0);
+        CHECK(update_refs(heads_out) == 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "update-ref", "-d", "refs/heads/aaa-0000-target"}) == 0);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
+#endif
+
     // 4. Valid push to feature branch succeeds & returns 40-hex head SHA.
+    wall.wrapped_argvs.clear();
     PushRequest p_ok{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/a12", false, false};
     CHECK_OK(git.push(emma, p_ok, p_res));
     CHECK(is_hex40(p_res.head_sha));
+    {
+        bool saw_pinned_refspec = false;
+        bool saw_symbolic_head = false;
+        bool saw_ls_remote_url = false;
+        bool saw_push_url = false;
+        bool saw_remote_name = false;
+        bool saw_atomic = false;
+        bool saw_main_lease = false;
+        const std::string want_refspec = p_res.head_sha + ":refs/heads/feat/a12";
+        for (const auto& av : wall.wrapped_argvs) {
+            bool is_ls_remote = false;
+            bool is_push = false;
+            bool is_copy_fetch = false;
+            for (std::size_t i = 0; i < av.size(); ++i) {
+                const std::string& a = av[i];
+                if (a == "ls-remote") is_ls_remote = true;
+                if (a.rfind("--git-dir=", 0) == 0 && a.size() > 16 && a.compare(a.size() - 16, 16, "/remote-copy.git") == 0) {
+                    is_copy_fetch = true;
+                }
+                if (a == "--atomic") saw_atomic = true;
+                if (a.rfind("--force-with-lease=refs/heads/main:", 0) == 0 &&
+                    is_hex40(a.substr(std::string("--force-with-lease=refs/heads/main:").size()))) {
+                    saw_main_lease = true;
+                }
+                if (a == "push") is_push = true;
+                if (a == want_refspec) saw_pinned_refspec = true;
+                if (a.rfind("HEAD:", 0) == 0) saw_symbolic_head = true;
+                if ((is_ls_remote || is_push) && a == "origin") saw_remote_name = true;
+                if (a == "--" && i + 1 < av.size() && av[i + 1] == mas_bare) {
+                    if (is_ls_remote || is_copy_fetch) saw_ls_remote_url = true;
+                    if (is_push) saw_push_url = true;
+                }
+            }
+        }
+        CHECK(saw_pinned_refspec);
+        CHECK(!saw_symbolic_head);
+        CHECK(saw_ls_remote_url);
+        CHECK(saw_push_url);
+        CHECK(!saw_remote_name);
+        // The push is atomic and leases every remote head the copy saw (main among them), so a branch deleted or
+        // moved since the copy aborts it rather than widening what pack-objects sends (AppEdgesPushGuard.tla).
+        CHECK(saw_atomic);
+        CHECK(saw_main_lease);
+    }
+
+    // 4b. [PR #1285 review, finding 3] A bare --force-with-lease pushed to a URL has no remote-tracking ref to
+    // compare against, so git refused every force push as stale info and allow_force_push=true could never work.
+    // The lease is now explicit: refs/heads/<branch>:<sha ls-remote saw>, empty when the branch is new.
+    {
+        GitPolicy force_pol = pol;
+        force_pol.push_guard.allow_force_push = true;
+        GitEngine git_force(jobs, clock, audit, force_pol);
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/force-ok", "feat/a12", true));
+        {
+            std::ofstream f(emma_ws + "/force.txt");
+            f << "before amend\n";
+        }
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "add", "force.txt"}) == 0);
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "-m", "force base"}) == 0);
+        PushRequest p_fbase{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/force-ok", false, false};
+        CHECK_OK(git.push(emma, p_fbase, p_res));
+        const std::string before_sha = p_res.head_sha;
+
+        CHECK(run_sync_git(git_bin, {"-C", emma_ws, "commit", "-q", "--amend", "-m", "force amended"}) == 0);
+        wall.wrapped_argvs.clear();
+        PushRequest p_fforce{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/force-ok", true, false};
+        CHECK_OK(git_force.push(emma, p_fforce, p_res));
+        const std::string after_sha = p_res.head_sha;
+        CHECK(is_hex40(after_sha) && after_sha != before_sha);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "merge-base", "--is-ancestor", after_sha,
+                                     "refs/heads/feat/force-ok"}) == 0);
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "merge-base", "--is-ancestor",
+                                     "refs/heads/feat/force-ok", after_sha}) == 0);
+        bool saw_explicit_lease = false;
+        bool saw_bare_lease = false;
+        for (const auto& av : wall.wrapped_argvs) {
+            for (const std::string& a : av) {
+                if (a == "--force-with-lease=refs/heads/feat/force-ok:" + before_sha) saw_explicit_lease = true;
+                if (a == "--force-with-lease") saw_bare_lease = true;
+            }
+        }
+        CHECK(saw_explicit_lease);
+        CHECK(!saw_bare_lease);
+
+        // A force push that creates a branch leases on "absent" (empty expected value).
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/force-new", "feat/force-ok", true));
+        PushRequest p_fnew{emma_ws, {"mas-bandwidth", "nexus"}, "origin", mas_bare, "feat/force-new", true, false};
+        CHECK_OK(git_force.push(emma, p_fnew, p_res));
+        CHECK(run_sync_git(git_bin, {"--git-dir=" + mas_bare, "rev-parse", "-q", "--verify", "refs/heads/feat/force-new"}) == 0);
+
+        CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/a12", "", false));
+    }
 
     // 5. Commit authored as guarded human email MUST be refused on push!
     CHECK_OK(git.checkout_branch(emma, emma_ws, "feat/spoof", "origin/main", true));
