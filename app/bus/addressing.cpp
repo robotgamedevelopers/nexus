@@ -1,5 +1,7 @@
 #include "addressing.h"
 
+#include "common/ai_name.h"
+
 #include <algorithm>
 #include <charconv>
 
@@ -64,7 +66,20 @@ bool valid_ai_name(std::string_view name, std::string* why) {
     }
     if (ends_with_dot_digits(name)) return fail("AI name cannot end in .<digits> (reserved for <ai>.<session_id>)");
     if (is_guid_shape(name)) return fail("AI name cannot have GUID shape");
+    if (const char* alias = nexus::app::ai_name::windows_alias_reason(name)) return fail(alias);
     return true;
+}
+
+std::vector<std::string> refused_stored_ai_names(const BusState& state) {
+    std::vector<std::string> lines;
+    for (const auto& ai : state.ais) {
+        if (ai.removed) continue;
+        std::string why;
+        if (valid_ai_name(ai.name, &why)) continue;
+        lines.push_back("nexus bus: stored AI name '" + ai.name + "' is refused by the AI name rule: " + why +
+                        "; it keeps its bus endpoint, but add_ai and the broker refuse it");
+    }
+    return lines;
 }
 
 const AiEndpoint* find_ai(const BusState& state, std::string_view name) {

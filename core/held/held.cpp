@@ -343,7 +343,7 @@ Status Manager::lend(HeldId id, const Handle& connection, LendResult& out) {
     return lend_via(id, [&](std::size_t, platform::native_handle h) { return platform::send_handle(connection, h); }, out);
 }
 
-Status Manager::lend_via(HeldId id, const HandleSender& send_one, LendResult& out) {
+Status Manager::lend_via(HeldId id, const HandleSender& send_one, LendResult& out, const ExitNotifier& notify_exit) {
     out = LendResult{};
     if (!app_connected_) return refuse(Code::closed, "lend held: no active application server");
     if (!send_one) return refuse(Code::invalid, "lend held: invalid handle sender");
@@ -373,10 +373,37 @@ Status Manager::lend_via(HeldId id, const HandleSender& send_one, LendResult& ou
         }
         ++sent;
     }
+    bool exit_sent = e->exit_delivered;
+    if (e->record.state == State::exited && !e->exit_delivered) {
+        if (notify_exit) {
+            if (!(s = notify_exit(info_of(*e))).ok()) {
+                e->lent_epoch = app_epoch_;
+                e->exit_delivered = false;
+                out.handles_sent = sent;
+                out.info = info_of(*e);
+                out.exit_delivered = false;
+                notify(Step::lend_refused, id, e);
+                return s;
+            }
+        }
+        exit_sent = true;
+    }
     e->lent_epoch = app_epoch_;
-    e->exit_delivered = (e->record.state == State::exited);
+    e->exit_delivered = exit_sent;
     out.info = info_of(*e); out.handles_sent = sent; out.exit_delivered = e->exit_delivered;
     notify(Step::lend, id, e);
+    return Status{};
+}
+
+Status Manager::mark_exit_delivered(HeldId id) {
+    if (!app_connected_) return refuse(Code::closed, "mark_exit_delivered: no active application server");
+    Entry* e = nullptr;
+    Status s = lookup("mark_exit_delivered", id, e);
+    if (!s.ok()) return s;
+    if (e->record.state != State::exited) {
+        return refuse(Code::invalid, "mark_exit_delivered: held process has not exited");
+    }
+    e->exit_delivered = true;
     return Status{};
 }
 

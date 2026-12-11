@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <array>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -102,7 +103,7 @@ private:
 
 class FileAuditSink : public AuditSink {
 public:
-    explicit FileAuditSink(std::string path) : path_(std::move(path)) {}
+    explicit FileAuditSink(std::string path);
     Status append(const AuditRecord& record) override;
     std::vector<AuditRecord> all() const override;
 
@@ -141,6 +142,43 @@ public:
     virtual ~WallEnforcer() = default;
     virtual Status wrap(const WallSpec& spec, core::held::SpawnRequest& request) = 0;
 };
+
+// ---- Lent channel roles ----
+// Held lends a job's channels in SpawnRequest order, and each lent handle keeps the name its channel was spawned
+// with. The engine selects channels by that name, never by position: only "stdout" and "stderr" are drained into
+// the job log, and the wall plan channel (the memfd nexus-wall-exec reads with --plan-fd) is closed in the engine
+// the moment it is lent. The walled child shares that channel's open file description, so any engine read would
+// move the child's offset and eat its plan; closing the engine's copy makes such a read impossible, not merely
+// avoided. A future channel (a dial fd, say) is kept for its owner and is never drained by accident.
+inline constexpr std::string_view kStdinChannel = "stdin";
+inline constexpr std::string_view kStdoutChannel = "stdout";
+inline constexpr std::string_view kStderrChannel = "stderr";
+inline constexpr std::string_view kWallPlanChannel = "wall-plan";
+
+// One drained output: its index among the lent handles and the log stream it is written as (1 stdout, 2 stderr).
+struct OutputChannel {
+    std::size_t index = 0;
+    std::size_t stream = 0;
+};
+
+// The outputs to drain, chosen by channel name from the lent channel names in lend order.
+std::vector<OutputChannel> output_channels(const std::vector<std::string>& channel_names);
+// Whether the engine keeps its lent copy of a channel; false for the wall plan.
+bool engine_keeps_channel(std::string_view channel_name);
+
+// One round-robin drain over the selected outputs, with no descriptors of its own: read(index, buf, cap, got)
+// reads one lent handle without blocking (Code::busy when nothing is ready, got 0 at EOF), sink(stream, bytes,
+// n) takes the bytes kept. Reads at most call_limit bytes, keeps bytes_drained within max_bytes and discards the
+// rest; on a final drain it probes each output still open for one more byte. Returns whether bytes were dropped
+// (the log is truncated). Only the indices in outputs are ever read.
+using DrainRead = std::function<Status(std::size_t index, char* buf, std::size_t cap, std::size_t& got)>;
+using DrainSink = std::function<void(std::size_t stream, const char* bytes, std::size_t n)>;
+struct DrainBudget {
+    std::size_t max_bytes = 16u * 1024u * 1024u;
+    std::size_t call_limit = 64u * 1024u;
+};
+bool drain_outputs(const std::vector<OutputChannel>& outputs, bool final_drain, const DrainBudget& budget,
+                   std::size_t& bytes_drained, const DrainRead& read, const DrainSink& sink);
 
 // ---- Ended-Work Durable Outcome Notices (v1.0.35 EndedWork.tla parity) ----
 
@@ -237,8 +275,10 @@ private:
     std::size_t dropped_ = 0;
 };
 
-enum class JobState { running = 1, exited, cancelled, lost };
+enum class JobState { running = 1, exited, cancelled, lost, starting };
 const char* job_state_name(JobState state);
+bool read_process_start_time(std::int64_t pid, std::uint64_t& out) noexcept;
+bool read_process_pgid(std::int64_t pid, std::int64_t& out) noexcept;
 
 struct JobSpec {
     std::string principal;
@@ -259,6 +299,8 @@ struct JobRecord {
     core::held::HeldId held_id = 0;
     std::string held_token;
     std::int64_t pid = 0;
+    std::uint64_t proc_start_time = 0;
+    std::int64_t pgid = 0;
     std::int64_t started_unix = 0;
     std::int64_t ended_unix = 0;
     std::string principal;
@@ -310,6 +352,13 @@ public:
     Status append_log(std::uint64_t job_id, const std::string& bytes, int stream = 0);
     std::string tail_log(std::uint64_t job_id) const;
     std::vector<Handle*> lent_handles(std::uint64_t job_id);
+    // The job's stdout and stderr, chosen by channel name, with the log stream each is written as. The only
+    // handles a caller may read; never index lent_handles() by position to find them.
+    struct OutputHandle {
+        Handle* handle = nullptr;
+        int stream = 0;
+    };
+    std::vector<OutputHandle> output_handles(std::uint64_t job_id);
     [[nodiscard]] Status get(std::uint64_t job_id, JobRecord& out) const;
     std::vector<JobRecord> list() const;
 
@@ -317,10 +366,12 @@ private:
     struct Entry {
         JobRecord record;
         LogRing ring;
-        std::vector<Handle> lent_handles;  // 0=stdin, 1=stdout, 2=stderr
+        std::vector<Handle> lent_handles;  // in lend order; the wall plan's slot is closed (engine_keeps_channel)
         std::array<std::unique_ptr<vault::StreamRedactor>, 3> stream_redactors;
         std::size_t max_drain_bytes = 16u * 1024u * 1024u;
         std::size_t bytes_drained = 0;
+        std::vector<std::string> lent_names;  // channel name of each lent handle
+        std::vector<OutputChannel> outputs;   // output_channels(lent_names)
     };
 
     core::held::Manager& held_;

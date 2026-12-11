@@ -40,7 +40,17 @@ public:
     bool ci_green = true;
     bool inject_corrupt_json = false;
 
-    Status request(const HttpRequest& req, HttpResponse& resp) override {
+    struct SimSession final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        out_tls = tls;
+        out_session = std::make_unique<SimSession>();
+        return Status{};
+    }
+
+    Status send_on_session(Session&, const HttpRequest& req, HttpResponse& resp) override {
         resp.status_code = status_code;
         resp.tls = tls;
         if (inject_corrupt_json) {

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "edges/commit_identity.h"
 #include "edges/edges.h"
 
 using namespace nexus::app::edges;
@@ -17,7 +18,17 @@ namespace {
 class FuzzHttp final : public PqHttpsClient {
 public:
     std::string body;
-    Status request(const HttpRequest&, HttpResponse& resp) override {
+    struct FuzzSession final : public Session {};
+
+protected:
+    Status connect_and_handshake(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo& out_tls,
+                                 std::unique_ptr<Session>& out_session) override {
+        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        out_session = std::make_unique<FuzzSession>();
+        return Status{};
+    }
+
+    Status send_on_session(Session&, const HttpRequest&, HttpResponse& resp) override {
         resp.status_code = 200;
         resp.body = body;
         resp.tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
@@ -66,6 +77,39 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     CiStatusReport ci;
     (void)forge.ci_status(caller, repo, "0123456789abcdef0123456789abcdef01234567", ci);
 
+    // Commit identity parsing over arbitrary bytes, framed so the hash check passes and the parse itself is fuzzed.
+    {
+        std::string framed = "commit " + std::to_string(raw.size());
+        framed.push_back('\0');
+        const std::string sha = sha1_hex(framed + raw);
+        CommitIdentity ci;
+        if (parse_commit_object(sha, raw, ci).ok()) {
+            if (ci.sha != sha || raw.find('\0') != std::string::npos) __builtin_trap();
+            if (ci.author.tz.size() != 5 || ci.committer.tz.size() != 5) __builtin_trap();
+            for (const CoAuthorTrailer& t : ci.co_authors) {
+                // Unfolded: no newline left in a value; parsed fields only when well formed, and then exact.
+                if (t.raw.find('\n') != std::string::npos) __builtin_trap();
+                if (!t.well_formed && (!t.name.empty() || !t.email.empty())) __builtin_trap();
+                if (t.well_formed && (t.email.empty() || t.raw.size() < t.email.size() + 2 ||
+                                      t.raw.compare(t.raw.size() - t.email.size() - 1, t.email.size(), t.email) != 0)) {
+                    __builtin_trap();
+                }
+                // The guard's match form finds every value in itself.
+                std::string g, role;
+                CommitIdentity one;
+                one.co_authors.push_back(t);
+                const std::string form = identity_match_form(t.raw);
+                if (!form.empty() && (!names_guarded_address(one, {t.raw}, g, role) || role != "co-author")) {
+                    __builtin_trap();
+                }
+            }
+        }
+        std::vector<CommitIdentity> batch;
+        if (parse_cat_file_batch({sha}, raw, batch).ok() && batch.size() != 1) __builtin_trap();
+        GitIdent gi;
+        (void)parse_git_ident(raw, gi);
+    }
+
     (void)is_hex40(raw);
     (void)is_safe_git_ref(raw);
     (void)is_safe_rel_path(raw);
@@ -95,6 +139,16 @@ int main() {
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*a*a*a*a*a*a*a*a*a*a*a*a*b",
         "../../../../etc/passwd",
         "-bad-git-ref",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\nm\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@x> 1 +0000\nauthor G <g@x> 1 +0000\n\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a|x> 1 +0000\ncommitter C <c@x> 1 +0000\nencoding IBM037\n\n",
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor  <a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\ns\n\nCo-authored-by: G \n\t \n <g@\n x>\nco-authored-by:\n\tg@x\nCo-Authored-By: <<g@x>>\n",
+        // libFuzzer find, base64 0nUuLw==: path "\xd2u", pattern "./" normalized to "" and hit pat.back().
+        "\xd2u./",
+        "././",
+        "/",
+        "app/edges//",
+        "a/./b/",
     };
     for (const char* s : kSeeds) {
         fuzz_one(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s));

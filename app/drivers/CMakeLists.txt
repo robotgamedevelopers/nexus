@@ -39,7 +39,8 @@ else()
     set(drivers_os_process process_posix.cpp)
 endif()
 
-add_library(nexus_app_drivers STATIC
+# Everything but the session manager, shared by both variants below.
+add_library(nexus_app_drivers_base STATIC
     status.h
     json.h
     json.cpp
@@ -64,16 +65,30 @@ add_library(nexus_app_drivers STATIC
     process.h
     process_mock.cpp
     ${drivers_os_process}
-    sessions.h
-    sessions.cpp
 )
-target_include_directories(nexus_app_drivers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(nexus_app_drivers PUBLIC nexus_app_store)
+target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(nexus_app_drivers_base PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(nexus_app_drivers_base PUBLIC nexus_app_store)
+target_compile_options(nexus_app_drivers_base PRIVATE ${app_drivers_warnings})
+
+add_library(nexus_app_drivers STATIC sessions.h sessions.cpp)
+target_link_libraries(nexus_app_drivers PUBLIC nexus_app_drivers_base)
 target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
+
+# The session manager again with the Mock harness allowed for non-admin sessions, for the tests that drive a Mock
+# driver. A Mock driver is never walled, so the library as shipped (nexus_app_drivers) refuses to start one for
+# anyone but the admin seat; only targets that link this variant get NEXUS_DRIVERS_MOCK_HARNESS=1. Nothing at run
+# time, and nothing a session's config or store record carries, can switch it on. Never link both variants.
+add_library(nexus_app_drivers_mock_on STATIC EXCLUDE_FROM_ALL sessions.h sessions.cpp)
+target_link_libraries(nexus_app_drivers_mock_on PUBLIC nexus_app_drivers_base)
+target_compile_options(nexus_app_drivers_mock_on PRIVATE ${app_drivers_warnings})
+target_compile_definitions(nexus_app_drivers_mock_on PRIVATE NEXUS_DRIVERS_MOCK_HARNESS=1)
 
 include(cmake/app_drivers_inputs.cmake)
 app_drivers_check_sources("${CMAKE_CURRENT_SOURCE_DIR}")
+app_drivers_check_link_libraries(nexus_app_drivers_base)
 app_drivers_check_link_libraries(nexus_app_drivers)
+app_drivers_check_link_libraries(nexus_app_drivers_mock_on)
 
 add_executable(app_drivers_probe tests/probe.cpp)
 target_link_libraries(app_drivers_probe PRIVATE nexus_app_drivers)

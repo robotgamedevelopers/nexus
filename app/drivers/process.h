@@ -24,6 +24,10 @@ struct HandoverProcessState {
     int stdin_fd = -1;
     int stdout_fd = -1;
     int stderr_fd = -1;
+    // The launch decision the driver was started under (DriverSessionManager::launch_key), carried in memory from
+    // the manager that detached it to the one that adopts it, never through the store. An adopter whose decision now
+    // differs (or that is handed none) stops the process instead of keeping it.
+    std::string launch_key;
 };
 
 class ProcessHandle {
@@ -76,6 +80,10 @@ public:
     const std::vector<HarnessLaunchSpec>& spawned_specs() const { return spawned_; }
     void inject_crash_all(int sig = 9);
     void enqueue_stdout_all(std::string_view line);
+    // Each live mock driver closes its stdout but keeps running (read_lines then says EOF, poll_exit not exited).
+    void close_stdout_all();
+    // Each live mock driver exits on its own with this status.
+    void exit_all(int code);
 
 private:
     class MockHandle;
