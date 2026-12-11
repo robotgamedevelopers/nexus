@@ -5180,6 +5180,71 @@ static void test_h5_claude_background_agents_shells_and_monitors() {
     CHECK(claude.claude_bg_tool_use_count() == 0);
 }
 
+void test_m4_snapshot_persists_hold_and_wall_state() {
+    std::printf("  [drivers] test_m4_snapshot_persists_hold_and_wall_state\n");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "/mem/drivers-m4", st::OpenOptions{}, store).is_ok());
+
+    MockProcessHost host1;
+    std::unique_ptr<DriverSessionManager> mgr1;
+    CHECK(open_test_mgr(*store, host1, "guid-m4", "/mem/home", mgr1).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "s-m4";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Mock;
+    cfg.account = "acct-m4";
+    cfg.account_has_fallback = false;
+    cfg.binary = "/bin/mock";
+    cfg.read_dirs = {"/opt/shared-sdk"};
+    cfg.keep_out = {"/mem/home/private"};
+    cfg.deny_write = {"/opt/shared-sdk/ro"};
+    cfg.net_tcp = std::vector<std::string>{"443", "8443"};
+    CHECK(mgr1->create_or_update_session(cfg).is_ok());
+
+    CHECK(mgr1->submit_prompt("s-m4", "trigger quota + error").is_ok());
+    {
+        proto::Quota q;
+        q.minutes = 300;
+        q.used_percent = 100;
+        q.model = "opus";
+        host1.enqueue_stdout_all(proto::encode_driver_message(q));
+
+        proto::Error er;
+        er.cause = "harness crashed mid-turn";
+        er.turn = 1;
+        er.code = proto::ErrorCode::Harness;
+        host1.enqueue_stdout_all(proto::encode_driver_message(er));
+    }
+    CHECK(mgr1->poll_session("s-m4", 0, 1000ULL).is_ok());
+    const auto* before = mgr1->session("s-m4");
+    CHECK(before != nullptr);
+    CHECK(before->turn_errored);
+    CHECK(before->meter.has_value());
+    CHECK(before->meter->quota.size() == 1u);
+
+    // Reopen a fresh manager on the same store (simulating restart):
+    // hold-critical meter quota, turn_errored, and wall config must survive!
+    MockProcessHost host2;
+    std::unique_ptr<DriverSessionManager> mgr2;
+    CHECK(open_test_mgr(*store, host2, "guid-m4", "/mem/home", mgr2).is_ok());
+    const auto* after = mgr2->session("s-m4");
+    CHECK(after != nullptr);
+    CHECK(after->turn_errored);
+    CHECK(after->config.read_dirs == cfg.read_dirs);
+    CHECK(after->config.keep_out == cfg.keep_out);
+    CHECK(after->config.deny_write == cfg.deny_write);
+    CHECK(after->config.net_tcp.has_value() && *after->config.net_tcp == *cfg.net_tcp);
+    CHECK(after->meter.has_value());
+    CHECK(after->meter->quota.size() == 1u);
+    CHECK(after->meter->quota[0].minutes == 300u);
+    CHECK(after->meter->quota[0].used_percent >= 100.0);
+    CHECK(after->meter->quota[0].model == "opus");
+    // Persisted 100% quota window must still refuse automated admin_start after restart!
+    CHECK(!mgr2->admin_start("s-m4", true, 2000ULL).is_ok());
+}
+
 void test_no_credential_sign_in_hold_clears_and_resumes() {
     std::printf("  [drivers] test_no_credential_sign_in_hold_clears_and_resumes\n");
     st::MemFs fs;
@@ -5405,6 +5470,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_m4_snapshot_persists_hold_and_wall_state();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
