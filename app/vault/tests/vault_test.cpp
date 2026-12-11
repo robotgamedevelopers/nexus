@@ -275,6 +275,20 @@ void test_pq_envelope_and_refusals() {
     CHECK(contains(wrong_key.format(), "seat=emma") && contains(wrong_key.format(), id_a.pub.bech32) &&
           contains(wrong_key.format(), "fix:"));
 
+    // Monotonic generation rollback pin (security.md M8): accepts >= pin, refuses older envelopes loudly.
+    {
+        VaultPayload pinned_ok;
+        CHECK_OK(open_vault_v2(blob, "emma", id_a, pinned_ok, nullptr, 42));
+        CHECK(pinned_ok.generation == 42);
+        CHECK_OK(open_vault_v2(blob, "emma", id_a, pinned_ok, nullptr, 41));
+
+        VaultPayload rb_out;
+        Status rb = open_vault_v2(blob, "emma", id_a, rb_out, nullptr, 43);
+        CHECK_REFUSED(rb, ErrorCode::tampered_or_corrupt);
+        CHECK(rb_out.secrets.empty());
+        CHECK(contains(rb.format(), "rollback") && contains(rb.format(), "43") && contains(rb.format(), "42"));
+    }
+
     // Tampering with header, recipient, wrap nonce, ciphertext, or AEAD tag fails authentication
     for (std::size_t off : {std::size_t{0}, std::size_t{10}, std::size_t{200}, blob.size() - 20, blob.size() - 1}) {
         auto mutated = blob;

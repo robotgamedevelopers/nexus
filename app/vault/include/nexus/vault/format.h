@@ -56,11 +56,13 @@ Status seal_vault_v2(std::string_view seat, const std::vector<PqPublicKey>& reci
                      const VaultPayload& payload, std::vector<std::uint8_t>& blob_out,
                      std::size_t symmetric_bits = 256);
 
-// Opens NXVAULT2 envelope, validating format, PQ-only recipient constraints, exact seat AAD binding, and
-// authenticated ciphertext before returning decrypted entries.
+// Opens NXVAULT2 envelope, validating format, PQ-only recipient constraints, exact seat AAD binding,
+// header/payload generation equality, optional monotonic rollback pin (`min_generation`), and
+// authenticated ciphertext before returning decrypted entries (security.md M8).
 Status open_vault_v2(const std::vector<std::uint8_t>& blob, std::string_view expected_seat,
                      const PqIdentity& identity, VaultPayload& out,
-                     std::vector<std::string>* recipients_out = nullptr);
+                     std::vector<std::string>* recipients_out = nullptr,
+                     std::uint64_t min_generation = 0);
 
 // Reads unauthenticated header metadata (seat and recipients) without decryption, verifying structural PQ integrity.
 Status inspect_vault_v2_header(const std::vector<std::uint8_t>& blob, std::string& seat_out,
