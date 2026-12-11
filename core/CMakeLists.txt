@@ -155,6 +155,9 @@ target_include_directories(nexus_core_crypto PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/common
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/crypto_sign/ml-dsa-65/clean)
 target_compile_options(nexus_core_crypto PRIVATE ${core_warnings})
+if(NOT MSVC)
+    target_compile_options(nexus_core_crypto PRIVATE -Wconversion)
+endif()
 target_link_libraries(nexus_core_crypto PRIVATE nexus_core_bearssl nexus_core_monocypher nexus_core_pqclean)
 
 # ---- Layer 4: the connection (post-quantum AES-256-OCB + SSP over UDP + ssh PQ bootstrap) ----
