@@ -41,6 +41,22 @@ int make_shm_fd(std::size_t size) noexcept {
     return fd;
 }
 
+Status pread_exact(int fd, std::uint8_t* dst, std::size_t len, off_t offset) noexcept {
+    std::size_t got = 0;
+    while (got < len) {
+        const ssize_t n = ::pread(fd, dst + got, len - got, offset + static_cast<off_t>(got));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return Status{Code::os, errno, "linux surface: external shm pread failed"};
+        }
+        if (n == 0) {
+            return Status{Code::invalid, 0, "linux surface: truncated external shm"};
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    return Status{};
+}
+
 struct LinuxBacking final : public SurfaceBacking {
     int fd = -1; std::uint8_t* mapped = nullptr; std::size_t mapped_bytes = 0;
     std::uint32_t width_px = 0, height_px = 0, stride = 0;
@@ -152,14 +168,15 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
         if (!src_px && ext_fd >= 0) {
             // core.md H10: read untrusted external shm via pread() rather than MAP_SHARED mmap() so a broken
             // or malicious app that ftruncate()s the fd concurrently returns EOF instead of delivering SIGBUS.
-            // Require a Linux memfd (F_GET_SEALS >= 0) so FUSE/NFS regular files cannot block the frame loop.
+            // Accept any shmem/tmpfs backing supporting F_GET_SEALS >= 0 (memfd, tmpfs, /dev/shm) so
+            // disk/FUSE/NFS regular files cannot block the frame loop.
 #if defined(F_GET_SEALS)
             constexpr int kFGetSeals = F_GET_SEALS;
 #else
             constexpr int kFGetSeals = 1034;
 #endif
             if (::fcntl(ext_fd, kFGetSeals) < 0) {
-                return Status{Code::invalid, 0, "linux surface: external shm must be a memfd"};
+                return Status{Code::invalid, 0, "linux surface: external shm must be shmem/tmpfs supporting F_GET_SEALS"};
             }
             constexpr std::uint64_t kMaxExtBytes = 0x7fffffffULL;
             if (desc.stride < row_bytes || desc.height_px == 0) {
@@ -182,21 +199,13 @@ public: BackendKind kind() const noexcept override { return wl_display_ ? Backen
             } catch (const std::bad_alloc&) {
                 return Status{Code::invalid, 0, "linux surface: external shm scratch alloc failed"};
             }
-            for (std::uint32_t y = 0; y < desc.height_px; ++y) {
-                const std::uint64_t row_file_off = static_cast<std::uint64_t>(y) * stride64;
-                std::uint8_t* dst_row = b->ext_scratch.data() + static_cast<std::size_t>(y) * row_bytes;
-                std::size_t got = 0;
-                while (got < row_bytes) {
-                    const ssize_t n = ::pread(ext_fd, dst_row + got, row_bytes - got,
-                                              static_cast<off_t>(row_file_off + got));
-                    if (n < 0) {
-                        if (errno == EINTR) continue;
-                        return Status{Code::os, errno, "linux surface: external shm pread failed"};
-                    }
-                    if (n == 0) {
-                        return Status{Code::invalid, 0, "linux surface: truncated external shm"};
-                    }
-                    got += static_cast<std::size_t>(n);
+            if (desc.stride == row_bytes) {
+                if (Status ps = pread_exact(ext_fd, b->ext_scratch.data(), need, 0); !ps.ok()) return ps;
+            } else {
+                for (std::uint32_t y = 0; y < desc.height_px; ++y) {
+                    const off_t row_off = static_cast<off_t>(static_cast<std::uint64_t>(y) * stride64);
+                    std::uint8_t* dst_row = b->ext_scratch.data() + static_cast<std::size_t>(y) * row_bytes;
+                    if (Status ps = pread_exact(ext_fd, dst_row, row_bytes, row_off); !ps.ok()) return ps;
                 }
             }
             src_px = b->ext_scratch.data();
