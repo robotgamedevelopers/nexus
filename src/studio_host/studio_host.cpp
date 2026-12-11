@@ -23,12 +23,18 @@ void nexusStudioHostCloseGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHo
         gpu->device = nullptr;
         ++gpu->deviceDestroys;
     }
-    gpu->lastSurfaceHandle = nullptr;
+    gpu->presentedOnce = false;
 }
 
-NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks) {
-    if (gpu == nullptr || hooks == nullptr || hooks->createDevice == nullptr)
+NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks,
+    PrStatus* outStatus) {
+    if (outStatus != nullptr)
+        *outStatus = PrStatus_Ok;
+    if (gpu == nullptr || hooks == nullptr || hooks->createDevice == nullptr) {
+        if (outStatus != nullptr)
+            *outStatus = PrStatus_InvalidData;
         return NexusStudioHostGpuStep::Failed;
+    }
 
     const auto deviceLost = [&](const PrGpuDevice* dev) -> bool {
         if (hooks->isLost != nullptr)
@@ -36,26 +42,55 @@ NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const N
         return prGpuDeviceIsLost(dev);
     };
 
+    const auto deviceLostStatus = [&](const PrGpuDevice* dev) -> PrStatus {
+        if (hooks->lostStatus != nullptr) {
+            const PrStatus st = hooks->lostStatus(hooks->ctx, dev);
+            if (st != PrStatus_Ok)
+                return st;
+        }
+        const PrStatus st = prGpuDeviceLostStatus(dev);
+        if (st != PrStatus_Ok)
+            return st;
+        return PrStatus_Lost;
+    };
+
     if (gpu->device != nullptr && prGpuDeviceIsReady(gpu->device) && deviceLost(gpu->device)) {
-        if (!gpu->presentedOnce)
+        if (!gpu->presentedOnce) {
+            if (outStatus != nullptr)
+                *outStatus = deviceLostStatus(gpu->device);
             return NexusStudioHostGpuStep::Failed;
+        }
         nexusStudioHostCloseGpu(gpu, hooks);
     }
 
     if (gpu->device == nullptr) {
         gpu->device = hooks->createDevice(hooks->ctx);
-        if (gpu->device == nullptr)
+        if (gpu->device == nullptr) {
+            if (outStatus != nullptr)
+                *outStatus = PrStatus_NotSupported;
             return NexusStudioHostGpuStep::Failed;
+        }
         ++gpu->deviceCreates;
     }
 
-    if (!prGpuDeviceIsReady(gpu->device) || deviceLost(gpu->device))
+    if (!prGpuDeviceIsReady(gpu->device))
         return NexusStudioHostGpuStep::Pending;
 
+    if (deviceLost(gpu->device)) {
+        if (outStatus != nullptr)
+            *outStatus = deviceLostStatus(gpu->device);
+        return NexusStudioHostGpuStep::Failed;
+    }
+
     if (gpu->renderer == nullptr) {
-        const PrStatus st = prDrawRendererCreate(hooks->rendererBackend, gpu->device, nullptr, &gpu->renderer);
-        if (st != PrStatus_Ok)
+        const PrStatus st = hooks->createRenderer != nullptr
+            ? hooks->createRenderer(hooks->ctx, gpu->device, &gpu->renderer)
+            : prDrawRendererCreate(hooks->rendererBackend, gpu->device, nullptr, &gpu->renderer);
+        if (st != PrStatus_Ok) {
+            if (outStatus != nullptr)
+                *outStatus = st;
             return NexusStudioHostGpuStep::Failed;
+        }
         if (gpu->textures != nullptr)
             prTextureCacheSetDevice(gpu->textures, gpu->device);
     }
@@ -63,20 +98,36 @@ NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const N
     return NexusStudioHostGpuStep::Ready;
 }
 
-NexusStudioHostSurfaceStep nexusStudioHostFollowSurface(NexusStudioHostGpu* gpu, PrSurface surface,
-    PrStatus (*applySurface)(void* ctx, PrSurface surface), void* ctx) {
-    if (gpu == nullptr || surface.handle == nullptr)
+NexusStudioHostSurfaceStep nexusStudioHostFollowSurface(NexusStudioHostSurface* surfaceState, PrSurface surface,
+    PrStatus (*applySurface)(void* ctx, PrSurface surface), void* ctx, PrStatus* outStatus) {
+    if (outStatus != nullptr)
+        *outStatus = PrStatus_Ok;
+    if (surfaceState == nullptr) {
+        if (outStatus != nullptr)
+            *outStatus = PrStatus_InvalidData;
+        return NexusStudioHostSurfaceStep::Failed;
+    }
+    if (surface.handle == nullptr) {
+        if (outStatus != nullptr)
+            *outStatus = PrStatus_InvalidState;
         return NexusStudioHostSurfaceStep::Skip;
+    }
     if (applySurface != nullptr) {
         const PrStatus st = applySurface(ctx, surface);
-        if (st == PrStatus_InvalidState)
+        if (st == PrStatus_InvalidState) {
+            if (outStatus != nullptr)
+                *outStatus = st;
             return NexusStudioHostSurfaceStep::Skip;
-        if (st != PrStatus_Ok)
+        }
+        if (st != PrStatus_Ok) {
+            if (outStatus != nullptr)
+                *outStatus = st;
             return NexusStudioHostSurfaceStep::Failed;
+        }
     }
-    if (gpu->lastSurfaceHandle != surface.handle) {
-        gpu->lastSurfaceHandle = surface.handle;
-        ++gpu->surfaceUpdates;
+    if (surfaceState->lastSurfaceHandle != surface.handle) {
+        surfaceState->lastSurfaceHandle = surface.handle;
+        ++surfaceState->surfaceUpdates;
     }
     return NexusStudioHostSurfaceStep::Ready;
 }
@@ -115,6 +166,7 @@ struct NexusStudioWindow {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrDrawPresenter* presenter = nullptr;
+    NexusStudioHostSurface surface{};
     PrKitWindow chrome{};
     PrVec2 buildExtent{};
     bool opened = false;
@@ -166,6 +218,7 @@ NexusStudioHostGpuHooks makeGpuHooks(NexusStudioApp* studio) {
         for (auto& w : s->windows) {
             prDrawPresenterDestroy(w->presenter);
             w->presenter = nullptr;
+            w->surface.lastSurfaceHandle = nullptr;
         }
         prDrawDisplayDestroy(s->display);
         s->display = nullptr;
@@ -176,17 +229,26 @@ NexusStudioHostGpuHooks makeGpuHooks(NexusStudioApp* studio) {
 bool ensureGpuAndPresenter(NexusStudioWindow* w) {
     NexusStudioApp* studio = w->studio;
     const NexusStudioHostGpuHooks hooks = makeGpuHooks(studio);
-    const NexusStudioHostGpuStep step = nexusStudioHostEnsureGpu(&studio->gpu, &hooks);
+    PrStatus gpuStatus = PrStatus_Ok;
+    const NexusStudioHostGpuStep step = nexusStudioHostEnsureGpu(&studio->gpu, &hooks, &gpuStatus);
     if (step == NexusStudioHostGpuStep::Failed) {
-        studio->status = PrStatus_NotSupported;
+        reportDrawStatus(w, gpuStatus);
+        studio->status = gpuStatus;
         prAppExit(studio->app, 1);
         return false;
     }
     if (step == NexusStudioHostGpuStep::Pending)
         return false;
 
-    if (studio->display == nullptr)
+    if (studio->display == nullptr) {
         studio->display = prDrawDisplayCreate(studio->gpu.device);
+        if (studio->display == nullptr) {
+            reportDrawStatus(w, PrStatus_NotSupported);
+            studio->status = PrStatus_NotSupported;
+            prAppExit(studio->app, 1);
+            return false;
+        }
+    }
 
     if (w->presenter == nullptr) {
         const PrSurface surface = prAppWindowSurface(w->window);
@@ -284,14 +346,15 @@ PrAppOutput onWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* 
         return PrAppOutput{.settling = true};
 
     // Follow the window's surface across pause/resume (Android gives a new ANativeWindow on resume, fork 8dbacfad).
+    PrStatus surfaceStatus = PrStatus_Ok;
     const NexusStudioHostSurfaceStep surfaceStep = nexusStudioHostFollowSurface(
-        &studio->gpu, prAppWindowSurface(window),
+        &w->surface, prAppWindowSurface(window),
         [](void* ctx, PrSurface s) { return prDrawPresenterSetSurface(static_cast<PrDrawPresenter*>(ctx), s); },
-        w->presenter);
+        w->presenter, &surfaceStatus);
     if (surfaceStep == NexusStudioHostSurfaceStep::Skip)
         return PrAppOutput{.settling = true};
     if (surfaceStep == NexusStudioHostSurfaceStep::Failed) {
-        reportDrawStatus(w, PrStatus_InvalidState);
+        reportDrawStatus(w, surfaceStatus);
         return PrAppOutput{.settling = true};
     }
 

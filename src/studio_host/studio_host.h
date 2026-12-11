@@ -139,8 +139,8 @@ NexusStudioApp* nexusStudioWindowStudioApp(NexusStudioWindow* window);
 
 namespace nexus {
 
-// Shared GPU device + surface-tracking state driven by studio_host.cpp (and tested directly by test_studio_host.cpp
-// on the memory GPU backend on both fork and upstream pins).
+// Shared GPU device state driven by studio_host.cpp (and tested directly by test_studio_host.cpp on the memory GPU
+// backend on both fork and upstream pins).
 struct NexusStudioHostGpu {
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
@@ -148,8 +148,12 @@ struct NexusStudioHostGpu {
     bool presentedOnce = false;
     int deviceCreates = 0;
     int deviceDestroys = 0;
-    int surfaceUpdates = 0;
+};
+
+// Per-window surface-tracking state driven by studio_host.cpp.
+struct NexusStudioHostSurface {
     void* lastSurfaceHandle = nullptr;
+    int surfaceUpdates = 0;
 };
 
 enum class NexusStudioHostGpuStep {
@@ -166,15 +170,18 @@ enum class NexusStudioHostSurfaceStep {
 
 struct NexusStudioHostGpuHooks {
     PrGpuDevice* (*createDevice)(void* ctx) = nullptr;
+    PrStatus (*createRenderer)(void* ctx, PrGpuDevice* device, PrDrawRenderer** out) = nullptr;
     bool (*isLost)(void* ctx, const PrGpuDevice* device) = nullptr;
+    PrStatus (*lostStatus)(void* ctx, const PrGpuDevice* device) = nullptr;
     PrDrawRendererBackend rendererBackend = PrDrawRendererBackend_Default;
     void (*onCloseGpu)(void* ctx) = nullptr;
     void* ctx = nullptr;
 };
 
 void nexusStudioHostCloseGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks = nullptr);
-NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks);
-NexusStudioHostSurfaceStep nexusStudioHostFollowSurface(NexusStudioHostGpu* gpu, PrSurface surface,
-    PrStatus (*applySurface)(void* ctx, PrSurface surface), void* ctx);
+NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks,
+    PrStatus* outStatus = nullptr);
+NexusStudioHostSurfaceStep nexusStudioHostFollowSurface(NexusStudioHostSurface* surfaceState, PrSurface surface,
+    PrStatus (*applySurface)(void* ctx, PrSurface surface), void* ctx, PrStatus* outStatus = nullptr);
 
 } // namespace nexus
