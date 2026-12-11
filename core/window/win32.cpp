@@ -1,6 +1,7 @@
 // nexus core, layer 8: Windows DXGI + DirectComposition (LoadLibrary) + GDI DIBSection presenter.
 #if defined(_WIN32)
 #include "window/internal.h"
+#include "window/win32_keys.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -80,9 +81,10 @@ public: ~Win32Host() override { close(); }
     BackendKind kind() const noexcept override { return dcomp_dev_ ? BackendKind::win32_dxgi : BackendKind::win32_gdi; }
     bool has_native_display() const noexcept override { return hwnd_ != nullptr; }
     void queue_from_wndproc(const WindowEvent& ev) noexcept { if (staged_count_ < staged_.size()) staged_[staged_count_++] = ev; }
+    Win32Utf16Decoder& utf16_decoder() noexcept { return utf16_decoder_; }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override {
-        in_out_geom = opts.initial; has_presented_ = false; staged_count_ = 0;
+        in_out_geom = opts.initial; has_presented_ = false; staged_count_ = 0; utf16_decoder_.reset();
         if (!opts.headless) {
             WNDCLASSEXW wc{}; wc.cbSize = static_cast<UINT>(sizeof(wc)); wc.lpfnWndProc = wnd_proc;
             wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"NexusCoreWindowClass";
@@ -190,7 +192,9 @@ public: ~Win32Host() override { close(); }
         }
         const std::size_t take = (std::min)(cap, staged_count_);
         for (std::size_t i = 0; i < take; ++i) out[i] = staged_[i];
-        staged_count_ = 0; out_count = take;
+        const std::size_t rem = staged_count_ - take;
+        for (std::size_t i = 0; i < rem; ++i) staged_[i] = staged_[take + i];
+        staged_count_ = rem; out_count = take;
         return Status{};
     }
 
@@ -208,6 +212,7 @@ private: HWND hwnd_ = nullptr;
     IDCompositionDevice* dcomp_dev_ = nullptr; IDCompositionTarget* dcomp_target_ = nullptr; IDCompositionVisual* dcomp_visual_ = nullptr;
     bool has_presented_ = false;
     std::array<WindowEvent, 64> staged_{}; std::size_t staged_count_ = 0;
+    Win32Utf16Decoder utf16_decoder_{};
 };
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -216,16 +221,29 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<const CREATESTRUCTW*>(lp)->lpCreateParams));
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+    static_assert(win32_vk::kEscape == VK_ESCAPE && win32_vk::kLeft == VK_LEFT &&
+                  win32_vk::kF1 == VK_F1 && win32_vk::kF16 == VK_F16 && win32_vk::kF24 == VK_F24);
     if (self && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)) {
         WindowEvent we{};
         we.kind = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? interface::InputKind::key_down : interface::InputKind::key_up;
-        we.modifiers = current_win32_mods(); we.key_code = static_cast<std::uint32_t>(wp); we.key_sym = static_cast<std::uint32_t>(wp);
+        we.modifiers = current_win32_mods();
+        we.key_code = static_cast<std::uint32_t>(wp);
+        we.key_sym = win32_vk_to_keysym(we.key_code, we.modifiers);
         if (we.kind == interface::InputKind::key_down) we.repeated = (lp & (static_cast<LPARAM>(1) << 30)) != 0;
         self->queue_from_wndproc(we);
-    } else if (self && msg == WM_CHAR && wp >= 0x20u && wp < 0x80u) {
-        WindowEvent we{}; we.kind = interface::InputKind::text; we.modifiers = current_win32_mods();
-        we.text[0] = static_cast<char>(wp); we.text_len = 1; self->queue_from_wndproc(we);
+    } else if (self && msg == WM_CHAR) {
+        char utf8[4]{};
+        const std::uint8_t n = self->utf16_decoder().feed(static_cast<std::uint32_t>(wp), utf8);
+        if (n > 0u) {
+            WindowEvent we{};
+            we.kind = interface::InputKind::text;
+            we.modifiers = current_win32_mods();
+            for (std::uint8_t i = 0u; i < n; ++i) we.text[i] = utf8[i];
+            we.text_len = n;
+            self->queue_from_wndproc(we);
+        }
     } else if (self && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)) {
+        if (msg == WM_KILLFOCUS) self->utf16_decoder().reset();
         WindowEvent we{}; we.kind = interface::InputKind::focus; we.focused = (msg == WM_SETFOCUS); self->queue_from_wndproc(we);
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
