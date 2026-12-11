@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -19,13 +20,22 @@
 namespace nexus::app::vault::fs {
 namespace {
 
+std::mutex& global_fault_hook_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+
 FaultHook& global_fault_hook() {
     static FaultHook hook;
     return hook;
 }
 
 Status maybe_fault(FsOp op, const std::string& path) {
-    const auto& hook = global_fault_hook();
+    FaultHook hook;
+    {
+        std::lock_guard<std::mutex> lk(global_fault_hook_mutex());
+        hook = global_fault_hook();
+    }
     if (hook) return hook(op, path);
     return Status::success();
 }
@@ -63,7 +73,10 @@ struct ScopedFd {
 
 } // namespace
 
-void set_fault_hook_for_test(FaultHook hook) { global_fault_hook() = std::move(hook); }
+void set_fault_hook_for_test(FaultHook hook) {
+    std::lock_guard<std::mutex> lk(global_fault_hook_mutex());
+    global_fault_hook() = std::move(hook);
+}
 
 Status ensure_private_dir(const std::string& path) {
     if (path.empty()) return Status::fail(ErrorCode::invalid_argument, "empty directory path");
