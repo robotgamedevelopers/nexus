@@ -480,6 +480,47 @@ int main(int argc, char** argv) {
     lock_across_processes();
     phase("refusals");
     refusals();
+#if !defined(_WIN32)
+    phase("terminal_basics");
+    {
+        Handle closed_h;
+        CHECK_REFUSED(resize_terminal(closed_h, 80, 24), Code::closed);
+        char c = 0;
+        std::size_t got = 99;
+        CHECK_REFUSED(read_terminal(closed_h, &c, 1, got), Code::closed);
+        CHECK(got == 0);
+
+        Handle ctl, term;
+        CHECK_OK(open_terminal(ctl, term, 80, 24));
+        CHECK_OK(resize_terminal(ctl, 100, 30));
+        CHECK_REFUSED(read_terminal(ctl, nullptr, 1, got), Code::invalid);
+        CHECK_REFUSED(read_terminal(ctl, &c, 0, got), Code::invalid);
+        CHECK_REFUSED(read_terminal(ctl, &c, 1, got), Code::busy);
+
+        SpawnOptions to;
+        to.argv = {self, "child", "fds"};
+        to.handles = {{0, term.get()}, {1, term.get()}, {2, term.get()}};
+        to.terminal = true;
+        Process tp;
+        CHECK_OK(Process::spawn(to, tp));
+        term.reset();
+        std::string seen;
+        char buf[64];
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (;;) {
+            Status rs = read_terminal(ctl, buf, sizeof buf, got);
+            if (rs.ok() && got == 0) break;
+            if (rs.ok()) seen.append(buf, got);
+            else if (rs.code != Code::busy) { CHECK_OK(rs); break; }
+            if (std::chrono::steady_clock::now() >= deadline) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ExitStatus tst;
+        CHECK_OK(tp.wait(tst));
+        CHECK(!tst.signaled && tst.code == 0);
+        CHECK(seen.find("0 1 2") != std::string::npos);
+    }
+#endif
     fs::remove_all("work");
     return check::finish("core_process_test");
 }

@@ -570,6 +570,9 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path;
+    if (size > static_cast<std::uint64_t>(std::numeric_limits<LONGLONG>::max())) {
+        return refuse(Code::too_long, 0, call + ": size exceeds file offset limit");
+    }
     std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,

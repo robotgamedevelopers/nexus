@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <limits>
 
 #include <dirent.h>
 #include <dlfcn.h>
@@ -270,11 +271,12 @@ Status preallocate_file_until(const std::string& path, std::uint64_t bytes, std:
     struct stat pre{};
     const bool existed = (::lstat(path.c_str(), &pre) == 0);
     if (existed && S_ISDIR(pre.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
-    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return from_errno(call);
+    int fd = open_eintr(path.c_str(), O_RDWR | O_CREAT | O_NONBLOCK | O_CLOEXEC, 0600);
+    if (fd < 0) return errno == ENXIO ? refuse(Code::invalid, ENXIO, call + ": not a regular file") : from_errno(call);
     Handle file(fd);
     struct stat st{};
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
+    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
     std::uint64_t cur = static_cast<std::uint64_t>(st.st_size);
     if (cur < bytes) {
         static constexpr char kZeros[16384]{};
@@ -340,9 +342,15 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path; if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
-    if (fd < 0) return from_errno(call);
+    if (size > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
+        return refuse(Code::too_long, 0, call + ": size exceeds file offset limit");
+    }
+    int fd = open_eintr(path.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return errno == ENXIO ? refuse(Code::invalid, ENXIO, call + ": not a regular file") : from_errno(call);
     Handle file(fd);
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
+    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
     if (::ftruncate(fd, static_cast<off_t>(size)) != 0) return from_errno(call + ": ftruncate");
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
     return sync_parent_dir(path, call, false);
@@ -408,7 +416,7 @@ bool has_open_path_under(const std::string& dir) {
     if (DIR* d = ::opendir("/proc/self/fd")) {
         const int dfd = ::dirfd(d);
         while (struct dirent* e = ::readdir(d)) {
-            if (std::atoi(e->d_name) == dfd) continue;
+            if (e->d_name[0] < '0' || e->d_name[0] > '9' || std::atoi(e->d_name) == dfd) continue;
             char lnk[4096]{}; ssize_t n = ::readlink((std::string("/proc/self/fd/") + e->d_name).c_str(), lnk, sizeof lnk - 1);
             if (n > 0 && match(std::string(lnk, static_cast<std::size_t>(n)))) { ::closedir(d); return true; }
         }
@@ -763,7 +771,8 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         for (std::size_t i = 0; i < targets.size(); ++i) while (::dup2(froms[i], targets[i]) < 0) if (errno != EINTR) child_fail(report_fd, errno);
         if (terminal && ::ioctl(0, TIOCSCTTY, 0) != 0) child_fail(report_fd, errno);
         for (int fd = 0; fd <= max_target; ++fd) if (std::find(targets.begin(), targets.end(), fd) == targets.end()) ::close(fd);
-        close_span(max_target + 1, report_fd - 1, open_max); close_span(report_fd + 1, INT_MAX, open_max);
+        close_span(max_target + 1, report_fd - 1, open_max);
+        if (report_fd < INT_MAX) close_span(report_fd + 1, INT_MAX, open_max);
         if (directory != nullptr && ::chdir(directory) != 0) child_fail(report_fd, errno);
 #if !defined(__APPLE__) && defined(RLIMIT_AS)
         if (lim_mem.set && ::setrlimit(RLIMIT_AS, &lim_mem.rl) != 0) child_fail(report_fd, errno);
@@ -1365,7 +1374,8 @@ Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, s
     if (Status s = resize_terminal(ctl, cols, rows); !s.ok()) {
         return s;
     }
-    if (::fcntl(m, F_SETFL, ::fcntl(m, F_GETFL) | O_NONBLOCK) != 0) {
+    const int fl = ::fcntl(m, F_GETFL);
+    if (fl < 0 || ::fcntl(m, F_SETFL, fl | O_NONBLOCK) != 0) {
         return from_errno("open_terminal: nonblocking");
     }
     controller = std::move(ctl);
@@ -1375,6 +1385,7 @@ Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, s
 }
 
 Status resize_terminal(const Handle& controller, std::uint16_t cols, std::uint16_t rows) {
+    if (!controller.valid()) return refuse(Code::closed, 0, "resize_terminal: closed");
     struct winsize ws {};
     ws.ws_col = cols;
     ws.ws_row = rows;
@@ -1389,8 +1400,12 @@ Status read_terminal(const Handle& controller, void* data, std::size_t capacity,
     if (!controller.valid()) {
         return refuse(Code::closed, 0, "read_terminal: closed");
     }
+    if (capacity == 0 || data == nullptr) {
+        return refuse(Code::invalid, 0, "read_terminal: invalid buffer");
+    }
+    const std::size_t cap = std::min<std::size_t>(capacity, 1u << 30);
     for (;;) {
-        const ssize_t n = ::read(static_cast<int>(controller.get()), data, capacity);
+        const ssize_t n = ::read(static_cast<int>(controller.get()), data, cap);
         if (n >= 0) {
             got = static_cast<std::size_t>(n);
             return Status{};
