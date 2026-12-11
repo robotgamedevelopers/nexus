@@ -15,6 +15,7 @@ A fault is planted in the walk's use of the code, and the trace then has a step 
   any-owner    an "owner/*" takes any owner (git_grant.repo_matches)
   other-alias  an AI with a list and no alias of its own for a host is routed on another AI's alias there
   fallback     a list that does not read is read without its bad field, as if it fell back to the rest
+  any-host     a connection naming a host the driver has no route for is taken by its first route, on trust
 
 The model's names map to the code's: hosts h1 and h2 are git-one.example and git-two.example, h3 git-three.example on
 no list; AIs a and b are ann and bob (ann's home is git-one.example:own/alpha, bob's on github.com); owners o1 and o2
@@ -53,7 +54,7 @@ STAR = "*"
 HOME = {"a": f"git@{HOSTS['h1']}:own/alpha.git", "b": "https://github.com/own/beta"}
 PATTERNS = [(o, n) for o in OWNERS for n in (*NAMES, STAR)]
 REPOS = [(o, n) for o in OWNERS for n in NAMES]
-FAULTS = ("any-repo", "any-owner", "other-alias", "fallback")
+FAULTS = ("any-repo", "any-owner", "other-alias", "fallback", "any-host")
 
 # The Claude driver's decision, one JSON line in and one out: {routes, asked} -> {ran: {host, alias, repository}} or
 # {refused: why}.
@@ -156,7 +157,11 @@ class World:
 
     def rpc(self, values, asked):
         try:
-            route, repository = git_grant.split_request(asked, git_grant.parse_routes(values))
+            routes = git_grant.parse_routes(values)
+            host, _, rest = asked[1:].partition("/")
+            if self.faulty == "any-host" and routes and host not in {route.host for route in routes}:
+                asked = f"@{routes[0].host}/{rest}"
+            route, repository = git_grant.split_request(asked, routes)
         except ValueError as error:
             return {"refused": str(error)}
         return {"ran": {"host": route.host, "alias": route.alias, "repository": repository}}
@@ -210,7 +215,7 @@ def walk(seed, steps, faulty):
                 theirs = claude.decide(values, asked)
                 if "ran" in mine and mine["ran"]["repository"] != f"{OWNERS[o]}/{NAMES[n]}":
                     raise AssertionError(f"the rpc grant asks for another repository than the one named: {mine}")
-                if "ran" in mine and mine["ran"]["host"] != host:
+                if "ran" in mine and mine["ran"]["host"] != host and faulty != "any-host":
                     raise AssertionError(f"the rpc grant reaches another host than the one named: {mine}")
                 rows.append({"op": "ask", "ai": a, "host": h, "repo": (o, n),
                              "rpc": abstract_outcome(mine), "claude": abstract_outcome(theirs)})

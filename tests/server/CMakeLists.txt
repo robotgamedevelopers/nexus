@@ -2135,7 +2135,7 @@ foreach(seed 1 2 3)
     tlc_test(tlc_git_routes_trace_seed_${seed} GitRoutesTrace GitRoutesTrace.cfg pass PYWALK
              PYSCRIPT tests/policy/git_routes_walk.py DATA GitRoutesTraceData SEED ${seed} STEPS 400)
 endforeach()
-foreach(fault any-repo any-owner other-alias fallback)
+foreach(fault any-repo any-owner other-alias fallback any-host)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_git_routes_trace_faulty_${name}_rejected GitRoutesTrace GitRoutesTrace.cfg invariant PROPERTY TraceMatches
              PYWALK PYSCRIPT tests/policy/git_routes_walk.py DATA GitRoutesTraceData SEED 1 STEPS 400 FAULTY ${fault})

@@ -1061,6 +1061,12 @@ in the launcher profile's `config.json`, with its ssh `user`, `port`, the `host_
 back on for such a host: an AI with no alias of its own there gets no git grant, and the server log says why
 (`docs/policy.md`, "Git hosts").
 
+Repositories beyond the home, on a listed host, are granted with `repos` beside `aliases`: under the AI's name, a list
+of `"owner/name"` and `"owner/*"` entries (`"owner/*"` is every repository of that owner, and no other owner's). The
+AI must also have its own alias for that host; the route then reaches exactly the listed repositories, and a list it
+does not read refuses the whole of `git_hosts` (`docs/policy.md`, "Git hosts"). Like every grant, it takes effect on
+the AI's next driver launch.
+
 
 ### Message bus ownership
 
