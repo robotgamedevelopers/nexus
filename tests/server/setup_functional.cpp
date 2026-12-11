@@ -817,6 +817,9 @@ int docs(const std::string& program, const std::string& page, const std::string&
         const auto indent = raw_line.find_first_not_of(' ');
         const std::string bare = indent == std::string::npos ? std::string() : raw_line.substr(indent);
         if (bare.rfind("```", 0) == 0) {
+            if (!pending.empty())
+                std::fprintf(stderr, "docs/setup.md: dangling continuation line `%s`\n", pending.c_str());
+            CHECK(pending.empty());
             pending.clear();
             if (!inBlock) {
                 inBlock = true;
@@ -827,11 +830,18 @@ int docs(const std::string& program, const std::string& page, const std::string&
             continue;
         }
         if (!fenced) continue;
-        if (indent == std::string::npos || (pending.empty() && bare[0] == '#')) continue;
-        std::string trimmed = bare;
+        if (indent == std::string::npos) {
+            if (!pending.empty())
+                std::fprintf(stderr, "docs/setup.md: blank line after continuation line `%s`\n", pending.c_str());
+            CHECK(pending.empty());
+            pending.clear();
+            continue;
+        }
+        if (pending.empty() && bare[0] == '#') continue;
+        const bool continued = !bare.empty() && bare.back() == '\\';
+        std::string trimmed = continued ? bare.substr(0, bare.size() - 1) : bare;
         while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
-        if (!trimmed.empty() && trimmed.back() == '\\') {
-            trimmed.pop_back();
+        if (continued) {
             pending += trimmed;
             pending.push_back(' ');
             continue;
