@@ -32,7 +32,7 @@ Check that the fresh Apple Silicon Mac has:
 
 ### 2. Build nexus v2
 
-On a fresh `$HOME` with an empty Cargo cache, either pre-fetch Rust crates (`cargo fetch --manifest-path app/starlark/rust/Cargo.toml`) or pass `-DNEXUS_STARLARK_CARGO_OFFLINE=OFF -DNEXUS_VIEWS_CARGO_OFFLINE=OFF` so offline builds do not fail resolving crates such as `allocative`:
+On a fresh `$HOME` with an empty Cargo cache, pass `-DNEXUS_STARLARK_CARGO_OFFLINE=OFF -DNEXUS_VIEWS_CARGO_OFFLINE=OFF` so offline builds do not fail resolving crates such as `allocative`:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_STARLARK_CARGO_OFFLINE=OFF -DNEXUS_VIEWS_CARGO_OFFLINE=OFF
