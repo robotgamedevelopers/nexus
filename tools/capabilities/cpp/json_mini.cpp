@@ -1,6 +1,9 @@
 #include "json_mini.h"
+#include "utf8_unicode.h"
 
 #include <cstdint>
+#include <utility>
+#include <vector>
 
 namespace nexus::capabilities::detail {
 
@@ -8,8 +11,41 @@ JsonValue::JsonValue() = default;
 JsonValue::JsonValue(const JsonValue&) = default;
 JsonValue::JsonValue(JsonValue&&) noexcept = default;
 JsonValue& JsonValue::operator=(const JsonValue&) = default;
-JsonValue& JsonValue::operator=(JsonValue&&) noexcept = default;
-JsonValue::~JsonValue() = default;
+JsonValue& JsonValue::operator=(JsonValue&& other) noexcept {
+    if (this != &other) {
+        JsonValue old(std::move(*this));
+        kind = other.kind;
+        bool_val = other.bool_val;
+        string_val = std::move(other.string_val);
+        array_val = std::move(other.array_val);
+        object_val = std::move(other.object_val);
+        other.kind = Kind::null_v;
+        other.bool_val = false;
+    }
+    return *this;
+}
+JsonValue::~JsonValue() {
+    if (array_val.empty() && object_val.empty()) {
+        return;
+    }
+    std::vector<JsonValue> work;
+    auto drain = [&](JsonValue& v) {
+        for (auto& elem : v.array_val) {
+            work.push_back(std::move(elem));
+        }
+        v.array_val.clear();
+        for (auto& mem : v.object_val) {
+            work.push_back(std::move(mem.value));
+        }
+        v.object_val.clear();
+    };
+    drain(*this);
+    while (!work.empty()) {
+        JsonValue cur = std::move(work.back());
+        work.pop_back();
+        drain(cur);
+    }
+}
 
 const JsonValue* JsonValue::find(std::string_view key) const {
     if (kind != Kind::object_v) {
@@ -17,6 +53,11 @@ const JsonValue* JsonValue::find(std::string_view key) const {
     }
     for (auto it = object_val.rbegin(); it != object_val.rend(); ++it) {
         if (it->key == key) {
+            return &it->value;
+        }
+    }
+    for (auto it = object_val.rbegin(); it != object_val.rend(); ++it) {
+        if (equal_fold(it->key, key)) {
             return &it->value;
         }
     }
@@ -45,31 +86,13 @@ bool hex_digit(char c, unsigned& val) {
     return false;
 }
 
-void append_utf8(std::uint32_t cp, std::string& out) {
-    if (cp <= 0x7Fu) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp <= 0x7FFu) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0xFFFFu) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-}
-
 class Parser {
 public:
     Parser(std::string_view text, std::size_t max_depth) : text_(text), max_depth_(max_depth) {}
 
     bool parse(JsonValue& out, std::string& err) {
         skip_ws();
-        if (!parse_value(out, 0, err)) {
+        if (!parse_iterative(out, err)) {
             return false;
         }
         skip_ws();
@@ -81,6 +104,12 @@ public:
     }
 
 private:
+    struct Frame {
+        bool is_object = false;
+        JsonValue value;
+        std::string key;
+    };
+
     std::string_view text_;
     std::size_t pos_ = 0;
     std::size_t max_depth_;
@@ -122,9 +151,18 @@ private:
             if (c == '"') {
                 return true;
             }
-            if (static_cast<unsigned char>(c) < 0x20u) {
+            const auto uc = static_cast<unsigned char>(c);
+            if (uc < 0x20u) {
                 err = "unescaped control character in JSON string";
                 return false;
+            }
+            if (uc >= 0x80u) {
+                --pos_;
+                std::uint32_t cp = 0;
+                bool valid = false;
+                decode_utf8_rune(text_, pos_, cp, valid);
+                append_utf8(cp, out);
+                continue;
             }
             if (c != '\\') {
                 out.push_back(c);
@@ -150,6 +188,7 @@ private:
                         return false;
                     }
                     if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
+                        const std::size_t saved_pos = pos_;
                         if (pos_ + 2 <= text_.size() && text_[pos_] == '\\' && text_[pos_ + 1] == 'u') {
                             pos_ += 2;
                             std::uint16_t u2 = 0;
@@ -162,6 +201,8 @@ private:
                                                 static_cast<std::uint32_t>(u2 - 0xDC00u));
                                 append_utf8(cp, out);
                             } else {
+                                // Lone high surrogate: rewind so the following \uXXXX is decoded as its own unit.
+                                pos_ = saved_pos;
                                 append_utf8(0xFFFDu, out);
                             }
                         } else {
@@ -230,7 +271,8 @@ private:
         return true;
     }
 
-    bool parse_value(JsonValue& out, std::size_t depth, std::string& err) {
+    bool parse_scalar_or_open(JsonValue& out, std::vector<Frame>& stack, std::string& err, bool& opened) {
+        opened = false;
         skip_ws();
         if (pos_ >= text_.size()) {
             err = "unexpected end of JSON";
@@ -241,89 +283,26 @@ private:
             out.kind = JsonValue::Kind::string_v;
             return parse_string(out.string_val, err);
         }
-        if (c == '{') {
-            if (depth >= max_depth_) {
+        if (c == '{' || c == '[') {
+            if (stack.size() >= max_depth_) {
                 err = "JSON nesting depth limit exceeded";
                 return false;
             }
+            const bool is_obj = (c == '{');
+            const char close_ch = is_obj ? '}' : ']';
             ++pos_;
-            out.kind = JsonValue::Kind::object_v;
-            out.object_val.clear();
             skip_ws();
-            if (pos_ < text_.size() && text_[pos_] == '}') {
+            if (pos_ < text_.size() && text_[pos_] == close_ch) {
                 ++pos_;
+                out.kind = is_obj ? JsonValue::Kind::object_v : JsonValue::Kind::array_v;
                 return true;
             }
-            while (true) {
-                skip_ws();
-                if (pos_ >= text_.size() || text_[pos_] != '"') {
-                    err = "expected object key string";
-                    return false;
-                }
-                JsonMember member;
-                if (!parse_string(member.key, err)) {
-                    return false;
-                }
-                skip_ws();
-                if (pos_ >= text_.size() || text_[pos_] != ':') {
-                    err = "expected ':' after object key";
-                    return false;
-                }
-                ++pos_;
-                if (!parse_value(member.value, depth + 1, err)) {
-                    return false;
-                }
-                out.object_val.push_back(std::move(member));
-                skip_ws();
-                if (pos_ >= text_.size()) {
-                    err = "unterminated JSON object";
-                    return false;
-                }
-                if (text_[pos_] == '}') {
-                    ++pos_;
-                    return true;
-                }
-                if (text_[pos_] != ',') {
-                    err = "expected ',' or '}' in JSON object";
-                    return false;
-                }
-                ++pos_;
-            }
-        }
-        if (c == '[') {
-            if (depth >= max_depth_) {
-                err = "JSON nesting depth limit exceeded";
-                return false;
-            }
-            ++pos_;
-            out.kind = JsonValue::Kind::array_v;
-            out.array_val.clear();
-            skip_ws();
-            if (pos_ < text_.size() && text_[pos_] == ']') {
-                ++pos_;
-                return true;
-            }
-            while (true) {
-                JsonValue elem;
-                if (!parse_value(elem, depth + 1, err)) {
-                    return false;
-                }
-                out.array_val.push_back(std::move(elem));
-                skip_ws();
-                if (pos_ >= text_.size()) {
-                    err = "unterminated JSON array";
-                    return false;
-                }
-                if (text_[pos_] == ']') {
-                    ++pos_;
-                    return true;
-                }
-                if (text_[pos_] != ',') {
-                    err = "expected ',' or ']' in JSON array";
-                    return false;
-                }
-                ++pos_;
-            }
+            Frame f;
+            f.is_object = is_obj;
+            f.value.kind = is_obj ? JsonValue::Kind::object_v : JsonValue::Kind::array_v;
+            stack.push_back(std::move(f));
+            opened = true;
+            return true;
         }
         if (text_.substr(pos_, 4) == "true") {
             pos_ += 4;
@@ -348,6 +327,71 @@ private:
         err = "unexpected token in JSON";
         return false;
     }
+
+    bool parse_iterative(JsonValue& out, std::string& err) {
+        std::vector<Frame> stack;
+        bool opened = false;
+        if (!parse_scalar_or_open(out, stack, err, opened)) {
+            return false;
+        }
+        while (!stack.empty()) {
+            Frame& top = stack.back();
+            if (top.is_object) {
+                skip_ws();
+                if (pos_ >= text_.size() || text_[pos_] != '"') {
+                    err = "expected object key string";
+                    return false;
+                }
+                if (!parse_string(top.key, err)) {
+                    return false;
+                }
+                skip_ws();
+                if (pos_ >= text_.size() || text_[pos_] != ':') {
+                    err = "expected ':' after object key";
+                    return false;
+                }
+                ++pos_;
+            }
+            JsonValue val;
+            if (!parse_scalar_or_open(val, stack, err, opened)) {
+                return false;
+            }
+            if (opened) {
+                continue;
+            }
+            while (true) {
+                Frame& cur = stack.back();
+                if (cur.is_object) {
+                    cur.value.object_val.push_back(JsonMember{std::move(cur.key), std::move(val)});
+                } else {
+                    cur.value.array_val.push_back(std::move(val));
+                }
+                skip_ws();
+                if (pos_ >= text_.size()) {
+                    err = cur.is_object ? "unterminated JSON object" : "unterminated JSON array";
+                    return false;
+                }
+                const char close_ch = cur.is_object ? '}' : ']';
+                if (text_[pos_] == ',') {
+                    ++pos_;
+                    break;
+                }
+                if (text_[pos_] != close_ch) {
+                    err = cur.is_object ? "expected ',' or '}' in JSON object"
+                                        : "expected ',' or ']' in JSON array";
+                    return false;
+                }
+                ++pos_;
+                val = std::move(cur.value);
+                stack.pop_back();
+                if (stack.empty()) {
+                    out = std::move(val);
+                    return true;
+                }
+            }
+        }
+        return true;
+    }
 };
 
 }  // namespace
@@ -362,24 +406,45 @@ std::string json_quote(std::string_view s) {
     std::string out;
     out.reserve(s.size() + 2);
     out.push_back('"');
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20u) {
-                    out += "\\u00";
-                    out.push_back(kHex[(c >> 4) & 0x0Fu]);
-                    out.push_back(kHex[c & 0x0Fu]);
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-                break;
+    std::size_t pos = 0;
+    while (pos < s.size()) {
+        std::uint32_t cp = 0;
+        bool valid = false;
+        decode_utf8_rune(s, pos, cp, valid);
+        if (!valid) {
+            out += "\\ufffd";
+            continue;
+        }
+        if (cp == 0x2028u) {
+            out += "\\u2028";
+            continue;
+        }
+        if (cp == 0x2029u) {
+            out += "\\u2029";
+            continue;
+        }
+        if (cp < 0x80u) {
+            const unsigned char c = static_cast<unsigned char>(cp);
+            switch (c) {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (c < 0x20u) {
+                        out += "\\u00";
+                        out.push_back(kHex[(c >> 4) & 0x0Fu]);
+                        out.push_back(kHex[c & 0x0Fu]);
+                    } else {
+                        out.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        } else {
+            append_utf8(cp, out);
         }
     }
     out.push_back('"');

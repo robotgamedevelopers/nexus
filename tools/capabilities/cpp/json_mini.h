@@ -34,7 +34,7 @@ struct JsonMember {
     JsonValue value;
 };
 
-bool parse_json(std::string_view text, JsonValue& out, std::string& err, std::size_t max_depth = 128);
+bool parse_json(std::string_view text, JsonValue& out, std::string& err, std::size_t max_depth = 10000);
 std::string json_quote(std::string_view s);
 
 }  // namespace nexus::capabilities::detail

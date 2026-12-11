@@ -1,5 +1,6 @@
 #include "capabilities.h"
 #include "json_mini.h"
+#include "utf8_unicode.h"
 
 namespace nexus::capabilities {
 
@@ -11,22 +12,6 @@ bool is_ascii_alpha(char c) {
 
 bool is_ascii_digit(char c) {
     return c >= '0' && c <= '9';
-}
-
-std::string join_path(std::string_view dir, std::string_view name) {
-    if (dir.empty()) {
-        return std::string(name);
-    }
-    while (dir.size() > 1 && dir.back() == '/') {
-        dir.remove_suffix(1);
-    }
-    if (dir == "/") {
-        return "/" + std::string(name);
-    }
-    std::string out(dir);
-    out.push_back('/');
-    out.append(name);
-    return out;
 }
 
 }  // namespace
@@ -58,7 +43,7 @@ ReadRegistryResult read_registry(std::string_view server_dir) {
         res.error = "CONFIG REFUSED: nova-registry.json in the server directory must be this login's, writable by no one else: invalid path containing NUL byte";
         return res;
     }
-    std::string path = join_path(server_dir, "nova-registry.json");
+    std::string path = detail::filepath_join(server_dir, "nova-registry.json");
     ReadOwnedResult owned = read_owned(path, 64u << 10);
     if (!owned.ok) {
         if (owned.not_found) {
@@ -78,19 +63,26 @@ ReadRegistryResult read_registry(std::string_view server_dir) {
         return res;
     }
     if (doc.kind == detail::JsonValue::Kind::object_v) {
-        if (const auto* dsn = doc.find("dsn")) {
-            if (dsn->kind != detail::JsonValue::Kind::string_v) {
-                res.error = bad_shape;
-                return res;
+        for (const auto& m : doc.object_val) {
+            if (detail::equal_fold(m.key, "dsn")) {
+                if (m.value.kind == detail::JsonValue::Kind::null_v) {
+                    continue;
+                }
+                if (m.value.kind != detail::JsonValue::Kind::string_v) {
+                    res.error = bad_shape;
+                    return res;
+                }
+                res.registry.dsn = m.value.string_val;
+            } else if (detail::equal_fold(m.key, "passwordSecret")) {
+                if (m.value.kind == detail::JsonValue::Kind::null_v) {
+                    continue;
+                }
+                if (m.value.kind != detail::JsonValue::Kind::string_v) {
+                    res.error = bad_shape;
+                    return res;
+                }
+                res.registry.password_secret = m.value.string_val;
             }
-            res.registry.dsn = dsn->string_val;
-        }
-        if (const auto* secret = doc.find("passwordSecret")) {
-            if (secret->kind != detail::JsonValue::Kind::string_v) {
-                res.error = bad_shape;
-                return res;
-            }
-            res.registry.password_secret = secret->string_val;
         }
     } else if (doc.kind != detail::JsonValue::Kind::null_v) {
         res.error = bad_shape;

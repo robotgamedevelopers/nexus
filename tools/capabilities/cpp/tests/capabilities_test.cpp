@@ -476,6 +476,79 @@ void test_registry() {
     }
 }
 
+void test_cold_review_fixes() {
+    using namespace nexus::capabilities;
+    using nexus::capabilities::detail::JsonValue;
+
+    // 1. Registry: case-insensitive field lookup, null values, and deep nesting (10,000).
+    {
+        TempDir dir;
+        dir.write_file("nova-registry.json", R"({"DSN":"postgres://upper@h/db","PASSWORDSECRET":"UP_SEC"})", 0600);
+        auto res = read_registry(dir.path());
+        CHECK(res.ok && res.registry.dsn == "postgres://upper@h/db" && res.registry.password_secret == "UP_SEC",
+              "case-insensitive DSN/PASSWORDSECRET accepted");
+    }
+    {
+        TempDir dir;
+        dir.write_file("nova-registry.json", R"({"dsn":null,"passwordSecret":null})", 0600);
+        auto res = read_registry(dir.path());
+        auto def = default_registry();
+        CHECK(res.ok && res.registry.dsn == def.dsn && res.registry.password_secret == def.password_secret,
+              "null fields keep default registry");
+    }
+    {
+        JsonValue v;
+        std::string err;
+        std::string d10000(10000, '[');
+        d10000.push_back('1');
+        d10000.append(10000, ']');
+        CHECK(detail::parse_json(d10000, v, err), "depth 10000 accepted: " + err);
+        std::string d10001(10001, '[');
+        d10001.push_back('1');
+        d10001.append(10001, ']');
+        CHECK(!detail::parse_json(d10001, v, err), "depth 10001 refused");
+    }
+
+    // 2. Lone high surrogate emits U+FFFD without eating next character.
+    {
+        JsonValue v;
+        std::string err;
+        CHECK(detail::parse_json(R"("\uD800\u0041")", v, err) && v.kind == JsonValue::Kind::string_v,
+              "lone high surrogate + A parsed");
+        CHECK(v.string_val == "\xEF\xBF\xBD" "A", "lone high surrogate did not eat A");
+
+        CHECK(detail::parse_json(R"("\uD800\uD800\uDC00")", v, err) && v.kind == JsonValue::Kind::string_v,
+              "lone high surrogate + valid pair parsed");
+        CHECK(v.string_val == "\xEF\xBF\xBD\xF0\x90\x80\x80",
+              "lone high surrogate followed by valid surrogate pair");
+    }
+
+    // 3. NBSP / Unicode IsSpace rows do not deny grants.
+    {
+        TempDir dir;
+        dir.write_file("tool-grants", "# header\n\xC2\xA0\nemma\xC2\xA0" "bus.send\xE2\x80\x83\n", 0600);
+        CHECK(granted(dir.path(), "emma", "bus.send"), "NBSP row and separator match Go unicode.IsSpace");
+    }
+
+    // 4. Refusal matches Go filepath.Clean and %q UTF-8/non-print quoting.
+    {
+        std::string r = refusal("./sub/../clean/", "u\xC2\x80", "cap\xFF");
+        CHECK(r.find("clean/tool-grants") != std::string::npos, "filepath.Clean applied: " + r);
+        CHECK(r.find("\"u\\u0080 cap\\xff\"") != std::string::npos, "Go %q rune/invalid-byte quoting: " + r);
+    }
+
+    // 5. Hints split on Unicode IsSpace and never emit invalid UTF-8.
+    {
+        std::string h1 = nexus_hints("next: nova-fleet a\xC2\xA0" "b\n");
+        CHECK(h1 == "next: nexus_fleet {\"action\":\"a\",\"args\":[\"b\"]}\n", "NBSP split in hints: " + h1);
+        std::string h2 = nexus_hints("next: nova-sprint ok\xFF" "tail\n");
+        CHECK(h2 == "next: nexus_sprint {\"action\":\"ok\\ufffdtail\"}\n", "invalid UTF-8 sanitized in hints: " + h2);
+        std::string h3 = nexus_hints("next: nova-sprint x\xE2\x80\xA8y\n");
+        CHECK(h3 == "next: nexus_sprint {\"action\":\"x\",\"args\":[\"y\"]}\n", "U+2028 splits in hints: " + h3);
+        CHECK(detail::json_quote("x\xE2\x80\xA8y") == "\"x\\u2028y\"", "U+2028 escaped in json_quote");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -487,6 +560,7 @@ int main(int argc, char** argv) {
     test_granted();
     test_read_owned();
     test_registry();
+    test_cold_review_fixes();
 
     if (g_failures != 0) {
         std::cerr << "capabilities_test: " << g_failures << " failure(s)\n";

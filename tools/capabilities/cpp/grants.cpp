@@ -1,4 +1,5 @@
 #include "capabilities.h"
+#include "utf8_unicode.h"
 
 #include <cerrno>
 #include <cstring>
@@ -31,63 +32,58 @@ bool is_ascii_alnum(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
-bool is_ascii_ws(char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
-}
-
-std::string_view trim_ascii_ws(std::string_view s) {
-    std::size_t start = 0;
-    while (start < s.size() && is_ascii_ws(s[start])) {
-        ++start;
-    }
-    std::size_t end = s.size();
-    while (end > start && is_ascii_ws(s[end - 1])) {
-        --end;
-    }
-    return s.substr(start, end - start);
-}
-
-std::string join_path(std::string_view dir, std::string_view name) {
-    if (dir.empty()) {
-        return std::string(name);
-    }
-    while (dir.size() > 1 && dir.back() == '/') {
-        dir.remove_suffix(1);
-    }
-    if (dir == "/") {
-        return "/" + std::string(name);
-    }
-    std::string out(dir);
-    out.push_back('/');
-    out.append(name);
-    return out;
-}
-
-std::string go_quote_string(std::string_view s) {
+void append_hex(std::uint32_t v, int digits, std::string& out) {
     static const char kHex[] = "0123456789abcdef";
+    for (int shift = (digits - 1) * 4; shift >= 0; shift -= 4) {
+        out.push_back(kHex[(v >> static_cast<unsigned>(shift)) & 0x0Fu]);
+    }
+}
+
+// Exact match with Go fmt.Sprintf("%q", s) (strconv.Quote).
+std::string go_quote_string(std::string_view s) {
     std::string out;
     out.reserve(s.size() + 2);
     out.push_back('"');
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\a': out += "\\a"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\v': out += "\\v"; break;
-            default:
-                if (c < 0x20u || c == 0x7Fu) {
-                    out += "\\x";
-                    out.push_back(kHex[(c >> 4) & 0x0Fu]);
-                    out.push_back(kHex[c & 0x0Fu]);
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-                break;
+    std::size_t pos = 0;
+    while (pos < s.size()) {
+        const std::size_t start = pos;
+        std::uint32_t cp = 0;
+        bool valid = false;
+        detail::decode_utf8_rune(s, pos, cp, valid);
+        if (!valid) {
+            out += "\\x";
+            append_hex(static_cast<unsigned char>(s[start]), 2, out);
+            continue;
+        }
+        if (cp < 0x80u) {
+            const unsigned char c = static_cast<unsigned char>(cp);
+            switch (c) {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\a': out += "\\a"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                case '\v': out += "\\v"; break;
+                default:
+                    if (c < 0x20u || c == 0x7Fu) {
+                        out += "\\x";
+                        append_hex(c, 2, out);
+                    } else {
+                        out.push_back(static_cast<char>(c));
+                    }
+                    break;
+            }
+        } else if (detail::is_go_print_non_ascii(cp)) {
+            out.append(s.substr(start, pos - start));
+        } else if (cp <= 0xFFFFu) {
+            out += "\\u";
+            append_hex(cp, 4, out);
+        } else {
+            out += "\\U";
+            append_hex(cp, 8, out);
         }
     }
     out.push_back('"');
@@ -145,7 +141,7 @@ bool granted(std::string_view dir, std::string_view principal, std::string_view 
     if (dir.find('\0') != std::string_view::npos) {
         return false;
     }
-    std::string path = join_path(dir, "tool-grants");
+    std::string path = detail::filepath_join(dir, "tool-grants");
     UniqueFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK));
     if (fd.get() < 0) {
         return false;
@@ -171,22 +167,9 @@ bool granted(std::string_view dir, std::string_view principal, std::string_view 
         std::string_view line = (nl == std::string::npos)
                                     ? std::string_view(raw).substr(pos)
                                     : std::string_view(raw).substr(pos, nl - pos);
-        std::string_view row = trim_ascii_ws(line);
+        std::string_view row = detail::trim_unicode_space(line);
         if (!row.empty() && row[0] != '#') {
-            std::vector<std::string_view> fields;
-            std::size_t i = 0;
-            while (i < row.size()) {
-                while (i < row.size() && is_ascii_ws(row[i])) {
-                    ++i;
-                }
-                std::size_t start = i;
-                while (i < row.size() && !is_ascii_ws(row[i])) {
-                    ++i;
-                }
-                if (i > start) {
-                    fields.push_back(row.substr(start, i - start));
-                }
-            }
+            std::vector<std::string_view> fields = detail::split_unicode_fields(row);
             if (fields.size() != 2 || !is_grant_identifier(fields[0]) || !is_grant_identifier(fields[1])) {
                 return false;
             }
@@ -251,7 +234,7 @@ std::string refusal(std::string_view dir, std::string_view principal, std::strin
     std::string line = principal.empty()
                            ? ("<your AI name> " + std::string(capability))
                            : (std::string(principal) + " " + std::string(capability));
-    std::string grants_path = join_path(dir, "tool-grants");
+    std::string grants_path = detail::filepath_join(dir, "tool-grants");
     std::string how = "adding the line " + go_quote_string(line) + " to " + grants_path;
     return "requires the " + std::string(capability) + " capability, which " + who + " does not hold; " +
            way_out(how, capability);

@@ -1,15 +1,12 @@
 #include "capabilities.h"
 #include "json_mini.h"
+#include "utf8_unicode.h"
 
 #include <vector>
 
 namespace nexus::capabilities {
 
 namespace {
-
-bool is_ascii_ws(char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
-}
 
 bool starts_with(std::string_view s, std::string_view prefix) {
     return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
@@ -90,20 +87,7 @@ bool hint_call(std::string_view family, std::string_view rest, std::string& out)
     if (rest.find_first_of("|;&$`'\"\\") != std::string_view::npos) {
         return false;
     }
-    std::vector<std::string_view> words;
-    std::size_t i = 0;
-    while (i < rest.size()) {
-        while (i < rest.size() && is_ascii_ws(rest[i])) {
-            ++i;
-        }
-        std::size_t start = i;
-        while (i < rest.size() && !is_ascii_ws(rest[i])) {
-            ++i;
-        }
-        if (i > start) {
-            words.push_back(rest.substr(start, i - start));
-        }
-    }
+    std::vector<std::string_view> words = detail::split_unicode_fields(rest);
 
     std::vector<std::string_view> kept;
     for (std::size_t k = 0; k < words.size(); ++k) {
