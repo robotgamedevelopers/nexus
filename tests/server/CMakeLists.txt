@@ -2221,6 +2221,16 @@ target_compile_options(ai_user_test PRIVATE ${warnings})
 target_compile_definitions(ai_user_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME server_unit_ai_user COMMAND ai_user_test)
 set_tests_properties(server_unit_ai_user PROPERTIES LABELS unit TIMEOUT 30)
+# The switch-over's folder walk (src/server/ai_tree.h) on real files in the test's own directory, as the person: links
+# never followed (one planted mid-walk too), files with two names, pipes and others' objects left alone, ACLs set and
+# taken off by descriptor (functional: real files). macOS only: the walk's ACLs are macOS's.
+if(APPLE)
+    add_executable(ai_tree_test ai_tree_test.cpp)
+    target_link_libraries(ai_tree_test PRIVATE nexus_ai_tree)
+    target_compile_options(ai_tree_test PRIVATE ${warnings})
+    add_test(NAME server_functional_ai_tree COMMAND ai_tree_test)
+    set_tests_properties(server_functional_ai_tree PROPERTIES LABELS functional TIMEOUT 30)
+endif()
 # The bench test (docs/ai-users.md, "Tests"): the launcher run by real sudo as a real AI user, on a machine where that
 # user exists and the person's own sudo may start programs as it (mini-m5: stella). Configured only with
 # -DNEXUS_AI_USER_BENCH=<user>; labelled bench, never in a CI tier (no runner may make users), and a run where the user

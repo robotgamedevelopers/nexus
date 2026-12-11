@@ -6,10 +6,12 @@
 \* The switch-over (`nexus-server ai-user switch` and `back`). The AI's folders have an owner (the person or the AI's
 \* user) and may carry the person's ACL (full control, inherited). The AI runs as runsAs (ais.json's "unix_user"); a
 \* driver, once started, runs as the user it was started as (driverAs) until it ends; a turn runs in that driver. A
-\* switch is refused while a sign-in waits or the AI is at work, then runs its plan's commands in order: the person's
-\* ACL, then the owner, then ais.json, then the idle driver retired. Back is ais.json first, the driver retired, then
-\* the owner and the ACL taken off. The rules: the person never loses the AI's folders (PersonKeeps), and a turn can
-\* always write the AI's folders (TurnCanWrite).
+\* switch or back is refused while a sign-in waits or the AI is at work. Both begin by holding the AI in the server
+\* (held: its idle driver retired with its whole tree, no driver started while held; refused, nothing changed, if a
+\* turn began meanwhile); then the folders are walked (a switch: the person's ACL, then the owner; back: every process
+\* of the user ended, then the owner, then the ACL off); then ais.json; then the AI is let go. The rules: the person
+\* never loses the AI's folders (PersonKeeps), a turn can always write the AI's folders (TurnCanWrite), and nothing of
+\* the AI runs while root walks its folders (NoDriverDuringWalk: a driver could swap a name for a link under the walk).
 \*
 \* The login a launch hands over (spawnAsUser, launchMain). The provider accepts one token, live; a harness that renews
 \* it makes live the next one, and a token used after that is spent (the account's login ended under it: the rule
@@ -22,50 +24,52 @@
 \* live token is always held somewhere (LiveKept).
 \*
 \* Fault, for the reversed witnesses: "chown_first" (the owner before the ACL), "no_busy_check" (a switch or back
-\* while a turn runs), "always_take" (the server's copy always written over the file), "back_chown_first" (back takes
-\* the folders before it retires the driver).
+\* while a turn runs), "always_take" (the server's copy always written over the file), "no_hold" (the walk begun with
+\* the AI neither held nor its driver ended).
 EXTENDS Naturals, TLC
 
 CONSTANTS Fault, MaxToken
 
-VARIABLES runsAs, owner, acl, driverAs, busy, signin, step,
+VARIABLES runsAs, owner, acl, driverAs, busy, signin, step, held,
           live, store, file, seeded, holders, spent
 
-switchVars == <<runsAs, owner, acl, driverAs, busy, signin, step>>
+switchVars == <<runsAs, owner, acl, driverAs, busy, signin, step, held>>
 loginVars == <<live, store, file, seeded, holders, spent>>
 vars == <<switchVars, loginVars>>
 
-Steps == {"idle", "acl", "chown", "apply", "retire", "back_retire", "back_chown", "back_acl"}
+Steps == {"idle", "hold", "acl", "chown", "apply", "release", "back_hold", "back_chown", "back_acl", "back_apply"}
 
 TypeOK ==
     /\ runsAs \in {"person", "user"} /\ owner \in {"person", "user"} /\ acl \in BOOLEAN
     /\ driverAs \in {"none", "person", "user"} /\ busy \in BOOLEAN /\ signin \in BOOLEAN /\ step \in Steps
+    /\ held \in BOOLEAN
     /\ live \in 1..MaxToken /\ store \in 0..MaxToken /\ file \in 0..MaxToken /\ seeded \in 0..MaxToken
     /\ holders \in 0..2 /\ spent \in BOOLEAN
 
 Init ==
     /\ runsAs = "person" /\ owner = "person" /\ acl = FALSE /\ driverAs = "none" /\ busy = FALSE
-    /\ signin = FALSE /\ step = "idle"
+    /\ signin = FALSE /\ step = "idle" /\ held = FALSE
     /\ live = 1 /\ store = 1 /\ file = 0 /\ seeded = 0 /\ holders = 0 /\ spent = FALSE
 
 \* ---- The AI's work ----
 
-\* A turn: in the driver that runs, else in one started as the AI runs now.
+\* A turn: in the driver that runs, else in one started as the AI runs now (none is started while the AI is held).
 StartTurn ==
     /\ ~busy
+    /\ driverAs = "none" => ~held
     /\ busy' = TRUE
     /\ driverAs' = IF driverAs = "none" THEN runsAs ELSE driverAs
-    /\ UNCHANGED <<runsAs, owner, acl, signin, step, loginVars>>
+    /\ UNCHANGED <<runsAs, owner, acl, signin, step, held, loginVars>>
 
-EndTurn == busy /\ busy' = FALSE /\ UNCHANGED <<runsAs, owner, acl, driverAs, signin, step, loginVars>>
+EndTurn == busy /\ busy' = FALSE /\ UNCHANGED <<runsAs, owner, acl, driverAs, signin, step, held, loginVars>>
 
 \* An idle driver ends of itself.
 DriverExit ==
     /\ ~busy /\ driverAs # "none" /\ driverAs' = "none"
-    /\ UNCHANGED <<runsAs, owner, acl, busy, signin, step, loginVars>>
+    /\ UNCHANGED <<runsAs, owner, acl, busy, signin, step, held, loginVars>>
 
-SignInBegin == ~signin /\ signin' = TRUE /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, step, loginVars>>
-SignInEnd == signin /\ signin' = FALSE /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, step, loginVars>>
+SignInBegin == ~signin /\ signin' = TRUE /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, step, held, loginVars>>
+SignInEnd == signin /\ signin' = FALSE /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, step, held, loginVars>>
 
 \* ---- The switch-over (planSwitch, planBack, aiUserCommand) ----
 
@@ -73,56 +77,57 @@ Quiet == Fault = "no_busy_check" \/ (~busy /\ ~signin)
 
 Switch ==
     /\ step = "idle" /\ runsAs = "person" /\ Quiet
-    /\ step' = IF Fault = "chown_first" THEN "chown" ELSE "acl"
-    /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, loginVars>>
+    /\ step' = "hold"
+    /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, held, loginVars>>
+
+Back ==
+    /\ step = "idle" /\ runsAs = "user" /\ Quiet
+    /\ step' = "back_hold"
+    /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, held, loginVars>>
+
+\* The hold (Drivers::holdAI, then the command waits for `left` to be empty; back also ends the user's processes):
+\* refused while a turn runs (it began after the plan), and then nothing changed; else the AI held and its idle driver
+\* ended. The faulty hold holds nothing and ends nothing.
+Hold ==
+    /\ step \in {"hold", "back_hold"}
+    /\ IF busy /\ Fault # "no_hold"
+       THEN step' = "idle" /\ UNCHANGED <<driverAs, held>>
+       ELSE /\ held' = (Fault # "no_hold")
+            /\ driverAs' = IF Fault = "no_hold" THEN driverAs ELSE "none"
+            /\ step' = IF step = "back_hold" THEN "back_chown"
+                       ELSE IF Fault = "chown_first" THEN "chown" ELSE "acl"
+    /\ UNCHANGED <<runsAs, owner, acl, busy, signin, loginVars>>
 
 GrantAcl ==
     /\ step = "acl" /\ acl' = TRUE
     /\ step' = IF Fault = "chown_first" THEN "apply" ELSE "chown"
-    /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, loginVars>>
+    /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, held, loginVars>>
 
 Chown ==
     /\ step = "chown" /\ owner' = "user"
     /\ step' = IF Fault = "chown_first" THEN "acl" ELSE "apply"
-    /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, loginVars>>
+    /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, held, loginVars>>
 
 Apply ==
-    /\ step = "apply" /\ runsAs' = "user" /\ step' = "retire"
-    /\ UNCHANGED <<owner, acl, driverAs, busy, signin, loginVars>>
-
-\* The idle drivers retired (Drivers::retireAI): refused while a turn runs, when the command says so and stops.
-Retire ==
-    /\ step = "retire"
-    /\ IF busy THEN UNCHANGED driverAs ELSE driverAs' = "none"
-    /\ step' = "idle"
-    /\ UNCHANGED <<runsAs, owner, acl, busy, signin, loginVars>>
-
-Back ==
-    /\ step = "idle" /\ runsAs = "user" /\ Quiet
-    /\ runsAs' = "person"
-    /\ step' = IF Fault = "back_chown_first" THEN "back_chown" ELSE "back_retire"
-    /\ UNCHANGED <<owner, acl, driverAs, busy, signin, loginVars>>
-
-\* Back's retire: the folders are taken only once no driver runs as the user (a turn that started in the moment
-\* before keeps them: the command stops and says so; it is modelled as waiting for the turn).
-BackRetire ==
-    /\ step = "back_retire" /\ ~busy
-    /\ driverAs' = "none" /\ step' = "back_chown"
-    /\ UNCHANGED <<runsAs, owner, acl, busy, signin, loginVars>>
+    /\ step = "apply" /\ runsAs' = "user" /\ step' = "release"
+    /\ UNCHANGED <<owner, acl, driverAs, busy, signin, held, loginVars>>
 
 BackChown ==
     /\ step = "back_chown" /\ owner' = "person" /\ step' = "back_acl"
-    /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, loginVars>>
+    /\ UNCHANGED <<runsAs, acl, driverAs, busy, signin, held, loginVars>>
 
 BackAcl ==
-    /\ step = "back_acl" /\ acl' = FALSE
-    /\ step' = IF Fault = "back_chown_first" THEN "back_retire" ELSE "idle"
-    /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, loginVars>>
+    /\ step = "back_acl" /\ acl' = FALSE /\ step' = "back_apply"
+    /\ UNCHANGED <<runsAs, owner, driverAs, busy, signin, held, loginVars>>
 
-BackRetireLate ==   \* the faulty order's retire, after the folders went
-    /\ Fault = "back_chown_first" /\ step = "back_retire" /\ ~busy
-    /\ driverAs' = "none" /\ step' = "idle"
-    /\ UNCHANGED <<runsAs, owner, acl, busy, signin, loginVars>>
+BackApply ==
+    /\ step = "back_apply" /\ runsAs' = "person" /\ step' = "release"
+    /\ UNCHANGED <<owner, acl, driverAs, busy, signin, held, loginVars>>
+
+\* Let go (Drivers::releaseAI): its next turn starts a driver as it runs now.
+Release ==
+    /\ step = "release" /\ held' = FALSE /\ step' = "idle"
+    /\ UNCHANGED <<runsAs, owner, acl, driverAs, busy, signin, loginVars>>
 
 \* ---- The login a launch hands over (seedDecision, launchMain, serveChannel) ----
 
@@ -173,7 +178,7 @@ SignIn ==
 
 Next ==
     \/ StartTurn \/ EndTurn \/ DriverExit \/ SignInBegin \/ SignInEnd
-    \/ Switch \/ GrantAcl \/ Chown \/ Apply \/ Retire \/ Back \/ BackRetire \/ BackChown \/ BackAcl \/ BackRetireLate
+    \/ Switch \/ Back \/ Hold \/ GrantAcl \/ Chown \/ Apply \/ BackChown \/ BackAcl \/ BackApply \/ Release
     \/ Launch \/ Join \/ Use \/ Renew \/ SendBack \/ Leave \/ Crash \/ SignIn
 
 Spec == Init /\ [][Next]_vars
@@ -191,6 +196,9 @@ NeverSpent == ~spent
 
 \* The live token is always somewhere nexus can hand it over from.
 LiveKept == live = store \/ live = file
+
+\* Nothing of the AI runs while its folders are walked.
+NoDriverDuringWalk == step \in {"acl", "chown", "back_chown", "back_acl"} => driverAs = "none"
 
 \* A switch or back begins only with no turn running and no sign-in waiting.
 SwitchOnlyQuiet == [][(step = "idle" /\ step' # "idle") => (~busy /\ ~signin)]_vars

@@ -5,9 +5,10 @@
 //   ai_user_walk <seed> <steps> <out.tla> [--faulty-chown-first | --faulty-always-take]
 //
 // The switch-over is planSwitch and planBack, refused or not as the code decides against the walk's AI (busy, a
-// sign-in waiting), and each accepted plan's stages run one by one in the code's order: each Run command is read for
-// what it does (chmod +a: the person's ACL; chown: the owner; chmod -N: the ACLs off), Apply sets ais.json, Retire
-// ends the idle driver (refused while a turn runs). The login is seedDecision at a launch and takeAway at the last
+// sign-in waiting), and each accepted plan's stages run one by one in the code's order: Hold holds the AI and ends its
+// idle driver (refused, nothing changed, when a turn began meanwhile, as Drivers::holdAI is), each Run command is read
+// for its walk (ai-tree give: the person's ACL, then the owner; take: the owner, then the ACLs off), Apply sets
+// ais.json, Release lets the AI go; no driver starts while it is held. The login is seedDecision at a launch and takeAway at the last
 // launch's leave, over tokens the walk's provider hands out.
 //
 // The faults, for the tests that show the check can fail:
@@ -56,7 +57,7 @@ struct Walk {
     accounts::Registry registry;
     // The switch-over.
     std::string owner = "person", driverAs = "none", step = "idle";
-    bool acl = false, busy = false, signin = false;
+    bool acl = false, busy = false, signin = false, held = false;
     std::vector<aiuser::SwitchPlan::Stage> stages;
     std::size_t next = 0;
     bool backing = false;
@@ -87,7 +88,7 @@ struct Walk {
         std::ostringstream r;
         r << "[op |-> " << q(op) << ", runsAs |-> " << q(runsAs()) << ", owner |-> " << q(owner) << ", acl |-> "
           << tf(acl) << ", driverAs |-> " << q(driverAs) << ", busy |-> " << tf(busy) << ", signin |-> " << tf(signin)
-          << ", step |-> " << q(step) << ", live |-> " << live << ", store |-> " << store << ", file |-> " << file
+          << ", step |-> " << q(step) << ", held |-> " << tf(held) << ", live |-> " << live << ", store |-> " << store << ", file |-> " << file
           << ", seeded |-> " << seeded << ", holders |-> " << holders << ", spent |-> " << tf(spent) << "]";
         trace.push_back(r.str());
     }
@@ -99,35 +100,22 @@ struct Walk {
         return b;
     }
 
-    // The model's name for the stage about to run.
-    std::string stepOf(const aiuser::SwitchPlan::Stage& s) const {
+    // The step the model is at before stages[next] runs (step "idle" once none is left).
+    std::string stepBefore() const {
         using K = aiuser::SwitchPlan::Stage::Kind;
-        if (s.kind == K::Apply) return backing ? "apply_back" : "apply";
-        if (s.kind == K::Retire) return backing ? "back_retire" : "retire";
-        // Ending the user's processes and others' mode bits: no step of the model's.
-        if (s.kind == K::EndUser) return "others";
-        auto has = [&](const char* w) { return std::find(s.argv.begin(), s.argv.end(), w) != s.argv.end(); };
-        if (has("o-rwx")) return "others";
-        if (has("/usr/sbin/chown")) return backing ? "back_chown" : "chown";
-        if (has("-N")) return "back_acl";
-        return "acl";
+        for (std::size_t k = next; k < stages.size(); ++k) {
+            const aiuser::SwitchPlan::Stage& s = stages[k];
+            if (s.kind == K::Hold) return backing ? "back_hold" : "hold";
+            if (s.kind == K::Apply) return backing ? "back_apply" : "apply";
+            if (s.kind == K::Release) return "release";
+            if (s.kind == K::Run && walkOf(s) == "give") return fault == Fault::ChownFirst ? "chown" : "acl";
+            if (s.kind == K::Run && walkOf(s) == "take") return "back_chown";
+        }
+        return "idle";
     }
-
-    void setStep() {
-        if (next >= stages.size()) {
-            step = "idle";
-            stages.clear();
-            return;
-        }
-        while (next < stages.size() && stepOf(stages[next]) == "others") ++next;
-        if (next >= stages.size()) {
-            step = "idle";
-            stages.clear();
-            return;
-        }
-        const std::string s = stepOf(stages[next]);
-        // The model's steps: apply_back is taken with Back itself.
-        step = s == "apply_back" ? "back_retire" : s;
+    // A Run stage's walk: "give", "take", "read", "unread", or "" for another command (the memory's copy).
+    static std::string walkOf(const aiuser::SwitchPlan::Stage& s) {
+        return s.argv.size() > 5 && s.argv[4] == aiuser::kTreeVerb ? s.argv[5] : std::string();
     }
 
     bool switchAttempt() {
@@ -143,46 +131,70 @@ struct Walk {
         stages = plan.stages;
         backing = !toUser;
         next = 0;
-        if (fault == Fault::ChownFirst && toUser && stages.size() >= 2) std::swap(stages[0], stages[1]);
-        if (backing) {
-            // Back's first stage is Apply: ais.json as the person, in the same step as the plan (the model's Back).
-            registry = plan.after;
-            next = 1;
-        } else {
-            pendingAfter = plan.after;
-        }
-        setStep();
+        pendingAfter = plan.after;
+        step = stepBefore();
         record(backing ? "back" : "switch");
         return true;
     }
 
     accounts::Registry pendingAfter;
 
+    void advance() {
+        ++next;
+        step = stepBefore();
+        if (step == "idle") stages.clear();
+    }
+
     bool stageStep() {
         if (step == "idle" || next >= stages.size()) return false;
         using K = aiuser::SwitchPlan::Stage::Kind;
         const aiuser::SwitchPlan::Stage& s = stages[next];
-        const std::string name = stepOf(s);
-        if (name == "others") {   // done with the owner's step, unrecorded: the model has no state for it
-            ++next;
-            setStep();
+        if (s.kind == K::Hold) {
+            if (busy) {   // a turn began after the plan: the hold is refused, nothing changed
+                stages.clear();
+                step = "idle";
+            } else {
+                held = true;
+                driverAs = "none";
+                advance();
+            }
+            record("hold");
+            return true;
+        }
+        if (s.kind == K::EndUser || (s.kind == K::Run && walkOf(s) != "give" && walkOf(s) != "take")) {
+            advance();   // the user's processes ended, the reads, the memory's copy: no step of the model's
             return stageStep();
         }
-        if (s.kind == K::Retire) {
-            if (backing && busy) return false;   // back waits for the turn (the command stops; modelled as waiting)
-            if (!busy) driverAs = "none";
-        } else if (s.kind == K::Apply) {
-            registry = pendingAfter;
-        } else if (name == "acl") {
-            acl = true;
-        } else if (name == "chown" || name == "back_chown") {
-            owner = backing ? "person" : "user";
-        } else if (name == "back_acl") {
-            acl = false;
+        if (s.kind == K::Run) {
+            // One walk, object by object, is the model's two steps over the folder, in the walk's order.
+            const bool give = walkOf(s) == "give";
+            const std::vector<std::string> steps = give
+                ? (fault == Fault::ChownFirst ? std::vector<std::string>{"chown", "acl"}
+                                              : std::vector<std::string>{"acl", "chown"})
+                : std::vector<std::string>{"back_chown", "back_acl"};
+            for (std::size_t k = 0; k < steps.size(); ++k) {
+                if (steps[k] == "acl") acl = true;
+                else if (steps[k] == "back_acl") acl = false;
+                else owner = give ? "user" : "person";
+                if (k + 1 < steps.size()) {
+                    step = steps[k + 1];
+                } else {
+                    ++next;
+                    step = stepBefore();
+                }
+                record(steps[k]);
+            }
+            return true;
         }
-        ++next;
-        setStep();
-        record(name);
+        if (s.kind == K::Apply) {
+            registry = pendingAfter;
+            advance();
+            record(backing ? "back_apply" : "apply");
+            return true;
+        }
+        held = false;   // Release
+        advance();
+        record("release");
         return true;
     }
 
@@ -220,7 +232,7 @@ struct Walk {
         for (int tries = 0; tries < 64; ++tries) {
             switch (rnd() % 16) {
                 case 0:
-                    if (!busy) {
+                    if (!busy && !(held && driverAs == "none")) {
                         busy = true;
                         if (driverAs == "none") driverAs = runsAs();
                         record("start_turn");
