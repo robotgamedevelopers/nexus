@@ -826,11 +826,23 @@ void test_audit_starlark_and_forge_redaction() {
     {
         class FakePqHttp final : public nexus::app::edges::PqHttpsClient {
         public:
+            struct FakeSession final : public Session {};
             explicit FakePqHttp(std::string err) : err_(std::move(err)) {}
-            nexus::core::platform::Status request(const nexus::app::edges::HttpRequest&,
-                                                  nexus::app::edges::HttpResponse&) override {
+        protected:
+            nexus::core::platform::Status connect_and_handshake(
+                const std::string&, const nexus::app::edges::PqTlsPolicy&,
+                nexus::app::edges::TlsHandshakeInfo& out_tls,
+                std::unique_ptr<Session>& out_session) override {
+                out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+                out_session = std::make_unique<FakeSession>();
+                return nexus::core::platform::Status{};
+            }
+            nexus::core::platform::Status send_on_session(
+                Session&, const nexus::app::edges::HttpRequest&,
+                nexus::app::edges::HttpResponse&) override {
                 return nexus::core::platform::Status{nexus::core::platform::Code::os, 1, err_};
             }
+        private:
             std::string err_;
         };
         class FakeCreds final : public nexus::app::edges::ForgeCredentialProvider {
