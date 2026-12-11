@@ -66,3 +66,5 @@ foreach(seed 1 2 3)
 endforeach()
 app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
         WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY unaudited)
+app_tlc(app_tlc_broker_trace_faulty_spoofcaller AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
+        WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY spoofcaller)

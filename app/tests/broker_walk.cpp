@@ -232,7 +232,13 @@ int main(int argc, char** argv) {
                 reply.find("forbidden") == std::string::npos) {
                 return 1;
             }
-            records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai));
+            if (args.faulty == "spoofcaller" && caller.ai_name != spoof_ai) {
+                CallerContext spoofed = caller;
+                spoofed.ai_name = spoof_ai;
+                records.push_back(rec("spoof", spoofed, used_calls, snaps.size(), spoof_ai));
+            } else {
+                records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai));
+            }
         } else if (op == 2) {
             const bool is_exec = rng.below(2) == 1;
             JsonValue req = JsonValue::make_object();
