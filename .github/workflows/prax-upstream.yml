@@ -242,7 +242,7 @@ jobs:
           CONFIG: ${{ matrix.config }}
         run: |
           set -o pipefail
-          grep -m 35 -E ": error:|undefined reference|fatal error:" "$RUNNER_TEMP/build.log" || true
+          grep -m 10 -E ": error:|undefined reference|fatal error:" "$RUNNER_TEMP/build.log" | while IFS= read -r l; do echo "::error::$l"; done || true
           python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG" | tee "$RUNNER_TEMP/report.md"
       # The commit's status: success once every target builds; otherwise failure, saying how many build (the table's
       # heading) or which step stopped first.
