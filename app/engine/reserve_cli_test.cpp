@@ -144,18 +144,44 @@ int main() {
     CHECK(out.find("capacity=4 available=4") != std::string::npos);
 
 #if !defined(_WIN32)
-    // 8. StateDirOwnerReserveCaps refuses group/world-accessible (0755) state dir and accepts 0700 owned dir!
+    // 8. StateDirOwnerReserveCaps refuses group/world-accessible (0755) state dir and accepts 0700 owned dir.
     {
         const std::string perm_dir = (dir / "perm_state").string();
         std::filesystem::create_directories(perm_dir, ec);
         CHECK(::chmod(perm_dir.c_str(), 0755) == 0);
-        StateDirOwnerReserveCaps perm_caps(perm_dir);
         CHECK(run_reserve_cli({"set", "--slots", "8", "--principal", "operator"},
-                              perm_dir, clock, out, err, &perm_caps) != 0);
+                              perm_dir, clock, out, err, nullptr, true) != 0);
         CHECK(::chmod(perm_dir.c_str(), 0700) == 0);
         CHECK(run_reserve_cli({"set", "--slots", "8", "--principal", "operator"},
-                              perm_dir, clock, out, err, &perm_caps) == 0);
+                              perm_dir, clock, out, err, nullptr, true) == 0);
         CHECK(out.find("capacity=8") != std::string::npos);
+    }
+
+    // 9. Regression: argv-smuggling attack (--principal --state-dir --job) must be REFUSED when real --state-dir is 0755.
+    {
+        const std::string shared_dir = (dir / "shared_0755").string();
+        std::filesystem::create_directories(shared_dir, ec);
+        CHECK(::chmod(shared_dir.c_str(), 0755) == 0);
+        const int rc = run_reserve_cli(
+            {"set", "--slots", "64", "--state-dir", shared_dir, "--principal", "--state-dir", "--job"},
+            "", clock, out, err, nullptr, true);
+        CHECK(rc != 0);
+        CHECK(out.find("capacity=64") == std::string::npos);
+    }
+
+    // 10. Regression: creating a brand-new state_dir under umask(0002) creates it 0700 and lets operator reserve set SUCCEED.
+    {
+        const std::string fresh_dir = (dir / "fresh_umask0002").string();
+        const mode_t prev_umask = ::umask(0002);
+        const int rc = run_reserve_cli(
+            {"set", "--slots", "12", "--state-dir", fresh_dir, "--principal", "operator"},
+            "", clock, out, err, nullptr, true);
+        ::umask(prev_umask);
+        CHECK(rc == 0);
+        CHECK(out.find("capacity=12") != std::string::npos);
+        struct stat st{};
+        CHECK(::stat(fresh_dir.c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777) == 0700);
     }
 #endif
 

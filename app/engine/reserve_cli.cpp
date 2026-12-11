@@ -7,6 +7,8 @@
 #include <filesystem>
 #if !defined(_WIN32)
 #include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -39,35 +41,59 @@ const char* kReserveUsage =
 
 }  // namespace
 
-bool StateDirOwnerReserveCaps::granted(const std::string& principal, const std::string& capability) const {
-    if (principal.empty() || capability != "reserve.set" || state_dir_.empty()) return false;
+namespace {
+
+bool ensure_state_dir_0700(const std::string& state_dir, std::string& out_err) {
 #if !defined(_WIN32)
-    struct stat st{};
-    if (::stat(state_dir_.c_str(), &st) != 0) {
-        if (errno != ENOENT) return false;
+    std::string clean = state_dir;
+    while (clean.size() > 1 && clean.back() == '/') clean.pop_back();
+    const std::filesystem::path leaf(clean);
+    const std::filesystem::path parent = leaf.parent_path();
+    if (!parent.empty()) {
         std::error_code ec;
-        std::filesystem::create_directories(state_dir_, ec);
-        if (ec) return false;
-        if (::chmod(state_dir_.c_str(), 0700) != 0) return false;
-        if (::stat(state_dir_.c_str(), &st) != 0) return false;
+        std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            out_err = "nexus-engine reserve: failed to create parent state dir: " + ec.message() + "\n";
+            return false;
+        }
     }
-    if (!S_ISDIR(st.st_mode)) return false;
-    if (::geteuid() != st.st_uid) return false;
-    if ((st.st_mode & 0077) != 0) return false;
+    if (::mkdir(clean.c_str(), 0700) != 0 && errno != EEXIST) {
+        out_err = "nexus-engine reserve: failed to create state dir: " + std::string(std::strerror(errno)) + "\n";
+        return false;
+    }
     return true;
 #else
     std::error_code ec;
-    if (!std::filesystem::exists(state_dir_, ec)) {
-        std::filesystem::create_directories(state_dir_, ec);
-        if (ec) return false;
+    std::filesystem::create_directories(state_dir, ec);
+    if (ec) {
+        out_err = "nexus-engine reserve: failed to create state dir: " + ec.message() + "\n";
+        return false;
     }
-    return std::filesystem::is_directory(state_dir_, ec);
+    return true;
+#endif
+}
+
+}  // namespace
+
+bool StateDirOwnerReserveCaps::granted(const std::string& principal, const std::string& capability) const {
+    if (principal.empty() || capability != "reserve.set" || state_dir_.empty()) return false;
+#if !defined(_WIN32)
+    const int dir_fd = ::open(state_dir_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) return false;
+    struct stat st{};
+    const bool ok =
+        (::fstat(dir_fd, &st) == 0) && S_ISDIR(st.st_mode) && (::geteuid() == st.st_uid) && ((st.st_mode & 0077) == 0);
+    ::close(dir_fd);
+    return ok;
+#else
+    // Fail closed on Windows until ACL-based owner-only verification is implemented.
+    return false;
 #endif
 }
 
 int run_reserve_cli(const std::vector<std::string>& args, const std::string& state_dir_arg,
                     jobs::Clock& clock, std::string& out_stdout, std::string& out_stderr,
-                    jobs::CapabilityChecker* caps) {
+                    jobs::CapabilityChecker* caps, bool allow_state_dir_owner_caps) {
     out_stdout.clear();
     out_stderr.clear();
 
@@ -157,10 +183,7 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
         return 2;
     }
 
-    std::error_code ec;
-    std::filesystem::create_directories(state_dir, ec);
-    if (ec) {
-        out_stderr = "nexus-engine reserve: failed to create state dir: " + ec.message() + "\n";
+    if (!ensure_state_dir_0700(state_dir, out_stderr)) {
         return 1;
     }
 
@@ -196,7 +219,13 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
     jobs::FileAuditSink raw_audit_sink(state_dir + "/reserve-audit.jsonl");
     RedactingReserveAuditSink audit_sink(raw_audit_sink);
     jobs::AuditLog audit(clock, &audit_sink);
-    jobs::ReservePool pool(clock, audit, &rstore, caps);
+    std::unique_ptr<StateDirOwnerReserveCaps> owned_caps;
+    jobs::CapabilityChecker* effective_caps = caps;
+    if (effective_caps == nullptr && allow_state_dir_owner_caps) {
+        owned_caps = std::make_unique<StateDirOwnerReserveCaps>(state_dir);
+        effective_caps = owned_caps.get();
+    }
+    jobs::ReservePool pool(clock, audit, &rstore, effective_caps);
     if (const auto lst = pool.load(); !lst.ok()) {
         out_stderr = "nexus-engine reserve: load failed: " + lst.what + "\n";
         return 1;

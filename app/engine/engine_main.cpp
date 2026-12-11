@@ -43,14 +43,9 @@ int main(int argc, char** argv) {
         } wall_clock;
         std::vector<std::string> rargs;
         for (int i = 2; i < argc; ++i) rargs.emplace_back(argv[i]);
-        std::string reserve_state_dir;
-        for (std::size_t i = 0; i + 1 < rargs.size(); ++i) {
-            if (rargs[i] == "--state-dir") reserve_state_dir = rargs[i + 1];
-        }
-        // OS uid/mode guard: reserve.set is granted only when the state dir is owned by effective uid with mode 0700.
-        StateDirOwnerReserveCaps operator_caps(reserve_state_dir);
         std::string r_out, r_err;
-        const int rc = run_reserve_cli(rargs, {}, wall_clock, r_out, r_err, &operator_caps);
+        // Single-parse OS uid/0700 guard evaluated inside run_reserve_cli on the exact parsed --state-dir.
+        const int rc = run_reserve_cli(rargs, {}, wall_clock, r_out, r_err, nullptr, /*allow_state_dir_owner_caps=*/true);
         if (!r_out.empty()) std::fwrite(r_out.data(), 1, r_out.size(), stdout);
         if (!r_err.empty()) std::fwrite(r_err.data(), 1, r_err.size(), stderr);
         return rc;
