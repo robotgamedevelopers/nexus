@@ -39,6 +39,13 @@ enum class ProbeLockResult {
     Failed,
 };
 
+// Best-effort restoration of the old holder's lock when LockFileEx(probe) fails after UnlockFileEx(handed).
+enum class HandedRelockResult {
+    NotNeeded,
+    Restored,
+    Lost,
+};
+
 // Pure decision function for Win32Fs::adopt_lock (state.md M10):
 // 1. Validates descriptor, handle, non-reparse, and exact file identity against dir/lock.
 // 2. Requires UnlockFileEx(handed) == Unlocked (proving the handed handle itself held the lock).
@@ -47,7 +54,8 @@ enum class ProbeLockResult {
 inline Status decide_adopt_lock(const std::string& dir, int descriptor, bool handed_valid,
                                 const FileIdentity& handed_id, const FileIdentity& named_id,
                                 HandedUnlockResult handed_unlock, ProbeLockResult probe_lock,
-                                Status unlock_error = Status::ok(), Status probe_error = Status::ok()) {
+                                Status unlock_error = Status::ok(), Status probe_error = Status::ok(),
+                                HandedRelockResult handed_relock = HandedRelockResult::NotNeeded) {
     if (descriptor < 0 || !handed_valid) {
         return Status::failed("handed lock descriptor for " + dir + " is not an open handle");
     }
@@ -68,15 +76,24 @@ inline Status decide_adopt_lock(const std::string& dir, int descriptor, bool han
             return unlock_error.is_ok() ? Status::failed("UnlockFileEx(handed) failed for " + dir)
                                         : std::move(unlock_error);
     }
+    const char* relock_note = "";
+    switch (handed_relock) {
+        case HandedRelockResult::NotNeeded: relock_note = ""; break;
+        case HandedRelockResult::Restored: relock_note = "; handed lock restored"; break;
+        case HandedRelockResult::Lost: relock_note = "; handed lock could not be restored (lost to racing rival)"; break;
+    }
     switch (probe_lock) {
         case ProbeLockResult::Acquired:
             return Status::ok();
         case ProbeLockResult::LockViolation:
-            return Status::busy(dir + " is locked by another process");
+            return Status::busy(dir + " is locked by another process" + relock_note);
         case ProbeLockResult::NotAttempted:
-        case ProbeLockResult::Failed:
-            return probe_error.is_ok() ? Status::failed("LockFileEx(adopt_lock) failed for " + dir)
-                                       : std::move(probe_error);
+        case ProbeLockResult::Failed: {
+            const std::string base = probe_error.is_ok()
+                                         ? ("LockFileEx(adopt_lock) failed for " + dir)
+                                         : probe_error.message();
+            return Status::failed(base + relock_note);
+        }
     }
     return Status::failed("unexpected adopt_lock state for " + dir);
 }

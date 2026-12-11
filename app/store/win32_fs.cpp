@@ -433,6 +433,10 @@ public:
             return pre;
         }
 
+        // Contract: same-process handover only; the old holder MUST have stopped writing before
+        // handing its lock descriptor to adopt_lock (Win32 byte-range locks are per-process +
+        // FILE_OBJECT and are not inherited across CreateProcess).
+        //
         // Prove that `handed` ITSELF (its kernel FILE_OBJECT) holds the exclusive lock:
         // UnlockFileEx succeeds ONLY on the locking FILE_OBJECT; any separate unlocked CreateFileW
         // handle fails with ERROR_NOT_LOCKED while leaving the real holder's lock untouched.
@@ -442,6 +446,7 @@ public:
         Status unlock_err = Status::ok();
         win32_detail::ProbeLockResult probe_res = win32_detail::ProbeLockResult::NotAttempted;
         Status probe_err = Status::ok();
+        win32_detail::HandedRelockResult relock_res = win32_detail::HandedRelockResult::NotNeeded;
 
         if (::UnlockFileEx(handed, 0, 1, 0, &ov)) {
             unlock_res = win32_detail::HandedUnlockResult::Unlocked;
@@ -454,6 +459,12 @@ public:
                 } else {
                     probe_res = win32_detail::ProbeLockResult::Failed;
                     probe_err = win_error("LockFileEx(adopt_lock)", lock_path, err);
+                }
+                // Best-effort restore of the old holder's lock so the caller knows whether the lock survived.
+                if (::LockFileEx(handed, LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) {
+                    relock_res = win32_detail::HandedRelockResult::Restored;
+                } else {
+                    relock_res = win32_detail::HandedRelockResult::Lost;
                 }
             }
         } else {
@@ -468,7 +479,7 @@ public:
 
         Status decision = win32_detail::decide_adopt_lock(dir, descriptor, handed_valid, handed_id, named_id,
                                                           unlock_res, probe_res, std::move(unlock_err),
-                                                          std::move(probe_err));
+                                                          std::move(probe_err), relock_res);
         if (!decision.is_ok()) return decision;
 
         out = std::make_unique<WinLock>(std::move(probe), dir);

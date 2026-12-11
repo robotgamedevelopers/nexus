@@ -1268,10 +1268,21 @@ void test_win32_fs_durable_rename_and_adopt_lock_m10() {
                             ProbeLockResult::Acquired)
               .is_ok());
 
-    // 7. Racing third process steals lock between unlock and probe lock -> fails closed with Busy.
-    CHECK(decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Unlocked,
-                            ProbeLockResult::LockViolation)
-              .code() == Status::Code::Busy);
+    // 7. Racing third process steals lock between unlock and probe lock -> fails closed with Busy + relock status.
+    {
+        const Status st_lost = decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Unlocked,
+                                                 ProbeLockResult::LockViolation, Status::ok(), Status::ok(),
+                                                 HandedRelockResult::Lost);
+        CHECK(st_lost.code() == Status::Code::Busy);
+        CHECK(st_lost.message().find("could not be restored") != std::string::npos);
+
+        const Status st_restored = decide_adopt_lock("/win/store", 5, true, id_a, id_a, HandedUnlockResult::Unlocked,
+                                                     ProbeLockResult::Failed, Status::ok(),
+                                                     Status::failed("LockFileEx error 6"),
+                                                     HandedRelockResult::Restored);
+        CHECK(!st_restored.is_ok());
+        CHECK(st_restored.message().find("handed lock restored") != std::string::npos);
+    }
 
     // 8. Unexpected Win32 error on unlock or probe lock propagates failure cleanly.
     {
