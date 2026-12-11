@@ -19,7 +19,7 @@ if(MSVC)
     set(views_warnings /W4 /WX /permissive- /utf-8)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
 else()
-    set(views_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(views_warnings -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 endif()
 
 find_program(NEXUS_VIEWS_CARGO NAMES cargo

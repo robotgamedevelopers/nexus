@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -46,7 +47,12 @@ struct JsonValue {
 
     int64_t as_int_or(int64_t def) const {
         if (const auto* i = std::get_if<int64_t>(&data)) return *i;
-        if (const auto* d = std::get_if<double>(&data)) return static_cast<int64_t>(*d);
+        if (const auto* d = std::get_if<double>(&data)) {
+            if (!std::isfinite(*d) || *d < -9223372036854775808.0 || *d >= 9223372036854775808.0) {
+                return def;
+            }
+            return static_cast<int64_t>(*d);
+        }
         return def;
     }
 
@@ -63,7 +69,8 @@ inline std::string json_escape(const std::string& in) {
     std::string out;
     out.reserve(in.size() + 2);
     out.push_back('"');
-    for (unsigned char ch : in) {
+    for (char raw : in) {
+        const unsigned char ch = static_cast<unsigned char>(raw);
         switch (ch) {
         case '"': out += "\\\""; break;
         case '\\': out += "\\\\"; break;
@@ -92,6 +99,7 @@ inline std::string json_dump(const JsonValue& v) {
     if (const auto* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
     if (const auto* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
     if (const auto* d = std::get_if<double>(&v.data)) {
+        if (!std::isfinite(*d)) return "null";
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.17g", *d);
         return buf;
@@ -307,6 +315,10 @@ private:
         }
         try {
             double dv = std::stod(token);
+            if (!std::isfinite(dv)) {
+                err = "number out of range";
+                return false;
+            }
             out = JsonValue(dv);
             return true;
         } catch (...) {

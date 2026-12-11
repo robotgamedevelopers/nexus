@@ -196,7 +196,7 @@ public:
 private:
     mutable std::mutex write_mu_;
     mutable std::mutex mu_;
-    CapabilityHost live_caps_;
+    mutable CapabilityHost live_caps_;
     std::shared_ptr<const LiveSnapshot> live_;
     detail::JsonValue ui_layer_;
     detail::JsonValue ui_history_;
