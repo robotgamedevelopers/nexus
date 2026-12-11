@@ -15,16 +15,18 @@ namespace nexus::app::engine {
 // caller's own lease summary and never prints raw lease tokens or other owners' leases.
 // Returns 0 on success, jobs::kReserveNoSlotExit (75) when busy, 2 on usage error, 1 on IO/store error.
 // OS-enforced operator capability checker for `reserve set`:
-// grants `reserve.set` ONLY on POSIX when opening the parsed state directory with
-// O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC and fstat()ing it confirms ownership by
-// geteuid() and zero group/other mode bits ((st_mode & 0077) == 0). Fails closed on Windows.
+// judges ONLY the already-locked store directory descriptor (zero path re-resolution, eliminating
+// TOCTOU symlink-swap races). Grants `reserve.set` ONLY on POSIX when fstat(locked_store_fd) and
+// fstat(openat(locked_store_fd, "..", O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)) both confirm
+// S_ISDIR, ownership by geteuid(), and zero group/other mode bits ((st_mode & 0077) == 0).
+// Fails closed on Windows or when locked_store_fd < 0.
 class StateDirOwnerReserveCaps final : public jobs::CapabilityChecker {
 public:
-    explicit StateDirOwnerReserveCaps(std::string state_dir) : state_dir_(std::move(state_dir)) {}
+    explicit StateDirOwnerReserveCaps(int locked_store_fd) : locked_store_fd_(locked_store_fd) {}
     bool granted(const std::string& principal, const std::string& capability) const override;
 
 private:
-    std::string state_dir_;
+    int locked_store_fd_ = -1;
 };
 
 int run_reserve_cli(const std::vector<std::string>& args, const std::string& state_dir,

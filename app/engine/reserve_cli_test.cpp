@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #endif
 #include <fstream>
@@ -182,6 +183,53 @@ int main() {
         struct stat st{};
         CHECK(::stat(fresh_dir.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == 0700);
+    }
+
+    // 11. Regression: symlinked state_dir pointing to a 0700 dir must be REFUSED (O_NOFOLLOW).
+    {
+        const std::string real_0700 = (dir / "real_0700").string();
+        const std::string link_dir = (dir / "link_to_0700").string();
+        std::filesystem::create_directories(real_0700, ec);
+        CHECK(::chmod(real_0700.c_str(), 0700) == 0);
+        CHECK(::symlink(real_0700.c_str(), link_dir.c_str()) == 0);
+        const int rc = run_reserve_cli(
+            {"set", "--slots", "32", "--state-dir", link_dir, "--principal", "operator"},
+            "", clock, out, err, nullptr, true);
+        CHECK(rc != 0);
+        CHECK(out.find("capacity=32") == std::string::npos);
+    }
+
+    // 12. Regression: symlinked store subdir inside a 0700 state_dir must be REFUSED (openat O_NOFOLLOW).
+    {
+        const std::string outer_0700 = (dir / "outer_0700").string();
+        const std::string victim_store = (dir / "victim_store_0755").string();
+        std::filesystem::create_directories(outer_0700, ec);
+        std::filesystem::create_directories(victim_store, ec);
+        CHECK(::chmod(outer_0700.c_str(), 0700) == 0);
+        CHECK(::chmod(victim_store.c_str(), 0755) == 0);
+        CHECK(::symlink(victim_store.c_str(), (outer_0700 + "/store").c_str()) == 0);
+        const int rc = run_reserve_cli(
+            {"set", "--slots", "32", "--state-dir", outer_0700, "--principal", "operator"},
+            "", clock, out, err, nullptr, true);
+        CHECK(rc != 0);
+        CHECK(out.find("capacity=32") == std::string::npos);
+    }
+
+    // 13. Regression: StateDirOwnerReserveCaps judges the locked store fd + its ".." parent fd directly
+    //     (zero path re-resolution): refuses 0755 parent even when store subdir is 0700, accepts 0700/0700.
+    {
+        const std::string p_dir = (dir / "fd_parent").string();
+        const std::string s_dir = p_dir + "/store";
+        std::filesystem::create_directories(s_dir, ec);
+        CHECK(::chmod(p_dir.c_str(), 0755) == 0);
+        CHECK(::chmod(s_dir.c_str(), 0700) == 0);
+        const int sfd = ::open(s_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        CHECK(sfd >= 0);
+        StateDirOwnerReserveCaps fd_caps(sfd);
+        CHECK(!fd_caps.granted("operator", "reserve.set"));
+        CHECK(::chmod(p_dir.c_str(), 0700) == 0);
+        CHECK(fd_caps.granted("operator", "reserve.set"));
+        ::close(sfd);
     }
 #endif
 

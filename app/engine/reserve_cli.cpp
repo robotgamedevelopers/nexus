@@ -75,16 +75,40 @@ bool ensure_state_dir_0700(const std::string& state_dir, std::string& out_err) {
 
 }  // namespace
 
-bool StateDirOwnerReserveCaps::granted(const std::string& principal, const std::string& capability) const {
-    if (principal.empty() || capability != "reserve.set" || state_dir_.empty()) return false;
+namespace {
+
 #if !defined(_WIN32)
-    const int dir_fd = ::open(state_dir_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (dir_fd < 0) return false;
+struct ScopedFd {
+    int fd = -1;
+    ScopedFd() = default;
+    explicit ScopedFd(int f) : fd(f) {}
+    ~ScopedFd() {
+        if (fd >= 0) ::close(fd);
+    }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+};
+
+bool is_owner_0700_dir_fd(int fd, struct stat* out_st = nullptr) noexcept {
+    if (fd < 0) return false;
     struct stat st{};
-    const bool ok =
-        (::fstat(dir_fd, &st) == 0) && S_ISDIR(st.st_mode) && (::geteuid() == st.st_uid) && ((st.st_mode & 0077) == 0);
-    ::close(dir_fd);
-    return ok;
+    if (::fstat(fd, &st) != 0) return false;
+    if (!S_ISDIR(st.st_mode)) return false;
+    if (::geteuid() != st.st_uid) return false;
+    if ((st.st_mode & 0077) != 0) return false;
+    if (out_st != nullptr) *out_st = st;
+    return true;
+}
+#endif
+
+}  // namespace
+
+bool StateDirOwnerReserveCaps::granted(const std::string& principal, const std::string& capability) const {
+    if (principal.empty() || capability != "reserve.set" || locked_store_fd_ < 0) return false;
+#if !defined(_WIN32)
+    if (!is_owner_0700_dir_fd(locked_store_fd_)) return false;
+    ScopedFd parent_fd(::openat(locked_store_fd_, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    return is_owner_0700_dir_fd(parent_fd.fd);
 #else
     // Fail closed on Windows until ACL-based owner-only verification is implemented.
     return false;
@@ -191,11 +215,65 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
     std::unique_ptr<store::Store> st;
     store::OpenOptions store_opts;
     store_opts.create_if_missing = true;
+
+#if !defined(_WIN32)
+    ScopedFd verified_dir_fd;
+    ScopedFd verified_store_fd;
+    struct stat verified_dir_st{};
+    struct stat verified_store_st{};
+    const bool enforce_owner_fd = (verb == "set" && caps == nullptr && allow_state_dir_owner_caps);
+    if (enforce_owner_fd) {
+        std::string clean = state_dir;
+        while (clean.size() > 1 && clean.back() == '/') clean.pop_back();
+        verified_dir_fd.fd = ::open(clean.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!is_owner_0700_dir_fd(verified_dir_fd.fd, &verified_dir_st)) {
+            out_stderr =
+                "nexus-engine reserve set: refused (state dir must be a non-symlink directory owned by effective uid with mode 0700)\n";
+            return 1;
+        }
+        if (::mkdirat(verified_dir_fd.fd, "store", 0700) != 0 && errno != EEXIST) {
+            out_stderr = "nexus-engine reserve set: failed to create store dir: " +
+                         std::string(std::strerror(errno)) + "\n";
+            return 1;
+        }
+        verified_store_fd.fd = ::openat(verified_dir_fd.fd, "store", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!is_owner_0700_dir_fd(verified_store_fd.fd, &verified_store_st)) {
+            out_stderr =
+                "nexus-engine reserve set: refused (store dir must be a non-symlink directory owned by effective uid with mode 0700)\n";
+            return 1;
+        }
+        store_opts.adopt_lock_fd = verified_store_fd.fd;
+    }
+#else
+    if (verb == "set" && caps == nullptr && allow_state_dir_owner_caps) {
+        out_stderr = "nexus-engine reserve set: refused (Windows owner capability check not implemented)\n";
+        return 1;
+    }
+#endif
+
     const store::Status st_open = store::Store::open(*fs, state_dir + "/store", store_opts, st);
     if (!st_open.is_ok()) {
         out_stderr = "nexus-engine reserve: A2 Store::open failed: " + st_open.message() + "\n";
         return 1;
     }
+
+#if !defined(_WIN32)
+    if (enforce_owner_fd) {
+        // Re-verify the exact descriptor Store locked matches the verified store + parent inodes (zero path re-resolution).
+        struct stat locked_st{};
+        struct stat locked_parent_st{};
+        const int lock_fd = st->lock_descriptor();
+        ScopedFd locked_parent_fd(lock_fd >= 0 ? ::openat(lock_fd, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                                               : -1);
+        if (!is_owner_0700_dir_fd(lock_fd, &locked_st) ||
+            !is_owner_0700_dir_fd(locked_parent_fd.fd, &locked_parent_st) ||
+            locked_st.st_dev != verified_store_st.st_dev || locked_st.st_ino != verified_store_st.st_ino ||
+            locked_parent_st.st_dev != verified_dir_st.st_dev || locked_parent_st.st_ino != verified_dir_st.st_ino) {
+            out_stderr = "nexus-engine reserve set: refused (locked store descriptor mismatch)\n";
+            return 1;
+        }
+    }
+#endif
 
     // Never persist raw lease tokens to reserve-audit.jsonl.
     class RedactingReserveAuditSink final : public jobs::AuditSink {
@@ -222,7 +300,7 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
     std::unique_ptr<StateDirOwnerReserveCaps> owned_caps;
     jobs::CapabilityChecker* effective_caps = caps;
     if (effective_caps == nullptr && allow_state_dir_owner_caps) {
-        owned_caps = std::make_unique<StateDirOwnerReserveCaps>(state_dir);
+        owned_caps = std::make_unique<StateDirOwnerReserveCaps>(st->lock_descriptor());
         effective_caps = owned_caps.get();
     }
     jobs::ReservePool pool(clock, audit, &rstore, effective_caps);
