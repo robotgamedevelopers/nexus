@@ -168,7 +168,11 @@ Status install(const std::string& root, const std::string& executable, std::stri
     bool is_good = false;
     Status ps;
     if (probe_good(root, id, is_good).ok() && !is_good && probe_or(mark(root, id, "tried"), ps)) {
-        (void)remove_file(mark(root, id, "tried"));
+        // core.md L10: do not clear `tried` while a launcher holds boot.lock (mid-first-start).
+        Lock boot_probe;
+        if (Lock::try_acquire(root + "/boot.lock", boot_probe).ok()) {
+            (void)remove_file(mark(root, id, "tried"));
+        }
     }
     Reporter report{observer};
     if (report(Step::place, id)) return stopped(Step::place);
@@ -286,9 +290,32 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (!s.ok()) return s;
     const int starts = current_tried ? first_starts(root, current) : 0;
     if (starts >= kFirstStarts) {
+        // core.md M10: serialize refused-mark writes with mark_good() via judge.lock and re-check good
+        // so a build can never end up both good and refused.
+        Lock jlock;
+        Status js;
+        for (int tries = 0; tries < 50; ++tries) {
+            js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
+            if (js.code != Code::busy) break;
+            clock.sleep_ms(1);
+        }
+        if (!js.ok()) return js;
+        bool current_good_now = false;
+        if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
+        if (current_good_now) {
+            jlock.release();
+            if (report(Step::start, current, "prepromote")) return stopped(Step::start);
+            if (!(s = promote(current)).ok()) {
+                std::fprintf(stderr, "nexus core boot: promote fallback failed (%s); booting good current\n", s.what.c_str());
+            }
+            if (report(Step::prepromote, current)) return stopped(Step::prepromote);
+            if (!(s = spawn(current)).ok()) return s;
+            return report(Step::spawn, current) ? stopped(Step::spawn) : finish(current);
+        }
         s = write_text(mark(root, current, "refused"),
                        "its first start was cut short " + std::to_string(starts) + " times: the launcher or the host died\n");
         if (!s.ok()) std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
+        jlock.release();
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback("current " + current + " was refused");
     }
