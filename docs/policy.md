@@ -428,6 +428,30 @@ The server computes the wall each time it starts a driver and puts it in the dri
   agent's and tmux's are in the temporary directories it may write. It never gets the login's `SSH_AUTH_SOCK` or the
   fleet's `NOVA_*` settings to pass on. The network outside stays open unless `netDeny` closes it.
 
+The packaged wall (nova-sandbox, `nexus-sandbox`: `nexus_sandbox`, the RPC drivers' project shell, a walled
+`nexus_secrets exec`, nova-reserve's runs) runs a command as the person's own login, whose sudo may need no password,
+so it is the only barrier between an AI that is not admin and root, and between it and the services listening on this
+machine, which trust a local caller (owner, 2026-12-11: "No other AIs should be able to get root."; that day's audit
+reached a superuser postgres on 127.0.0.1 and on the tailnet address, redis and sshd from inside the wall). So:
+
+- No program that changes privilege runs. macOS denies the exec of sudo, su, login, newgrp, authopen,
+  security_authtrampoline, dscl, dseditgroup, dsenableroot, sysadminctl and visudo by name, the profile's last rule
+  (`tools/sandbox` `privilegedPrograms`), and Seatbelt refuses every setuid exec besides. Linux sets `no_new_privs`
+  before the command starts, so a setuid program (sudo among them) runs without its privilege; Landlock only grants,
+  so Linux has no deny by name.
+- On macOS nothing on this machine is reached by TCP or UDP, open network or not: the profile denies Seatbelt's
+  `localhost` after its IP allow, and that was measured to cover 127.0.0.1, `::1`, 0.0.0.0 and every address of the
+  machine's interfaces (LAN, link-local, tailnet), while another host on the LAN stays reachable. `--net-allow
+  host:port` reopens one port, on every address of this machine; no caller needs one today (no command inside the
+  wall can listen, so nothing in it served itself on loopback before either). Unix sockets are as above.
+- On Linux the kernel filters TCP by port, never by address (Landlock), and seccomp cannot read a `connect`'s address,
+  so without `--net-deny` this machine's addresses stay reachable from the wall; `--net-deny` closes them with the rest
+  (`--net-allow` then reopens a loopback port, on every address), and `--net-tcp` (Grok's and Antigravity's walls)
+  limits TCP to the ports it names, on any host.
+
+The macOS rules are `models/ProcessWallReach.tla`, the last match deciding, bound to the profile by `tools/sandbox`
+`profile_test.go`; `TestFunctionalNoRoot` and `TestFunctionalNoLocalAddresses` run them on the machine.
+
 The drivers keep their own sockets (the GitHub grant's, the work routes', the bus listener's and the project tools'
 MCP socket) in `/var/tmp`, never in `/tmp` or TMPDIR, which every sandbox may write: no AI's command can remove another
 session's socket or reach it through a grant, and each sandbox is allowed its own sockets by name.

@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -115,4 +117,94 @@ func TestFunctionalWalksStopAtTheAllowList(t *testing.T) {
 		assert.False(t, strings.Contains(line, "request from find ") || strings.Contains(line, "request from ls ") || strings.Contains(line, "request from mdfind "),
 			"macOS's privacy check was asked: %s", line)
 	}
+}
+
+// TestFunctionalNoRoot: a walled shell cannot run sudo or any other program that changes privilege. The login's sudo
+// may need no password, so the wall is the only barrier (owner, 2026-12-11). Each is exec'd with a flag none of them
+// knows, so if the wall ever let one run it would print its usage and change nothing; the shell must report the
+// exec refused by the sandbox (Operation not permitted, 126), never the program's own answer.
+func TestFunctionalNoRoot(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	code, out, errText := sandbox(t, job, "--write", job, "--", "/bin/sh", "-c", "/usr/bin/sudo -n true; echo rc=$?")
+	require.Equal(t, 0, code, errText)
+	assert.Contains(t, errText, "/usr/bin/sudo: Operation not permitted", "the sandbox refused the exec")
+	assert.Contains(t, out, "rc=126")
+	for _, p := range privilegedPrograms {
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		code, out, errText = sandbox(t, job, "--read", "/usr", "--write", job, "--", "/bin/sh", "-c", p+" --nexus-wall-test-unknown-flag </dev/null; echo rc=$?")
+		require.Equal(t, 0, code, errText)
+		assert.Contains(t, errText, p+": Operation not permitted", "%s: the sandbox refused the exec", p)
+		assert.Contains(t, out, "rc=126", p)
+	}
+}
+
+// TestFunctionalNoLocalAddresses: from inside the wall nothing on this machine is reached, on an open network: not
+// loopback (a listener on 127.0.0.1 and on ::1 sees no connect, and no datagram arrives), and not any other address of
+// its interfaces (the LAN, the tailnet), where the connect is refused by the wall itself (operation not permitted)
+// while outside it the same connect reaches the machine (connection refused: nothing listens on port 1). Listeners
+// are on loopback only, so no firewall prompt is ever asked. --net-allow reopens the one port it names.
+func TestFunctionalNoLocalAddresses(t *testing.T) {
+	t.Parallel()
+	job, _ := scratch(t)
+	self := bin(t)
+	dial := func(kind, addr string, extra ...string) (int, string) {
+		code, _, errText := sandbox(t, job, append(append([]string{"--read", filepath.Dir(self), "--write", job}, extra...), "--", self, clientVerb, kind, addr)...)
+		return code, errText
+	}
+	for _, network := range []string{"tcp4", "tcp6"} {
+		host := map[string]string{"tcp4": "127.0.0.1:0", "tcp6": "[::1]:0"}[network]
+		l, err := net.Listen(network, host)
+		if err != nil {
+			t.Logf("no %s loopback here: %v", network, err)
+			continue
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		accepted := make(chan struct{}, 4)
+		go acceptClose(l, accepted)
+		code, errText := dial("dial", l.Addr().String())
+		assert.Equal(t, 1, code, errText)
+		assert.Contains(t, errText, "operation not permitted", "%s: the wall refused the connect", l.Addr())
+		select {
+		case <-accepted:
+			t.Errorf("a connect from inside the wall reached %s", l.Addr())
+		case <-time.After(300 * time.Millisecond):
+		}
+		code, errText = dial("dial", l.Addr().String(), "--net-allow", l.Addr().String())
+		assert.Equal(t, 0, code, "--net-allow reopens %s: %s", l.Addr(), errText)
+	}
+	u, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+	code, errText := dial("udp", u.LocalAddr().String())
+	assert.Equal(t, 1, code, "a datagram to loopback is refused: "+errText)
+	_ = u.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, _, err = u.ReadFrom(make([]byte, 64))
+	assert.Error(t, err, "no datagram arrived")
+
+	addrs, err := net.InterfaceAddrs()
+	require.NoError(t, err)
+	tried := 0
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok || ipn.IP.IsLoopback() || (ipn.IP.To4() == nil && ipn.IP.IsLinkLocalUnicast()) {
+			continue // loopback is above; an IPv6 link-local address needs its zone
+		}
+		addr := net.JoinHostPort(ipn.IP.String(), "1")
+		// The control, outside the wall: the machine itself answers that nothing listens. Anything else (a listener
+		// there, a timeout) cannot tell the wall's refusal apart, and the address is not tried.
+		if c, err := net.DialTimeout("tcp", addr, 3*time.Second); err == nil {
+			_ = c.Close()
+			continue
+		} else if !errors.Is(err, syscall.ECONNREFUSED) {
+			continue
+		}
+		tried++
+		code, errText := dial("dial", addr)
+		assert.Equal(t, 1, code, errText)
+		assert.Contains(t, errText, "operation not permitted", "%s, this machine's own address: the wall refused the connect", addr)
+	}
+	t.Logf("%d non-loopback addresses of this machine tried", tried)
 }
