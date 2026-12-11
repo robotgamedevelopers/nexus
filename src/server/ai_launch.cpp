@@ -87,7 +87,8 @@ bool readFile(const std::string& path, std::string* out, std::size_t max) {
 // Write path atomically, 0600, synced, through a temporary file beside it.
 bool writeFile(const std::string& path, const std::string& content, std::string* why) {
     const std::string tmp = path + ".nexus-tmp-" + std::to_string(::getpid());
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    ::unlink(tmp.c_str());
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         *why = "cannot write " + tmp + ": " + std::strerror(errno);
         return false;
@@ -286,8 +287,10 @@ int launchMain(int argc, char** argv) {
         return refuse({"this launcher runs only as " + user + " (uid " + std::to_string(pw->pw_uid) +
                        "), started by sudo; it runs as uid " + std::to_string(::getuid())});
     }
+    // The runtime root this launcher was published into: <root>/bin/nexus, or <root>/<X>.app/Contents/MacOS/<X> (the
+    // signed bundle, which bin/nexus links to); its own path resolved either way.
     const std::string self = thisProgram();
-    const std::string root = parentOf(parentOf(self));
+    const std::string root = runtimeRootOf(self);
     // The spec, to its end line.
     std::string text;
     {
@@ -762,14 +765,6 @@ bool copyTree(const std::string& from, const std::string& to, bool file, std::st
     return true;
 }
 
-// The .app bundle `program` runs inside (".../X.app" for ".../X.app/Contents/MacOS/X"), or empty for a lone program.
-std::string bundleOf(const std::string& program) {
-    const std::string marker = ".app/Contents/MacOS/";
-    const std::size_t at = program.rfind(marker);
-    if (at == std::string::npos || program.find('/', at + marker.size()) != std::string::npos) return {};
-    return program.substr(0, at + 4);
-}
-
 std::string baseName(const std::string& path) {
     const std::size_t slash = path.rfind('/');
     return slash == std::string::npos ? path : path.substr(slash + 1);
@@ -778,9 +773,14 @@ std::string baseName(const std::string& path) {
 // `link` made a symbolic link to `target`, replaced in one rename (a launch never finds it missing); kept when it is
 // already that link.
 bool linkProgram(const std::string& target, const std::string& link, std::string* why) {
+    // Kept only when it is that link and the person's own: anything else at that name is replaced.
     char was[PATH_MAX] = {};
+    struct stat st {};
     const ssize_t n = ::readlink(link.c_str(), was, sizeof was - 1);
-    if (n > 0 && std::string(was, static_cast<std::size_t>(n)) == target) return true;
+    if (n > 0 && std::string(was, static_cast<std::size_t>(n)) == target && ::lstat(link.c_str(), &st) == 0 &&
+            S_ISLNK(st.st_mode) && st.st_uid == ::getuid()) {
+        return true;
+    }
     const std::string next = link + ".nexus-new-" + std::to_string(::getpid());
     ::unlink(next.c_str());
     if (::symlink(target.c_str(), next.c_str()) != 0 || ::rename(next.c_str(), link.c_str()) != 0) {
@@ -821,9 +821,16 @@ bool publish(const std::string& root, const std::string& self, const std::vector
             *why = "cannot read " + source + ": " + std::strerror(errno);
             return false;
         }
+        // The copy is current only when it, and its stamp, are the person's own and of the kind published: anything
+        // else at those names (another's, a link, a file for a directory) is replaced, never trusted.
+        auto mine = [](const std::string& path, bool dir) {
+            struct stat ls {};
+            return ::lstat(path.c_str(), &ls) == 0 && ls.st_uid == ::getuid() &&
+                   (dir ? S_ISDIR(ls.st_mode) : S_ISREG(ls.st_mode));
+        };
         std::string was;
-        if (!force && readFile(dest + ".nexus-stamp", &was, 64 * 1024) && was == st &&
-                ::access(dest.c_str(), F_OK) == 0) {
+        if (!force && mine(dest, !file) && mine(dest + ".nexus-stamp", false) &&
+                readFile(dest + ".nexus-stamp", &was, 64 * 1024) && was == st) {
             return true;
         }
         const std::string next = dest + ".nexus-new-" + std::to_string(::getpid());

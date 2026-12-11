@@ -47,6 +47,11 @@ inline constexpr std::size_t kMaxLogin = 1u << 20;
 // step). Empty for a person name that is not a Unix user name.
 std::string runtimeRoot(const std::string& person, bool macos);
 std::string runtimeProgram(const std::string& root);    // <root>/bin/nexus
+// The .app bundle `program` runs inside (".../X.app" for ".../X.app/Contents/MacOS/X"), or empty for a lone program.
+std::string bundleOf(const std::string& program);
+// The runtime root a published program runs from: the bundle's directory for a bundle's program, else the directory
+// above its bin/ (<root>/bin/nexus).
+std::string runtimeRootOf(const std::string& program);
 
 // The argv the server starts an AI user's driver with.
 std::vector<std::string> launchArgv(const std::string& root, const std::string& user);
@@ -82,6 +87,9 @@ std::string unitOf(const std::string& path, const std::string& home, const Look&
 // Why the unit may not be published (a place that holds logins, keys or the person's config), or empty.
 std::string unitRefusal(const std::string& unit, const std::string& home);
 std::string mirrorOf(const std::string& root, const std::string& path);   // <root>/mirror<path>
+// Whether unit is a program's directory inside the server's own program places (builds, current, harness-binaries,
+// policy-runtime): the only part of ~/.nexus/server ever published.
+bool serverProgramDir(const std::string& unit, const std::string& home);
 
 struct Rewrite {
     std::vector<std::string> argv;

@@ -221,7 +221,10 @@ int main(int argc, char** argv) {
     ::signal(SIGPIPE, SIG_IGN);
 
     char tmpl[] = "/private/tmp/nexus-ai-user-bench-XXXXXX";
-    if (::mkdtemp(tmpl) == nullptr || ::chmod(tmpl, 0711) != 0) {
+    // 0755, as /Users/Shared above the real runtime root is readable: the launcher, as the user, then resolves its own
+    // path through bin/nexus into the published bundle, as it does in place (under 0711 realpath fails for the user,
+    // and the unresolved path hid a launcher that took the bundle's Contents for its root).
+    if (::mkdtemp(tmpl) == nullptr || ::chmod(tmpl, 0755) != 0) {
         std::fprintf(stderr, "ai_user_bench: cannot make a directory in /private/tmp\n");
         return 1;
     }
@@ -236,6 +239,7 @@ int main(int argc, char** argv) {
     CHECK(::mkdir(fake.c_str(), 0755) == 0 && ::mkdir((fake + "/bin").c_str(), 0755) == 0);
     CHECK(writeText(fake + "/bin/harness", kFakeHarness, 0755));
     CHECK(run({"/bin/mkdir", "-p", storeHarness + "/.codex"}) == 0);
+    CHECK(::chmod((dir + "/store").c_str(), 0700) == 0);
     CHECK(writeText(storeHarness + "/.codex/auth.json", "token-1", 0600));
     CHECK(writeText(storeHarness + "/.nexus-enrolled", "enrolled", 0600));
 

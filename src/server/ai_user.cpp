@@ -79,6 +79,25 @@ std::string runtimeRoot(const std::string& person, bool macos) {
 
 std::string runtimeProgram(const std::string& root) { return root + "/bin/nexus"; }
 
+std::string bundleOf(const std::string& program) {
+    const std::string marker = ".app/Contents/MacOS/";
+    const std::size_t at = program.rfind(marker);
+    if (at == std::string::npos || at == 0 || program[0] != '/' ||
+            program.find('/', at + marker.size()) != std::string::npos || at + marker.size() == program.size()) {
+        return {};
+    }
+    return program.substr(0, at + 4);
+}
+
+std::string runtimeRootOf(const std::string& program) {
+    auto parent = [](const std::string& p) {
+        const auto slash = p.rfind('/');
+        return slash == std::string::npos || slash == 0 ? std::string("/") : p.substr(0, slash);
+    };
+    const std::string bundle = bundleOf(program);
+    return bundle.empty() ? parent(parent(program)) : parent(bundle);
+}
+
 std::vector<std::string> launchArgv(const std::string& root, const std::string& user) {
     // -n: never a password prompt (a rule missing fails at once, with sudo's reason); -C 5: descriptors 3 and 4
     // reach the launcher (the rule's closefrom_override allows it); --: nothing after is sudo's.
@@ -165,6 +184,17 @@ std::string unitRefusal(const std::string& unit, const std::string& home) {
 
 std::string mirrorOf(const std::string& root, const std::string& path) { return root + "/mirror" + path; }
 
+// The places in the server's directory that hold programs only, by name (never "anything under ~/.nexus/server"): the
+// installed builds (current is a link into them), the vendor CLIs nexus fetched (harness-binaries), and the policy's
+// runtime (its python and the grok binary). A unit is a directory inside one of them, never one of them whole.
+bool serverProgramDir(const std::string& unit, const std::string& home) {
+    for (const char* sub : {"builds", "current", "harness-binaries", "policy-runtime"}) {
+        const std::string place = trimmed(home) + "/.nexus/server/" + sub;
+        if (under(unit, place) && trimmed(unit) != place) return true;
+    }
+    return false;
+}
+
 Rewrite rewriteArgv(const std::vector<std::string>& argv, const std::string& home, const std::string& root,
                     const Look& look) {
     Rewrite r;
@@ -197,7 +227,7 @@ Rewrite rewriteArgv(const std::vector<std::string>& argv, const std::string& hom
         // Only what nexus knows to be a program's (its server's own places, a venv, a package) or its profile (the
         // policy and the roster, no logins): a path of anything else under the home is refused, never published
         // for every AI user to read.
-        const bool known = under(unit, h + "/.nexus/server") || look.exists(unit + "/pyvenv.cfg") ||
+        const bool known = serverProgramDir(unit, h) || look.exists(unit + "/pyvenv.cfg") ||
                            look.exists(unit + "/package.json") || look.exists(unit + "/policy.star");
         if (!known) {
             r.refusals.push_back(a + " is under " + h + " in " + unit + ", which is not a program's directory nexus "

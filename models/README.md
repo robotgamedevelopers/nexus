@@ -490,29 +490,32 @@ What the model abstracts: a repository's grant is one level per repository, wher
 `planSwitch` and `planBack`, run by `src/server/ai_user_command.cpp`): the AI's folders have an owner (the person or the
 AI's user) and may carry the person's ACL; the AI runs as `runsAs` (ais.json's `"unix_user"`); a driver, once started,
 runs as the user it was started as (`driverAs`) until it ends, and a turn runs in it. A switch begins only with no turn
-open and no sign-in waiting, then grants the person's ACL, changes the owner, writes ais.json and retires the idle
-driver; back writes ais.json and retires the driver first, and takes the folders back only once no driver runs as the
-user. The login a launch hands over (`src/server/ai_launch.cpp`, `seedDecision`, `takeAway`): the provider's one live
+open and no sign-in waiting, then holds the AI (`held`: its idle driver ended, no driver started while held; refused,
+nothing changed, if a turn began meanwhile), grants the person's ACL, changes the owner, writes ais.json and lets the
+AI go; back holds the AI, takes the folders back, then writes ais.json and lets it go. The login a launch hands over (`src/server/ai_launch.cpp`, `seedDecision`, `takeAway`): the provider's one live
 token, the server's copy, the copy in the user's harness home, the stamp it was seeded with, the launches holding it;
 a harness renews (the next token is live, the old one dead), a renewal is sent back and taken, the last launch to leave
 takes the file away when the server holds it, a crash leaves it, a sign-in makes a new token in the store.
 
 Invariants: `PersonKeeps` (the person never loses the AI's folders: they are the person's or carry the person's ACL),
-`TurnCanWrite` (a running turn can write the AI's folders), `NeverSpent` (no token is used after the provider moved
+`TurnCanWrite` (a running turn can write the AI's folders), `NoDriverDuringWalk` (nothing of the AI runs while its
+folders are walked: a driver could swap a name for a link under root's walk), `NeverSpent` (no token is used after the provider moved
 past it), `LiveKept` (the live token is always in the store or the file), `TypeOK`. Action property: `SwitchOnlyQuiet`
 (a switch or back begins only with no turn open and no sign-in waiting).
 
 Instance: `AIUser.cfg`, tokens to 4 (2,904 states, 2 s). Reversed witnesses: `WAIUserChownFirst` (the owner before the
-ACL: `PersonKeeps`), `WAIUserBackChownFirst` (back takes the folders before it retires the driver: `TurnCanWrite`),
+ACL: `PersonKeeps`), `WAIUserNoHold` (the walk begun with the AI neither held nor its driver ended:
+`NoDriverDuringWalk`),
 `WAIUserNoBusyCheck` (a switch while a turn runs: `SwitchOnlyQuiet`), `WAIUserAlwaysTake` (the server's copy always
 written over a renewal left by a cut launch: `NeverSpent`). Trace binding: `AIUserTrace.tla` checks that
 `tests/model/ai_user_walk.cpp` (seeds 1 to 3, 400 steps), which runs the code's plans stage by stage (each command read
-for what it does) and the code's seed and take-away decisions, is a behaviour of the spec, and rejects the walk with
+for its walk, a refused hold included) and the code's seed and take-away decisions, is a behaviour of the spec, and rejects the walk with
 each switch's commands reversed (`chown_first`) and with every launch taking the server's copy (`always_take`).
 
 Not modelled: the launcher's process handling (the driver's tree ended when sudo goes, the signals relayed), which the
 bench test runs through real sudo (`tests/server/ai_user_bench.cpp`); the runtime's publish (unit-tested: what is
-published and what is refused).
+published and what is refused); the folder walk's safety against links, which `tests/server/ai_tree_test.cpp` shows on
+real files, a link planted mid-walk included.
 
 ## Glide.tla: the sprint board's scrolling
 

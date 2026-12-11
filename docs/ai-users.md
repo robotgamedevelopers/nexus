@@ -3,7 +3,13 @@
 An AI on one machine with the person's other AIs is walled by nexus's sandbox (the wall, `docs/policy.md`), which
 works only as long as every program under it behaves. The Unix user is the wall that does not depend on that: an AI
 whose ais.json entry names `"unix_user"` has its driver, and the vendor CLI under it, run as that user. It cannot read
-the person's home, another AI's folders or the server's store of logins; the person keeps full control of its folders.
+the person's home or the server's store of logins, and its own folders are closed to others (owner the user, nothing
+for others, the person's ACL); the person keeps full control of them.
+
+What it can still read, said plainly: anything on the machine readable by others. On the fleet that includes the other
+AIs' work folders under `/Volumes/nova/ai/<ai>` that have not been switched (the person's, mode 0755), so until every
+AI is switched, or those folders are closed (`chmod o-rwx`: a fleet change, listed in the rollout), an AI user can read
+them. A folder `switch` has walked is closed to others.
 
 The code: `src/server/ai_user.h` (pure: the argv, the environment's allow-list, the spec, the plans, the sudo rule),
 `src/server/ai_launch.cpp` (the launcher, the start through sudo, the runtime's publish),
@@ -93,9 +99,16 @@ outside `~/.nexus` (`docs/one-home.md`):
   see nothing;
 - `bin/nexus` (the server's own binary, which is the launcher; on macOS, where the binary is the program of the signed
   `Nexus.app`, the whole bundle is published as `<root>/Nexus.app` and `bin/nexus` is a link to its program, because
-  the kernel kills a bundle's program copied out alone: its signature seals the bundle), and `mirror/<path>` for each program directory a
+  the kernel kills a bundle's program copied out alone: its signature seals the bundle; the launcher takes its root
+  from the bundle's place, or from `bin/`'s when its own path does not resolve, as `realpath` of the link fails with
+  EACCES for an AI user on macOS, measured), and `mirror/<path>` for each program directory a
   driver's argv names under the home: a venv (the folder with `pyvenv.cfg`), a driver package (`package.json`), a
   harness binary's folder; copied again only when its folder changed (real path, inode, size, time);
+- a copy, its stamp and the link are trusted only when they are the person's own and of the kind published; anything
+  else at those names is replaced;
+- of the server's directory only its program places are published, by name: `builds/`, `current/`,
+  `harness-binaries/` and `policy-runtime/` (a directory inside one, never one whole); nothing else under
+  `~/.nexus/server` is;
 - a login, key or the person's configuration is never published: `.nexus/server/accounts`, `harness`, `harness-keep`,
   `nexus-config`, `store`, `.nexus/client`, `.ssh`, `.config/nova-secrets`, `.gnupg` and `Library/Keychains` are
   refused by name, as is any folder holding one of them.
@@ -123,16 +136,30 @@ asked of the running server); one of its folders is under the person's home (the
 `--memory DIR` copies it out, to a new absolute path outside the home); a folder is not a directory or its parents do
 not let the user through.
 
-Then, in this order (`models/AIUser.tla`): for each of the AI's folders (its work dirs on this machine, its memory),
-the person's ACL first (`chmod -R +a "<person> allow <everything>,file_inherit,directory_inherit"`; Linux
-`setfacl -R -m u:<person>:rwX,d:u:<person>:rwX`), then the owner (`chown -R <user>:<user>`), so the person never loses
-the folder (`PersonKeeps`), then nothing for others (`chmod -R o-rwx`: the other AI users are others); then ais.json gets `"unix_user"` and the server reloads its config; then the AI's idle
-drivers are retired, and its next turn starts as the user. Old homes the AI keeps reading get a read ACL.
+Then, in this order (`models/AIUser.tla`):
 
-`back` is the reverse, in the safe order: ais.json first and the idle drivers retired, and only then the folders
-taken back (`chown -R <person>:<group>`, the ACLs off with `chmod -R -N` or `setfacl -R -b`): a turn still running as
-the user never loses its folders (`TurnCanWrite`). A turn that started in the moment between stops the command, which
-says so; run it again when the turn ends.
+1. **Hold.** The running server holds the AI (`ai-user hold`): its idle drivers are retired, the end of each ends its
+   whole tree (`server/driver_jobs.h`), the command waits (up to 30 s) until nothing of the AI that nexus started is
+   left running (`ai-user left`), and no driver of the AI starts until the command lets it go (a start is refused,
+   saying why; a hold a crashed command left ends by itself after 10 minutes). Refused, with nothing changed, if a turn
+   began since the plan. Nothing of the AI runs while its folders are walked (`NoDriverDuringWalk`).
+2. **The walk**, per folder: `sudo -n <nexus> server ai-tree give <user> <person> <folder>` (`server/ai_tree.h`). Root
+   opens the folder from `/` down, one directory from the one above, never through a link (`O_NOFOLLOW`), and changes
+   each object through the descriptor it opened: the person's ACL first (full control, inherited), then the owner (the
+   user and its group), then nothing for others, so the person never loses the folder (`PersonKeeps`). A link, a pipe,
+   a device, a mount, a file with more than one name, and an object not the person's or the user's are left as they
+   are and named; nothing is ever changed by name, so a name swapped for a link in the middle of the walk changes
+   nothing outside the folder. Old homes the AI keeps reading get the user's read ACL (`ai-tree read`).
+3. ais.json gets `"unix_user"` and the server reloads its config; then the AI is let go, and its next turn starts as
+   the user.
+
+`back`: hold the AI, end every process of the user (`pkill -KILL -u <user>`, again until `pgrep` finds none, up to
+10 s: none can plant a link while the walk runs, and the walk follows none if one could), the walk back (`ai-tree
+take`: the owner the person's again, every ACL off; `ai-tree unread` for old homes), then ais.json, then let go.
+
+A step that fails stops the command with nothing after it done and the AI let go; ais.json is changed last, so the AI
+still runs as before, and every step is safe to run again. The switch is built for macOS only so far (its ACLs are
+macOS's, set by descriptor); on Linux `switch` and `back` refuse, saying so.
 
 The commands that change owners run through the person's own sudo, once, at the switch: the person's admin rights at
 that step, never kept. `check-ais` gains a "runs as" column when any AI runs as a user of its own.

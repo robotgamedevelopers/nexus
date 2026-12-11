@@ -472,7 +472,27 @@ void testSudoersTemplate() {
                   "ai-launch {{ u }}") != std::string::npos);
 }
 
+// The runtime's places: the root a published program runs from (a bundle's or bin/'s), and the only part of the
+// server's directory ever published.
+void testRuntimePlaces() {
+    CHECK(bundleOf("/Users/Shared/nexus-p/Nexus.app/Contents/MacOS/Nexus") == "/Users/Shared/nexus-p/Nexus.app");
+    CHECK(bundleOf("/Users/Shared/nexus-p/bin/nexus").empty());
+    CHECK(bundleOf("/x/Nexus.app/Contents/MacOS/").empty() && bundleOf("Nexus.app/Contents/MacOS/Nexus").empty());
+    CHECK(runtimeRootOf("/Users/Shared/nexus-p/Nexus.app/Contents/MacOS/Nexus") == "/Users/Shared/nexus-p");
+    CHECK(runtimeRootOf("/Users/Shared/nexus-p/bin/nexus") == "/Users/Shared/nexus-p");
+    const std::string h = "/Users/p";
+    CHECK(serverProgramDir("/Users/p/.nexus/server/builds/h1/drivers/rpc", h));
+    CHECK(serverProgramDir("/Users/p/.nexus/server/harness-binaries/codex-1", h));
+    CHECK(serverProgramDir("/Users/p/.nexus/server/policy-runtime/bin", h));
+    CHECK(!serverProgramDir("/Users/p/.nexus/server/builds", h));
+    CHECK(!serverProgramDir("/Users/p/.nexus/server/signin-helpers/x", h));
+    CHECK(!serverProgramDir("/Users/p/.nexus/server/ai-ssh/stella", h));
+    CHECK(!serverProgramDir("/Users/p/.nexus/server/fleet-ssh", h));
+    CHECK(!serverProgramDir("/Users/p/.nexus/server", h));
+}
+
 int main() {
+    testRuntimePlaces();
     testLaunchArgv();
     testEnv();
     testSpec();
