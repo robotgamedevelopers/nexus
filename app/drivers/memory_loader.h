@@ -43,7 +43,18 @@ struct CommittedInstructionsResult {
     std::string sha256_hex;
 };
 
-// Default POSIX git runner (fork/execvp, zero shell).
+// Builds hardened git argv with repo-config execution neutralised (--no-optional-locks,
+// protocol.allow=never, protocol.ext.allow=never, core.fsmonitor=false, core.hooksPath=null, etc.).
+std::vector<std::string> build_hardened_git_argv(std::string_view git_bin, std::string_view repo_dir,
+                                                 const std::vector<std::string>& git_args,
+                                                 bool is_windows = false);
+
+// Builds minimal scrubbed environment for read-only git inspection (GIT_NO_LAZY_FETCH=1,
+// GIT_ALLOW_PROTOCOL=, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=null, etc.).
+std::vector<std::string> build_hardened_git_env(bool is_windows = false);
+
+// Hardened direct git runner (absolute git binary via execve with scrubbed env, concurrent
+// stdout/stderr polling, and disabled promisor lazy-fetch / protocol / fsmonitor / hooks).
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out);
 Status posix_realpath(const std::string& path, std::string& real_out);
 

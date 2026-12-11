@@ -5347,6 +5347,135 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+void test_memory_loader_hardened_git_argv_and_env_h13() {
+    auto has_arg = [](const std::vector<std::string>& v, std::string_view needle) {
+        return std::find(v.begin(), v.end(), needle) != v.end();
+    };
+    auto has_cfg = [](const std::vector<std::string>& v, std::string_view kv) {
+        for (std::size_t i = 0; i + 1 < v.size(); ++i) {
+            if (v[i] == "-c" && v[i + 1] == kv) return true;
+        }
+        return false;
+    };
+
+    // POSIX hardened argv + env
+    {
+        const auto argv = build_hardened_git_argv("/usr/bin/git", "/tmp/repo", {"cat-file", "blob", "HEAD:README.md"}, false);
+        CHECK(!argv.empty() && argv[0] == "/usr/bin/git");
+        CHECK(has_arg(argv, "--no-optional-locks"));
+        CHECK(has_cfg(argv, "protocol.allow=never"));
+        CHECK(has_cfg(argv, "protocol.ext.allow=never"));
+        CHECK(has_cfg(argv, "core.fsmonitor=false"));
+        CHECK(has_cfg(argv, "core.hooksPath=/dev/null"));
+        CHECK(has_cfg(argv, "core.sshCommand=false"));
+        CHECK(has_cfg(argv, "core.pager=cat"));
+        CHECK(has_cfg(argv, "credential.helper="));
+        CHECK(has_cfg(argv, "diff.external="));
+        CHECK(has_cfg(argv, "core.attributesFile=/dev/null"));
+        CHECK(has_cfg(argv, "core.excludesFile=/dev/null"));
+        CHECK(has_cfg(argv, "safe.bareRepository=explicit"));
+        CHECK(argv.size() >= 5);
+        CHECK(argv[argv.size() - 5] == "-C" && argv[argv.size() - 4] == "/tmp/repo");
+        CHECK(argv[argv.size() - 3] == "cat-file" && argv[argv.size() - 1] == "HEAD:README.md");
+
+        const auto env = build_hardened_git_env(false);
+        CHECK(has_arg(env, "GIT_NO_LAZY_FETCH=1"));
+        CHECK(has_arg(env, "GIT_ALLOW_PROTOCOL="));
+        CHECK(has_arg(env, "GIT_CONFIG_NOSYSTEM=1"));
+        CHECK(has_arg(env, "GIT_CONFIG_GLOBAL=/dev/null"));
+        CHECK(has_arg(env, "GIT_TERMINAL_PROMPT=0"));
+        CHECK(has_arg(env, "GIT_ASKPASS="));
+        CHECK(has_arg(env, "GIT_SSH_COMMAND=false"));
+        CHECK(has_arg(env, "PATH=/usr/bin:/bin"));
+    }
+
+    // Windows hardened argv + env
+    {
+        const auto argv = build_hardened_git_argv("git", "C:\\repo", {"rev-parse", "HEAD"}, true);
+        CHECK(has_cfg(argv, "protocol.allow=never"));
+        CHECK(has_cfg(argv, "protocol.ext.allow=never"));
+        CHECK(has_cfg(argv, "core.fsmonitor=false"));
+        CHECK(has_cfg(argv, "core.hooksPath=NUL"));
+        CHECK(has_cfg(argv, "core.attributesFile=NUL"));
+        CHECK(has_cfg(argv, "core.excludesFile=NUL"));
+
+        const auto env = build_hardened_git_env(true);
+        CHECK(has_arg(env, "GIT_NO_LAZY_FETCH=1"));
+        CHECK(has_arg(env, "GIT_ALLOW_PROTOCOL="));
+        CHECK(has_arg(env, "GIT_CONFIG_NOSYSTEM=1"));
+        CHECK(has_arg(env, "GIT_CONFIG_GLOBAL=NUL"));
+    }
+
+    std::printf("  PASS test_memory_loader_hardened_git_argv_and_env_h13\n");
+}
+
+#if !defined(_WIN32)
+void test_memory_loader_blocks_ext_promisor_and_fsmonitor_h13() {
+    TempDir tmp("git-h13");
+    const fs::path repo = tmp.path / "ai-home";
+    const fs::path canary_ext = tmp.path / "pwned_ext";
+    const fs::path canary_fsm = tmp.path / "pwned_fsm";
+    fs::create_directories(repo);
+
+    // Initialize a real git repo and commit README.md using hardened run_git_direct.
+    GitExecResult gr;
+    CHECK(run_git_direct(repo.string(), {"init", "-q"}, gr).is_ok() && gr.exit_status == 0);
+    CHECK(run_git_direct(repo.string(), {"config", "user.name", "Test"}, gr).is_ok() && gr.exit_status == 0);
+    CHECK(run_git_direct(repo.string(), {"config", "user.email", "test@example.com"}, gr).is_ok() && gr.exit_status == 0);
+    {
+        std::ofstream ofs(repo / "README.md");
+        ofs << "# Standing Instructions\nBe kind.\n";
+    }
+    CHECK(run_git_direct(repo.string(), {"add", "README.md"}, gr).is_ok() && gr.exit_status == 0);
+    CHECK(run_git_direct(repo.string(), {"commit", "-q", "-m", "init"}, gr).is_ok() && gr.exit_status == 0);
+
+    // 1. Healthy committed repo loads cleanly with hardened run_git_direct.
+    CommittedInstructionsRequest req;
+    req.ai_name = "emma";
+    req.harness = "antigravity";
+    req.home_repo_dir = repo.string();
+    req.prefix = "You are Emma.";
+    req.files = {"README.md"};
+    CommittedInstructionsResult res;
+    CHECK(read_committed_instructions(req, res).is_ok());
+    CHECK(res.prompt_text.find("Be kind.") != std::string::npos);
+
+    // 2. Find the committed blob SHA for README.md, plant malicious ext:: promisor + core.fsmonitor
+    //    in .git/config, and remove the loose blob object to force a promisor lazy-fetch attempt.
+    CHECK(run_git_direct(repo.string(), {"rev-parse", "HEAD:README.md"}, gr).is_ok() && gr.exit_status == 0);
+    std::string blob_sha = gr.stdout_bytes;
+    while (!blob_sha.empty() && (blob_sha.back() == '\n' || blob_sha.back() == '\r')) blob_sha.pop_back();
+    CHECK(blob_sha.size() == 40);
+
+    {
+        std::ofstream cfg(repo / ".git" / "config", std::ios::app);
+        cfg << "\n[core]\n"
+            << "\trepositoryformatversion = 1\n"
+            << "\tfsmonitor = /bin/sh -c \"touch '" << canary_fsm.string() << "'\"\n"
+            << "[extensions]\n"
+            << "\tpartialclone = evil\n"
+            << "[remote \"evil\"]\n"
+            << "\turl = ext::/bin/sh -c \"touch '" << canary_ext.string() << "'\"\n"
+            << "\tpromisor = true\n"
+            << "\tpartialclonefilter = blob:none\n";
+    }
+    const fs::path loose_obj = repo / ".git" / "objects" / blob_sha.substr(0, 2) / blob_sha.substr(2);
+    CHECK(fs::exists(loose_obj));
+    std::error_code ec;
+    fs::permissions(loose_obj, fs::perms::owner_all, ec);
+    CHECK(fs::remove(loose_obj, ec));
+
+    // 3. read_committed_instructions MUST fail closed and MUST NOT execute ext:: or fsmonitor!
+    CommittedInstructionsResult bad_res;
+    const Status st = read_committed_instructions(req, bad_res);
+    CHECK(!st.is_ok());
+    CHECK(!fs::exists(canary_ext));
+    CHECK(!fs::exists(canary_fsm));
+
+    std::printf("  PASS test_memory_loader_blocks_ext_promisor_and_fsmonitor_h13\n");
+}
+#endif
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5405,6 +5534,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_memory_loader_hardened_git_argv_and_env_h13();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
@@ -5416,6 +5546,7 @@ int main(int argc, char** argv) {
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
+        test_memory_loader_blocks_ext_promisor_and_fsmonitor_h13();
 #endif
     }
 
