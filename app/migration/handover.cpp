@@ -1369,7 +1369,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     };
 
     if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
-    v1_bootable_ = opts.v1_bootable_on_rollback;
+    if (opts.v1_bootable_on_rollback) v1_bootable_ = true;
     Status qst = acquire_quiesce_locks(opts.v1);
     if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
 
@@ -1425,10 +1425,10 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     rep.v1_baseline_sha256 = captured_manifest_.combined_sha256;
     phase_ = HandoverPhase::Snapshotted;
     v1_baseline_hash_ = v1_disk_hash_;
-    emit("snapshot");
 
     (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", "staging\n");
     (void)write_durable_text(opts.v2_root_dir + "/v1-baseline.sha256", captured_manifest_.combined_sha256 + "\n");
+    emit("snapshot");
     if (opts.crash_at == CrashPoint::AfterSnapshot)
         return abort_pre(&world, Status::IoError("crash injected at AfterSnapshot; rolled back cleanly"),
                          "simulated crash after snapshot");
@@ -1514,11 +1514,33 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     cutover_marker_ = CutoverMarker::Probation;
     v2_health_ = "probing";
     (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "probation\n");
+    if (opts.trace_bug == TraceBug::EarlyUnitSwap) {
+        if (!opts.v1.server_service_unit_path.empty() && !staged_v2_server_unit.empty())
+            (void)write_durable_text(opts.v1.server_service_unit_path, staged_v2_server_unit);
+        if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty() &&
+            !staged_v2_client_plist.empty())
+            (void)write_durable_text(opts.v1.macos_client_plist_path, staged_v2_client_plist);
+    }
     emit("enter_probation");
 
     if (!opts.v1_bootable_on_rollback) { v1_bootable_ = false; emit("v1_unbootable"); }
 
     if (opts.trace_bug == TraceBug::PromoteUnhealthy) {
+        if (!opts.v1.server_service_unit_path.empty() && !staged_v2_server_unit.empty())
+            (void)write_durable_text(opts.v1.server_service_unit_path, staged_v2_server_unit);
+        if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty() &&
+            !staged_v2_client_plist.empty())
+            (void)write_durable_text(opts.v1.macos_client_plist_path, staged_v2_client_plist);
+        {
+            nexus::core::record::CoreRecord rec;
+            if (nexus::core::record::load(l3_dir, rec).ok() &&
+                nexus::core::record::commit_probation(rec).ok()) {
+                (void)nexus::core::record::save(l3_dir, rec);
+            }
+        }
+        std::error_code pec;
+        fs::remove(opts.v2_root_dir + "/v2.fenced", pec);
+        (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n");
         phase_ = HandoverPhase::V2Committed;
         active_engine_ = ActiveEngine::V2;
         service_owner_ = ServiceOwner::V2;

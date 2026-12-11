@@ -48,9 +48,12 @@ foreach(seed 1 2 3)
                       WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED ${seed} STEPS 120)
 endforeach()
 
-app_migration_tlc(app_migration_tlc_trace_faulty_incomplete V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg deadlock
+app_migration_tlc(app_migration_tlc_trace_faulty_incomplete V1ToV2HandoverTrace witnesses/WMigTraceIncompleteImport.cfg
+                  invariant PROPERTY ZeroDataLossOnCommit
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY incomplete)
-app_migration_tlc(app_migration_tlc_trace_faulty_unhealthy V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg deadlock
+app_migration_tlc(app_migration_tlc_trace_faulty_unhealthy V1ToV2HandoverTrace witnesses/WMigTracePromoteUnhealthy.cfg
+                  invariant PROPERTY HealthGateEnforced
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY unhealthy)
-app_migration_tlc(app_migration_tlc_trace_faulty_early_swap V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg invariant PROPERTY Matches
+app_migration_tlc(app_migration_tlc_trace_faulty_early_swap V1ToV2HandoverTrace witnesses/WMigTraceEarlyUnitSwap.cfg
+                  invariant PROPERTY ServiceUnitConsistent
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY early_swap)

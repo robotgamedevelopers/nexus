@@ -36,18 +36,24 @@ TraceNext == IF cursor < Len(Trace)
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
 Matches == LET r == Trace[cursor] IN
-    r.observed =>
-        /\ r.phase = phase
-        /\ r.activeEngine = activeEngine
-        /\ r.serviceOwner = serviceOwner
-        /\ r.v1DiskHash = v1DiskHash
-        /\ r.v1BaselineHash = v1BaselineHash
-        /\ r.v1ConcurrentDirty = v1ConcurrentDirty
-        /\ r.a2Committed = a2Committed
-        /\ r.l3LastGood = l3LastGood
-        /\ r.l3Probation = l3Probation
-        /\ r.cutoverMarker = cutoverMarker
-        /\ r.v2Fenced = v2Fenced
-        /\ r.v1EpochWrites = v1EpochWrites
-        /\ r.v2LiveWrites = v2LiveWrites
+    /\ r.observed
+    /\ r.phase = phase
+    /\ r.activeEngine = activeEngine
+    /\ r.serviceOwner = serviceOwner
+    /\ r.v1DiskHash = v1DiskHash
+    /\ r.v1BaselineHash = v1BaselineHash
+    /\ r.v1Quiesced = v1Quiesced
+    /\ r.v1Bootable = v1Bootable
+    /\ r.v1ConcurrentDirty = v1ConcurrentDirty
+    /\ r.imported = imported
+    /\ r.a2Committed = a2Committed
+    /\ r.l3LastGood = l3LastGood
+    /\ r.l3Probation = l3Probation
+    /\ r.l3Shun = l3Shun
+    /\ r.cutoverMarker = cutoverMarker
+    /\ r.v2Health = v2Health
+    /\ r.v2Fenced = v2Fenced
+    /\ r.v1EpochWrites = v1EpochWrites
+    /\ r.v2LiveWrites = v2LiveWrites
+    /\ r.attempts = attempts
 =============================================================================
