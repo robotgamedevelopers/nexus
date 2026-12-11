@@ -896,12 +896,13 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
-        if(helper STREQUAL "tools")
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
-        else()
-            set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
-        endif()
+    # nexus-tools is C++ (app/toolkit), not the Go helper it replaced.
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/app/toolkit ${CMAKE_CURRENT_BINARY_DIR}/toolkit-fold)
+    set_target_properties(nexus-tools PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_custom_target(nexus_tools_tool DEPENDS nexus-tools)
+
+    foreach(helper IN ITEMS sandbox secrets config sprint nova)
+        set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/${helper})
         file(GLOB_RECURSE helper_inputs CONFIGURE_DEPENDS ${helper_src}/*.go ${helper_src}/go.mod ${helper_src}/go.sum ${helper_src}/*.sql ${helper_src}/*.tmpl ${helper_src}/assets/*)
         add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nexus-${helper}
             COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
