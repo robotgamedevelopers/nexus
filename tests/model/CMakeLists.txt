@@ -1427,24 +1427,33 @@ endforeach()
 # The push of friend status (models/FriendPush.tla): changes held for each AI and given at the start of a turn, never
 # inside one, coalesced over a window, a new AI at once; never a pip, never to the AI it is about, filtered by kind.
 # Its reversed witnesses: a note given mid-turn, a pip told, a change told to its own AI, a note before its window, a
-# kind held though turned off, an AI's flips between working and idle held one by one.
+# kind held though turned off, an AI's flips between working and idle held one by one, a stopped AI or a broken session
+# told as a turn ending.
 tlc_test(tlc_friend_push_spec FriendPush FriendPush.cfg pass)
+# The stop instance: 1.1 million states, 43 s on two workers of amd-3 (2026-12-11).
+tlc_test(tlc_friend_push_stop_spec FriendPush FriendPushStop.cfg pass WORKERS 4 CAP 300)
 tlc_test(tlc_friend_push_mid_turn_rejected FriendPush witnesses/WFriendPushMidTurn.cfg action PROPERTY NoMidTurn)
 tlc_test(tlc_friend_push_pips_rejected FriendPush witnesses/WFriendPushPips.cfg action PROPERTY PipsQuiet)
 tlc_test(tlc_friend_push_self_rejected FriendPush witnesses/WFriendPushSelf.cfg invariant PROPERTY NeverToSelf)
 tlc_test(tlc_friend_push_early_rejected FriendPush witnesses/WFriendPushEarly.cfg action PROPERTY Coalesced)
 tlc_test(tlc_friend_push_unfiltered_rejected FriendPush witnesses/WFriendPushUnfiltered.cfg invariant PROPERTY Filtered)
 tlc_test(tlc_friend_push_piled_rejected FriendPush witnesses/WFriendPushPiled.cfg invariant PROPERTY OnePerFriend)
+# The stopped state (2026-12-10): a stopped AI told as idle (its cut turn as a turn ending), a stop told as a turn
+# ending, a broken session told as a turn ending.
+tlc_test(tlc_friend_push_stop_idle_rejected FriendPush witnesses/WFriendPushStopIdle.cfg action PROPERTY StopNotTurnEnded)
+tlc_test(tlc_friend_push_stop_turn_rejected FriendPush witnesses/WFriendPushStopTurn.cfg action PROPERTY StopNotTurnEnded)
+tlc_test(tlc_friend_push_broke_turn_rejected FriendPush witnesses/WFriendPushBrokeTurn.cfg action
+         PROPERTY BrokeNotTurnEnded)
 # Bound to the code: walks of the real hub (friend_push_walk: persons' prompts that open turns or steer running ones,
 # children, a new AI, kinds turned off, time, notes riding on a prompt and to the AIs a new AI wakes, through the one
 # guard Hub::notesGivable), each a behaviour of the spec; a driver whose activity lags as a steer comes (a note into the
-# running turn), one whose activity flickers as a child starts, a clock a window ahead when giving, and a notify not
-# kept, rejected.
+# running turn), one whose activity flickers as a child starts, a clock a window ahead when giving, a notify not
+# kept, and a stop the hub never held (its stopped AI's turn told as a turn ending), rejected.
 foreach(seed 1 2 3)
     tlc_test(tlc_friend_push_trace_seed_${seed} FriendPushTrace FriendPushTrace.cfg pass
              SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault mid-turn pips early unfiltered)
+foreach(fault mid-turn pips early unfiltered stop-unheld)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_friend_push_trace_faulty_${name}_rejected FriendPushTrace FriendPushTrace.cfg deadlock
              SIMPLEWALK friend_push_walk DATA FriendPushTraceData SEED 1 STEPS 600 FAULTY ${fault})
