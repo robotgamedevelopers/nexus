@@ -276,8 +276,6 @@ std::string trim_cr_lf(std::string_view s) {
     return std::string(s);
 }
 
-}  // namespace
-
 std::string iso8601_utc_now(const BrokerDirectory& dir) {
     if (!dir.bsky_now_iso_for_tests.empty()) return dir.bsky_now_iso_for_tests;
     const std::time_t now = std::time(nullptr);
@@ -302,6 +300,8 @@ JsonValue make_bot_self_labels() {
     labels.set("values", std::move(vals));
     return labels;
 }
+
+}  // namespace
 
 BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                               const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor) {

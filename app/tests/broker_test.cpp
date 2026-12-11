@@ -2484,7 +2484,7 @@ void test_bsky_profile_bot_label_and_timestamp() {
     bool is_err = false;
 
     // 1. tools/list schema exposes profile action.
-    const std::string list_resp = srv.handle_rpc(emma, R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
+    const std::string list_resp = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
     CHECK(list_resp.find(R"("profile")") != std::string::npos);
 
     // 2. profile (self, omitted actor) returns untrusted-data framing, bot label, and redacts secrets.
