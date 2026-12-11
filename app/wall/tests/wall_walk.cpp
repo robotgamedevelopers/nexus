@@ -5,6 +5,7 @@
 // egress (net_egress_tcp {443}, wrap_driver's default): the request_provider step's sockets are read back from the
 // kernel plan build_plan made (Landlock connect ports, and whether the seccomp program itself, run here by a small
 // classic-BPF evaluator, lets a UDP datagram socket be made), and --faulty-driverdark drops them.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -104,13 +105,14 @@ bool seccomp_action_may_run(std::uint32_t ret) {
 // a libc uses: AF_INET or AF_INET6, SOCK_DGRAM with or without SOCK_CLOEXEC/SOCK_NONBLOCK, protocol 0 or IPPROTO_UDP.
 // No program admits everything; an answer the evaluator cannot give, or an action that may run the syscall, counts
 // as admitted.
-bool seccomp_admits_udp(const std::vector<BpfInsn>& prog, CpuArch arch) {
+bool seccomp_admits_socket(const std::vector<BpfInsn>& prog, CpuArch arch, std::uint64_t base_type,
+                           std::uint64_t proto_num) {
     if (prog.empty()) return true;
     const std::uint32_t audit_arch = arch == CpuArch::arm64 ? 0xc00000b7u : 0xc000003eu;  // AUDIT_ARCH_*
     const std::uint32_t nr_socket = arch == CpuArch::arm64 ? 198u : 41u;                    // __NR_socket
-    for (std::uint64_t family : {2ull, 10ull}) {                                  // AF_INET, AF_INET6
-        for (std::uint64_t type : {2ull, 2ull | 0x80000ull, 2ull | 0x800ull}) {  // SOCK_DGRAM | CLOEXEC | NONBLOCK
-            for (std::uint64_t proto : {0ull, 17ull}) {                           // 0, IPPROTO_UDP
+    for (std::uint64_t family : {2ull, 10ull}) {                                            // AF_INET, AF_INET6
+        for (std::uint64_t type : {base_type, base_type | std::uint64_t{0x80000}, base_type | std::uint64_t{0x800}}) {
+            for (std::uint64_t proto : {std::uint64_t{0}, proto_num}) {
                 SeccompData d;
                 d.nr = nr_socket;
                 d.arch = audit_arch;
@@ -119,6 +121,38 @@ bool seccomp_admits_udp(const std::vector<BpfInsn>& prog, CpuArch arch) {
                 if (!ret.has_value() || seccomp_action_may_run(*ret)) return true;
             }
         }
+    }
+    return false;
+}
+
+bool seccomp_admits_udp(const std::vector<BpfInsn>& prog, CpuArch arch) {
+    return seccomp_admits_socket(prog, arch, 2ull, 17ull);
+}
+
+bool seccomp_admits_tcp(const std::vector<BpfInsn>& prog, CpuArch arch) {
+    return seccomp_admits_socket(prog, arch, 1ull, 6ull);
+}
+
+bool env_has_ssh_or_cred_var(const std::vector<std::string>& env) {
+    static const char* const kVars[] = {
+        "SSH_AUTH_SOCK=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=",
+        "GIT_SSH=", "GIT_SSH_COMMAND=",
+    };
+    for (const std::string& kv : env) {
+        for (const char* p : kVars) {
+            if (kv.rfind(p, 0) == 0) return true;
+        }
+    }
+    return false;
+}
+
+bool path_starts_with_dir(const std::vector<std::string>& env, const std::string& clean_dir) {
+    for (const std::string& kv : env) {
+        if (kv.rfind("PATH=", 0) != 0) continue;
+        const std::string val = kv.substr(5);
+        const std::size_t colon = val.find(':');
+        const std::string first = (colon == std::string::npos) ? val : val.substr(0, colon);
+        return fs::weakly_canonical(first).generic_string() == clean_dir;
     }
     return false;
 }
@@ -229,6 +263,8 @@ struct TraceRecorder : public WallObserver {
     std::vector<std::string> child_writes;
     bool wants_provider = false;
     bool faulty_driverdark = false;
+    CpuArch host_arch = CpuArch::x86_64;
+    bool provider_planned = false;
     std::vector<std::string> req_r;
     std::vector<std::string> req_w;
     bool want_unwalled = false;
@@ -258,37 +294,49 @@ struct TraceRecorder : public WallObserver {
         records.push_back(std::move(rec));
     }
 
+    bool saw_plan_wall = false;
+    bool saw_preflight = false;
+
     void on_step(WallStep step, const WallPlan* plan, const std::string&) override {
         if (step == WallStep::plan_wall && plan != nullptr) {
+            saw_plan_wall = true;
             if (!plan->ok()) {
                 plan_refused = true;
                 phase = "refused";
-                emit_row("plan_wall",
-                         "reqR |-> " + tla_set(req_r) + ", reqW |-> " + tla_set(req_w) +
-                             ", wantNetDeny |-> " + walk::boolean(plan->net_deny) +
-                             ", allow22 |-> " + walk::boolean(want_allow22) +
-                             ", unwalled |-> " + walk::boolean(want_unwalled));
-                return;
+            } else {
+                plan_refused = false;
             }
-            plan_refused = false;
-            phase = "planned";
-            wants_provider = false;
-            admin_unwalled = plan->unwalled;
-            read_grants = dirs->syms_of(plan->read_dirs);
-            write_grants = dirs->syms_of(plan->write_dirs);
-            if (admin_unwalled) {
-                read_grants = req_r;
-                for (const auto& w : req_w) read_grants.push_back(w);
-                write_grants = req_w;
-            }
-            if (faulty_siblingread && seat == "ai1") {
-                read_grants.push_back("ai2_home");
-                faulted = true;
-            }
-            net_deny = plan->net_deny;
+        } else if (step == WallStep::preflight && plan != nullptr) {
+            if (plan_refused) return;
+            saw_preflight = true;
+        }
+    }
+
+    void finalize_build_plan(const WallPlan& plan) {
+        if (!saw_plan_wall) return;
+        if (plan_refused) {
+            phase = "refused";
+            emit_row("plan_wall",
+                     "reqR |-> " + tla_set(req_r) + ", reqW |-> " + tla_set(req_w) +
+                         ", wantNetDeny |-> " + walk::boolean(plan.net_deny) +
+                         ", allow22 |-> " + walk::boolean(want_allow22) +
+                         ", unwalled |-> " + walk::boolean(want_unwalled));
+            saw_plan_wall = false;
+            saw_preflight = false;
+            return;
+        }
+
+        phase = "planned";
+        wants_provider = false;
+        admin_unwalled = plan.unwalled;
+        if (admin_unwalled) {
+            read_grants = req_r;
+            for (const auto& w : req_w) read_grants.push_back(w);
+            write_grants = req_w;
+            net_deny = plan.net_deny;
             allow22 = want_allow22;
-            ssh_env = !plan->ssh_env_stripped;
-            ssh_blocked = plan->no_ssh && !plan->unwalled;
+            ssh_env = !plan.ssh_env_stripped || env_has_ssh_or_cred_var(plan.env);
+            ssh_blocked = false;
             allowed_sockets.clear();
             if (net_deny) {
                 allowed_sockets.push_back("loopback_allowed");
@@ -296,21 +344,89 @@ struct TraceRecorder : public WallObserver {
             } else {
                 allowed_sockets.push_back("loopback_allowed");
                 allowed_sockets.push_back("remote_egress");
-                if (!ssh_blocked) allowed_sockets.push_back("port22");
+                allowed_sockets.push_back("port22");
             }
-            emit_row("plan_wall",
-                     "reqR |-> " + tla_set(req_r) + ", reqW |-> " + tla_set(req_w) +
-                         ", wantNetDeny |-> " + walk::boolean(net_deny) +
-                         ", allow22 |-> " + walk::boolean(want_allow22) +
-                         ", unwalled |-> " + walk::boolean(want_unwalled));
-        } else if (step == WallStep::preflight && plan != nullptr) {
-            if (plan_refused) return;
+        } else {
+            const LinuxWallPlan& lp = plan.linux_plan;
+            constexpr std::uint64_t kLlReadBits = (1ull << 0) | (1ull << 2) | (1ull << 3);
+            constexpr std::uint64_t kLlWriteBits = (1ull << 1) | 0x1ff0ull | (1ull << 14);
+            const bool fs_enforced = (lp.handled_fs & (1ull << 1)) != 0 && (lp.handled_fs & (1ull << 2)) != 0;
+            if (!fs_enforced) {
+                read_grants = {"root", "parent", "sdk", "ssh_dir", "server_dir", "private_dir",
+                               "ai1_home", "ai1_tmp", "ai2_home", "ai2_tmp", "child1_cwd"};
+                write_grants = read_grants;
+            } else {
+                read_grants = dirs->syms_of(plan.read_dirs);
+                write_grants = dirs->syms_of(plan.write_dirs);
+                bool standin_readable = false;
+                const std::string clean_standin = fs::weakly_canonical(dirs->standin_dir).generic_string();
+                for (const LandlockRule& lr : lp.rules) {
+                    const std::string clean = fs::weakly_canonical(lr.path).generic_string();
+                    if (clean == clean_standin && (lr.access & kLlReadBits) != 0) standin_readable = true;
+                    auto sit = dirs->to_sym.find(clean);
+                    if (sit == dirs->to_sym.end()) continue;
+                    if ((lr.access & kLlWriteBits) != 0) {
+                        write_grants.push_back(sit->second);
+                        read_grants.push_back(sit->second);
+                    } else if ((lr.access & kLlReadBits) != 0) {
+                        read_grants.push_back(sit->second);
+                    }
+                }
+                const bool ll_connect = (lp.handled_net & (1ull << 1)) != 0;
+                const bool tcp_ok = seccomp_admits_tcp(lp.seccomp_program, host_arch);
+                const bool udp_ok = seccomp_admits_udp(lp.seccomp_program, host_arch);
+                const bool port22_in_ll =
+                    !ll_connect ||
+                    std::find(lp.connect_ports.begin(), lp.connect_ports.end(), 22) != lp.connect_ports.end();
+                const bool port22_reachable = tcp_ok && port22_in_ll;
+                const bool non22_egress_in_ll =
+                    !ll_connect ||
+                    std::any_of(lp.connect_ports.begin(), lp.connect_ports.end(), [&](std::uint16_t p) {
+                        if (p == 22) return false;
+                        if (provider_planned && p == 443) return false;
+                        return std::find(plan.net_ports.begin(), plan.net_ports.end(), p) == plan.net_ports.end();
+                    });
+                ssh_env = !plan.ssh_env_stripped || env_has_ssh_or_cred_var(plan.env);
+                ssh_blocked = plan.no_ssh && standin_readable &&
+                              path_starts_with_dir(plan.env, clean_standin) && !port22_reachable;
+                net_deny = plan.net_deny;
+                allow22 = port22_reachable && net_deny;
+                allowed_sockets.clear();
+                if (net_deny) {
+                    allowed_sockets.push_back("loopback_allowed");
+                    if (port22_reachable) allowed_sockets.push_back("port22");
+                    if (tcp_ok && non22_egress_in_ll) allowed_sockets.push_back("remote_egress");
+                    if (!provider_planned && udp_ok) allowed_sockets.push_back("dns_udp");
+                } else {
+                    allowed_sockets.push_back("loopback_allowed");
+                    if (tcp_ok && (!ll_connect || lp.connect_ports.size() > 1)) {
+                        allowed_sockets.push_back("remote_egress");
+                    }
+                    if (port22_reachable) allowed_sockets.push_back("port22");
+                }
+            }
+        }
+        if (faulty_siblingread && seat == "ai1") {
+            read_grants.push_back("ai2_home");
+            faulted = true;
+        }
+        emit_row("plan_wall",
+                 "reqR |-> " + tla_set(req_r) + ", reqW |-> " + tla_set(req_w) +
+                     ", wantNetDeny |-> " + walk::boolean(net_deny) +
+                     ", allow22 |-> " + walk::boolean(want_allow22) +
+                     ", unwalled |-> " + walk::boolean(want_unwalled));
+
+        if (saw_preflight) {
             walks_root = pending_walks_root;
-            has_secret = pending_has_secret;
-            phase = plan->ok() ? "preflight_ok" : "refused";
+            std::vector<SecretFinding> leaked;
+            const bool plan_has_secret = !EnvArgvGuard::check(plan.argv, plan.env, default_secret_detector(), leaked);
+            has_secret = pending_has_secret || plan_has_secret;
+            phase = plan.ok() ? "preflight_ok" : "refused";
             emit_row("preflight",
                      "walksRoot |-> " + walk::boolean(walks_root) + ", hasSecret |-> " + walk::boolean(has_secret));
         }
+        saw_plan_wall = false;
+        saw_preflight = false;
     }
 };
 
@@ -334,6 +450,7 @@ int main(int argc, char** argv) {
 
     TraceRecorder rec;
     rec.dirs = &dirs;
+    rec.host_arch = host.arch;
     rec.faulty_siblingread = args.faulty == "siblingread";
     rec.faulty_driverdark = args.faulty == "driverdark";
     rec.emit_row("init");
@@ -390,7 +507,9 @@ int main(int argc, char** argv) {
             rec.req_r = {"sdk", "ai1_home", "ai1_tmp"};
             rec.req_w = {"ai1_home", "ai1_tmp"};
             spec.extra_read_dirs = {dirs.sdk};
-            if (!forced) {
+            if (rec.faulty_siblingread) {
+                rec.req_r.push_back("ai2_home");
+            } else if (!forced) {
                 unsigned bad_req = rng.below(6);
                 if (bad_req == 0) {
                     spec.extra_read_dirs.push_back(dirs.ai2_home);
@@ -438,6 +557,7 @@ int main(int argc, char** argv) {
 
         // A walled seat with net_deny may be a driver: wrap_driver's provider egress, TCP 443 to any host.
         const bool provider = chosen != "admin" && spec.net_deny && (rec.faulty_driverdark || (!forced && rng.below(2) == 0));
+        rec.provider_planned = provider;
         if (provider) spec.net_egress_tcp = {443};
 
         if (!forced && rng.below(5) == 0) {
@@ -450,7 +570,7 @@ int main(int argc, char** argv) {
         }
 
         WallPlan plan = build_plan(spec, host, default_secret_detector(), &rec);
-        if (rec.faulty_siblingread && rec.faulted) break;
+        rec.finalize_build_plan(plan);
 
         if (provider && plan.ok() && rec.phase == "preflight_ok") {
             // The sockets the kernel plan really opens: a Landlock connect rule for 443 (egress_443), no Landlock net
@@ -470,7 +590,6 @@ int main(int argc, char** argv) {
             }
             rec.wants_provider = true;
             rec.emit_row("request_provider");
-            if (rec.faulty_driverdark) break;
         }
 
         // The evaluator's other side: a walled seat with net_deny and no egress ports gets no UDP socket from its
@@ -487,6 +606,7 @@ int main(int argc, char** argv) {
         if (plan.ok() && rec.phase == "preflight_ok") {
             rec.phase = "running";
             rec.emit_row("spawn");
+            if (rec.faulted) break;
             for (const std::string& rg : rec.read_grants) {
                 if (rng.below(2) == 0) {
                     rec.child_reads.push_back(rg);
