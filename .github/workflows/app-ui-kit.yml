@@ -111,6 +111,7 @@ jobs:
           $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $caches = "$root\$runner"
           $dir = "$caches\app-ui-kit-${{ matrix.compiler }}"
+          & ./.github/windows-clean-dir.ps1 -Dir $dir
           $cargoTarget = "$caches\cargo-target-ui-kit"
           if (-not (Test-Path $cargoTarget) -and (Test-Path "$caches\cargo-target-ui-kit-clang-cl")) {
             Rename-Item -Path "$caches\cargo-target-ui-kit-clang-cl" -NewName "cargo-target-ui-kit"
@@ -141,8 +142,7 @@ jobs:
       - name: Build and verify inputs
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake --build "$env:NEXUS_BUILD" --config Release --parallel -- /m
-          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/windows-cmake-build.ps1 -Dir "$env:NEXUS_BUILD" -ExtraArgs @('--', '/m')
       - name: Run app/ui_kit tests and bench
         run: |
           $ErrorActionPreference = 'Stop'
