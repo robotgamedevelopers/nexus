@@ -148,31 +148,70 @@ std::string build_inventory_json(const std::vector<FleetHostRecord>& hosts, cons
     return oss.str();
 }
 
+// Strictly ASCII identifier `^[A-Za-z_][A-Za-z0-9_]*$` — rejects Unicode line breaks (U+0085, U+2028, U+2029),
+// YAML mapping separators (`:`), whitespace, quotes, and non-ASCII bytes.
+bool is_valid_extra_var_key(std::string_view key) {
+    if (key.empty()) return false;
+    const unsigned char c0 = static_cast<unsigned char>(key[0]);
+    if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_')) return false;
+    for (std::size_t i = 1; i < key.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(key[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string yaml_double_quote(std::string_view v) {
     std::string out;
     out.reserve(v.size() + 2);
     out.push_back('"');
-    for (char ch : v) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        if (c == '\\') out += "\\\\";
-        else if (c == '"') out += "\\\"";
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else if (c == '\t') out += "\\t";
-        else if (c < 0x20u || c == 0x7Fu) {
+    for (std::size_t i = 0; i < v.size(); ) {
+        const unsigned char c = static_cast<unsigned char>(v[i]);
+        // Escape YAML Unicode line-break characters so PyYAML never folds U+0085/U+2028/U+2029.
+        if (c == 0xC2u && i + 1 < v.size() && static_cast<unsigned char>(v[i + 1]) == 0x85u) {
+            out += "\\u0085";
+            i += 2;
+        } else if (c == 0xE2u && i + 2 < v.size() && static_cast<unsigned char>(v[i + 1]) == 0x80u &&
+                   static_cast<unsigned char>(v[i + 2]) == 0xA8u) {
+            out += "\\u2028";
+            i += 3;
+        } else if (c == 0xE2u && i + 2 < v.size() && static_cast<unsigned char>(v[i + 1]) == 0x80u &&
+                   static_cast<unsigned char>(v[i + 2]) == 0xA9u) {
+            out += "\\u2029";
+            i += 3;
+        } else if (c == '\\') {
+            out += "\\\\";
+            ++i;
+        } else if (c == '"') {
+            out += "\\\"";
+            ++i;
+        } else if (c == '\n') {
+            out += "\\n";
+            ++i;
+        } else if (c == '\r') {
+            out += "\\r";
+            ++i;
+        } else if (c == '\t') {
+            out += "\\t";
+            ++i;
+        } else if (c < 0x20u || c == 0x7Fu) {
             char buf[5];
             std::snprintf(buf, sizeof buf, "\\x%02x", static_cast<unsigned>(c));
             out += buf;
+            ++i;
         } else {
             out.push_back(static_cast<char>(c));
+            ++i;
         }
     }
     out.push_back('"');
     return out;
 }
 
-// Write extra-vars as YAML with every value tagged `!unsafe` so Ansible never evaluates Jinja templates
-// (defense-in-depth alongside rejecting Jinja delimiters, closing split-`{{` bypasses too).
+// Write extra-vars as YAML with double-quoted keys and every value tagged `!unsafe` so Ansible never evaluates
+// Jinja templates (defense-in-depth alongside rejecting Jinja delimiters, closing split-`{{` bypasses too).
 std::string build_vars_yaml(const std::vector<std::pair<std::string, std::string>>& vars) {
     std::ostringstream oss;
     oss << "---\n";
@@ -181,7 +220,7 @@ std::string build_vars_yaml(const std::vector<std::pair<std::string, std::string
         return oss.str();
     }
     for (const auto& kv : vars) {
-        oss << kv.first << ": !unsafe " << yaml_double_quote(kv.second) << "\n";
+        oss << yaml_double_quote(kv.first) << ": !unsafe " << yaml_double_quote(kv.second) << "\n";
     }
     return oss.str();
 }
@@ -288,6 +327,11 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         }
     }
     for (const auto& kv : spec.extra_vars) {
+        if (!is_valid_extra_var_key(kv.first)) {
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:invalid_key",
+                          "refused", "invalid extra_vars key");
+            return Status{Code::invalid, 0, "plays: extra_vars key must match ^[A-Za-z_][A-Za-z0-9_]*$"};
+        }
         if (is_forbidden_ansible_extra_var_key(kv.first)) {
             (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
                           "refused", "ansible control variable forbidden");

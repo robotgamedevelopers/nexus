@@ -170,9 +170,9 @@ int run_builtin_helper(int argc, char** argv) {
                 std::string vp = std::string(argv[++i] + 1);
                 std::string content;
                 if (nexus::core::platform::read_file(vp, 65536, content).ok()) {
-                    const std::size_t k = content.find("count_file: !unsafe \"");
+                    const std::size_t k = content.find("\"count_file\": !unsafe \"");
                     if (k != std::string::npos) {
-                        const std::size_t v0 = k + 21;
+                        const std::size_t v0 = k + 23;
                         const std::size_t v1 = content.find('"', v0);
                         if (v1 != std::string::npos) count_file = content.substr(v0, v1 - v0);
                     }
@@ -2288,7 +2288,36 @@ void pinned_plays_runner_inventory_check_idempotency_and_cancel(const std::strin
 
         std::string robot_vars_yml;
         CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-robot-owner-check.yml", 65536, robot_vars_yml));
-        CHECK(robot_vars_yml.find("tag: !unsafe \"val\\\"with\\\\quote\"\n") != std::string::npos);
+        CHECK(robot_vars_yml.find("\"tag\": !unsafe \"val\\\"with\\\\quote\"\n") != std::string::npos);
+
+        // YAML key injection via Unicode line breaks (U+0085, U+2028, U+2029) and non-identifier chars MUST fail closed!
+        for (const std::string& bad_key : std::vector<std::string>{
+                 std::string("zz:\xc2\x85") + "ansible_ssh_common_args",
+                 std::string("zz:\xe2\x80\xa8") + "ansible_connection",
+                 std::string("zz:\xe2\x80\xa9") + "ansible_user",
+                 "bad:key",
+                 "bad key",
+                 "1leading_digit",
+                 "",
+             }) {
+            PlaySpec bk_spec = robot_spec;
+            bk_spec.run_id = "run-bad-key-check";
+            bk_spec.extra_vars = {{bad_key, "safe_val"}};
+            PlayRunResult bk_res;
+            CHECK_REFUSED(runner.run(bk_spec, bk_res), Code::invalid);
+        }
+
+        // Values containing U+0085 / U+2028 / U+2029 MUST be escaped as \u0085 / \u2028 / \u2029 in double-quoted YAML!
+        {
+            PlaySpec nel_spec = robot_spec;
+            nel_spec.run_id = "run-nel-escape-check";
+            nel_spec.extra_vars = {{"nel_val", std::string("a\xc2\x85") + "b\xe2\x80\xa8" + "c\xe2\x80\xa9" + "d"}};
+            PlayRunResult nel_res;
+            CHECK_OK(runner.run(nel_spec, nel_res));
+            std::string nel_yml;
+            CHECK_OK(nexus::core::platform::read_file(spec.scratch_dir + "/vars-run-nel-escape-check.yml", 65536, nel_yml));
+            CHECK(nel_yml.find("\"nel_val\": !unsafe \"a\\u0085b\\u2028c\\u2029d\"\n") != std::string::npos);
+        }
 
         // robot_b passes domain check on robot host, so refusal proves owner check itself blocks replay & cancel.
         PlaySpec robot_b_replay = robot_spec;

@@ -268,12 +268,15 @@ int main(int argc, char** argv) {
     bool bench_active = false;
     std::string bench_result = "none";
     std::string play_state[2] = {"none", "none"};
+    std::string play_owner[2] = {"none", "none"};
+    bool play_persisted[2] = {false, false};
     int audit_step_count = 0;
 
     std::vector<std::string> records;
     auto emit = [&](const std::string& op, const std::string& c = "\"glenn\"", const std::string& r = "\"mas\"",
                     const std::string& m = "\"mas\"", int h = 1, bool gr = false, int slots = 1,
-                    bool paths_ok = true, int pid = 1, bool ck = false, bool pq = true, bool g = false) {
+                    bool paths_ok = true, int pid = 1, bool ck = false, bool pq = true, bool g = false,
+                    bool adm = false) {
         const auto leases = reserve.active_leases();
         int used = 0;
         for (const ReserveLease& l : leases) used += l.slots;
@@ -283,6 +286,7 @@ int main(int argc, char** argv) {
                           ", slots |-> " + std::to_string(slots) + ", pathsOk |-> " + walk::boolean(paths_ok) +
                           ", pid |-> " + std::to_string(pid) + ", ck |-> " + walk::boolean(ck) +
                           ", pq |-> " + walk::boolean(pq) + ", g |-> " + walk::boolean(g) +
+                          ", adm |-> " + walk::boolean(adm) +
                           ", prState |-> \"" + pr_state + "\"" +
                           ", prHead |-> " + std::to_string(pr_head) +
                           ", ciHead |-> " + std::to_string(ci_head) +
@@ -292,6 +296,9 @@ int main(int argc, char** argv) {
                           ", benchActive |-> " + walk::boolean(bench_active) +
                           ", benchResult |-> \"" + bench_result + "\"" +
                           ", playState |-> <<\"" + play_state[0] + "\", \"" + play_state[1] + "\">>" +
+                          ", playOwner |-> <<\"" + play_owner[0] + "\", \"" + play_owner[1] + "\">>" +
+                          ", playPersisted |-> <<" + walk::boolean(play_persisted[0]) + ", " +
+                          walk::boolean(play_persisted[1]) + ">>" +
                           ", auditLen |-> " + std::to_string(audit_step_count) + "]");
     };
 
@@ -444,9 +451,14 @@ int main(int argc, char** argv) {
                             ck, true, walk_dir + "/scratch", 30};
                 PlayRunResult pres;
                 if (plays.run(ps, pres).ok() && pres.state == "completed") {
+                    play_state[pid - 1] = "running";
+                    play_owner[pid - 1] = "glenn";
+                    play_persisted[pid - 1] = true;
+                    ++audit_step_count;
+                    emit("play_start", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
                     play_state[pid - 1] = ck ? "check" : "applied";
                     ++audit_step_count;
-                    emit("play_run", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
+                    emit("play_finish", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, ck);
                 }
             }
         } else if (act == 11) {
@@ -456,7 +468,8 @@ int main(int argc, char** argv) {
                 if (plays.cancel(glenn, "play-" + std::to_string(pid), pres).ok()) {
                     play_state[pid - 1] = "cancelled";
                     ++audit_step_count;
-                    emit("play_cancel", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid);
+                    emit("play_cancel_by", "\"glenn\"", "\"mas\"", "\"mas\"", 1, false, 1, true, pid, false,
+                         true, false, false);
                 }
             }
         }
