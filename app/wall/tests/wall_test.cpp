@@ -1383,5 +1383,30 @@ int main(int argc, char** argv) {
     }
 #endif
 
+#if !defined(_WIN32)
+    // Fail-closed: run_walled_plan must refuse any WallPlan whose target OS mismatches the compiled host OS
+    // without executing the command.
+    {
+        WallPlan mismatch;
+#if defined(__APPLE__)
+        mismatch.os = TargetOS::linux_os;
+#else
+        mismatch.os = TargetOS::macos;
+#endif
+        mismatch.unwalled = false;
+        mismatch.resolved_command = "/bin/sh";
+        mismatch.argv = {"/bin/sh", "-c", "echo EXECUTED_BYPASS"};
+        const RunResult rr = run_walled_plan(mismatch, {}, true);
+        CHECK(!rr.launched);
+        CHECK(!rr.plan.ok());
+        bool has_mismatch = false;
+        for (const auto& r : rr.plan.refusals) {
+            if (r.code == "plan_os_mismatch") has_mismatch = true;
+        }
+        CHECK(has_mismatch);
+        CHECK(rr.stdout_text.find("EXECUTED_BYPASS") == std::string::npos);
+    }
+#endif
+
     return wall_check::finish("app_wall_test");
 }

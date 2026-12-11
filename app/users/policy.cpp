@@ -850,7 +850,7 @@ Status SeatCapabilityGate::configure(const RosterPlan& roster,
                                   "non-admin seat '" + g.principal + "' cannot hold '" + g.capability + "'"});
             continue;
         }
-        // Normalize grant under canonical ai_name so lookups by either ai_name or unix_slug resolve cleanly.
+        // Normalize grant under canonical seat name.
         const std::string_view canon_name(arena.data() + seat->name_off, seat->name_len);
         const std::string canon_copy(canon_name);
         auto [po, pl] = intern(canon_copy);

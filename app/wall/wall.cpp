@@ -158,6 +158,21 @@ RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve
     res.plan.refusals.push_back({"unsupported_os", "Win32 wall execution not implemented yet"});
     return res;
 #else
+#if defined(__APPLE__)
+    constexpr TargetOS kCompiledHostOs = TargetOS::macos;
+#elif defined(__linux__)
+    constexpr TargetOS kCompiledHostOs = TargetOS::linux_os;
+#endif
+    if (res.plan.os != kCompiledHostOs) {
+        res.plan.refusals.push_back({"plan_os_mismatch", "WallPlan target OS does not match compiled host OS"});
+        return res;
+    }
+#if defined(__APPLE__)
+    if (!res.plan.unwalled && res.plan.darwin.profile_text.empty()) {
+        res.plan.refusals.push_back({"empty_macos_profile", "macOS walled plan must carry a non-empty Seatbelt profile"});
+        return res;
+    }
+#endif
     // Pre-build argv and envp arrays BEFORE fork() so child executes zero heap allocations.
     std::string exec_binary = res.plan.resolved_command;
     std::vector<std::string> owned_args;
