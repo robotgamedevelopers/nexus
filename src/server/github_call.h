@@ -54,6 +54,11 @@ struct GithubDecision {
     std::string operation;
     std::vector<GithubAccess> access;
     std::vector<GithubFile> files;
+    // A git operation asked by host or by remote (githubGit): the git host of the closed list it reaches, as the
+    // policy answered it, and the repository the policy read from the remote. Empty and 0 for every other decision,
+    // and for a git operation that names no host: that one reaches github.com (ssh_call.h gitHubTarget).
+    std::string gitHost, gitAddress, gitUser, gitHostKey, gitRepository;
+    int gitPort = 0;
     bool writes() const;
 };
 
@@ -73,6 +78,17 @@ GithubDecision githubRelease(policy::Host& host, const std::string& bundle, cons
 enum class GitOperation { Clone, Fetch, Push };
 GithubDecision githubGit(policy::Host& host, const std::string& bundle, GitOperation operation,
     const std::string& repository);
+// The same toward a git host of the closed list (policy/rules/server/git_hosts.star: github.com, and the hosts of
+// git_hosts in the server profile's config.json), named one of two ways. By `remote`, the repository's configured
+// remote as the server holds it (git@host:owner/name.git, ssh://git@host/owner/name.git, https://github.com/owner/name,
+// each with or without .git): the policy reads the host and the repository from it. By `gitHost` and `repository`.
+// Either way the decision names the target (gitHost, gitAddress, gitUser, gitPort, gitHostKey) and gitRepository, and a
+// host that is not on the list is refused: the walled side never adds one. Whatever the policy answers, a target ssh
+// could read as an option, one with no pinned key name, or one that is not the host asked for is a refusal.
+GithubDecision githubGitRemote(policy::Host& host, const std::string& bundle, GitOperation operation,
+    const std::string& remote);
+GithubDecision githubGitHost(policy::Host& host, const std::string& bundle, GitOperation operation,
+    const std::string& gitHost, const std::string& repository);
 
 // Why gh may not run `args` whatever the policy says, or empty: gh's auth, config, extension and alias commands (they
 // print, keep or run code with the credential), and a --jq/-q expression that names the environment (ENV or env

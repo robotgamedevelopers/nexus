@@ -17,10 +17,18 @@ The file is read strictly: an unknown field, a login or identity an entry names 
 malformed name, a bad level or a null is refused with an error naming the place, so a typo never resolves to
 something else.
 
-models/Credentials.tla is the model of the decision (for_github, for_ssh); tests/server/credentials_walk.cpp drives
+git-connect (op "git") names a git host and a repository. The host is one of the closed list (server/git_hosts.star:
+github.com, and the hosts of git_hosts in the server profile's config.json), else the call is refused whoever asks,
+the admin too. The repository's grant is the one a GitHub call needs (repos), the same on every git host. The identity
+toward github.com resolves as every ssh identity does, the AI's own and then the default's; toward any other git host
+it is the AI's own and no other: never the default's, and never one that the default or another AI's entry names too
+(docs/policy.md, "Git hosts").
+
+models/Credentials.tla is the model of the decision (for_github, for_ssh, for_git); tests/server/credentials_walk.cpp drives
 this module through the server's own call (decideCredential) and CredentialsTrace.tla checks its traces.
 """
 
+load("server/git_hosts.star", "GITHUB", "git_target")
 load("server/credentials_services.star", "ALNUM", "DIGITS", "FILE", "LOWER", "REFUSED", "check_ai_services", "fields",
      "for_bsky", "for_discord", "for_mail", "is_host", "is_name", "is_secret", "is_str", "new_service_seen",
      "no_credential", "no_grant", "only", "own", "parse_services", "ran", "refused", "service_choice_text",
@@ -377,6 +385,61 @@ def for_ssh(c, ai, admin, host):
         return refusal
     return ssh(c, ai, host)
 
+def _git_ident(c, e, target):
+    """The first identity entry e names that is for the git host `target`: its hosts match, and its user is the
+    host's. None when there is none."""
+    for n in e.get("ssh", []):
+        i = c["identities"][n]
+        if i["user"] == target["user"] and _host_matches(i["hosts"], target["host"]):
+            return n
+    return None
+
+def _named_by(c, ai, name):
+    """Who else names identity `name`: "default.ssh", or another AI's "ais.<ai>.ssh"; "" when it is ai's alone."""
+    if name in c["default"].get("ssh", []):
+        return "default.ssh"
+    for other in c["ais"]:
+        if other != ai and name in c["ais"][other].get("ssh", []):
+            return "ais." + other + ".ssh"
+    return ""
+
+def git_ident(c, ai, target):
+    """The identity ai's git toward the git host `target` runs on. github.com: the first of its own that is for it,
+    else the first of the default's. Any other git host: ai's own alone, one nobody else names."""
+    host = target["host"]
+    levels = [(own(c, ai), "ai")]
+    if host == GITHUB:
+        levels.append((c["default"], "default"))
+    for e, level in levels:
+        n = _git_ident(c, e, target)
+        if n == None:
+            continue
+        if host != GITHUB:
+            shared = _named_by(c, ai, n)
+            if shared:
+                return no_credential("identity " + n + " is not " + ai + "'s alone (" + shared + " names it too): " +
+                                     "an AI's identity for " + host + " is its own, never the default's and never " +
+                                     "shared; give " + ai + " one of its own in ais." + ai + ".ssh in nexus-config/" + FILE)
+        i = c["identities"][n]
+        return ran("ssh", n, i["user"], i["secret"], level)
+    if host == GITHUB:
+        return no_credential("no ssh identity for " + ai + " is for " + host + " as " + target["user"] +
+                             ": name one whose hosts match in ais." + ai + ".ssh or default.ssh in nexus-config/" + FILE)
+    return no_credential("no ssh identity of " + ai + "'s own is for " + host + " as " + target["user"] +
+                         ": name one whose hosts match in ais." + ai + ".ssh in nexus-config/" + FILE +
+                         " (never the default's: an AI reaches " + host + " on its own identity alone)")
+
+def for_git(c, config, ai, admin, host, repo, write):
+    """The decision for a git-connect call of ai's toward host on repo: the host first (the closed list, whoever
+    asks), then the repository's grant, then the identity. models/Credentials.tla GitCall."""
+    target, why = git_target(config or {}, host)
+    if why:
+        return refused("refused-host", why)
+    refusal = repo_grant(c, ai, admin, repo, write)
+    if refusal:
+        return refusal
+    return git_ident(c, ai, target)
+
 def _field(s):
     s = str(s)
     if s and only(s, ALNUM + "._-/:@*"):
@@ -447,10 +510,11 @@ def show(c, ais):
 # ---------------------------------------------------------------------------------------------------------------------
 # The server's event.
 
-def credentials(context):
-    """context: op ("github", "ssh" or "show"), file (credentials.json parsed, or None), and for a call ai, admin,
-    target (owner/name, or a host) and write; for show, ais ({name: admin}). A call answers the decision and its log
-    line; a file that does not parse is refused whole ("refused-config"), naming the place. Show answers {text}."""
+def credentials(context, config = None):
+    """context: op ("github", "ssh", "git" or "show"), file (credentials.json parsed, or None), and for a call ai,
+    admin, target (owner/name, or a host) and write, and for git also host (the git host); for show, ais ({name:
+    admin}). config is the server profile's config.json (git reads its git_hosts). A call answers the decision and its
+    log line; a file that does not parse is refused whole ("refused-config"), naming the place. Show answers {text}."""
     op = context["op"]
     c, err = parse(context.get("file"))
     if op == "show":
@@ -465,6 +529,10 @@ def credentials(context):
         answer = for_github(c, ai, context.get("admin", False), target, context.get("write", False))
     elif op == "ssh":
         answer = for_ssh(c, ai, context.get("admin", False), target)
+    elif op == "git":
+        host = context.get("host", "")
+        answer = for_git(c, config, ai, context.get("admin", False), host, target, context.get("write", False))
+        target = str(host) + ":" + str(target)
     elif op == "discord":
         answer = for_discord(c, ai)
     elif op == "mail":
@@ -472,6 +540,6 @@ def credentials(context):
     elif op == "bsky":
         answer = for_bsky(c, ai)
     else:
-        fail("credentials: no operation named " + repr(op) + " (github, ssh, bsky, discord, mail or show)")
+        fail("credentials: no operation named " + repr(op) + " (github, ssh, git, bsky, discord, mail or show)")
     answer["line"] = log_line(op, ai, target, answer)
     return answer

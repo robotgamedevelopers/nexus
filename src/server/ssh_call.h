@@ -132,18 +132,30 @@ std::string sshHereCommand(const std::string& host, const std::string& command);
 // A string single-quoted for a POSIX shell.
 std::string shellQuote(const std::string& text);
 
-// git-connect (drivers/rpc/nexus_rpc/git_grant.py): the AI's git reaches GitHub through the server, which runs ssh to
-// github.com as user git for one of Git's two services on one repository.
+// git-connect (drivers/rpc/nexus_rpc/git_grant.py): the AI's git reaches a git host through the server, which runs
+// ssh to it as the host's git user for one of Git's two services on one repository. The hosts are a closed list, the
+// server policy's (policy/rules/server/git_hosts.star, decide("github_git")): github.com, always, and the hosts the
+// server profile's config.json names under git_hosts (docs/policy.md, "Git hosts"). Nothing here knows the list: a
+// plan is for the target it is given, and the caller gives only a target the policy answered.
 inline constexpr const char* kGitUploadPack = "git-upload-pack";
 inline constexpr const char* kGitReceivePack = "git-receive-pack";
 // "owner/name" from what the AI's git asked for (owner/name, owner/name.git, a trailing '/'), or empty and why.
 std::string gitRepository(const std::string& asked, std::string& why);
-// The target every git-connect call reaches: github.com, user git, its key known as github.com.
+// github.com as git-connect reaches it: user git, port 22, its key known as github.com. The target of every call
+// that names no other host.
 SshTarget gitHubTarget();
+inline constexpr int kGitHubPort = 22;
 // The plan for one git-connect connection: StartAgent, LoadKey, ReadPublicKey, then Transfer, ssh -T to github.com
 // running `<service> 'owner/name.git'` (its standard input and output are the Git protocol stream), StopAgent. `write`
 // is set for git-receive-pack. An unknown service or repository is an empty plan and why.
 SshCallPlan gitConnectPlan(const std::string& repository, const std::string& service, const SshKey& key,
     const SshCallFolder& folder, std::string& why);
+// The same toward `target` on `port`: a git host of the closed list, as the server policy answered it (its user, its
+// address, and hostKeyAlias the name its key is pinned under in the known_hosts file; never empty here, so a host's key
+// is never looked up by an address). Refused, with an empty plan and why, when ssh cannot take the target as it is
+// (checkSshTarget), the pinned name is missing, or the port is not 1 to 65535. For gitHubTarget() and kGitHubPort it is
+// the plan above, byte for byte.
+SshCallPlan gitConnectPlan(const SshTarget& target, int port, const std::string& repository,
+    const std::string& service, const SshKey& key, const SshCallFolder& folder, std::string& why);
 
 } // namespace nexus::server

@@ -24,11 +24,11 @@ def decide(event, context, config):
         return github_release(context)
     if event == "github_git":
         # What git-connect's clone, fetch or push reaches (server/github.star).
-        return github_git(context)
+        return github_git(context, config)
     if event == "credentials":
         # Which GitHub login and ssh key an AI's call runs on, and whether it may run (server/credentials.star,
         # nexus-config/credentials.json, docs/policy.md "Credentials"); or, with op "show", what each AI is given.
-        return credentials(context)
+        return credentials(context, config)
     if event == "housekeeping":
         # What nexus cleans by itself, where and when (server/housekeeping.star, docs/housekeeping.md).
         return housekeeping(context, config)

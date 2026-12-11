@@ -2071,6 +2071,8 @@ set_tests_properties(server_functional_credentials_file PROPERTIES LABELS functi
 add_executable(credentials_walk credentials_walk.cpp)
 target_link_libraries(credentials_walk PRIVATE nexus_credentials)
 target_compile_options(credentials_walk PRIVATE ${warnings})
+# The walk's policy bundle: the packaged rules with a config.json naming the model's second git host.
+target_compile_definitions(credentials_walk PRIVATE NEXUS_POLICY_RULES="${CMAKE_SOURCE_DIR}/policy/rules")
 add_dependencies(model_checks credentials_test credentials_walk)
 
 # Server-brokered minimal Mox email tool (src/server/mail_call.h, roadmap t-v1-mail-min).
@@ -2088,9 +2090,17 @@ endif()
 # for a server that falls back to the person's own login (the server before this model), takes the default before
 # the AI's own, takes another AI's login, runs a call with no grant, and takes an ssh identity whatever its hosts;
 # and the binding, credentials_walk over the packaged rules, each seed's trace a behaviour of the spec and each fault
-# planted in the walk rejected.
+# planted in the walk rejected. git-connect's hosts (CredentialsGit.cfg: two AIs, the closed list and a host that is
+# on none): a reversed witness each for a server that reaches a host that is not on the list, falls back to the
+# default's identity toward a second git host, takes another AI's there, and uses an identity toward a host it is
+# not for.
 tlc_test(tlc_credentials Credentials Credentials.cfg pass)
 tlc_test(tlc_credentials_admin Credentials CredentialsAdmin.cfg pass)
+tlc_test(tlc_credentials_git Credentials CredentialsGit.cfg pass)
+tlc_test(tlc_credentials_witness_git_any_host WCredGitAnyHost WCredGitAnyHost.cfg invariant PROPERTY GitHostClosed)
+tlc_test(tlc_credentials_witness_git_default WCredGitDefault WCredGitDefault.cfg invariant PROPERTY GitOwnOnly)
+tlc_test(tlc_credentials_witness_git_other_ai WCredGitOtherAI WCredGitOtherAI.cfg invariant PROPERTY GitOwnOnly)
+tlc_test(tlc_credentials_witness_git_any_ident WCredGitAnyIdent WCredGitAnyIdent.cfg invariant PROPERTY GitIdentForHost)
 tlc_test(tlc_credentials_witness_personal WCredPersonal WCredPersonal.cfg invariant PROPERTY NeverPersonal)
 tlc_test(tlc_credentials_witness_default_first WCredDefaultFirst WCredDefaultFirst.cfg invariant PROPERTY OwnThenDefault)
 tlc_test(tlc_credentials_witness_other_ai WCredOtherAI WCredOtherAI.cfg invariant PROPERTY OwnThenDefault)
@@ -2100,7 +2110,7 @@ foreach(seed 1 2 3)
     tlc_test(tlc_credentials_trace_seed_${seed} CredentialsTrace CredentialsTrace.cfg pass
              SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault personal default-first no-grant)
+foreach(fault personal default-first no-grant git-default git-any-host)
     string(REPLACE "-" "_" name "${fault}")
     tlc_test(tlc_credentials_trace_faulty_${name}_rejected CredentialsTrace CredentialsTrace.cfg invariant
              PROPERTY TraceMatches SIMPLEWALK credentials_walk DATA CredentialsTraceData SEED 1 STEPS 600 FAULTY ${fault})
@@ -2121,6 +2131,26 @@ if(NOT WIN32)
     add_test(NAME ssh_call_functional_ssh_here_shell COMMAND ssh_call_test ssh_here_shell
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/ssh_here_shell)
     set_tests_properties(ssh_call_functional_ssh_here_shell PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+# git-connect toward a second git host (docs/policy.md "Git hosts"): the closed list of git hosts
+# (policy/rules/server/git_hosts.star) through the server's own calls, the AI's own identity for a host
+# (credentials.star's "git"), and the plan for a target of the list. Logic only: no process, socket, clock or network;
+# each group writes its policy bundle (the packaged rules with a config.json naming the second host) in its own working
+# directory. The remotes and the refused lists are tests/policy/git_host_cases.json, which policy/test_policy.py
+# answers for the launcher too.
+if(NOT WIN32)
+    add_executable(git_hosts_test git_hosts_test.cpp)
+    target_compile_options(git_hosts_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(git_hosts_test PRIVATE nexus_ssh_call nexus_github_call nexus_credentials prax::json)
+    target_compile_definitions(git_hosts_test PRIVATE
+        NEXUS_GIT_HOST_CASES="${CMAKE_SOURCE_DIR}/tests/policy/git_host_cases.json"
+        NEXUS_POLICY_RULES="${CMAKE_SOURCE_DIR}/policy/rules")
+    foreach(group plan remotes by_host bad_lists identity whole)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/git_hosts_work/${group})
+        add_test(NAME server_unit_git_hosts_${group} COMMAND git_hosts_test ${group}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/git_hosts_work/${group})
+        set_tests_properties(server_unit_git_hosts_${group} PROPERTIES LABELS unit TIMEOUT 30)
+    endforeach()
 endif()
 # nexus_github in the server (src/server/github_call.h over policy/rules/server/github.star): every allow and refuse
 # case of the rpc broker's tests, the repository and write flag each call reaches, the release tool, git operations,

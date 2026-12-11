@@ -118,7 +118,7 @@ def _repository(path):
         return None
     owner, name = parts[0], parts[1]
     if (not owner or not name or owner[0] not in ALNUM or not _only(owner, ALNUM + "_-") or
-        not _only(name, REPO_CHARS) or ".." in name or len(path) > 512):
+        not _only(name, REPO_CHARS) or name == "." or ".." in name or len(path) > 512):
         return None
     return path
 

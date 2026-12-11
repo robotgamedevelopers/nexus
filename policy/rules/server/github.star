@@ -18,10 +18,16 @@ Three events, each answering {"refused": "<one line>"} or an allowed call:
                   paths relative to its root} -> {"argv", "operation", "access"}: the repository's own release tool,
                   run in that checkout at that commit; never a bare tag
   github_git      context {"operation": "clone" | "fetch" | "push", "repository"} -> {"operation", "access"}: what the
-                  server's git-connect checks the credential grant against
+                  server's git-connect checks the credential grant against, on github.com. With "host" (a git host's
+                  name) or "remote" (the repository's configured remote, in place of "repository"), the answer also
+                  names "host", "repository" and "target" ({host, address, user, port, host_key}): where git-connect
+                  reaches, from the closed list of git hosts (server/git_hosts.star); a host that is not on it is
+                  refused
 
 No time, no files, no network: pure functions of the context. The tables are this fork's to change.
 """
+
+load("server/git_hosts.star", "git_remote", "git_target")
 
 # gh's commands an AI may run, each with the subcommands it may run (named right after the command); None: no
 # subcommand. Left out: auth, config, secret, variable, ssh-key, gpg-key, codespace, extension, alias, gist and the rest,
@@ -762,11 +768,30 @@ def github_release(context):
     return _refused(repository + " has no release tool nexus runs (" + ", ".join([m for m, _ in RELEASE_TOOLS]) +
                     "): a release goes through the repository's own tooling, never a bare tag.")
 
-def github_git(context):
+def github_git(context, config = None):
     operation = context.get("operation", "")
     repository = context.get("repository", "")
     if operation not in ("clone", "fetch", "push"):
         return _refused("The git operation is clone, fetch or push.")
+    # The git host. Neither "host" nor "remote": github.com, answered as it was when it was the only one. A second host
+    # is gated the same way per repository: the same operations, the same access for the credential's grant.
+    target = None
+    if "remote" in context:
+        if "repository" in context or "host" in context:
+            return _refused("Name the repository by its remote, or by owner/name and its host, never both.")
+        where, why = git_remote(config or {}, context["remote"])
+        if why:
+            return _refused(why)
+        repository, target = where["repository"], where["target"]
+    elif "host" in context:
+        target, why = git_target(config or {}, context["host"])
+        if why:
+            return _refused(why)
     if type(repository) != "string" or _repository(repository) == None:
         return _refused("Name the repository as owner/name.")
-    return {"operation": "git " + operation, "access": [{"repository": repository, "writes": operation == "push"}]}
+    answer = {"operation": "git " + operation, "access": [{"repository": repository, "writes": operation == "push"}]}
+    if target != None:
+        answer["host"] = target["host"]
+        answer["repository"] = repository
+        answer["target"] = target
+    return answer

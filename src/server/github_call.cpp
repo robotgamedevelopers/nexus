@@ -111,7 +111,56 @@ GithubDecision answer(policy::Host& host, const std::string& bundle, const char*
             out.files.push_back(std::move(file));
         }
     }
+    // A git operation's host, when the policy names one: the target, each part a string and the port a whole number.
+    const auto target = prJsonMember(d, 0, pr("target"));
+    if (target != kPrJsonMissing) {
+        const double port = prJsonKind(d, target) == PrJsonKind_Object ?
+            prJsonNumber(d, prJsonMember(d, target, pr("port")), -1) : -1;
+        if (argsKey || files || prJsonKind(d, target) != PrJsonKind_Object ||
+            !text(d, prJsonMember(d, 0, pr("host")), out.gitHost) ||
+            !text(d, prJsonMember(d, 0, pr("repository")), out.gitRepository) ||
+            !text(d, prJsonMember(d, target, pr("address")), out.gitAddress) ||
+            !text(d, prJsonMember(d, target, pr("user")), out.gitUser) ||
+            !text(d, prJsonMember(d, target, pr("host_key")), out.gitHostKey) || port < 1 || port > 65535 ||
+            port != static_cast<double>(static_cast<int>(port)))
+            return refusal(shape);
+        out.gitPort = static_cast<int>(port);
+    }
     out.allowed = true;
+    return out;
+}
+
+// A host's or a login's name as ssh takes it: never empty, never an option, only letters, digits, '.', '-' and '_'.
+bool hostName(const std::string& s) {
+    return !s.empty() && s[0] != '-' && s[0] != '.' && s.size() <= 253 && std::all_of(s.begin(), s.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_';
+    });
+}
+
+// githubGitRemote and githubGitHost: the policy's answer, and the floor under it.
+GithubDecision gitToward(policy::Host& host, const std::string& bundle, GitOperation operation, const char* how,
+    const std::string& value, const std::string& repository) {
+    Writer w(prJsonWriterCreate(), prJsonWriterDestroy);
+    prJsonWriterBeginObject(w.get());
+    key(w.get(), "operation", operation == GitOperation::Clone ? "clone" : operation == GitOperation::Fetch ? "fetch"
+                                                                                                           : "push");
+    key(w.get(), how, value);
+    if (!repository.empty())
+        key(w.get(), "repository", repository);
+    prJsonWriterEndObject(w.get());
+    const auto ctx = prJsonWriterText(w.get());
+    GithubDecision out = answer(host, bundle, "github_git", std::string(ctx.data, ctx.size), nullptr, false);
+    if (!out.allowed)
+        return out;
+    const bool byHost = std::string_view(how) == "host";
+    if (out.gitHost.empty() || !hostName(out.gitHost) || !hostName(out.gitAddress) || !hostName(out.gitUser) ||
+        !hostName(out.gitHostKey) || (byHost && out.gitHost != value) || out.access.size() != 1 ||
+        out.access[0].repository != out.gitRepository || (byHost && out.gitRepository != repository))
+        return refusal("The GitHub policy's github_git must name the git host asked for, its address, user, port and "
+                       "pinned key name, and one repository (policy/rules/server/git_hosts.star).");
+    // A push always writes, whatever the policy says.
+    if (operation == GitOperation::Push)
+        out.access[0].writes = true;
     return out;
 }
 
@@ -184,6 +233,18 @@ GithubDecision githubGit(policy::Host& host, const std::string& bundle, GitOpera
         for (auto& a : out.access)
             a.writes = true;
     return out;
+}
+
+GithubDecision githubGitRemote(policy::Host& host, const std::string& bundle, GitOperation operation,
+    const std::string& remote) {
+    return gitToward(host, bundle, operation, "remote", remote, {});
+}
+
+GithubDecision githubGitHost(policy::Host& host, const std::string& bundle, GitOperation operation,
+    const std::string& gitHost, const std::string& repository) {
+    if (repository.empty())
+        return refusal("Name the repository as owner/name.");
+    return gitToward(host, bundle, operation, "host", gitHost, repository);
 }
 
 std::string githubFloor(const std::vector<std::string>& args) {
