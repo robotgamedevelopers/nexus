@@ -103,7 +103,7 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # #141). Each is an empty stand-in here, so the configure goes through and each target that still needs one fails
     # in its own compile (its headers are gone) rather than the whole configure failing: the prax-upstream job's
     # per-target table then says which targets compile. The fork pin has the real libraries.
-    foreach(gone studio_app studio_kit studio_terminal html_quickjs svg_quickjs url_quickjs)
+    foreach(gone studio_app studio_kit studio_terminal)
         if(NOT TARGET prax::${gone})
             add_library(nexus_prax_gone_${gone} INTERFACE)
             add_library(prax::${gone} ALIAS nexus_prax_gone_${gone})

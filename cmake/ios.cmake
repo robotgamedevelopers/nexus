@@ -142,10 +142,15 @@ function(nexus_ios_targets)
     target_compile_definitions(nexus_ios_board PRIVATE NEXUS_DISPLAY_VERSION="v${PROJECT_VERSION}")
     target_include_directories(nexus_ios_board PUBLIC src)
     target_compile_options(nexus_ios_board PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ios_board PUBLIC nexus_ios_view nexus_scroll prax::html prax::html_quickjs prax::svg_quickjs
-        prax::url_quickjs prax::dom prax::fetch prax::fetch_select prax::net prax::net_select prax::tls prax::tls_select
+    target_link_libraries(nexus_ios_board PUBLIC nexus_ios_view nexus_scroll prax::html
+        prax::dom prax::fetch prax::fetch_select prax::net prax::net_select prax::tls prax::tls_select
         prax::http prax::http_select prax::task_select prax::image_select prax::compress_select
         prax::text prax::text_select prax::font prax::font_select prax::draw prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
+    if(NEXUS_PRAX_PIN STREQUAL "main")
+        target_link_libraries(nexus_ios_board PUBLIC prax::html_js)
+    else()
+        target_link_libraries(nexus_ios_board PUBLIC prax::html_quickjs prax::svg_quickjs prax::url_quickjs)
+    endif()
 
     # What the window does around the view each frame (frame_host.h), with the board, without uploads or terminals of
     # its own (NEXUS_PROCESSES is 0 here, platform.h), with the server's terminals (remote_terminals.h, Prax's terminal

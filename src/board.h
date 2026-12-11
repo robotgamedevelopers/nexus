@@ -59,7 +59,14 @@
 #include "pr/fetch_intercept.h"
 #include "pr/font_set.h"
 #include "pr/html_page.h"
+#include "prax_compat.h"
+#if NEXUS_PRAX_IS_UPSTREAM
+#include "pr/html_js.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
+#else
 #include "pr/html_quickjs.h"
+#endif
 #include "pr/html_view.h"
 #include "pr/kit.h"
 #include "pr/text.h"
@@ -124,6 +131,10 @@ public:
     // Loads the board again if the page shows another document, or is on its way to one.
     void home() override;
     void reload() override;
+    // App-thread refresh hooks for PrAppEventKind_LocaleChanged and PrAppEventKind_TimeZoneChanged:
+    // read platform locale/timezone on the app thread (AppKit requires main thread) and post to page thread.
+    void refreshLanguages();
+    void refreshTimeZone();
     void prepare(PrVec2 extent) override;
     void cancelPreparation() override;
     bool prepared() override;
@@ -163,11 +174,14 @@ public:
 private:
     // What the window's thread hands the page's thread.
     struct Message {
-        enum class Kind { Event, WindowKey, Hidden, Home, Reload, Prepare, Run } kind;
+        enum class Kind { Event, WindowKey, Hidden, Home, Reload, Prepare, Languages, TimeZone, Run } kind;
         PrAppEvent event{};                     // Event: placed in the page's CSS px; its text is in `text`
         std::string text;
         std::function<void(PrHtmlPage*)> run;  // Run
         double time = 0;                        // the window's frame when it was handed over, s
+#if NEXUS_PRAX_IS_UPSTREAM
+        PrTimeZone zone = PrTimeZone(PrTimeZone_UTC);  // TimeZone
+#endif
     };
     // What the page's thread hands back, as of its last step.
     struct Shown {
@@ -210,9 +224,17 @@ private:
 
     static void loaded(void* context, PrHtmlPage* page, PrStatus status);
     static void windowOpened(void* context, PrHtmlPage* page);
+#if NEXUS_PRAX_IS_UPSTREAM
+    static PrHtmlPage* openWindow(void* context, PrHtmlPage* page, const PrHtmlWindowOpening* opening);
+#else
     static void openWindow(void* context, PrHtmlPage* page, PrStringView url);
+#endif
     static void linkClicked(void* context, PrDomEvent* event);
+#if NEXUS_PRAX_IS_UPSTREAM
+    static void realmOpened(void* context, PrJsRealm* realm, PrHtmlPage* page, void* hostContext);
+#else
     static void realmOpened(void* context, JSContext* ctx, PrHtmlPage* page);
+#endif
 
     Desc desc_;
     PrKit* kit_;
@@ -277,13 +299,21 @@ private:
     PrHtmlStorageProvider* localStorage_ = nullptr;
     PrHtmlStorageProvider* sessionStorage_ = nullptr;
     PrDomAgent* agent_ = nullptr;
+#if NEXUS_PRAX_IS_UPSTREAM
+    PrHtmlJsEngine* engine_ = nullptr;
+#else
     PrJsHtmlEngine* engine_ = nullptr;
+#endif
     PrHtmlPage* page_ = nullptr;
     // The view commits the page's scenes here, on the page's thread, and paint() records the compositor's frame of them
     // into the frozen list: a compositor of the board's own, with no thread and no presenting, on the page's clock.
     PrLayoutCompositor* compositor_ = nullptr;
     PrHtmlView* view_ = nullptr;
     std::string prelude_;
+#if NEXUS_PRAX_IS_UPSTREAM
+    std::string languages_;             // canonicalized BCP-47 list read on app thread
+    PrTimeZone timeZone_ = PrTimeZone(PrTimeZone_UTC);  // IANA zone read on app thread
+#endif
     std::string pageUrl_;               // the address, as handed over
     double frameTime_ = 0;              // the window's last frame, s
     PrAppDisplay pageDisplay_ = prAppDisplayDefault();
