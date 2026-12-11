@@ -3,6 +3,7 @@
 #include "nexus/vault/fs.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <cctype>
 #include <cstring>
@@ -414,10 +415,33 @@ Status parse_legacy_kv_bundle(std::string_view text, std::map<std::string, Secre
 }
 
 Status migrate_entries_to_pq_vault(VaultStore& vault, std::string_view seat, const PqIdentity& seat_key,
-                                   const std::map<std::string, SecretBytes>& entries, std::size_t* imported_count) {
+                                   const std::map<std::string, SecretBytes>& entries,
+                                   std::size_t* imported_count,
+                                   std::vector<std::string>* skipped_names) {
     if (imported_count) *imported_count = 0;
+    if (skipped_names) skipped_names->clear();
+    auto is_whitespace_only_api_key = [](std::string_view name, const SecretBytes& val) noexcept {
+        constexpr std::string_view kExact = "API_KEY";
+        constexpr std::string_view kSuffix = "_API_KEY";
+        const bool is_api = (name == kExact) ||
+                            (name.size() >= kSuffix.size() &&
+                             name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0);
+        if (!is_api) return false;
+        const std::uint8_t* p = val.data();
+        for (std::size_t i = 0; i < val.size(); ++i) {
+            const std::uint8_t b = p[i];
+            if (b != ' ' && b != '\t' && b != '\r' && b != '\n') return false;
+        }
+        return true;
+    };
     Status pending_err;
     for (const auto& [name, val] : entries) {
+        if (is_whitespace_only_api_key(name, val)) {
+            if (skipped_names) skipped_names->push_back(name);
+            std::fprintf(stderr, "nexus-vault migrate: skipping whitespace-only legacy API key '%s' for seat '%.*s'\n",
+                         name.c_str(), static_cast<int>(seat.size()), seat.data());
+            continue;
+        }
         Status s = vault.accept_secret(seat, name, val, seat_key, 256);
         if (s.ok()) {
             if (imported_count) ++(*imported_count);

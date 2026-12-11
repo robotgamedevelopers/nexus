@@ -1206,6 +1206,158 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_api_key_clipboard_trim_r266() {
+    phase("api_key_clipboard_trim_r266");
+
+    // 1. Name classification (exact API_KEY or *_API_KEY suffix only; case-sensitive).
+    CHECK(is_api_key_secret_name("API_KEY"));
+    CHECK(is_api_key_secret_name("MINIMAX_API_KEY"));
+    CHECK(is_api_key_secret_name("ANTHROPIC_API_KEY"));
+    CHECK(is_api_key_secret_name("A_API_KEY"));
+    CHECK(is_api_key_secret_name("_API_KEY"));
+    CHECK(!is_api_key_secret_name(""));
+    CHECK(!is_api_key_secret_name("PASSPHRASE"));
+    CHECK(!is_api_key_secret_name("API_KEY_2"));
+    CHECK(!is_api_key_secret_name("MY_API_KEY_BACKUP"));
+    CHECK(!is_api_key_secret_name("api_key"));
+    CHECK(!is_api_key_secret_name("XAPI_KEY"));
+    CHECK(!is_api_key_secret_name("OPENAI_API_KEYS"));
+    CHECK(!is_api_key_secret_name("API_TOKEN"));
+
+    // 2. Pure normalization helper (clipboard padding trimmed for API keys, exact bytes for everything else).
+    {
+        SecretBytes out;
+        CHECK_OK(normalize_secret_for_save("API_KEY", SecretBytes(" \t\r\n sk-disposable-value \r\n\t "), out));
+        CHECK(out.view_utf8() == "sk-disposable-value");
+
+        CHECK_OK(normalize_secret_for_save("MINIMAX_API_KEY", SecretBytes("  disposable-value  "), out));
+        CHECK(out.view_utf8() == "disposable-value");
+
+        // Internal whitespace inside an API key value is preserved; only leading/trailing padding is trimmed.
+        CHECK_OK(normalize_secret_for_save("API_KEY", SecretBytes("  part1 part2\tpart3  "), out));
+        CHECK(out.view_utf8() == "part1 part2\tpart3");
+
+        // Whitespace-only API keys are refused and output is cleared.
+        CHECK_REFUSED(normalize_secret_for_save("API_KEY", SecretBytes(" \t\r\n "), out), ErrorCode::invalid_argument);
+        CHECK(out.empty());
+        CHECK_REFUSED(normalize_secret_for_save("MINIMAX_API_KEY", SecretBytes("   "), out), ErrorCode::invalid_argument);
+        CHECK(out.empty());
+
+        // Non-API-key secrets keep every byte verbatim (including surrounding whitespace and embedded NULs).
+        CHECK_OK(normalize_secret_for_save("PASSPHRASE", SecretBytes("  disposable-value  "), out));
+        CHECK(out.view_utf8() == "  disposable-value  ");
+
+        CHECK_OK(normalize_secret_for_save("PASSPHRASE", SecretBytes("\t\r\n leading and trailing \n\r\t"), out));
+        CHECK(out.view_utf8() == "\t\r\n leading and trailing \n\r\t");
+
+        CHECK_OK(normalize_secret_for_save("PASSPHRASE", SecretBytes("   "), out));
+        CHECK(out.view_utf8() == "   ");
+
+        CHECK_OK(normalize_secret_for_save("API_KEY_2", SecretBytes("  keep-spaces  "), out));
+        CHECK(out.view_utf8() == "  keep-spaces  ");
+
+        const std::uint8_t bin_bytes[] = {' ', 0x00, 'x', '\n'};
+        CHECK_OK(normalize_secret_for_save("BINARY_BLOB", SecretBytes(bin_bytes, sizeof(bin_bytes)), out));
+        CHECK(out.size() == sizeof(bin_bytes));
+        CHECK(std::memcmp(out.data(), bin_bytes, sizeof(bin_bytes)) == 0);
+
+        // In-place aliasing (&out == &value) is safe for both API keys and non-API-key secrets.
+        SecretBytes inplace_key("  sk-inplace-key\r\n");
+        CHECK_OK(normalize_secret_for_save("OPENAI_API_KEY", inplace_key, inplace_key));
+        CHECK(inplace_key.view_utf8() == "sk-inplace-key");
+
+        SecretBytes inplace_pass("  pass-inplace  ");
+        CHECK_OK(normalize_secret_for_save("PASSPHRASE", inplace_pass, inplace_pass));
+        CHECK(inplace_pass.view_utf8() == "  pass-inplace  ");
+    }
+
+    // 3. End-to-end VaultStore::accept_secret, secret_observer, unwrap_secret, and reload persistence.
+    const fs_std::path root = fs_std::current_path() / "vault-api-key-trim-dir";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    VaultStore store(root.string());
+    CHECK_OK(store.load());
+    PqIdentity id;
+    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id, true, false));
+
+    std::vector<std::pair<std::string, std::string>> observed;
+    store.set_secret_observer([&](std::string_view n, const SecretBytes& v) {
+        observed.emplace_back(std::string(n), std::string(v.view_utf8()));
+    });
+
+    CHECK_OK(store.accept_secret("emma", "API_KEY", SecretBytes(" \t\r\n sk-api-key-001 \r\n\t "), id, 256));
+    CHECK_OK(store.accept_secret("emma", "MINIMAX_API_KEY", SecretBytes("  disposable-value  "), id, 256));
+    CHECK_OK(store.accept_secret("emma", "PASSPHRASE", SecretBytes("  disposable-value  "), id, 256));
+    CHECK_OK(store.accept_secret("emma", "API_KEY_2", SecretBytes("\t keep-me \n"), id, 256));
+    CHECK_OK(store.accept_secret("emma", "WHITESPACE_ONLY_PASS", SecretBytes("   "), id, 256));
+
+    // Observer (redactor feed) received trimmed values for API keys and exact bytes for other secrets.
+    CHECK(observed.size() == 5);
+    CHECK(observed[0].first == "API_KEY" && observed[0].second == "sk-api-key-001");
+    CHECK(observed[1].first == "MINIMAX_API_KEY" && observed[1].second == "disposable-value");
+    CHECK(observed[2].first == "PASSPHRASE" && observed[2].second == "  disposable-value  ");
+    CHECK(observed[3].first == "API_KEY_2" && observed[3].second == "\t keep-me \n");
+    CHECK(observed[4].first == "WHITESPACE_ONLY_PASS" && observed[4].second == "   ");
+
+    // Whitespace-only API key saves are refused without clobbering existing secrets or notifying observer.
+    CHECK_REFUSED(store.accept_secret("emma", "API_KEY", SecretBytes(" \t\r\n "), id, 256),
+                  ErrorCode::invalid_argument);
+    CHECK_REFUSED(store.accept_secret("emma", "OPENAI_API_KEY", SecretBytes("   "), id, 256),
+                  ErrorCode::invalid_argument);
+    CHECK(observed.size() == 5);
+
+    // Reload from disk and verify every unwrapped secret matches R266.
+    VaultStore reloaded(root.string());
+    CHECK_OK(reloaded.load());
+    PqIdentity id_reloaded;
+    CHECK_OK(reloaded.load_local_identity("emma", id_reloaded));
+
+    SecretBytes out;
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "API_KEY", id_reloaded, out));
+    CHECK(out.view_utf8() == "sk-api-key-001");
+
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "MINIMAX_API_KEY", id_reloaded, out));
+    CHECK(out.view_utf8() == "disposable-value");
+
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "PASSPHRASE", id_reloaded, out));
+    CHECK(out.view_utf8() == "  disposable-value  ");
+
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "API_KEY_2", id_reloaded, out));
+    CHECK(out.view_utf8() == "\t keep-me \n");
+
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "WHITESPACE_ONLY_PASS", id_reloaded, out));
+    CHECK(out.view_utf8() == "   ");
+
+    CHECK_REFUSED(reloaded.unwrap_secret("emma", "emma", "OPENAI_API_KEY", id_reloaded, out),
+                  ErrorCode::secret_not_found);
+
+    // Seat/256-bit checks must run BEFORE normalize_secret_for_save.
+    CHECK_REFUSED(reloaded.accept_secret("emma", "OPENAI_API_KEY", SecretBytes("   \n"), id_reloaded, 128),
+                  ErrorCode::weak_cipher_refused);
+    CHECK_REFUSED(reloaded.accept_secret("missing-seat", "OPENAI_API_KEY", SecretBytes("   \n"), id_reloaded, 256),
+                  ErrorCode::unknown_seat);
+
+    // v1 handover migration skips whitespace-only legacy *_API_KEY entries cleanly without aborting.
+    std::map<std::string, SecretBytes> legacy;
+    legacy.emplace("LEGACY_EMPTY_API_KEY", SecretBytes("  \t\r\n "));
+    legacy.emplace("LEGACY_GOOD_API_KEY", SecretBytes("  sk-migrated-42\n "));
+    legacy.emplace("LEGACY_OTHER", SecretBytes("keep-me"));
+    std::size_t imported = 0;
+    std::vector<std::string> skipped;
+    CHECK_OK(compat::migrate_entries_to_pq_vault(reloaded, "emma", id_reloaded, legacy, &imported, &skipped));
+    CHECK(imported == 2);
+    CHECK(skipped.size() == 1 && skipped[0] == "LEGACY_EMPTY_API_KEY");
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "LEGACY_GOOD_API_KEY", id_reloaded, out));
+    CHECK(out.view_utf8() == "sk-migrated-42");
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "LEGACY_OTHER", id_reloaded, out));
+    CHECK(out.view_utf8() == "keep-me");
+    CHECK_REFUSED(reloaded.unwrap_secret("emma", "emma", "LEGACY_EMPTY_API_KEY", id_reloaded, out),
+                  ErrorCode::secret_not_found);
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1218,5 +1370,6 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_api_key_clipboard_trim_r266();
     return check::finish("vault_unit_test");
 }
