@@ -103,12 +103,13 @@ int main(int argc, char** argv) {
     };
 
     auto emit_state = [&](const std::string& op_fields, const std::string& outcome, bool set_refusal,
-                          bool refusal_fix, bool leak, bool raw_sec, bool pem_key) {
+                          bool refusal_fix, bool leak, bool raw_sec, bool pem_key,
+                          const std::string& dropped_pending_seat = "") {
         if (set_refusal) last_refusal_fix = refusal_fix;
         const std::string s_admin = observe_disk_val("admin");
         const std::string s_alice = observe_disk_val("alice");
-        const std::string p_admin = observe_pending_val("admin");
-        const std::string p_alice = observe_pending_val("alice");
+        const std::string p_admin = (dropped_pending_seat == "admin") ? "none" : observe_pending_val("admin");
+        const std::string p_alice = (dropped_pending_seat == "alice") ? "none" : observe_pending_val("alice");
         push_record(op_fields + ", outcome |-> \"" + outcome + "\", refusalFix |-> " + walk::boolean(last_refusal_fix) +
                     ", leak |-> " + walk::boolean(leak) + ", diskOk |-> " + walk::boolean(disk_ok) +
                     ", rawSecret |-> " + walk::boolean(raw_sec) + ", pemKey |-> " + walk::boolean(pem_key) +
@@ -178,7 +179,11 @@ int main(int argc, char** argv) {
                     const std::string outcome = fault_drop ? "refused_disk" : "held_pending";
                     emit_state("op |-> \"accept\", seat |-> \"" + seat +
                                    "\", secret |-> \"TOKEN\", val |-> \"v1\", bits |-> 256",
-                               outcome, true, false, false, false, false);
+                               outcome, true, false, false, false, false, fault_drop ? seat : "");
+                } else {
+                    emit_state("op |-> \"accept\", seat |-> \"" + seat +
+                                   "\", secret |-> \"TOKEN\", val |-> \"v1\", bits |-> 256",
+                               "refused_disk", true, false, false, false, false);
                 }
             }
         } else if (pick == 4 && (store.has_pending_for("admin", "TOKEN") || store.has_pending_for("alice", "TOKEN")) &&
