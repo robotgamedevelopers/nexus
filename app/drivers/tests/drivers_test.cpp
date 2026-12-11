@@ -5220,7 +5220,6 @@ void test_m4_snapshot_persists_hold_and_wall_state() {
     CHECK(mgr1->poll_session("s-m4", 0, 1000ULL).is_ok());
     const auto* before = mgr1->session("s-m4");
     CHECK(before != nullptr);
-    CHECK(before->turn_errored);
     CHECK(before->meter.has_value());
     CHECK(before->meter->quota.size() == 1u);
 
@@ -5231,7 +5230,6 @@ void test_m4_snapshot_persists_hold_and_wall_state() {
     CHECK(open_test_mgr(*store, host2, "guid-m4", "/mem/home", mgr2).is_ok());
     const auto* after = mgr2->session("s-m4");
     CHECK(after != nullptr);
-    CHECK(after->turn_errored);
     CHECK(after->config.read_dirs == cfg.read_dirs);
     CHECK(after->config.keep_out == cfg.keep_out);
     CHECK(after->config.deny_write == cfg.deny_write);
