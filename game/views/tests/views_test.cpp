@@ -740,6 +740,57 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_bindings_single_key_table() {
+    ViewsHost host;
+    LoadReport rep = host.load(load_sources(ViewsHost::default_module_paths(true)));
+    check_str(rep.ok, "load failed: " + rep.error);
+
+    // 1. Session menu keys (Up/Down/Enter/Escape)
+    CallOutcome m_up = host.call("game/views/bindings.star", "resolve_binding", R"(["session_menu_keys", "Up"])");
+    check_str(m_up.ok, "session_menu_keys Up failed: " + m_up.error);
+    check(m_up.result_json.find("\"handled\":true") != std::string::npos &&
+              m_up.result_json.find("\"action\":\"menu.prev\"") != std::string::npos,
+          "Up must dispatch menu.prev");
+
+    // 2. Help scroll keys (PageDown, Escape)
+    CallOutcome h_pgdn = host.call("game/views/bindings.star", "resolve_binding", R"(["help_scroll_keys", "PgDn"])");
+    check_str(h_pgdn.ok, "help_scroll_keys PgDn failed: " + h_pgdn.error);
+    check(h_pgdn.result_json.find("\"action\":\"help.page_down\"") != std::string::npos,
+          "PgDn must normalize and dispatch help.page_down");
+
+    // 3. Confirm keys (Y/N/Enter/Escape) + repeat guard
+    CallOutcome c_yes = host.call("game/views/bindings.star", "resolve_binding", R"(["confirm_keys", "y"])");
+    check_str(c_yes.ok, "confirm_keys y failed: " + c_yes.error);
+    check(c_yes.result_json.find("\"action\":\"confirm.accept\"") != std::string::npos,
+          "y must dispatch confirm.accept");
+
+    CallOutcome c_rep = host.call("game/views/bindings.star", "resolve_binding", R"(["confirm_keys", "Return", true, {}, true])");
+    check_str(c_rep.ok, "confirm_keys repeat failed: " + c_rep.error);
+    check(c_rep.result_json.find("\"action\":\"noop_repeat\"") != std::string::npos,
+          "held Return on confirm modal must be suppressed as noop_repeat");
+
+    // 4. Disconnected gate keys + non-Mac Command -> Ctrl translation
+    CallOutcome d_rec = host.call("game/views/bindings.star", "resolve_binding", R"(["disconnected_keys", "r"])");
+    check_str(d_rec.ok, "disconnected_keys r failed: " + d_rec.error);
+    check(d_rec.result_json.find("\"action\":\"link.reconnect\"") != std::string::npos,
+          "r must dispatch link.reconnect");
+
+    CallOutcome hide_linux = host.call("game/views/bindings.star", "resolve_binding", R"(["hide_mode_keys", "Ctrl+h", false])");
+    check_str(hide_linux.ok, "hide_mode_keys Ctrl+h failed: " + hide_linux.error);
+    check(hide_linux.result_json.find("\"action\":\"view.toggle_hide\"") != std::string::npos,
+          "Ctrl+h on non-macOS must dispatch view.toggle_hide");
+
+    // 5. /help rows come from the same table (omitting listed=false entries like Home/End/link.dismiss)
+    CallOutcome rows = host.call("game/views/bindings.star", "list_binding_help_rows", R"(["", false])");
+    check_str(rows.ok, "list_binding_help_rows failed: " + rows.error);
+    check(rows.result_json.find("\"action\":\"menu.prev\"") != std::string::npos &&
+              rows.result_json.find("\"action\":\"confirm.accept\"") != std::string::npos &&
+              rows.result_json.find("\"key\":\"Ctrl+H\"") != std::string::npos &&
+              rows.result_json.find("\"action\":\"help.top\"") == std::string::npos &&
+              rows.result_json.find("\"action\":\"link.dismiss\"") == std::string::npos,
+          "list_binding_help_rows must reflect canonical bindings with listed filtering and platform modifier");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +810,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_bindings_single_key_table();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

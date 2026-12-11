@@ -631,6 +631,7 @@ std::vector<std::string> ViewsHost::default_module_paths(
     bool include_sprint, const std::vector<std::string>& extra_rel_paths) {
     std::vector<std::string> mods = {
         "game/views/ui_dsl.star",
+        "game/views/bindings.star",
         "game/views/theme.star",
         "game/views/workspace.star",
         "game/views/fleet_app.star",
