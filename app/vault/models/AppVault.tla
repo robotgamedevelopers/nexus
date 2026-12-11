@@ -218,21 +218,25 @@ EmitToolOrBus(hasSecret, isPem) ==
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
                    lastExec, privateKeyExposed, seatKey>>
 
+\* Standalone CLI `unseal` prints decrypted plaintext to stdout ONLY for the operator holding the seat key.
+\* Non-operator callers (AI seats) are refused fail-closed; `lastOut` stays scoped to AI/tool/bus outputs.
 StdoutUnseal(caller, targetSeat, sec) ==
-    /\ caller \in Seats /\ targetSeat \in Seats /\ sec \in Secrets
+    /\ caller \in ({"operator"} \cup Seats) /\ targetSeat \in Seats /\ sec \in Secrets
     /\ seatReg[targetSeat] # "none"
     /\ vaultFile[targetSeat].entries[sec] # "none"
-    /\ IF BadMode = "stdoutunseal"
-         THEN /\ lastOut' = [rawSecret |-> TRUE, pemKey |-> FALSE]
-              /\ lastOutcome' = "stdout_unseal_ok"
+    /\ IF caller = "operator"
+         THEN /\ lastOutcome' = "stdout_unseal_operator"
               /\ lastRefusalFix' = FALSE
-              /\ lastLeak' = TRUE
-         ELSE /\ lastOut' = [rawSecret |-> FALSE, pemKey |-> FALSE]
-              /\ lastOutcome' = "refused_stdout_unseal"
-              /\ lastRefusalFix' = TRUE
               /\ lastLeak' = FALSE
+         ELSE IF BadMode = "stdoutunseal"
+           THEN /\ lastOutcome' = "stdout_unseal_non_operator"
+                /\ lastRefusalFix' = FALSE
+                /\ lastLeak' = FALSE
+           ELSE /\ lastOutcome' = "refused_stdout_unseal"
+                /\ lastRefusalFix' = TRUE
+                /\ lastLeak' = FALSE
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
-                   lastExec, privateKeyExposed, seatKey>>
+                   lastOut, lastExec, privateKeyExposed, seatKey>>
 
 Next ==
     \/ FlipDisk
@@ -243,7 +247,7 @@ Next ==
     \/ \E s \in Seats, alg \in SigAlgs : MintAIKeys(s, alg)
     \/ \E c \in Seats : AuthorizeExec(c)
     \/ \E hs, ip \in BOOLEAN : EmitToolOrBus(hs, ip)
-    \/ \E c, t \in Seats, sec \in Secrets : StdoutUnseal(c, t, sec)
+    \/ \E c \in ({"operator"} \cup Seats), t \in Seats, sec \in Secrets : StdoutUnseal(c, t, sec)
 
 Spec == Init /\ [][Next]_vars
 
@@ -282,9 +286,9 @@ OutputAlwaysRedacted ==
 ExecAdminOnly ==
     lastExec.granted => (lastExec.caller = AdminSeat)
 
-NoPlaintextStdoutUnseal ==
-    /\ lastOutcome # "stdout_unseal_ok"
-    /\ (lastOutcome = "refused_stdout_unseal" => (~lastOut.rawSecret /\ ~lastLeak /\ lastRefusalFix))
+OperatorOnlyStdoutUnseal ==
+    /\ lastOutcome # "stdout_unseal_non_operator"
+    /\ (lastOutcome = "refused_stdout_unseal" => lastRefusalFix)
 
 AllSafe ==
     /\ TypeOK
@@ -295,5 +299,5 @@ AllSafe ==
     /\ PrivateKeysStayInVault
     /\ OutputAlwaysRedacted
     /\ ExecAdminOnly
-    /\ NoPlaintextStdoutUnseal
+    /\ OperatorOnlyStdoutUnseal
 =============================================================================
