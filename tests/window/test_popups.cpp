@@ -29,6 +29,10 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/font_select.h"
+#include "pr/text_select.h"
+#endif
 #include "pr/ui.h"
 
 #include "frame_host.h"

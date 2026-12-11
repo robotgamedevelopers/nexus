@@ -158,7 +158,7 @@ function(nexus_android_window)
     target_compile_options(nexus_android_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android_view PUBLIC nexus_policy nexus_android_logic nexus_sync nexus_hitch
         nexus_reply_images prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp
-        prax::layout prax::font prax::text prax::draw prax::app prax::core_cpp)
+        prax::layout prax::font prax::font_select prax::text prax::text_select prax::draw prax::app prax::core_cpp)
 
     # The sprint tab's page (board.h), the board at the address the server sends, as on iOS (no lookup: sprint.h
     # findSprintBoard runs a process). Prax's TLS is off on Android for now (CMakeLists.txt), so it reaches http only.
@@ -167,8 +167,9 @@ function(nexus_android_window)
     target_include_directories(nexus_android_board PUBLIC src)
     target_compile_options(nexus_android_board PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android_board PUBLIC nexus_android_view nexus_scroll prax::html prax::html_quickjs
-        prax::svg_quickjs prax::url_quickjs prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select
-        prax::compress_select prax::text prax::font prax::draw prax::layout prax::ui prax::studio_kit prax::app
+        prax::svg_quickjs prax::url_quickjs prax::dom prax::fetch prax::fetch_select prax::net prax::net_select
+        prax::tls prax::tls_select prax::http prax::http_select prax::task_select prax::image_select
+        prax::compress_select prax::text prax::text_select prax::font prax::font_select prax::draw prax::layout prax::ui prax::studio_kit prax::app
         prax::core_cpp)
 
     # What the window does around the view each frame (frame_host.h), with the board and without terminals or uploads
@@ -188,8 +189,11 @@ function(nexus_android_window)
     target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
         nexus_android_launch nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue nexus_ui_audio_aaudio
-        prax::studio_app prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select
+        prax::studio_app prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select
         android aaudio log)
+    if(TARGET prax::app_android)
+        target_link_libraries(nexus_android PRIVATE prax::app_android)
+    endif()
     set_target_properties(nexus_android PROPERTIES OUTPUT_NAME nexus)
     # The activity's entry is the library's only export (cmake/android_exports.map): everything else stays inside it,
     # and what nothing reaches is left out.

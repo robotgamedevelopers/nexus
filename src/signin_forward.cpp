@@ -7,6 +7,9 @@
 #include "command.h"
 #include "launch_paths.h"
 #include "pr/process.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/process_select.h"
+#endif
 
 namespace nexus {
 namespace {
