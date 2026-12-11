@@ -56,15 +56,22 @@ std::uint32_t mac_keycode_for_ascii(char ch) noexcept { return (ch == 'r' || ch 
 
 bool is_platform_rescue_chord(const WindowEvent& ev, const interface::RescueChord& custom, bool intercept_platform) noexcept {
     if (ev.kind != interface::InputKind::key_down && ev.kind != interface::InputKind::key_up) return false;
-    const std::uint32_t mods = normalize_mods(ev.modifiers);
-    if (interface::valid_rescue_chord(custom) && normalize_mods(custom.modifiers) == mods &&
-        ((custom.key_code != 0 && ev.key_code == custom.key_code) || (custom.key_sym != 0 && ev.key_sym == custom.key_sym))) {
+    // core.md M12: delegate custom chord matching to the single canonical matcher in interface::is_rescue_chord
+    // so window/presenter and interface/Session::send never disagree on extra modifiers or invalid chords.
+    interface::Input in{};
+    in.kind = ev.kind;
+    in.modifiers = ev.modifiers;
+    in.key_code = ev.key_code;
+    in.key_sym = ev.key_sym;
+    if (interface::is_rescue_chord(in, custom)) {
         return true;
     }
     if (!intercept_platform) return false;
+    const std::uint32_t mods = normalize_mods(ev.modifiers);
     const std::uint32_t mac_combo = interface::mod::super | interface::mod::control | interface::mod::shift;
     const std::uint32_t pc_combo = interface::mod::alt | interface::mod::control | interface::mod::shift;
-    return (mods == mac_combo || mods == pc_combo) && (ev.key_sym == 'r' || ev.key_sym == 'R');
+    const bool mods_match = ((mods & mac_combo) == mac_combo) || ((mods & pc_combo) == pc_combo);
+    return mods_match && (ev.key_sym == 'r' || ev.key_sym == 'R');
 }
 
 void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept {
