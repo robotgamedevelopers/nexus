@@ -1650,7 +1650,7 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
             return dec;
         }
         if (query.writes && !query.caller.is_admin &&
-            (query.tool == "nexus_registry" || query.tool == "nexus_config")) {
+            (query.tool == "nexus_registry" || query.tool == "nexus_config" || query.tool == "nexus_fleet")) {
             dec.allowed = false;
             dec.reason = "POLICY REFUSED: mutating '" + query.tool + "' requires an admin caller";
             return dec;

@@ -1330,43 +1330,73 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         bin_name = "nova-config";
         if (!action.empty()) split_ws_words(action, cli_argv);
         else if (tool_name == "nexus_config" && extra_args.empty()) cli_argv = {"friend", "watch"};
-        auto is_registry_write_verb = [](const std::string& tok) {
-            return tok == "add" || tok == "set" || tok == "remove" || tok == "rm" || tok == "delete" ||
-                   tok == "del" || tok == "edit" || tok == "update" || tok == "put" || tok == "create" ||
-                   tok == "init" || tok == "reset" || tok == "migrate" || tok == "import" || tok == "apply" ||
-                   tok == "enable" || tok == "disable" || tok == "grant" || tok == "revoke" || tok == "rename" ||
-                   tok == "rotate" || tok == "write";
+        auto to_ascii_lower = [](std::string_view sv) {
+            std::string out;
+            out.reserve(sv.size());
+            for (char ch : sv) {
+                const unsigned char c = static_cast<unsigned char>(ch);
+                out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
+            }
+            return out;
         };
-        bool saw_write_tok = false;
+        auto is_config_read_verb = [](const std::string& tok) {
+            return tok == "list" || tok == "show" || tok == "get" || tok == "status" ||
+                   tok == "inventory" || tok == "history" || tok == "rented" || tok == "help" ||
+                   tok == "version" || tok == "check" || tok == "plays" || tok == "whoami" ||
+                   tok == "watch";
+        };
+        auto is_config_noun = [](const std::string& tok) {
+            return tok == "machine" || tok == "friend" || tok == "service" || tok == "repo" ||
+                   tok == "fleet" || tok == "account" || tok == "host" || tok == "bench" ||
+                   tok == "config" || tok == "registry";
+        };
+        std::vector<std::string> pos;
         for (const auto& tok : cli_argv) {
-            if (is_registry_write_verb(tok)) saw_write_tok = true;
+            if (!tok.empty() && tok[0] != '-') pos.push_back(to_ascii_lower(tok));
         }
         for (const auto& tok : extra_args) {
-            if (is_registry_write_verb(tok)) saw_write_tok = true;
+            if (!tok.empty() && tok[0] != '-') pos.push_back(to_ascii_lower(tok));
         }
-        writes = saw_write_tok;
+        bool is_read = false;
+        if (!pos.empty()) {
+            if (is_config_read_verb(pos[0])) {
+                is_read = true;
+            } else if (pos.size() >= 2 && is_config_noun(pos[0]) && is_config_read_verb(pos[1])) {
+                is_read = true;
+            }
+        }
+        writes = !is_read;
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_fleet") {
         bin_name = "nova-fleet";
         split_ws_words(action.empty() ? "help" : action, cli_argv);
+        auto to_ascii_lower = [](std::string_view sv) {
+            std::string out;
+            out.reserve(sv.size());
+            for (char ch : sv) {
+                const unsigned char c = static_cast<unsigned char>(ch);
+                out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
+            }
+            return out;
+        };
         std::string verb = cli_argv.empty() ? std::string("help") : cli_argv[0];
         if (action.empty()) {
             for (const auto& tok : extra_args) {
                 if (!tok.empty() && tok[0] != '-') { verb = tok; break; }
             }
         }
+        const std::string lower_verb = to_ascii_lower(verb);
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (verb == "run" || verb == "apply" || verb == "deploy" || verb == "restart" ||
-                  verb == "stop" || verb == "start" || verb == "reboot" || verb == "upgrade" ||
-                  verb == "update" || verb == "install" || verb == "uninstall" || verb == "exec" ||
-                  verb == "sync" || verb == "drain" || verb == "cordon" || verb == "uncordon" ||
-                  verb == "provision" || verb == "destroy" || verb == "set" || verb == "add" ||
-                  verb == "remove" || verb == "delete" || verb == "rent" || verb == "release" ||
-                  verb == "reclaim");
+        // Fail-closed READ allowlist: every play name (up, health, runner-packages, commit-guard, APPLY, etc.)
+        // and every unknown verb counts as a write and is refused for non-admins & children.
+        const bool is_read = (lower_verb == "help" || lower_verb == "version" || lower_verb == "plays" ||
+                              lower_verb == "show" || lower_verb == "check" || lower_verb == "rented" ||
+                              lower_verb == "status" || lower_verb == "list");
+        writes = !is_read;
     } else if (tool_name == "nexus_reserve") {
         bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
         const std::string verb = cli_argv.empty() ? std::string("status") : cli_argv[0];

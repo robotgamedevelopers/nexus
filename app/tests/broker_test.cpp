@@ -1132,8 +1132,8 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list --as emma") != std::string::npos);
 
     const std::string fleet_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
-    CHECK(!is_err && fleet_out.find("BIN=nova-fleet AI=emma LEAK= ARGS=health --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"status"})"), is_err);
+    CHECK(!is_err && fleet_out.find("BIN=nova-fleet AI=emma LEAK= ARGS=status --as emma") != std::string::npos);
 
     const std::string res_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"set","args":["space","+1h"]})"), is_err);
@@ -2510,10 +2510,21 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
     }
     CHECK(runner.specs.empty());
 
-    // security.md H8 (writes): non-admin callers refused on mutating registry/config writes
+    // security.md H8 (fail-closed writes): non-admin callers refused on mutating & unknown registry/config/fleet ops
     for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
              {"nexus_registry", R"({"action":"friend set"})"},
+             {"nexus_registry", R"({"action":"machine SET"})"},
+             {"nexus_registry", R"({"action":"Machine Add"})"},
+             {"nexus_registry", R"({"action":"fleet cancel"})"},
+             {"nexus_registry", R"({"action":"commit-guard"})"},
              {"nexus_config", R"({"action":"set"})"},
+             {"nexus_config", R"({"action":"machine SET"})"},
+             {"nexus_fleet", R"({"action":"up"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"APPLY"})"},
+             {"nexus_fleet", R"({"action":"cancel"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
+             {"nexus_fleet", R"({"action":"","args":["up"]})"},
          }) {
         (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
         CHECK(is_err);
@@ -2527,25 +2538,29 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
              {"nexus_registry", R"({"action":"history"})"},
              {"nexus_registry", R"({"action":"service list"})"},
              {"nexus_registry", R"({"action":"","args":["machine","list","--json"]})"},
+             {"nexus_registry", R"({"action":"fleet rented"})"},
              {"nexus_fleet", R"({"action":"rented"})"},
-             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"plays"})"},
+             {"nexus_fleet", R"({"action":"status"})"},
              {"nexus_sandbox", R"({"action":"run"})"},
              {"nexus_go_cache_clean", R"({"action":"clean"})"},
          }) {
         (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
         CHECK(!is_err);
     }
-    CHECK(runner.specs.size() == 9);
+    CHECK(runner.specs.size() == 11);
 
-    // Non-child admin succeeds on mutating registry/config operations
+    // Non-child admin succeeds on mutating registry/config/fleet operations
     int adm_id = 1;
     (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, "nexus_registry", R"({"action":"friend set"})"), is_err);
     CHECK(!is_err);
     (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, "nexus_config", R"({"action":"set"})"), is_err);
     CHECK(!is_err);
-    CHECK(runner.specs.size() == 11);
+    (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, "nexus_fleet", R"({"action":"up"})"), is_err);
+    CHECK(!is_err);
+    CHECK(runner.specs.size() == 14);
 
-    // security.md H8 (child confinement): even an admin child is refused on all mutating bridge ops
+    // security.md H8 (child confinement): even an admin child is refused on all mutating bridge ops & fleet plays
     const std::size_t before_child = runner.specs.size();
     int child_id = 1;
     for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
@@ -2554,7 +2569,16 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
              {"nexus_sprint", R"({"action":"take","args":["c1"]})"},
              {"nexus_reserve", R"({"action":"set","args":["b1","+1h"]})"},
              {"nexus_registry", R"({"action":"friend set"})"},
+             {"nexus_registry", R"({"action":"machine SET"})"},
+             {"nexus_registry", R"({"action":"Machine Add"})"},
+             {"nexus_registry", R"({"action":"fleet cancel"})"},
+             {"nexus_registry", R"({"action":"commit-guard"})"},
              {"nexus_fleet", R"({"action":"apply"})"},
+             {"nexus_fleet", R"({"action":"APPLY"})"},
+             {"nexus_fleet", R"({"action":"up"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"cancel"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
          }) {
         (void)extract_text(call_tool_json(srv, child_emma, child_id++, tool, args_json), is_err);
         CHECK(is_err);
@@ -2566,14 +2590,15 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
              {"nexus_sprint", R"({"action":"show","args":["c1"]})"},
              {"nexus_bus_status", R"({"action":"who"})"},
              {"nexus_roadmap", R"({"action":"check"})"},
-             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"status"})"},
+             {"nexus_fleet", R"({"action":"plays"})"},
              {"nexus_registry", R"({"action":"machine list"})"},
              {"nexus_cairn", R"({"action":"search","args":["x"]})"},
          }) {
         (void)extract_text(call_tool_json(srv, child_emma, child_id++, tool, args_json), is_err);
         CHECK(!is_err);
     }
-    CHECK(runner.specs.size() == before_child + 6);
+    CHECK(runner.specs.size() == before_child + 7);
 }
 }  // namespace
 
