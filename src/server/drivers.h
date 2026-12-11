@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "driver/protocol.h"
+#include "server/ai_user.h"
 #include "server/bus_relay.h"
 #include "server/credits_book.h"
 #include "server/driver_table.h"
@@ -110,6 +111,14 @@ public:
             int* out, std::string* why) {
             (void)env;
             return spawn(argv, in, out, why);
+        }
+        // Start a driver as an AI's own Unix user (server/ai_launch.h spawnAsUser). A host that starts no real
+        // processes refuses it.
+        virtual pid_t spawnAs(const aiuser::Spec& spec, const std::string& root, const std::string& storeHarness,
+            int* in, int* out, std::string* why) {
+            (void)spec, (void)root, (void)storeHarness, (void)in, (void)out;
+            *why = "this host cannot start a driver as another user";
+            return -1;
         }
         virtual ssize_t write(int fd, const char* data, std::size_t size, int* err) = 0;
         virtual ssize_t read(int fd, char* data, std::size_t size, int* err) = 0;
@@ -317,6 +326,24 @@ public:
     // credits book and lifts out-of-credits state and holds across every session on `account`.
     bool accountCreditsAvailable(const std::string& account, Millis now, bool* changed = nullptr);
     std::string retireForSignOut(const std::string& account);
+    // The AI's sessions at work (a turn open, a driver starting, a prompt waiting, a sign-in its driver waits on),
+    // each said as "session <id>": the switch of the AI's Unix user waits for none (docs/ai-users.md).
+    std::vector<std::string> aiAtWork(const std::string& ai) const;
+    // The switch-over's hold (`nexus-server ai-user`, docs/ai-users.md; models/AIUser.tla Hold): refused, with why,
+    // while one of the AI's sessions is at work; else the AI is held for kAIHoldMs, renewed by renewAI, until releaseAI
+    // or the lease runs out unrenewed (serve lets it go then). Held, each of its sessions' supervisors is told the AI is
+    // out (Supervisor::setPresent false, as an AI taken out of ais.json): its idle drivers are retired (each driver's
+    // end ends its whole tree, server/driver_jobs.h) and no driver starts, so nothing is counted as a failed start; let
+    // go, what waited goes on.
+    static constexpr Millis kAIHoldMs = 2 * 60 * 1000;
+    std::string holdAI(const std::string& ai, Millis now);
+    // The hold renewed for kAIHoldMs from now; refused, with why, when it is no longer held (it ran out, or was let go).
+    std::string renewAI(const std::string& ai, Millis now);
+    // What of the held AI still runs: its drivers, and what their ends signalled and is not yet gone, one line each
+    // ("driver <pid>", "process <pid> <name>"). Empty: nothing of the AI runs that nexus started.
+    std::vector<std::string> aiLeft(const std::string& ai) const;
+    void releaseAI(const std::string& ai, Millis now);
+    bool aiHeld(const std::string& ai, Millis now) const;
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;
     // models/Renewal.tla).
@@ -490,6 +517,12 @@ private:
     // the server policy's lists for this machine's AIs, narrowed to the session's own directory for every driver, limited or not
     // (policy::limitedWall). Empty lists, never wider ones, when the policy fails.
     std::vector<std::string> wallEnv(const std::vector<std::string>& argv) const;
+    // The Unix user the session's AI runs as (ais.json "unix_user"), or empty: the server's own (docs/ai-users.md).
+    std::string unixUserOf(sync::SessionId id) const;
+    // Start the session's driver as that user (server/ai_launch.h): its argv rewritten to the published runtime, its
+    // environment the allow-listed part of wallEnv, its account's login on the launch channel.
+    pid_t spawnAsAIUser(sync::SessionId id, const std::string& user, const std::vector<std::string>& argv, int* in,
+        int* out, std::string* why);
     DriverTable readDriverTable(std::string& problem) const;
     ResolvedDriver resolveAI(const std::string& aiName, DriverTable* table = nullptr,
                              const std::string& account = std::string()) const;
@@ -555,6 +588,7 @@ private:
         int sig = 0;
     };
     std::vector<Held> held_;
+    std::map<std::string, Millis> aiHolds_;   // the AIs held by the switch-over, until when (holdAI)
     // An ended driver's processes, sent SIGTERM at its exit and SIGKILLed at `deadline` (Timing::termGrace) if
     // still running (models/DriverEnd.tla Sweep). alive() stays true while one waits, so a stopping server ends them
     // before it exits.
