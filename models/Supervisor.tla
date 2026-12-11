@@ -192,7 +192,7 @@ Default == [m |-> "", e |-> ""]
 Phases == {"none", "starting", "idle", "working", "stopping", "ending"}
 Stages == {"none", "closed", "termed", "killed"}   \* while ending: input closed, then TERM sent, then KILL sent
 Fates == {"unsent", "queued", "waiting", "open", "answered", "cut"}
-Kinds == {"P", "F", "T", "E", "K", "X", "C", "N"}
+Kinds == {"P", "F", "T", "E", "K", "X", "C", "N", "SM", "SE"}
 TurnKinds == {"F", "T", "E", "K", "X"}
 Billings == {"subscription", "api-key", "none"}
 Outcomes == {"ok", "stopped", "error"}
@@ -239,7 +239,8 @@ Init ==
             agents |-> FALSE, busy |-> FALSE, astop |-> 0, cont |-> 0, pend |-> FALSE, exh |-> {},
             lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
             stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
-            sh |-> FALSE, adm |-> FALSE]
+            sh |-> FALSE, adm |-> FALSE,
+            shown |-> Default, shownk |-> FALSE, tset |-> Default, tpend |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -348,7 +349,7 @@ WriteNextWith(V(_), x) ==
          ClearThr(ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
                    !.written = RecordOutput(@, [p |-> p, t |-> x.next, v |-> V(x), sum |-> x.summary \/ c]), !.fate[p] = "open",
                    !.phase = "working", !.told = V(x), !.summary = FALSE, !.errored = FALSE, !.owe = FALSE,
-                   !.owework = FALSE]))
+                   !.owework = FALSE, !.tset = x.setting, !.tpend = TRUE]))
     ELSE x
 Told(x) == [m |-> IF x.setting.m # "" THEN x.setting.m ELSE x.told.m,
             e |-> IF x.setting.e # "" THEN x.setting.e ELSE x.told.e]
@@ -456,6 +457,25 @@ Limited(x, m) ==
                                  !.lims[x.prompt] = @ + 1, !.lerr = @ \/ y2.errored]
        ELSE y2
 
+\* The setting bubbles (Supervisor::settingsInEffect; AGENTS.md, a switch of model or effort shown once in effect; Glenn,
+\* 2026-12-11: "When we actually switch to a new model, can you show in blue with white bold text in a bubble"): a turn
+\* is written under the session's setting (tset, WriteNext), and its first progress (text, a tool line, child agents
+\* or an ok end, with no error) says each field that differs from what the transcript last said (shown, once known:
+\* shownk), model first ("SM", then "SE"), ahead of what the turn shows; either way shown is now the turn's. Once a
+\* turn (tpend). shown is durable (store tag 0xAF), tset and tpend in memory: a restart clears them, so the next turn
+\* says it (Restarted). ShownOnError is FALSE; the witness WSupShownOnError replaces it with TRUE, which says it for a
+\* turn that erred first.
+ShownOnError == FALSE
+Said(x) ==
+    IF ~x.tpend \/ x.open = 0 THEN x
+    ELSE LET m == x.shownk /\ x.tset.m # x.shown.m
+             e == x.shownk /\ x.tset.e # x.shown.e
+             y == [x EXCEPT !.tpend = FALSE, !.tset = Default]
+             y1 == IF m THEN Fx(y, E("SM", x.open, 0)) ELSE y
+             y2 == IF e THEN Fx(y1, E("SE", x.open, 0)) ELSE y1
+         IN [y2 EXCEPT !.shownk = TRUE, !.shown = x.tset]
+SaidIf(x) == IF x.errored /\ ~ShownOnError THEN x ELSE Said(x)
+
 \* A message from the driver.
 ReceiveWith(x, m, Txt(_, _)) ==
     CASE x.phase = "ending"   -> x
@@ -475,17 +495,19 @@ ReceiveWith(x, m, Txt(_, _)) ==
                                                  ELSE IF m.t = x.open THEN (IF m.v = "rate-limit" THEN ThrottleErred(Fx(x, E("E", m.t, 0)))
                                                                         ELSE TurnErred(Fx(x, E("E", m.t, 0))))
                                                  ELSE x)
-      [] m.kind = "agents"     -> [x EXCEPT !.agents = (m.v = "1")]
+      [] m.kind = "agents"     -> LET y == [x EXCEPT !.agents = (m.v = "1")] IN
+                                  IF m.v = "1" /\ x.open # 0 THEN SaidIf(y) ELSE y
       [] m.kind = "busy"       -> [x EXCEPT !.busy = (m.v = "1")]
       [] m.kind = "limit"      -> Limited(x, m)
       \* A compaction (Compaction.tla): an ok end appends its one entry after the text gathered so far, for whatever
       \* turn is open (none between turns); a start and a failed end append nothing.
       [] m.kind = "compaction" -> IF m.v = "ok" THEN Fx(Flush(x), E("C", x.open, 0)) ELSE x
-      [] m.kind = "text"       -> Txt(x, m)
+      [] m.kind = "text"       -> Txt(IF m.t = x.open /\ x.open # 0 THEN SaidIf(x) ELSE x, m)
       [] m.t # x.open          -> End(x)
       [] m.kind = "text-end"   -> Flush(x)
-      [] m.kind = "tool"       -> Fx(Flush(x), E("T", x.open, 0))
-      [] m.kind = "done"       -> Close(IF m.v = "stopped" THEN Fx(Flush(x), E("K", x.open, 0)) ELSE Flush(x))
+      [] m.kind = "tool"       -> Fx(SaidIf(Flush(x)), E("T", x.open, 0))
+      [] m.kind = "done"       -> Close(IF m.v = "stopped" THEN Fx(Flush(x), E("K", x.open, 0))
+                                        ELSE IF m.v = "ok" THEN SaidIf(Flush(x)) ELSE Flush(x))
       [] OTHER                 -> x
 
 \* text gathers for the open turn; for any other turn it breaks the protocol.
@@ -672,7 +694,7 @@ Restarted(x) ==
               !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
               !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
-              !.reports = TRUE, !.hold = FALSE])))
+              !.reports = TRUE, !.hold = FALSE, !.tset = Default, !.tpend = FALSE])))
 Restart == RestartWith(Restarted)
 
 \* The server starts again and its committed AIs list does not read (server.cpp restoreAll: Hub::keepWith), so it
@@ -701,7 +723,12 @@ SetSettingWith(St(_, _), v) ==
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
     /\ s' = St(Fresh, v)
-SettingSet(x, v) == Retire([x EXCEPT !.setting = v])
+\* ShownAtPick is FALSE: the pick says nothing (the setting bubbles, Said). The witness WSupShownAtPick replaces it with
+\* TRUE, which says a new model at the pick, as the hub did before 2026-12-11 after a model limit.
+ShownAtPick == FALSE
+SettingSet(x, v) ==
+    LET y == IF ShownAtPick /\ x.shownk /\ v.m # x.shown.m THEN [Fx(x, E("SM", x.open, 0)) EXCEPT !.shown = v] ELSE x
+    IN Retire([y EXCEPT !.setting = v])
 SetSetting(v) == SetSettingWith(SettingSet, v)
 
 \* The person sets the session's account (a). A driver started under another is ended once no turn is open (Advance).
@@ -1073,6 +1100,9 @@ TypeOK ==
     /\ s.stale => s.procs = 1
     /\ s.reports \in BOOLEAN /\ s.hold \in BOOLEAN /\ s.hidden \in BOOLEAN
     /\ s.hidden => s.procs = 1 /\ ~s.reports
+    /\ s.shown \in Settings /\ s.shownk \in BOOLEAN /\ s.tset \in Settings /\ s.tpend \in BOOLEAN
+    /\ ~s.shownk => s.shown = Default
+    /\ ~s.tpend => s.tset = Default
     /\ s.sh \in BOOLEAN /\ s.adm \in BOOLEAN
 
 \* Starting is held for a sign-in only while it is held (sh: Supervisor::signInHeld).
@@ -1148,6 +1178,23 @@ TakesAtTurnEnd ==
          /\ \/ s'.waiting = <<Head(s.queue)>> /\ s'.open = 0
             \/ s'.waiting = <<>> /\ s'.prompt = Head(s.queue)
          /\ \E i \in 1 .. Len(s'.fx) : s'.fx[i] = E("P", 0, Head(s.queue))]_vars
+
+\* The setting bubbles (Said). Said only once in effect: a bubble ("SM", "SE") is for the turn open before the step,
+\* one written under a setting not yet said (tpend), with no error, once something was said before (shownk): never at
+\* the pick (an idle pick has no turn open; a pick mid-turn leaves that turn's setting) and never for a turn that
+\* erred first.
+ShownInEffect ==
+    [][\A i \in 1 .. Len(s'.fx) : s'.fx[i].k \in {"SM", "SE"} =>
+         s'.fx[i].t = s.open /\ s.open # 0 /\ s.tpend /\ ~s.errored /\ s.shownk]_vars
+\* Only a change: a bubble's field differs from what was said before, so the same setting again, or one put back before a
+\* turn ran on it, says nothing; and every change of what was said, once known, is said in the step that makes it.
+ShownOnlyChange ==
+    [][/\ \A i \in 1 .. Len(s'.fx) : (s'.fx[i].k = "SM" => s'.shown.m # s.shown.m) /\
+                                     (s'.fx[i].k = "SE" => s'.shown.e # s.shown.e)
+       /\ (s.shownk /\ s'.shown.m # s.shown.m) => \E i \in 1 .. Len(s'.fx) : s'.fx[i].k = "SM"
+       /\ (s.shownk /\ s'.shown.e # s.shown.e) => \E i \in 1 .. Len(s'.fx) : s'.fx[i].k = "SE"]_vars
+\* What was said outlives a restart (DriverState::shownModel, store tag 0xAF): a picked setting is said after it.
+ShownKept == [][restarts' # restarts => s'.shown = s.shown /\ s'.shownk = s.shownk]_vars
 
 \* No effect for a turn that is not open: every entry of a turn is for the turn open before the step, but for the
 \* notice of a turn a stop cancelled before it began.

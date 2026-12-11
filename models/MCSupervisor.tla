@@ -58,6 +58,9 @@ BothKinds == BOOLEAN
 \* For the instances that take an admin's start (`AdminStarts <- YesAdminStarts`: MCSupervisorAdminStart.cfg,
 \* WSupAdminPastSignIn.cfg), and for its witness, an admin's start that passes any hold (`AdminMends <- AnyHold`).
 YesAdminStarts == TRUE
+\* For the witnesses of the setting bubbles said at the pick or for a turn that erred (`ShownAtPick <- YesShown`:
+\* WSupShownAtPick.cfg; `ShownOnError <- YesShown`: WSupShownOnError.cfg).
+YesShown == TRUE
 AnyHold(x) == TRUE
 
 \* SettlesFor reads prompt fate and operational state. Safety and trace runs retain RecordOutput.

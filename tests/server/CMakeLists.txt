@@ -573,6 +573,11 @@ tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAs
 # to a new account"), and its reversed witnesses: the code before, which told nothing, and a switch that tells it into
 # an open turn or past what waits.
 tlc_test(tlc_supervisor_witness_switch_untold WSupSwitchUntold WSupSwitchUntold.cfg action PROPERTY SwitchContinues)
+# The setting bubbles (Supervisor.tla Said): said once in effect, only for a change, kept across a restart; reversed,
+# said at the pick, and said for a turn that erred first.
+tlc_test(tlc_supervisor_shown MCSupervisor MCSupervisorShown.cfg pass WORKERS 8)
+tlc_test(tlc_supervisor_witness_shown_at_pick WSupShownAtPick WSupShownAtPick.cfg action PROPERTY ShownInEffect)
+tlc_test(tlc_supervisor_witness_shown_on_error WSupShownOnError WSupShownOnError.cfg action PROPERTY ShownInEffect)
 tlc_test(tlc_supervisor_witness_switch_into_turn WSupSwitchIntoTurn WSupSwitchIntoTurn.cfg action
          PROPERTY SwitchContinues)
 

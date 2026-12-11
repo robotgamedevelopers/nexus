@@ -177,9 +177,9 @@ const char* effectKind(Effect::What w) {
         case Effect::What::Cut: return "X";
         case Effect::What::Compacted: return "C";
         case Effect::What::Notice: return "N";
-        // Not in Supervisor.tla (its Kinds): left out of the trace (unmodelled).
-        case Effect::What::ModelShown:
-        case Effect::What::EffortShown: return "?";
+        // The setting bubbles (Supervisor.tla Said).
+        case Effect::What::ModelShown: return "SM";
+        case Effect::What::EffortShown: return "SE";
     }
     return "?";
 }
@@ -950,14 +950,10 @@ private:
             o << (i ? ", " : "") << stops_[i];
         }
         o << ">>, fx |-> <<";
-        // The setting bubbles (ModelShown, EffortShown: Supervisor::settingsInEffect) are not in Supervisor.tla: the
-        // trace leaves them out, so it binds the rest exactly; supervisor_unit_settings_shown has their rule.
-        bool firstFx = true;
         for (std::size_t i = 0; i < out.effects.size(); ++i) {
             const Effect& e = out.effects[i];
-            if (e.what == Effect::What::ModelShown || e.what == Effect::What::EffortShown) continue;
             const bool prompt = e.what == Effect::What::Prompt;
-            o << (std::exchange(firstFx, false) ? "" : ", ") << "[k |-> " << str(effectKind(e.what)) << ", t |-> " << e.turn << ", p |-> "
+            o << (i ? ", " : "") << "[k |-> " << str(effectKind(e.what)) << ", t |-> " << e.turn << ", p |-> "
               << (prompt ? promptId(e.text) : 0) << "]";
         }
         o << ">>, resumed |-> " << str(resumed_) << ", setting |-> " << settingName(s.model(), s.effort())
@@ -977,6 +973,10 @@ private:
           << ", sh |-> " << (s.signInHeld() ? "TRUE" : "FALSE")
           << ", switches |-> " << switches_;
         const Supervisor::Snapshot snap = s.snapshot();
+        // The setting bubbles' state (Supervisor.tla Said): what the transcript last said, durable, and the open turn's.
+        o << ", shown |-> " << settingName(s.state().shownModel, s.state().shownEffort) << ", shownk |-> "
+          << (s.state().shownKnown ? "TRUE" : "FALSE") << ", tset |-> " << settingName(snap.turnModel, snap.turnEffort)
+          << ", tpend |-> " << (snap.turnSettingsPending ? "TRUE" : "FALSE");
         o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "
           << (snap.harnessBusy ? "TRUE" : "FALSE") << ", astop |-> " << astop_
           << ", cont |-> " << promptId(s.state().continuationPrompt) << ", pend |-> "
