@@ -1780,6 +1780,48 @@ void test_friend_notes_hub() {
         hub.friendNotesGiven(1, t);
         CHECK(hub.friendNotes().ready("stella", t + 1000).empty());
     }
+    // A notify setting kept before stopped became the person's stop: bo had turned the old stopped off (a turn ending, a
+    // session breaking, going off duty), so it gets turn-ended, session-broke and off-duty off and the new stopped on,
+    // once; a stopped bo turns off after that is its own, never carried again.
+    {
+        store::MemFs carryFs;
+        {
+            server::DurableStore ds;
+            CHECK(openOn(carryFs, ds));
+            CHECK(ds.commit(0, {}, "nexus:notify:bo:stopped", 1, &why));
+            CHECK(ds.commit(0, {}, "nexus:notify:bo:model", 1, &why));
+        }
+        const sync::KindsOff carried = sync::bit(sync::NoteKind::TurnEnded) | sync::bit(sync::NoteKind::SessionBroke) |
+                                       sync::bit(sync::NoteKind::OffDuty) | sync::bit(sync::NoteKind::Model);
+        {
+            server::DurableStore ds;
+            CHECK(openOn(carryFs, ds));
+            Hub hub(ds, Limits{}, &driver);
+            hub.useAccounts(registry, nullptr);
+            CHECK(hub.notifyOff("bo") == carried);
+            CHECK(ds.applied("nexus:notify-carried") == 1);
+            CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+            CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+            CHECK(has(hub.busStatus(bo, "notify off stopped"), "Off: turn-ended, session-broke, off-duty, stopped, model."));
+        }
+        {
+            server::DurableStore ds;
+            CHECK(openOn(carryFs, ds));
+            Hub hub(ds, Limits{}, &driver);
+            CHECK(hub.notifyOff("bo") == (carried | sync::bit(sync::NoteKind::Stopped)));
+        }
+        // A store with nothing to carry is marked at the first notify change, before it is kept.
+        store::MemFs freshFs;
+        server::DurableStore ds;
+        CHECK(openOn(freshFs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        CHECK(ds.applied("nexus:notify-carried") == 0);
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(has(hub.busStatus(ada, "notify off stopped"), "Off: stopped."));
+        CHECK(ds.applied("nexus:notify-carried") == 1);
+        CHECK(hub.notifyOff("ada") == sync::bit(sync::NoteKind::Stopped));
+    }
     // What bo is told of ada, exactly, for each way a turn of ada's comes or goes and for the person's stop: a person's
     // prompt or queued prompt, and another AI's message, tell nothing (no note says a person drives an AI: Glenn,
     // 2026-12-11, "This is fully invented. I never asked for this."); a turn that opens and ends, as a wake's or an AI's
