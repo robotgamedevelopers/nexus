@@ -36,6 +36,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            core/tests
             .github
       - name: Build app/store (${{ matrix.name }})
         run: |
@@ -64,6 +65,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            core/tests
             .github
       - name: Build app/store (macos)
         run: |
@@ -99,6 +101,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             app/store
+            core/tests
             .github
       - name: Build app/store (windows-${{ matrix.compiler }})
         env:

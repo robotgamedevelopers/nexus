@@ -1,4 +1,5 @@
 #include "views_host.h"
+#include "walk.h"
 
 #include <atomic>
 #include <chrono>
@@ -740,6 +741,36 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_walk_harness() {
+    // 1. Deterministic RNGs & TLA+ formatters
+    uint32_t r = 1;
+    check(walk::next_rng(r) == 1015568748u, "walk::next_rng deterministic LCG step 1");
+    walk::Random rnd_a(7), rnd_b(7);
+    check(rnd_a.below(1000) == rnd_b.below(1000), "walk::Random deterministic mt19937");
+    check(walk::boolean(true) == "TRUE" && walk::boolean(false) == "FALSE", "walk::boolean");
+    check(walk::tla_set({"k1", "k2"}) == "{\"k1\", \"k2\"}", "walk::tla_set");
+
+    // 2. CLI parser handles --root (when required), positional <seed> <steps> <out.tla>, and --faulty-*
+    char p0[] = "test_walk";
+    char p1[] = "--root";
+    char p2[] = "/repo";
+    char p3[] = "42";
+    char p4[] = "15";
+    char p5[] = "trace.tla";
+    char p6[] = "--faulty-stale";
+    char* argv_root[] = {p0, p1, p2, p3, p4, p5, p6};
+    walk::Args wa;
+    check(walk::parse(7, argv_root, wa, true), "walk::parse with --root valid");
+    check(wa.root == "/repo" && wa.seed == 42u && wa.steps == 15 &&
+              wa.out == "trace.tla" && wa.faulty == "stale",
+          "walk::parse --root fields");
+    char* argv_plain[] = {p0, p3, p4, p5, p6};
+    check(walk::parse(5, argv_plain, wa), "walk::parse without --root valid");
+    check(!walk::parse(5, argv_plain, wa, true), "walk::parse refuses missing --root when required");
+    char* argv_bad[] = {p0, p3};
+    check(!walk::parse(2, argv_bad, wa), "walk::parse refuses missing args");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +790,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_walk_harness();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

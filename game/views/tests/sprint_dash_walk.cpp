@@ -1,7 +1,7 @@
 #include "views_host.h"
+#include "walk.h"
 
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -12,7 +12,8 @@ namespace {
 
 using namespace nexus::views;
 
-std::string tla_bool(bool b) { return b ? "TRUE" : "FALSE"; }
+using walk::next_rng;
+using walk::boolean;
 
 struct DashTraceState {
     std::string op;
@@ -34,21 +35,16 @@ std::string format_record(const DashTraceState& s) {
        << ", cardState |-> [c \\in {\"c1\", \"c2\"} |-> IF c = \"c1\" THEN \"" << s.card_state.at("c1")
        << "\" ELSE \"" << s.card_state.at("c2") << "\"]"
        << ", workerWait |-> [w \\in {\"w1\"} |-> \"" << s.worker_wait << "\"]"
-       << ", coordHeld |-> " << tla_bool(s.coord_held)
-       << ", coordAssigned |-> " << tla_bool(s.coord_assigned)
+       << ", coordHeld |-> " << boolean(s.coord_held)
+       << ", coordAssigned |-> " << boolean(s.coord_assigned)
        << ", displayedPip |-> [w \\in {\"w1\"} |-> \"" << s.displayed_pip << "\"]"
-       << ", postDoneRetryAttempted |-> " << tla_bool(s.post_done_retry)
-       << ", staleActionAccepted |-> " << tla_bool(s.stale_accepted)
+       << ", postDoneRetryAttempted |-> " << boolean(s.post_done_retry)
+       << ", staleActionAccepted |-> " << boolean(s.stale_accepted)
        << ", c1Epoch |-> " << s.c1_epoch
        << ", cardArg |-> \"" << s.card_arg << "\""
        << ", waitArg |-> \"" << s.wait_arg << "\""
        << "]";
     return os.str();
-}
-
-uint32_t next_rng(uint32_t& state) {
-    state = state * 1664525u + 1013904223u;
-    return state;
 }
 
 void sync_store_and_check_dashboard(ViewsHost& host, const DashTraceState& s, bool expect_r239_pulse) {
@@ -114,26 +110,15 @@ void sync_store_and_check_dashboard(ViewsHost& host, const DashTraceState& s, bo
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string repo_root;
-    std::string faulty;
-    std::vector<std::string> pos;
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        if (a == "--root" && i + 1 < argc) {
-            repo_root = argv[++i];
-        } else if (a.rfind("--faulty-", 0) == 0) {
-            faulty = a.substr(9);
-        } else {
-            pos.push_back(a);
-        }
-    }
-    if (pos.size() < 3 || repo_root.empty()) {
-        std::cerr << "usage: nexus_sprint_dash_walk --root <repo> <seed> <steps> <out.tla> [--faulty-...]\n";
+    walk::Args wargs;
+    if (!walk::parse(argc, argv, wargs, true)) {
         return 2;
     }
-    uint32_t seed = static_cast<uint32_t>(std::stoul(pos[0]));
-    size_t steps = static_cast<size_t>(std::stoul(pos[1]));
-    std::string out_path = pos[2];
+    const std::string& repo_root = wargs.root;
+    uint32_t seed = wargs.seed;
+    size_t steps = static_cast<size_t>(wargs.steps);
+    const std::string& out_path = wargs.out;
+    const std::string& faulty = wargs.faulty;
 
     ViewsHost host;
     CompileReport rep = host.load_from_directory(repo_root, true);
@@ -246,19 +231,9 @@ int main(int argc, char** argv) {
         recs.push_back(format_record(st));
     }
 
-    std::ofstream out(out_path, std::ios::out | std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        std::cerr << "unable to write " << out_path << "\n";
+    if (!walk::write(out_path, "SprintDashboardTraceData", recs)) {
         return 1;
     }
-    out << "---- MODULE SprintDashboardTraceData ----\n"
-        << "EXTENDS Sequences, Integers\n"
-        << "Trace == <<\n";
-    for (size_t i = 0; i < recs.size(); ++i) {
-        out << "  " << recs[i] << (i + 1 < recs.size() ? "," : "") << "\n";
-    }
-    out << ">>\n====\n";
-    out.flush();
 
     std::cout << "sprint_dash_walk: seed=" << seed << " records " << recs.size() << " wrote " << out_path << "\n";
     return 0;

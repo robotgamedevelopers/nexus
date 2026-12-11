@@ -32,6 +32,7 @@ jobs:
           sparse-checkout: |
             app/bus
             app/common
+            core/tests
             .github
       - name: Configure and build app/bus
         env:
@@ -58,6 +59,7 @@ jobs:
           sparse-checkout: |
             app/bus
             app/common
+            core/tests
             .github
       - name: Configure and build app/bus
         run: |
@@ -88,6 +90,7 @@ jobs:
           sparse-checkout: |
             app/bus
             app/common
+            core/tests
             .github
       - name: Configure and build app/bus
         env:

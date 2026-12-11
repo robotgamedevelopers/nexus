@@ -53,7 +53,7 @@ if(NEXUS_USERS_TESTS)
 
     add_executable(users_walk tests/users_walk.cpp)
     target_link_libraries(users_walk PRIVATE nexus_app_users)
-    target_include_directories(users_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_include_directories(users_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests)
     target_compile_options(users_walk PRIVATE ${users_warnings})
 
     add_executable(users_dst_test tests/users_dst_test.cpp)

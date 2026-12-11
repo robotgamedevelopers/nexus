@@ -20,6 +20,7 @@ set_tests_properties(app_sync_functional PROPERTIES LABELS functional TIMEOUT 60
 
 add_executable(app_sync_walk sync_walk.cpp)
 target_compile_definitions(app_sync_walk PRIVATE ${test_defs})
+target_include_directories(app_sync_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/tests)
 target_link_libraries(app_sync_walk PRIVATE nexus_app_sync)
 target_compile_options(app_sync_walk PRIVATE ${app_sync_warnings})
 

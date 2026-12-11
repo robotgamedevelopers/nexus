@@ -57,7 +57,7 @@ if(NEXUS_WALL_TESTS)
 
     add_executable(wall_walk tests/wall_walk.cpp)
     target_link_libraries(wall_walk PRIVATE nexus_app_wall)
-    target_include_directories(wall_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_include_directories(wall_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests)
     target_compile_options(wall_walk PRIVATE ${wall_warnings})
 
     add_executable(wall_dst_test tests/wall_dst_test.cpp)

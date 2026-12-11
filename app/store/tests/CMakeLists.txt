@@ -20,6 +20,7 @@ set_tests_properties(app_store_functional PROPERTIES LABELS functional TIMEOUT 6
 
 add_executable(app_store_walk store_walk.cpp)
 target_compile_definitions(app_store_walk PRIVATE ${test_defs})
+target_include_directories(app_store_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/tests)
 target_link_libraries(app_store_walk PRIVATE nexus_app_store)
 target_compile_options(app_store_walk PRIVATE ${app_store_warnings})
 

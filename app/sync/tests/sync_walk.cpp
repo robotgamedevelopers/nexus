@@ -1,10 +1,10 @@
 #include "wire.h"
+#include "walk.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -12,14 +12,6 @@ namespace sync_ns = nexus::app::sync;
 namespace store_ns = nexus::app::store;
 
 namespace {
-
-class Rng {
-public:
-    explicit Rng(std::uint32_t seed) : eng_(seed) {}
-    unsigned below(unsigned n) { return static_cast<unsigned>(eng_() % n); }
-private:
-    std::mt19937 eng_;
-};
 
 store_ns::Bytes bytes_of(const std::string& s) { return store_ns::Bytes(s.begin(), s.end()); }
 
@@ -56,24 +48,11 @@ bool verify_replica_matches(store_ns::Store& store, const sync_ns::WindowSync& w
     return true;
 }
 
-bool write_trace(const std::string& path, const std::string& mod_name, const std::vector<std::string>& records) {
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) return false;
-    std::fprintf(f, "---- MODULE %s ----\nEXTENDS Sequences, Integers\nTrace == <<\n", mod_name.c_str());
-    for (std::size_t i = 0; i < records.size(); ++i) {
-        std::fprintf(f, "  %s%s\n", records[i].c_str(), (i + 1 < records.size()) ? "," : "");
-    }
-    std::fprintf(f, ">>\n====\n");
-    bool ok = std::fclose(f) == 0;
-    std::printf("records %zu\n", records.empty() ? 0 : records.size() - 1);
-    return ok;
-}
-
 int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, const std::string& faulty) {
     bool faulty_pending_grey = faulty == "pendinggrey";
     if (!faulty.empty() && !faulty_pending_grey) return 2;
 
-    Rng rng(seed);
+    walk::Random rng(seed);
     store_ns::MemFs fs;
     std::unique_ptr<store_ns::Store> store;
     if (!store_ns::Store::open(fs, "cursor-walk", store_ns::OpenOptions{}, store).is_ok()) return 1;
@@ -263,30 +242,30 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
         }
     }
 
-    return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
+    return walk::write(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) return 2;
-    std::uint32_t seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
-    int steps = std::atoi(argv[2]);
-    std::string out_path = argv[3];
+    walk::Args args;
+    std::vector<std::string> flags;
+    if (!walk::parse(argc, argv, args, false, &flags)) return 2;
     bool cursor_mode = false;
-    std::string faulty;
-    for (int i = 4; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--cursor") == 0) cursor_mode = true;
-        else if (std::strncmp(argv[i], "--faulty-", 9) == 0) faulty = argv[i] + 9;
+    for (const auto& f : flags) {
+        if (f == "--cursor") cursor_mode = true;
         else return 2;
     }
-    if (cursor_mode) return run_cursor_walk(seed, steps, out_path, faulty);
+    if (cursor_mode) return run_cursor_walk(args.seed, args.steps, args.out, args.faulty);
 
+    const int steps = args.steps;
+    const std::string& out_path = args.out;
+    const std::string& faulty = args.faulty;
     bool faulty_dup = faulty == "dupcmd";
     bool faulty_wedge = faulty == "wedge";
     if (!faulty.empty() && !faulty_dup && !faulty_wedge) return 2;
 
-    Rng rng(seed);
+    walk::Random rng(args.seed);
     store_ns::MemFs fs;
     store_ns::OpenOptions s_opt;
     s_opt.max_history_entries = 6;
@@ -544,5 +523,5 @@ int main(int argc, char** argv) {
     if (!verify_replica_matches(*store, *win)) return 1;
     emit("sync");
 
-    return write_trace(out_path, "AppSyncTraceData", records) ? 0 : 1;
+    return walk::write(out_path, "AppSyncTraceData", records) ? 0 : 1;
 }
