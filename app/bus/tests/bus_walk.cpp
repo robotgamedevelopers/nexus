@@ -2,6 +2,8 @@
 #include "walk.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <string>
@@ -91,13 +93,15 @@ int main(int argc, char** argv) {
     if (!engine->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "0000000000000001").ok) return 1;
     if (!engine->add_ai("a").ok) return 1;
     if (!engine->add_ai("b").ok) return 1;
-    std::uint64_t s1 = 0, s2 = 0;
+    if (!engine->add_ai("c").ok) return 1;
+    std::uint64_t s1 = 0, s2 = 0, s5 = 0;
     if (!engine->open_session("a", s1, {}, "local", true).ok) return 1;
     if (!engine->open_session("b", s2, {}, "local", false).ok) return 1;
     // Tabs {3, 4}: two more sessions of a, without mail, that the walk closes (AppBus CloseTab).
     std::uint64_t t3 = 0, t4 = 0;
     if (!engine->open_session("a", t3, "tab3").ok || t3 != 3) return 1;
     if (!engine->open_session("a", t4, {}).ok || t4 != 4) return 1;
+    if (!engine->open_session("c", s5, {}, "local", false).ok || s5 != 5) return 1;
 
     walk::Random rng(args.seed);
     std::vector<std::string> msg_ids;
@@ -109,7 +113,8 @@ int main(int argc, char** argv) {
     auto snapshot_rec = [&](std::string op, bool obs, int sess = 0, std::vector<int> msgs = {},
                             std::string ai = "a", std::string duty_val = "on",
                             std::string key_val = "k1", std::string note_val = "none",
-                            std::string override_stage = {}, int tab = 0) {
+                            std::string override_stage = {}, int tab = 0,
+                            std::vector<int> queued = {}, std::string from_ai = "a") {
         const BusState st = engine->snapshot();
         auto find_msg_stage = [&](int m_index) -> std::string {
             if (!override_stage.empty()) return override_stage;
@@ -146,7 +151,19 @@ int main(int argc, char** argv) {
                 break;
             }
         }
+        std::string resolved_from = from_ai;
+        if (op == "send_clean" && msgs.size() == 1 && msgs[0] > 0 &&
+            static_cast<std::size_t>(msgs[0]) <= msg_ids.size()) {
+            const std::string& mid = msg_ids[static_cast<std::size_t>(msgs[0]) - 1];
+            for (const auto& m : st.messages) {
+                if (m.id == mid && !m.from_ai.empty()) {
+                    resolved_from = m.from_ai;
+                    break;
+                }
+            }
+        }
         const std::string msgs_lit = set_literal(msgs);
+        const std::string queued_lit = set_literal(queued);
         const std::string obs_s = walk::boolean(obs);
         const std::string t1_s = walk::boolean(turn_open[1]);
         const std::string t2_s = walk::boolean(turn_open[2]);
@@ -155,39 +172,48 @@ int main(int argc, char** argv) {
         const std::string lb_s = walk::boolean(store.has_legacy_blob());
         const int needed = std::snprintf(
             nullptr, 0,
-            "[op |-> \"%s\", observed |-> %s, sess |-> %d, msgs |-> %s, ai |-> \"%s\", "
+            "[op |-> \"%s\", observed |-> %s, sess |-> %d, from |-> \"%s\", msgs |-> %s, queued |-> %s, ai |-> \"%s\", "
             "duty |-> \"%s\", key |-> \"%s\", note |-> \"%s\", "
             "msg_count |-> %zu, msg_stage |-> \"%s\", duty_a |-> \"%s\", duty_b |-> \"%s\", "
             "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu, "
             "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s]",
-            op.c_str(), obs_s.c_str(), sess, msgs_lit.c_str(), ai.c_str(),
+            op.c_str(), obs_s.c_str(), sess, resolved_from.c_str(), msgs_lit.c_str(), queued_lit.c_str(), ai.c_str(),
             duty_val.c_str(), key_val.c_str(), note_val.c_str(),
             st.messages.size(), rep_stage.c_str(),
             duty_str(da), duty_str(db),
             t1_s.c_str(), t2_s.c_str(),
             sa, sb, takers, tab, a3_s.c_str(), a4_s.c_str(), lb_s.c_str());
-        if (needed < 0) return;
+        if (needed < 0) {
+            std::fprintf(stderr, "bus_walk: snprintf failed for op=%s\n", op.c_str());
+            std::abort();
+        }
         std::string rec(static_cast<std::size_t>(needed), '\0');
-        std::snprintf(rec.data(), rec.size() + 1,
-            "[op |-> \"%s\", observed |-> %s, sess |-> %d, msgs |-> %s, ai |-> \"%s\", "
+        const int written = std::snprintf(rec.data(), rec.size() + 1,
+            "[op |-> \"%s\", observed |-> %s, sess |-> %d, from |-> \"%s\", msgs |-> %s, queued |-> %s, ai |-> \"%s\", "
             "duty |-> \"%s\", key |-> \"%s\", note |-> \"%s\", "
             "msg_count |-> %zu, msg_stage |-> \"%s\", duty_a |-> \"%s\", duty_b |-> \"%s\", "
             "turn_1 |-> %s, turn_2 |-> %s, sched_a |-> %zu, sched_b |-> %zu, takers |-> %zu, "
             "tab |-> %d, arch_3 |-> %s, arch_4 |-> %s, legacy_blob |-> %s]",
-            op.c_str(), obs_s.c_str(), sess, msgs_lit.c_str(), ai.c_str(),
+            op.c_str(), obs_s.c_str(), sess, resolved_from.c_str(), msgs_lit.c_str(), queued_lit.c_str(), ai.c_str(),
             duty_val.c_str(), key_val.c_str(), note_val.c_str(),
             st.messages.size(), rep_stage.c_str(),
             duty_str(da), duty_str(db),
             t1_s.c_str(), t2_s.c_str(),
             sa, sb, takers, tab, a3_s.c_str(), a4_s.c_str(), lb_s.c_str());
+        if (written < 0 || static_cast<std::size_t>(written) != rec.size()) {
+            std::fprintf(stderr, "bus_walk: snprintf write mismatch for op=%s\n", op.c_str());
+            std::abort();
+        }
         records.push_back(std::move(rec));
     };
 
     snapshot_rec("init", true);
     bool fault_fired = false;
+    bool done_two_senders_walk = false;
     bool done_duty_walk = false;
     bool done_lease_walk = false;
     bool done_crash_pending_walk = false;
+    bool done_driver_exit_walk = false;
 
     for (int step = 0; step < args.steps; ++step) {
         clock.advance(1000);
@@ -329,6 +355,24 @@ int main(int argc, char** argv) {
         }
 
         // H6 deterministic walk milestones (only on clean walks so faulty witnesses stay isolated):
+        // 0) Deterministic two-distinct-senders to one recipient ("a" <- s2, s5; "b" <- s1, s5).
+        if (args.faulty.empty() && !done_two_senders_walk && step >= 8 && msg_ids.size() + 4 <= 150) {
+            const std::pair<std::uint64_t, std::uint64_t> pairs[4] = {{s2, s1}, {s5, s1}, {s1, s2}, {s5, s2}};
+            for (const auto& [src, dst] : pairs) {
+                SendRequest req;
+                req.from_session = src;
+                req.to = (dst == s1) ? "a" : "b";
+                req.subject = "h6-multi-sender";
+                req.body = "sender independence check";
+                const SendReceipt rc = engine->send(req);
+                if (!rc.status.ok) return 1;
+                msg_ids.push_back(rc.message_id);
+                snapshot_rec("send_clean", true, static_cast<int>(dst), {static_cast<int>(msg_ids.size())});
+            }
+            done_two_senders_walk = true;
+            continue;
+        }
+
         // 1) set_duty messages (On/Available <-> Off transitions), send while Off, dispatch when Off & Available (mid-turn + idle).
         if (args.faulty.empty() && !done_duty_walk && step >= 20 && msg_ids.size() + 2 <= 150) {
             const BusState cur_st = engine->snapshot();
@@ -625,10 +669,141 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        // 4) Single-session on_driver_exit with DriverSessionState{false, ...} while mail is both TakenPending and Queued.
+        if (args.faulty.empty() && done_crash_pending_walk && !done_driver_exit_walk && step >= 65 && msg_ids.size() + 4 <= 150) {
+            auto prep_on_idle = [&](std::uint64_t sid, const std::string& ai_name) -> bool {
+                const BusState cst = engine->snapshot();
+                const Duty d = cst.presences.count(ai_name) ? cst.presences.at(ai_name).duty : Duty::On;
+                if (d != Duty::On) {
+                    std::vector<int> held;
+                    for (const auto& m : cst.messages) {
+                        if (m.to_ai == ai_name && m.stage == MessageStage::Held) held.push_back(static_cast<int>(m.seq));
+                    }
+                    if (!engine->set_duty(ai_name, Duty::On).ok) return false;
+                    snapshot_rec("set_duty", true, 0, held, ai_name, "on");
+                }
+                if (turn_open[sid]) {
+                    turn_open[sid] = false;
+                    engine->on_driver_state(sid, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
+                    snapshot_rec("end_turn", true, static_cast<int>(sid));
+                }
+                return true;
+            };
+
+            if (!prep_on_idle(s1, "a")) return 1;
+            // Ensure s2 has an open turn so stopping s1 proves the other session's turn stays intact.
+            if (!turn_open[s2]) {
+                turn_open[s2] = true;
+                engine->on_driver_state(s2, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
+                snapshot_rec("human_prompt", true, static_cast<int>(s2));
+            }
+
+            // Ensure s1 has a TakenPending message first, then send an additional message that stays Queued.
+            {
+                SendRequest req;
+                req.from_session = s5;
+                req.to = "a";
+                req.subject = "h6-drv-exit-pend";
+                req.body = "pending before driver exit";
+                const SendReceipt rc = engine->send(req);
+                if (!rc.status.ok) return 1;
+                msg_ids.push_back(rc.message_id);
+                snapshot_rec("send_clean", true, static_cast<int>(s1), {static_cast<int>(msg_ids.size())});
+            }
+            {
+                const BusState st_before = engine->snapshot();
+                std::vector<int> elig;
+                for (const auto& m : st_before.messages) {
+                    if (m.to_session == s1 && (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
+                        elig.push_back(static_cast<int>(m.seq));
+                    }
+                }
+                if (elig.empty()) return 1;
+                sink.mode = WalkWakeSink::Mode::DispatchedPending;
+                const DispatchReport dr = engine->dispatch_session(s1);
+                if (!dr.status.ok || dr.attempted_messages == 0) return 1;
+                turn_open[s1] = true;
+                engine->on_driver_state(s1, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                snapshot_rec("dispatch", true, static_cast<int>(s1), elig);
+            }
+            {
+                SendRequest req;
+                req.from_session = s2;
+                req.to = "a";
+                req.subject = "h6-drv-exit-q1";
+                req.body = "queued while pending";
+                const SendReceipt rc = engine->send(req);
+                if (!rc.status.ok) return 1;
+                msg_ids.push_back(rc.message_id);
+                snapshot_rec("send_clean", true, static_cast<int>(s1), {static_cast<int>(msg_ids.size())});
+            }
+            {
+                const BusState pre = engine->snapshot();
+                std::vector<int> pend, q;
+                for (const auto& m : pre.messages) {
+                    if (m.to_session == s1 && m.stage == MessageStage::TakenPending) pend.push_back(static_cast<int>(m.seq));
+                    if (m.to_session == s1 && m.stage == MessageStage::Queued) q.push_back(static_cast<int>(m.seq));
+                }
+                if (pend.empty() || q.empty()) return 1;
+                sink.probe_mode = WalkWakeSink::ReconcileProbe::ConfirmedNotAccepted;
+                engine->on_driver_state(s1, DriverSessionState{false, false, 0, clock.now_ms(), true, false});
+                if (!engine->on_driver_exit(s1).ok) return 1;
+                turn_open[s1] = false;
+                snapshot_rec("driver_exit_neg", true, static_cast<int>(s1), pend, "a", "on", "k1", "none", {}, 0, q);
+            }
+
+            // Second single-session driver exit with ConfirmedAccepted + queued mail still preserved!
+            {
+                const BusState st_re = engine->snapshot();
+                std::vector<int> elig;
+                for (const auto& m : st_re.messages) {
+                    if (m.to_session == s1 && (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
+                        elig.push_back(static_cast<int>(m.seq));
+                    }
+                }
+                if (elig.empty()) return 1;
+                sink.mode = WalkWakeSink::Mode::DispatchedPending;
+                const DispatchReport dr = engine->dispatch_session(s1);
+                if (!dr.status.ok || dr.attempted_messages == 0) return 1;
+                turn_open[s1] = true;
+                engine->on_driver_state(s1, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
+                snapshot_rec("dispatch", true, static_cast<int>(s1), elig);
+            }
+            {
+                SendRequest req;
+                req.from_session = s5;
+                req.to = "a";
+                req.subject = "h6-drv-exit-q2";
+                req.body = "queued from c before positive driver exit";
+                const SendReceipt rc = engine->send(req);
+                if (!rc.status.ok) return 1;
+                msg_ids.push_back(rc.message_id);
+                snapshot_rec("send_clean", true, static_cast<int>(s1), {static_cast<int>(msg_ids.size())});
+            }
+            {
+                const BusState pre = engine->snapshot();
+                std::vector<int> pend, q;
+                for (const auto& m : pre.messages) {
+                    if (m.to_session == s1 && m.stage == MessageStage::TakenPending) pend.push_back(static_cast<int>(m.seq));
+                    if (m.to_session == s1 && m.stage == MessageStage::Queued) q.push_back(static_cast<int>(m.seq));
+                }
+                if (pend.empty() || q.empty()) return 1;
+                sink.probe_mode = WalkWakeSink::ReconcileProbe::ConfirmedAccepted;
+                engine->on_driver_state(s1, DriverSessionState{false, false, 0, clock.now_ms(), true, false});
+                if (!engine->on_driver_exit(s1).ok) return 1;
+                turn_open[s1] = false;
+                snapshot_rec("driver_exit_pos", true, static_cast<int>(s1), pend, "a", "on", "k1", "none", {}, 0, q);
+            }
+
+            done_driver_exit_walk = true;
+            continue;
+        }
+
         const unsigned op = rng.below(10);
-        if (op == 0 && msg_ids.size() < 150) {
+        if (op == 0 && msg_ids.size() < 140) {
             const std::uint64_t dst = rng.below(2) == 0 ? s1 : s2;
-            const std::uint64_t src = (dst == s1) ? s2 : s1;
+            const std::uint64_t senders[3] = {s1, s2, s5};
+            const std::uint64_t src = senders[rng.below(3)];
             SendRequest req;
             req.from_session = src;
             req.to = (dst == s1) ? "a" : "b";
@@ -737,11 +912,13 @@ int main(int argc, char** argv) {
                     if (!all_sess_pending.empty()) {
                         if (turn_open[osid]) {
                             turn_open[osid] = false;
-                            engine->on_driver_state(osid, DriverSessionState{true, false, 0, clock.now_ms(), false, false});
+                            engine->on_driver_state(osid, DriverSessionState{false, false, 0, clock.now_ms(), true, false});
                             snapshot_rec("end_turn", false, static_cast<int>(osid));
+                        } else {
+                            engine->on_driver_state(osid, DriverSessionState{false, false, 0, clock.now_ms(), true, false});
                         }
                         sink.probe_mode = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
-                        if (!engine->reconcile_pending(osid).ok) return 1;
+                        if (!engine->on_driver_exit(osid).ok) return 1;
                         snapshot_rec(osid == s1 ? "reconcile_neg" : "mark_unknown", true,
                                      static_cast<int>(osid), all_sess_pending);
                         continue;

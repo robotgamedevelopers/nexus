@@ -25,11 +25,11 @@ LeaseExpireSet(M) ==
     /\ \A m \in M : msgState[m] = "pending"
     /\ msgState' = [m \in 1..MaxMsgs |-> IF m \in M THEN "queued" ELSE msgState[m]]
     /\ UNCHANGED tabVars
-    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgClean, msgTurns, schedCount, boardOpen,
+    /\ UNCHANGED <<duty, turn, crashes, msgCount, msgTo, msgFrom, msgClean, msgTurns, schedCount, boardOpen,
                  boardChecked, boardTakers, midTurnDeliveredAvail, deliveredWhileOff>>
 
 Step(r) ==
-    CASE r.op = "send_clean"    -> SendClean(r.sess)
+    CASE r.op = "send_clean"    -> SendCleanFrom(r.from, r.sess)
       [] r.op = "dispatch"      -> DispatchSet(r.sess, r.msgs)
       [] r.op = "dispatch_off"  -> DispatchBlockedOff(r.sess, r.msgs)
       [] r.op = "dispatch_avail_midturn" -> DispatchBlockedAvail(r.sess, r.msgs)
@@ -38,6 +38,9 @@ Step(r) ==
       [] r.op = "wake_fail"     -> WakeFailSet(r.msgs)
       [] r.op = "reconcile_neg" -> ReconcileNegSet(r.msgs)
       [] r.op = "mark_unknown"  -> MarkUnknownSet(r.msgs)
+      [] r.op = "driver_exit_neg" -> DriverExitSet(r.sess, r.msgs, r.queued, "queued")
+      [] r.op = "driver_exit_pos" -> DriverExitSet(r.sess, r.msgs, r.queued, "delivered")
+      [] r.op = "driver_exit_unknown" -> DriverExitSet(r.sess, r.msgs, r.queued, "unknown")
       [] r.op = "set_duty"      -> SetDuty(r.ai, r.duty)
       [] r.op = "human_prompt"  -> HumanPrompt(r.sess)
       [] r.op = "end_turn"      -> EndTurn(r.sess)
@@ -61,6 +64,8 @@ Matches == LET r == Trace[cursor] IN
     r.observed =>
         /\ r.msg_count = msgCount
         /\ \A m \in r.msgs : (m > 0 /\ m <= msgCount) /\ r.msg_stage = msgState[m]
+        /\ \A q \in r.queued : (q > 0 /\ q <= msgCount) /\ msgState[q] = "queued"
+        /\ (r.op = "send_clean") => \A m \in r.msgs : msgFrom[m] = r.from
         /\ r.duty_a = duty["a"]
         /\ r.duty_b = duty["b"]
         /\ r.turn_1 = turn[1]
