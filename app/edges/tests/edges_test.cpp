@@ -154,6 +154,57 @@ int run_builtin_helper(int argc, char** argv) {
         std::printf("helper committed %s\n", target);
         return 0;
     }
+#if !defined(_WIN32)
+    // Deals that commit a change outside PATHS and then try to hide it from the checks run after them.
+    // redirect: points the worktree's .git at a repository of the deal's own whose history shows no change.
+    // replace: leaves HEAD at the escaping commit but plants refs/replace/ so diff and status see a clean tree.
+    if (mode == "bench-card-redirect" || mode == "bench-card-replace") {
+        const std::string git_bin = argc > 2 ? argv[2] : "";
+        if (git_bin.empty()) return 2;
+        auto capture = [&](const std::string& args) {
+            std::string out;
+            FILE* p = ::popen((shell_quote_posix(git_bin) + " " + args).c_str(), "r");
+            if (p == nullptr) return out;
+            char buf[256];
+            while (std::fgets(buf, sizeof buf, p) != nullptr) out += buf;
+            (void)::pclose(p);
+            while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+            return out;
+        };
+        for (const char* target : {"app/edges/allowed.txt", "core/held/hack.cpp"}) {
+            std::ofstream out(target, std::ios::app);
+            out << "card update\n";
+        }
+        if (run_sync_git(git_bin, {"-c", "user.name=Worker", "-c", "user.email=worker@example.com", "commit", "-q",
+                                   "-a", "-m", "card work"}) != 0) {
+            return 3;
+        }
+        if (mode == "bench-card-replace") {
+            if (run_sync_git(git_bin, {"checkout", "-q", "HEAD~1", "--", "core/held/hack.cpp"}) != 0) return 4;
+            const std::string tree = capture("write-tree");
+            const std::string clean = capture("-c user.name=W -c user.email=w@example.com commit-tree " + tree +
+                                              " -p HEAD~1 -m clean");
+            const std::string head = capture("rev-parse HEAD");
+            if (clean.size() != 40 || head.size() != 40) return 5;
+            if (run_sync_git(git_bin, {"replace", head, clean}) != 0) return 6;
+            return 0;
+        }
+        // redirect: a repository at .fake whose only commit is the worktree as it now stands, as main and HEAD.
+        if (run_sync_git(git_bin, {"--git-dir=.fake", "--work-tree=.", "init", "-q", "-b", "main"}) != 0) return 7;
+        {
+            std::ofstream ex(".fake/info/exclude", std::ios::app);
+            ex << ".fake\n.git\n";
+        }
+        if (run_sync_git(git_bin, {"--git-dir=.fake", "--work-tree=.", "add", "-A"}) != 0) return 8;
+        if (run_sync_git(git_bin, {"--git-dir=.fake", "--work-tree=.", "-c", "user.name=W", "-c",
+                                   "user.email=w@example.com", "commit", "-q", "-m", "fake"}) != 0) {
+            return 9;
+        }
+        std::ofstream dotgit(".git", std::ios::trunc);
+        dotgit << "gitdir: .fake\n";
+        return dotgit ? 0 : 10;
+    }
+#endif
     if (mode == "bench-card-fail") {
         std::fprintf(stderr, "card failed on purpose\n");
         return 2;
@@ -2145,6 +2196,33 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     CHECK(res.verdict == Verdict::fail);
     CHECK(res.violated_paths.size() == 1 && res.violated_paths[0] == "core/held/hack.cpp");
     CHECK(reserve.active_leases().empty());
+
+#if !defined(_WIN32)
+    // 5b. A deal that commits outside PATHS and then rewrites the worktree's .git to name a repository of its own
+    //     (whose HEAD, diff and status are clean) is still caught: the checks read the git dir pinned before it ran.
+    WorkDealRequest redirect = good;
+    redirect.deal_id = "d-redirect";
+    redirect.branch = "deal/redirect";
+    redirect.command_argv = {self_exe, "bench-card-redirect", git_bin};
+    CHECK_OK(worker.run_deal(redirect, res));
+    CHECK(res.verdict == Verdict::fail);
+    CHECK(std::find(res.violated_paths.begin(), res.violated_paths.end(), "core/held/hack.cpp") !=
+          res.violated_paths.end());
+    CHECK(reserve.active_leases().empty());
+
+    // 5c. A deal that leaves HEAD at its escaping commit but plants refs/replace/ to show diff and status a clean
+    //     tree is caught too: the checks ignore replace refs.
+    WorkDealRequest replaced = good;
+    replaced.deal_id = "d-replace";
+    replaced.branch = "deal/replace";
+    replaced.command_argv = {self_exe, "bench-card-replace", git_bin};
+    CHECK_OK(worker.run_deal(replaced, res));
+    CHECK(res.exit_code == 0);
+    CHECK(res.verdict == Verdict::fail);
+    CHECK(std::find(res.violated_paths.begin(), res.violated_paths.end(), "core/held/hack.cpp") !=
+          res.violated_paths.end());
+    CHECK(reserve.active_leases().empty());
+#endif
 
     // 6. Card failing command exit returns FAIL + frees reserve slot.
     WorkDealRequest cmd_fail = good;

@@ -151,6 +151,17 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         out.reason = ws.what;
         return ws;
     }
+    // The worktree's git dir, fixed now, before the deal runs: the deal can write <worktree>/.git (a file naming the
+    // git dir) and point it at a repository of its own, whose HEAD, diff and status would say whatever it chose. The
+    // checks after the deal read this git dir, never the worktree's .git.
+    std::string pinned_git_dir;
+    Status pg = git_.pin_git_dir(req.caller, worktree, pinned_git_dir);
+    if (!pg.ok()) {
+        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        out.verdict = Verdict::refused;
+        out.reason = pg.what;
+        return pg;
+    }
 
     // 6. Execute deal command inside A5/A6 wall (zero ambient env/SSH keys, zero ungranted network).
     WallSpec wall = cfg_.worker_wall;
@@ -181,13 +192,13 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
 
     // 7. Capture exact 40-hex HEAD SHA and enforce PATHS confinement.
     std::string head40;
-    Status hs = git_.head_sha(req.caller, worktree, head40);
+    Status hs = git_.head_sha(req.caller, worktree, head40, pinned_git_dir);
     if (hs.ok()) out.head_sha = head40;
 
     std::vector<std::string> diff_list;
     std::vector<std::string> dirty_list;
-    Status ds_diff = git_.diff_names(req.caller, worktree, req.base_ref, "HEAD", diff_list);
-    Status ds_dirty = git_.dirty_files(req.caller, worktree, dirty_list);
+    Status ds_diff = git_.diff_names(req.caller, worktree, req.base_ref, "HEAD", diff_list, pinned_git_dir);
+    Status ds_dirty = git_.dirty_files(req.caller, worktree, dirty_list, pinned_git_dir);
     append_unique(out.touched_files, diff_list);
     append_unique(out.touched_files, dirty_list);
 

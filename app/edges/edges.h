@@ -240,10 +240,18 @@ public:
                  bool ff_only = false);
     [[nodiscard]] Status push(const CallerIdentity& caller, const PushRequest& req, PushResult& out);
 
-    [[nodiscard]] Status head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40);
+    // The reads below run with fsmonitor and hooks off and replace refs ignored, so no config or ref a workspace's
+    // writer planted runs a command in the git wall or shows these reads one tree while HEAD names another.
+    // pinned_git_dir, when given, is the git dir pin_git_dir resolved before untrusted code ran in repo_dir: the
+    // read then uses it (--git-dir, --work-tree) and never repo_dir/.git, which that code could have rewritten.
+    [[nodiscard]] Status pin_git_dir(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_git_dir);
+    [[nodiscard]] Status head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40,
+                                  const std::string& pinned_git_dir = {});
     [[nodiscard]] Status diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
-                      const std::string& head_ref, std::vector<std::string>& out_files);
-    [[nodiscard]] Status dirty_files(const CallerIdentity& caller, const std::string& repo_dir, std::vector<std::string>& out_files);
+                      const std::string& head_ref, std::vector<std::string>& out_files,
+                      const std::string& pinned_git_dir = {});
+    [[nodiscard]] Status dirty_files(const CallerIdentity& caller, const std::string& repo_dir, std::vector<std::string>& out_files,
+                                     const std::string& pinned_git_dir = {});
 
 private:
     JobManager& jobs_;

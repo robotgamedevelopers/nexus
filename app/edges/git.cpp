@@ -1063,13 +1063,65 @@ Status GitEngine::fetch_remote_copy(const CallerIdentity& caller, const PushRequ
     return parse_head_listing(listing, ' ', out_heads);
 }
 
-Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40) {
+namespace {
+
+// Leading arguments for a read of a workspace another party can write. fsmonitor and hooks are off and replace refs are
+// ignored whatever its config says (command-line -c outranks every config file), so a planted core.fsmonitor never
+// runs in the git wall and a refs/replace/ entry never shows diff one tree while HEAD names another. With a pinned
+// git dir the read never consults repo_dir/.git, which the workspace's writer can point at a repository of its own.
+std::vector<std::string> workspace_read_args(const std::string& repo_dir, const std::string& pinned_git_dir) {
+    std::vector<std::string> args;
+    if (pinned_git_dir.empty()) {
+        args = {"-C", repo_dir};
+    } else {
+        args = {"--git-dir=" + pinned_git_dir, "--work-tree=" + repo_dir};
+    }
+    for (const char* a : {"--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}) {
+        args.push_back(a);
+    }
+    return args;
+}
+
+std::vector<std::string> read_ro_paths(const std::string& repo_dir, const std::string& pinned_git_dir) {
+    std::vector<std::string> ro = {repo_dir};
+    if (!pinned_git_dir.empty()) ro.push_back(pinned_git_dir);
+    return ro;
+}
+
+bool pinned_git_dir_ok(const std::string& pinned_git_dir) {
+    return pinned_git_dir.empty() ||
+           (is_absolute_executable_path(pinned_git_dir) && !has_dotdot_component(pinned_git_dir) &&
+            pinned_git_dir.find_first_of("\r\n") == std::string::npos);
+}
+
+}  // namespace
+
+Status GitEngine::pin_git_dir(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_git_dir) {
+    out_git_dir.clear();
+    if (!is_absolute_executable_path(repo_dir)) return Status{Code::invalid, 0, "git pin_git_dir: repo_dir must be absolute"};
+    std::vector<std::string> args = workspace_read_args(repo_dir, {});
+    for (const char* a : {"rev-parse", "--absolute-git-dir"}) args.push_back(a);
+    CommandResult cr;
+    Status rs = run_git(caller, "git-dir", repo_dir, args, {}, {repo_dir}, nullptr, {}, false, cr);
+    if (!rs.ok()) return rs;
+    const auto lines = split_lines(cr.output);
+    if (lines.size() != 1 || !is_absolute_executable_path(lines[0]) || has_dotdot_component(lines[0])) {
+        return Status{Code::invalid, 0, "git pin_git_dir: expected one absolute git dir"};
+    }
+    out_git_dir = lines[0];
+    return Status{};
+}
+
+Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40,
+                           const std::string& pinned_git_dir) {
     out_sha40.clear();
+    if (!pinned_git_dir_ok(pinned_git_dir)) return Status{Code::invalid, 0, "git head_sha: pinned git dir is not clean"};
     CommandResult cr;
     // HEAD must name a commit itself: a detached HEAD at an annotated tag (or any non-commit) is refused, not peeled,
     // so the SHA the push pins, ingests, guards and sends is one object, and that object is a commit.
-    Status rs = run_git(caller, "rev-parse", repo_dir,
-                        {"-C", repo_dir, "rev-parse", "HEAD", "HEAD^{commit}"}, {}, {repo_dir},
+    std::vector<std::string> args = workspace_read_args(repo_dir, pinned_git_dir);
+    for (const char* a : {"rev-parse", "HEAD", "HEAD^{commit}"}) args.push_back(a);
+    Status rs = run_git(caller, "rev-parse", repo_dir, args, {}, read_ro_paths(repo_dir, pinned_git_dir),
                         nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     const auto lines = split_lines(cr.output);
@@ -1084,14 +1136,18 @@ Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo
 }
 
 Status GitEngine::diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
-                             const std::string& head_ref, std::vector<std::string>& out_files) {
+                             const std::string& head_ref, std::vector<std::string>& out_files,
+                             const std::string& pinned_git_dir) {
     out_files.clear();
     if (!is_safe_git_ref(base_ref) || !is_safe_git_ref(head_ref)) {
         return Status{Code::invalid, 0, "git diff_names: unsafe ref"};
     }
+    if (!pinned_git_dir_ok(pinned_git_dir)) return Status{Code::invalid, 0, "git diff_names: pinned git dir is not clean"};
+    std::vector<std::string> args = workspace_read_args(repo_dir, pinned_git_dir);
+    for (const char* a : {"diff", "--name-only", "--no-ext-diff", "--no-textconv"}) args.push_back(a);
+    args.push_back(base_ref + ".." + head_ref);
     CommandResult cr;
-    Status rs = run_git(caller, "diff-names", repo_dir,
-                        {"-C", repo_dir, "diff", "--name-only", base_ref + ".." + head_ref}, {}, {repo_dir}, nullptr,
+    Status rs = run_git(caller, "diff-names", repo_dir, args, {}, read_ro_paths(repo_dir, pinned_git_dir), nullptr,
                         {}, false, cr);
     if (!rs.ok()) return rs;
     out_files = split_lines(cr.output);
@@ -1099,12 +1155,14 @@ Status GitEngine::diff_names(const CallerIdentity& caller, const std::string& re
 }
 
 Status GitEngine::dirty_files(const CallerIdentity& caller, const std::string& repo_dir,
-                              std::vector<std::string>& out_files) {
+                              std::vector<std::string>& out_files, const std::string& pinned_git_dir) {
     out_files.clear();
+    if (!pinned_git_dir_ok(pinned_git_dir)) return Status{Code::invalid, 0, "git dirty_files: pinned git dir is not clean"};
+    std::vector<std::string> args = workspace_read_args(repo_dir, pinned_git_dir);
+    for (const char* a : {"status", "--porcelain", "--untracked-files=all"}) args.push_back(a);
     CommandResult cr;
-    Status rs = run_git(caller, "status-porcelain", repo_dir,
-                        {"-C", repo_dir, "status", "--porcelain", "--untracked-files=all"}, {}, {repo_dir}, nullptr,
-                        {}, false, cr);
+    Status rs = run_git(caller, "status-porcelain", repo_dir, args, {}, read_ro_paths(repo_dir, pinned_git_dir),
+                        nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     for (const std::string& line : split_lines(cr.output)) {
         if (line.size() > 3) {
