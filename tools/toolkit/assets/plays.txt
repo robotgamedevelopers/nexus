@@ -1,3 +1,6 @@
+admin-login      the record's login loses root: the plays reach root through the machine's admin login (its row's admin, proven from the control node first), and every sudoers rule and group that lets the login act as root without a password is removed, kept for the rollback (Linux machines with an admin login)
+ai-logins        one login per AI on every Linux machine, each its own home and its own public key only; the logins nova_ai_logins marks sudo run anything as root, every other is in no privileged group and has no sudo (all Linux machines)
+ai-users-macos   each AI its own hidden, password-less, non-admin user on every Mac, reached by ssh only with its own key and hopping on with it forwarded (stella, johnny, emma, alex, aurora; uid = gid 451..455; all with the login in group nexus-ai, gid 450), and each AI's seat keys copied into its own home on the control node
 audit            checks every Linux bench and runner against runner-requirements.tsv, memlock parity and a CI job's first steps; fails by name on a gap
 ci-rules         the CI rules on every GitHub Actions runner a machine runs, whoever registered it (bench, runner and services groups)
 github-runners   GitHub Actions runners on every machine of the runner group, as its record's runner_scopes name them

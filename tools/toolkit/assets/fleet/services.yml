@@ -28,7 +28,16 @@
 # connection is restarted through the play, never by hand. A name no record
 # of the run's machines carries is refused before anything is written.
 #
-# A unit runs as the machine's login. On darwin it is a LaunchAgent in the
+# A unit runs as the machine's login, unless its record names another login in
+# `user` (linux only): that unit is a system unit with User=<user>, its HOME and
+# working directory that login's home, and its output in the journal, never a
+# file (systemd opens a file as root, and a file in the login's reach could be a
+# link to anywhere). The login must exist on the machine and not be root (uid 0),
+# the record names no keys (the seat's key is the machine login's), and a darwin
+# machine takes no such record: each is refused, naming the record, before
+# anything is written. Nothing is made in the login's home.
+#
+# Otherwise a unit runs as the machine's login. On darwin it is a LaunchAgent in the
 # login's GUI domain when the login has one, else a LaunchDaemon dropped to the
 # login (sudo); nova_launchd_domain (auto, gui, system) decides it per host. On
 # linux it is a systemd user unit (linger) unless nova_systemd_scope is system.
@@ -90,12 +99,15 @@
     service_records: >-
       {%- set all = [] -%}
       {%- for r in nova_services -%}
-      {%- set base = {'enabled': true, 'every': 0, 'keepalive': (r.every | default(0) | int == 0), 'seat': '', 'keys': [], 'env': {},
+      {%- set base = {'enabled': true, 'every': 0, 'keepalive': (r.every | default(0) | int == 0), 'seat': '', 'keys': [], 'env': {}, 'user': '',
                 'log': nova_home ~ '/.local/state/nova/services/' ~ r.name ~ '.log'} -%}
       {%- set _ = all.append(base | combine(r)) -%}
       {%- endfor -%}
       {{ (all | selectattr('name', 'in', service_only) | list) if service_only else all }}
     service_names: "{{ service_records | map(attribute='name') | list }}"
+    # the records that run as a login of their own (user set, and not the machine's login): a system unit each
+    service_own_records: "{{ service_records | rejectattr('user', 'equalto', '') | rejectattr('user', 'equalto', ansible_facts['user_id']) | list }}"
+    service_own_names: "{{ service_own_records | map(attribute='name') | list }}"
     # the units nova_retire_foreign names, each as the file it is: a darwin name
     # without .plist gets it, a linux name without .service or .timer gets .service
     service_foreign: >-
@@ -216,6 +228,68 @@
       vars:
         service_all: "{{ ansible_play_hosts_all | map('extract', hostvars, 'nova_services') | select('defined') | flatten | map(attribute='name') | list }}"
 
+    - name: no record runs as a login of its own on darwin
+      ansible.builtin.assert:
+        that: not service_darwin or service_own_names | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: service {{ service_own_names | join(', ') }} runs as user
+          {{ service_own_records | map(attribute='user') | join(', ') }}, which a darwin machine does not take (a unit there
+          runs as the machine's login); run: nova-config service set <name> --user ''; nothing was written
+        quiet: true
+
+    - name: no record that runs as a login of its own names keys
+      ansible.builtin.assert:
+        that: service_own_records | selectattr('keys') | list | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: service {{ service_own_records | selectattr('keys') | map(attribute='name') | join(', ') }}
+          runs as a login of its own and names keys; the seat's key is the machine login's, so such a service takes no keys;
+          run: nova-config service set <name> --keys ''; nothing was written
+        quiet: true
+
+    - name: the login of each record that runs as one of its own (linux)
+      ansible.builtin.command:
+        argv: [getent, passwd, "{{ item }}"]
+      loop: "{{ service_own_records | map(attribute='user') | unique | list }}"
+      register: service_own_getent
+      changed_when: false
+      # ignored: a non-zero exit is the answer "no such login", asserted below
+      failed_when: false
+      check_mode: false
+      when: not service_darwin
+
+    - name: every login a record runs as is on this machine (linux)
+      ansible.builtin.assert:
+        that: service_own_missing | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: no login {{ service_own_missing | join(', ') }}, which service
+          {{ service_own_records | selectattr('user', 'in', service_own_missing) | map(attribute='name') | join(', ') }} runs as;
+          make the login first, or run: nova-config service set <name> --user ''; nothing was written
+        quiet: true
+      vars:
+        service_own_missing: "{{ service_own_getent.results | default([]) | rejectattr('skipped', 'defined') | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"
+      when: not service_darwin
+
+    - name: no record runs as root (linux)
+      ansible.builtin.assert:
+        that: service_own_root | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: service
+          {{ service_own_records | selectattr('user', 'in', service_own_root) | map(attribute='name') | join(', ') }} runs as
+          {{ service_own_root | join(', ') }}, whose uid is 0; a service runs as an unprivileged login; nothing was written
+        quiet: true
+      vars:
+        service_own_root: >-
+          {{ service_own_getent.results | default([]) | rejectattr('skipped', 'defined') | selectattr('rc', 'equalto', 0)
+             | selectattr('stdout', 'match', '^[^:]*:[^:]*:0:') | map(attribute='item') | list }}
+      when: not service_darwin
+
+    - name: the home of each login a record runs as (linux)
+      ansible.builtin.set_fact:
+        service_own_home: >-
+          {{ dict(service_own_getent.results | default([]) | rejectattr('skipped', 'defined')
+                  | map(attribute='item') | zip(service_own_getent.results | default([]) | rejectattr('skipped', 'defined')
+                  | map(attribute='stdout') | map('split', ':') | map(attribute='5'))) }}
+
     - name: does the login have a GUI launchd domain (darwin, nova_launchd_domain auto)
       ansible.builtin.command: "launchctl print gui/{{ ansible_facts['user_uid'] }}"
       register: service_gui
@@ -254,7 +328,7 @@
     # private to the login.
     - name: whether the directory of each record's log exists
       ansible.builtin.stat: { path: "{{ item }}" }
-      loop: "{{ service_records | map(attribute='log') | map('regex_replace', '^~/', nova_home ~ '/') | map('dirname') | unique | list }}"
+      loop: "{{ service_records | rejectattr('name', 'in', service_own_names | default([])) | rejectattr('log', 'equalto', '') | map(attribute='log') | map('regex_replace', '^~/', nova_home ~ '/') | map('dirname') | unique | list }}"
       register: service_log_dirs
 
     - name: the directory of each record's log, where it is missing
@@ -294,10 +368,13 @@
     - name: one unit per record
       ansible.builtin.template:
         src: "{{ 'templates/nova-service.plist.j2' if service_darwin else 'templates/nova-service.service.j2' }}"
-        dest: "{{ service_dir }}/{{ ('com.nova.service.' ~ item.name ~ '.plist') if service_darwin else ('nova-service-' ~ item.name ~ '.service') }}"
+        dest: "{{ (service_system_dir if item.name in service_own_names else service_dir) }}/{{ ('com.nova.service.' ~ item.name ~ '.plist') if service_darwin else ('nova-service-' ~ item.name ~ '.service') }}"
         mode: "0644"
       vars:
         l: "{{ item }}"
+        # a record that runs as a login of its own: that login, its home; else the machine's login and home
+        service_user: "{{ item.user if item.name in service_own_names else '' }}"
+        service_home: "{{ service_own_home[item.user] if item.name in service_own_names else nova_home }}"
         # The command the unit runs: the record's argv exactly, argv[0] taking
         # nova_bin_dir only when it is one of nova_tools_names (on darwin any
         # other bare program is replaced by where it was found), behind
@@ -313,23 +390,23 @@
                '--only', item['keys'] | join(','), '--'])
              if item['keys'] | default([]) | length > 0 else [] }}
         service_exec: "{{ service_secrets + service_argv }}"
-        service_log: "{{ item.log | regex_replace('^~/', nova_home ~ '/') }}"
-        service_env: "{{ {'HOME': nova_home, 'PATH': nova_service_path} | combine(item.env) }}"
+        service_log: "{{ item.log | regex_replace('^~/', service_home ~ '/') }}"
+        service_env: "{{ {'HOME': service_home, 'PATH': nova_service_path} | combine(item.env) }}"
       loop: "{{ service_records }}"
       loop_control: { label: "{{ item.name }}" }
-      become: "{{ service_system }}"
+      become: "{{ service_system or item.name in service_own_names }}"
       register: service_units
 
     - name: one timer per record that runs every n seconds (linux)
       ansible.builtin.template:
         src: templates/nova-service.timer.j2
-        dest: "{{ service_dir }}/nova-service-{{ item.name }}.timer"
+        dest: "{{ (service_system_dir if item.name in service_own_names else service_dir) }}/nova-service-{{ item.name }}.timer"
         mode: "0644"
       vars:
         l: "{{ item }}"
       loop: "{{ service_records | rejectattr('keepalive') | list }}"
       loop_control: { label: "{{ item.name }}" }
-      become: "{{ service_system }}"
+      become: "{{ service_system or item.name in service_own_names }}"
       register: service_timers
       when: not service_darwin
 
@@ -344,7 +421,8 @@
       register: service_marked
 
     # Retired: a marked unit no record on the host names, every marked unit in
-    # the other place, and a unit nova_retire_units names (none of these under
+    # the other place (a record's place is the system's when it runs as a login
+    # of its own, else the play's), and a unit nova_retire_units names (none of these under
     # nova_service_only); and, always, a unit nova_retire_foreign names. system
     # says which domain or scope holds a unit; label is a foreign unit's launchd Label.
     - name: the units to retire
@@ -355,11 +433,11 @@
           {%- if not service_only -%}
           {%- set ours = service_marked.results | map(attribute='files') | flatten | map(attribute='path') | list -%}
           {%- for found in service_present.results -%}
-          {%- set here = found.item == service_dir -%}
           {%- for f in found.files -%}
           {%- set name = f.path | basename | regex_replace('^com[.]nova[.]service[.](.*)[.]plist$|^nova-service-(.*)[.](service|timer)$', '\\1\\2') -%}
+          {%- set here = found.item == (service_system_dir if name in service_own_names else service_dir) -%}
           {%- if (f.path in ours and (not here or name not in service_names)) or (name in nova_retire_units and not (here and name in service_names)) -%}
-          {%- set _ = out.append({'name': name, 'file': f.path, 'system': ((service_system | bool) if here else not (service_system | bool))}) -%}
+          {%- set _ = out.append({'name': name, 'file': f.path, 'system': found.item == service_system_dir}) -%}
           {%- endif -%}
           {%- endfor -%}
           {%- endfor -%}
@@ -538,14 +616,14 @@
         service_unit_state: "{{ 'stopped' if not item.enabled else ('restarted' if service_unit_wants_restart else 'started') }}"
       ansible.builtin.systemd_service:
         name: "nova-service-{{ item.name }}.{{ 'service' if item.keepalive else 'timer' }}"
-        scope: "{{ service_scope }}"
+        scope: "{{ 'system' if item.name in service_own_names else service_scope }}"
         daemon_reload: true
         enabled: "{{ item.enabled }}"
         state: "{{ service_unit_state }}"
       loop: "{{ service_records }}"
       loop_control: { label: "{{ item.name }}" }
-      environment: "{{ {} if service_system else service_runtime }}"
-      become: "{{ service_system }}"
+      environment: "{{ {} if (service_system or item.name in service_own_names) else service_runtime }}"
+      become: "{{ service_system or item.name in service_own_names }}"
       register: service_states
       when: not service_darwin and not ansible_check_mode
 
