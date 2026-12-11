@@ -366,6 +366,18 @@ target_compile_definitions(nexus_ui_audio_output_tests PRIVATE NEXUS_SRC_ROOT="$
 add_test(NAME ui_audio_output_unit COMMAND nexus_ui_audio_output_tests)
 set_tests_properties(ui_audio_output_unit PROPERTIES LABELS unit)
 
+# Locale and timezone app-event dispatch for PraxBoard (src/board_events.h), and wiring parity across desktop,
+# iOS, and Android client mains. Pure unit test: no window, no GPU, no real time.
+if(TARGET prax::app)
+    add_executable(nexus_board_locale_events_tests test_board_locale_events.cpp)
+    target_compile_options(nexus_board_locale_events_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_board_locale_events_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_board_locale_events_tests PRIVATE $<COMPILE_ONLY:prax::app>)
+    target_compile_definitions(nexus_board_locale_events_tests PRIVATE NEXUS_SRC_ROOT="${PROJECT_SOURCE_DIR}")
+    add_test(NAME board_locale_events_unit COMMAND nexus_board_locale_events_tests)
+    set_tests_properties(board_locale_events_unit PROPERTIES LABELS unit)
+endif()
+
 # The settings files' parsing (src/config.h), the window's and nexus-server's. Pure logic.
 add_executable(nexus_config_tests test_config.cpp)
 target_compile_options(nexus_config_tests PRIVATE ${NEXUS_WARNINGS})
