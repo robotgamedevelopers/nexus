@@ -127,7 +127,7 @@ struct [[nodiscard]] LaunchExecution {
 class LaunchExecutor {
 public:
     virtual ~LaunchExecutor() = default;
-    virtual LaunchExecution enter_wall(const wall::WallPolicySpec& spec, const wall::WallPlan& plan,
+    virtual LaunchExecution enter_wall(const wall::WallPolicySpec& spec, wall::WallPlan&& plan,
                                        std::uint32_t uid, std::uint32_t gid,
                                        const std::vector<std::uint32_t>& sup_gids,
                                        const std::vector<std::string>& audit_events) = 0;
@@ -351,7 +351,7 @@ struct [[nodiscard]] LaunchAsPlan {
 [[nodiscard]] LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
                             const FsOps& fs, const wall::SecretDetector& detector = wall::default_secret_detector());
 
-[[nodiscard]] LaunchExecution launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+[[nodiscard]] LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
                           const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
                           const wall::SecretDetector& detector = wall::default_secret_detector(),
                           UserObserver* observer = nullptr);

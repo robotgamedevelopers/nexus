@@ -135,7 +135,7 @@ public:
 class SimLaunchExec final : public LaunchExecutor {
 public:
     bool entered = false;
-    LaunchExecution enter_wall(const wall::WallPolicySpec&, const wall::WallPlan& plan,
+    LaunchExecution enter_wall(const wall::WallPolicySpec&, wall::WallPlan&& plan,
                                std::uint32_t uid, std::uint32_t gid,
                                const std::vector<std::uint32_t>& sup_gids,
                                const std::vector<std::string>& audit_events) override {
@@ -146,13 +146,46 @@ public:
         out.uid = uid;
         out.gid = gid;
         out.sup_gids = sup_gids;
-        out.wall_plan = plan;
+        out.wall_plan = std::move(plan);
         out.argv = plan.argv;
         out.env = plan.env;
         out.audit_events = audit_events;
         return out;
     }
 };
+
+LaunchExecution dst_launch_with_host(const LaunchAsSpec& spec, const wall::HostCapabilities& host,
+                                     const OsAccountBackend& os, const FsOps& fs, PrivilegeOps& priv,
+                                     LaunchExecutor& exec) {
+    LaunchAsPlan plan = plan_launch_as(spec, host, os, fs);
+    LaunchExecution out;
+    out.argv = plan.wall_plan.argv;
+    out.env = plan.wall_plan.env;
+    out.audit_events = plan.audit_events;
+    if (!plan.ok()) {
+        out.wall_plan = std::move(plan.wall_plan);
+        out.refusals = plan.refusals;
+        out.detail = plan.refusals.front().detail;
+        return out;
+    }
+    if (!plan.runs_as_owner) {
+        const Status ds = drop_privileges_forever(plan.target_uid, plan.target_gid, plan.target_sup_gids, priv,
+                                                  &plan.audit_events);
+        if (!ds.ok) {
+            out.wall_plan = std::move(plan.wall_plan);
+            out.refusals.push_back({ds.code, ds.message});
+            out.audit_events = plan.audit_events;
+            out.detail = ds.message;
+            return out;
+        }
+        out.dropped = true;
+    }
+    LaunchExecution entered =
+        exec.enter_wall(plan.wall_spec, std::move(plan.wall_plan), plan.target_uid, plan.target_gid,
+                        plan.target_sup_gids, plan.audit_events);
+    entered.dropped = entered.dropped || out.dropped;
+    return entered;
+}
 
 }  // namespace
 
@@ -301,7 +334,7 @@ int main(int argc, char** argv) {
         }
         lspec.os = wall::TargetOS::linux_os;
 
-        const LaunchExecution lex = launch_as(lspec, host, os, fs, priv, exec);
+        const LaunchExecution lex = dst_launch_with_host(lspec, host, os, fs, priv, exec);
         const bool any_launch_fault = symlink_attack || wide_mode_attack || (priv.fail_at_step >= 0) ||
                                       priv.allow_regain_root || lspec.launch_as_owner ||
                                       (lspec.env.front().find("gho_") != std::string::npos);

@@ -115,7 +115,7 @@ struct TracePrivOps final : public PrivilegeOps {
 };
 
 struct TraceExec final : public LaunchExecutor {
-    LaunchExecution enter_wall(const wall::WallPolicySpec&, const wall::WallPlan& plan, std::uint32_t uid,
+    LaunchExecution enter_wall(const wall::WallPolicySpec&, wall::WallPlan&& plan, std::uint32_t uid,
                                std::uint32_t gid, const std::vector<std::uint32_t>& sup,
                                const std::vector<std::string>& audit) override {
         LaunchExecution out;
@@ -124,7 +124,7 @@ struct TraceExec final : public LaunchExecutor {
         out.uid = uid;
         out.gid = gid;
         out.sup_gids = sup;
-        out.wall_plan = plan;
+        out.wall_plan = std::move(plan);
         out.audit_events = audit;
         return out;
     }
@@ -254,12 +254,7 @@ int main(int argc, char** argv) {
     MockFs fs;
     TracePrivOps priv;
     TraceExec exec;
-    wall::HostCapabilities host;
-    host.os = wall::TargetOS::linux_os;
-    host.arch = wall::CpuArch::x86_64;
-    host.landlock_available = true;
-    host.landlock_abi = 8;
-    host.seccomp_available = true;
+    const wall::HostCapabilities host = wall::probe_host_wall();
 
     Recorder rec;
     rec.init_dirs();
@@ -406,7 +401,7 @@ int main(int argc, char** argv) {
                 rec.wall_ready = false;
                 rec.phase = "dropping_sup";
                 rec.emit("begin_launch", "asOwner |-> FALSE, wallOk |-> TRUE");
-                LaunchExecution res = launch_as(ls, host, os, fs, priv, exec, wall::default_secret_detector(), &rec);
+                LaunchExecution res = launch_as(ls, os, fs, priv, exec, wall::default_secret_detector(), &rec);
                 if (!res.ok) rec.phase = "refused";
             }
 

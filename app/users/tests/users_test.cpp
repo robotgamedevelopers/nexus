@@ -140,7 +140,7 @@ public:
     wall::WallPlan seen_plan;
     std::vector<std::string> seen_audit;
 
-    LaunchExecution enter_wall(const wall::WallPolicySpec& spec, const wall::WallPlan& plan, std::uint32_t uid,
+    LaunchExecution enter_wall(const wall::WallPolicySpec& spec, wall::WallPlan&& plan, std::uint32_t uid,
                                std::uint32_t gid, const std::vector<std::uint32_t>& sup_gids,
                                const std::vector<std::string>& audit_events) override {
         invoked = true;
@@ -148,7 +148,7 @@ public:
         seen_gid = gid;
         seen_sup = sup_gids;
         seen_spec = spec;
-        seen_plan = plan;
+        seen_plan = std::move(plan);
         seen_audit = audit_events;
         LaunchExecution out;
         out.ok = true;
@@ -156,7 +156,7 @@ public:
         out.uid = uid;
         out.gid = gid;
         out.sup_gids = sup_gids;
-        out.wall_plan = plan;
+        out.wall_plan = std::move(plan);
         out.argv = plan.argv;
         out.env = plan.env;
         out.audit_events = audit_events;
@@ -461,11 +461,16 @@ void test_drop_sequence_and_wall_launch(const std::string& base) {
     spec.no_ssh = true;
     spec.os = wall::TargetOS::linux_os;
 
+    const wall::HostCapabilities probed_host = wall::probe_host_wall();
+    const bool host_has_wall =
+        (probed_host.os == wall::TargetOS::macos && probed_host.sandbox_exec_available) ||
+        (probed_host.os == wall::TargetOS::linux_os && probed_host.landlock_available && probed_host.seccomp_available);
+
     // 1) Refuses if home directory mode is 0755 (sharedhomeread).
     fs.stats[emma_h].mode = 0755;
     RecordingPrivOps priv_run;
     CapturingExecutor exec;
-    LaunchExecution bad_mode = launch_as(spec, host, os, fs, priv_run, exec);
+    LaunchExecution bad_mode = launch_as(spec, os, fs, priv_run, exec);
     CHECK(!bad_mode.ok && has_code(bad_mode.refusals, "wide_mode_home") && !exec.invoked && priv_run.calls.empty());
     fs.stats[emma_h].mode = 0700;
 
@@ -480,24 +485,30 @@ void test_drop_sequence_and_wall_launch(const std::string& base) {
     // 3) Refuses secret literal in env before drop via A5 EnvArgvGuard.
     auto bad_secret = spec;
     bad_secret.env.push_back("LEAK=sk-ant-api03-12345678901234567890");
-    CHECK(!launch_as(bad_secret, host, os, fs, priv_run, exec).ok && !exec.invoked && priv_run.calls.empty());
+    CHECK(!launch_as(bad_secret, os, fs, priv_run, exec).ok && !exec.invoked && priv_run.calls.empty());
 
     // 4) Refuses if setuid(0) unexpectedly succeeds (regainroot) BEFORE entering wall.
     RecordingPrivOps priv_regain;
     priv_regain.allow_regain_root_bug = true;
-    LaunchExecution bad_regain = launch_as(spec, host, os, fs, priv_regain, exec);
+    LaunchExecution bad_regain = launch_as(spec, os, fs, priv_regain, exec);
     CHECK(!bad_regain.ok && !exec.invoked);
 
-    // 5) Clean non-admin AI launch drops privileges irreversibly then enters A5 wall.
+    // 5) Clean non-admin AI launch probes real host capabilities internally (no caller-supplied HostCapabilities),
+    // drops privileges irreversibly, then enters A5 wall (or refuses fail-closed if host lacks a kernel wall).
     RecordingPrivOps priv_ok;
     CapturingExecutor exec_ok;
-    LaunchExecution good = launch_as(spec, host, os, fs, priv_ok, exec_ok);
-    CHECK(good.ok && good.dropped && good.wall_entered && exec_ok.invoked);
-    CHECK(exec_ok.seen_uid == 453 && exec_ok.seen_gid == 453);
-    CHECK(exec_ok.seen_spec.role == wall::SeatRole::ai && !exec_ok.seen_spec.admin_unwalled);
-    CHECK(exec_ok.seen_plan.ok() && exec_ok.seen_plan.ssh_env_stripped);
-    CHECK(std::find(exec_ok.seen_spec.sibling_homes.begin(), exec_ok.seen_spec.sibling_homes.end(), pat_h) !=
-          exec_ok.seen_spec.sibling_homes.end());
+    LaunchExecution good = launch_as(spec, os, fs, priv_ok, exec_ok);
+    if (host_has_wall) {
+        CHECK(good.ok && good.dropped && good.wall_entered && exec_ok.invoked);
+        CHECK(exec_ok.seen_uid == 453 && exec_ok.seen_gid == 453);
+        CHECK(exec_ok.seen_spec.role == wall::SeatRole::ai && !exec_ok.seen_spec.admin_unwalled);
+        CHECK(exec_ok.seen_plan.ok() && exec_ok.seen_plan.ssh_env_stripped);
+        CHECK(exec_ok.seen_plan.os == probed_host.os);
+        CHECK(std::find(exec_ok.seen_spec.sibling_homes.begin(), exec_ok.seen_spec.sibling_homes.end(), pat_h) !=
+              exec_ok.seen_spec.sibling_homes.end());
+    } else {
+        CHECK(!good.ok && !exec_ok.invoked);
+    }
 
     // 6) Admin AI launches as host owner with explicit audit events.
     LaunchAsSpec adm = spec;
@@ -508,8 +519,9 @@ void test_drop_sequence_and_wall_launch(const std::string& base) {
     adm.admin_unwalled = true;
     RecordingPrivOps priv_adm;
     CapturingExecutor exec_adm;
-    LaunchExecution adm_res = launch_as(adm, host, os, fs, priv_adm, exec_adm);
+    LaunchExecution adm_res = launch_as(adm, os, fs, priv_adm, exec_adm);
     CHECK(adm_res.ok && !adm_res.dropped && exec_adm.invoked && exec_adm.seen_uid == 501);
+    CHECK(exec_adm.seen_plan.os == probed_host.os);
     CHECK(std::find_if(adm_res.audit_events.begin(), adm_res.audit_events.end(),
                        [](const std::string& e) { return e.find("admin_seat_as_owner") != std::string::npos; }) !=
           adm_res.audit_events.end());
@@ -569,6 +581,54 @@ int main() {
         CHECK(!gate.granted("emma", "admin"));
         CHECK(!gate.granted("emma", "jobs.unwalled"));
         CHECK(!gate.granted("stranger", "bus.send"));
+
+        // security.md M5: SeatCapabilityGate resolves strictly by canonical ai_name, never by
+        // unix_slug/owner_user, and refuses rosters where one seat's ai_name collides with another's unix_slug.
+        wall::SeatRole r_chk = wall::SeatRole::ai;
+        CHECK(!gate.seat_role("glenn", r_chk));
+        CHECK(!gate.granted("glenn", "admin"));
+        CHECK(!gate.granted("glenn", "jobs.unwalled"));
+        CHECK(!gate.configure(rp, {{"glenn", "bus.send"}}).ok);
+        {
+            RosterPlan colliding = rp;
+            colliding.seats[1].ai_name = "glenn"; // collides with admin seat's unix_slug ("glenn")
+            SeatCapabilityGate bad_gate;
+            std::vector<Refusal> refs;
+            const Status st = bad_gate.configure(colliding, {}, &refs);
+            CHECK(!st.ok && st.code == "ambiguous_principal");
+            CHECK(!refs.empty() && refs.front().code == "ambiguous_principal");
+        }
+
+        // security.md M4: run_walled_plan executes the already-verified WallPlan and fails closed
+        // on a refused or incomplete plan instead of rebuilding a fresh plan from a spec.
+        {
+            wall::WallPlan refused_plan;
+            refused_plan.refusals.push_back({"denied_by_policy", "test refusal"});
+            const wall::RunResult rr = wall::run_walled_plan(std::move(refused_plan));
+            CHECK(!rr.launched && !rr.plan.ok());
+
+            wall::WallPlan forged_plan;
+            forged_plan.role = wall::SeatRole::admin;
+            forged_plan.unwalled = true;
+            forged_plan.resolved_command = "/bin/sh";
+            forged_plan.argv = {"/bin/sh", "-c", "echo FORGED_ENTER_WALL"};
+            const wall::RunResult rr2 = wall::run_walled_plan(std::move(forged_plan));
+            CHECK(!rr2.launched && !rr2.plan.ok());
+            CHECK(!rr2.plan.refusals.empty() && rr2.plan.refusals.front().code == "uncompiled_plan");
+
+            wall::WallPlan forged_plan2;
+            forged_plan2.role = wall::SeatRole::admin;
+            forged_plan2.unwalled = true;
+            forged_plan2.resolved_command = "/bin/sh";
+            forged_plan2.argv = {"/bin/sh", "-c", "echo FORGED_ENTER_WALL"};
+            auto wall_exec = make_wall_launch_executor();
+            wall::WallPolicySpec dummy_spec;
+            const LaunchExecution lex =
+                wall_exec->enter_wall(dummy_spec, std::move(forged_plan2), 1000, 1000, {1000}, {});
+            CHECK(!lex.ok && !lex.wall_entered);
+            CHECK(!lex.wall_plan.ok() && !lex.wall_plan.refusals.empty() &&
+                  lex.wall_plan.refusals.front().code == "uncompiled_plan");
+        }
 
         std::string nul_bin("/usr/local/bin/nexus");
         nul_bin.push_back('\0');
