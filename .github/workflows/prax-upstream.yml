@@ -242,8 +242,10 @@ jobs:
           CONFIG: ${{ matrix.config }}
         run: |
           set -o pipefail
-          grep -m 8 -A 2 "^FAILED:" "$RUNNER_TEMP/build.log" | grep -v "^--$" | head -n 10 | while IFS= read -r l; do echo "::error::$l"; done || true
-          python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG" | tee "$RUNNER_TEMP/report.md"
+          rc=0
+          python3 -I .github/prax-upstream-report.py report "$NEXUS_BUILD" "$RUNNER_TEMP/build.log" "$CONFIG" | tee "$RUNNER_TEMP/report.md" || rc=$?
+          grep -E '\| (compile failed|link failed|blocked) \|' "$RUNNER_TEMP/report.md" | head -n 12 | while IFS= read -r l; do echo "::error::$l"; done || true
+          exit "$rc"
       # The commit's status: success once every target builds; otherwise failure, saying how many build (the table's
       # heading) or which step stopped first.
       - name: The commit's status
