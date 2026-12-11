@@ -358,6 +358,8 @@ window::KeyEvent to_window_key_event(const core::interface::Input& in) noexcept 
     case 'W': ev.key = window::KeyCode::CharW; break;
     case 'f':
     case 'F': ev.key = window::KeyCode::CharF; break;
+    case 'h':
+    case 'H': ev.key = window::KeyCode::CharH; break;
     default: ev.key = window::KeyCode::None; break;
     }
     return ev;
@@ -387,6 +389,7 @@ public:
             static_cast<float>(width_px_) / scale_,
             static_cast<float>(height_px_) / scale_);
         (void)shell_.open_ai_named_session(1u, 1001u, "Emma", cfg_.build_tag);
+        (void)shell_.select_tab(1u, 0.0);
         handover_state_.hide_when_apps_open = {"com.blacktree.Quicksilver"};
         overlay_.set_hide_when_apps_open(handover_state_.hide_when_apps_open);
         load_starlark_bundle();
@@ -435,6 +438,7 @@ public:
             handover_state_.overlay_alpha,
             handover_state_.overlay_zoom,
             handover_state_.hide_when_apps_open);
+        reload_starlark_if_changed(false);
         has_presented_initial_ = false;
         return core::platform::Status{};
     }
@@ -494,6 +498,7 @@ public:
             if (input.kind == core::interface::InputKind::pointer_down) {
                 (void)shell_.click(input.x, input.y, static_cast<double>(++frame_seq_) * 0.016);
             } else if (input.kind == core::interface::InputKind::key_down) {
+                reload_starlark_if_changed(false);
                 (void)shell_.key_press(
                     to_window_key_event(input),
                     static_cast<double>(++frame_seq_) * 0.016);
@@ -564,58 +569,121 @@ public:
     }
 
 private:
+    void apply_bindings_from_starlark() {
+        const auto kb = starlark_host_.call("game/views/bindings.star", "export_config_json", "[]");
+        if (kb.ok && !kb.result_json.empty()) {
+            (void)shell_.reload_key_bindings_config(kb.result_json);
+        }
+    }
+
     void load_starlark_bundle() {
+        reload_starlark_if_changed(true);
+        panel_.reserve_steady_state();
+    }
+
+    void reload_starlark_if_changed(bool force_initial) {
+        if (cfg_.repo_root.empty()) {
+            if (!force_initial) return;
+            std::vector<starlark::ModuleSource> mods;
+            mods.push_back(starlark::ModuleSource{"testing.star", kEmbeddedTestingStar});
+            mods.push_back(starlark::ModuleSource{"ui.star", kEmbeddedUiStar});
+            mods.push_back(starlark::ModuleSource{"nexus_bridge_panel.star", kBridgePanelStar});
+            const auto res = starlark_host_.load_modules(mods);
+            starlark_ready_ = res.ok;
+            has_views_workspace_ = false;
+            has_sprint_schema_ = false;
+            return;
+        }
+
+        const std::filesystem::path rroot(cfg_.repo_root);
+        std::vector<std::pair<std::string, std::filesystem::path>> disk_files;
+        bool has_real_prelude_dir = false;
+        std::error_code ec;
+        const std::filesystem::path pdir = rroot / "game" / "prelude";
+        if (std::filesystem::exists(pdir / "ui.star", ec)) {
+            std::vector<std::filesystem::path> files;
+            for (const auto& e : std::filesystem::directory_iterator(pdir, ec)) {
+                if (e.is_regular_file(ec) && e.path().extension() == ".star") files.push_back(e.path());
+            }
+            std::sort(files.begin(), files.end());
+            for (const auto& f : files) {
+                disk_files.emplace_back(f.filename().string(), f);
+            }
+            has_real_prelude_dir = !disk_files.empty();
+        }
+        for (const char* rel : {
+                 "game/views/ui_dsl.star",
+                 "game/views/bindings.star",
+                 "game/views/theme.star",
+                 "game/views/workspace.star",
+                 "game/sprint/schema.star"}) {
+            const std::filesystem::path fp = rroot / rel;
+            if (std::filesystem::exists(fp, ec)) {
+                disk_files.emplace_back(rel, fp);
+            }
+        }
+
+        std::string stamp = has_real_prelude_dir ? "P1:" : "P0:";
+        for (const auto& item : disk_files) {
+            const auto sz = std::filesystem::file_size(item.second, ec);
+            const auto mt = std::filesystem::last_write_time(item.second, ec);
+            stamp += item.first;
+            stamp.push_back('=');
+            stamp += std::to_string(static_cast<unsigned long long>(ec ? 0 : sz));
+            stamp.push_back(':');
+            stamp += std::to_string(static_cast<long long>(ec ? 0 : mt.time_since_epoch().count()));
+            stamp.push_back('\n');
+        }
+        if (!force_initial && stamp == last_starlark_stamp_) {
+            return;
+        }
+
         std::vector<starlark::ModuleSource> mods;
         bool loaded_real_prelude = false;
-        if (!cfg_.repo_root.empty()) {
-            const std::filesystem::path rroot(cfg_.repo_root);
-            const std::filesystem::path pdir = rroot / "game" / "prelude";
-            if (std::filesystem::exists(pdir / "ui.star")) {
-                std::vector<std::filesystem::path> files;
-                for (const auto& e : std::filesystem::directory_iterator(pdir)) {
-                    if (e.is_regular_file() && e.path().extension() == ".star") files.push_back(e.path());
-                }
-                std::sort(files.begin(), files.end());
-                for (const auto& f : files) {
-                    std::string src;
-                    if (read_text_file(f, src)) {
-                        mods.push_back(starlark::ModuleSource{f.filename().string(), std::move(src)});
-                    }
-                }
-                loaded_real_prelude = !mods.empty();
-            }
-            for (const char* rel : {
-                     "game/views/ui_dsl.star",
-                     "game/views/bindings.star",
-                     "game/views/theme.star",
-                     "game/views/workspace.star",
-                     "game/sprint/schema.star"}) {
-                std::string src;
-                if (read_text_file(rroot / rel, src)) {
-                    mods.push_back(starlark::ModuleSource{rel, std::move(src)});
-                    if (std::strcmp(rel, "game/views/workspace.star") == 0) has_views_workspace_ = true;
-                    if (std::strcmp(rel, "game/sprint/schema.star") == 0) has_sprint_schema_ = true;
-                }
+        bool next_has_views_workspace = false;
+        bool next_has_sprint_schema = false;
+        std::string digest = has_real_prelude_dir ? "D1:" : "D0:";
+        for (const auto& item : disk_files) {
+            std::string src;
+            if (read_text_file(item.second, src)) {
+                if (item.first == "game/views/workspace.star") next_has_views_workspace = true;
+                else if (item.first == "game/sprint/schema.star") next_has_sprint_schema = true;
+                else if (item.first.find('/') == std::string::npos) loaded_real_prelude = true;
+                digest += item.first;
+                digest.push_back('\0');
+                digest += src;
+                digest.push_back('\0');
+                mods.push_back(starlark::ModuleSource{item.first, std::move(src)});
             }
         }
         if (!loaded_real_prelude) {
             mods.push_back(starlark::ModuleSource{"testing.star", kEmbeddedTestingStar});
             mods.push_back(starlark::ModuleSource{"ui.star", kEmbeddedUiStar});
-            has_views_workspace_ = false;
-            has_sprint_schema_ = false;
+            next_has_views_workspace = false;
+            next_has_sprint_schema = false;
         }
         mods.push_back(starlark::ModuleSource{"nexus_bridge_panel.star", kBridgePanelStar});
-        const auto res = starlark_host_.load_modules(mods);
-        starlark_ready_ = res.ok;
-        if (!res.ok) {
-            has_views_workspace_ = false;
-        } else {
-            const auto kb = starlark_host_.call("game/views/bindings.star", "export_config_json", "[]");
-            if (kb.ok && !kb.result_json.empty()) {
-                (void)shell_.load_key_bindings_config(kb.result_json);
-            }
+
+        if (!force_initial && digest == last_attempted_starlark_digest_) {
+            last_starlark_stamp_ = std::move(stamp);
+            return;
         }
-        panel_.reserve_steady_state();
+
+        const auto res = starlark_host_.load_modules(mods);
+        last_starlark_stamp_ = std::move(stamp);
+        last_attempted_starlark_digest_ = std::move(digest);
+        if (!res.ok) {
+            if (force_initial) {
+                starlark_ready_ = false;
+                has_views_workspace_ = false;
+                has_sprint_schema_ = false;
+            }
+            return;
+        }
+        starlark_ready_ = true;
+        has_views_workspace_ = next_has_views_workspace;
+        has_sprint_schema_ = next_has_sprint_schema;
+        apply_bindings_from_starlark();
     }
 
     std::vector<std::uint8_t> build_handover_blob() {
@@ -633,6 +701,7 @@ private:
 
     core::platform::Status render_and_submit(std::uint64_t seq) {
         overlay_.step_curve(1.0 / 60.0);
+        reload_starlark_if_changed(false);
         std::string view_badge = cfg_.build_tag;
         if (starlark_ready_) {
             std::ostringstream ctx;
@@ -695,6 +764,8 @@ private:
     std::unique_ptr<SurfaceBridge> surface_;
     AppWindowBridgeHandover handover_state_;
     std::uint64_t frame_seq_ = 0;
+    std::string last_starlark_stamp_;
+    std::string last_attempted_starlark_digest_;
     bool starlark_ready_ = false;
     bool has_views_workspace_ = false;
     bool has_sprint_schema_ = false;

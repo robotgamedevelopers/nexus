@@ -4,6 +4,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 
@@ -100,6 +102,56 @@ int main() {
         CHECK(nexus::starlark::detail::parse_json(exp.result_json, live_v, err));
         CHECK(extract_str_map(gen_v, "window_keys") == extract_str_map(live_v, "window_keys"));
         CHECK(extract_str_map(gen_v, "ui_keys") == extract_str_map(live_v, "ui_keys"));
+    }
+
+    // 4. Live Starlark reload: removing an unlocked binding from bindings.star must clear it in WindowShell
+    //    (instead of leaving the stale binding active), while locked Command+H / Escape remain active.
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp_root = fs::temp_directory_path() / "nexus_window_startup_bindings_reload_test";
+        std::error_code ec;
+        fs::remove_all(tmp_root, ec);
+        fs::create_directories(tmp_root / "game", ec);
+        CHECK(!ec);
+        fs::copy(fs::path(NEXUS_REPO_ROOT) / "game", tmp_root / "game", fs::copy_options::recursive, ec);
+        CHECK(!ec);
+
+        EngineConfig cfg_live{};
+        cfg_live.repo_root = tmp_root.string();
+        UnifiedWindowEngine win(cfg_live);
+        CHECK(win.open().ok());
+        verify_all_shortcuts(win.shell());
+        CHECK(win.shell().key_press(make_cmd(KeyCode::CharF, false), 11.0).kind == UiActionKind::ShortcutFind);
+
+        const fs::path bindings_path = tmp_root / "game" / "views" / "bindings.star";
+        std::string src;
+        {
+            std::ifstream in(bindings_path, std::ios::binary);
+            CHECK(in.is_open());
+            src.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        const std::string find_line = R"(        {"key": "Command+F", "action": "find", "desc": "Find in view", "listed": True},)";
+        const std::size_t pos = src.find(find_line);
+        CHECK(pos != std::string::npos);
+        std::string removed_src = src;
+        removed_src.erase(pos, find_line.size());
+        {
+            std::ofstream out(bindings_path, std::ios::binary | std::ios::trunc);
+            CHECK(out.is_open());
+            out.write(removed_src.data(), static_cast<std::streamsize>(removed_src.size()));
+            out.flush();
+            CHECK(out.good());
+        }
+
+        bool changed = false;
+        const auto rel = win.reload_starlark_if_changed(&changed);
+        CHECK(rel.ok && changed);
+        CHECK(win.shell().key_press(make_cmd(KeyCode::CharF, false), 12.0).kind == UiActionKind::None);
+        CHECK(win.shell().key_press(make_cmd(KeyCode::CharK, false), 13.0).kind == UiActionKind::ShortcutQuickSwitcher);
+        CHECK(win.shell().key_press(make_cmd(KeyCode::CharH, false), 14.0).kind == UiActionKind::ShortcutToggleHideMode);
+        CHECK(win.shell().key_bindings().matches_dismiss(KeyEvent{KeyCode::Escape, false, false, false, false, true}));
+
+        fs::remove_all(tmp_root, ec);
     }
 
     std::printf("PASS app_window_startup_bindings_test\n");

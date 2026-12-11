@@ -1,4 +1,7 @@
 #include "views_host.h"
+#if NEXUS_HAVE_GENERATED_BINDINGS_FALLBACK
+#include "generated_bindings_fallback.h"
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -881,6 +884,45 @@ int main(int argc, char** argv) {
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
     test_v2_one_bindings_single_key_table();
+#if NEXUS_HAVE_GENERATED_BINDINGS_FALLBACK
+    {
+        ViewsHost parity_host;
+        CompileReport parity_rep = parity_host.load_from_sources(read_default_sources(g_repo_root));
+        check_str(parity_rep.ok, "parity load failed: " + parity_rep.error);
+        CallOutcome exp = parity_host.call("game/views/bindings.star", "export_config_json", "[]");
+        check_str(exp.ok, "export_config_json failed: " + exp.error);
+
+        detail::JsonValue gen_v, live_v;
+        std::string err;
+        check_str(detail::parse_json(std::string(nexus::app::window::kGeneratedBindingsFallbackJson), gen_v, err),
+                  "parse generated fallback json failed: " + err);
+        check_str(detail::parse_json(exp.result_json, live_v, err),
+                  "parse export_config_json failed: " + err);
+        auto extract_str_map = [&](const detail::JsonValue& v, const char* key) {
+            std::map<std::string, std::string> out;
+            const auto* obj = v.as_object();
+            check(obj != nullptr, "expected JSON object");
+            const auto it = obj->find(key);
+            check(it != obj->end(), "missing expected top-level key");
+            const auto* sub = it->second.as_object();
+            check(sub != nullptr, "expected nested JSON object");
+            for (const auto& kv : *sub) {
+                const auto* sv = kv.second.as_string();
+                check(sv != nullptr, "expected string value in bindings map");
+                out[kv.first] = *sv;
+            }
+            return out;
+        };
+        check(gen_v.as_object() != nullptr && gen_v.as_object()->size() == 2u,
+              "generated fallback must expose exactly window_keys and ui_keys");
+        check(live_v.as_object() != nullptr && live_v.as_object()->size() == 2u,
+              "export_config_json must expose exactly window_keys and ui_keys");
+        check(extract_str_map(gen_v, "window_keys") == extract_str_map(live_v, "window_keys"),
+              "generated fallback window_keys must match bindings.star::export_config_json()");
+        check(extract_str_map(gen_v, "ui_keys") == extract_str_map(live_v, "ui_keys"),
+              "generated fallback ui_keys must match bindings.star::export_config_json()");
+    }
+#endif
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

@@ -828,7 +828,16 @@ KeyBindingTable::KeyBindingTable() noexcept
           KeyBindingEntry{KeyCode::Escape, true, ShiftMatch::Ignore, true, UiActionKind::None, "stop"},
       } {
     // Load build-time generated fallback straight from game/views/bindings.star (zero hand-typed C++ copy).
-    (void)apply_config_json(kGeneratedBindingsFallbackJson);
+    (void)reload_config_json(kGeneratedBindingsFallbackJson);
+}
+
+void KeyBindingTable::clear_unlocked() noexcept {
+    for (KeyBindingEntry& e : entries_) {
+        if (e.locked) continue;
+        e.key = KeyCode::None;
+        e.primary_mod = false;
+        e.shift = ShiftMatch::Ignore;
+    }
 }
 
 bool KeyBindingTable::collides_with_locked(KeyCode key, bool primary_mod, ShiftMatch shift) const noexcept {
@@ -866,7 +875,6 @@ bool KeyBindingTable::override_binding(std::string_view action_id, KeyCode key, 
     target->primary_mod = primary_mod;
     target->shift = shift;
     return true;
-    return false;
 }
 
 bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
@@ -921,10 +929,22 @@ bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
     return all_ok;
 }
 
+bool KeyBindingTable::reload_config_json(std::string_view config_json) noexcept {
+    std::string_view body;
+    const bool has_win = extract_json_object_body(config_json, "window_keys", body);
+    const bool has_ui = extract_json_object_body(config_json, "ui_keys", body);
+    if (!has_win && !has_ui) {
+        return false;
+    }
+    clear_unlocked();
+    return apply_config_json(config_json);
+}
+
 bool KeyBindingTable::match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept {
+    if (ev.key == KeyCode::None) return false;
     const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
     for (const KeyBindingEntry& e : entries_) {
-        if (e.kind == UiActionKind::DismissModal || e.kind == UiActionKind::None) continue;
+        if (e.kind == UiActionKind::DismissModal || e.kind == UiActionKind::None || e.key == KeyCode::None) continue;
         if (e.key == ev.key && e.primary_mod == cmd && shift_matches(e.shift, ev.shift)) {
             out = UiAction{e.kind, kInvalidNode, e.action_id, 0};
             return true;
@@ -934,8 +954,9 @@ bool KeyBindingTable::match_shortcut(const KeyEvent& ev, UiAction& out) const no
 }
 
 bool KeyBindingTable::matches_dismiss(const KeyEvent& ev) const noexcept {
+    if (ev.key == KeyCode::None) return false;
     for (const KeyBindingEntry& e : entries_) {
-        if (e.kind == UiActionKind::DismissModal) {
+        if (e.kind == UiActionKind::DismissModal && e.key != KeyCode::None) {
             return e.key == ev.key;
         }
     }

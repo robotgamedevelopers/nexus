@@ -2040,6 +2040,21 @@ int main() {
             R"({"window_keys":{"Command+1":"tab_1","Command+=":"zoom_in","Command+T":"open_terminal","Command+W":"close_tab","Command+F":"find","Command+Escape":"stop"},"ui_keys":{"submit":"Enter","queue":"Command+Enter","paste":"Command+V","dismiss":"Escape"}})"));
         CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 1.0).kind == UiActionKind::ShortcutCloseTab);
         CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharF), 2.0).kind == UiActionKind::ShortcutFind);
+
+        // Live reload clearing: reload_key_bindings_config() clears any previously-configured unlocked binding
+        // removed from the reloaded table, never matches KeyCode::None, and keeps locked Command+H/Escape intact.
+        CHECK(sh3.reload_key_bindings_config(
+            R"({"window_keys":{"Command+W":"close_tab","Command+Escape":"stop"},"ui_keys":{"dismiss":"Escape"}})"));
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 3.0).kind == UiActionKind::ShortcutCloseTab);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharF), 4.0).kind == UiActionKind::None);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharH), 5.0).kind == UiActionKind::ShortcutToggleHideMode);
+        CHECK(sh3.key_bindings().matches_dismiss(KeyEvent{KeyCode::Escape, false, false, false, false, true}));
+        KeyEvent ev_none{};
+        ev_none.key = KeyCode::None;
+        ev_none.mac_mode = true;
+        CHECK(sh3.key_press(ev_none, 6.0).kind == UiActionKind::None);
+        CHECK(!sh3.reload_key_bindings_config(R"({"other":{}})"));
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 7.0).kind == UiActionKind::ShortcutCloseTab);
     }
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;

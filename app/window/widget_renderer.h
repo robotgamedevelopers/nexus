@@ -365,10 +365,17 @@ public:
         return override_binding(action_id, key, primary_mod, shift ? ShiftMatch::RequireTrue : ShiftMatch::RequireFalse);
     }
 
+    // Clear all unlocked bindings while keeping locked bindings (Command+H, Escape, Command+Escape).
+    void clear_unlocked() noexcept;
+
     // Load startup defaults and optional config.json overrides (window_keys chord->action, ui_keys action->chord).
     // Actions not routed by WidgetRenderer (submit, queue, paste, tab_*, zoom_*, etc.) are ignored cleanly.
     // Returns false only if an override attempts to change a locked action or take over a locked key.
     bool apply_config_json(std::string_view config_json) noexcept;
+
+    // Clear previously-configured unlocked bindings and apply the full canonical config_json from bindings.star.
+    // Returns false if config_json contains neither window_keys nor ui_keys, or if a locked binding conflict occurs.
+    bool reload_config_json(std::string_view config_json) noexcept;
 
     // Resolve a shortcut key press through the table.
     bool match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept;

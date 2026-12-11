@@ -2,6 +2,7 @@
 #include "app/application/handover_envelope.h"
 #include "app/application/overlay_controller.h"
 #include "app/runtime/abi.h"
+#include "app/window/window_shell.h"
 #include "core/interface/interface.h"
 #include "core/platform/platform.h"
 #include "core/window/window.h"
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -336,9 +338,172 @@ void test_live_dso_surface_and_swap_handover() {
 
 } // namespace
 
+void test_bridge_window_session_live_bindings_reload() {
+    core_plat::DynamicLibrary dso;
+    CHECK(dso.open(NEXUS_BRIDGE_DSO_PATH, dso).ok());
+    void* sym_run_win = nullptr;
+    CHECK(dso.symbol("nexus_app_run_window", sym_run_win).ok());
+    NexusAppRunFn run_win = nullptr;
+    std::memcpy(&run_win, &sym_run_win, sizeof(run_win));
+
+    namespace fs = std::filesystem;
+    const fs::path tmp_root = fs::temp_directory_path() / "nexus_bridge_live_bindings_reload_test";
+    std::error_code ec;
+    fs::remove_all(tmp_root, ec);
+    fs::create_directories(tmp_root / "game", ec);
+    CHECK(!ec);
+    fs::copy(fs::path(NEXUS_BRIDGE_REPO_ROOT) / "game", tmp_root / "game", fs::copy_options::recursive, ec);
+    CHECK(!ec);
+
+    const std::string tmp_root_str = tmp_root.string();
+    (void)::setenv("NEXUS_APPLICATION_REPO_ROOT", tmp_root_str.c_str(), 1);
+
+    core_win::Presenter presenter;
+    core_win::WindowOptions wopts{};
+    wopts.headless = false;
+    wopts.initial = {640, 400, 1.0f, core_win::SafeAreaInsets{}, false};
+    CHECK(presenter.open(wopts).ok());
+    CHECK(presenter.activate_initial(1u).ok());
+
+    {
+        core_plat::Handle host_h, child_h;
+        CHECK(core_plat::local_pair(host_h, child_h).ok());
+        NexusAppRunOptions ropts{};
+        ropts.struct_size = static_cast<std::uint32_t>(sizeof(ropts));
+        ropts.abi_version = NEXUS_APP_ABI_VERSION;
+        ropts.connection_handle = static_cast<core_plat::native_handle>(child_h.get());
+
+        int child_rc = -1;
+        std::thread child([&]() { child_rc = run_win(&ropts); });
+
+        core_iface::Session sess(core_iface::Role::core);
+        core_iface::Hello accepted{};
+        CHECK(sess.accept_hello(host_h, accepted).ok());
+
+        bool got_ready = false;
+        bool got_surface = false;
+        const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < dl && (!got_ready || !got_surface)) {
+            core_iface::Message msg{};
+            bool has = false;
+            CHECK(sess.poll_recv(host_h, msg, has).ok());
+            if (!has) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            if (msg.kind == core_iface::MessageKind::ready) got_ready = true;
+            else if (msg.kind == core_iface::MessageKind::surface) got_surface = true;
+        }
+        CHECK(got_ready && got_surface);
+
+        auto fetch_window_state = [&](std::uint64_t req_id) {
+            core_iface::Message req{};
+            req.kind = core_iface::MessageKind::channel;
+            req.channel = {core_iface::ChannelOp::data, req_id, "nexus.runtime.snapshot", {}, {}};
+            CHECK(sess.send(host_h, req).ok());
+            std::vector<std::uint8_t> blob;
+            const auto sdl = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < sdl && blob.empty()) {
+                core_iface::Message msg{};
+                bool has = false;
+                CHECK(sess.poll_recv(host_h, msg, has).ok());
+                if (!has) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    continue;
+                }
+                if (msg.kind == core_iface::MessageKind::channel && msg.channel.name == "nexus.runtime.snapshot") {
+                    blob = std::move(msg.channel.payload);
+                    break;
+                }
+            }
+            CHECK(!blob.empty());
+            AppWindowBridgeHandover br{};
+            CHECK(decode_bridge_handover(blob.data(), blob.size(), br));
+            nexus::app::window::WindowHandoverState wh{};
+            CHECK(nexus::app::window::decode_window_handover(br.window_shell_bytes, wh).is_ok());
+            return wh;
+        };
+
+        const auto st0 = fetch_window_state(10u);
+        CHECK(st0.tabs.size() == 1u);
+        CHECK(st0.closed_tabs.empty());
+
+        const fs::path bindings_path = tmp_root / "game" / "views" / "bindings.star";
+        std::string src;
+        {
+            std::ifstream in(bindings_path, std::ios::binary);
+            CHECK(in.is_open());
+            src.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        const std::string close_line = R"(        {"key": "Command+W", "action": "close_tab", "desc": "Close tab", "listed": True},)";
+        const std::string find_line = R"(        {"key": "Command+F", "action": "find", "desc": "Find in view", "listed": True},)";
+        const std::size_t cpos = src.find(close_line);
+        CHECK(cpos != std::string::npos);
+
+        // 1. Remove Command+W -> close_tab live and verify BridgeWindowSession reloads & clears Command+W!
+        std::string removed_close = src;
+        removed_close.erase(cpos, close_line.size());
+        {
+            std::ofstream out(bindings_path, std::ios::binary | std::ios::trunc);
+            CHECK(out.is_open());
+            out.write(removed_close.data(), static_cast<std::streamsize>(removed_close.size()));
+            out.flush();
+            CHECK(out.good());
+        }
+
+        core_iface::Message key_w{};
+        key_w.kind = core_iface::MessageKind::input;
+        key_w.input.kind = core_iface::InputKind::key_down;
+        key_w.input.modifiers = core_iface::mod::super;
+        key_w.input.key_sym = 'w';
+        CHECK(sess.send(host_h, key_w).ok());
+
+        const auto st1 = fetch_window_state(11u);
+        CHECK(st1.tabs.size() == 1u);
+        CHECK(st1.closed_tabs.empty());
+
+        // 2. Rebind Command+F -> close_tab live and verify BridgeWindowSession reloads & applies it!
+        const std::size_t fpos = removed_close.find(find_line);
+        CHECK(fpos != std::string::npos);
+        std::string rebound_close = removed_close;
+        rebound_close.replace(
+            fpos,
+            find_line.size(),
+            R"(        {"key": "Command+F", "action": "close_tab", "desc": "Close tab", "listed": True},)");
+        {
+            std::ofstream out(bindings_path, std::ios::binary | std::ios::trunc);
+            CHECK(out.is_open());
+            out.write(rebound_close.data(), static_cast<std::streamsize>(rebound_close.size()));
+            out.flush();
+            CHECK(out.good());
+        }
+
+        core_iface::Message key_f{};
+        key_f.kind = core_iface::MessageKind::input;
+        key_f.input.kind = core_iface::InputKind::key_down;
+        key_f.input.modifiers = core_iface::mod::super;
+        key_f.input.key_sym = 'f';
+        CHECK(sess.send(host_h, key_f).ok());
+
+        const auto st2 = fetch_window_state(12u);
+        CHECK(st2.tabs.empty());
+        CHECK(st2.closed_tabs.size() == 1u);
+
+        host_h.reset();
+        child.join();
+        CHECK(child_rc == 0);
+        (void)child_h.release();
+    }
+    presenter.close();
+    fs::remove_all(tmp_root, ec);
+    (void)::setenv("NEXUS_APPLICATION_REPO_ROOT", NEXUS_BRIDGE_REPO_ROOT, 1);
+    std::printf("[PASS] bridge_window_session_live_bindings_reload\n");
+}
+
 int main() {
     test_overlay_controller_and_rescue_guard();
     test_handover_envelope_roundtrip();
     test_live_dso_surface_and_swap_handover();
+    test_bridge_window_session_live_bindings_reload();
     return 0;
 }

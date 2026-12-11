@@ -1911,7 +1911,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
             }
             const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
             if (kb.ok && !kb.result_json.empty()) {
-                (void)shell_.load_key_bindings_config(kb.result_json);
+                (void)shell_.reload_key_bindings_config(kb.result_json);
             }
         }
     }
@@ -2012,7 +2012,7 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     if (rep.ok && changed) {
         const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
         if (kb.ok && !kb.result_json.empty()) {
-            (void)shell_.load_key_bindings_config(kb.result_json);
+            (void)shell_.reload_key_bindings_config(kb.result_json);
         }
     }
     if (out_changed) *out_changed = changed;
