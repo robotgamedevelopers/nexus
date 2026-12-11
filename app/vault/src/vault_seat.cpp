@@ -671,12 +671,6 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
         return Status::fail(ErrorCode::invalid_argument, "secret value must be non-empty and <= 64 KiB",
                             std::string(seat));
     }
-    SecretBytes normalized;
-    Status ns = normalize_secret_for_save(name, value, normalized);
-    if (!ns.ok()) {
-        ns.seat = std::string(seat);
-        return ns;
-    }
     if (symmetric_bits != 256) {
         return Status::fail(ErrorCode::weak_cipher_refused,
                             "128-bit or non-256-bit symmetric key refused under post-quantum policy",
@@ -686,6 +680,13 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
     SeatRecord rec;
     Status vs = verify_seat_identity({}, seat, seat_key, &rec);
     if (!vs.ok()) return vs;
+
+    SecretBytes normalized;
+    Status ns = normalize_secret_for_save(name, value, normalized);
+    if (!ns.ok()) {
+        ns.seat = std::string(seat);
+        return ns;
+    }
 
     Status ws = upsert_seat_payload(seat, name, normalized, false, seat_key, symmetric_bits);
     if (ws.ok()) {

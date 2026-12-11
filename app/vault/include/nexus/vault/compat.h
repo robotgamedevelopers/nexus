@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "nexus/vault/types.h"
 #include "nexus/vault/vault.h"
@@ -28,6 +29,8 @@ Status parse_legacy_kv_bundle(std::string_view text, std::map<std::string, Secre
 
 // Migrates an imported map of legacy secret entries into `seat`'s PQ-only NXVAULT2 vault (`ReceivedNeverDropped`).
 Status migrate_entries_to_pq_vault(VaultStore& vault, std::string_view seat, const PqIdentity& seat_key,
-                                   const std::map<std::string, SecretBytes>& entries, std::size_t* imported_count = nullptr);
+                                   const std::map<std::string, SecretBytes>& entries,
+                                   std::size_t* imported_count = nullptr,
+                                   std::vector<std::string>* skipped_names = nullptr);
 
 } // namespace nexus::app::vault::compat

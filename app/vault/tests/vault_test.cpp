@@ -1332,6 +1332,29 @@ void test_api_key_clipboard_trim_r266() {
     CHECK_REFUSED(reloaded.unwrap_secret("emma", "emma", "OPENAI_API_KEY", id_reloaded, out),
                   ErrorCode::secret_not_found);
 
+    // Seat/256-bit checks must run BEFORE normalize_secret_for_save.
+    CHECK_REFUSED(reloaded.accept_secret("emma", "OPENAI_API_KEY", SecretBytes("   \n"), id_reloaded, 128),
+                  ErrorCode::weak_cipher_refused);
+    CHECK_REFUSED(reloaded.accept_secret("missing-seat", "OPENAI_API_KEY", SecretBytes("   \n"), id_reloaded, 256),
+                  ErrorCode::unknown_seat);
+
+    // v1 handover migration skips whitespace-only legacy *_API_KEY entries cleanly without aborting.
+    std::map<std::string, SecretBytes> legacy;
+    legacy.emplace("LEGACY_EMPTY_API_KEY", SecretBytes("  \t\r\n "));
+    legacy.emplace("LEGACY_GOOD_API_KEY", SecretBytes("  sk-migrated-42\n "));
+    legacy.emplace("LEGACY_OTHER", SecretBytes("keep-me"));
+    std::size_t imported = 0;
+    std::vector<std::string> skipped;
+    CHECK_OK(compat::migrate_entries_to_pq_vault(reloaded, "emma", id_reloaded, legacy, &imported, &skipped));
+    CHECK(imported == 2);
+    CHECK(skipped.size() == 1 && skipped[0] == "LEGACY_EMPTY_API_KEY");
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "LEGACY_GOOD_API_KEY", id_reloaded, out));
+    CHECK(out.view_utf8() == "sk-migrated-42");
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "LEGACY_OTHER", id_reloaded, out));
+    CHECK(out.view_utf8() == "keep-me");
+    CHECK_REFUSED(reloaded.unwrap_secret("emma", "emma", "LEGACY_EMPTY_API_KEY", id_reloaded, out),
+                  ErrorCode::secret_not_found);
+
     fs_std::remove_all(root, ec);
 }
 
