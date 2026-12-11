@@ -56,8 +56,8 @@ set(nexus_prax_url_fork https://codeload.github.com/robotgamedevelopers/prax/tar
 set(nexus_prax_sha256_fork 01d14feacb2b18127b1347c86bd0f8e40783071fdf0ce8a92e29d5914133647f)
 # The main pin: a commit of the fork's main, cc3f70a3. Each Prax change the port needs is merged into the fork's main
 # (FORK.md) and bumped here, as a pull request of its own, to that newer commit.
-set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/cc3f70a3748e4e940720a6cd6ee93a37f4eda40b)
-set(nexus_prax_sha256_main 0ad5d5ef6b87ca33b6a9551cf782e6d95373ad932b95b48a296b764a70d85b36)
+set(nexus_prax_url_main https://codeload.github.com/robotgamedevelopers/prax/tar.gz/da2c9c6d9657f318bb518b155cf22482a90382c7)
+set(nexus_prax_sha256_main 923b93955fd90d16ed3bfd6979b92487d8fd6af0b3f0964212f7f99afb451a4f)
 
 if(NOT NEXUS_PRAX_PIN MATCHES "^(fork|main)$")
     message(FATAL_ERROR "NEXUS_PRAX_PIN is '${NEXUS_PRAX_PIN}', not fork or main")
