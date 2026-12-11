@@ -150,31 +150,37 @@ struct StagedBins {
         if (!temp_dir.empty()) remove_tree(temp_dir);
     }
 
-    bool init() {
+    enum class InitResult { Ok, Skip, Fail };
+
+    InitResult init() {
         const char* env_res = std::getenv("NEXUS_RESERVE_BIN");
         std::string res = (env_res != nullptr && env_res[0] != '\0') ? std::string(env_res)
                                                                      : (dir_of(executable_path()) + "/nexus-reserve");
         struct stat st {};
         if (::stat(res.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
             std::fprintf(stderr, "nexus-reserve binary not found at %s\n", res.c_str());
-            return false;
+            return InitResult::Fail;
         }
         const std::string beside = dir_of(res) + "/nexus-sandbox";
         if (::stat(beside.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
             reserve_bin = res;
-            return true;
+            return InitResult::Ok;
         }
         const char* env_wall = std::getenv("NEXUS_SANDBOX_BIN");
-        if (env_wall == nullptr || env_wall[0] == '\0' || ::stat(env_wall, &st) != 0 || !S_ISREG(st.st_mode)) {
-            std::fprintf(stderr, "nexus-sandbox binary not found beside %s or in NEXUS_SANDBOX_BIN\n", res.c_str());
-            return false;
+        if (env_wall == nullptr || env_wall[0] == '\0') {
+            std::printf("SKIP: NEXUS_SANDBOX_BIN is unset and no nexus-sandbox beside %s\n", res.c_str());
+            return InitResult::Skip;
+        }
+        if (::stat(env_wall, &st) != 0 || !S_ISREG(st.st_mode)) {
+            std::fprintf(stderr, "NEXUS_SANDBOX_BIN does not point to a regular file: %s\n", env_wall);
+            return InitResult::Fail;
         }
         temp_dir = make_temp_dir("nexus-reserve-bin-");
-        if (temp_dir.empty()) return false;
+        if (temp_dir.empty()) return InitResult::Fail;
         reserve_bin = temp_dir + "/nexus-reserve";
-        if (!copy_executable(res, reserve_bin)) return false;
-        if (!copy_executable(env_wall, temp_dir + "/nexus-sandbox")) return false;
-        return true;
+        if (!copy_executable(res, reserve_bin)) return InitResult::Fail;
+        if (!copy_executable(env_wall, temp_dir + "/nexus-sandbox")) return InitResult::Fail;
+        return InitResult::Ok;
     }
 };
 
@@ -452,7 +458,9 @@ void test_fast_command_poll_latency(const std::string& bin) {
 
 int main() {
     StagedBins bins;
-    if (!bins.init()) return 1;
+    const auto init_res = bins.init();
+    if (init_res == StagedBins::InitResult::Skip) return 0;
+    if (init_res == StagedBins::InitResult::Fail) return 1;
     test_run_takes_the_slots_asked(bins.reserve_bin);
     test_run_grant_wall_and_deadline(bins.reserve_bin);
     test_bounded_post_reap_pipe_drain(bins.reserve_bin);

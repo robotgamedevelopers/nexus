@@ -118,22 +118,25 @@ std::string base_name(const std::string& path) {
     return path.substr(slash + 1);
 }
 
-void remove_tree(const std::string& path) {
-    struct stat st {};
-    if (::lstat(path.c_str(), &st) != 0) return;
-    if (S_ISDIR(st.st_mode)) {
-        DIR* d = ::opendir(path.c_str());
-        if (d != nullptr) {
-            while (dirent* ent = ::readdir(d)) {
-                if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
-                remove_tree(path + "/" + ent->d_name);
-            }
-            ::closedir(d);
+void remove_tree_at(int parent_fd, const char* name) {
+    const int sub_fd = ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (sub_fd < 0) {
+        if (errno == ENOTDIR || errno == ELOOP) {
+            ::unlinkat(parent_fd, name, 0);
         }
-        ::rmdir(path.c_str());
-    } else {
-        ::unlink(path.c_str());
+        return;
     }
+    DIR* d = ::fdopendir(sub_fd);
+    if (d == nullptr) {
+        ::close(sub_fd);
+        return;
+    }
+    while (dirent* ent = ::readdir(d)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        remove_tree_at(sub_fd, ent->d_name);
+    }
+    ::closedir(d);
+    ::unlinkat(parent_fd, name, AT_REMOVEDIR);
 }
 
 
@@ -453,6 +456,23 @@ std::string finish_json(int exit_code, const Cap& cap) {
 
 }  // namespace
 
+void remove_tree(const std::string& path) {
+    if (path.empty()) return;
+    const int root_fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0) return;
+    DIR* d = ::fdopendir(root_fd);
+    if (d == nullptr) {
+        ::close(root_fd);
+        return;
+    }
+    while (dirent* ent = ::readdir(d)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        remove_tree_at(root_fd, ent->d_name);
+    }
+    ::closedir(d);
+    ::rmdir(path.c_str());
+}
+
 bool watch(const Guard& guard) {
     while (!guard.group_gone()) {
         if (guard.parent_gone()) {
@@ -532,27 +552,117 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
 #endif
     const int parent_pid = ::getppid();
     SigStop signals;
-    const auto started = std::chrono::steady_clock::now();
+    struct RunState {
+        std::string scratch;
+        Child child;
+        pid_t watch_pid = -1;
+        Cap cap;
+        void cleanup() {
+            if (watch_pid > 0) {
+                ::kill(watch_pid, SIGKILL);
+                int st_ignored = 0;
+                ::waitpid(watch_pid, &st_ignored, 0);
+                watch_pid = -1;
+            }
+            if (child.pid > 0) {
+                ::kill(-child.pid, SIGKILL);
+                int st_ignored = 0;
+                ::waitpid(child.pid, &st_ignored, 0);
+                child.pid = -1;
+            }
+            if (child.out_fd >= 0) {
+                ::close(child.out_fd);
+                child.out_fd = -1;
+            }
+            if (!scratch.empty()) {
+                remove_tree(scratch);
+                scratch.clear();
+            }
+        }
+        ~RunState() { cleanup(); }
+    } state;
+
+    JobLoopHooks hooks;
+    hooks.now_ms = []() -> std::int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    hooks.sleep_ms = [](int ms) { sleep_ms(ms); };
+    hooks.operate = [&](Request op_req, Reply* reply) -> CallStatus {
+        return operate(dir, owner, std::move(op_req), nullptr, reply, {}, opt);
+    };
+    hooks.stop_requested = [&]() -> bool { return g_stop != 0 || parent_dead(parent_pid); };
+    hooks.spawn = [&]() -> CallStatus {
+        state.scratch = make_scratch();
+        if (state.scratch.empty()) return CallStatus{std::strerror(errno), false};
+        int exec_errno = 0;
+        CallStatus started_job = spawn(wall, resolved_project, state.scratch, req.argv, state.child, exec_errno);
+        if (!started_job.ok()) return started_job;
+        state.watch_pid = start_watch(self, ::getpid(), state.child.pid, state.scratch);
+        if (state.watch_pid < 0) return CallStatus{"project job: watchdog", false};
+        return {};
+    };
+    hooks.drain_output = [&](bool& eof) { drain_fd(state.child.out_fd, state.cap, eof); };
+    hooks.wait_child_nohang = [&](int& status, bool& reaped, std::string& err_msg) {
+        const pid_t got = ::waitpid(state.child.pid, &status, WNOHANG);
+        if (got == state.child.pid) {
+            reaped = true;
+        } else if (got < 0 && errno != EINTR) {
+            err_msg = std::string("project job: ") + std::strerror(errno);
+        }
+    };
+    hooks.kill_child = [&]() {
+        if (state.child.pid > 0) ::kill(-state.child.pid, SIGKILL);
+    };
+    hooks.wait_child_blocking = [&]() {
+        if (state.child.pid > 0) {
+            int ignored = 0;
+            ::waitpid(state.child.pid, &ignored, 0);
+        }
+    };
+    hooks.poll_output = [&](int wait_ms, short& revents) -> int {
+        struct pollfd pfd {};
+        pfd.fd = state.child.out_fd;
+        pfd.events = POLLIN;
+        const int pr = ::poll(&pfd, 1, wait_ms);
+        revents = pfd.revents;
+        return pr;
+    };
+    hooks.cleanup = [&]() {
+        state.child.pid = -1;
+        state.cleanup();
+    };
+
+    const JobLoopResult res = run_project_loop(req, seconds, wait, hooks);
+    if (!res.status.ok()) return res.status;
+    out = finish_json(res.exit_code, state.cap);
+    return {};
+}
+
+JobLoopResult run_project_loop(const Request& req, int seconds, int wait, const JobLoopHooks& hooks) {
+    const std::int64_t started = hooks.now_ms();
     std::string held;
     struct Release {
         bool armed = false;
-        std::string dir;
-        std::string owner;
         std::string lease;
-        const CallOptions* opt = nullptr;
+        const JobLoopHooks* hooks = nullptr;
         ~Release() {
-            if (!armed) return;
+            if (hooks != nullptr && hooks->cleanup) hooks->cleanup();
+            if (!armed || hooks == nullptr) return;
             Request rel;
             rel.action = "release";
             rel.lease = lease;
             rel.job = true;
-            operate(dir, owner, std::move(rel), nullptr, nullptr, {}, opt);
+            (void)hooks->operate(std::move(rel), nullptr);
         }
     } release;
+    release.hooks = &hooks;
+
     if (req.action == "run") {
-        const auto until = started + std::chrono::seconds(wait);
+        const std::int64_t until = started + static_cast<std::int64_t>(wait) * 1000;
         for (;;) {
-            if (g_stop != 0 || parent_dead(parent_pid)) return CallStatus{"project run cancelled", false};
+            if (hooks.stop_requested()) return {CallStatus{"project run cancelled", false}, -1, false};
             Request acquire;
             acquire.action = "acquire";
             acquire.minutes = 1;
@@ -560,141 +670,124 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
             acquire.slots = req.slots;
             acquire.job = true;
             Reply reply;
-            CallStatus got = operate(dir, owner, std::move(acquire), nullptr, &reply, {}, opt);
-            if (!got.ok()) return got;
+            CallStatus got = hooks.operate(std::move(acquire), &reply);
+            if (!got.ok()) return {got, -1, false};
             if (reply.state == "held" && reply.held) {
                 held = reply.held->lease;
                 break;
             }
-            if (std::chrono::steady_clock::now() >= until) {
+            if (hooks.now_ms() >= until) {
                 int want = 1;
                 if (req.exclusive && *req.exclusive) want = reply.capacity;
                 else if (req.slots) want = *req.slots;
-                return CallStatus{no_slot_message(want, reply.capacity, reply.available, wait), true};
+                return {CallStatus{no_slot_message(want, reply.capacity, reply.available, wait), true}, -1, false};
             }
-            sleep_ms(100);
+            hooks.sleep_ms(100);
         }
         release.armed = true;
-        release.dir = dir;
-        release.owner = owner;
         release.lease = held;
-        release.opt = opt;
     }
-    const std::string scratch = make_scratch();
-    if (scratch.empty()) return CallStatus{std::strerror(errno), false};
-    struct Scratch {
-        std::string path;
-        ~Scratch() {
-            if (!path.empty()) remove_tree(path);
-        }
-    } scratch_guard{scratch};
-    Child child;
-    int exec_errno = 0;
-    CallStatus started_job = spawn(wall, resolved_project, scratch, req.argv, child, exec_errno);
-    if (!started_job.ok()) return started_job;
-    const pid_t watch_pid = start_watch(self, ::getpid(), child.pid, scratch);
-    if (watch_pid < 0) {
-        return CallStatus{"project job: watchdog", false};
-    }
-    struct Untie {
-        pid_t pid;
-        ~Untie() {
-            if (pid > 0) {
-                ::kill(pid, SIGKILL);
-                int status = 0;
-                ::waitpid(pid, &status, 0);
-            }
-        }
-    } untie{watch_pid};
-    Cap cap;
+
+    CallStatus started_job = hooks.spawn();
+    if (!started_job.ok()) return {started_job, -1, false};
+
     bool eof = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    auto renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    const std::int64_t deadline = hooks.now_ms() + static_cast<std::int64_t>(seconds) * 1000;
+    std::int64_t renew_at = hooks.now_ms() + 15000;
     std::string reason;
     int status = 0;
     bool reaped = false;
     while (!reaped) {
-        drain_fd(child.out_fd, cap, eof);
-        const pid_t got = ::waitpid(child.pid, &status, WNOHANG);
-        if (got == child.pid) {
-            reaped = true;
-            break;
-        }
-        if (got < 0 && errno != EINTR) {
-            reason = std::string("project job: ") + std::strerror(errno);
+        hooks.drain_output(eof);
+        std::string wait_err;
+        hooks.wait_child_nohang(status, reaped, wait_err);
+        if (reaped) break;
+        if (!wait_err.empty()) {
+            reason = wait_err;
             break;
         }
         if (reason.empty()) {
-            if (g_stop != 0 || parent_dead(parent_pid)) reason = "caller stopped";
-            else if (std::chrono::steady_clock::now() >= deadline) reason = "project job timed out";
-            else if (!held.empty() && std::chrono::steady_clock::now() >= renew_at) {
+            if (hooks.stop_requested()) reason = "caller stopped";
+            else if (hooks.now_ms() >= deadline) reason = "project job timed out";
+            else if (!held.empty() && hooks.now_ms() >= renew_at) {
                 Request renew;
                 renew.action = "renew";
                 renew.lease = held;
                 renew.minutes = 1;
                 renew.job = true;
-                CallStatus again = operate(dir, owner, std::move(renew), nullptr, nullptr, {}, opt);
+                CallStatus again = hooks.operate(std::move(renew), nullptr);
                 if (!again.ok()) reason = "reservation lost";
-                renew_at = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                renew_at = hooks.now_ms() + 15000;
             }
-            if (!reason.empty() && child.pid > 0) ::kill(-child.pid, SIGKILL);
+            if (!reason.empty()) hooks.kill_child();
         }
-        const auto now = std::chrono::steady_clock::now();
-        auto next_wake = now + std::chrono::milliseconds(250);
+        const std::int64_t now = hooks.now_ms();
+        std::int64_t next_wake = now + 250;
         if (reason.empty()) {
             if (deadline < next_wake) next_wake = deadline;
             if (!held.empty() && renew_at < next_wake) next_wake = renew_at;
         }
         int wait_ms = 0;
         if (next_wake > now) {
-            const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(next_wake - now).count();
-            wait_ms = diff > 0 ? static_cast<int>(diff) : 1;
+            const std::int64_t diff = next_wake - now;
+            wait_ms = diff > INT_MAX ? INT_MAX : (diff > 0 ? static_cast<int>(diff) : 1);
         }
         if (!eof) {
-            struct pollfd pfd {};
-            pfd.fd = child.out_fd;
-            pfd.events = POLLIN;
-            (void)::poll(&pfd, 1, wait_ms);
+            short revents = 0;
+            (void)hooks.poll_output(wait_ms, revents);
         } else {
             // Sleep briefly after pipe EOF so a quiet child does not busy-spin waitpid.
-            sleep_ms(wait_ms < 10 ? wait_ms : 10);
+            hooks.sleep_ms(wait_ms < 10 ? wait_ms : 10);
+        }
+        if (hooks.helper_crashed && hooks.helper_crashed()) {
+            release.armed = false;
+            release.hooks = nullptr;
+            return {CallStatus{"helper crashed", false}, -1, false};
         }
     }
-    if (child.pid > 0) ::kill(-child.pid, SIGKILL);
-    if (!reaped && child.pid > 0) {
-        int ignored = 0;
-        ::waitpid(child.pid, &ignored, 0);
+    hooks.kill_child();
+    if (!reaped) hooks.wait_child_blocking();
+    if (!reason.empty()) {
+        if (hooks.on_abort) hooks.on_abort(reason);
+        return {CallStatus{reason, false}, -1, false};
     }
-    child.pid = -1;
+    if (hooks.on_enter_drain) hooks.on_enter_drain();
     // Keep child.out_fd non-blocking and bound the final post-reap drain at 1s (matching Go's WaitDelay = 1s),
     // so an escaped grandchild keeping stdout/stderr open cannot stall the helper past its budget.
-    const auto drain_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const std::int64_t drain_bound_ms = hooks.faulty_unbounded_drain
+        ? std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::hours(100000)).count()
+        : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(1)).count();
+    const std::int64_t drain_until = hooks.now_ms() + drain_bound_ms;
     while (!eof) {
-        drain_fd(child.out_fd, cap, eof);
+        hooks.drain_output(eof);
         if (eof) break;
-        const auto now = std::chrono::steady_clock::now();
+        const std::int64_t now = hooks.now_ms();
         if (now >= drain_until) break;
-        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(drain_until - now).count();
-        const int wait_ms = rem_ms > 0 ? static_cast<int>(rem_ms) : 1;
-        struct pollfd pfd {};
-        pfd.fd = child.out_fd;
-        pfd.events = POLLIN;
-        const int pr = ::poll(&pfd, 1, wait_ms);
+        const std::int64_t rem_ms = drain_until - now;
+        const int wait_ms = rem_ms > INT_MAX ? INT_MAX : (rem_ms > 0 ? static_cast<int>(rem_ms) : 1);
+        short revents = 0;
+        const int pr = hooks.poll_output(wait_ms, revents);
+        if (hooks.helper_crashed && hooks.helper_crashed()) {
+            release.armed = false;
+            release.hooks = nullptr;
+            return {CallStatus{"helper crashed", false}, -1, false};
+        }
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pr == 0) break;
-        if ((pfd.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
-            drain_fd(child.out_fd, cap, eof);
-            if ((pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 && !eof) break;
+        if (pr == 0) {
+            if (hooks.faulty_unbounded_drain) continue;
+            break;
+        }
+        if ((revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            hooks.drain_output(eof);
+            if ((revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 && !eof) break;
         }
     }
-    if (!reason.empty()) return CallStatus{reason, false};
     int exit_code = -1;
     if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);
-    out = finish_json(exit_code, cap);
-    return {};
+    return {CallStatus{}, exit_code, true};
 }
 
 }  // namespace nexus::reserve

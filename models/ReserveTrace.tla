@@ -1,31 +1,40 @@
 ---------------------------- MODULE ReserveTrace ----------------------------
 \* A walk of the C++ ledger (tests/model/reserve_walk.cpp driving tools/reserve/reserve.cpp transition and the
-\* job-slot lifecycle) replayed in Reserve.tla: each row's step taken by the model's action, and the ledger + job
-\* state after it matching the model's.
+\* real tools/reserve/run.cpp run_project_loop) replayed in Reserve.tla: each row's step taken strictly by the
+\* model's action (no silent skip on disabled steps; a step the spec cannot take is a deadlock), and the ledger +
+\* job state after it matching the model's.
 EXTENDS Reserve, ReserveTraceData, Sequences
 VARIABLE row
 traceVars == <<vars, row>>
 
-Do(t) == CASE t.op = "acquire"            -> IF ENABLED Acquire(t.o, t.n) THEN Acquire(t.o, t.n) ELSE UNCHANGED vars
-           [] t.op = "acquire_exclusive"  -> IF ENABLED AcquireExclusive(t.o) THEN AcquireExclusive(t.o) ELSE UNCHANGED vars
-           [] t.op = "busy"               -> IF ENABLED Busy(t.o, t.n) THEN Busy(t.o, t.n) ELSE UNCHANGED vars
-           [] t.op = "renew"              -> IF ENABLED Renew(t.o) THEN Renew(t.o) ELSE UNCHANGED vars
-           [] t.op = "release"            -> IF ENABLED Release(t.o) THEN Release(t.o) ELSE UNCHANGED vars
-           [] t.op = "set_capacity"       -> IF ENABLED SetCapacity(t.c) THEN SetCapacity(t.c) ELSE UNCHANGED vars
-           [] t.op = "job_start"          -> IF ENABLED JobStart(t.o, t.n) THEN JobStart(t.o, t.n) ELSE UNCHANGED vars
-           [] t.op = "job_start_exclusive"-> IF ENABLED JobStartExclusive(t.o) THEN JobStartExclusive(t.o) ELSE UNCHANGED vars
-           [] t.op = "job_renew"          -> IF ENABLED JobRenew(t.o) THEN JobRenew(t.o) ELSE UNCHANGED vars
-           [] t.op = "job_enter_drain"    -> IF ENABLED JobEnterDrain(t.o) THEN JobEnterDrain(t.o) ELSE UNCHANGED vars
-           [] t.op = "job_finish"         -> IF ENABLED JobFinish(t.o) THEN JobFinish(t.o) ELSE UNCHANGED vars
-           [] t.op = "job_lease_expired"  -> IF ENABLED JobLeaseExpired(t.o) THEN JobLeaseExpired(t.o) ELSE UNCHANGED vars
-           [] t.op = "helper_crash"       -> IF ENABLED HelperCrash(t.o) THEN HelperCrash(t.o) ELSE UNCHANGED vars
-           [] t.op = "watchdog_kill"      -> IF ENABLED WatchdogKill(t.o) THEN WatchdogKill(t.o) ELSE UNCHANGED vars
-           [] t.op = "expire"             -> IF ENABLED Expire(t.o) THEN Expire(t.o) ELSE UNCHANGED vars
+Do(t) == CASE t.op = "acquire"             -> Acquire(t.o, t.n)
+           [] t.op = "acquire_exclusive"   -> AcquireExclusive(t.o)
+           [] t.op = "busy"                -> Busy(t.o, t.n)
+           [] t.op = "renew"               -> Renew(t.o)
+           [] t.op = "release"             -> Release(t.o)
+           [] t.op = "set_capacity"        -> SetCapacity(t.c)
+           [] t.op = "job_start"           -> JobStart(t.o, t.n)
+           [] t.op = "job_start_exclusive" -> JobStartExclusive(t.o)
+           [] t.op = "job_renew"           -> JobRenew(t.o)
+           [] t.op = "job_enter_drain"     -> JobEnterDrain(t.o)
+           [] t.op = "job_finish"          -> JobFinish(t.o)
+           [] t.op = "job_lease_expired"   -> JobLeaseExpired(t.o)
+           [] t.op = "helper_crash"        -> HelperCrash(t.o)
+           [] t.op = "watchdog_kill"       -> WatchdogKill(t.o)
+           [] t.op = "expire"              -> Expire(t.o)
+           [] OTHER                        -> FALSE
 
 TraceInit == Init /\ row = 1
-TraceStep == IF row < Len(Trace) THEN /\ row' = row + 1 /\ Do(Trace[row + 1])
-             ELSE UNCHANGED traceVars
-TraceSpec == TraceInit /\ [][TraceStep]_traceVars
+
+TraceNext ==
+    /\ row < Len(Trace)
+    /\ row' = row + 1
+    /\ Do(Trace[row + 1])
+
+\* End of the trace: stutter, so that a trace read to its end is no deadlock.
+Done == row = Len(Trace) /\ UNCHANGED traceVars
+
+TraceSpec == TraceInit /\ [][TraceNext \/ Done]_traceVars
 
 TraceMatches == /\ held = Trace[row].held
                 /\ excl = Trace[row].excl

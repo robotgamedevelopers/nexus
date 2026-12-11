@@ -1,13 +1,15 @@
-// nexus_reserve's ledger (tools/reserve/reserve.cpp transition) and job-slot lifecycle driven through a seeded walk,
-// each step recorded for ReserveTrace.tla, which checks it against Reserve.tla. No real time, no sockets, no files
-// other than the output trace.
+// nexus_reserve's ledger (tools/reserve/reserve.cpp transition) and real job-slot loop (tools/reserve/run.cpp
+// run_project_loop) driven through a seeded walk, each step recorded for ReserveTrace.tla, which checks it against
+// Reserve.tla. No real time, no sockets, no files other than the output trace.
 //
 //   reserve_walk <seed> <steps> <out.tla> [--faulty-unbounded-drain]
 
+#include "internal.h"
 #include "reserve.h"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -30,8 +32,11 @@ struct WalkState {
     std::map<std::string, std::string> proc;
     int cap = kCapacity;
     int said = kCapacity;
-    std::int64_t now = 1000;
+    std::int64_t now_ms = 1000 * 1000;
     std::uint64_t seq = 1;
+    int emitted = 0;
+
+    std::int64_t now_sec() const { return now_ms / 1000; }
 };
 
 std::string tla_int_map(const std::map<std::string, int>& m) {
@@ -105,6 +110,7 @@ int main(int argc, char** argv) {
     const auto record = [&](const char* op, const std::string& o, int n, int c) {
         if (!first) out << ",\n";
         first = false;
+        ++st.emitted;
         out << "  [op |-> \"" << op << "\", o |-> \"" << o << "\", n |-> " << n << ", c |-> " << c
             << ", held |-> " << tla_int_map(st.held_slots)
             << ", excl |-> " << tla_bool_map(st.leases, false)
@@ -116,23 +122,6 @@ int main(int argc, char** argv) {
 
     // Row 1: initial state.
     record("init", "s1", 1, st.cap);
-
-    auto pick_minutes = [&](const std::string& self) -> int {
-        const int start = 1 + static_cast<int>(rng() % 110);
-        for (int off = 0; off < 120; ++off) {
-            const int m = ((start - 1 + off) % 120) + 1;
-            const std::int64_t u = st.now + static_cast<std::int64_t>(m) * 60;
-            bool clash = false;
-            for (const auto& row : st.leases) {
-                if (row.first != self && row.second.until == u) {
-                    clash = true;
-                    break;
-                }
-            }
-            if (!clash) return m;
-        }
-        return 1;
-    };
 
     auto earliest_owner = [&]() -> std::string {
         std::string best;
@@ -146,29 +135,91 @@ int main(int argc, char** argv) {
         return best;
     };
 
-    for (int step = 0; step < steps; ++step) {
-        const std::string& o = kOwners[rng() % kOwners.size()];
-        const int action = static_cast<int>(rng() % 13);
+    // Advance st.now_ms to target_ms, sweeping any leases whose until*1000 <= target_ms one at a time.
+    // A running active_job lease is left for run_project_loop's own renew failure; a draining active_job
+    // lease IS swept here (which only happens if drain exceeds the lease TTL, e.g. under fault/mutant).
+    auto advance_clock_to = [&](std::int64_t target_ms, const std::string& active_job, bool& drained_expired) {
+        while (true) {
+            const std::string target = earliest_owner();
+            if (target.empty()) break;
+            const std::int64_t exp_ms = st.leases[target].until * 1000;
+            if (exp_ms > target_ms) break;
+            if (target == active_job && st.proc[target] == "running") {
+                break;
+            }
+            if (exp_ms > st.now_ms) st.now_ms = exp_ms;
+            Request req;
+            req.action = "status";
+            const Outcome res = transition(req, target, st.leases, st.cap, st.now_sec(), make_random());
+            st.held_slots[target] = 0;
+            st.said = res.reply.available;
+            record("expire", target, 1, st.cap);
+            if (target == active_job && st.proc[target] == "draining") {
+                drained_expired = true;
+                return;
+            }
+        }
+        if (target_ms > st.now_ms) st.now_ms = target_ms;
+    };
 
+    // Ensure acquiring/renewing `self` with `minutes` will not share an `until` timestamp with any other lease.
+    auto ensure_unique_until = [&](const std::string& self, int minutes, const std::string& active_job) {
+        for (int tries = 0; tries < 8; ++tries) {
+            const std::int64_t cand = st.now_sec() + static_cast<std::int64_t>(minutes) * 60;
+            bool clash = false;
+            for (const auto& row : st.leases) {
+                if (row.first != self && row.second.until == cand) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash) return;
+            bool ignored = false;
+            advance_clock_to(st.now_ms + 1000, active_job, ignored);
+        }
+    };
+
+    auto pick_minutes = [&](const std::string& self) -> int {
+        const int start = 2 + static_cast<int>(rng() % 110);
+        for (int off = 0; off < 115; ++off) {
+            const int m = ((start - 2 + off) % 115) + 2;
+            const std::int64_t u = st.now_sec() + static_cast<std::int64_t>(m) * 60;
+            bool clash = false;
+            for (const auto& row : st.leases) {
+                if (row.first != self && row.second.until == u) {
+                    clash = true;
+                    break;
+                }
+            }
+            if (!clash) return m;
+        }
+        return 2;
+    };
+
+    // Execute one non-job step (never touching active_job's state or expiring active_job).
+    auto do_non_job_step = [&](const std::string& active_job) {
+        const std::string& o = kOwners[rng() % kOwners.size()];
+        if (o == active_job) return;
+        const int action = static_cast<int>(rng() % 8);
         if (action == 0) {
-            // SetCapacity(c) to a different capacity in 1..kCapacity.
             int c = 1 + static_cast<int>(rng() % kCapacity);
             if (c == st.cap) c = (c % kCapacity) + 1;
             st.cap = c;
             Request req;
             req.action = "status";
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
+            const Outcome res = transition(req, o, st.leases, st.cap, st.now_sec(), make_random());
             st.said = res.reply.available;
             record("set_capacity", o, 1, c);
         } else if (action == 1 || action == 2) {
-            // Acquire(o, n) or Busy(o, n) for non-job.
-            if (st.leases.count(o) != 0) continue;
+            if (st.leases.count(o) != 0) return;
             const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(st.cap));
+            const int mins = pick_minutes(o);
+            ensure_unique_until(o, mins, active_job);
             Request req;
             req.action = "acquire";
-            req.minutes = pick_minutes(o);
+            req.minutes = mins;
             req.slots = n;
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
+            const Outcome res = transition(req, o, st.leases, st.cap, st.now_sec(), make_random());
             st.said = res.reply.available;
             if (res.reply.state == "held") {
                 st.held_slots[o] = n;
@@ -177,148 +228,231 @@ int main(int argc, char** argv) {
                 record("busy", o, n, st.cap);
             }
         } else if (action == 3) {
-            // AcquireExclusive(o)
-            if (st.leases.count(o) != 0) continue;
+            if (st.leases.count(o) != 0) return;
+            const int mins = pick_minutes(o);
+            ensure_unique_until(o, mins, active_job);
             Request req;
             req.action = "acquire";
-            req.minutes = pick_minutes(o);
+            req.minutes = mins;
             req.exclusive = true;
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
+            const Outcome res = transition(req, o, st.leases, st.cap, st.now_sec(), make_random());
             if (res.reply.state == "held") {
                 st.held_slots[o] = st.cap;
                 st.said = res.reply.available;
                 record("acquire_exclusive", o, st.cap, st.cap);
             }
         } else if (action == 4) {
-            // Renew(o) for non-job holder.
             auto it = st.leases.find(o);
-            if (it == st.leases.end() || it->second.job) continue;
+            if (it == st.leases.end() || it->second.job) return;
+            const int mins = pick_minutes(o);
+            ensure_unique_until(o, mins, active_job);
             Request req;
             req.action = "renew";
             req.lease = it->second.token;
-            req.minutes = pick_minutes(o);
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
+            req.minutes = mins;
+            const Outcome res = transition(req, o, st.leases, st.cap, st.now_sec(), make_random());
             if (res.status.ok()) {
                 st.said = res.reply.available;
                 record("renew", o, 1, st.cap);
             }
         } else if (action == 5) {
-            // Release(o) for non-job holder.
             auto it = st.leases.find(o);
-            if (it == st.leases.end() || it->second.job) continue;
+            if (it == st.leases.end() || it->second.job) return;
             Request req;
             req.action = "release";
             req.lease = it->second.token;
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
+            const Outcome res = transition(req, o, st.leases, st.cap, st.now_sec(), make_random());
             if (res.status.ok() && res.reply.state == "released") {
                 st.held_slots[o] = 0;
                 st.said = res.reply.available;
                 record("release", o, 1, st.cap);
             }
         } else if (action == 6) {
-            // JobStart(o, n) or JobStartExclusive(o).
-            if (st.leases.count(o) != 0 || st.proc[o] != "idle") continue;
-            const bool excl = (rng() % 3 == 0);
-            Request req;
-            req.action = "acquire";
-            req.minutes = pick_minutes(o);
-            req.job = true;
-            int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(st.cap));
-            if (excl) req.exclusive = true;
-            else req.slots = n;
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
-            if (res.reply.state == "held") {
-                st.proc[o] = "running";
-                st.said = res.reply.available;
-                if (excl) {
-                    st.held_slots[o] = st.cap;
-                    record("job_start_exclusive", o, st.cap, st.cap);
-                } else {
-                    st.held_slots[o] = n;
-                    record("job_start", o, n, st.cap);
-                }
-            }
-        } else if (action == 7) {
-            // JobRenew(o)
-            auto it = st.leases.find(o);
-            if (st.proc[o] != "running" || it == st.leases.end() || !it->second.job) continue;
-            Request req;
-            req.action = "renew";
-            req.lease = it->second.token;
-            req.minutes = pick_minutes(o);
-            req.job = true;
-            const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
-            if (res.status.ok()) {
-                st.said = res.reply.available;
-                record("job_renew", o, 1, st.cap);
-            }
-        } else if (action == 8) {
-            // JobEnterDrain(o)
-            auto it = st.leases.find(o);
-            if (st.proc[o] != "running" || it == st.leases.end() || !it->second.job) continue;
-            st.proc[o] = "draining";
-            record("job_enter_drain", o, 1, st.cap);
-        } else if (action == 9) {
-            // JobFinish(o): bounded drain finishes and helper releases job lease.
-            if (st.proc[o] != "draining") continue;
-            auto it = st.leases.find(o);
-            if (it != st.leases.end()) {
-                Request req;
-                req.action = "release";
-                req.lease = it->second.token;
-                req.job = true;
-                const Outcome res = transition(req, o, st.leases, st.cap, st.now, make_random());
-                st.said = res.reply.available;
-            }
-            st.held_slots[o] = 0;
-            st.proc[o] = "idle";
-            record("job_finish", o, 1, st.cap);
-        } else if (action == 10) {
-            // HelperCrash(o)
-            if (st.proc[o] != "running" && st.proc[o] != "draining") continue;
-            st.proc[o] = "orphaned";
-            record("helper_crash", o, 1, st.cap);
-        } else if (action == 11) {
-            // WatchdogKill(o)
-            if (st.proc[o] != "orphaned") continue;
+            if (st.proc[o] != "orphaned") return;
             st.proc[o] = "idle";
             record("watchdog_kill", o, 1, st.cap);
-        } else if (action == 12) {
-            // Expire earliest-expiring lease via real transition() sweep.
+        } else if (action == 7) {
             const std::string target = earliest_owner();
-            if (target.empty()) continue;
-            const auto it = st.leases.find(target);
-            const bool is_job = it->second.job;
-            const std::string pstate = st.proc[target];
-            if (is_job && pstate == "draining" && !faulty_unbounded_drain) {
-                // Bounded 1s drain finishes well before the 60s lease can expire.
-                continue;
+            if (target.empty() || target == active_job) return;
+            const std::int64_t exp_ms = st.leases[target].until * 1000;
+            if (!active_job.empty()) {
+                const auto ait = st.leases.find(active_job);
+                if (ait != st.leases.end() && exp_ms >= ait->second.until * 1000) return;
             }
-            // Advance clock to target.until; because every acquire/renew bumped now by 1, target is the unique
-            // lease with until <= now.
-            const std::int64_t exp_at = it->second.until;
-            bool unique = true;
-            for (const auto& row : st.leases) {
-                if (row.first != target && row.second.until <= exp_at) {
-                    unique = false;
-                    break;
+            bool ignored = false;
+            advance_clock_to(exp_ms, active_job, ignored);
+        }
+    };
+
+    // Drive the REAL run_project_loop from tools/reserve/run.cpp for owner o.
+    auto run_one_job = [&](const std::string& o) {
+        if (st.leases.count(o) != 0 || st.proc[o] != "idle") return;
+        const bool excl = (rng() % 3 == 0);
+        const int n = 1 + static_cast<int>(rng() % static_cast<unsigned>(st.cap));
+        Request req;
+        req.action = "run";
+        req.job = true;
+        if (excl) req.exclusive = true;
+        else req.slots = n;
+
+        bool child_exited = false;
+        bool pipe_eof = false;
+        bool in_drain = false;
+        bool crashed = false;
+        bool drained_expired = false;
+        bool hold_pipe_open = (rng() % 2 == 0);  // 50%: escaped grandchild holds stdout open during drain
+        if (faulty_unbounded_drain) hold_pipe_open = true;
+
+        JobLoopHooks hooks;
+        hooks.faulty_unbounded_drain = faulty_unbounded_drain;
+        hooks.now_ms = [&]() -> std::int64_t { return st.now_ms; };
+        hooks.sleep_ms = [&](int ms) {
+            bool exp = false;
+            advance_clock_to(st.now_ms + ms, o, exp);
+            if (exp) drained_expired = true;
+        };
+        hooks.operate = [&](Request op_req, Reply* reply) -> CallStatus {
+            if (op_req.action == "acquire") {
+                ensure_unique_until(o, op_req.minutes ? *op_req.minutes : 1, o);
+                const Outcome res = transition(op_req, o, st.leases, st.cap, st.now_sec(), make_random());
+                if (reply != nullptr) *reply = res.reply;
+                st.said = res.reply.available;
+                if (res.reply.state == "held") {
+                    st.proc[o] = "running";
+                    if (excl) {
+                        st.held_slots[o] = st.cap;
+                        record("job_start_exclusive", o, st.cap, st.cap);
+                    } else {
+                        st.held_slots[o] = n;
+                        record("job_start", o, n, st.cap);
+                    }
+                } else if (res.reply.state == "busy") {
+                    record("busy", o, excl ? st.cap : n, st.cap);
                 }
+                return res.status;
             }
-            if (!unique) continue;
-            st.now = exp_at;
-            Request req;
-            req.action = "status";
-            const Outcome res = transition(req, target, st.leases, st.cap, st.now, make_random());
-            st.held_slots[target] = 0;
-            st.said = res.reply.available;
-            if (is_job && pstate == "running") {
-                // Helper's renewal fails and helper kills the child process group.
-                st.proc[target] = "idle";
-                record("job_lease_expired", target, 1, st.cap);
-            } else {
-                // Non-job lease, orphaned/idle job lease, or (under fault) unbounded-drain job lease!
-                record("expire", target, 1, st.cap);
+            if (op_req.action == "renew") {
+                ensure_unique_until(o, op_req.minutes ? *op_req.minutes : 1, o);
+                const Outcome res = transition(op_req, o, st.leases, st.cap, st.now_sec(), make_random());
+                if (reply != nullptr) *reply = res.reply;
+                st.said = res.reply.available;
+                if (res.status.ok()) {
+                    record("job_renew", o, 1, st.cap);
+                } else {
+                    st.held_slots[o] = 0;
+                }
+                return res.status;
             }
+            if (op_req.action == "release") {
+                const Outcome res = transition(op_req, o, st.leases, st.cap, st.now_sec(), make_random());
+                if (reply != nullptr) *reply = res.reply;
+                if (st.proc[o] == "draining" && !drained_expired) {
+                    st.held_slots[o] = 0;
+                    st.said = res.reply.available;
+                    st.proc[o] = "idle";
+                    record("job_finish", o, 1, st.cap);
+                }
+                return res.status;
+            }
+            return CallStatus{"unexpected op", false};
+        };
+        hooks.stop_requested = []() { return false; };
+        hooks.spawn = []() { return CallStatus{}; };
+        hooks.drain_output = [&](bool& eof) {
+            if (pipe_eof) eof = true;
+        };
+        hooks.wait_child_nohang = [&](int& status, bool& reaped, std::string&) {
+            if (child_exited) {
+                reaped = true;
+                status = 0;
+            }
+        };
+        hooks.kill_child = [&]() { child_exited = true; };
+        hooks.wait_child_blocking = [&]() { child_exited = true; };
+        hooks.helper_crashed = [&]() { return crashed; };
+        hooks.on_enter_drain = [&]() {
+            in_drain = true;
+            st.proc[o] = "draining";
+            record("job_enter_drain", o, 1, st.cap);
+        };
+        hooks.on_abort = [&](const std::string& reason) {
+            if (reason == "reservation lost") {
+                st.proc[o] = "idle";
+                record("job_lease_expired", o, 1, st.cap);
+            }
+        };
+        hooks.poll_output = [&](int wait_ms, short& revents) -> int {
+            revents = 0;
+            if (!in_drain) {
+                if (child_exited) return 0;
+                // Running phase: advance clock, optionally interleave another owner's step, then roll job event.
+                const int ev = static_cast<int>(rng() % 100);
+                if (ev < 10 && !faulty_unbounded_drain) {
+                    // Simulate host stall past lease expiry so run_project_loop's renew fails.
+                    const auto it = st.leases.find(o);
+                    if (it != st.leases.end()) {
+                        const std::int64_t exp_ms = it->second.until * 1000;
+                        bool ignored = false;
+                        advance_clock_to(exp_ms, o, ignored);
+                        return 0;
+                    }
+                }
+                if (ev >= 10 && ev < 18 && !faulty_unbounded_drain) {
+                    // Simulate SIGKILL of helper process while running.
+                    crashed = true;
+                    st.proc[o] = "orphaned";
+                    record("helper_crash", o, 1, st.cap);
+                    return 0;
+                }
+                if (ev >= 18 && ev < 55) {
+                    // Child exits cleanly; run_project_loop will reap and enter post-reap drain.
+                    bool ignored = false;
+                    advance_clock_to(st.now_ms + wait_ms, o, ignored);
+                    child_exited = true;
+                    pipe_eof = !hold_pipe_open;
+                    return 0;
+                }
+                // Otherwise advance up to 15s (to trigger run_project_loop's 15s renew) and interleave one step.
+                const std::int64_t step_ms = std::max<std::int64_t>(wait_ms, 15000);
+                const auto it = st.leases.find(o);
+                std::int64_t target_ms = st.now_ms + step_ms;
+                if (it != st.leases.end() && target_ms >= it->second.until * 1000 - 10000) {
+                    target_ms = it->second.until * 1000 - 10000;
+                }
+                if (target_ms > st.now_ms) {
+                    bool ignored = false;
+                    advance_clock_to(target_ms, o, ignored);
+                }
+                if (rng() % 2 == 0) do_non_job_step(o);
+                return 0;
+            }
+            // Post-reap drain phase: advance clock by run_project_loop's exact wait_ms (capped at 120s per poll).
+            // Under real 1s bound, wait_ms <= 1000ms so the 60s lease never expires.
+            // Under unbounded drain (fault or mutant), wait_ms > 60000ms (or loops), expiring the lease during drain!
+            const std::int64_t step_ms = std::min<std::int64_t>(wait_ms, 120000);
+            advance_clock_to(st.now_ms + step_ms, o, drained_expired);
+            if (drained_expired) {
+                errno = EIO;
+                return -1;
+            }
+            if (!faulty_unbounded_drain && (rng() % 12 == 0)) {
+                crashed = true;
+                st.proc[o] = "orphaned";
+                record("helper_crash", o, 1, st.cap);
+                return 0;
+            }
+            return 0;
+        };
+
+        (void)run_project_loop(req, /*seconds=*/600, /*wait=*/0, hooks);
+    };
+
+    while (st.emitted < steps) {
+        if (rng() % 3 == 0) {
+            const std::string& o = kOwners[rng() % kOwners.size()];
+            run_one_job(o);
+        } else {
+            do_non_job_step("");
         }
     }
 

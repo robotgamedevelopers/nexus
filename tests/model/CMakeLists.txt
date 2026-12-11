@@ -1023,7 +1023,7 @@ if(NOT WIN32)
     foreach(seed 1 2 3)
         tlc_test(tlc_reserve_trace_${seed} ReserveTrace ReserveTrace.cfg pass SIMPLEWALK reserve_walk DATA ReserveTraceData SEED ${seed} STEPS 600)
     endforeach()
-    tlc_test(tlc_reserve_trace_faulty_unbounded_drain ReserveTrace ReserveTrace.cfg invariant PROPERTY TraceMatches
+    tlc_test(tlc_reserve_trace_faulty_unbounded_drain ReserveTrace ReserveTrace.cfg deadlock
              SIMPLEWALK reserve_walk DATA ReserveTraceData SEED 1 STEPS 400 FAULTY unbounded-drain)
 endif()
 

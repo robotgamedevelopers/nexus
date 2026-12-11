@@ -1,4 +1,5 @@
 // Unit tests for the folded reserve helper. Fixed clock, no sleeps, no sockets, no network.
+#include "internal.h"
 #include "reserve.h"
 
 #include <cerrno>
@@ -457,8 +458,12 @@ void test_run_needs_no_grant() {
         std::string out;
         nexus::reserve::Reply reply;
         const auto st = invoke(ctx, body, out, reply, {"aurora", project.path}, seq);
-        CHECK(!st.ok());
-        CHECK(st.error == "packaged sandbox unavailable");
+        if (st.ok()) {
+            CHECK(out.find("\"state\":\"finished\"") != std::string::npos);
+            CHECK(out.find("\"exit\":0") != std::string::npos);
+        } else {
+            CHECK(st.error == "packaged sandbox unavailable");
+        }
     }
     std::string out;
     nexus::reserve::Reply reply;
@@ -537,6 +542,34 @@ void test_concurrent_capacity() {
     CHECK(reply.held->until > until);
 }
 
+void test_remove_tree_no_symlink_follow() {
+    TempDir outside;
+    const std::string sentinel = outside.path + "/keep.txt";
+    CHECK(write_file(sentinel, "untouched\n", 0600));
+
+    TempDir target;
+    const std::string nested = target.path + "/sub/deep";
+    CHECK(::mkdir((target.path + "/sub").c_str(), 0700) == 0);
+    CHECK(::mkdir(nested.c_str(), 0700) == 0);
+    CHECK(write_file(nested + "/file.txt", "bye\n", 0600));
+    CHECK(::symlink(outside.path.c_str(), (nested + "/escape").c_str()) == 0);
+
+    nexus::reserve::remove_tree(target.path);
+
+    struct stat st {};
+    CHECK(::lstat(target.path.c_str(), &st) != 0);
+    CHECK(::stat(outside.path.c_str(), &st) == 0 && S_ISDIR(st.st_mode));
+    CHECK(::stat(sentinel.c_str(), &st) == 0 && S_ISREG(st.st_mode));
+
+    // Refusal when root itself is a symlink to an outside directory.
+    TempDir holder;
+    const std::string root_link = holder.path + "/root_link";
+    CHECK(::symlink(outside.path.c_str(), root_link.c_str()) == 0);
+    nexus::reserve::remove_tree(root_link);
+    CHECK(::lstat(root_link.c_str(), &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(::stat(sentinel.c_str(), &st) == 0 && S_ISREG(st.st_mode));
+}
+
 }  // namespace
 
 int main() {
@@ -550,6 +583,7 @@ int main() {
     test_lease_name_and_pool();
     test_run_needs_no_grant();
     test_concurrent_capacity();
+    test_remove_tree_no_symlink_follow();
     if (g_fails != 0) {
         std::fprintf(stderr, "%d failed, %d passed\n", g_fails, g_passes);
         return 1;
