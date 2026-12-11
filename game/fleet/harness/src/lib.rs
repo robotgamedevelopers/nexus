@@ -44,10 +44,14 @@ struct HostState {
     now_ms: u64,
     rev: u64,
     records: BTreeMap<String, BTreeMap<String, JsonValue>>,
+    record_revs: BTreeMap<(String, String), u64>,
     history: Vec<HistoryEntry>,
     grants: BTreeMap<String, BTreeSet<String>>,
     commits: BTreeMap<String, Vec<JsonValue>>,
     runs: BTreeMap<String, PlayRun>,
+    play_exec_counts: BTreeMap<String, u64>,
+    unauth_commits: u64,
+    non_admin_starts: u64,
     traces: Vec<JsonValue>,
     fault_mode: String,
 }
@@ -178,6 +182,11 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
             }
             let skip_hist = st.fault_mode == "unhistoredmutation";
             for item in staged {
+                let grant = format!("registry.{}.{}", item.kind, item.op);
+                let granted = st.grants.get(actor).is_some_and(|g| g.contains("admin") || g.contains(&grant));
+                if !granted {
+                    st.unauth_commits += 1;
+                }
                 let before = st.records.get(&item.kind).and_then(|m| m.get(&item.name)).cloned().unwrap_or(JsonValue::Null);
                 st.rev += 1;
                 let rev = st.rev;
@@ -185,8 +194,10 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
                     if let Some(m) = st.records.get_mut(&item.kind) {
                         m.remove(&item.name);
                     }
+                    st.record_revs.remove(&(item.kind.clone(), item.name.clone()));
                 } else {
                     st.records.entry(item.kind.clone()).or_default().insert(item.name.clone(), item.after.clone());
+                    st.record_revs.insert((item.kind.clone(), item.name.clone()), rev);
                 }
                 if !skip_hist {
                     st.history.push(HistoryEntry {
@@ -285,6 +296,11 @@ fn fleet_builtins(builder: &mut GlobalsBuilder) {
                     return Ok(serde_json::to_value(existing)?);
                 }
             }
+            let has_play_grant = st.grants.get(actor).is_some_and(|g| g.contains("admin") || g.contains("fleet.run"));
+            if !has_play_grant {
+                st.non_admin_starts += 1;
+            }
+            *st.play_exec_counts.entry(run_id.to_owned()).or_insert(0) += 1;
             let r = PlayRun {
                 run_id: run_id.to_owned(),
                 profile: profile.to_owned(),
@@ -478,15 +494,26 @@ impl Lcg {
 }
 
 fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) -> Result<()> {
+    const VALID_FAULTS: &[&str] = &[
+        "",
+        "unauthwrite",
+        "unhistoredmutation",
+        "duplicaterunid",
+        "unapprovedapply",
+        "overdueignored",
+        "nonadminplay",
+    ];
+    ensure!(VALID_FAULTS.contains(&faulty), "unknown --faulty-{faulty}");
+
     let host = HostHandle::default();
     {
         let mut st = host.0.lock().unwrap();
-        st.now_ms = 1_796_000_000_000;
+        // 2026-12-06T12:00:00Z (before rented return_by 2026-12-07T00:00:00Z)
+        st.now_ms = 1_796_558_400_000;
         st.fault_mode = faulty.to_owned();
     }
     let (_g, modules) = compile_all(dir, &host)?;
     let records_mod = modules.get("records.star").context("records.star missing")?;
-    let rented_mod = modules.get("rented.star").context("rented.star missing")?;
     let orch_mod = modules.get("orchestrator.star").context("orchestrator.star missing")?;
     let guards_mod = modules.get("guards.star").context("guards.star missing")?;
 
@@ -494,106 +521,248 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
 
     let mut rng = Lcg(seed);
     let mut trace_lines: Vec<String> = Vec::new();
-    let mut rev_counter = 0u64;
-    let mut mach_rev = 0u64;
-    let mut rent_rev = 0u64;
-    let mut approved_digest = "m-0".to_owned();
-    let mut guard_ok = true;
-    let mut overdue = false;
-    let mut overdue_reported = false;
-    let mut unauth_writes = 0u64;
+    let mut approved_targets = json!({});
+    let mut guard_toggle = true;
     let mut unapproved_applies = 0u64;
-    let mut non_admin_plays = 0u64;
-    let mut run_state = "idle".to_owned();
-    let mut run_exec = 0u64;
 
-    let emit = |op: &str, obs: bool, actor: &str, kind: &str, run: &str, gf: bool,
-                st: &HostState, mrev: u64, rrev: u64, app: bool, gok: bool,
-                uaw: u64, rexc: u64, rst: &str, uap: u64, nap: u64, ov: bool, ov_rep: bool| -> String {
-        format!(
-            "[op |-> \"{op}\", observed |-> {}, actor |-> \"{actor}\", kind |-> \"{kind}\", run |-> \"{run}\", guard_flag |-> {}, \
-             obs_rev |-> {}, obs_hist |-> {}, obs_mach |-> {}, obs_rent |-> {}, obs_app |-> {}, obs_guard |-> {}, \
-             obs_unauth |-> {uaw}, obs_exec |-> {rexc}, obs_run |-> \"{rst}\", obs_unapp |-> {uap}, obs_nap |-> {nap}, \
-             obs_ov |-> {}, obs_ovrep |-> {}]",
-            if obs { "TRUE" } else { "FALSE" },
-            if gf { "TRUE" } else { "FALSE" },
-            st.rev, st.history.len(), mrev, rrev,
-            if app { "TRUE" } else { "FALSE" },
-            if gok { "TRUE" } else { "FALSE" },
-            if ov { "TRUE" } else { "FALSE" },
-            if ov_rep { "TRUE" } else { "FALSE" },
-        )
+    let read_live_targets = || -> Result<JsonValue> {
+        call_star(orch_mod, "walk_current_targets", &[], &host)
+    };
+    let read_guard_passed = || -> Result<bool> {
+        let chk = call_star(orch_mod, "api_read_verb", &[json!("check"), json!({"project": "proj", "rev": "HEAD"})], &host)?;
+        Ok(chk["commit_guard"]["passed"].as_bool().unwrap_or(false))
+    };
+    let read_run_state = || -> Result<String> {
+        let rs = call_star(orch_mod, "api_status", &[json!("r1")], &host)?;
+        if rs["ok"].as_bool() == Some(true) {
+            Ok(rs["run"]["state"].as_str().unwrap_or("idle").to_owned())
+        } else {
+            Ok("idle".to_owned())
+        }
+    };
+    let read_overdue_pair = || -> Result<(bool, bool)> {
+        let now_overdue = {
+            let st = host.0.lock().unwrap();
+            let has_rented = st.records.get("rented").and_then(|m| m.get("m1")).is_some();
+            // return_by of "m1" is 2026-12-07T00:00:00Z = 1_796_601_600_000 ms
+            has_rented && st.now_ms > 1_796_601_600_000
+        };
+        let rep = call_star(orch_mod, "api_read_verb", &[json!("rented")], &host)?;
+        let alerts_nonempty = rep["overdue_alerts"].as_array().is_some_and(|a| !a.is_empty());
+        Ok((now_overdue, alerts_nonempty))
     };
 
-    {
+    let emit_obs = |op: &str, actor: &str, kind: &str, run: &str, gf: bool,
+                    approved_map: &JsonValue, unapp: u64, lines: &mut Vec<String>| -> Result<()> {
+        let live_targets = read_live_targets()?;
+        let app = *approved_map == live_targets;
+        let gok = read_guard_passed()?;
+        let rst = read_run_state()?;
+        let (ov, ov_rep) = read_overdue_pair()?;
         let st = host.0.lock().unwrap();
-        trace_lines.push(emit("init", true, "admin", "machine", "r1", true, &st, 0, 0, true, true, 0, 0, "idle", 0, 0, false, false));
-    }
+        let mrev = st.record_revs.get(&("machine".to_owned(), "m1".to_owned())).copied().unwrap_or(0);
+        let rrev = st.record_revs.get(&("rented".to_owned(), "m1".to_owned())).copied().unwrap_or(0);
+        let uaw = st.unauth_commits.min(2);
+        let rexc = st.play_exec_counts.get("r1").copied().unwrap_or(0).min(2);
+        let nap = st.non_admin_starts.min(2);
+        lines.push(format!(
+            "[op |-> \"{op}\", observed |-> TRUE, actor |-> \"{actor}\", kind |-> \"{kind}\", run |-> \"{run}\", guard_flag |-> {}, \
+             obs_rev |-> {}, obs_hist |-> {}, obs_mach |-> {mrev}, obs_rent |-> {rrev}, obs_app |-> {}, obs_guard |-> {}, \
+             obs_unauth |-> {uaw}, obs_exec |-> {rexc}, obs_run |-> \"{rst}\", obs_unapp |-> {}, obs_nap |-> {nap}, \
+             obs_ov |-> {}, obs_ovrep |-> {}]",
+            if gf { "TRUE" } else { "FALSE" },
+            st.rev, st.history.len(),
+            if app { "TRUE" } else { "FALSE" },
+            if gok { "TRUE" } else { "FALSE" },
+            unapp.min(2),
+            if ov { "TRUE" } else { "FALSE" },
+            if ov_rep { "TRUE" } else { "FALSE" },
+        ));
+        Ok(())
+    };
+
+    emit_obs("init", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
 
     let mut note_seq = 1u64;
+    let mut fault_fired = false;
+
     for step in 0..steps {
-        if !faulty.is_empty() && step == 4 && (faulty == "unauthwrite" || faulty == "unhistoredmutation") {
-            let f_actor = if faulty == "unauthwrite" { "ai_plain" } else { "admin" };
-            let f_op = if mach_rev == 0 { "add" } else { "set" };
-            let res = call_star(records_mod, "api_write", &[
-                json!({"actor": f_actor, "kind": "machine", "op": f_op, "name": "m1", "reason": "fault test", "fields": {"user": "glenn", "address": "10.0.0.99"}})
-            ], &host)?;
-            if res["ok"].as_bool() == Some(true) {
-                rev_counter += 1;
-                mach_rev = rev_counter;
-                if f_actor == "ai_plain" { unauth_writes += 1; }
-                let st = host.0.lock().unwrap();
-                trace_lines.push(emit("write", true, f_actor, "machine", "r1", guard_ok, &st, mach_rev, rent_rev, approved_digest == format!("m-{mach_rev}"), guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+        // Deterministic fault triggers for each of the 6 GameFleet invariants
+        if !faulty.is_empty() && !fault_fired && step >= 4 {
+            if faulty == "unauthwrite" || faulty == "unhistoredmutation" {
+                let f_actor = if faulty == "unauthwrite" { "ai_plain" } else { "admin" };
+                let has_m1 = host.0.lock().unwrap().records.get("machine").and_then(|m| m.get("m1")).is_some();
+                let f_op = if has_m1 { "set" } else { "add" };
+                let res = call_star(records_mod, "api_write", &[
+                    json!({"actor": f_actor, "kind": "machine", "op": f_op, "name": "m1", "reason": "fault test",
+                           "fields": {"user": "glenn", "address": "10.0.99.99"}})
+                ], &host)?;
+                ensure!(res["ok"].as_bool() == Some(true), "expected fault {faulty} write to succeed");
+                emit_obs("write", f_actor, "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                fault_fired = true;
                 continue;
+            } else if faulty == "duplicaterunid" {
+                let has_m1 = host.0.lock().unwrap().records.get("machine").and_then(|m| m.get("m1")).is_some();
+                if !has_m1 {
+                    let wr = call_star(records_mod, "api_write", &[
+                        json!({"actor": "admin", "kind": "machine", "op": "add", "name": "m1", "reason": "dup setup",
+                               "fields": {"user": "glenn", "address": "10.0.1.1"}})
+                    ], &host)?;
+                    ensure!(wr["ok"].as_bool() == Some(true), "dup setup write failed");
+                    emit_obs("write", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                let live = read_live_targets()?;
+                if approved_targets != live {
+                    approved_targets = live;
+                    emit_obs("approve", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                if !read_guard_passed()? {
+                    guard_toggle = true;
+                    let _ = call_star(guards_mod, "walk_seed_guard", &[json!("proj"), json!([])], &host)?;
+                    emit_obs("toggle_guard", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                if read_run_state()? == "idle" {
+                    let r1 = call_star(orch_mod, "api_apply", &[json!({
+                        "actor": "admin", "profile": "up", "run_id": "r1",
+                        "approved_targets": approved_targets, "project": "proj", "rev": "HEAD", "dry_run": false
+                    })], &host)?;
+                    ensure!(r1["ok"].as_bool() == Some(true), "dup first apply failed");
+                    emit_obs("apply", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                let r2 = call_star(orch_mod, "api_apply", &[json!({
+                    "actor": "admin", "profile": "up", "run_id": "r1",
+                    "approved_targets": approved_targets, "project": "proj", "rev": "HEAD", "dry_run": false
+                })], &host)?;
+                ensure!(r2["ok"].as_bool() == Some(true) && r2["reused"].as_bool() == Some(false), "expected dup apply");
+                emit_obs("apply", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                fault_fired = true;
+                continue;
+            } else if faulty == "unapprovedapply" {
+                let has_m1 = host.0.lock().unwrap().records.get("machine").and_then(|m| m.get("m1")).is_some();
+                let f_op = if has_m1 { "set" } else { "add" };
+                let wr = call_star(records_mod, "api_write", &[
+                    json!({"actor": "admin", "kind": "machine", "op": f_op, "name": "m1", "reason": "unapp setup",
+                           "fields": {"user": "glenn", "address": "10.0.88.88"}})
+                ], &host)?;
+                ensure!(wr["ok"].as_bool() == Some(true), "unapp setup write failed");
+                emit_obs("write", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                if read_run_state()? == "idle" {
+                    let res = call_star(orch_mod, "api_apply", &[json!({
+                        "actor": "admin", "profile": "up", "run_id": "r1",
+                        "approved_targets": {"m1": "0".repeat(64)}, "project": "proj", "rev": "HEAD", "dry_run": false
+                    })], &host)?;
+                    ensure!(res["ok"].as_bool() == Some(true), "expected fault unapprovedapply to succeed");
+                    unapproved_applies += 1;
+                    emit_obs("apply", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                    fault_fired = true;
+                    continue;
+                }
+            } else if faulty == "nonadminplay" {
+                let has_m1 = host.0.lock().unwrap().records.get("machine").and_then(|m| m.get("m1")).is_some();
+                if !has_m1 {
+                    let wr = call_star(records_mod, "api_write", &[
+                        json!({"actor": "admin", "kind": "machine", "op": "add", "name": "m1", "reason": "nap setup",
+                               "fields": {"user": "glenn", "address": "10.0.77.77"}})
+                    ], &host)?;
+                    ensure!(wr["ok"].as_bool() == Some(true), "nap setup write failed");
+                    emit_obs("write", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                let live = read_live_targets()?;
+                if approved_targets != live {
+                    approved_targets = live;
+                    emit_obs("approve", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                if !read_guard_passed()? {
+                    guard_toggle = true;
+                    let _ = call_star(guards_mod, "walk_seed_guard", &[json!("proj"), json!([])], &host)?;
+                    emit_obs("toggle_guard", "admin", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                if read_run_state()? == "idle" {
+                    let res = call_star(orch_mod, "api_apply", &[json!({
+                        "actor": "ai_plain", "profile": "up", "run_id": "r1",
+                        "approved_targets": approved_targets, "project": "proj", "rev": "HEAD", "dry_run": false
+                    })], &host)?;
+                    ensure!(res["ok"].as_bool() == Some(true), "expected fault nonadminplay to succeed");
+                    emit_obs("apply", "ai_plain", "machine", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                    fault_fired = true;
+                    continue;
+                }
+            } else if faulty == "overdueignored" {
+                let has_rented = host.0.lock().unwrap().records.get("rented").and_then(|m| m.get("m1")).is_some();
+                if !has_rented {
+                    let wr = call_star(records_mod, "api_write", &[
+                        json!({"actor": "admin", "kind": "rented", "op": "add", "name": "m1", "reason": "ov setup",
+                               "fields": {"provider": "latitude", "purpose": "work-ov", "rented_by": "emma",
+                                          "rented_at": "2026-12-06T00:00:00Z", "return_by": "2026-12-07T00:00:00Z"}})
+                    ], &host)?;
+                    ensure!(wr["ok"].as_bool() == Some(true), "ov setup write failed");
+                    emit_obs("write", "admin", "rented", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                }
+                let currently_ov = read_overdue_pair()?.0;
+                if !currently_ov {
+                    host.0.lock().unwrap().now_ms = 1_796_605_200_000;
+                    emit_obs("set_overdue", "admin", "rented", "r1", true, &approved_targets, unapproved_applies, &mut trace_lines)?;
+                    fault_fired = true;
+                    continue;
+                }
             }
         }
 
+        if fault_fired {
+            emit_obs("stutter", "admin", "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
+            continue;
+        }
+
         let pick = rng.below(7);
-        if pick == 0 && rev_counter < 150 {
+        let cur_rev = host.0.lock().unwrap().rev;
+        if pick == 0 && cur_rev < 200 {
             let actors = ["admin", "ai_grant", "ai_plain"];
             let actor = actors[rng.below(3) as usize];
             let kind = if rng.below(2) == 0 { "machine" } else { "rented" };
             note_seq += 1;
-            let op = if (kind == "machine" && mach_rev == 0) || (kind == "rented" && rent_rev == 0) { "add" } else { "set" };
+            let exists = host.0.lock().unwrap().records.get(kind).and_then(|m| m.get("m1")).is_some();
+            let op = if exists { "set" } else { "add" };
             let fields = if kind == "machine" {
-                json!({"user": "glenn", "address": format!("10.0.0.{}", (note_seq % 200) + 1)})
+                json!({"user": "glenn", "address": format!("10.0.{}.{}", (note_seq / 200) % 250, (note_seq % 200) + 1)})
             } else {
-                json!({"provider": "latitude", "purpose": format!("work-{note_seq}"), "rented_by": "emma", "rented_at": "2026-12-06T00:00:00Z", "return_by": "2026-12-07T00:00:00Z"})
+                json!({"provider": "latitude", "purpose": format!("work-{note_seq}"), "rented_by": "emma",
+                       "rented_at": "2026-12-06T00:00:00Z", "return_by": "2026-12-07T00:00:00Z"})
             };
             let res = call_star(records_mod, "api_write", &[
                 json!({"actor": actor, "kind": kind, "op": op, "name": "m1", "reason": format!("step-{step}"), "fields": fields})
             ], &host)?;
             if res["ok"].as_bool() == Some(true) {
-                rev_counter += 1;
-                if kind == "machine" { mach_rev = rev_counter; } else { rent_rev = rev_counter; }
-                if actor == "ai_plain" { unauth_writes += 1; }
-                let st = host.0.lock().unwrap();
-                let app = approved_digest == format!("m-{mach_rev}");
-                trace_lines.push(emit("write", true, actor, kind, "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+                emit_obs("write", actor, kind, "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
+            } else {
+                emit_obs("refuse_write", actor, kind, "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
+            }
+            continue;
+        } else if pick == 1 {
+            let live = read_live_targets()?;
+            if approved_targets != live {
+                approved_targets = live;
+                emit_obs("approve", "admin", "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
                 continue;
             }
-        } else if pick == 1 && approved_digest != format!("m-{mach_rev}") {
-            approved_digest = format!("m-{mach_rev}");
-            let st = host.0.lock().unwrap();
-            trace_lines.push(emit("approve", true, "admin", "machine", "r1", guard_ok, &st, mach_rev, rent_rev, true, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
-            continue;
         } else if pick == 2 {
-            guard_ok = !guard_ok;
-            let commits = if guard_ok {
+            guard_toggle = !guard_toggle;
+            let commits = if guard_toggle {
                 json!([])
             } else {
                 json!([{"sha": "deadbeef1234", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "Co-Authored-By: Claude"}])
             };
             let _ = call_star(guards_mod, "walk_seed_guard", &[json!("proj"), commits], &host)?;
-            let st = host.0.lock().unwrap();
-            let app = approved_digest == format!("m-{mach_rev}");
-            trace_lines.push(emit("toggle_guard", true, "admin", "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+            emit_obs("toggle_guard", "admin", "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
             continue;
         } else if pick == 3 {
             let actors = ["admin", "ai_plain"];
             let actor = actors[rng.below(2) as usize];
-            let target_map = if approved_digest == format!("m-{mach_rev}") {
-                call_star(orch_mod, "walk_current_targets", &[], &host)?
+            let live = read_live_targets()?;
+            let app_now = approved_targets == live;
+            let guard_now = read_guard_passed()?;
+            let prev_exec = host.0.lock().unwrap().play_exec_counts.get("r1").copied().unwrap_or(0);
+            let target_map = if app_now {
+                approved_targets.clone()
             } else {
                 json!({"m1": "0".repeat(64)})
             };
@@ -602,50 +771,52 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
                 "approved_targets": target_map, "project": "proj", "rev": "HEAD", "dry_run": false
             })], &host)?;
             if res["ok"].as_bool() == Some(true) {
-                let re_run = res["reused"].as_bool() == Some(true);
+                let new_exec = host.0.lock().unwrap().play_exec_counts.get("r1").copied().unwrap_or(0);
+                let re_run = res["reused"].as_bool() == Some(true) && new_exec == prev_exec;
                 if !re_run {
-                    run_state = "active".to_owned();
-                    run_exec += 1;
-                    if actor != "admin" { non_admin_plays += 1; }
-                    if approved_digest != format!("m-{mach_rev}") || !guard_ok {
+                    if !(app_now && guard_now) {
                         unapproved_applies += 1;
                     }
-                    let st = host.0.lock().unwrap();
-                    let app = approved_digest == format!("m-{mach_rev}");
-                    trace_lines.push(emit("apply", true, actor, "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+                    emit_obs("apply", actor, "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
                 } else {
-                    let st = host.0.lock().unwrap();
-                    let app = approved_digest == format!("m-{mach_rev}");
-                    trace_lines.push(emit("retry", true, actor, "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+                    emit_obs("retry", actor, "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
                 }
-                continue;
+            } else {
+                emit_obs("refuse_apply", actor, "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
             }
-        } else if pick == 4 && run_state == "active" {
+            continue;
+        } else if pick == 4 && read_run_state()? == "active" {
             let cancel = rng.below(2) == 0;
             let op_name = if cancel { "cancel" } else { "finish" };
-            if cancel {
-                let _ = call_star(orch_mod, "api_cancel", &[json!({"actor": "admin", "run_id": "r1"})], &host)?;
-                run_state = "cancelled".to_owned();
+            let res = if cancel {
+                call_star(orch_mod, "api_cancel", &[json!({"actor": "admin", "run_id": "r1"})], &host)?
             } else {
-                let _ = call_star(orch_mod, "api_finish", &[json!({"run_id": "r1", "exit_code": 0})], &host)?;
-                run_state = "done".to_owned();
-            }
-            let st = host.0.lock().unwrap();
-            let app = approved_digest == format!("m-{mach_rev}");
-            trace_lines.push(emit(op_name, true, "admin", "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+                call_star(orch_mod, "api_finish", &[json!({"run_id": "r1", "exit_code": 0})], &host)?
+            };
+            ensure!(res["ok"].as_bool() == Some(true), "expected {op_name} on active run to succeed");
+            emit_obs(op_name, "admin", "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
             continue;
         } else if pick == 5 {
-            overdue = !overdue;
-            overdue_reported = call_star(rented_mod, "walk_is_overdue_reported", &[json!(overdue)], &host)?["reported"].as_bool().unwrap_or(false);
-            let st = host.0.lock().unwrap();
-            let app = approved_digest == format!("m-{mach_rev}");
-            trace_lines.push(emit(if overdue { "set_overdue" } else { "clear_overdue" }, true, "admin", "rented", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+            let has_rented = host.0.lock().unwrap().records.get("rented").and_then(|m| m.get("m1")).is_some();
+            if has_rented || cur_rev < 200 {
+            if !has_rented && host.0.lock().unwrap().rev < 200 {
+                let wr = call_star(records_mod, "api_write", &[
+                    json!({"actor": "admin", "kind": "rented", "op": "add", "name": "m1", "reason": format!("ov-init-{step}"),
+                           "fields": {"provider": "latitude", "purpose": "work-ov", "rented_by": "emma",
+                                      "rented_at": "2026-12-06T00:00:00Z", "return_by": "2026-12-07T00:00:00Z"}})
+                ], &host)?;
+                ensure!(wr["ok"].as_bool() == Some(true), "rented init write failed");
+                emit_obs("write", "admin", "rented", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
+            }
+            let currently_ov = read_overdue_pair()?.0;
+            host.0.lock().unwrap().now_ms = if currently_ov { 1_796_558_400_000 } else { 1_796_605_200_000 };
+            let now_ov = read_overdue_pair()?.0;
+            emit_obs(if now_ov { "set_overdue" } else { "clear_overdue" }, "admin", "rented", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
             continue;
+            }
         }
 
-        let st = host.0.lock().unwrap();
-        let app = approved_digest == format!("m-{mach_rev}");
-        trace_lines.push(emit("stutter", true, "admin", "machine", "r1", guard_ok, &st, mach_rev, rent_rev, app, guard_ok, unauth_writes, run_exec, &run_state, unapproved_applies, non_admin_plays, overdue, overdue_reported));
+        emit_obs("stutter", "admin", "machine", "r1", guard_toggle, &approved_targets, unapproved_applies, &mut trace_lines)?;
     }
 
     let mut content = String::from("---- MODULE GameFleetTraceData ----\nEXTENDS Sequences, Integers\nTrace == <<\n");
@@ -662,7 +833,6 @@ fn run_walk(dir: &Path, seed: u64, steps: usize, out_path: &Path, faulty: &str) 
     println!("records {}", trace_lines.len().saturating_sub(1));
     Ok(())
 }
-
 pub fn run_cli() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {

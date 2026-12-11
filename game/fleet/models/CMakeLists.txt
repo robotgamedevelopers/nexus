@@ -39,5 +39,15 @@ foreach(seed 1 2 3)
     game_fleet_tlc(game_fleet_tlc_trace_${seed} GameFleetTrace GameFleetTrace.cfg pass
                    WALK nexus_game_fleet DATA GameFleetTraceData SEED ${seed} STEPS 300)
 endforeach()
-game_fleet_tlc(game_fleet_tlc_trace_faulty GameFleetTrace GameFleetTrace.cfg invariant PROPERTY Matches
+game_fleet_tlc(game_fleet_tlc_trace_faulty GameFleetTrace witnesses/WGameFleetTraceUnhistoredMutation.cfg invariant PROPERTY HistoryExact NODEADLOCK
                WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY unhistoredmutation)
+game_fleet_tlc(game_fleet_tlc_trace_faulty_unauthwrite GameFleetTrace witnesses/WGameFleetTraceUnauthWrite.cfg invariant PROPERTY AuthWriteOnly NODEADLOCK
+               WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY unauthwrite)
+game_fleet_tlc(game_fleet_tlc_trace_faulty_duplicaterunid GameFleetTrace witnesses/WGameFleetTraceDuplicateRunId.cfg invariant PROPERTY IdempotentRunId NODEADLOCK
+               WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY duplicaterunid)
+game_fleet_tlc(game_fleet_tlc_trace_faulty_unapprovedapply GameFleetTrace witnesses/WGameFleetTraceUnapprovedApply.cfg invariant PROPERTY ApprovedAndGuardedApply NODEADLOCK
+               WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY unapprovedapply)
+game_fleet_tlc(game_fleet_tlc_trace_faulty_overdueignored GameFleetTrace witnesses/WGameFleetTraceOverdueIgnored.cfg invariant PROPERTY OverdueAlerted NODEADLOCK
+               WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY overdueignored)
+game_fleet_tlc(game_fleet_tlc_trace_faulty_nonadminplay GameFleetTrace witnesses/WGameFleetTraceNonAdminPlay.cfg invariant PROPERTY AuthorizedPlayOnly NODEADLOCK
+               WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY nonadminplay)

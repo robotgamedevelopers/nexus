@@ -25,7 +25,7 @@ VARIABLES
     rev,                \* 0..MaxRev
     historyCount,       \* 0..MaxRev
     unauthWrites,       \* 0..2
-    runState,           \* [Runs -> {"idle", "active", "done", "cancelled"}]
+    runState,           \* [Runs -> {"idle", "active", "finished", "cancelled"}]
     runExecCount,       \* [Runs -> 0..2]
     unapprovedApplies,  \* 0..2
     nonAdminPlays,      \* 0..2
@@ -43,7 +43,7 @@ TypeOK ==
     /\ rev \in 0..MaxRev
     /\ historyCount \in 0..MaxRev
     /\ unauthWrites \in 0..2
-    /\ runState \in [Runs -> {"idle", "active", "done", "cancelled"}]
+    /\ runState \in [Runs -> {"idle", "active", "finished", "cancelled"}]
     /\ runExecCount \in [Runs -> 0..2]
     /\ unapprovedApplies \in 0..2
     /\ nonAdminPlays \in 0..2
@@ -109,7 +109,7 @@ RetryPlay(r) ==
 
 FinishPlay(r) ==
     /\ runState[r] = "active"
-    /\ runState' = [runState EXCEPT ![r] = "done"]
+    /\ runState' = [runState EXCEPT ![r] = "finished"]
     /\ UNCHANGED <<records, invDigest, approvedDigest, guardOk, rev, historyCount, unauthWrites,
                  runExecCount, unapprovedApplies, nonAdminPlays, rentedOverdue, overdueReported>>
 
