@@ -2543,6 +2543,10 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
              {"nexus_fleet", R"({"action":"provision","args":["box"]})"},
              {"nexus_fleet", R"({"action":"up"})"},
              {"nexus_fleet", R"({"action":"","args":["up"]})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
+             {"nexus_fleet", R"({"action":"APPLY"})"},
+             {"nexus_fleet", R"({"action":"cancel"})"},
              {"nexus_fleet", R"({"action":"scale","args":["2"]})"},
              {"nexus_fleet", R"({"action":"capacity","args":["add"]})"},
          }) {
@@ -2577,6 +2581,8 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
                  {"nexus_fleet", R"({"action":"rent","args":["box"]})"},
                  {"nexus_fleet", R"({"action":"launch","args":["box"]})"},
                  {"nexus_fleet", R"({"action":"up"})"},
+                 {"nexus_fleet", R"({"action":"health"})"},
+                 {"nexus_fleet", R"({"action":"commit-guard"})"},
              }) {
             (void)extract_text(call_tool_json(hook_srv, emma, hid++, tool, args_json), is_err);
             CHECK(is_err);
@@ -2603,8 +2609,6 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
         {"nexus_fleet", R"({"action":"rented"})"},
         {"nexus_fleet", R"({"action":"plays"})"},
         {"nexus_fleet", R"({"action":"status"})"},
-        {"nexus_fleet", R"({"action":"health"})"},
-        {"nexus_fleet", R"({"action":"commit-guard"})"},
         {"nexus_sandbox", R"({"action":"run"})"},
         {"nexus_go_cache_clean", R"({"action":"clean"})"},
     };
@@ -2625,11 +2629,13 @@ void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
              {"nexus_fleet", R"({"action":"rent","args":["box"]})"},
              {"nexus_fleet", R"({"action":"launch","args":["box"]})"},
              {"nexus_fleet", R"({"action":"up"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
          }) {
         (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, tool, args_json), is_err);
         CHECK(!is_err);
     }
-    CHECK(runner.specs.size() == before_adm + 7);
+    CHECK(runner.specs.size() == before_adm + 9);
 
     // security.md H8 (child confinement): even an admin child is refused on all mutating bridge ops & fleet plays
     const std::size_t before_child = runner.specs.size();

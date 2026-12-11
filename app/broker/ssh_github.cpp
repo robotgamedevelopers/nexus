@@ -1410,8 +1410,8 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         // Fail-closed READ allowlist: every play name (up, health, runner-packages, commit-guard, APPLY, etc.)
-        // and every unknown verb counts as a write (refused for children; rent/capacity plays admin-only;
-        // other top-level grants decided by nova-fleet). `rented` is read-only only with no mutating subcommand.
+        // and every unknown verb counts as a write (admin-only, refused for non-admins & children; no grant widens).
+        // `rented` is read-only only with no mutating subcommand.
         bool is_read = (lower_verb == "help" || lower_verb == "version" || lower_verb == "plays" ||
                         lower_verb == "show" || lower_verb == "check" || lower_verb == "status" ||
                         lower_verb == "list");
