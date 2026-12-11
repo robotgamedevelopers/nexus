@@ -83,6 +83,9 @@ add_library(nexus_core_record STATIC record/record.h record/record.cpp)
 target_include_directories(nexus_core_record PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gen)
 target_link_libraries(nexus_core_record PUBLIC nexus_core_platform)
 target_compile_options(nexus_core_record PRIVATE ${core_warnings})
+if(NOT MSVC)
+    target_compile_options(nexus_core_record PRIVATE -Wconversion)
+endif()
 
 # ---- Vendored constant-time AES (BearSSL 0.6 aes_ct64, MIT license) ----
 

@@ -5,15 +5,21 @@
 #include <chrono>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <string_view>
 #include <thread>
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4305)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
 #endif
 #include "CoreRecordTable.h"
 #if defined(_MSC_VER)
 #pragma warning(pop)
+#elif defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
 #endif
 #include "platform/internal.h"
 
@@ -157,7 +163,7 @@ SlotData read_slot(const std::string& path) {
     if (s.code == Code::not_found) { out.kind = SlotKind::missing; return out; }
     if (!s.ok()) { out.kind = SlotKind::io_err; out.err = s; return out; }
     bool all_zero = !raw.empty();
-    for (unsigned char c : raw) if (c != 0) { all_zero = false; break; }
+    for (char c : raw) if (c != 0) { all_zero = false; break; }
     if (all_zero) { out.kind = SlotKind::empty; return out; }
     if (raw.size() < kSlotHdr) { out.kind = SlotKind::corrupt; out.err = refuse(Code::invalid, "slot truncated"); return out; }
     const auto* p = reinterpret_cast<const std::uint8_t*>(raw.data());
@@ -168,7 +174,7 @@ SlotData read_slot(const std::string& path) {
     }
     const std::uint64_t gen = get64(p + 8);
     const std::uint32_t plen = wire::TableFixedGet32(p + 16), pcrc = wire::TableFixedGet32(p + 20);
-    const bool fits = gen != 0 && plen != 0 && kSlotHdr + plen <= raw.size();
+    const bool fits = gen != 0 && plen != 0 && plen <= raw.size() - kSlotHdr;
     const bool checked = fits && (version == 1 ? wire::schema_crc32c(p + kSlotHdr, plen) == pcrc
                                                : slot_check(gen, p + kSlotHdr, plen) == get64(p + 20));
     if (!checked) {
@@ -299,6 +305,9 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     std::string bytes;
     if (!(s = encode(rec, bytes)).ok()) return s;
     if (any_slot) {
+        if (max_gen == std::numeric_limits<std::uint64_t>::max()) {
+            return refuse(Code::invalid, "record: slot generation exhausted");
+        }
         // The slot not holding the record read: so a torn write leaves that one. With none valid, the empty slot
         // (a corrupt one, a torn first write, is kept until the next write).
         const bool write_b = (active_slot == 1) || (active_slot == 0 && (sb_kind == SlotKind::missing || sa_kind == SlotKind::corrupt));
@@ -339,7 +348,8 @@ Status validate_fields(const CoreRecord& rec, std::uint64_t slot_bytes) {
         return refuse(Code::invalid, "record: duplicate id");
     }
     std::uint64_t raw_payload = rec.has_handover ? rec.handover.size() : 0;
-    raw_payload += rec.last_good.id.size() + rec.last_good.path.size() + rec.rescue_build.size() + rec.rescue_reason.size();
+    raw_payload += rec.last_good.id.size() + rec.last_good.path.size() + rec.rescue_build.size() + rec.rescue_reason.size()
+                 + rec.probation.candidate.id.size() + rec.probation.candidate.path.size() + rec.probation.previous_last_good.size();
     for (const auto& g : rec.good_ring) {
         if (bad_str({g.id}, true) || bad_str({g.path}) || is_shunned(rec, g.id)) {
             return refuse(Code::invalid, "record: invalid or shunned good_ring entry");
@@ -527,7 +537,7 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
     if (plen == 0 || plen != bytes.size() - kHdr) return refuse(Code::invalid, "decode_record: truncated or trailing payload bytes; restore backup");
     wire::TableRefuseReason why = wire::ok; const std::int64_t plen64 = static_cast<std::int64_t>(plen);
     const std::int64_t need = wire::CoreRecordLoadMeasure(p + kHdr, plen64, nullptr, &why);
-    if (need < 0) {
+    if (need <= 0 || static_cast<std::uint64_t>(need) > std::numeric_limits<std::size_t>::max()) {
         return refuse(Code::invalid, why == wire::integrity_mismatch ? "decode_record: payload checksum mismatch; restore backup"
                                    : why == wire::unknown_form ? "decode_record: unsupported schema form; upgrade core"
                                                                : "decode_record: malformed payload; restore backup");
@@ -568,7 +578,7 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
     std::uint64_t have = 0, room = 0;
     const bool present = platform::file_size(root + "/ballast", have).ok();
     if (opts.ballast_bytes > 0 && (!present || have < opts.ballast_bytes) && platform::free_space(root, room).ok() &&
-        room >= 2 * opts.ballast_bytes) {
+        opts.ballast_bytes <= room / 2) {
         (void)platform::preallocate_file(root + "/ballast", opts.ballast_bytes);
     }
     SlotData sa = read_slot(root + "/record.slot.a"), sb = read_slot(root + "/record.slot.b");
@@ -717,7 +727,7 @@ Status parse_config(const std::string& text, const std::string& source, Config& 
         std::string_view line(text.data() + pos, (end == std::string_view::npos ? text.size() : end) - pos);
         pos = (end == std::string::npos) ? text.size() : end + 1;
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        for (unsigned char c : line) if (c == '\0' || (c < 0x20 && c != '\t') || c == 0x7f) return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": control byte not allowed");
+        for (char ch : line) { const auto c = static_cast<unsigned char>(ch); if (c == '\0' || (c < 0x20 && c != '\t') || c == 0x7f) return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": control byte not allowed"); }
         if ((line = trim_ws(line)).empty() || line[0] == '#') continue;
         const std::size_t sep = line.find_first_of(" \t");
         if (sep == std::string_view::npos) return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": key missing value");
