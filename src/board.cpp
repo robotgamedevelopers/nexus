@@ -172,12 +172,47 @@ private:
 // ---------------------------------------------------------------------------------------------------------------------
 // The window's thread
 
+#if NEXUS_PRAX_IS_UPSTREAM
+namespace {
+
+std::string readAppLanguages(PrApp* app) {
+    if (app == nullptr) return {};
+    PrTextBuffer platform = {};
+    prAppLanguages(app, &platform);
+    PrTextBuffer languages = {};
+    prLocaleIdListCanonicalize(prTextBufferView(&platform), &languages);
+    std::string out(languages.data != nullptr ? languages.data : "", languages.size);
+    prTextBufferReset(&languages);
+    prTextBufferReset(&platform);
+    return out;
+}
+
+PrTimeZone readAppTimeZone(PrApp* app) {
+    if (app == nullptr) return PrTimeZone(PrTimeZone_UTC);
+    PrTextBuffer zoneName = {};
+    prAppTimeZone(app, &zoneName);
+    const PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&zoneName), nullptr);
+    prTextBufferReset(&zoneName);
+    return zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC);
+}
+
+}  // namespace
+#endif
+
 PraxBoard::PraxBoard(const Desc& desc) : desc_(desc), kit_(desc.kit), app_(desc.app) {
     extent_ = desc.initialExtent;
     prewarming_ = extent_.x > 0 && extent_.y > 0;
     posted_ = extent_.x > 0 && extent_.y > 0 ? 1 : 0;
     const ZoneNames zones = localZoneNames();
     prelude_ = sprintPrelude(zones.standard, zones.daylight);
+#if NEXUS_PRAX_IS_UPSTREAM
+    // Read platform languages and timezone on the app thread before starting the page thread
+    // (AppKit calls [NSTimeZone resetSystemTimeZone] on macOS and requires the app thread).
+    if (app_ != nullptr) {
+        languages_ = readAppLanguages(app_);
+        timeZone_ = readAppTimeZone(app_);
+    }
+#endif
     thread_ = std::thread([this] { run(); });
 }
 
@@ -442,6 +477,23 @@ void PraxBoard::reload() {
     post(Message{Message::Kind::Reload, {}, {}, {}});
 }
 
+void PraxBoard::refreshLanguages() {
+#if NEXUS_PRAX_IS_UPSTREAM
+    if (app_ == nullptr) return;
+    Message m{Message::Kind::Languages, {}, readAppLanguages(app_), {}};
+    post(std::move(m));
+#endif
+}
+
+void PraxBoard::refreshTimeZone() {
+#if NEXUS_PRAX_IS_UPSTREAM
+    if (app_ == nullptr) return;
+    Message m{Message::Kind::TimeZone, {}, {}, {}};
+    m.zone = readAppTimeZone(app_);
+    post(std::move(m));
+#endif
+}
+
 bool PraxBoard::event(const PrAppEvent& e) {
     if (!shown_ || showing_ == nullptr) {
         return false;
@@ -620,6 +672,22 @@ void PraxBoard::step(std::vector<Message>& inbox) {
                 break;
             case Message::Kind::Hidden:
                 endScroll();
+                break;
+            case Message::Kind::Languages:
+#if NEXUS_PRAX_IS_UPSTREAM
+                languages_ = std::move(m.text);
+                if (engine_ != nullptr && !languages_.empty())
+                    prHtmlJsEngineSetLanguages(engine_, sv(languages_));
+                if (page_ != nullptr && !languages_.empty())
+                    prHtmlPageSetLanguages(page_, sv(languages_));
+#endif
+                break;
+            case Message::Kind::TimeZone:
+#if NEXUS_PRAX_IS_UPSTREAM
+                timeZone_ = m.zone;
+                if (engine_ != nullptr)
+                    prHtmlJsEngineSetTimeZone(engine_, timeZone_);
+#endif
                 break;
             case Message::Kind::WindowKey:
                 if (scroller_.held()) {
@@ -816,21 +884,10 @@ void PraxBoard::openPage() {
     PrHtmlJsEngineDesc engine{.context = this, .realmOpened = realmOpened, .report = nullptr,
         .console = nullptr, .wait = nullptr};
     engine_ = prHtmlJsEngineCreate(&engine);
-    if (engine_ != nullptr && app_ != nullptr) {
-        PrTextBuffer platform = {};
-        prAppLanguages(app_, &platform);
-        PrTextBuffer languages = {};
-        prLocaleIdListCanonicalize(prTextBufferView(&platform), &languages);
-        if (languages.size > 0)
-            prHtmlJsEngineSetLanguages(engine_, prTextBufferView(&languages));
-        prTextBufferReset(&languages);
-        prTextBufferReset(&platform);
-
-        PrTextBuffer zoneName = {};
-        prAppTimeZone(app_, &zoneName);
-        const PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&zoneName), nullptr);
-        prTextBufferReset(&zoneName);
-        prHtmlJsEngineSetTimeZone(engine_, zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC));
+    if (engine_ != nullptr) {
+        if (!languages_.empty())
+            prHtmlJsEngineSetLanguages(engine_, sv(languages_));
+        prHtmlJsEngineSetTimeZone(engine_, timeZone_);
     }
 #else
     // The board draws its charts with SVG made by createElementNS, and reads URLs.
@@ -861,6 +918,10 @@ void PraxBoard::openPage() {
     PrHtmlHost scripted = prJsHtmlEngineHost(engine_, &host, PrJsHtmlScripting_Enabled);
 #endif
     page_ = prHtmlPageCreate(&scripted);
+#if NEXUS_PRAX_IS_UPSTREAM
+    if (page_ != nullptr && !languages_.empty())
+        prHtmlPageSetLanguages(page_, sv(languages_));
+#endif
     // The compositor's frame records the page's canvas fill (the board's own --bg), so the page is opaque over the
     // window's see-through background (the owner 2026-11-10: a see-through page is hard to read). It runs the page's
     // composited animations on the page's clock, as the page's own times are.

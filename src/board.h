@@ -62,6 +62,8 @@
 #include "prax_compat.h"
 #if NEXUS_PRAX_IS_UPSTREAM
 #include "pr/html_js.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 #else
 #include "pr/html_quickjs.h"
 #endif
@@ -129,6 +131,10 @@ public:
     // Loads the board again if the page shows another document, or is on its way to one.
     void home() override;
     void reload() override;
+    // App-thread refresh hooks for PrAppEventKind_LocaleChanged and PrAppEventKind_TimeZoneChanged:
+    // read platform locale/timezone on the app thread (AppKit requires main thread) and post to page thread.
+    void refreshLanguages();
+    void refreshTimeZone();
     void prepare(PrVec2 extent) override;
     void cancelPreparation() override;
     bool prepared() override;
@@ -168,11 +174,14 @@ public:
 private:
     // What the window's thread hands the page's thread.
     struct Message {
-        enum class Kind { Event, WindowKey, Hidden, Home, Reload, Prepare, Run } kind;
+        enum class Kind { Event, WindowKey, Hidden, Home, Reload, Prepare, Languages, TimeZone, Run } kind;
         PrAppEvent event{};                     // Event: placed in the page's CSS px; its text is in `text`
         std::string text;
         std::function<void(PrHtmlPage*)> run;  // Run
         double time = 0;                        // the window's frame when it was handed over, s
+#if NEXUS_PRAX_IS_UPSTREAM
+        PrTimeZone zone = PrTimeZone(PrTimeZone_UTC);  // TimeZone
+#endif
     };
     // What the page's thread hands back, as of its last step.
     struct Shown {
@@ -301,6 +310,10 @@ private:
     PrLayoutCompositor* compositor_ = nullptr;
     PrHtmlView* view_ = nullptr;
     std::string prelude_;
+#if NEXUS_PRAX_IS_UPSTREAM
+    std::string languages_;             // canonicalized BCP-47 list read on app thread
+    PrTimeZone timeZone_ = PrTimeZone(PrTimeZone_UTC);  // IANA zone read on app thread
+#endif
     std::string pageUrl_;               // the address, as handed over
     double frameTime_ = 0;              // the window's last frame, s
     PrAppDisplay pageDisplay_ = prAppDisplayDefault();
