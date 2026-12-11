@@ -11,15 +11,28 @@ DEFAULTS = {
     "job_keep_hours": 24,
 }
 
-FORBIDDEN_ROOTS = ["/.ssh", "/.nexus", "/.config", "/Library", "/Music", "/Documents", "/Pictures"]
+FORBIDDEN_ROOTS = [
+    "/.ssh", "/.aws", "/.gnupg", "/.nexus", "/.config",
+    "/library", "/music", "/documents", "/pictures", "/movies", "/desktop", "/downloads",
+]
 
 def _safe_root(path, home):
-    if not path or not path.startswith("/") or ":" in path:
+    if not path or type(path) != "string" or not path.startswith("/") or ":" in path:
         return False
-    if path in ["/", "/Users", "/home", home]:
+    for seg in path.split("/"):
+        if seg == "..":
+            return False
+    p = path.rstrip("/") if len(path) > 1 else path
+    h = home.rstrip("/") if len(home) > 1 else home
+    pl = p.lower()
+    hl = h.lower()
+    if pl in ["/", "/users", "/home", "/volumes", "/system", "/library", hl]:
+        return False
+    # Never allow an ancestor of home
+    if hl and (hl == pl or hl.startswith(pl + "/")):
         return False
     for f in FORBIDDEN_ROOTS:
-        if path == home + f or path.startswith(home + f + "/"):
+        if hl and (pl == hl + f or pl.startswith(hl + f + "/")):
             return False
     return True
 
@@ -91,3 +104,26 @@ def test_housekeeping_policy():
         fail("pinned/nexus-keep paths must never be pruned")
     if "/Users/glenn/NexusWorkspaces/emma/.metadata_never_index" not in plan["mdworker_markers"]:
         fail("mdworker marker missing")
+
+    # Traversal (..), /Volumes, /System, /Library, and case-insensitive personal/credential dirs never pruned or indexed
+    adv_plan = plan_housekeeping({
+        "home": "/Users/glenn",
+        "free_percent": 5,
+        "free_gib": 10,
+        "work_roots": ["/Volumes", "/System", "/Library", "/Users/glenn/NexusWorkspaces/../.ssh", "/Users/glenn/.SSH", "/Users/glenn/DOCUMENTS"],
+        "candidates": [
+            {"path": "/Users/glenn/NexusWorkspaces/../.ssh/id_ed25519", "kind": "temp", "idle_hours": 100},
+            {"path": "/Users/glenn/DESKTOP/notes", "kind": "temp", "idle_hours": 100},
+            {"path": "/Users/glenn/.aws/credentials", "kind": "temp", "idle_hours": 100},
+            {"path": "/Volumes/nova/scratch", "kind": "build", "idle_hours": 100},
+        ],
+    })
+    if len(adv_plan["roots"]) != 0:
+        fail("adversarial roots escaped housekeeping floor: " + str(adv_plan["roots"]))
+    for bad_c in [
+        "/Users/glenn/NexusWorkspaces/../.ssh/id_ed25519",
+        "/Users/glenn/DESKTOP/notes",
+        "/Users/glenn/.aws/credentials",
+    ]:
+        if bad_c in adv_plan["prune"]:
+            fail("adversarial candidate must never be pruned: " + bad_c)
