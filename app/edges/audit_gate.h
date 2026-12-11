@@ -7,32 +7,9 @@
 //    cause; the intent record already stands for the action.
 #pragma once
 
-#include <string>
+#include "jobs/audit_gate.h"
 
-#include "jobs/jobs.h"
-
-namespace nexus::app::edges::audit_gate {
-
-using core::platform::Code;
-using core::platform::Status;
-
-// The refusal, unchanged when its audit record was written; otherwise with "; audit not written: <cause>" appended.
-inline Status refused(Status refusal, const Status& audit) {
-    if (!audit.ok()) refusal.what += "; audit not written: " + audit.what;
-    return refusal;
-}
-
-// The answer when an intent record was not written: the action was not done.
-inline Status not_done(const std::string& op, const Status& audit) {
-    return Status{audit.ok() ? Code::os : audit.code, audit.os_error,
-                  op + ": audit not written (" + audit.what + "); not done"};
-}
-
-// The answer when an action happened and its outcome record was not written.
-inline Status done_unrecorded(const std::string& op, const Status& audit) {
-    return Status{audit.ok() ? Code::os : audit.code, audit.os_error,
-                  op + ": done, but its outcome audit record was not written (" + audit.what +
-                      "); the intent record stands for it"};
-}
-
-}  // namespace nexus::app::edges::audit_gate
+namespace nexus::app::edges {
+// One set of rules for every audited action: the jobs layer's (app/jobs/audit_gate.h).
+namespace audit_gate = jobs::audit_gate;
+}  // namespace nexus::app::edges

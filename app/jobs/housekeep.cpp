@@ -728,6 +728,15 @@ bool remove_enabled(HkKind k, const HkSettings& s) {
 
 }  // namespace
 
+namespace {
+
+// A step that happened (or was only listed) and whose record was not written says so in its reason.
+void note_unrecorded(HkEntryResult& r, const Status& audit) {
+    if (!audit.ok()) r.reason += (r.reason.empty() ? "" : "; ") + std::string("audit not written: ") + audit.what;
+}
+
+}  // namespace
+
 Status Housekeeper::run(const HkSettings& settings, const std::string& reason, std::vector<HkEntryResult>& results) {
     results.clear();
     struct Candidate { std::string path; HkKind kind; bool under_temp; bool under_jobs; };
@@ -793,19 +802,28 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         }
         if (!remove_enabled(c.kind, settings)) {
             results.push_back({c.path, c.kind, "listed", reason, f.bytes});
-            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "listed", hk_kind_name(c.kind));
+            note_unrecorded(results.back(),
+                            audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "listed", hk_kind_name(c.kind)));
             continue;
         }
         if (settings.dry_run) {
             results.push_back({c.path, c.kind, "would remove", reason, f.bytes});
-            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "would remove", hk_kind_name(c.kind));
+            note_unrecorded(results.back(), audit_.record(AuditKind::housekeep_step, "housekeeper", c.path,
+                                                          "would remove", hk_kind_name(c.kind)));
+            continue;
+        }
+        // Fail closed: nothing is removed before the log holds the intent to remove it (audit_gate.h).
+        if (Status as = audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "intent", hk_kind_name(c.kind));
+            !as.ok()) {
+            results.push_back({c.path, c.kind, "kept", "audit not written: " + as.what, f.bytes});
             continue;
         }
         if (c.kind == HkKind::Leftover) {
             std::string why;
             const bool ok = fs_.erase(c.path, why);
             results.push_back({c.path, c.kind, ok ? "removed" : "failed", ok ? reason : why, f.bytes});
-            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", why);
+            note_unrecorded(results.back(),
+                            audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", why));
             continue;
         }
         const std::string aside = parent_of(c.path) + "/" + kAsidePrefix + std::to_string(now) + "-" +
@@ -813,12 +831,13 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         std::string why;
         if (!fs_.set_aside(c.path, aside, why)) {
             results.push_back({c.path, c.kind, "failed", why, f.bytes});
-            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "failed", why);
+            note_unrecorded(results.back(), audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "failed", why));
             continue;
         }
         const bool ok = fs_.erase(aside, why);
         results.push_back({c.path, c.kind, ok ? "removed" : "failed", ok ? reason : why, f.bytes});
-        (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", hk_kind_name(c.kind));
+        note_unrecorded(results.back(), audit_.record(AuditKind::housekeep_step, "housekeeper", c.path,
+                                                      ok ? "removed" : "failed", hk_kind_name(c.kind)));
     }
     return Status{};
 }
