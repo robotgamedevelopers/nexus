@@ -1252,15 +1252,21 @@ void every_command_answered_out_of_credits_and_signed_out() {
             const bool setting = command == "/model m1" || command == "/model m1 high";
             // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
             const bool goalStop = command == "/goal clear" || command == "/goal off";
-            // /name <words> and /name clear print nothing (Glenn, 2026-12-04: "i don't want to see shit like that."):
-            // the session menu's label is the answer. A bare /name is answered like /usage (Glenn, 2026-12-05).
+            // /name clear prints nothing: the session menu's label is the answer. /name <words> says "Renamed to
+            // <words>" once applied (Glenn, 2026-12-11: "Let's do: 'Renamed to <name>' for /name"), marked as an
+            // answer; it replaces 2026-12-04's "i don't want to see shit like that." for a new name. A bare /name is
+            // answered like /usage (Glenn, 2026-12-05).
             const bool naming = command.rfind("/name ", 0) == 0;
+            const bool renaming = command == "/name Physics";
             // A /compact that is taken prints nothing (AGENTS.md "The server writes nothing of its own into a
             // conversation"): its answer is the compacted context the next turn opens with. One refused (mid-turn)
             // still says why.
             const bool compacted = command == "/compact" && s->driver.summary;
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
-                naming ? s->info.name == (command == "/name clear" ? "" : "Physics") && s->transcript.size() == before :
+                renaming ? s->info.name == "Physics" && s->transcript.size() == before + 1 &&
+                    s->transcript.back()->kind == EntryKind::Notice && s->transcript.back()->answer &&
+                    s->transcript.back()->text == "Renamed to Physics" :
+                naming ? s->info.name.empty() && s->transcript.size() == before :
                 compacted ? s->transcript.size() == before :
                 goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
@@ -1268,7 +1274,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
                 s->transcript.back()->answer;
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
-            const bool carried = command == "/clear" || setting || goalStop || naming || compacted || (view && !view->entries.empty() && view->entries.back()->answer);
+            const bool carried = command == "/clear" || setting || goalStop || (naming && !renaming) || compacted || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
                 std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
@@ -1712,6 +1718,8 @@ void hub_model_limit_auto_switch() {
     CHECK(result->driver.exhaustedAccounts.empty());
     CHECK(!result->transcript.empty() && result->transcript.back()->kind == EntryKind::Notice &&
           result->transcript.back()->text == words);
+    // Its notice said the model, so the turn that goes on there says no "Switched to" again (settingsInEffect).
+    CHECK(result->driver.shownKnown && result->driver.shownModel == "opus" && result->driver.shownEffort == "medium");
     CHECK(r.configuredTo.size() == 1 && r.configuredTo[0].second.model == "opus");
     // The notification: no window views the session, so it is marked, with the switch's words.
     const AttentionMark mark = hub.attention().mark(1);
@@ -1755,11 +1763,70 @@ void hub_model_switch_ends_the_hold() {
     const auto* result = store.find(1);
     CHECK(result->info.model == "opus" && !result->driver.modelLimitPending);
     CHECK(result->driver.continuationPrompt == "continue my work" && result->driver.exhaustedAccounts.empty());
-    CHECK(result->transcript.size() == before + 1 && result->transcript.back()->text.starts_with("Switched to Opus"));
+    // Nothing at the pick: the work goes on on Opus, and its first progress says "Switched to <model>"
+    // (Supervisor::settingsInEffect; Glenn, 2026-12-11: "When we actually switch to a new model").
+    CHECK(result->transcript.size() == before);
     CHECK(!r.configuredTo.empty() && r.configuredTo.back().second.model == "opus");
-    // No hold: a /model prints nothing.
+    // No hold: a /model prints nothing at the pick either.
     CHECK(hub.apply(act(ActionKind::SetModel, 1, "sonnet"), &why));
-    CHECK(store.find(1)->info.model == "sonnet" && store.find(1)->transcript.size() == before + 1);
+    CHECK(store.find(1)->info.model == "sonnet" && store.find(1)->transcript.size() == before);
+}
+
+// The words of a setting now in effect (Hub::settingNotice, the server policy's "model_switched" and "effort_switched";
+// Glenn, 2026-12-11: "Switched to <model>", "Effort is now <effort>"): the model as the catalog names it, an alias by
+// what it resolves to ("opus" is "Opus 5.5"), the harness's default model and effort where the session has none; the
+// words are ui_text's. The bare words, one line, never escaped.
+void hub_setting_notice_words() {
+    class CatalogResponder : public RecordingResponder {
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"order":["default","fable","opus","gpt-5.5_codex"],"models":{"fable":["high","max"],"opus":["low","high"],)"
+                   R"("gpt-5.5_codex":[]},"resolved":{"fable":"claude-fable-5","opus":"claude-opus-5-5"},)"
+                   R"("default_efforts":{"fable":"high","opus":"medium"}})";
+        }
+    } responder;
+    MemoryStore store;
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "opus", "high"})}, {}, 0, nullptr));
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    CHECK(hub.settingNotice(1, false, "opus") == "Switched to Opus 5.5");
+    CHECK(hub.settingNotice(1, false, "claude-sonnet-5-5") == "Switched to Sonnet 5.5");
+    CHECK(hub.settingNotice(1, false, "") == "Switched to Fable 5");           // the harness's default: the first
+    CHECK(hub.settingNotice(1, false, "gpt-5.5_codex") == "Switched to gpt-5.5_codex");    // never escaped
+    CHECK(hub.settingNotice(1, true, "xhigh") == "Effort is now xhigh");
+    CHECK(hub.settingNotice(1, true, "") == "Effort is now medium");            // opus's default effort
+    CHECK(hub.settingNotice(2, false, "opus").empty());                         // no such session
+    // No catalog: the model as held, "default" with none.
+    RecordingResponder bare;
+    MemoryStore plain;
+    CHECK(plain.commit(1, {infoChange({"bo", "codex", "c", "", ""})}, {}, 0, nullptr));
+    Hub other(plain, Limits{}, &bare, [] { return std::string(); });
+    CHECK(other.settingNotice(1, false, "gpt-5.5") == "Switched to gpt-5.5");
+    CHECK(other.settingNotice(1, false, "") == "Switched to default");
+    CHECK(other.settingNotice(1, true, "") == "Effort is now default");
+}
+
+// /name <words> says "Renamed to <words>" in the same step as the name, once applied, as an answer (Glenn, 2026-12-11:
+// "Let's do: 'Renamed to <name>' for /name"); the same name again, /name clear and a refused /name say nothing. Mid-turn
+// it stands after the reply that grew before it, as every mid-turn notice (Hub::commitNoticeOrdered).
+void hub_name_says_renamed() {
+    MemoryStore store;
+    CHECK(store.commit(1, {infoChange({"ada", "claude", "one", "", ""})}, {}, 0, nullptr));
+    RecordingResponder r;
+    Hub hub(store, Limits{}, &r, [] { return std::string(); });
+    std::string why;
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/name inky"), &why));
+    const auto* s = store.find(1);
+    CHECK(s->info.name == "inky" && s->transcript.size() == 1 && s->transcript.back()->kind == EntryKind::Notice &&
+          s->transcript.back()->answer && s->transcript.back()->text == "Renamed to inky");
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/name inky"), &why));          // the same name: nothing
+    CHECK(store.find(1)->transcript.size() == 1);
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/name clear"), &why));         // cleared: nothing
+    CHECK(store.find(1)->info.name.empty() && store.find(1)->transcript.size() == 1);
+    // Mid-turn, with the AI's reply growing: the reply is sealed first, then the bubble.
+    CHECK(hub.setOpen(1, "half a reply"));
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/name stella"), &why));
+    s = store.find(1);
+    CHECK(s->transcript.size() == 3 && s->transcript[1]->kind == EntryKind::AI && s->transcript[1]->text == "half a reply" &&
+          s->transcript[2]->text == "Renamed to stella");
 }
 
 void hub_stop_reaches_the_responder_once() {
@@ -4716,6 +4783,8 @@ const Case kCases[] = {
     {"hub_model_limit_choice", hub_model_limit_choice},
     {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
     {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
+    {"hub_setting_notice_words", hub_setting_notice_words},
+    {"hub_name_says_renamed", hub_name_says_renamed},
     {"hub_stop_reaches_the_responder_once", hub_stop_reaches_the_responder_once},
     {"hub_stop_without_responder_changes_nothing", hub_stop_without_responder_changes_nothing},
     {"hub_queue_goes_to_the_responder", hub_queue_goes_to_the_responder},

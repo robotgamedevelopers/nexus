@@ -1230,6 +1230,19 @@ credits, signed out and mid-turn (`sync_unit` `every_command_answered_out_of_cre
 ### Conversation commands
 
 The stock server message handler implements `/model`, `/effort`, `/compact` and `/clear`.
+
+#### Setting bubbles
+
+A `/model` or `/effort` (the pickers too) writes nothing at the pick. Once a turn written under the new setting has
+progressed (its first text, tool line, child agents or ok end, with no error), the transcript gets "Switched to
+<model>" and "Effort is now <effort>", model first, for each field that differs from what it last said; a turn that
+failed first says nothing, nor does the same setting again or the first turn of a session (Glenn, 2026-12-11). The
+server words them through `app.notice` with kinds `model_switched` (fields `value`, the model as the session holds it,
+empty for the harness's default; `resolved`, `label`, `default_model` and `default_effort` from the harness's catalog)
+and `effort_switched` (the same, `value` the effort); `/name <words>` that names the session says `renamed` (field
+`name`). The stock handler words them from `ui_text` `model_switched`, `effort_switched` and `session_renamed`, a model
+as the catalog names it ("claude-opus-5-5" is "Opus 5.5"); an empty answer writes nothing. The window draws them in
+the informational bubble (docs/ui-configuration.md).
 The first two list choices or accept a value from the session's harness catalog. Switching
 models resets the effort to the new model's default. Clearing retains the AI, account
 and model settings. Compaction releases the provider session and starts the next turn with

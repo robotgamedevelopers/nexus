@@ -304,6 +304,14 @@ server's state is.
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
   The tag is `0xAE`, not the next free byte: `0xAA` is the open turn's mail, and `0xAC` and `0xAD` were left for
   other changes in flight at the same time (a session archived), so no byte ever has two meanings.
+- The model and effort the transcript last said the session runs on (`sync::DriverState::shownModel`, `shownEffort`;
+  AGENTS.md, a switch shown once in effect): tag `0xAF`, then the model (`str`) and the effort (`str`, each empty for the
+  harness's default); last in a SetDriver change, and last in a session's snapshot frame, after the archive's `0xAC`,
+  which a build from before it reads last. Written only once one is known. Absent: **none known**, as in every older
+  record, and the next turn's settings are taken silently (no bubble), which claims least. An older reader skips it as
+  any trailing extension; an older server that rewrites the store drops it, and the next turn after that says nothing.
+  The swap record does not carry it: the adopting image takes it from the store's state (`Drivers::adopt`). Not in
+  `schema/Nexus.schema`: `sync::kSchemaBuild` does not move.
 - The swap record's optional `written-persons` id list, after a session's written messages: those positively the
   person's (`Supervisor::Written::person`; stay stopped, Glenn 2026-12-09: only the person's own words given back by a
   stopped turn open the next turn while the AI is stopped). Written only when one is: a record without it reads in a

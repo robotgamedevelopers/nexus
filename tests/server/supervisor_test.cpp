@@ -1155,6 +1155,103 @@ void testSettings() {
     CHECK((written(o) == std::vector<ServerMessage>{Settings{"haiku", "low"}, Send{1, "w"}}));
 }
 
+// The setting bubbles (docs/policy.md "Setting bubbles"; Glenn, 2026-12-11: "When we actually switch to a new model,
+// can you show in blue with white bold text in a bubble", "And for effort level, the same"): a ModelShown or
+// EffortShown effect only once a turn written under a model or effort other than the one the transcript last said has
+// progressed, ahead of what the turn shows; never at the pick, never for a turn that failed before any progress, never
+// for the same setting again; model first when both changed. The first turn of a session says nothing (none known).
+std::vector<Effect> shownOf(const Output& o) {
+    std::vector<Effect> out;
+    for (const Effect& e : o.effects)
+        if (e.what == What::ModelShown || e.what == What::EffortShown) out.push_back(e);
+    return out;
+}
+
+void testSettingsShown() {
+    Supervisor s = make();
+    s.setOptions("opus", "high", kStart);
+    s.prompt("one", kStart);
+    s.message(Hello{1, "h"}, kStart + 1);
+    // The first turn: what it runs on is taken silently, and kept durably.
+    Output o = s.message(Text{1, "hello"}, kStart + 2);
+    CHECK(shownOf(o).empty() && o.durable);
+    CHECK(s.state().shownKnown && s.state().shownModel == "opus" && s.state().shownEffort == "high");
+    s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+
+    // Picked: nothing at the pick, nothing at the write; at the turn's first text, "sonnet", ahead of that text.
+    o = s.setOptions("sonnet", "high", kStart + 4);
+    CHECK(shownOf(o).empty());
+    o = s.prompt("two", kStart + 5);
+    CHECK((written(o) == std::vector<ServerMessage>{Settings{"sonnet", ""}, Send{2, "two"}}) && shownOf(o).empty());
+    o = s.message(Text{2, "on sonnet"}, kStart + 6);
+    CHECK(shownOf(o).size() == 1 && shownOf(o)[0].what == What::ModelShown && shownOf(o)[0].text == "sonnet" &&
+          shownOf(o)[0].turn == 2 && o.durable);
+    CHECK(s.state().shownModel == "sonnet" && s.state().shownEffort == "high");
+    o = s.message(Text{2, " more"}, kStart + 7);
+    CHECK(shownOf(o).empty());      // once a turn
+    o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 8);
+    CHECK(shownOf(o).empty());
+
+    // The same model again: nothing.
+    s.setOptions("sonnet", "high", kStart + 9);
+    s.prompt("three", kStart + 10);
+    o = s.message(Tool{3, "Read", "a.txt"}, kStart + 11);
+    CHECK(shownOf(o).empty());
+    s.message(Done{3, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 12);
+
+    // Picked and put back before any turn ran on it: nothing.
+    s.setOptions("haiku", "low", kStart + 13);
+    s.setOptions("sonnet", "high", kStart + 14);
+    s.prompt("four", kStart + 15);
+    o = s.message(Text{4, "x"}, kStart + 16);
+    CHECK(shownOf(o).empty());
+    s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 17);
+
+    // A turn that fails before any progress says nothing; the next turn that runs on it does, model then effort, and
+    // a tool line comes after the bubbles.
+    s.setOptions("haiku", "low", kStart + 18);
+    s.prompt("five", kStart + 19);
+    o = s.message(Error{"model refused", "", 5, ErrorCode::Other}, kStart + 20);
+    CHECK(shownOf(o).empty());
+    o = s.message(Done{5, Outcome::Error, std::nullopt, std::nullopt}, kStart + 21);
+    CHECK(shownOf(o).empty() && s.state().shownModel == "sonnet" && s.state().shownEffort == "high");
+    s.prompt("six", kStart + 22);
+    o = s.message(Tool{6, "Read", "b.txt"}, kStart + 23);
+    CHECK(shownOf(o).size() == 2 && shownOf(o)[0].what == What::ModelShown && shownOf(o)[0].text == "haiku" &&
+          shownOf(o)[1].what == What::EffortShown && shownOf(o)[1].text == "low");
+    CHECK(o.effects.size() == 3 && o.effects.back().what == What::Tool);
+
+    // Mid-turn: the open turn keeps what it was written with, so a pick says nothing until the next turn runs.
+    o = s.setOptions("opus", "low", kStart + 24);
+    CHECK(shownOf(o).empty());
+    o = s.message(Text{6, "still haiku"}, kStart + 25);
+    CHECK(shownOf(o).empty());
+    s.message(Done{6, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 26);
+    s.prompt("seven", kStart + 27);
+    // An ok end with nothing shown is progress too.
+    o = s.message(Done{7, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 28);
+    CHECK(shownOf(o).size() == 1 && shownOf(o)[0].what == What::ModelShown && shownOf(o)[0].text == "opus");
+
+    // Back to the harness's default effort: said as the empty effort (the server words it as the default).
+    s.setOptions("opus", "", kStart + 29);
+    s.exited("exited with status 0", kStart + 30);
+    s.prompt("eight", kStart + 31);
+    s.message(Hello{1, "h"}, kStart + 32);
+    o = s.message(Text{8, "x"}, kStart + 33);
+    CHECK(shownOf(o).size() == 1 && shownOf(o)[0].what == What::EffortShown && shownOf(o)[0].text.empty());
+
+    // What the transcript said is durable: a supervisor made again from the store's state (a restart) says a switch
+    // picked before it.
+    s.message(Done{8, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 34);
+    const sync::DriverState kept = s.state();
+    Supervisor again = make(kept);
+    again.setOptions("sonnet", "", kStart + 35);
+    again.prompt("nine", kStart + 36);
+    again.message(Hello{1, "h"}, kStart + 37);
+    o = again.message(Text{9, "x"}, kStart + 38);
+    CHECK(shownOf(o).size() == 1 && shownOf(o)[0].text == "sonnet");
+}
+
 // A driver runs under the account it was started with. A change ends an idle driver quietly at once, and a busy one
 // once its turn ends; the next starts under the new account. Ending it so is never a failed start.
 void testAccount() {
@@ -5317,6 +5414,7 @@ const Group kGroups[] = {
     {"blank_slate_clears_the_goal", testBlankSlateClearsTheGoal},
     {"person_prompt_while_stopped_with_goal_clear", testPersonPromptWhileStoppedWithGoalClear},
     {"settings", testSettings},
+    {"settings_shown", testSettingsShown},
     {"account", testAccount},
     {"place", testPlace},
     {"limit", testLimit},

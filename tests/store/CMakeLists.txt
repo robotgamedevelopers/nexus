@@ -47,7 +47,7 @@ add_custom_target(store_checks DEPENDS store_test durable_test journal_walk stor
 add_dependencies(model_checks store_checks)
 
 foreach(group codec memfs journal journal_crash store ids store_crash driver migrate dequeue formats entry_time instance closed names archived clean ended_work lock
-              start_order turn_mail)
+              start_order turn_mail shown_settings)
     add_test(NAME store_unit_${group} COMMAND store_test ${group})
     set_tests_properties(store_unit_${group} PROPERTIES LABELS unit TIMEOUT 60)
 endforeach()

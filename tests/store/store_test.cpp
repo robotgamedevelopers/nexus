@@ -1961,6 +1961,52 @@ void test_turn_mail() {
     }
 }
 
+// The settings the transcript last said (Driver::shown_*, the trailing tag 0xAF; sync::DriverState::shownKnown): kept
+// in a SetDriver record and in a snapshot (after the archive's tag, with an archived session too), through a crash; a
+// record without it reads none known.
+void test_shown_settings() {
+    for (const bool compact : {false, true}) {
+        StoreOptions options;
+        if (compact) options.compact_bytes = 1;
+        MemFs fs;
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            CHECK_OK(o.s->commit(1, made("ada")));
+            CHECK(!o.s->session(1)->driver.shown_known);
+            Change d = setDriver(3, 0, "s-1", {});
+            d.driver.shown_known = true;
+            d.driver.shown_model = "opus";
+            d.driver.shown_effort = "";     // the harness's default, known
+            d.driver.ended_work = {"zsh (pid 102): unknown"};
+            CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
+            CHECK_OK(o.s->commit(2, made("bo")));
+            Change e = setDriver(2, 0, "s-2", {});
+            e.driver.shown_known = true;
+            e.driver.shown_model = "sonnet";
+            e.driver.shown_effort = "high";
+            Change archived = info("bo");
+            archived.info.closed = true;
+            archived.info.archived = true;
+            archived.info.archived_ms = 77;
+            CHECK_OK(o.s->commit(2, std::vector<Change>{e, archived}));
+        }
+        fs.crash(fs.plan_all(false));
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            const auto& d = o.s->session(1)->driver;
+            CHECK(d.shown_known && d.shown_model == "opus" && d.shown_effort.empty() &&
+                  d.ended_work == std::vector<std::string>{"zsh (pid 102): unknown"});
+            const auto& b = *o.s->session(2);
+            CHECK(b.driver.shown_known && b.driver.shown_model == "sonnet" && b.driver.shown_effort == "high" &&
+                  b.info.archived && b.info.archived_ms == 77);
+            CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(3, 0, "s-1", {})}));
+            CHECK(!o.s->session(1)->driver.shown_known && o.s->session(1)->driver.shown_model.empty());
+        }
+    }
+}
+
 // A closed session (Info::closed, the trailing tag 0xA5): its SetInfo record is main's record with the tag after every
 // other, at the frame's end, so a reader from before skips it (and reads the session open) as it skips what any later
 // frame adds; neither format's number nor its reader byte changes. A frame without it reads open. The closed session is
@@ -2551,6 +2597,7 @@ const Group kGroups[] = {
     {"instance", test_instance},
     {"closed", test_closed},
     {"turn_mail", test_turn_mail},
+    {"shown_settings", test_shown_settings},
     {"names", test_names},
     {"archived", test_archived},
     {"clean", test_clean},

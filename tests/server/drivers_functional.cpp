@@ -1604,6 +1604,9 @@ void fableChoice(Server& s, const std::string& dir, const std::string& fake, boo
     const auto transcript = s.transcript();
     CHECK(std::count(transcript.begin(), transcript.end(), "P finish both sections") == 1);
     CHECK(std::count(transcript.begin(), transcript.end(), "F Second section done.") == 1);
+    // Its own notice said the model: the continuation on Opus says no "Switched to" again (settingsInEffect).
+    CHECK(std::count_if(transcript.begin(), transcript.end(), [](const std::string& line) {
+        return line.starts_with("N Switched to"); }) == 1);
 }
 
 // Out of Fable on Claude (Glenn, 2026-12-02: "seeing as in this session YOU ARE THE SAME ACCOUNT", "If you are out of
@@ -1662,6 +1665,11 @@ void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool 
     CHECK(s.store.find(kAda)->info.model == "sonnet" && s.sup().model() == "sonnet");
     const auto after = s.transcript();
     CHECK(std::count(after.begin(), after.end(), "F Third.") == 1);
+    // Said once in effect, ahead of the reply on it (Glenn, 2026-12-11: "When we actually switch to a new model"), never
+    // at the pick.
+    const auto said = std::find_if(after.begin(), after.end(), [](const std::string& line) {
+        return line.starts_with("N Switched to ") && has(line, "onnet"); });
+    CHECK(said != after.end() && std::find(said, after.end(), "F Third.") != after.end());
 }
 
 // The usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."), end to end per

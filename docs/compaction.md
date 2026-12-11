@@ -20,9 +20,10 @@ compacting as a green bubble?", "bold white text", "a new color -- not used yet.
 - **"Compacting…" never outlives its turn, its driver, its harness process or the server.** If any of them ends before
   the harness says the compaction ended, the bubble goes, nothing is stored, and the server log says why.
 
-The colours are the switch bubble's, the AI's light blue (Glenn, 2026-12-04: "it's \"the ai\""): `#1479b0` for the fill
-(white on it is 4.8:1, past WCAG AA) and `#5cb4ef` for the thin outline. It shares the AI's colour on purpose; orange is
-the human's. The colours and both lines of words are policy:
+The colours are every informational notice's, the AI's light blue (Glenn, 2026-12-04: "it's \"the ai\""; 2026-12-11:
+"All these notices, blue background. White bold text, OK?"): `#1479b0` for the fill (white on it is 4.8:1, past WCAG
+AA) and `#5cb4ef` for the thin outline. It shares the AI's colour on purpose; orange is the human's. The colours are
+policy as `ui_colors` `info_fill`, `info_outline` and `info_ink`, and both lines of words as
 `transcript_style.compaction` (docs/policy.md).
 
 It needs nothing beyond a plain install: no nova tools, no bus, and an AI with no name of its own gets it the same way.

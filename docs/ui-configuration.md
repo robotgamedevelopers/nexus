@@ -110,6 +110,16 @@ bubbles retain independently configurable fills. An ordinary window remains opaq
 
 App information is a compact left-aligned Markdown bubble with white text. Routine account/sign-in chatter is hidden
 by `transcript_style.hidden_notice_fragments`, without removing durable history. Actionable failures remain visible.
+
+Informational notices (Glenn, 2026-12-11: "All these notices, blue background. White bold text, OK?") are one blue
+bubble in the same place and shape, `ui_colors` `info_fill`, `info_outline` and `info_ink`, a one-line notice in bold
+and the usage card's rows bold: the account switch, a compaction, "Switched to <model>" and "Effort is now <effort>"
+(said once the switch is in effect, AGENTS.md), "Renamed to <name>", the usage card, `/info`'s card and a bare
+`/name`'s answer. Which notices is `transcript_style.info_notices`, a list of at most 32 prefixes (shipped:
+`["**Usage**\n", "**Session info**", "**Name**\n", "Stopped.", "Signed in to ", "Signed out of "]`), to which
+`client/window.star` adds the words of `ui_text` `model_switched`, `effort_switched` and `session_renamed` up to their
+first field, so a fork that rewords them keeps their bubble. The server words those three notices from the same
+`ui_text` keys (`server/conversation.star`, notice kinds `model_switched`, `effort_switched`, `renamed`).
 `transcript_style.hidden_tool_prefixes` (`["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"]`,
 at most 32) leaves out every tool line starting with one of them: sub-agent and bus traffic, which shows as its replies.
 File tools use `#aa79dd`, with almost the same OKLCH lightness as shell orange `#dc7334` (approximately 0.666).
@@ -378,7 +388,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `find_match` | `"#5c4a12"` (the background of each find-bar match) |
 | `find_current` | `"#c77a1a"` (the background of the current match) |
 | `credits_fill` / `credits_outline` / `credits_ink` | `"#831a18"` / `"#ea3d38"` / `"#ffffff"` (the out-of-credits bubble) |
-| `switch_fill` / `switch_outline` / `switch_ink` | `"#1479b0"` / `"#5cb4ef"` / `"#ffffff"` (the account-switch bubble) |
+| `info_fill` / `info_outline` / `info_ink` | `"#1479b0"` / `"#5cb4ef"` / `"#ffffff"` (every informational notice's blue bubble: the account switch, a compaction, a model or effort switch in effect, a rename, the usage card, `/info`; below, "Informational notices"). `switch_fill`, `switch_outline` and `switch_ink`, the account switch's own before 2026-12-11, are read and no longer used |
 | `table_highlight_ink` | `"#0c0f13"` (the words of a highlighted table cell, on its working-blue chip) |
 
 ## ui_keys
@@ -516,6 +526,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_another` | `"Sign in to another account…"` |
 | `hide_mode_item` | `"Hide mode"`: the account menu's row that toggles hide mode, as Command-H does, checked while it is on |
 | `model_item` | `"Model: {model}"`: the account menu's row that opens the model picker, as Command-M does |
+| `model_switched` | `"Switched to {model}"`: the bubble once a model switch is in effect, `{model}` as the catalog names it ("Opus 5.5"); worded by the server policy, its words before `{` mark the bubble in the window |
+| `effort_switched` | `"Effort is now {effort}"`: the same for an effort |
+| `session_renamed` | `"Renamed to {name}"`: the bubble once `/name <words>` has named the session |
 | `model_item_unknown` | `"Model"`: that row while the session's model is not known |
 | `effort_item` | `"Effort: {effort}"`: the account menu's row that opens the effort picker, as Command-E does |
 | `effort_item_unknown` | `"Effort"`: that row while the session's effort is not known |

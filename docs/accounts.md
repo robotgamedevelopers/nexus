@@ -300,8 +300,8 @@ email is configured (Glenn, 2026-11-30: "If you auto switch to another account, 
 white text", "Switched to <account email>"). It shows in hide mode too; it is an event, one per switch, while the red
 "Out of credits" bubble is a status display at the transcript's foot that goes when the account changes. The stored
 notice keeps its full text, `Switched to <email> (<label>)`, and a fork that sets `hidden_notice_fragments` or draws
-notices its own way still can; its colours are `ui_colors` `switch_fill`, `switch_outline` and `switch_ink` in
-`policy/rules/config.json`.
+notices its own way still can; its colours are every informational notice's, `ui_colors` `info_fill`, `info_outline` and `info_ink` in
+`policy/rules/config.json` (docs/ui-configuration.md, "Informational notices").
 When the account has no configured email, the bubble shows its short name.
 
 ### Credits at a switch

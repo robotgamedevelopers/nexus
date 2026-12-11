@@ -1785,6 +1785,91 @@ void switchNoticeBubble() {
     }
 }
 
+// Every informational notice in one style (Glenn, 2026-12-11: "When we actually switch to a new model, can you show in
+// blue with white bold text in a bubble 'Switch to <model>'", "And for effort level, the same 'Effort is now
+// <effort>'", "Let's do: 'Renamed to <name>' for /name", "do the 'Usage %d used' in blue with white text bold", "All
+// these notices, blue background. White bold text, OK?"): in the shipped profile a notice that starts with a setting's
+// ui_text words ("Switched to ", "Effort is now ", "Renamed to ") or one of transcript_style.info_notices (/usage's
+// card, /info, a bare /name's answer, "Stopped.", sign-in lines) is drawn in the blue bubble (ui_colors info_fill), its
+// line bold white (info_ink), on a notice's left edge; the usage card's rows bold; any other notice stays the plain
+// caption bubble. The colours and the prefixes are policy: a layer's info_fill and a reworded model_switched follow.
+// Plant: InfoBubble's colours fixed in code, the prefixes not derived from ui_text, or the card's rows at the body
+// weight, and this fails.
+void infoNoticeBubbles() {
+    Harness h;
+    auto host = std::make_shared<policy::Host>("client");
+    h.view.application = host;
+    h.frame();
+    h.frame();
+    const auto& prefixes = h.look.transcriptStyle.infoNotices;
+    for (const char* want : {"Switched to ", "Effort is now ", "Renamed to ", "**Usage**\n", "**Session info**", "**Name**\n"})
+        CHECK(std::find(prefixes.begin(), prefixes.end(), want) != prefixes.end());
+    CHECK(h.look.colors.info_fill == 0x1479b0 && h.look.colors.info_outline == 0x5cb4ef && h.look.colors.info_ink == 0xffffff);
+    hideModeTranscript(h.model, 0);
+    h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});      // an ordinary notice
+    const std::vector<std::string> lines{"Switched to Opus 5.5", "Effort is now high", "Renamed to inky", "Stopped."};
+    for (const auto& line : lines) h.model.append(0, Entry{EntryKind::Notice, line});
+    h.model.append(0, Entry{EntryKind::Notice, "**Usage**\nUsage 37% used"});
+    h.model.append(0, Entry{EntryKind::Notice, "**Name**\ninky"});
+    const auto bold = [&](const std::string& text) {
+        const auto label = prLayoutNodeParent(h.tree, h.findText(h.window(), text));
+        const auto record = prLayoutStyleRecord(h.tree, prLayoutNodeStyle(h.tree, label));
+        return prTextFontStyle(prLayoutFontStyleRecord(h.tree, record.groups[PrLayoutGroup_Font]).font).weight >= 600;
+    };
+    for (const bool hide : {true, false}) {
+        h.view.hideMode = hide;
+        for (int i = 0; i < 3; ++i) h.frame();
+        const PrRect plain = h.bounds(h.findText(h.window(), "Usage limit reached."));
+        checkTextPaint(h, "Usage limit reached.", h.look.transcriptStyle.noticeInk, h.look.transcriptStyle.fill);
+        CHECK(!bold("Usage limit reached."));
+        for (const auto& line : lines) {
+            checkTextPaint(h, line, 0xffffff, 0x1479b0);
+            CHECK(bold(line));
+            CHECK(near(h.bounds(h.findText(h.window(), line)).left, plain.left));
+        }
+        // The locked usage card: its words and rows as ever (no title), in the blue bubble, the rows bold.
+        CHECK(h.findText(h.window(), "Usage") != kPrLayoutNodeNone && h.findText(h.window(), "37% used") != kPrLayoutNodeNone);
+        checkTextPaint(h, "37% used", 0xffffff, 0x1479b0);
+        CHECK(bold("37% used") && bold("Usage"));
+        checkTextPaint(h, "inky", 0xffffff, 0x1479b0);
+    }
+    // The policy's colours and words: a person's layer sets the fill and rewords the model switch.
+    std::string why;
+    CHECK(host->adoptLayer("./input-test.bundle.json", R"({"version":1,"settings":{"ui_colors":{"info_fill":"#102030"},)"
+        R"("ui_text":{"model_switched":"Now on {model}"}}})", why) != 0 && why.empty());
+    h.model.append(0, Entry{EntryKind::Notice, "Now on Sonnet 5.5"});
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(h.look.colors.info_fill == 0x102030);
+    checkTextPaint(h, "Now on Sonnet 5.5", 0xffffff, 0x102030);
+    checkTextPaint(h, "Effort is now high", 0xffffff, 0x102030);
+    CHECK(bold("Now on Sonnet 5.5"));
+}
+
+// `nexus_input_tests --info-shot FILE`: the informational notices of infoNoticeBubbles in the shipped profile, drawn
+// at 2x as the window draws them (offscreen.h), to look at: an ordinary notice, then the blue bubbles.
+int infoShot(const char* path) {
+    Harness h;
+    h.extent = h.view.extent = {1000, 1100};
+    h.view.application = std::make_shared<policy::Host>("client");
+    h.frame();
+    h.model.append(0, Entry{EntryKind::Person, "/model opus"});
+    h.model.append(0, Entry{EntryKind::Notice, "Usage limit reached."});
+    h.model.append(0, Entry{EntryKind::Person, "carry on"});
+    for (const char* line : {"Switched to Opus 5.5", "Effort is now high"})
+        h.model.append(0, Entry{EntryKind::Notice, line});
+    h.model.append(0, Entry{EntryKind::AI, "Carrying on, on Opus now."});
+    h.model.append(0, Entry{EntryKind::Notice, "Renamed to inky"});
+    h.model.append(0, Entry{EntryKind::Notice, "**Usage**\nWeekly 37% used\nFable 12% used"});
+    h.model.append(0, Entry{EntryKind::Notice, "**Name**\ninky"});
+    h.model.append(0, Entry{EntryKind::Notice, "**Session info**\n\n- **AI:** alex\n- **Harness:** Claude\n"
+        "- **Model:** `opus` → `claude-opus-5-5`\n- **Effort:** high\n\n**Working directories**\n\n- `/work/alex`"});
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 // A run of account switches with nothing shown between them is one bubble, the latest (Glenn, 2026-12-01, of ten
 // "Switched to ..." bubbles stacked from going back and forth: "can you make them just a status notification that
 // replaces the previous one, not stacking like this?"). A switch the person then works after stays in the history
@@ -6195,7 +6280,7 @@ void compactionBubble() {
         checkTextPaint(h, "Compacting…", 0xffffff, 0x1479b0);
         CHECK(prTextFontStyle(prLayoutFontStyleRecord(h.tree, prLayoutStyleRecord(h.tree,
             prLayoutNodeStyle(h.tree, prLayoutNodeParent(h.tree, running))).groups[PrLayoutGroup_Font]).font).weight >= 600);
-        CHECK(h.look.transcriptStyle.compaction.fill == 0x1479b0 && h.look.transcriptStyle.compaction.outline == 0x5cb4ef);
+        CHECK(h.look.colors.info_fill == 0x1479b0 && h.look.colors.info_outline == 0x5cb4ef);
         // It ends: the server's entry, and the bubble reads "Compacted" in the same place.
         Entry done{EntryKind::Notice, "Context compacted."};
         done.compaction = true;
@@ -6362,23 +6447,29 @@ void nothingDrawsUnderTheScanner() {
     }
 }
 
-// transcript_style.compaction is read from the profile: its colours (oklch or #rrggbb) and its two lines of words; a
-// field left out keeps the default, and a malformed one is refused with the reason.
+// transcript_style.compaction is read from the profile: its words; a field left out keeps the default, and a malformed
+// one is refused with the reason. Its colours are every informational notice's (ui_colors info_fill, info_outline,
+// info_ink; Glenn, 2026-12-11): "fill", "outline" and "ink" here are still read and checked, and no longer used.
 void compactionStyleIsPolicy() {
     TranscriptStyle style;
     std::string why;
     CHECK(readTranscriptStyleJson(R"({"compaction": {"fill": "#102030", "running": "Squeezing…"}})", style, why));
-    CHECK(style.compaction.fill == 0x102030 && style.compaction.outline == 0x5cb4ef);
     CHECK(style.compaction.running == "Squeezing…" && style.compaction.done == "Compacted");
-    CHECK(readTranscriptStyleJson(R"j({"compaction": {"outline": "oklch(0.72 0.15 150)"}})j", style, why));
-    CHECK(style.compaction.outline == 0x53be70);
-    CHECK(readTranscriptStyleJson(R"j({"compaction": {"ink": "oklch(1 0 0)"}})j", style, why) && style.compaction.ink == 0xffffff);
-    CHECK(readTranscriptStyleJson(R"({"compaction": {"ink": "#eeeeee"}})", style, why) && style.compaction.ink == 0xeeeeee);
+    CHECK(readTranscriptStyleJson(R"j({"compaction": {"outline": "oklch(0.72 0.15 150)", "ink": "#eeeeee"}})j", style, why));
     for (const char* bad : {R"({"compaction": []})", R"({"compaction": {"fill": "green"}})",
                             R"({"compaction": {"done": ""}})", R"({"compaction": {"running": "a\nb"}})",
                             R"({"compaction": {"done": 1}})", R"({"compaction": {"colour": "#000000"}})"}) {
         why.clear();
         CHECK(!readTranscriptStyleJson(bad, style, why) && why.find("compaction") != std::string::npos);
+    }
+    // info_notices: a list of nonempty strings.
+    CHECK(readTranscriptStyleJson(R"({"info_notices": ["Stopped.", "**Usage**\n"]})", style, why));
+    CHECK((style.infoNotices == std::vector<std::string>{"Stopped.", "**Usage**\n"}) && style.infoNotice("Stopped.") &&
+          !style.infoNotice("Usage limit reached."));
+    for (const char* bad : {R"({"info_notices": "Stopped."})", R"({"info_notices": [""]})", R"({"info_notices": [1]})"}) {
+        why.clear();
+        TranscriptStyle fresh;
+        CHECK(!readTranscriptStyleJson(bad, fresh, why) && why.find("info_notices") != std::string::npos);
     }
 }
 // The cause of "/info didn't work" (Glenn, 2026-11-30: "while i was stuck in out of credits, /info didn't work"): the
@@ -15061,6 +15152,7 @@ const InputCase kInputCases[] = {
     {"aPromptShownFirstIsBoldInItsFirstFrame", [] { aPromptShownFirstIsBoldInItsFirstFrame(); }},
     {"noModelUnderThePrompt", [] { noModelUnderThePrompt(); }},
     {"switchNoticeBubble", [] { switchNoticeBubble(); }},
+    {"infoNoticeBubbles", [] { infoNoticeBubbles(); }},
     {"switchRunIsOneBubble", [] { switchRunIsOneBubble(); }},
     {"compactionBubble", [] { compactionBubble(); }},
     {"compactionRunIsOneBubble", [] { compactionRunIsOneBubble(); }},
@@ -15276,6 +15368,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--attachments-once") { attachmentsNeverWaitAndLoadOnce(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 3 && std::string(argv[1]) == "--prompt-shot") return promptShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--info-shot") return infoShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--quote-gap-shot") return quoteGapShot(argv[2]);
     if (argc == 4 && std::string(argv[1]) == "--markdown-spacing-shot") return markdownSpacingShot(argv[2], argv[3]);
     if (argc == 2 && std::string(argv[1]) == "--markdown-spacing") {
