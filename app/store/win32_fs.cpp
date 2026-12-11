@@ -255,7 +255,7 @@ public:
     Status read_whole(const std::string& path, Bytes& out) override {
         out.clear();
         SECURITY_ATTRIBUTES sa = non_inheritable();
-        WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+        WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(read)", path);
         if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
@@ -278,7 +278,7 @@ public:
     Status write_new(const std::string& path, ByteSpan data) override {
         SECURITY_ATTRIBUTES sa = non_inheritable();
         if (Status rp = check_no_reparse_path(widen(path), path); !rp.is_ok()) return rp;
-        WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, 0, &sa, CREATE_ALWAYS,
+        WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(write)", path);
         if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
@@ -323,7 +323,7 @@ public:
         out.reset();
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_READ | GENERIC_WRITE,
-                                  FILE_SHARE_READ, &sa, OPEN_ALWAYS,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(append)", path);
         if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
@@ -336,7 +336,7 @@ public:
 
     Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
         SECURITY_ATTRIBUTES sa = non_inheritable();
-        WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, 0, &sa, OPEN_EXISTING,
+        WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_EXISTING,
                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(truncate)", path);
         if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
