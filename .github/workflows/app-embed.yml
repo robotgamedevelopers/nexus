@@ -1,0 +1,116 @@
+# app/embed (libnexus, the embeddable AI library): fast multi-OS CI on fleet self-hosted runners, Linux and macOS
+# (Windows has no game-only mode yet, so no Windows leg). Runs no TLC model checks (models run in the nightly);
+# builds libnexus, its static test library and the example launcher with warnings as errors, and runs the unit tests
+# (outbox, MCP request path, exports) and the functional tests (real sockets on 127.0.0.1, fake harness processes,
+# dlopen of libnexus, the example launcher's self-test). No real CLI and no network.
+
+name: app-embed
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-embed-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            cc: gcc
+            cxx: g++
+          - name: linux-clang
+            cc: clang
+            cxx: clang++
+    name: app-embed (${{ matrix.name }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/common
+            app/drivers
+            app/embed
+            .github
+      - name: Build app/embed (${{ matrix.name }})
+        run: |
+          set -euo pipefail
+          v2env=$(bash .github/v2-build-env.sh "app-embed-${{ matrix.name }}")
+          eval "$v2env"
+          dir="$V2_BUILD"
+          cmake -S app/embed -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="${{ matrix.cc }}" -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DNEXUS_EMBED_MODELS=OFF
+          cmake --build "$dir" --parallel "$JOBS"
+          for made in libnexus.so nexus_fake_launcher; do
+            if [ -z "$(find "$dir" -maxdepth 2 -name "$made" -print -quit)" ]; then
+              echo "::error::app-embed (${{ matrix.name }}): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/embed tests
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  apple:
+    name: app-embed (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/common
+            app/drivers
+            app/embed
+            .github
+      - name: Build app/embed (macos)
+        run: |
+          set -euo pipefail
+          v2env=$(bash .github/v2-build-env.sh "app-embed-macos")
+          eval "$v2env"
+          dir="$V2_BUILD"
+          cmake -S app/embed -B "$dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DNEXUS_EMBED_MODELS=OFF
+          cmake --build "$dir" --parallel "$JOBS"
+          for made in libnexus.dylib nexus_fake_launcher; do
+            if [ -z "$(find "$dir" -maxdepth 2 -name "$made" -print -quit)" ]; then
+              echo "::error::app-embed (macos): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/embed tests
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  # Every leg by name: passed, failed, timed out (limit 4m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
+  app-embed-everywhere:
+    name: app-embed-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+    needs: [linux, apple]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-embed-everywhere 4m

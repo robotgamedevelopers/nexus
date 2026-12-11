@@ -27,6 +27,12 @@ if(APP_DRIVERS_TESTS)
     add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
     set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
 
+    add_executable(app_drivers_game_launch_test game_launch_test.cpp)
+    target_link_libraries(app_drivers_game_launch_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_game_launch_test PRIVATE ${app_drivers_test_warnings})
+    add_test(NAME app_drivers_game_launch_unit COMMAND app_drivers_game_launch_test)
+    set_tests_properties(app_drivers_game_launch_unit PROPERTIES LABELS unit TIMEOUT 60)
+
     add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
     set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)
 endif()

@@ -61,6 +61,8 @@ add_library(nexus_app_drivers STATIC
     credits.cpp
     harness_update.h
     harness_update.cpp
+    game_launch.h
+    game_launch.cpp
     process.h
     process_mock.cpp
     ${drivers_os_process}
