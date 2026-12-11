@@ -1260,22 +1260,20 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.driver().waiting == std::vector<std::string>{"/model literal"});
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "human queued")));
     CHECK(!receive("101-0", "later") && !s.hub->hasBusReceipt("ada", "101-0"));
-    // The person's stop drops their queue (Glenn, 2026-12-10: "stop clears queued prompts"); bea's message waiting for
-    // the next turn is held, as is one sent now, until the person prompts ada; then they follow the person's prompt.
+    // The person's stop drops their queue (Glenn, 2026-12-10: "stop clears queued prompts") and bea's message waiting
+    // for the next turn too (the owner, 2026-12-11: "both should clear everything"); the person's prompt then goes
+    // alone, and a message bea sends after it goes as any.
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.store.find(kAda)->queue.empty());
     CHECK(s.serveUntil([&] { return atRest(s); }, 10));
-    CHECK(!receive("101-0", "later"));      // bea's first still waits, held: the bounded admission turns this away
+    CHECK(s.driver().waiting.empty());
     CHECK(readFile(sends) == "send 1:\n/clear\n");
     CHECK(s.hub->apply(s.action(sync::ActionKind::Send, "human prompt")));
-    CHECK(s.serveUntil([&] { return has(readFile(sends), "/model literal\n") && idle(s); }, 10));
-    CHECK(readFile(sends) == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\n");
+    CHECK(s.serveUntil([&] { return has(readFile(sends), "human prompt\n") && idle(s); }, 10));
     CHECK(receive("101-0", "later"));
     CHECK(s.serveUntil([&] { return has(readFile(sends), "later\n") && idle(s); }, 10));
-    // The person's prompt leads: it opens the turn, bea's held command follows in the next (#1272: "Their prompt goes
-    // first and the held messages and wakes come after it").
     const std::string observed = readFile(sends);
-    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\n/model literal\nsend 4:\nlater\n");
+    CHECK(observed == "send 1:\n/clear\nsend 2:\nhuman prompt\nsend 3:\nlater\n");
     CHECK(s.store.find(2)->driver.nextTurn == 1);
     for (const auto& e : primary->transcript)
         CHECK(e->kind != EntryKind::Person || e->text == "human prompt");
@@ -1285,7 +1283,7 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
     s.hub->reportSignedIn("a1", false);
     const auto afterClear = primary->transcript.size();
     CHECK(receive("100-0", "different replay body") && why.empty());
-    CHECK(primary->transcript.size() == afterClear && primary->driver.nextTurn == 5);
+    CHECK(primary->transcript.size() == afterClear && primary->driver.nextTurn == 4);
     CHECK(!s.hub->hasBusReceipt("bea", "100-0") && !s.hub->hasBusReceipt("ada:100-0", "101-0"));
 }
 

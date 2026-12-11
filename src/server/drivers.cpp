@@ -2340,8 +2340,16 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
             }
             if (o.friendNotesAt) hub_->friendNotesGiven(id, *o.friendNotesAt);
             // Other AIs' messages the blank slate dropped from a stopped turn: each sender told (Hub::dropMail).
-            for (const std::string& text : o.peerDropped)
-                hub_->dropMail(id, sync::busHeaderId(text), sync::Hub::senderOf(text), "stopped or restarted");
+            for (const std::string& text : o.peerDropped) {
+                const std::string mail = sync::busHeaderId(text);
+                if (mail.empty())
+                    // A command from an AI outside nexus, over the message bus (no nexus message id): nexus has no
+                    // delivery path back to its sender, so the log says it was dropped.
+                    log(id, "blank slate: a message from an AI outside nexus was dropped (the person stopped or "
+                            "restarted the AI); its sender cannot be told by nexus");
+                else
+                    hub_->dropMail(id, mail, sync::Hub::senderOf(text), "stopped or restarted");
+            }
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
             if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {
