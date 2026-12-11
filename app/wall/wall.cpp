@@ -144,11 +144,10 @@ WallPlan build_plan_for_live_host(const WallPolicySpec& spec, const SecretDetect
 
 RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector, bool capture_output,
                      WallObserver* observer) {
-    return run_walled_plan(build_plan_for_live_host(spec, detector, observer), spec.preserve_fds, capture_output, observer);
+    return run_walled_plan(build_plan_for_live_host(spec, detector, observer), capture_output, observer);
 }
 
-RunResult run_walled_plan(WallPlan plan, const std::vector<int>& preserve_fds, bool capture_output,
-                          WallObserver* observer) {
+RunResult run_walled_plan(WallPlan plan, bool capture_output, WallObserver* observer) {
     RunResult res;
     res.plan = std::move(plan);
     if (!res.plan.ok()) return res;
@@ -166,7 +165,8 @@ RunResult run_walled_plan(WallPlan plan, const std::vector<int>& preserve_fds, b
     }
     if (res.plan.role != tok.role_ || res.plan.unwalled != tok.unwalled_ || res.plan.os != tok.os_ ||
         res.plan.resolved_cwd != tok.resolved_cwd_ || res.plan.resolved_command != tok.resolved_command_ ||
-        res.plan.dial_fds != tok.dial_fds_ || res.plan.argv != tok.argv_ || res.plan.env != tok.env_ ||
+        res.plan.dial_fds != tok.dial_fds_ || res.plan.preserve_fds != tok.preserve_fds_ ||
+        res.plan.argv != tok.argv_ || res.plan.env != tok.env_ ||
         res.plan.darwin.profile_text != tok.darwin_profile_ || res.plan.darwin.params != tok.darwin_params_ ||
         res.plan.linux_plan != tok.linux_plan_) {
         res.plan.refusals.push_back({"tampered_plan", "WallPlan enforcement fields were mutated after compilation"});
@@ -268,7 +268,7 @@ RunResult run_walled_plan(WallPlan plan, const std::vector<int>& preserve_fds, b
     }
 
     std::vector<int> keep_fds = tok.dial_fds_;
-    for (int pfd : preserve_fds) { if (pfd >= 3) keep_fds.push_back(pfd); }
+    for (int pfd : tok.preserve_fds_) { if (pfd >= 3) keep_fds.push_back(pfd); }
     keep_fds.push_back(fail_pipe[1]);
     std::sort(keep_fds.begin(), keep_fds.end());
     keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
@@ -320,7 +320,7 @@ RunResult run_walled_plan(WallPlan plan, const std::vector<int>& preserve_fds, b
             const int fl = ::fcntl(dfd, F_GETFD);
             if (fl >= 0) (void)::fcntl(dfd, F_SETFD, fl & ~FD_CLOEXEC);
         }
-        for (int pfd : preserve_fds) {
+        for (int pfd : tok.preserve_fds_) {
             if (pfd >= 3) {
                 const int fl = ::fcntl(pfd, F_GETFD);
                 if (fl >= 0) (void)::fcntl(pfd, F_SETFD, fl & ~FD_CLOEXEC);

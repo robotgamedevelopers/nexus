@@ -207,6 +207,7 @@ class CompiledWallToken {
     std::string resolved_cwd_;
     std::string resolved_command_;
     std::vector<int> dial_fds_;
+    std::vector<int> preserve_fds_;
     std::vector<std::string> argv_;
     std::vector<std::string> env_;
     std::string darwin_profile_;
@@ -215,7 +216,7 @@ class CompiledWallToken {
 
     friend WallPlan build_plan(const WallPolicySpec&, const HostCapabilities&, const SecretDetector&, WallObserver*);
     friend WallPlan build_plan_for_live_host(const WallPolicySpec&, const SecretDetector&, WallObserver*);
-    friend RunResult run_walled_plan(WallPlan, const std::vector<int>&, bool, WallObserver*);
+    friend RunResult run_walled_plan(WallPlan, bool, WallObserver*);
 
 public:
     bool compiled() const noexcept { return compiled_; }
@@ -241,6 +242,7 @@ struct [[nodiscard]] WallPlan {
     std::string resolved_cwd;
     std::string resolved_command;
     std::vector<int> dial_fds;
+    std::vector<int> preserve_fds;
     std::vector<std::string> argv;
     std::vector<std::string> env;
     std::string wall_line;
@@ -264,7 +266,7 @@ private:
     CompiledWallToken compiled_token_;
     friend WallPlan build_plan(const WallPolicySpec&, const HostCapabilities&, const SecretDetector&, WallObserver*);
     friend WallPlan build_plan_for_live_host(const WallPolicySpec&, const SecretDetector&, WallObserver*);
-    friend RunResult run_walled_plan(WallPlan, const std::vector<int>&, bool, WallObserver*);
+    friend RunResult run_walled_plan(WallPlan, bool, WallObserver*);
 };
 
 enum class WallStep {
@@ -306,8 +308,7 @@ struct [[nodiscard]] RunResult {
 };
 
 // Executes an already-built, verified WallPlan directly without rebuilding a second plan (security.md M4).
-[[nodiscard]] RunResult run_walled_plan(WallPlan plan, const std::vector<int>& preserve_fds = {},
-                     bool capture_output = true, WallObserver* observer = nullptr);
+[[nodiscard]] RunResult run_walled_plan(WallPlan plan, bool capture_output = true, WallObserver* observer = nullptr);
 
 [[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
                      bool capture_output = true, WallObserver* observer = nullptr);

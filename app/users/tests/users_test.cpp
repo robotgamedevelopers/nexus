@@ -628,6 +628,28 @@ int main() {
             CHECK(!lex.ok && !lex.wall_entered);
             CHECK(!lex.wall_plan.ok() && !lex.wall_plan.refusals.empty() &&
                   lex.wall_plan.refusals.front().code == "uncompiled_plan");
+
+            // Extra/tampered spec.preserve_fds not sealed in WallPlan must be refused fail-closed.
+            wall::WallPolicySpec live_spec;
+            live_spec.role = wall::SeatRole::admin;
+            live_spec.admin_unwalled = true;
+            live_spec.seat_name = "admin-test";
+            live_spec.login_home = "/tmp";
+            live_spec.ai_home = "/tmp";
+            live_spec.cwd = "/tmp";
+            live_spec.tmp_dir = "/tmp";
+            live_spec.argv = {"/bin/sh", "-c", "echo EXTRA_PRESERVE_FD_BYPASS"};
+            wall::WallPlan live_plan = wall::build_plan_for_live_host(live_spec);
+            CHECK(live_plan.ok() && live_plan.compiled_for_live_host());
+            wall::WallPolicySpec tampered_spec = live_spec;
+            tampered_spec.preserve_fds = {9};
+            const LaunchExecution lex_tampered =
+                wall_exec->enter_wall(tampered_spec, std::move(live_plan), 1000, 1000, {1000}, {});
+            CHECK(!lex_tampered.ok && !lex_tampered.wall_entered);
+            CHECK(!lex_tampered.refusals.empty() &&
+                  lex_tampered.refusals.front().code == "tampered_preserve_fds");
+            CHECK(!lex_tampered.wall_plan.ok() && !lex_tampered.wall_plan.refusals.empty() &&
+                  lex_tampered.wall_plan.refusals.front().code == "tampered_preserve_fds");
         }
 
         std::string nul_bin("/usr/local/bin/nexus");

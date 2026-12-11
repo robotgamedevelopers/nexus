@@ -450,7 +450,18 @@ public:
         out.gid = gid;
         out.sup_gids = sup_gids;
         out.audit_events = audit_events;
-        wall::RunResult r = wall::run_walled_plan(std::move(plan), spec.preserve_fds);
+        for (int pfd : spec.preserve_fds) {
+            if (std::find(plan.preserve_fds.begin(), plan.preserve_fds.end(), pfd) == plan.preserve_fds.end()) {
+                plan.refusals.push_back(
+                    {"tampered_preserve_fds", "caller spec.preserve_fds includes fd not sealed in WallPlan"});
+                out.refusals.push_back(
+                    {"tampered_preserve_fds", "caller spec.preserve_fds includes fd not sealed in WallPlan"});
+                out.wall_plan = std::move(plan);
+                out.detail = out.refusals.front().detail;
+                return out;
+            }
+        }
+        wall::RunResult r = wall::run_walled_plan(std::move(plan));
         out.argv = r.plan.argv;
         out.env = r.plan.env;
         out.dropped = !r.plan.unwalled;
