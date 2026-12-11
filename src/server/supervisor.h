@@ -785,32 +785,26 @@ public:
     // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
     Output adminStart(Millis now);
     // ---- The person's restart (/restart in the AI's tab, `nexus-server restart-ai`; Drivers::restartAI) ----
-    // So that a new launch reads the files as they are now (the drivers file, the launcher's profile and the grants in
-    // its config.json), resuming the same harness session as any start does (Supervisor.tla PersonRestart).
-    // Why a restart would cut work or cannot mend what holds the AI, in a few words after "it is not restarted: ", or
-    // empty when it may be taken (RestartQuiet): a turn open, a driver starting or ending, prompts or a continuation
-    // waiting, child agents or the harness's own work running, a hold for a sign-in or a missing login (the person's
-    // sign-in mends it), a model limit waiting for the person's choice, out of credits, no driver configured, its place
-    // on another machine, its AI not in ais.json, or the server stopping.
-    std::string restartRefusal() const;
-    // Whether a restart has anything to do: a driver alive, or none while the AI shows down. With no driver alive and
-    // nothing down, the next prompt starts one, which reads the files then.
-    bool restartHasDriver() const { return phase_ != Phase::None || activity() == sync::Activity::Down; }
-    // Whether what keeps a restart from being taken is the AI's work (restartRefusal: a turn open, prompts or a
-    // continuation waiting, child agents or the harness's own work running), which ends by itself or by a stop.
-    bool restartWaitsForWork() const {
-        return state_.openTurn != 0 || !state_.waiting.empty() || !state_.continuationPrompt.empty() ||
-            childAgents_ != 0 || harnessBusy_;
-    }
-    // When restartRefusal() is empty and restartHasDriver(): an idle driver is ended quietly, as an account change ends
-    // one (never counted as a failed start, nothing in the transcript), and a driver is owed (relaunchOwed) that the
-    // next start gives once none is alive, with nothing waiting: it opens no turn and so sends nothing to the account.
-    // With none alive (down), the hold lifts and the failure shown clears as an admin's start clears them, and the
-    // driver starts at once. Else nothing. A person's stop is kept: a stopped AI's new driver opens no turn of itself.
+    // A new launch that reads the files as they are now (the drivers file, the launcher's profile and the grants in its
+    // config.json), resuming the same harness session as any start does (Supervisor.tla PersonRestart). The owner,
+    // 2026-12-11: "Restart should restart. It takes priority." / "Just. Restart.": never refused, in any state.
+    // Why no driver can start for it, in a few words after "the start failed: ", or empty when one can (CanStart): the
+    // server stopping, its AI not in ais.json, no driver in the drivers file, or its place on another machine.
+    std::string restartCannotStart() const;
+    // Ends what runs and owes a start: an open turn gets a stop, as the person's stop writes one, and the driver is ended
+    // once that turn has ended (restartEnd_, by retire); a driver starting, or idle with child agents or its harness's
+    // own work about, is ended quietly at once, and they end with it. It is no blank slate: what waits and what is
+    // queued are kept for the new driver, and a stopped AI stays stopped (its new driver opens no turn). Where a driver
+    // can start (restartCannotStart() empty), every hold on starting lifts (failed starts, a sign-in's, a missing login,
+    // the credits'), the failure shown clears, and a start is owed (relaunchOwed) that is given once no driver is
+    // alive, with nothing to send, even past a model limit's hold; a start that then fails fails as any start does.
+    // Where none can, what runs is still ended, and no start is owed.
     Output restart(Millis now);
     // A start is owed by the person's restart (Supervisor.tla rl). In memory only: a server restart owes none, and
     // a swap waits until it is given (Drivers::swappable).
     bool relaunchOwed() const { return relaunch_; }
+    // The open turn the person's restart stopped ends its driver at its end (Supervisor.tla re).
+    bool restartEnds() const { return restartEnd_; }
     // The notice in flight will not be confirmed (a restart: why 1; its driver ended: why 2): it is to be sent again,
     // labelled, with the newer evidence seen meanwhile over the lines it supersedes.
     void resendEndedWork(std::uint8_t why);
@@ -876,8 +870,8 @@ private:
     Output finish();
     std::string brokeProtocol(const std::string& what) const;
 
-    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_, relaunch_ (a swap waits
-    // for it: Drivers::swappable) and ending_ (what is
+    // Every field below but config_, out_, the stale* marks, compacting_, startedBy_, lastEnd_, relaunch_ and restartEnd_ (a
+    // swap waits for them: Drivers::swappable) and ending_ (what is
     // told of an end, in memory only) is in Snapshot: one added here goes there too, and into
     // snapshot(), adopt() and the swap record (server/swap_record.cpp), or a swap loses it. The stale* marks are not
     // carried: every swap sets them again for the driver alive (adoptedFromSwap), whatever the image before held.
@@ -922,6 +916,7 @@ private:
     std::uint64_t blankTurn_ = 0;       // the turn a blank slate stopped: its done stops what outlives it (blankSlate)
     bool endAfterStop_ = false;         // a blank slate's harness, ended at its first idle point (blankSlate, retire)
     bool relaunch_ = false;             // the person's restart owes a start (restart, startDriver; Supervisor.tla rl)
+    bool restartEnd_ = false;           // its stopped turn's end ends the driver (restart, retire; Supervisor.tla re)
     // The person's prompt stands right behind the pending goal clear (kPendingGoalClear): the clear goes, then it.
     bool clearWithPerson_ = false;
     std::uint64_t silentTurn_ = 0;      // the goal clear's turn: what the harness says of it is no reply

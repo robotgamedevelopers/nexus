@@ -1540,15 +1540,17 @@ void Server::control(int fd) {
         return;
     }
     // `nexus-server restart-ai <ai>`: the person's /restart of that AI, for an admin AI or a shell with no window
-    // (Drivers::restartAI). Only the AI named; all its live sessions or none.
+    // (Drivers::restartAI). Only the AI named, every live session of it; never refused: OK when it starts again, NO
+    // when the start failed, with why.
     if (request.starts_with("restart-ai ")) {
         const std::string name = request.substr(11);
         if (!accounts::isName(name)) {
             writeAll(fd, "ERROR an AI's name is 1 to 64 letters, digits, -, _ or .: nexus_bus_status who lists them\n");
         } else if (!drivers_) {
-            writeAll(fd, "ERROR this server runs no drivers: there is nothing to restart\n");
+            writeAll(fd, "NO Restarting " + name + ": the start failed: this server runs no drivers\n");
         } else if (hub_ && hub_->accounts() != nullptr && !hub_->accounts()->aiNamed(name)) {
-            writeAll(fd, "ERROR no AI named " + name + " is in this nexus's ais.json: nexus_bus_status who lists them\n");
+            writeAll(fd, "NO Restarting " + name + ": the start failed: no AI named " + name +
+                         " is in this nexus's ais.json (nexus_bus_status who lists them)\n");
         } else {
             bool restarted = false;
             const std::string answer = drivers_->restartAI(name, "nexus-server restart-ai", &restarted);
@@ -4305,7 +4307,7 @@ int restartAI(const Paths& p, const std::vector<std::string>& args) {
     signal(SIGPIPE, SIG_IGN);
     if (args.size() != 1 || !accounts::isName(args[0])) {
         std::fprintf(stderr, "usage: nexus-server restart-ai <AI name> [--dir DIR]\n"
-                             "  ends that AI's driver at a quiet point and starts it again on the files as they are now "
+                             "  ends what that AI runs and starts its driver again on the files as they are now "
                              "(what /restart does in its tab)\n");
         return 2;
     }

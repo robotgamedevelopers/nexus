@@ -246,7 +246,8 @@ sends "/restart" to the session the tab shows, only to a server whose Hello name
 "Capabilities in the Hello"; to one known to lack it, one line under the prompt says to update nexus-server). The
 server's `_command` answers it with `restart_ai`, which `Hub::applyMessage` hands to `Drivers::restartAI`; the answer is
 one line in that session, marked as the command's (docs/continuity.md, "Restarting an AI's driver", says what it does in
-each case). It never asks: the server decides against what runs when it gets it, and refuses rather than cut work.
+each case). It never asks and is never refused (the owner, 2026-12-11: "Just. Restart."): it ends what runs, keeps
+what is queued, and starts the driver; where none can start, the line says the start failed and why.
 
 `/restart window` quits the window and starts it again (`src/client_restart.h`, `models/ClientRestart.tla`): the stock
 prompt handler returns `{"op": "restart"}`, alone. It restarts the client only, never the server or any AI's session. The
@@ -1203,7 +1204,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/terminal` | window | no | opens a terminal tab, as Command-T | opens a terminal tab, as Command-T |
 | `/close` | window | no | closes the session, or on the last clears it | closes the session, or on the last clears the window's own copy |
 | `/close all` | window, then server | no | archives every session of the AI, one fresh one left (docs/merge.md) | the same (docs/merge.md) |
-| `/restart` | window, then server | no | restarts the AI's driver at a quiet point, or says what runs (docs/continuity.md) | the same |
+| `/restart` | window, then server | no | ends what runs and starts the AI's driver again, queued work kept (docs/continuity.md) | the same |
 | `/restart window` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 

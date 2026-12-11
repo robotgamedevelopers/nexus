@@ -1010,36 +1010,48 @@ void resume(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(has(log, "cwd=" + dir));
 }
 
-// /restart typed in ada's tab (Drivers::restartAI, through the hub as the window sends it): mid-turn it is refused in one
-// answer that says a turn is open, and the turn goes on; at rest the driver is ended and started again at once, on
-// --resume of the same harness session, with nothing sent (no turn opens, the turn numbers stay), the transcript only
-// the two answers. `nexus-server restart-ai` is the same call (restartAI by name), which answers the same.
+// /restart typed in ada's tab (Drivers::restartAI, through the hub as the window sends it), never refused: mid-turn, with
+// a prompt queued behind the turn, the turn is stopped, its driver ended at its done and started again on --resume of
+// the same harness session, and the queued prompt goes to the new driver (no blank slate). At rest the driver is ended
+// and started again with nothing sent. `nexus-server restart-ai` is the same call (restartAI by name); for an AI with
+// no session here it says the start failed.
 void restartAI(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "record " + dir + "/starts.log\n" + kHello + "send\nemit {\"kind\":\"session\",\"id\":\"s-9\"}\n"
-        "await-file " + dir + "/go\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+        "await-file " + dir + "/never\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Later.\"}\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    const auto starts = [&] {
+        const std::string log = readFile(dir + "/starts.log");
+        std::size_t n = 0;
+        for (std::size_t at = log.find("resume="); at != std::string::npos; at = log.find("resume=", at + 1)) ++n;
+        return n;
+    };
     s.send("one");
     CHECK(s.serveUntil([&] { return s.driver().openTurn == 1 && s.driver().session == "s-9"; }, 10));
+    CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "later")));
     s.send("/restart");
-    CHECK(s.serveUntil([&] { return s.transcript().size() == 2; }, 10));
-    CHECK(s.transcript().size() == 2 && has(s.transcript().back(), "N ada was not restarted: a turn is open") &&
-          has(s.transcript().back(), "/stop"));
-    CHECK(s.driver().openTurn == 1);
-    writeFile(dir + "/go", "");
-    CHECK(s.serveUntil([&] { return idle(s); }, 10));
-    const std::string before = readFile(dir + "/starts.log");
-    CHECK(before.find("resume=s-9") == std::string::npos);
+    // The turn is stopped (the script ends it at the stop: await-file), the driver ended and started again, and the
+    // queued prompt answered by the new one.
+    CHECK(s.serveUntil([&] { return starts() == 2 && idle(s) && s.store.find(kAda)->queue.empty() &&
+                                    has(s.transcript().back(), "F Later."); }, 20));
+    CHECK(has(readFile(dir + "/starts.log"), "resume=s-9"));
+    bool answered = false;
+    for (const std::string& line : s.transcript()) answered = answered || has(line, "N Restarting ada's driver: the work");
+    CHECK(answered);
+    CHECK(s.sup().failedStarts() == 0);
+    // At rest: ended and started again, nothing sent, the turn numbers kept.
+    const auto next = s.driver().nextTurn;
+    const auto lines = s.transcript().size();
     s.send("/restart");
-    CHECK(s.serveUntil([&] { return idle(s) && has(readFile(dir + "/starts.log"), "resume=s-9"); }, 10));
-    CHECK(s.transcript().size() == 3 && has(s.transcript().back(), "N Restarting ada's driver"));
-    CHECK(s.driver().nextTurn == 2 && s.driver().openTurn == 0 && s.sup().failedStarts() == 0);
+    CHECK(s.serveUntil([&] { return starts() == 3 && idle(s); }, 10));
+    CHECK(s.driver().nextTurn == next && s.transcript().size() == lines + 1 &&
+          has(s.transcript().back(), "N Restarting ada's driver: it ends now"));
     CHECK(has(s.sup().lastEnd().why, "the person's restart"));
-    // The verb's path: by name, the same answer; an AI with no session here has nothing to restart.
+    // The verb's path: by name, the same; an AI with no session here: the start failed, and why.
     bool restarted = false;
     CHECK(has(s.drivers->restartAI("ada", "nexus-server restart-ai", &restarted), "Restarting ada's driver") && restarted);
-    CHECK(s.serveUntil([&] { return idle(s) && readFile(dir + "/starts.log").find("resume=s-9") !=
-                                                  readFile(dir + "/starts.log").rfind("resume=s-9"); }, 10));
-    CHECK(has(s.drivers->restartAI("bea", "nexus-server restart-ai", &restarted), "no session") && !restarted);
-    CHECK(s.transcript().size() == 3);
+    CHECK(s.serveUntil([&] { return starts() == 4 && idle(s); }, 10));
+    CHECK(has(s.drivers->restartAI("bea", "nexus-server restart-ai", &restarted), "the start failed") && !restarted);
 }
 
 // The session's account changed: its driver is ended once the turn open has ended (never counted as a failed start),

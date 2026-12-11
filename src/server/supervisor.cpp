@@ -1018,41 +1018,47 @@ Output Supervisor::adminStart(Millis now) {
     return finish();
 }
 
-// models/Supervisor.tla RestartQuiet: what keeps the person's restart from being taken now, in RestartQuiet's order.
-std::string Supervisor::restartRefusal() const {
+// models/Supervisor.tla CanStart: why no driver can start for a restart, or empty.
+std::string Supervisor::restartCannotStart() const {
     if (down_) return "nexus-server is stopping";
     if (!config_.present) return "it is not in ais.json";
     if (config_.command.empty()) return "the drivers file gives it no driver";
-    if (!config_.here) return "its place is on another machine, where its session runs";
-    if (signInHeld_ || noCredential_) return "its harness needs a sign-in, which only the person gives: press Enter on the sign-in card";
-    if (state_.modelLimitPending) return "a model limit waits for the person's choice of a model or an account";
-    if (credits_.out() || creditsHold_) return "it is out of credits, and nexus starts nothing on its account before the reset";
-    if (state_.openTurn != 0) return "a turn is open";
-    if (phase_ == Phase::Starting) return "its driver is starting";
-    if (phase_ == Phase::Ending) return "its driver is ending";
-    if (!state_.waiting.empty()) return "prompts wait for it";
-    if (!state_.continuationPrompt.empty()) return "a continuation is owed";
-    if (childAgents_ != 0)
-        return std::to_string(childAgents_) + (childAgents_ == 1 ? " child agent or background program runs"
-                                                                 : " child agents or background programs run");
-    if (harnessBusy_) return "its harness works with no turn open (busy)";
+    if (!config_.here) return "its place is on another machine, where its session runs, and this server starts no driver there";
     return {};
 }
 
-// models/Supervisor.tla PersonRestart (Relaunched): at a quiet point only, so it never cuts work (RestartNeverCutsWork).
+// models/Supervisor.tla PersonRestart (Relaunched, EndsWhatRuns).
 Output Supervisor::restart(Millis now) {
     lastNow_ = now;
-    if (!restartRefusal().empty() || !restartHasDriver()) return finish();
-    relaunch_ = true;
-    held_ = false;
-    failed_ = 0;
-    crashed_ = false;
-    turnErrored_ = false;
-    limitErrored_ = false;
-    if (phase_ == Phase::Idle) {
-        retiring_ = true;
-        ending_ = "ended by the person's restart, to start again on the files as they are now";
-        endQuietly(now);
+    if (restartCannotStart().empty()) {
+        relaunch_ = true;
+        held_ = false;
+        creditsHold_ = false;
+        failed_ = 0;
+        crashed_ = false;
+        turnErrored_ = false;
+        limitErrored_ = false;
+        signInHeld_ = false;
+        signInAccount_.clear();
+        noCredential_ = false;
+    }
+    switch (phase_) {
+        case Phase::Working:
+            stopOpen(now);
+            restartEnd_ = true;
+            break;
+        case Phase::Stopping:
+            restartEnd_ = true;
+            break;
+        case Phase::Idle:
+        case Phase::Starting:
+            retiring_ = true;
+            ending_ = "ended by the person's restart, to start again on the files as they are now";
+            endQuietly(now);
+            break;
+        case Phase::None:
+        case Phase::Ending:
+            break;
     }
     advance(now);
     return finish();
@@ -1922,7 +1928,9 @@ Output Supervisor::exited(const std::string& how, Millis now) {
         abandon(limitRefusal_.empty() ? config_.name + "'s driver " + how + "." : std::exchange(limitRefusal_, {}), now);
     }
     limitRefusal_.clear();
-    const bool counted = !finished_ && !held_ && !down_ && !retiring_;
+    // The driver the person's restart is ending (its stopped turn's driver, gone however it went) is no failed start.
+    const bool counted = !finished_ && !held_ && !down_ && !retiring_ && !relaunch_;
+    restartEnd_ = false;
     if (counted) {
         ++failed_;
     }
@@ -2206,6 +2214,7 @@ void Supervisor::startDriver(Millis now) {
         return;
     }
     relaunch_ = false;          // the person's restart owed this start (restart; Supervisor.tla StartDriver)
+    restartEnd_ = false;
     childAgents_ = 0;
     childLabels_.clear();
     childModels_.clear();
@@ -2609,6 +2618,14 @@ void Supervisor::take() {
 // AI is not in ais.json. A turn open runs to its end first: so does one whose account's login changed (its email, on a
 // reload), which is never stopped for it (Glenn, 2026-11-30: "We aim not to interrupt AIs").
 void Supervisor::retire(Millis now) {
+    // The turn the person's restart stopped has ended: its driver goes, and the start the restart owes follows.
+    if (phase_ == Phase::Idle && std::exchange(restartEnd_, false)) {
+        endAfterStop_ = false;
+        retiring_ = true;
+        ending_ = "ended by the person's restart, to start again on the files as they are now";
+        endQuietly(now);
+        return;
+    }
     if (phase_ == Phase::Idle && std::exchange(endAfterStop_, false)) {
         retiring_ = true;
         ending_ = "ended after the person's stop, to clear its harness's own tasks and timers";
@@ -2638,6 +2655,9 @@ driver::Send Supervisor::sendOf(std::uint64_t turn, const std::string& prompt) c
 void Supervisor::advance(Millis now) {
     if (state_.modelLimitPending || awaitingRotation() ||
         (!state_.continuationPrompt.empty() && config_.command.empty())) {
+        // Held, the start the person's restart owes is still given: it opens no turn, and what is held stays held
+        // (Supervisor.tla AdvanceAll).
+        if (relaunch_) startDriver(now);
         return;
     }
     liftCreditsHold();

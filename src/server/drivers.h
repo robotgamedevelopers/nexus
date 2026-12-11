@@ -648,15 +648,13 @@ private:
     std::string adminStart(sync::SessionId from, const std::string& name);
 public:
     // The person's restart of AI `name`'s driver (/restart in its tab: restartAI(SessionId); `nexus-server restart-ai
-    // <ai>`), so that a new launch reads the files as they are now: the drivers file, the launcher's profile and the
-    // grants in its config.json (docs/continuity.md, "Restarting an AI's driver"; Supervisor.tla PersonRestart). Only
-    // that AI's live sessions, never another AI's. All or none: when any of them is at no quiet point (a turn open,
-    // prompts waiting, child agents or the harness's own work running: Supervisor::restartRefusal), none is restarted,
-    // nothing changes, and the answer says what runs in each and what to do. Else each session with a driver alive, or
-    // none while it shows down, is asked to restart (restartAskedBy, run at its next serve: Supervisor::restart), and
-    // the answer says so; a session with no driver alive and nothing down has nothing to end, and its next prompt
-    // starts a driver on the files as they are then. `by` says who asked, for the log. The answer is one plain
-    // paragraph for the person (or the verb's caller); `restarted` (when given) is set when any session was asked.
+    // <ai>`): every live session of that AI, never another AI's, ends what runs and starts its driver again on the
+    // files as they are now: the drivers file, the launcher's profile and the grants in its config.json
+    // (docs/continuity.md, "Restarting an AI's driver"; Supervisor.tla PersonRestart). Never refused: each session's
+    // restart is asked of its slot (restartAskedBy) and taken at its next serve, whatever runs then
+    // (Supervisor::restart). The answer is one plain paragraph for the person (or the verb's caller): what is ended and
+    // that it starts again, or, where no driver can start (Supervisor::restartCannotStart), that the start failed and
+    // why. `by` says who asked, for the log; `restarted` (when given) is set when a start is owed in every session.
     std::string restartAI(const std::string& name, const std::string& by, bool* restarted = nullptr);
     std::string restartAI(sync::SessionId id) override;
 private:

@@ -447,13 +447,15 @@ tlc_test(tlc_supervisor_signin MCSupervisor MCSupervisorSignIn.cfg pass WORKERS 
 tlc_test(tlc_supervisor_admin_start MCSupervisor MCSupervisorAdminStart.cfg pass)
 tlc_test(tlc_supervisor_witness_admin_past_signin MCSupervisor witnesses/WSupAdminPastSignIn.cfg action
          PROPERTY AdminNeverPastSignIn)
-# The person's restart of an AI's driver (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart), with its
-# fairness: 162,899 distinct states, 20 s on eight workers of the Studio, so nightly; and its reversed witnesses, per
-# commit: a restart taken while a turn is open cuts it (RestartNeverCutsWork), and one whose owed driver no start gives
-# leaves the AI with none (RestartRelaunches).
+# The person's restart of an AI's driver (/restart, `nexus-server restart-ai`; Supervisor.tla PersonRestart), never
+# refused: with its fairness (MCSupervisorRestartAI.cfg: 196,758 distinct states, 28 s on eight workers of the Studio),
+# and among usage and model limits (MCSupervisorRestartAILimits.cfg: 1,880,097 distinct states, 2 min 18 s on eight workers), both nightly; and its reversed witnesses, per
+# commit: a restart that drops what waits (RestartKeepsPrompts), and one whose owed driver no start gives
+# (RestartRelaunches).
 tlc_test(tlc_supervisor_restart_ai MCSupervisor MCSupervisorRestartAI.cfg pass WORKERS 8 NIGHTLY)
-tlc_test(tlc_supervisor_witness_restart_cuts_work WSupRestartCutsWork WSupRestartCutsWork.cfg invariant
-         PROPERTY RestartNeverCutsWork)
+tlc_test(tlc_supervisor_restart_ai_limits MCSupervisor MCSupervisorRestartAILimits.cfg pass WORKERS 8 NIGHTLY CAP 900)
+tlc_test(tlc_supervisor_witness_restart_loses_prompt WSupRestartLosesPrompt WSupRestartLosesPrompt.cfg action
+         PROPERTY RestartKeepsPrompts)
 tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSupRestartNeverStarts.cfg liveness
          PROPERTY RestartRelaunches)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
@@ -706,9 +708,9 @@ endforeach()
 tlc_test(tlc_supervisor_trace_compactions_reports_seed_4 SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
          REPORTS SEED 4 STEPS 1000)
 # With the person's restarts of the AI's driver among the steps (/restart, `nexus-server restart-ai`; Supervisor.tla
-# PersonRestart), each taken at a quiet point, and asked for where it is refused (the walk requires that changes
-# nothing). Seeds 3, 5 and 6 restart idle drivers and AIs shown down (2 and 1, 2 and 1, 1 and 2); reports seed 3 restarts
-# among child agents and the harness's own work; churn seed 13 among the AI's removals.
+# PersonRestart), in whatever state the walk is in: a turn open or stopping, idle, starting, ending, none, held, and
+# where no driver can start. Reports seed 3 restarts among child agents and the harness's own work; churn seed 13
+# among the AI's removals.
 foreach(seed 3 5 6)
     tlc_test(tlc_supervisor_trace_restarts_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS
              SEED ${seed} STEPS 600)
