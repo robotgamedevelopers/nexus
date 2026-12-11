@@ -12,7 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -5347,6 +5349,149 @@ void test_no_credential_sign_in_hold_clears_and_resumes() {
 }
 
 
+
+void test_hostile_vendor_output_and_protocol_bounds() {
+    // 1. protocol.cpp narrowing wraps: hello.protocol, child-agents.count, quota/meter usedPercent & minutes.
+    {
+        proto::DriverMessage dm;
+        CHECK(proto::decode_driver_message(
+                  R"({"kind":"hello","protocol":4294967297,"harness":"codex"})", dm)
+                  .code() == st::Status::Code::Refused);
+        CHECK(proto::decode_driver_message(
+                  R"({"kind":"child-agents","count":4294967296})", dm)
+                  .code() == st::Status::Code::Refused);
+
+        CHECK(proto::decode_driver_message(
+                  R"({"kind":"quota","minutes":4294967296,"usedPercent":4294967296})", dm)
+                  .is_ok());
+        const auto& q = std::get<proto::Quota>(dm);
+        CHECK(q.minutes >= 4294967295u);
+        CHECK(q.used_percent >= 100u);
+
+        CHECK(proto::decode_driver_message(
+                  R"({"kind":"meter","quota":[{"minutes":4294967297,"usedPercent":4294967296}]})", dm)
+                  .is_ok());
+        const auto& mu = std::get<proto::MeterUpdate>(dm);
+        CHECK(mu.quota.size() == 1);
+        CHECK(mu.quota[0].minutes == std::numeric_limits<unsigned>::max());
+        CHECK(mu.quota[0].used_percent == std::numeric_limits<unsigned>::max());
+    }
+
+    // 2. Steer ID overflow in Antigravity JSON-RPC id must NOT wrap modulo 2^64 onto steer #1.
+    {
+        HarnessAdapter adap(Harness::Antigravity);
+        adap.begin_turn_context(10, "work", false, false, 1000);
+        adap.advance_clock(2000);
+        adap.on_steer_dispatched(1, true);
+        CHECK(adap.in_flight_steers().count(1) == 1);
+
+        adap.set_tools_used(true);
+        std::vector<proto::DriverMessage> evs;
+        // 18446744073709551617 = UINT64_MAX + 2 -> would wrap to 1 if unchecked and erase steer #1.
+        CHECK(adap.feed_vendor_line(
+                  R"({"jsonrpc":"2.0","id":"nexus-steer-18446744073709551617","error":{"code":-32000,"message":"steer err"}})",
+                  1, evs, 2100)
+                  .is_ok());
+        CHECK(adap.in_flight_steers().count(1) == 1);
+        CHECK(adap.delivered_steers().empty());
+        CHECK(evs.size() == 1 && std::holds_alternative<proto::Error>(evs[0]));
+    }
+
+    // 3. Codex account/rateLimits/updated 32-bit wrap must saturate instead of flipping exhausted -> 0% available.
+    {
+        st::MemFs fs;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(fs, "rl-wrap", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(open_test_mgr(*store, host, "rl-guid", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "codex-rl";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Codex;
+        cfg.account = "acct-codex";
+        cfg.binary = "/bin/codex";
+        cfg.account_home = "/srv/home";
+        cfg.project_dir = "/srv/proj";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("codex-rl", "hello").is_ok());
+
+        host.enqueue_stdout_all(
+            R"({"jsonrpc":"2.0","method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"windowDurationMins":4294967296,"usedPercent":4294967296,"resetsAt":1900000000}}}})");
+        CHECK(mgr->poll_session("codex-rl", 0, 1000).is_ok());
+        const SessionSnapshot* snap = mgr->session("codex-rl");
+        CHECK(snap != nullptr && snap->credits.out());
+    }
+
+    // 4. Antigravity quota: ISO-8601 tz offset accuracy, rejected garbage suffix, NaN guard, saturating resetInSeconds.
+    {
+        std::vector<proto::Quota> qrows;
+        CHECK(parse_antigravity_quota_json(
+                  R"({"buckets":[
+                      {"modelId":"m-z","remainingFraction":0.5,"resetTime":"2026-12-06T20:00:00Z"},
+                      {"modelId":"m-plus","remainingFraction":0.5,"resetTime":"2026-12-06T22:00:00.250+02:00"},
+                      {"modelId":"m-minus","remainingFraction":0.5,"resetTime":"2026-12-06T12:00:00-08:00"},
+                      {"modelId":"m-bad","remainingFraction":0.5,"resetTime":"2026-12-06T20:00:00Zbad"},
+                      {"modelId":"m-wrap","remainingFraction":0.5,"windowDurationMins":4294967297,"resetInSeconds":18446744073709549568}
+                  ]})",
+                  1700000000000ULL, qrows)
+                  .is_ok());
+        CHECK(qrows.size() == 5);
+        CHECK(qrows[0].resets_at.has_value() && qrows[1].resets_at == qrows[0].resets_at);
+        CHECK(qrows[2].resets_at == qrows[0].resets_at);
+        CHECK(!qrows[3].resets_at.has_value());
+        CHECK(qrows[4].minutes == std::numeric_limits<unsigned>::max());
+        CHECK(qrows[4].resets_at == std::numeric_limits<std::uint64_t>::max());
+
+        JsonValue::Object bad_bucket;
+        bad_bucket["modelId"] = "m-nan";
+        bad_bucket["remainingFraction"] = JsonValue(std::numeric_limits<double>::quiet_NaN());
+        JsonValue::Array arr;
+        arr.emplace_back(std::move(bad_bucket));
+        JsonValue::Object root;
+        root["buckets"] = JsonValue(std::move(arr));
+        std::vector<proto::Quota> nan_rows;
+        CHECK(!parse_antigravity_quota(JsonValue(std::move(root)), 0, nan_rows).is_ok());
+    }
+
+    // 5. Prompt image boundary check & JPEG truncated SOF length check.
+    {
+        TempDir tmp("imgbounds");
+        const std::string hex24 = "0123456789abcdef01234567";
+        const fs::path img_dir = tmp.path / "incoming" / hex24;
+        write_bytes_file(img_dir / "shot", make_png(1, 1));
+        write_bytes_file(img_dir / "shot.png", make_png(2, 2));
+        // JPEG with SOF0 length=2 (empty payload) followed by valid bytes 08 00 05 00 05.
+        const std::vector<std::uint8_t> bad_sof_jpeg = {
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x02, 0x08, 0x00, 0x05, 0x00, 0x05, 0xFF, 0xD9
+        };
+        write_bytes_file(img_dir / "bad.jpg", bad_sof_jpeg);
+
+        HarnessAdapter codex_adap(Harness::Codex);
+        codex_adap.set_image_scope(CodexImageScope{tmp.path.string(), tmp.path.string(), {}});
+
+        const std::string msg1 = codex_adap.encode_turn_start(
+            1, 1, "thr1", "inspect incoming/" + hex24 + "/shot.png please");
+        JsonValue d1;
+        CHECK(parse_json(msg1, d1).is_ok());
+        const JsonValue* inp1 = d1.get("params")->get("input");
+        CHECK(inp1 && inp1->as_array() && inp1->as_array()->size() == 2);
+        const std::string expected_b64 = test_b64_encode(make_png(2, 2));
+        CHECK((*inp1->as_array())[1].get_str("url").value_or("") == ("data:image/png;base64," + expected_b64));
+
+        const std::string msg2 = codex_adap.encode_turn_start(
+            2, 2, "thr1", "check incoming/" + hex24 + "/bad.jpg please");
+        JsonValue d2;
+        CHECK(parse_json(msg2, d2).is_ok());
+        const JsonValue* inp2 = d2.get("params")->get("input");
+        CHECK(inp2 && inp2->as_array() && inp2->as_array()->size() == 1);
+        CHECK((*inp2->as_array())[0].get_str("text").value_or("").find("damaged image") != std::string::npos);
+    }
+
+    std::printf("  PASS test_hostile_vendor_output_and_protocol_bounds\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -5405,6 +5550,7 @@ int main(int argc, char** argv) {
         test_handover_keeps_only_a_matching_decision();
         test_h5_claude_background_agents_shells_and_monitors();
         test_no_credential_sign_in_hold_clears_and_resumes();
+        test_hostile_vendor_output_and_protocol_bounds();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
