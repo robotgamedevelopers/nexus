@@ -2,6 +2,7 @@
 // record does, it shows rescue instead, and it marks its own core build good on its own health, whatever the
 // application's phase. A fake clock, a fake application peer and a headless window; the record on files in the test's
 // own directory. No real time, no sockets, no processes.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -336,6 +337,9 @@ public:
         inbox.push_back(surface);
         return {};
     }
+    bool pair_alive(supervisor::PairId pair) const override {
+        return std::find(live.begin(), live.end(), pair) != live.end();
+    }
     void poll_events(std::vector<supervisor::AppEvent>& out) override {
         for (supervisor::PairId pair : live) {
             push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::heartbeat);
@@ -598,6 +602,74 @@ void test_control_channel_keeps_first_client() {
 #endif
 }
 
+
+// Rollback while a swap is still in probation returns to the last-known-good captured when
+// the swap began. A rollback after promotion is a new swap (test_control_verbs).
+void test_inflight_rollback() {
+    std::printf("-- control: rollback during probation returns to last-known-good\n");
+    const std::string dir = "inflight-rollback";
+    const std::string root = fs::absolute(dir).string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    FakeClock clock;
+    AcceptAll verifier;
+    NoHeld held;
+    HealthyPeer peer;
+    supervisor::FileRecordStore store(root);
+    supervisor::Options options;
+    options.headless = true;
+    options.probation_ms = 2000;
+    supervisor::Supervisor sup(root, store, held, peer, clock, options, verifier);
+    rescue::DisplayRuntime runtime;
+    window::WindowOptions wopts{};
+    wopts.rescue_width_px = 320;
+    wopts.rescue_height_px = 200;
+    CHECK_OK(runtime.open(wopts, 3, window::make_headless_backend_host()));
+    auto place = [&](const std::string& tag) {
+        supervisor::AppPackage pkg;
+        pkg.server_bytes = "server-" + tag;
+        pkg.window_bytes = "window-" + tag;
+        std::string id;
+        CHECK_OK(supervisor::place_package(root, store, verifier, pkg, id));
+        return id;
+    };
+    const std::string a = place("a");
+    supervisor::SupervisorRecord rec;
+    rec.last_good = a;
+    CHECK_OK(store.save(rec));
+    supervisor::DaemonOptions dopts;
+    dopts.root = root;
+    supervisor::Daemon daemon(dopts, sup, peer, runtime, clock, nullptr);
+    daemon.start();
+    for (int i = 0; i < 4; ++i) {
+        clock.now += 100;
+        daemon.step();
+    }
+    CHECK(sup.snapshot().phase == supervisor::Phase::running);
+    CHECK(sup.snapshot().last_good == a);
+    const std::string b = place("b");
+    CHECK(daemon.control("swap " + b).rfind("ok swapping to " + b, 0) == 0);
+    clock.now += 100;
+    daemon.step();
+    CHECK(sup.snapshot().phase == supervisor::Phase::probation);
+    CHECK(sup.snapshot().last_good == a);
+    const std::string rolled = daemon.control("rollback");
+    CHECK(rolled.rfind("ok rolling back to last-known-good " + a, 0) == 0);
+    CHECK(sup.snapshot().phase == supervisor::Phase::running);
+    CHECK(sup.snapshot().last_good == a);
+    // Operator rollback must NOT shun a healthy candidate; it can be swapped in again.
+    CHECK(!sup.is_shunned(b));
+
+    // Rollback that falls into rescue must NOT answer "ok rolling back": returns "error ...".
+    CHECK(daemon.control("swap " + b).rfind("ok swapping to " + b, 0) == 0);
+    const auto lg = sup.snapshot().last_good_pair;
+    peer.live.erase(std::remove(peer.live.begin(), peer.live.end(), lg), peer.live.end());
+    const std::string rescued = daemon.control("rollback");
+    CHECK(rescued.rfind("error ", 0) == 0);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(!sup.is_shunned(b));
+}
+
 }  // namespace
 
 int main() {
@@ -605,6 +677,7 @@ int main() {
     test_control_channel_keeps_first_client();
     test_promotion_save_retried();
     test_control_verbs();
+    test_inflight_rollback();
     test_rescue_shell();
     test_bad_application_marks_good();
     test_one_failed_start_is_retried();

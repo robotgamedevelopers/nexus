@@ -462,6 +462,7 @@ public:
             "power_loss",
             "ring_step_back",
             "promote_retry",
+            "operator_rollback",
         };
         record(names[static_cast<int>(s)], id, flag);
         if (faulty_earlygood && s == supervisor::Step::frame_switch) faulted = true;
@@ -724,6 +725,16 @@ int main(int argc, char** argv) {
             snap.last_good_pair != 0 && random.below(60) == 0) {
             peer.inject_crash(snap.last_good_pair, supervisor::AppRole::window, 13);
             if (!sup->step().ok()) return 1;
+            continue;
+        }
+
+        if (!recorder.faulty_earlygood &&
+            (snap.phase == supervisor::Phase::checking || snap.phase == supervisor::Phase::ready_to_switch ||
+             snap.phase == supervisor::Phase::probation) &&
+            random.below(18) == 0) {
+            const std::string reply = daemon->control("rollback");
+            const bool rescued = sup->snapshot().phase == supervisor::Phase::rescue;
+            if (rescued ? reply.rfind("error ", 0) != 0 : reply.rfind("ok ", 0) != 0) return 1;
             continue;
         }
 

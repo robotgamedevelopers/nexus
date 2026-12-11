@@ -25,6 +25,7 @@ Step(r) ==
       [] r.op = "probation_advance"       -> ProbationAdvance
       [] r.op = "promote"                 -> Promote
       [] r.op = "promote_retry"           -> PromoteSaveFails
+      [] r.op = "operator_rollback"       -> IF phase = "probation" THEN OperatorAbortProbation ELSE OperatorAbortCheck
       [] r.op = "cand_crash_probation"    -> CandCrashProbation
       [] r.op = "cand_hb_stall"           -> CandHbStall
       [] r.op = "probation_hb_timeout"    -> ProbationHbTimeout
@@ -46,7 +47,7 @@ Step(r) ==
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
-                                                                 daemon, marked, shell, markDropped>>
+                                                                 daemon, marked, shell, markDropped, abortRollback>>
       [] r.op = "power_loss"              -> PowerLoss
       [] r.op = "daemon_mark"             -> DaemonMark
       [] r.op = "daemon_lock_retry"       -> r.flag /\ DaemonLockTransient

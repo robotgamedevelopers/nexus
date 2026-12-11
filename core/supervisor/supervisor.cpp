@@ -23,7 +23,7 @@ const char* role_name(AppRole role) { return role == AppRole::server ? "server" 
 Supervisor::Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer& peer, boot::Clock& clock, Options options, PackageVerifier& verifier, Observer* observer)
     : root_(std::move(root)), store_(store), held_(held), peer_(peer), clock_(clock), options_(options), verifier_(verifier), observer_(observer) {}
 void Supervisor::stop_and_revoke(PairId& pair) { if (pair != 0) { (void)peer_.stop_pair(pair); held_.revoke(pair); pair = 0; } }
-void Supervisor::clear_cand_state() { cand_id_.clear(); cand_handover_.clear(); cand_pending_surface_ = 0; cand_has_new_surface_ = false; promote_retry_at_ms_ = 0; }
+void Supervisor::clear_cand_state() { cand_id_.clear(); cand_handover_.clear(); cand_pending_surface_ = 0; cand_has_new_surface_ = false; promote_retry_at_ms_ = 0; pending_fail_shun_ = true; }
 
 std::int64_t Supervisor::monotonic_now_ms() { const std::int64_t raw = clock_.now_ms();
     if (!has_clock_ms_ || raw > last_clock_ms_) { last_clock_ms_ = raw; has_clock_ms_ = true; }
@@ -205,6 +205,35 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     phase_ = Phase::checking; emit(Step::start_swap, build_id, true); return Status{}; }
 
 Status Supervisor::rollback_to(const std::string& build_id) { sync_external_shuns();
+    // An in-flight swap must come back to last_good. swap() refuses unless the phase is running
+    // or rescue, so a rollback asked during the check or probation used to stay busy until a
+    // heartbeat timeout. Operator abort rolls back without shunning the healthy candidate or
+    // logging a crash; it does not start another swap.
+    const bool inflight = phase_ == Phase::checking || phase_ == Phase::ready_to_switch ||
+                          phase_ == Phase::probation || phase_ == Phase::rollback_pending;
+    if (inflight) {
+        if (!build_id.empty() && build_id != record_.last_good) {
+            return refuse(Code::busy, "rollback_to " + build_id + ": a swap is in progress; roll back to last_good first");
+        }
+        const std::int64_t now = monotonic_now_ms();
+        if (phase_ == Phase::rollback_pending) {
+            if (options_.headless) perform_frame_rollback(now);
+        } else if (phase_ == Phase::probation) {
+            begin_probation_rollback("operator rollback to last-known-good", Step::operator_rollback, now, false);
+        } else {
+            abort_checking_candidate("operator rollback to last-known-good", now);
+        }
+        if (phase_ == Phase::running || phase_ == Phase::restarting_last_good ||
+            phase_ == Phase::rollback_pending) {
+            return Status{};
+        }
+        if (phase_ == Phase::rescue) {
+            return refuse(Code::os, record_.rescue_reason.empty()
+                                        ? "rollback_to: fell into rescue"
+                                        : "rollback_to: fell into rescue: " + record_.rescue_reason);
+        }
+        return refuse(Code::os, "rollback_to: in-flight swap did not return to last-known-good");
+    }
     std::string target = build_id.empty() ? (record_.good_ring.size() >= 2 ? record_.good_ring[1] : record_.last_good) : build_id;
     if (!valid_build_id(target)) return refuse(Code::invalid, "rollback_to " + target + ": invalid build id");
     bool in_ring = (target == record_.last_good);
@@ -250,6 +279,29 @@ void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_ste
         else phase_ = Phase::running;
     } else transition_rescue(failed_id, reason);
     emit(obs_step, failed_id, false, reason); }
+
+void Supervisor::abort_checking_candidate(const std::string& reason, std::int64_t now) {
+    (void)now;
+    const std::string aborted_id = cand_id_;
+    stop_and_revoke(cand_pair_);
+    record_.probation.clear();
+    clear_cand_state();
+    if (lg_pair_ != 0 && !peer_.pair_alive(lg_pair_)) {
+        stop_and_revoke(lg_pair_);
+        lg_idle_ = false;
+        emit(Step::lg_idle_crash, record_.last_good);
+    }
+    if (lg_pair_ != 0) {
+        if (Status s = save_record_durable(); !s.ok()) {
+            transition_rescue(aborted_id, "failed to persist operator rollback: " + s.what);
+        } else {
+            phase_ = Phase::running;
+        }
+    } else {
+        transition_rescue(aborted_id, reason);
+    }
+    emit(Step::operator_rollback, aborted_id, phase_ == Phase::running, reason);
+}
 
 void Supervisor::fail_restart_last_good(const std::string& reason, std::int64_t now) { const std::string failed_lg = record_.last_good;
     stop_and_revoke(lg_pair_);
@@ -532,12 +584,12 @@ void Supervisor::perform_frame_switch(std::int64_t now) {
     peer_.send_frame_tick(cand_pair_, record_.next_frame_seq);
 }
 
-void Supervisor::begin_probation_rollback(const std::string& why, Step step, std::int64_t now) {
+void Supervisor::begin_probation_rollback(const std::string& why, Step step, std::int64_t now, bool shun_candidate) {
     const std::string failed_id = cand_id_;
     stop_and_revoke(cand_pair_);
-    pending_fail_id_ = failed_id; pending_fail_reason_ = why;
+    pending_fail_id_ = failed_id; pending_fail_reason_ = why; pending_fail_shun_ = shun_candidate;
     phase_ = Phase::rollback_pending; frame_wait_since_ms_ = now;
-    emit(step, failed_id, false, why);
+    emit(step, failed_id, !shun_candidate, why);
     if (options_.headless) perform_frame_rollback(now);
 }
 void Supervisor::present_pending(PairId pair, std::uint64_t& pending, bool& has_new, std::uint64_t* dst, bool clear_pending) {
@@ -553,7 +605,8 @@ void Supervisor::present_pending(PairId pair, std::uint64_t& pending, bool& has_
 }
 void Supervisor::perform_frame_rollback(std::int64_t now) {
     const std::string failed_id = pending_fail_id_, failed_why = pending_fail_reason_;
-    if (!failed_id.empty()) add_shun(failed_id, failed_why, now);
+    const bool should_shun = pending_fail_shun_;
+    if (should_shun && !failed_id.empty()) add_shun(failed_id, failed_why, now);
     record_.probation.clear(); clear_cand_state(); pending_fail_id_.clear(); pending_fail_reason_.clear();
     if (lg_pair_ != 0 && !peer_.pair_alive(lg_pair_)) {
         stop_and_revoke(lg_pair_); lg_idle_ = false;
