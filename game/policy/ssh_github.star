@@ -16,6 +16,8 @@ GH_ALLOWED = {
 
 GH_BLOCKED_CMDS = ["auth", "config", "secret", "variable", "ssh-key", "gpg-key", "codespace", "extension", "extensions", "ext", "alias", "gist"]
 GH_FILE_FLAGS = ["--input", "--body-file", "--field", "--notes-file", "--recover", "--attach", "-F", "-T"]
+GH_FILE_PREFIXES = ["--input=", "--body-file=", "--field=", "--notes-file=", "--recover=", "--attach="]
+SSH_ALLOWED_ACTIONS = ["run", "copy_to", "copy_from"]
 PROTECTED_BRANCHES = ["main", "master", "v2"]
 
 def normalize_fleet_host(raw):
@@ -26,6 +28,35 @@ def normalize_fleet_host(raw):
             return parts[0]
     return name
 
+def _extract_org_from_repo_or_url(raw):
+    s = raw.strip().lower()
+    if s.startswith("https://github.com/"):
+        s = s[len("https://github.com/"):]
+    elif s.startswith("http://github.com/"):
+        s = s[len("http://github.com/"):]
+    elif s.startswith("github.com/"):
+        s = s[len("github.com/"):]
+    if s.startswith("repos/"):
+        s = s[len("repos/"):]
+    elif s.startswith("/repos/"):
+        s = s[len("/repos/"):]
+    elif s.startswith("orgs/"):
+        s = s[len("orgs/"):]
+    elif s.startswith("/orgs/"):
+        s = s[len("/orgs/"):]
+    parts = s.split("/")
+    if len(parts) >= 1:
+        return parts[0]
+    return ""
+
+def _touches_mas_org(raw):
+    s = raw.lower()
+    if _extract_org_from_repo_or_url(s) == "mas-bandwidth":
+        return True
+    if "mas-bandwidth/" in s or "/mas-bandwidth" in s:
+        return True
+    return False
+
 def decide_ssh_call(context, fleet):
     ai = context.get("ai", "")
     owner = context.get("owner", "").lower()
@@ -33,6 +64,11 @@ def decide_ssh_call(context, fleet):
     is_child = bool(context.get("is_child", False))
     host = normalize_fleet_host(context.get("host", ""))
     action = context.get("action", "run")
+
+    if not ai:
+        return {"allowed": False, "reason": "SSH REFUSED: caller ai is required"}
+    if action not in SSH_ALLOWED_ACTIONS:
+        return {"allowed": False, "reason": "SSH REFUSED: disallowed action '" + action + "'"}
 
     domain = classify_domain(org)
     self_host = normalize_fleet_host(fleet.get("self_host", ""))
@@ -47,7 +83,6 @@ def decide_ssh_call(context, fleet):
     m_dom = m.get("domain", "robotgamedevelopers")
     if m_dom == "mas-bandwidth" and (owner != "glenn" or domain != "mas-bandwidth"):
         return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' requires owner glenn in mas-bandwidth domain"}
-
     if is_child and bool(m.get("admin_only", False)):
         return {"allowed": False, "reason": "SSH REFUSED: child subagent cannot reach admin_only host '" + host + "'"}
 
@@ -75,24 +110,53 @@ def decide_github_call(context):
         return {"allowed": False, "reason": "GH REFUSED: disallowed subcommand " + cmd + " " + sub}
 
     repo = context.get("repo", "")
+    touched_mas = _touches_mas_org(repo)
+
     for i in range(len(args)):
         a = args[i]
         al = a.lower()
         if al in ["--web", "-w", "--editor", "-e"]:
             return {"allowed": False, "reason": "SEC-02 REFUSED: interactive flag " + a + " blocked"}
-        if al in GH_FILE_FLAGS or al.startswith("--input=") or al.startswith("--body-file=") or al.startswith("--field="):
+        if al == "--hostname" or al.startswith("--hostname="):
+            return {"allowed": False, "reason": "SEC-02 REFUSED: --hostname override blocked"}
+        if al in GH_FILE_FLAGS:
             return {"allowed": False, "reason": "SEC-02 REFUSED: local file flag " + a + " blocked"}
+        for pfx in GH_FILE_PREFIXES:
+            if al.startswith(pfx):
+                return {"allowed": False, "reason": "SEC-02 REFUSED: local file flag " + a + " blocked"}
+        if (a.startswith("-F") and len(a) > 2) or (a.startswith("-T") and len(a) > 2):
+            return {"allowed": False, "reason": "SEC-02 REFUSED: attached local file flag " + a + " blocked"}
+        if (al == "-h" or al == "--header") and i + 1 < len(args) and "authorization" in args[i + 1].lower():
+            return {"allowed": False, "reason": "SEC-02 REFUSED: Authorization header override blocked"}
+        if al.startswith("--header=") and "authorization" in al:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: Authorization header override blocked"}
         if (al == "--jq" or a == "-q") and i + 1 < len(args) and "env" in args[i + 1].lower():
             return {"allowed": False, "reason": "SEC-02 REFUSED: --jq cannot read env"}
         if al.startswith("--jq=") and "env" in al:
             return {"allowed": False, "reason": "SEC-02 REFUSED: --jq cannot read env"}
+        if a.startswith("-q") and len(a) > 2 and "env" in al[2:]:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: -q cannot read env"}
+        if (al == "--template" or a == "-t") and i + 1 < len(args) and "env" in args[i + 1].lower():
+            return {"allowed": False, "reason": "SEC-02 REFUSED: --template cannot read env"}
+        if al.startswith("--template=") and "env" in al:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: --template cannot read env"}
         if (al == "--repo" or a == "-R") and i + 1 < len(args):
             repo = args[i + 1]
+            if _touches_mas_org(repo):
+                touched_mas = True
         elif al.startswith("--repo="):
             repo = a[7:]
+            if _touches_mas_org(repo):
+                touched_mas = True
+        elif a.startswith("-R") and len(a) > 2:
+            repo = a[3:] if a.startswith("-R=") else a[2:]
+            if _touches_mas_org(repo):
+                touched_mas = True
+        elif i >= 1 and _touches_mas_org(a):
+            touched_mas = True
 
-    if repo.lower().startswith("mas-bandwidth/") and (owner != "glenn" or domain != "mas-bandwidth"):
-        return {"allowed": False, "reason": "SEC-02 REFUSED: repo '" + repo + "' requires owner glenn in mas-bandwidth domain"}
+    if touched_mas and (owner != "glenn" or domain != "mas-bandwidth"):
+        return {"allowed": False, "reason": "SEC-02 REFUSED: mas-bandwidth target requires owner glenn in mas-bandwidth domain"}
 
     if cmd == "pr" and sub == "merge" and is_child:
         return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
@@ -120,6 +184,10 @@ def decide_git_push(context):
 
 def test_ssh_github_policy():
     fleet = {"self_host": "studio", "machines": {"vision": {"address": "10.0.0.2", "domain": "robotgamedevelopers"}, "space": {"address": "10.0.0.3", "domain": "mas-bandwidth"}}}
+    if decide_ssh_call({"ai": "", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+        fail("empty ai must be refused")
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space", "action": "exec_raw"}, fleet)["allowed"]:
+        fail("unknown ssh action must be refused")
     if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
         fail("self ssh must be refused")
     if not decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space."}, fleet)["allowed"]:
@@ -131,6 +199,23 @@ def test_ssh_github_policy():
         fail("gh auth must fail SEC-02")
     if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
         fail("robot domain cannot reach mas-bandwidth repo")
+    # H10/H23 SEC-02 bypass checks: attached -R, URL form, positional repo, gh api path, attached -q/-F, --hostname, Authorization header
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "-Rmas-bandwidth/nexus"]})["allowed"]:
+        fail("attached -Rmas-bandwidth must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo=https://github.com/mas-bandwidth/nexus"]})["allowed"]:
+        fail("URL repo mas-bandwidth must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["repo", "view", "mas-bandwidth/nexus"]})["allowed"]:
+        fail("positional mas-bandwidth repo must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/mas-bandwidth/nexus/pulls"]})["allowed"]:
+        fail("gh api repos/mas-bandwidth must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "user", "-qenv.GH_TOKEN"]})["allowed"]:
+        fail("attached -qenv must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "user", "-Fbody=@/etc/passwd"]})["allowed"]:
+        fail("attached -F file flag must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["pr", "list", "--hostname", "evil.example"]})["allowed"]:
+        fail("--hostname override must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "user", "-H", "Authorization: token x"]})["allowed"]:
+        fail("Authorization header override must be refused")
     if not decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
         fail("glenn+mas pr checks should succeed")
     if decide_git_push({"branch": "main", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
