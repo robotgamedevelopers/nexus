@@ -7,8 +7,15 @@ def route_bus_message(msg, roster):
     """Decides delivery target, wake urgency, and relies_on escalation."""
     to_name = msg.get("to", "")
     sender = msg.get("from", "")
+    from_session = msg.get("from_session", "")
+    target_session = msg.get("target_session", "")
     body = msg.get("body", "")
     subject = msg.get("subject", "")
+
+    if not sender:
+        return {"ok": False, "reason": "BUS REFUSED: sender is required"}
+    if to_name == sender and from_session and target_session == from_session:
+        return {"ok": False, "code": "SELF_DELIVERY", "reason": "BUS REFUSED: cannot send to the sending session itself"}
 
     target = roster.get(to_name)
     if target == None:
@@ -17,6 +24,8 @@ def route_bus_message(msg, roster):
     duty = target.get("duty", "available")
     if role not in VALID_ROLES or duty not in VALID_DUTY:
         return {"ok": False, "reason": "BUS REFUSED: invalid role or duty for '" + to_name + "'"}
+    if bool(target.get("stopped", False)):
+        return {"ok": False, "code": "STOPPED", "reason": "STOPPED: recipient '" + to_name + "' is stopped until the person acts"}
     if duty == "off":
         return {"ok": False, "reason": "recipient '" + to_name + "' is duty=off"}
 
@@ -29,7 +38,7 @@ def route_bus_message(msg, roster):
     if is_blocked:
         for dep in relies_on:
             dep_info = roster.get(dep)
-            if dep_info != None and dep_info.get("duty", "off") != "off":
+            if dep_info != None and dep_info.get("duty", "off") != "off" and not bool(dep_info.get("stopped", False)):
                 notify_peers.append(dep)
 
     return {
@@ -88,3 +97,20 @@ def test_bus_routing_tool():
         fail("peer turn ending with question must surface to human")
     if not v_steer["show_to_human"] or not v_steer["ping_human"]:
         fail("human-steered peer turn must surface to human")
+
+    # Stay-stopped recipient returns STOPPED receipt and is skipped in relies_on escalation
+    roster_stopped = {
+        "emma": {"role": "coordinator", "duty": "on", "stopped": True, "relies_on": []},
+        "rowan": {"role": "worker", "duty": "available", "stopped": False, "relies_on": ["emma"]},
+    }
+    r_stp = route_bus_message({"from": "rowan", "to": "emma", "subject": "hi", "body": "ping"}, roster_stopped)
+    if r_stp["ok"] or r_stp.get("code") != "STOPPED":
+        fail("stopped recipient must return STOPPED receipt")
+    r_esc = route_bus_message({"from": "emma", "to": "rowan", "subject": "status", "body": "0% blocked"}, roster_stopped)
+    if not r_esc["ok"] or "emma" in r_esc["notify_relies_on"]:
+        fail("stopped relies_on peer must not be woken by escalation")
+
+    # No-self-delivery on tab-addressed send to same session (v1 #1170)
+    r_self = route_bus_message({"from": "rowan", "from_session": "s1", "to": "rowan", "target_session": "s1", "subject": "loop", "body": "x"}, roster_stopped)
+    if r_self["ok"] or r_self.get("code") != "SELF_DELIVERY":
+        fail("tab-addressed send to own sending session must be refused")
