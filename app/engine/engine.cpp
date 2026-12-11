@@ -757,6 +757,13 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (cfg_.state_dir.empty()) {
         return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
     }
+    struct OpenRollback {
+        UnifiedServerEngine* self;
+        bool committed = false;
+        ~OpenRollback() {
+            if (!committed && self) self->close();
+        }
+    } rollback{this};
     std::error_code ec;
     std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
     std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
@@ -1051,6 +1058,7 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
 
     open_ = true;
+    rollback.committed = true;
     return Status{};
 }
 
@@ -1104,66 +1112,86 @@ std::size_t UnifiedServerEngine::deliver_pending_ended_work_notices() {
 // Callers must not run close() alongside start_driver (or anything that starts a driver: a prompt, a wake): the
 // session manager and its wall wrapper and admin authority have no lock. Called after, a start is refused.
 void UnifiedServerEngine::close() {
-    if (!open_) return;
-    if (server_sync_) {
-        server_sync_->stop();
-        server_sync_.reset();
+    // Unconditionally tear down any initialized subsystems (handles partial open() failure as well as normal close).
+    stop_sync_channel();
+    if (starlark_caps_) {
+        starlark_caps_->set_custom_dispatcher(nullptr);
+        starlark_caps_->set_scrubber(nullptr);
     }
+    starlark_.reset();
+    starlark_caps_.reset();
+    broker_.reset();
+    broker_redactor_.reset();
     if (bus_) {
         bus_->set_redactor(nullptr);
     }
     bus_.reset();
     bus_wake_sink_.reset();
+    bus_scanner_.reset();
+    bus_backend_.reset();
     if (drivers_) {
+        // Keep drivers_ alive past close() so late start_driver() calls fail closed ("no wall is set", PR #1334).
         drivers_->set_wall_wrapper(nullptr);
         drivers_->set_admin_authority(nullptr);  // before vault_ goes: with none, every AI is non-admin
+        drivers_->set_turn_redactor_factory(nullptr);
     }
-    broker_.reset();
-    broker_redactor_.reset();
+    plays_runner_.reset();
+    git_engine_.reset();
+    if (edges_redactor_) {
+        edges_redactor_->set_scrubber(nullptr);
+    }
+    edges_redactor_.reset();
     job_mgr_.reset();
+    timer_wheel_.reset();
+    owned_ledger_.reset();
+    reserve_pool_.reset();
+    ended_work_.reset();
+    jobs_reserve_store_.reset();
+    jobs_owned_store_.reset();
+    jobs_timer_store_.reset();
+    jobs_record_store_.reset();
+    jobs_ended_store_.reset();
     wall_enforcer_.reset();
     if (held_mgr_) {
         (void)held_mgr_->shutdown();
-    }
-    if (drivers_) {
-        drivers_->set_turn_redactor_factory(nullptr);
-    }
-    if (bus_) {
-        bus_->set_redactor(nullptr);
-    }
-    if (starlark_caps_) {
-        starlark_caps_->set_scrubber(nullptr);
+        held_mgr_.reset();
     }
     if (jobs_audit_) {
         jobs_audit_->set_scrubber(nullptr);
     }
-    if (edges_redactor_) {
-        edges_redactor_->set_scrubber(nullptr);
-    }
-    plays_runner_.reset();
-    git_engine_.reset();
-    edges_redactor_.reset();
+    jobs_audit_.reset();
+    jobs_audit_sink_.reset();
+    jobs_clock_.reset();
+    cursor_.reset();
     if (vault_) {
         vault_->set_secret_observer(nullptr);
     }
+    vault_.reset();
     if (shared_redactor_) {
         shared_redactor_->clear();
         shared_redactor_.reset();
     }
-    stop_sync_channel();
     if (store_) {
         (void)store_->close();
     }
+    owned_clock_.reset();
+    bus_clock_ = nullptr;
     open_ = false;
 }
 
 Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport) {
+    if (!open_ || !store_) {
+        return Status{Code::invalid, 0, "UnifiedServerEngine: engine is not open"};
+    }
     stop_sync_channel();
     active_sync_conn_id_ = (transport.connection_id() != 0) ? transport.connection_id() : next_sync_conn_id_++;
     server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport);
     server_sync_->set_active_connection(active_sync_conn_id_);
     const auto st = server_sync_->start();
     if (!st.is_ok()) {
+        server_sync_->unbind_connection(active_sync_conn_id_);
+        server_sync_->stop();
+        server_sync_.reset();
         active_sync_conn_id_ = 0;
         return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
     }
@@ -1177,6 +1205,9 @@ void UnifiedServerEngine::stop_sync_channel() {
             active_sync_conn_id_ = 0;
         }
         server_sync_->stop();
+        server_sync_.reset();
+    } else {
+        active_sync_conn_id_ = 0;
     }
 }
 
@@ -1627,12 +1658,15 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
 
 std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, std::string_view request_json) {
     namespace jl = nexus::starlark::detail;
+    if (!open_) {
+        return "{\"ok\":false,\"error\":\"engine is not open\"}";
+    }
     auto scrub_escape = [&](std::string_view raw) -> std::string {
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
     };
     if (!caller_ai.empty() && is_seat_unusable(caller_ai)) {
-        return "{\"ok\":false,\"error\":\"REFUSED: seat '" + caller_ai +
-               "' is unusable (failed vault load at startup)\"}";
+        return "{\"ok\":false,\"error\":" +
+               scrub_escape("REFUSED: seat '" + caller_ai + "' is unusable (failed vault load at startup)") + "}";
     }
     jl::JsonValue req;
     std::string perr;
@@ -1855,14 +1889,23 @@ public:
 UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    const float safe_scale = (cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
     shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
     shell_.set_viewport(
         window::FormFactor::Desktop,
-        static_cast<float>(cfg_.viewport_w) / cfg_.scale,
-        static_cast<float>(cfg_.viewport_h) / cfg_.scale);
+        static_cast<float>(cfg_.viewport_w) / safe_scale,
+        static_cast<float>(cfg_.viewport_h) / safe_scale);
 }
 
-UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+UnifiedWindowEngine::~UnifiedWindowEngine() {
+    if (starlark_caps_) {
+        starlark_caps_->set_custom_dispatcher(nullptr);
+    }
+    panel_rt_.reset();
+    starlark_.reset();
+    starlark_caps_.reset();
+    win_sync_.reset();
+}
 
 Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
     if (open_) return Status{};
@@ -1871,6 +1914,7 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
         wopts.client_id = cfg_.sync_client_id;
         win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport, wopts);
         if (const auto st = win_sync_->send_hello(); !st.is_ok()) {
+            win_sync_.reset();
             return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
         }
     }
@@ -2015,10 +2059,14 @@ Status UnifiedWindowEngine::render_surface_rgba(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba) {
+    if (!open_ || !starlark_) {
+        return Status{Code::invalid, 0, "UnifiedWindowEngine: window engine is not open"};
+    }
+    const float safe_scale = (cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
     shell_.set_viewport(
         window::FormFactor::Desktop,
-        static_cast<float>(width_px) / cfg_.scale,
-        static_cast<float>(height_px) / cfg_.scale);
+        static_cast<float>(width_px) / safe_scale,
+        static_cast<float>(height_px) / safe_scale);
 
     if (win_sync_) {
         (void)win_sync_->tick();
@@ -2604,7 +2652,13 @@ int run_ssp_server_loop(
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
+    // Always detach ServerSync before stack-local sync_bridge & session are destroyed on return.
+    struct SyncDetachGuard {
+        UnifiedServerEngine& eng;
+        ~SyncDetachGuard() { eng.stop_sync_channel(); }
+    } sync_detach_guard{engine};
 
+    constexpr std::size_t kMaxSspRpcLineBytes = 1u << 20;
     std::map<core::link::ChannelId, std::string> rx_accum;
     const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
     while (core::link::system_clock().now_ms() < deadline) {
@@ -2616,6 +2670,7 @@ int run_ssp_server_loop(
         } else if (!session.connected() && sync_started) {
             engine.stop_sync_channel();
             sync_started = false;
+            rx_accum.clear();
             sync_bridge.set_connection_id(sync_bridge.connection_id() + 1);
         }
         if (sync_started) {
@@ -2632,6 +2687,12 @@ int run_ssp_server_loop(
                 std::string chunk;
                 if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
                     std::string& buf = rx_accum[cid];
+                    if (buf.size() + chunk.size() > kMaxSspRpcLineBytes) {
+                        buf.clear();
+                        const char err_reply[] = "{\"ok\":false,\"error\":\"request exceeds maximum line size\"}\n";
+                        (void)session.write_channel(cid, err_reply, sizeof(err_reply) - 1);
+                        continue;
+                    }
                     buf.append(chunk);
                     std::size_t nl = 0;
                     while ((nl = buf.find('\n')) != std::string::npos) {
