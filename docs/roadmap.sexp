@@ -296,6 +296,7 @@
      ("fn-l1" "L1: nexus-server becomes the one service on a bench, running the sprint worker under its wall, hetzner2 first")
      ("fn-l2" "L2: the broker holds every credential: the git grant on Linux, keys over a file descriptor, one central audit log")
      ("fn-l3" "L3: a unix user per worker, and the bench login's sudo narrowed")
+     ("fn-ai-user" "Tracer: each AI after the admin runs as its own Unix user, its driver started through one fixed sudo argv (docs/ai-users.md); v1 first, then ported to v2")
      ("fn-l4" "L4: an egress allow-list (package registries and the model APIs; GitHub and the fleet only through the broker)")
      ("fn-l5" "L5: ephemeral CI runners, then a microVM trial")
      ("fn-one-exe" "Everything nexus runs folds into the one executable (Go helpers, the Python drivers and their interpreter, the Node driver, stand-ins), and every function is an MCP tool served by it; nexus-ui folds in first")
@@ -330,6 +331,7 @@
    :columns (("done" "done"))
    :cells (
      ("fn-l0" "done" "t-fn-l0") ("fn-l1" "done" "t-fn-l1") ("fn-l2" "done" "t-fn-l2") ("fn-l3" "done" "t-fn-l3")
+     ("fn-ai-user" "done" "t-fn-ai-user")
      ("fn-l4" "done" "t-fn-l4") ("fn-l5" "done" "t-fn-l5") ("fn-one-exe" "done" "t-fn-one-exe")
      ("fn-one-exe-ci" "done" "t-fn-one-exe-ci") ("fn-ssh-gh-mcp" "done" "t-fn-ssh-gh-mcp")
      ("fn-git-second-host" "done" "t-fn-git-second-host")
@@ -393,6 +395,9 @@
    :note "Glenn, 2026-11-30: \"The time to fix all this stuff is now with nexus\"; \"Please add all these to roadmap\". Three parts: (a) no keys: the git grant on Linux (the darwin refusal removed), the worker's push through the broker instead of GH_GATE_TOKEN, short-lived per-job tokens, the deploy keys and id_ed25519 deleted from benches by a play; needs Glenn for the fleet GitHub login or App (ai-github-own-login); (b) env: `worker --keys-fd N` reads NAME=value lines from a descriptor and closes it, so ps shows names only; (c) audit: a structured broker and command line (AI, host, credential name, argv hash, exit code) shipped to the fleet postgres. Security roadmap: f-no-keys, f-env, f-audit.")
   (:id "t-fn-l3" :type :task :title "L3: a unix user per worker, and the bench login's sudo narrowed" :state :todo
    :note "Glenn, 2026-11-30: \"The time to fix all this stuff is now with nexus\"; \"Please add all these to roadmap\". The trial-users play already makes one unprivileged user per nova-reserve slot; sprint workers must run as them (BuildWallArgv through sudo -u nova-trial-N), then an ais.json unix_user for the driver start in nexus, and the login's passwordless sudo narrowed to the trial sudoers by a play. Security roadmap: f-user.")
+  (:id "t-fn-ai-user" :type :task :title "Tracer: each AI after the admin as its own Unix user, in v1, then ported to v2" :state :doing
+   :doc ("docs/ai-users.md")
+   :note "Glenn, 2026-12-11: \"AIs on the macbook should run in their own user accounts.\", \"No other AIs should be able to get root.\", \"Same for all fleet machines.\" and \"Do this all in v1, and we can port across to v2 once we've tracer'd it.\" A declared tracer bullet: the launcher, launch channel, runtime and switch-over of the closed v2 PR (#952) carried onto main; it runs end to end once (the bench test through real sudo as a real AI user), then stops, and what it taught goes to the v2 port (app/users, app/engine's driver wrapper). Found on its run: the program of the signed Nexus.app dies when copied out of its bundle, so the runtime publishes the whole bundle. Left for the rollout: the sudo rule from the fleet play ai-users-macos, then one AI at a time with nexus-server ai-user switch and check-ais.")
   (:id "t-fn-l4" :type :task :title "L4: egress allow-list for workers" :state :todo
    :note "Glenn, 2026-11-30: \"The time to fix all this stuff is now with nexus\"; \"Please add all these to roadmap\". decide() in egress.ts takes an optional host:port allow-list from config.json (process_wall.egress), default unchanged: package registries and the model APIs, nothing else; GitHub and the fleet only through the broker; plus tailnet ACL tags so a bench cannot reach another bench's sshd (fleet admin). Security roadmap: f-egress.")
   (:id "t-fn-l5" :type :task :title "L5: ephemeral CI runners, then a microVM trial" :state :todo
