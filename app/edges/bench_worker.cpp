@@ -126,7 +126,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     // security.md H11: bind source_repo_dir to the authorized target domain when repo roots are configured.
     if (!cfg_.allowed_repo_roots.empty() || cfg_.require_repo_root_binding) {
         bool root_ok = false;
-        const auto it = cfg_.allowed_repo_roots.find(dom.target_domain);
+        const auto it = cfg_.allowed_repo_roots.find(dom.repo_domain);
         if (it != cfg_.allowed_repo_roots.end()) {
             for (const std::string& root : it->second) {
                 if (is_absolute_executable_path(root) && path_under_root(req.source_repo_dir, root)) {
