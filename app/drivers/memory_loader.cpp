@@ -11,10 +11,14 @@
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #else
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -162,10 +166,34 @@ Status posix_realpath(const std::string& path, std::string& real_out) {
 
 Status run_git_direct(const std::string& repo_dir, const std::vector<std::string>& git_args, GitExecResult& out) {
 #if !defined(_WIN32)
+    auto make_cloexec_pipe = [](int fds[2]) -> bool {
+#if defined(__linux__)
+        return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+        if (::pipe(fds) != 0) return false;
+        if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+            ::close(fds[0]); ::close(fds[1]);
+            fds[0] = -1; fds[1] = -1;
+            return false;
+        }
+        return true;
+#endif
+    };
+    std::vector<std::string> storage;
+    storage.reserve(git_args.size() + 3);
+    storage.push_back("git");
+    storage.push_back("-C");
+    storage.push_back(repo_dir);
+    for (const auto& a : git_args) storage.push_back(a);
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (auto& st : storage) argv.push_back(st.data());
+    argv.push_back(nullptr);
+
     int out_pipe[2]{-1, -1};
     int err_pipe[2]{-1, -1};
-    if (::pipe(out_pipe) != 0) return Status::failed("pipe failed");
-    if (::pipe(err_pipe) != 0) {
+    if (!make_cloexec_pipe(out_pipe)) return Status::failed("pipe failed");
+    if (!make_cloexec_pipe(err_pipe)) {
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         return Status::failed("pipe failed");
     }
@@ -180,17 +208,21 @@ Status run_git_direct(const std::string& repo_dir, const std::vector<std::string
         ::dup2(err_pipe[1], STDERR_FILENO);
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         ::close(err_pipe[0]); ::close(err_pipe[1]);
-        const int devnull = ::open("/dev/null", O_RDONLY);
+        const int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
         if (devnull >= 0) { ::dup2(devnull, STDIN_FILENO); ::close(devnull); }
-
-        std::vector<char*> argv;
-        std::vector<std::string> storage;
-        storage.push_back("git");
-        storage.push_back("-C");
-        storage.push_back(repo_dir);
-        for (const auto& a : git_args) storage.push_back(a);
-        for (auto& s : storage) argv.push_back(s.data());
-        argv.push_back(nullptr);
+#if defined(__linux__) && defined(__NR_close_range)
+        if (::syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+#endif
+        {
+            long max_fd = ::sysconf(_SC_OPEN_MAX);
+            struct rlimit rl{};
+            if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+                max_fd = static_cast<long>(rl.rlim_cur);
+            }
+            if (max_fd < 4096) max_fd = 4096;
+            if (max_fd > 1048576) max_fd = 1048576;
+            for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) (void)::close(fd);
+        }
         ::execvp("git", argv.data());
         ::_exit(127);
     }
@@ -419,12 +451,12 @@ Status read_memory_markdown(std::string_view memory_dir, std::string_view server
 
 #if !defined(_WIN32)
     const std::string dir_str(memory_dir);
-    const int dfd = ::open(dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const int dfd = ::open(dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dfd < 0) {
         if (errno == ENOENT) return Status::ok();
         return Status::failed("cannot open AI memory directory " + dir_str + ": errno " + std::to_string(errno));
     }
-    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW);
+    const int mfd = ::openat(dfd, "MEMORY.md", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     ::close(dfd);
     if (mfd < 0) {
         if (errno == ENOENT) return Status::ok();

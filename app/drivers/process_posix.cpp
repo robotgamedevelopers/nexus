@@ -10,15 +10,82 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 namespace nexus::app::drivers {
 
 #if !defined(_WIN32)
 namespace {
+
+bool make_cloexec_pipe(int fds[2]) {
+#if defined(__linux__)
+    return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+    if (::pipe(fds) != 0) return false;
+    if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        fds[0] = -1;
+        fds[1] = -1;
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool is_kept_fd(int fd, const int* sorted_keep, std::size_t keep_count) {
+    for (std::size_t i = 0; i < keep_count; ++i) {
+        if (sorted_keep[i] == fd) return true;
+        if (sorted_keep[i] > fd) return false;
+    }
+    return false;
+}
+
+// Async-signal-safe fd sweep called in the forked child before execve (both macOS sandbox-exec and Linux).
+// Closes every inherited fd >= 3 not in sorted_keep so no server or sibling-session fd can cross into a child.
+void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) {
+#if defined(__linux__) && defined(__NR_close_range)
+    {
+        bool ok = true;
+        unsigned int cur = 3u;
+        for (std::size_t i = 0; i < keep_count; ++i) {
+            const int k = sorted_keep[i];
+            if (k < 3) continue;
+            const unsigned int uk = static_cast<unsigned int>(k);
+            if (uk > cur) {
+                if (::syscall(SYS_close_range, cur, uk - 1u, 0u) != 0) {
+                    ok = false;
+                    break;
+                }
+            }
+            cur = uk + 1u;
+        }
+        if (ok && cur <= ~0u) {
+            if (::syscall(SYS_close_range, cur, ~0u, 0u) == 0) {
+                return;
+            }
+        }
+    }
+#endif
+    long max_fd = ::sysconf(_SC_OPEN_MAX);
+    struct rlimit rl{};
+    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+        max_fd = static_cast<long>(rl.rlim_cur);
+    }
+    if (max_fd < 4096) max_fd = 4096;
+    if (max_fd > 1048576) max_fd = 1048576;
+    for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+        if (is_kept_fd(fd, sorted_keep, keep_count)) continue;
+        (void)::close(fd);
+    }
+}
 
 Status ignore_sigpipe_once() {
     static std::once_flag flag;
@@ -237,10 +304,19 @@ public:
         for (auto& s : argv_strs) argv.push_back(s.data());
         argv.push_back(nullptr);
 
+        // Pre-sort and deduplicate kept fds before fork() so the child stays strictly async-signal-safe.
+        std::vector<int> keep_fds;
+        keep_fds.reserve(preserve_fds.size());
+        for (int pfd : preserve_fds) {
+            if (pfd >= 3) keep_fds.push_back(pfd);
+        }
+        std::sort(keep_fds.begin(), keep_fds.end());
+        keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
+
         int in_pipe[2]{-1, -1};
         int out_pipe[2]{-1, -1};
-        if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
-        if (::pipe(out_pipe) != 0) {
+        if (!make_cloexec_pipe(in_pipe)) return Status::failed("stdin pipe failed");
+        if (!make_cloexec_pipe(out_pipe)) {
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             return Status::failed("stdout pipe failed");
         }
@@ -260,12 +336,12 @@ public:
             if (!spec.cwd.empty()) {
                 if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
             }
-            for (int pfd : preserve_fds) {
-                if (pfd >= 3) {
-                    const int flags = ::fcntl(pfd, F_GETFD);
-                    if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
-                }
+            for (std::size_t i = 0; i < keep_fds.size(); ++i) {
+                const int pfd = keep_fds[i];
+                const int flags = ::fcntl(pfd, F_GETFD);
+                if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
             }
+            close_inherited_fds_except(keep_fds.data(), keep_fds.size());
             // Strictly execve with the explicit scrubbed environment; never fall back to execvp/PATH.
             ::execve(argv[0], argv.data(), envp.data());
             ::_exit(127);

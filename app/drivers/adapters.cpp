@@ -675,12 +675,12 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     std::vector<Candidate> named;
     std::map<std::string, int> folders;
     for (const auto& [hex_name, positions] : starts) {
-        int root_fd = ::open(std::string(cwd).c_str(), O_RDONLY | O_DIRECTORY);
+        int root_fd = ::open(std::string(cwd).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (root_fd < 0) continue;
-        const int inc_fd = ::openat(root_fd, "incoming", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const int inc_fd = ::openat(root_fd, "incoming", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(root_fd);
         if (inc_fd < 0) continue;
-        const int hex_fd = ::openat(inc_fd, hex_name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const int hex_fd = ::openat(inc_fd, hex_name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(inc_fd);
         if (hex_fd < 0) continue;
         const int dup_fd = ::dup(hex_fd);
@@ -708,7 +708,7 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
         return a.where != b.where ? a.where < b.where : a.relative < b.relative;
     });
     for (const auto& c : named) {
-        const int ffd = ::openat(folders[c.hex_name], c.file_name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        const int ffd = ::openat(folders[c.hex_name], c.file_name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (ffd < 0) continue;
         struct stat st{};
         if (::fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
@@ -842,7 +842,7 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
     static constexpr std::size_t kMaxTranscriptScan = 32768;
     std::string raw;
 #if !defined(_WIN32)
-    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return std::nullopt;
     const auto check_dir = [](int dfd) -> bool {
         struct stat st{};
@@ -853,7 +853,7 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
         return std::nullopt;
     }
     for (const char* seg : {cid.c_str(), ".system_generated", "logs"}) {
-        const int nxt = ::openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const int nxt = ::openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(fd);
         fd = nxt;
         if (fd < 0 || !check_dir(fd)) {
@@ -861,7 +861,7 @@ std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_r
             return std::nullopt;
         }
     }
-    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(fd);
     if (file_fd < 0) return std::nullopt;
     struct stat fst{};

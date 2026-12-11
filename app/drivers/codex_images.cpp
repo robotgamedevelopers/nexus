@@ -414,15 +414,15 @@ bool lstat_is_regular_single_link(const std::string& path, dev_t& dev_out, ino_t
 bool read_regular_nofollow(const std::string& base_real, const std::vector<std::string>& rel_parts, dev_t expected_dev,
                            ino_t expected_ino, Bytes& out) {
     if (rel_parts.empty()) return false;
-    int dfd = ::open(base_real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int dfd = ::open(base_real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dfd < 0) return false;
     for (std::size_t i = 0; i + 1u < rel_parts.size(); ++i) {
-        const int nxt = ::openat(dfd, rel_parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const int nxt = ::openat(dfd, rel_parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(dfd);
         if (nxt < 0) return false;
         dfd = nxt;
     }
-    const int ffd = ::openat(dfd, rel_parts.back().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int ffd = ::openat(dfd, rel_parts.back().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     ::close(dfd);
     if (ffd < 0) return false;
 
@@ -439,13 +439,13 @@ bool read_regular_nofollow(const std::string& base_real, const std::vector<std::
 
 int open_or_mkdir_nofollow(int parent_fd, const char* name) {
     if (::mkdirat(parent_fd, name, 0755) != 0 && errno != EEXIST) return -1;
-    return ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    return ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
 enum class ExistingMatch { Absent, Identical, Conflict };
 
 ExistingMatch check_existing_nofollow(int dir_fd, const std::string& name, const Bytes& expected) {
-    const int fd = ::openat(dir_fd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const int fd = ::openat(dir_fd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         return (errno == ENOENT) ? ExistingMatch::Absent : ExistingMatch::Conflict;
     }
@@ -460,7 +460,7 @@ ExistingMatch check_existing_nofollow(int dir_fd, const std::string& name, const
 
 bool stage_write_atomic(const std::string& cwd_real, const std::string& base_name, const std::string& hash12,
                         std::string_view stem, std::string_view ext, const Bytes& data, std::string& out_path) {
-    const int cwd_fd = ::open(cwd_real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const int cwd_fd = ::open(cwd_real.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (cwd_fd < 0) return false;
     const int incoming_fd = open_or_mkdir_nofollow(cwd_fd, "incoming");
     ::close(cwd_fd);
@@ -495,7 +495,7 @@ bool stage_write_atomic(const std::string& cwd_real, const std::string& base_nam
     const std::uint64_t seq = g_tmp_seq.fetch_add(1, std::memory_order_relaxed);
     const std::string tmp_name = ".tmp." + std::to_string(static_cast<long long>(::getpid())) + "." +
                                  std::to_string(seq);
-    const int tmp_fd = ::openat(gen_fd, tmp_name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    const int tmp_fd = ::openat(gen_fd, tmp_name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (tmp_fd < 0) {
         ::close(gen_fd);
         return false;
