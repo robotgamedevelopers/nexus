@@ -112,11 +112,24 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     record::CoreRecord rec; record::LoadInfo linfo;
     record::StorageStatus st; (void)record::inspect_storage(root, st);
     std::string live;
-    const bool daemon_up = control_request(root, "status", live).ok();
+    const bool control_up = control_request(root, "status", live).ok();
+    bool daemon_up = control_up;
+    if (!daemon_up) {
+        // Fall back to supervisor.lock when the control channel is unreachable (e.g., Unix socket path
+        // > sun_path limit or Windows where the control channel is not wired yet).
+        const std::string lock_path = root + "/supervisor.lock";
+        std::string probe_bytes;
+        if (platform::read_file(lock_path, 0, probe_bytes).code != platform::Code::not_found) {
+            platform::Lock probe_lock;
+            if (platform::Lock::try_acquire(lock_path, probe_lock).code == platform::Code::busy) {
+                daemon_up = true;
+            }
+        }
+    }
     if (Status rs = record::load_snapshot(root, rec, &linfo, true); !rs.ok()) {
         std::fprintf(err, "nexus core status: record unreadable (%s): slot a %s, slot b %s; `core reset-record %s` moves it aside\n",
                      rs.what.c_str(), st.slot_kind[0].c_str(), st.slot_kind[1].c_str(), root.c_str());
-        std::fprintf(out, "daemon=%s\n", daemon_up ? live.c_str() : "(not running)");
+        std::fprintf(out, "daemon=%s\n", control_up ? live.c_str() : (daemon_up ? "(running; control unavailable)" : "(not running)"));
         return 1;
     }
     const std::string cur = read_link_id(root, "current"), fb = read_link_id(root, "fallback");
@@ -137,7 +150,7 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     for (const auto& s : rec.shun) std::fprintf(out, "  shun %s: %s\n", s.id.c_str(), s.reason.c_str());
     std::fprintf(out, "app.held=%zu handover_bytes=%zu next_frame_seq=%llu\n", rec.held_processes.size(), rec.handover.size(), static_cast<unsigned long long>(rec.next_frame_seq));
     // What the running daemon says now (the lines above are the record on disk).
-    std::fprintf(out, "daemon=%s\n", daemon_up ? live.c_str() : "(not running)");
+    std::fprintf(out, "daemon=%s\n", control_up ? live.c_str() : (daemon_up ? "(running; control unavailable)" : "(not running)"));
     return 0; }
 
 int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
@@ -447,7 +460,7 @@ std::string resolve_status_phase(bool daemon_up, const std::string& live_reply,
     }
     if (has_rescue_reason || !has_last_good) return "rescue";
     if (in_probation) return "probation";
-    return "stopped";
+    return daemon_up ? "running" : "stopped";
 }
 
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {

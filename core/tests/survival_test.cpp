@@ -587,6 +587,7 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
         CHECK(supervisor::resolve_status_phase(true, "ok phase=running last_good=abc candidate=(none) shun_count=0", true, false, false) == "running");
         CHECK(supervisor::resolve_status_phase(true, "ok phase=checking last_good=abc candidate=def shun_count=0", true, false, false) == "checking");
         CHECK(supervisor::resolve_status_phase(true, "ok phase=rescue last_good=abc candidate=(none) shun_count=0", true, false, false) == "rescue");
+        CHECK(supervisor::resolve_status_phase(true, "", true, false, false) == "running");
         CHECK(supervisor::resolve_status_phase(false, "", true, false, false) == "stopped");
         CHECK(supervisor::resolve_status_phase(false, "", true, true, false) == "probation");
         CHECK(supervisor::resolve_status_phase(false, "", true, false, true) == "rescue");
