@@ -807,6 +807,99 @@ void test_walled_job_and_driver_enforcement() {
         dwcfg.deny_write = {(allowed_dir / "keep").string()};
         CHECK(eng.drivers().create_or_update_session(dwcfg).is_ok());
         CHECK(!eng.drivers().start_driver("drv-deny-write").is_ok());
+
+        // Per-seat harness home: two seats sharing the same login account get distinct harness/<driver>/<seat>
+        // paths and cannot read each other's harness home; unnamed seat==driver (claude/claude, codex/codex) works.
+        {
+            const fs::path h_rowan = root / ".nexus/server/harness/claude/rowan";
+            const fs::path h_stella = root / ".nexus/server/harness/claude/stella";
+            const fs::path h_claude = root / ".nexus/server/harness/claude/claude";
+            const fs::path h_codex = root / ".nexus/server/harness/codex/codex";
+            fs::create_directories(h_rowan, ec);
+            fs::create_directories(h_stella, ec);
+            fs::create_directories(h_claude, ec);
+            fs::create_directories(h_codex, ec);
+
+            const std::string p_rowan = engine::PlatformWallEnforcer::seat_harness_home(
+                root.string(), drv::Harness::Claude, "rowan");
+            const std::string p_stella = engine::PlatformWallEnforcer::seat_harness_home(
+                root.string(), drv::Harness::Claude, "stella");
+            const std::string p_claude = engine::PlatformWallEnforcer::seat_harness_home(
+                root.string(), drv::Harness::Claude, "claude");
+            const std::string p_codex = engine::PlatformWallEnforcer::seat_harness_home(
+                root.string(), drv::Harness::Codex, "codex");
+            CHECK(p_rowan != p_stella);
+            CHECK(p_rowan.find("/.nexus/server/harness/claude/rowan") != std::string::npos);
+            CHECK(p_stella.find("/.nexus/server/harness/claude/stella") != std::string::npos);
+            CHECK(p_claude.find("/.nexus/server/harness/claude/claude") != std::string::npos);
+            CHECK(p_codex.find("/.nexus/server/harness/codex/codex") != std::string::npos);
+
+            drv::HarnessLaunchOptions base_lo;
+            base_lo.wall.net_tcp = {"443"};
+
+            // Rowan & Stella share the same login account ("glenn-shared") but get isolated harness homes.
+            drv::SessionConfig rcfg = ncfg;
+            rcfg.ai_name = "rowan";
+            rcfg.account = "glenn-shared";
+            rcfg.account_home = root.string();
+            rcfg.harness = drv::Harness::Claude;
+            rcfg.read_dirs = {h_rowan.string()};
+            {
+                std::vector<std::string> a = {"/bin/true"};
+                std::vector<int> fds;
+                CHECK(enf.wrap_driver(rcfg, base_lo, a, fds).is_ok());
+                for (int fd : fds) ::close(fd);
+            }
+            // Rowan requesting Stella's harness home is refused even though both share "glenn-shared"!
+            rcfg.read_dirs = {h_stella.string()};
+            {
+                std::vector<std::string> a = {"/bin/true"};
+                std::vector<int> fds;
+                CHECK(!enf.wrap_driver(rcfg, base_lo, a, fds).is_ok());
+                CHECK(fds.empty());
+            }
+            // Unnamed setup: seat "claude" -> harness/claude/claude and seat "codex" -> harness/codex/codex.
+            drv::SessionConfig ccfg = ncfg;
+            ccfg.ai_name = "claude";
+            ccfg.account = "glenn-shared";
+            ccfg.account_home = root.string();
+            ccfg.harness = drv::Harness::Claude;
+            ccfg.read_dirs = {h_claude.string()};
+            {
+                std::vector<std::string> a = {"/bin/true"};
+                std::vector<int> fds;
+                CHECK(enf.wrap_driver(ccfg, base_lo, a, fds).is_ok());
+                for (int fd : fds) ::close(fd);
+            }
+            drv::SessionConfig xcfg = ncfg;
+            xcfg.ai_name = "codex";
+            xcfg.account = "glenn-shared";
+            xcfg.account_home = root.string();
+            xcfg.harness = drv::Harness::Codex;
+            xcfg.read_dirs = {h_codex.string()};
+            {
+                std::vector<std::string> a = {"/bin/true"};
+                std::vector<int> fds;
+                CHECK(enf.wrap_driver(xcfg, base_lo, a, fds).is_ok());
+                for (int fd : fds) ::close(fd);
+            }
+            // Empty ai_name must NOT fall back to session_id for own_harness_home.
+            {
+                const fs::path h_sid = root / ".nexus/server/harness/claude/sess-only";
+                fs::create_directories(h_sid, ec);
+                drv::SessionConfig sc = ncfg;
+                sc.ai_name.clear();
+                sc.session_id = "sess-only";
+                sc.account = "glenn-shared";
+                sc.account_home = root.string();
+                sc.harness = drv::Harness::Claude;
+                sc.read_dirs = {h_sid.string()};
+                std::vector<std::string> a = {"/bin/true"};
+                std::vector<int> fds;
+                CHECK(!enf.wrap_driver(sc, base_lo, a, fds).is_ok());
+                CHECK(fds.empty());
+            }
+        }
     }
 #endif
 
