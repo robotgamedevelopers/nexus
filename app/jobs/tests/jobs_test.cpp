@@ -861,8 +861,9 @@ void housekeeping_safe_posix_and_bug10() {
     backdate(root + "/proj/git_with_cmake");
     backdate(root + "/.nexus-spill-99/1.txt");
     backdate(root + "/.nexus-spill-99");
-    // Symlink inside managed root pointing outside!
+    // Symlink inside managed root and nested inside removable build_old pointing outside!
     CHECK(::symlink(outside.c_str(), (root + "/.nexus-spill-symlink").c_str()) == 0);
+    CHECK(::symlink(outside.c_str(), (root + "/proj/build_old/nested_escape").c_str()) == 0);
 
     ManualClock clock{now};
     MemoryAuditSink sink;

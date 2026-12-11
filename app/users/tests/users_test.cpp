@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -615,6 +616,22 @@ int main() {
         CHECK(::symlink("/etc", (troot + "/sub/escape").c_str()) == 0);
         const Status sym_st = real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u);
         CHECK(!sym_st.ok && sym_st.code == "symlink_refused");
+        CHECK(::unlink((troot + "/sub/escape").c_str()) == 0);
+
+        // Hardlinks (st_nlink > 1) and special files (FIFO) inside the tree are also refused fail-closed!
+        {
+            std::ofstream f(troot + "/sub/reg.txt");
+            f << "x";
+        }
+        CHECK(::link((troot + "/sub/reg.txt").c_str(), (troot + "/sub/hard.txt").c_str()) == 0);
+        const Status hl_st = real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u);
+        CHECK(!hl_st.ok && hl_st.code == "hardlink_refused");
+        CHECK(::unlink((troot + "/sub/hard.txt").c_str()) == 0);
+        CHECK(::mkfifo((troot + "/sub/fifo").c_str(), 0600) == 0);
+        const Status sp_st = real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u);
+        CHECK(!sp_st.ok && sp_st.code == "special_file_refused");
+        CHECK(::unlink((troot + "/sub/fifo").c_str()) == 0);
+        CHECK(real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u).ok);
 
         // path_reachable_by: troot is 0700 owned by cur_u -> unreachable by nonexistent/other user "nobody_nonexistent_xyz"!
         CHECK(!real_fs->path_reachable_by(troot + "/sub", "nobody_nonexistent_xyz", {}));

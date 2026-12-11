@@ -300,13 +300,19 @@ public:
             return os_error("fdopendir", dir);
         }
         dirfd.release();
+        errno = 0;
         while (struct dirent* e = ::readdir(d)) {
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) {
                 continue;
             }
             names.emplace_back(e->d_name);
         }
+        const int rerr = errno;
         ::closedir(d);
+        if (rerr != 0) {
+            errno = rerr;
+            return os_error("readdir", dir);
+        }
         std::sort(names.begin(), names.end());
         return Status::ok();
     }
