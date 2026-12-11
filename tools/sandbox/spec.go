@@ -46,7 +46,7 @@ type wall struct {
 	optRoots      []string // darwin: the active developer directory the /usr/bin shims read
 	netDeny, gpu  bool
 	noUnix        bool     // no unix socket even inside a --write: the caller named an outer wall (outer.go)
-	netPorts      []uint16 // --net-allow, loopback only
+	netPorts      []uint16 // --net-allow: loopback (macOS: every address of this machine) on these ports only
 	execs         []string // --exec as resolved, and the ELF interpreter each names: the only files that run
 	netTCP        []uint16 // --net-tcp: TCP connects to these ports only, any host; no TCP bind
 	netEphemeral  bool     // --net-tcp ephemeral: bind and listen on an ephemeral port, connect to that range
@@ -89,8 +89,11 @@ func build(s spec, goos string) (*wall, []refusal) {
 		bad = append(bad, refuse("bad_gpu", "--gpu is macOS only; on Linux grant the device directory itself, e.g. --write /dev/dri"))
 	}
 	bad = append(bad, buildLinuxOnly(s, goos, w)...)
-	if len(s.netAllow) > 0 && !s.netDeny {
-		bad = append(bad, refuse("bad_net", "--net-allow reopens a port under --net-deny and means nothing without it"))
+	// macOS closes this machine's own addresses with or without --net-deny, so --net-allow reopens a port there either
+	// way. Linux filters by port only: without --net-deny its network, loopback included, is open, and the flag would
+	// promise a closing it does not make.
+	if len(s.netAllow) > 0 && !s.netDeny && goos != "darwin" {
+		bad = append(bad, refuse("bad_net", "--net-allow reopens a loopback port under --net-deny, and on Linux means nothing without it: the open network there includes loopback (the kernel cannot filter by address)"))
 	}
 	for _, hp := range s.netAllow {
 		host, port, err := net.SplitHostPort(hp)
