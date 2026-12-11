@@ -215,7 +215,7 @@ void rfc7253_and_openssl_vectors() {
 
     std::vector<std::uint8_t> seq(128);
     for (std::size_t i = 0; i < seq.size(); ++i) seq[i] = static_cast<std::uint8_t>(i);
-    auto slice = [&](std::size_t n) { return std::vector<std::uint8_t>(seq.begin(), seq.begin() + n); };
+    auto slice = [&](std::size_t n) { return std::vector<std::uint8_t>(seq.begin(), seq.begin() + static_cast<std::ptrdiff_t>(n)); };
 
     AesOcb ocb128;
     CHECK_CRYPTO_OK(ocb128.init(key128.data(), key128.size()));

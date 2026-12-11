@@ -651,7 +651,7 @@ void torture_concurrent_spawn_no_handle_leak() {
     std::atomic<int> failures{0};
     std::vector<std::thread> workers;
 
-    for (int t = 0; t < kThreads; ++t) {
+    for (std::size_t t = 0; t < static_cast<std::size_t>(kThreads); ++t) {
         workers.emplace_back([&, t] {
             for (int r = 0; r < kRounds; ++r) {
                 Handle sin_p, sin_c, sout_p, sout_c;
@@ -704,7 +704,7 @@ void torture_concurrent_spawn_no_handle_leak() {
     CHECK(failures.load() == 0);
 
     // Now release all sleepers cleanly and verify zero leaked FDs on POSIX and clean exit everywhere.
-    for (int t = 0; t < kThreads; ++t) {
+    for (std::size_t t = 0; t < static_cast<std::size_t>(kThreads); ++t) {
         for (auto& sl : sleepers[t]) {
             sl.in_parent.reset();
             std::string sl_out;
@@ -740,12 +740,12 @@ void torture_16proc_lock_durable_and_utf8() {
     std::vector<Process> workers(kWorkers);
     std::vector<Process> readers(2);
 
-    for (int r = 0; r < 2; ++r) {
+    for (std::size_t r = 0; r < 2; ++r) {
         SpawnOptions ro;
         ro.argv = {self, "torture", "hammer-reader", data_path, "120"};
         CHECK_OK(Process::spawn(ro, readers[r]));
     }
-    for (int w = 0; w < kWorkers; ++w) {
+    for (std::size_t w = 0; w < static_cast<std::size_t>(kWorkers); ++w) {
         SpawnOptions wo;
         wo.argv = {self, "torture", "hammer", work_abs, std::to_string(w), std::to_string(kUpdatesPerWorker)};
         CHECK_OK(Process::spawn(wo, workers[w]));
@@ -761,12 +761,12 @@ void torture_16proc_lock_durable_and_utf8() {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 
-    for (int w = 0; w < kWorkers; ++w) {
+    for (std::size_t w = 0; w < static_cast<std::size_t>(kWorkers); ++w) {
         ExitStatus st;
         CHECK_OK(workers[w].wait(st));
         CHECK(!st.signaled && st.code == 0);
     }
-    for (int r = 0; r < 2; ++r) {
+    for (std::size_t r = 0; r < 2; ++r) {
         ExitStatus st;
         CHECK_OK(readers[r].wait(st));
         CHECK(!st.signaled && st.code == 0);

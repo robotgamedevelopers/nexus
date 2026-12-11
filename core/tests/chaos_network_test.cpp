@@ -671,7 +671,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
         server_rep.replay_drops = server.replay_drops();
         server_rep.auth_drops = server.auth_drops();
         server_rep.rx_sha256.resize(kChannels);
-        for (int i = 0; i < kChannels; ++i) server_rep.rx_sha256[static_cast<std::size_t>(i)] = rx_sha[i].digest();
+        for (int i = 0; i < kChannels; ++i) server_rep.rx_sha256[static_cast<std::size_t>(i)] = rx_sha[static_cast<std::size_t>(i)].digest();
     });
 
     // Client thread
@@ -827,7 +827,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
         client_rep.replay_drops = client.replay_drops();
         client_rep.auth_drops = client.auth_drops();
         client_rep.rx_sha256.resize(kChannels);
-        for (int i = 0; i < kChannels; ++i) client_rep.rx_sha256[static_cast<std::size_t>(i)] = rx_sha[i].digest();
+        for (int i = 0; i < kChannels; ++i) client_rep.rx_sha256[static_cast<std::size_t>(i)] = rx_sha[static_cast<std::size_t>(i)].digest();
     }
 
     stop_all.store(true);

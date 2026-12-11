@@ -522,7 +522,7 @@ void good_ring_and_ping_pong_slots(const std::string& root) {
 
     // Corrupting slot.b (gen=2) leaves intact slot.a (gen=1) readable!
     std::string raw_b = read_raw(dir + "/record.slot.b");
-    raw_b[33] ^= 0xff;
+    raw_b[33] = static_cast<char>(static_cast<unsigned char>(raw_b[33]) ^ 0xffu);
     write_raw(dir + "/record.slot.b", raw_b);
     CHECK_OK(record::load(dir, loaded, &linfo));
     CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g1");
@@ -574,7 +574,7 @@ void good_ring_and_ping_pong_slots(const std::string& root) {
         next::TableFixedPut32(sp + 4, 1);
         for (int b = 0; b < 8; ++b) sp[8 + b] = static_cast<std::uint8_t>((2ULL >> (8 * b)) & 0xffu);
         next::TableFixedPut32(sp + 16, static_cast<std::uint32_t>(env.size()));
-        next::TableFixedPut32(sp + 20, next::schema_crc32c(reinterpret_cast<const std::uint8_t*>(env.data()), env.size()));
+        next::TableFixedPut32(sp + 20, next::schema_crc32c(reinterpret_cast<const std::uint8_t*>(env.data()), static_cast<std::int64_t>(env.size())));
         next::TableFixedPut32(sp + 24, 0);
         next::TableFixedPut32(sp + 28, next::schema_crc32c(sp, 28));
         std::memcpy(sp + 32, env.data(), env.size());

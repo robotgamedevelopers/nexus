@@ -104,7 +104,8 @@ public:
         static const char d[] = "0123456789abcdef";
         std::string out;
         out.reserve(s.size() * 2);
-        for (unsigned char c : s) {
+        for (char ch : s) {
+            const auto c = static_cast<unsigned char>(ch);
             out.push_back(d[(c >> 4) & 0xf]);
             out.push_back(d[c & 0xf]);
         }
