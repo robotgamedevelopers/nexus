@@ -699,6 +699,9 @@ bool classify_dir(const std::string& path, const HkFacts& f, const HkSettings& s
         }
         return false;
     }
+    // Always classify a git repository/worktree as Clone BEFORE build/cache markers (fable-whole.md M23),
+    // so a checkout containing CMakeCache.txt or CACHEDIR.TAG is never deleted as a 24 h Build/Cache dir.
+    if (f.is_git) { kind_out = HkKind::Clone; return true; }
     if (name == "node_modules" && f.lock_beside) { kind_out = HkKind::NodeModules; return true; }
     if (f.cmake_cache && !f.cmake_home.empty() && !within(path, f.cmake_home) && path != f.cmake_home) {
         kind_out = HkKind::Build;
@@ -707,7 +710,6 @@ bool classify_dir(const std::string& path, const HkFacts& f, const HkSettings& s
     if (name == "target" && f.cachedir_tag) { kind_out = HkKind::Build; return true; }
     if (base_name(parent_of(path)) == "states" && is_tlc_run(name)) { kind_out = HkKind::Tlc; return true; }
     if (f.go_cache || f.cachedir_tag) { kind_out = HkKind::Cache; return true; }
-    if (f.is_git) { kind_out = HkKind::Clone; return true; }
     return false;
 }
 

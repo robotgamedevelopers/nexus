@@ -834,6 +834,7 @@ void housekeeping_safe_posix_and_bug10() {
     const std::string outside = base + "/outside_secret";
     fs::create_directories(root + "/proj/build_old");
     fs::create_directories(root + "/proj/kept_build");
+    fs::create_directories(root + "/proj/git_with_cmake/.git");
     fs::create_directories(root + "/.nexus-spill-99");
     fs::create_directories(outside);
     {
@@ -841,6 +842,9 @@ void housekeeping_safe_posix_and_bug10() {
         std::ofstream(root + "/proj/build_old/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << base << "/src\n";
         std::ofstream(root + "/proj/kept_build/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << base << "/src\n";
         std::ofstream(root + "/proj/kept_build/.nexus-keep") << "keep\n";
+        std::ofstream(root + "/proj/git_with_cmake/CMakeCache.txt")
+            << "CMAKE_HOME_DIRECTORY:INTERNAL=" << base << "/other_src\n";
+        std::ofstream(root + "/proj/git_with_cmake/important.txt") << "uncommitted-work";
         std::ofstream(root + "/.nexus-spill-99/1.txt") << "spill";
     }
     // Backdate mtimes by 48h.
@@ -851,6 +855,10 @@ void housekeeping_safe_posix_and_bug10() {
     backdate(root + "/proj/build_old");
     backdate(root + "/proj/kept_build/CMakeCache.txt");
     backdate(root + "/proj/kept_build");
+    backdate(root + "/proj/git_with_cmake/CMakeCache.txt");
+    backdate(root + "/proj/git_with_cmake/important.txt");
+    backdate(root + "/proj/git_with_cmake/.git");
+    backdate(root + "/proj/git_with_cmake");
     backdate(root + "/.nexus-spill-99/1.txt");
     backdate(root + "/.nexus-spill-99");
     // Symlink inside managed root pointing outside!
@@ -877,6 +885,17 @@ void housekeeping_safe_posix_and_bug10() {
     CHECK(!fs::exists(root + "/.nexus-spill-99"));
     CHECK(fs::exists(root + "/proj/kept_build/.nexus-keep"));  // .nexus-keep untouched
     CHECK(fs::exists(outside + "/secret.txt"));                // symlink escape NEVER touched!
+    // fable-whole.md M23: a git checkout containing CMakeCache.txt MUST classify as Clone, never 24h Build!
+    CHECK(fs::exists(root + "/proj/git_with_cmake/important.txt"));
+    bool saw_git_as_clone = false;
+    for (const HkEntryResult& er : res) {
+        if (er.path.find("git_with_cmake") != std::string::npos) {
+            CHECK(er.kind == HkKind::Clone);
+            CHECK(er.outcome != "removed");
+            saw_git_as_clone = true;
+        }
+    }
+    CHECK(saw_git_as_clone);
 #endif
 }
 
