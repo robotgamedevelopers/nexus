@@ -113,7 +113,7 @@ HostCapabilities probe_host_os() {
     return hc;
 }
 
-bool apply_kernel_wall_in_child(const WallPlan&, int) { return true; }
+bool apply_kernel_wall_in_child(const LinuxWallPlan&, bool, int) { return true; }
 
 }  // namespace nexus::app::wall::detail
 

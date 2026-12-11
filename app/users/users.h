@@ -127,7 +127,7 @@ struct [[nodiscard]] LaunchExecution {
 class LaunchExecutor {
 public:
     virtual ~LaunchExecutor() = default;
-    virtual LaunchExecution enter_wall(const wall::WallPolicySpec& spec, const wall::WallPlan& plan,
+    virtual LaunchExecution enter_wall(const wall::WallPolicySpec& spec, wall::WallPlan&& plan,
                                        std::uint32_t uid, std::uint32_t gid,
                                        const std::vector<std::uint32_t>& sup_gids,
                                        const std::vector<std::string>& audit_events) = 0;
@@ -359,14 +359,5 @@ struct [[nodiscard]] LaunchAsPlan {
 std::unique_ptr<FsOps> make_posix_fs_ops();
 std::unique_ptr<PrivilegeOps> make_posix_privilege_ops();
 std::unique_ptr<LaunchExecutor> make_wall_launch_executor();
-
-// Test-only seam for deterministic DST simulation without invoking probe_host_wall() per seed.
-// Not part of production launch_as (which always probes the live host via build_plan_for_live_host).
-namespace test_only {
-[[nodiscard]] LaunchExecution launch_as_with_host(
-    const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os, const FsOps& fs,
-    PrivilegeOps& priv, LaunchExecutor& exec, const wall::SecretDetector& detector = wall::default_secret_detector(),
-    UserObserver* observer = nullptr);
-}  // namespace test_only
 
 }  // namespace nexus::app::users

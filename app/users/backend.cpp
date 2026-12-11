@@ -441,7 +441,7 @@ public:
 
 class WallLaunchExecutor final : public LaunchExecutor {
 public:
-    LaunchExecution enter_wall(const wall::WallPolicySpec& spec, const wall::WallPlan& plan,
+    LaunchExecution enter_wall(const wall::WallPolicySpec& spec, wall::WallPlan&& plan,
                                std::uint32_t uid, std::uint32_t gid,
                                const std::vector<std::uint32_t>& sup_gids,
                                const std::vector<std::string>& audit_events) override {
@@ -449,13 +449,13 @@ public:
         out.uid = uid;
         out.gid = gid;
         out.sup_gids = sup_gids;
-        out.argv = plan.argv;
-        out.env = plan.env;
         out.audit_events = audit_events;
-        wall::RunResult r = wall::run_walled_plan(plan, spec.preserve_fds);
-        out.wall_plan = r.plan;
+        wall::RunResult r = wall::run_walled_plan(std::move(plan), spec.preserve_fds);
+        out.argv = r.plan.argv;
+        out.env = r.plan.env;
+        out.dropped = !r.plan.unwalled;
+        out.wall_plan = std::move(r.plan);
         out.ok = r.launched && r.exit_code == 0;
-        out.dropped = !plan.unwalled;
         out.wall_entered = r.launched;
         out.detail = r.stderr_text;
         return out;
@@ -571,12 +571,12 @@ LaunchExecution launch_as_planned(LaunchAsPlan plan, const std::string& slug, Pr
                                   UserObserver* observer) {
     LaunchExecution out;
     if (observer != nullptr) observer->on_step(UserStep::begin_launch, slug);
-    out.wall_plan = plan.wall_plan;
     out.argv = plan.wall_plan.argv;
     out.env = plan.wall_plan.env;
     out.audit_events = plan.audit_events;
 
     if (!plan.ok()) {
+        out.wall_plan = std::move(plan.wall_plan);
         out.refusals = plan.refusals;
         out.detail = plan.refusals.front().detail;
         return out;
@@ -586,6 +586,7 @@ LaunchExecution launch_as_planned(LaunchAsPlan plan, const std::string& slug, Pr
         const Status ds = drop_privileges_forever(plan.target_uid, plan.target_gid, plan.target_sup_gids, priv,
                                                   &plan.audit_events, observer);
         if (!ds.ok) {
+            out.wall_plan = std::move(plan.wall_plan);
             out.refusals.push_back({ds.code, ds.message});
             out.audit_events = plan.audit_events;
             out.detail = ds.message;
@@ -595,8 +596,8 @@ LaunchExecution launch_as_planned(LaunchAsPlan plan, const std::string& slug, Pr
     }
 
     LaunchExecution entered =
-        exec.enter_wall(plan.wall_spec, plan.wall_plan, plan.target_uid, plan.target_gid, plan.target_sup_gids,
-                        plan.audit_events);
+        exec.enter_wall(plan.wall_spec, std::move(plan.wall_plan), plan.target_uid, plan.target_gid,
+                        plan.target_sup_gids, plan.audit_events);
     entered.dropped = entered.dropped || out.dropped;
     if (observer != nullptr) observer->on_step(UserStep::finish, slug);
     return entered;
@@ -609,17 +610,6 @@ LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
                           const wall::SecretDetector& detector, UserObserver* observer) {
     return launch_as_planned(plan_launch_as_live(spec, os, fs, detector), spec.slug, priv, exec, observer);
 }
-
-namespace test_only {
-
-LaunchExecution launch_as_with_host(const LaunchAsSpec& spec, const wall::HostCapabilities& host,
-                                    const OsAccountBackend& os, const FsOps& fs, PrivilegeOps& priv,
-                                    LaunchExecutor& exec, const wall::SecretDetector& detector,
-                                    UserObserver* observer) {
-    return launch_as_planned(plan_launch_as(spec, host, os, fs, detector), spec.slug, priv, exec, observer);
-}
-
-}  // namespace test_only
 
 std::unique_ptr<FsOps> make_posix_fs_ops() { return std::make_unique<PosixFsOps>(); }
 std::unique_ptr<PrivilegeOps> make_posix_privilege_ops() { return std::make_unique<PosixPrivilegeOps>(); }

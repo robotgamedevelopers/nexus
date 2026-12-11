@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
     // Close every inherited fd > 2 except caller-named keep_fds (dial_fds); plan_fd is already closed above.
     close_all_fds_above_stderr(plan.linux_plan.keep_fds);
 
-    if (!nexus::app::wall::detail::apply_kernel_wall_in_child(plan, STDERR_FILENO)) {
+    if (!nexus::app::wall::detail::apply_kernel_wall_in_child(plan.linux_plan, plan.unwalled, STDERR_FILENO)) {
         std::fprintf(stderr, "nexus-wall-exec: failed to apply Linux Landlock/seccomp wall\n");
         return 126;
     }

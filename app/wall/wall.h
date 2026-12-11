@@ -147,12 +147,20 @@ struct BpfInsn {
     std::uint8_t jt = 0;
     std::uint8_t jf = 0;
     std::uint32_t k = 0;
+    bool operator==(const BpfInsn& o) const noexcept {
+        return code == o.code && jt == o.jt && jf == o.jf && k == o.k;
+    }
+    bool operator!=(const BpfInsn& o) const noexcept { return !(*this == o); }
 };
 
 struct LandlockRule {
     std::string path;
     std::uint64_t access = 0;
     bool must = false;
+    bool operator==(const LandlockRule& o) const noexcept {
+        return path == o.path && access == o.access && must == o.must;
+    }
+    bool operator!=(const LandlockRule& o) const noexcept { return !(*this == o); }
 };
 
 struct LinuxWallPlan {
@@ -170,6 +178,13 @@ struct LinuxWallPlan {
     // the plan text, and both the helper's parser and apply_kernel_wall_in_child refuse a required program that is
     // missing, so no damaged or truncated plan runs on Landlock alone.
     bool seccomp_required = true;
+    bool operator==(const LinuxWallPlan& o) const noexcept {
+        return abi == o.abi && handled_fs == o.handled_fs && handled_net == o.handled_net && scoped == o.scoped &&
+               rules == o.rules && connect_ports == o.connect_ports && seccomp_program == o.seccomp_program &&
+               seccomp_descriptions == o.seccomp_descriptions && keep_fds == o.keep_fds &&
+               seccomp_required == o.seccomp_required;
+    }
+    bool operator!=(const LinuxWallPlan& o) const noexcept { return !(*this == o); }
 };
 
 struct DarwinWallPlan {
@@ -189,13 +204,18 @@ class CompiledWallToken {
     SeatRole role_ = SeatRole::ai;
     bool unwalled_ = false;
     TargetOS os_ = TargetOS::linux_os;
+    std::string resolved_cwd_;
+    std::string resolved_command_;
+    std::vector<int> dial_fds_;
+    std::vector<std::string> argv_;
+    std::vector<std::string> env_;
     std::string darwin_profile_;
     std::vector<std::string> darwin_params_;
     LinuxWallPlan linux_plan_;
 
     friend WallPlan build_plan(const WallPolicySpec&, const HostCapabilities&, const SecretDetector&, WallObserver*);
     friend WallPlan build_plan_for_live_host(const WallPolicySpec&, const SecretDetector&, WallObserver*);
-    friend RunResult run_walled_plan(const WallPlan&, const std::vector<int>&, bool, WallObserver*);
+    friend RunResult run_walled_plan(WallPlan, const std::vector<int>&, bool, WallObserver*);
 
 public:
     bool compiled() const noexcept { return compiled_; }
@@ -229,6 +249,12 @@ struct [[nodiscard]] WallPlan {
     DarwinWallPlan darwin;
     LinuxWallPlan linux_plan;
 
+    WallPlan() = default;
+    WallPlan(const WallPlan&) = delete;
+    WallPlan& operator=(const WallPlan&) = delete;
+    WallPlan(WallPlan&&) noexcept = default;
+    WallPlan& operator=(WallPlan&&) noexcept = default;
+
     bool ok() const { return refusals.empty(); }
     bool compiled_for_live_host() const noexcept {
         return compiled_token_.compiled() && compiled_token_.from_live_host();
@@ -238,7 +264,7 @@ private:
     CompiledWallToken compiled_token_;
     friend WallPlan build_plan(const WallPolicySpec&, const HostCapabilities&, const SecretDetector&, WallObserver*);
     friend WallPlan build_plan_for_live_host(const WallPolicySpec&, const SecretDetector&, WallObserver*);
-    friend RunResult run_walled_plan(const WallPlan&, const std::vector<int>&, bool, WallObserver*);
+    friend RunResult run_walled_plan(WallPlan, const std::vector<int>&, bool, WallObserver*);
 };
 
 enum class WallStep {
@@ -280,7 +306,7 @@ struct [[nodiscard]] RunResult {
 };
 
 // Executes an already-built, verified WallPlan directly without rebuilding a second plan (security.md M4).
-[[nodiscard]] RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve_fds = {},
+[[nodiscard]] RunResult run_walled_plan(WallPlan plan, const std::vector<int>& preserve_fds = {},
                      bool capture_output = true, WallObserver* observer = nullptr);
 
 [[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),

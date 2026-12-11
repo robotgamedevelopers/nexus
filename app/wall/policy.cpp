@@ -1983,6 +1983,11 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         plan.compiled_token_.role_ = plan.role;
         plan.compiled_token_.unwalled_ = plan.unwalled;
         plan.compiled_token_.os_ = plan.os;
+        plan.compiled_token_.resolved_cwd_ = plan.resolved_cwd;
+        plan.compiled_token_.resolved_command_ = plan.resolved_command;
+        plan.compiled_token_.dial_fds_ = plan.dial_fds;
+        plan.compiled_token_.argv_ = plan.argv;
+        plan.compiled_token_.env_ = plan.env;
         plan.compiled_token_.darwin_profile_ = plan.darwin.profile_text;
         plan.compiled_token_.darwin_params_ = plan.darwin.params;
         plan.compiled_token_.linux_plan_ = plan.linux_plan;

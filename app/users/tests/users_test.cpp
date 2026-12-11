@@ -140,7 +140,7 @@ public:
     wall::WallPlan seen_plan;
     std::vector<std::string> seen_audit;
 
-    LaunchExecution enter_wall(const wall::WallPolicySpec& spec, const wall::WallPlan& plan, std::uint32_t uid,
+    LaunchExecution enter_wall(const wall::WallPolicySpec& spec, wall::WallPlan&& plan, std::uint32_t uid,
                                std::uint32_t gid, const std::vector<std::uint32_t>& sup_gids,
                                const std::vector<std::string>& audit_events) override {
         invoked = true;
@@ -148,7 +148,7 @@ public:
         seen_gid = gid;
         seen_sup = sup_gids;
         seen_spec = spec;
-        seen_plan = plan;
+        seen_plan = std::move(plan);
         seen_audit = audit_events;
         LaunchExecution out;
         out.ok = true;
@@ -156,7 +156,7 @@ public:
         out.uid = uid;
         out.gid = gid;
         out.sup_gids = sup_gids;
-        out.wall_plan = plan;
+        out.wall_plan = std::move(plan);
         out.argv = plan.argv;
         out.env = plan.env;
         out.audit_events = audit_events;
@@ -604,7 +604,7 @@ int main() {
         {
             wall::WallPlan refused_plan;
             refused_plan.refusals.push_back({"denied_by_policy", "test refusal"});
-            const wall::RunResult rr = wall::run_walled_plan(refused_plan);
+            const wall::RunResult rr = wall::run_walled_plan(std::move(refused_plan));
             CHECK(!rr.launched && !rr.plan.ok());
 
             wall::WallPlan forged_plan;
@@ -612,13 +612,19 @@ int main() {
             forged_plan.unwalled = true;
             forged_plan.resolved_command = "/bin/sh";
             forged_plan.argv = {"/bin/sh", "-c", "echo FORGED_ENTER_WALL"};
-            const wall::RunResult rr2 = wall::run_walled_plan(forged_plan);
+            const wall::RunResult rr2 = wall::run_walled_plan(std::move(forged_plan));
             CHECK(!rr2.launched && !rr2.plan.ok());
             CHECK(!rr2.plan.refusals.empty() && rr2.plan.refusals.front().code == "uncompiled_plan");
 
+            wall::WallPlan forged_plan2;
+            forged_plan2.role = wall::SeatRole::admin;
+            forged_plan2.unwalled = true;
+            forged_plan2.resolved_command = "/bin/sh";
+            forged_plan2.argv = {"/bin/sh", "-c", "echo FORGED_ENTER_WALL"};
             auto wall_exec = make_wall_launch_executor();
             wall::WallPolicySpec dummy_spec;
-            const LaunchExecution lex = wall_exec->enter_wall(dummy_spec, forged_plan, 1000, 1000, {1000}, {});
+            const LaunchExecution lex =
+                wall_exec->enter_wall(dummy_spec, std::move(forged_plan2), 1000, 1000, {1000}, {});
             CHECK(!lex.ok && !lex.wall_entered);
             CHECK(!lex.wall_plan.ok() && !lex.wall_plan.refusals.empty() &&
                   lex.wall_plan.refusals.front().code == "uncompiled_plan");

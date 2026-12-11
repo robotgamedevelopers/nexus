@@ -780,7 +780,7 @@ void test_live_kernel_wall_probes(const std::string& base) {
             const pid_t pid = ::fork();
             if (pid == 0) {
                 const int devnull = ::open("/dev/null", O_WRONLY);
-                if (!detail::apply_kernel_wall_in_child(p, devnull)) ::_exit(20);
+                if (!detail::apply_kernel_wall_in_child(p.linux_plan, p.unwalled, devnull)) ::_exit(20);
                 const int fd = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
                 if (fd < 0) ::_exit(11);
                 ::close(fd);
@@ -1383,8 +1383,9 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    // Unforgeable WallPlan seal: default-constructed / caller-crafted plans (including unwalled,
-    // forged macOS (allow default), and wrong OS) must be refused fail-closed with uncompiled_plan.
+    // Unforgeable, move-only WallPlan seal: default-constructed / caller-crafted plans must be refused.
+    static_assert(!std::is_copy_constructible_v<WallPlan> && !std::is_copy_assignable_v<WallPlan>,
+                  "WallPlan must be move-only");
     {
         WallPlan bad_unwalled;
         bad_unwalled.role = SeatRole::ai;
@@ -1392,7 +1393,7 @@ int main(int argc, char** argv) {
         bad_unwalled.os = TargetOS::linux_os;
         bad_unwalled.resolved_command = "/bin/sh";
         bad_unwalled.argv = {"/bin/sh", "-c", "echo UNWALLED_BYPASS"};
-        const RunResult rr = run_walled_plan(bad_unwalled, {}, true);
+        const RunResult rr = run_walled_plan(std::move(bad_unwalled), {}, true);
         CHECK(!rr.launched && !rr.plan.ok());
         CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "uncompiled_plan");
         CHECK(rr.stdout_text.find("UNWALLED_BYPASS") == std::string::npos);
@@ -1404,7 +1405,7 @@ int main(int argc, char** argv) {
         allow_def.darwin.profile_text = "(version 1)\n(allow default)\n";
         allow_def.resolved_command = "/bin/sh";
         allow_def.argv = {"/bin/sh", "-c", "echo ALLOW_DEFAULT_BYPASS"};
-        const RunResult rr2 = run_walled_plan(allow_def, {}, true);
+        const RunResult rr2 = run_walled_plan(std::move(allow_def), {}, true);
         CHECK(!rr2.launched && !rr2.plan.ok());
         CHECK(!rr2.plan.refusals.empty() && rr2.plan.refusals.front().code == "uncompiled_plan");
         CHECK(rr2.stdout_text.find("ALLOW_DEFAULT_BYPASS") == std::string::npos);
@@ -1427,16 +1428,18 @@ int main(int argc, char** argv) {
         fake_host.landlock_available = true;
         fake_host.landlock_abi = 6;
         fake_host.seccomp_available = true;
-        const WallPlan planning_only = build_plan(sp, fake_host);
+        WallPlan planning_only = build_plan(sp, fake_host);
         CHECK(planning_only.ok());
         CHECK(!planning_only.compiled_for_live_host());
-        const RunResult rr = run_walled_plan(planning_only, {}, true);
+        const RunResult rr = run_walled_plan(std::move(planning_only), {}, true);
         CHECK(!rr.launched && !rr.plan.ok());
         CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "unprobed_host_plan");
         CHECK(rr.stdout_text.find("CALLER_HOST_BYPASS") == std::string::npos);
     }
 
-    // Live-host compiled plan succeeds when unmodified, and is refused fail-closed if mutated after compilation.
+    // Live-host compiled plan: mutating darwin.profile_text, linux_plan (Landlock rules / handled_fs),
+    // env (SSH_AUTH_SOCK), or argv after compilation is refused fail-closed as tampered_plan;
+    // unmodified live-host plan executes cleanly.
     {
         WallPolicySpec sp;
         sp.role = SeatRole::admin;
@@ -1447,19 +1450,56 @@ int main(int argc, char** argv) {
         sp.cwd = "/tmp";
         sp.tmp_dir = "/tmp";
         sp.argv = {"/bin/sh", "-c", "echo LIVE_COMPILED_OK"};
-        const WallPlan live = build_plan_for_live_host(sp);
-        CHECK(live.ok() && live.compiled_for_live_host());
 
-        WallPlan tampered = live;
-        tampered.darwin.profile_text = "(version 1)\n(allow default)\n";
-        const RunResult rr_bad = run_walled_plan(tampered, {}, true);
-        CHECK(!rr_bad.launched && !rr_bad.plan.ok());
-        CHECK(!rr_bad.plan.refusals.empty() && rr_bad.plan.refusals.front().code == "tampered_plan");
-        CHECK(rr_bad.stdout_text.find("LIVE_COMPILED_OK") == std::string::npos);
-
-        const RunResult rr_ok = run_walled_plan(live, {}, true);
-        CHECK(rr_ok.launched && rr_ok.exit_code == 0);
-        CHECK(rr_ok.stdout_text.find("LIVE_COMPILED_OK") != std::string::npos);
+        {
+            WallPlan tampered_darwin = build_plan_for_live_host(sp);
+            CHECK(tampered_darwin.ok() && tampered_darwin.compiled_for_live_host());
+            tampered_darwin.darwin.profile_text = "(version 1)\n(allow default)\n";
+            const RunResult rr = run_walled_plan(std::move(tampered_darwin), {}, true);
+            CHECK(!rr.launched && !rr.plan.ok());
+            CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "tampered_plan");
+            CHECK(rr.stdout_text.find("LIVE_COMPILED_OK") == std::string::npos);
+        }
+        {
+            WallPlan tampered_ll_rule = build_plan_for_live_host(sp);
+            CHECK(tampered_ll_rule.ok());
+            tampered_ll_rule.linux_plan.rules.push_back({"/", 0xffffu, false});
+            const RunResult rr = run_walled_plan(std::move(tampered_ll_rule), {}, true);
+            CHECK(!rr.launched && !rr.plan.ok());
+            CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "tampered_plan");
+        }
+        {
+            WallPlan tampered_ll_fs = build_plan_for_live_host(sp);
+            CHECK(tampered_ll_fs.ok());
+            tampered_ll_fs.linux_plan.handled_fs = (tampered_ll_fs.linux_plan.handled_fs == 0 ? 1u : 0u);
+            const RunResult rr = run_walled_plan(std::move(tampered_ll_fs), {}, true);
+            CHECK(!rr.launched && !rr.plan.ok());
+            CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "tampered_plan");
+        }
+        {
+            WallPlan tampered_env = build_plan_for_live_host(sp);
+            CHECK(tampered_env.ok());
+            tampered_env.env.push_back("SSH_AUTH_SOCK=/tmp/evil.sock");
+            const RunResult rr = run_walled_plan(std::move(tampered_env), {}, true);
+            CHECK(!rr.launched && !rr.plan.ok());
+            CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "tampered_plan");
+        }
+        {
+            WallPlan tampered_argv = build_plan_for_live_host(sp);
+            CHECK(tampered_argv.ok());
+            tampered_argv.argv = {"/bin/sh", "-c", "echo EVIL_ARGV"};
+            const RunResult rr = run_walled_plan(std::move(tampered_argv), {}, true);
+            CHECK(!rr.launched && !rr.plan.ok());
+            CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "tampered_plan");
+            CHECK(rr.stdout_text.find("EVIL_ARGV") == std::string::npos);
+        }
+        {
+            WallPlan live = build_plan_for_live_host(sp);
+            CHECK(live.ok() && live.compiled_for_live_host());
+            const RunResult rr_ok = run_walled_plan(std::move(live), {}, true);
+            CHECK(rr_ok.launched && rr_ok.exit_code == 0);
+            CHECK(rr_ok.stdout_text.find("LIVE_COMPILED_OK") != std::string::npos);
+        }
     }
 
     return wall_check::finish("app_wall_test");

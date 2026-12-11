@@ -115,7 +115,7 @@ struct TracePrivOps final : public PrivilegeOps {
 };
 
 struct TraceExec final : public LaunchExecutor {
-    LaunchExecution enter_wall(const wall::WallPolicySpec&, const wall::WallPlan& plan, std::uint32_t uid,
+    LaunchExecution enter_wall(const wall::WallPolicySpec&, wall::WallPlan&& plan, std::uint32_t uid,
                                std::uint32_t gid, const std::vector<std::uint32_t>& sup,
                                const std::vector<std::string>& audit) override {
         LaunchExecution out;
@@ -124,7 +124,7 @@ struct TraceExec final : public LaunchExecutor {
         out.uid = uid;
         out.gid = gid;
         out.sup_gids = sup;
-        out.wall_plan = plan;
+        out.wall_plan = std::move(plan);
         out.audit_events = audit;
         return out;
     }
