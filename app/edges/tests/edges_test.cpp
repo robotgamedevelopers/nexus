@@ -2266,38 +2266,16 @@ void runner_deadline_and_stderr_flood() {
 
 
 void forge_rejects_malformed_repo_name_m16() {
-    struct CountingHttp final : PqHttpsClient {
-        int calls = 0;
-        Status open_verified_session(const std::string&, const PqTlsPolicy&, TlsHandshakeInfo&,
-                                     std::unique_ptr<Session>&) override {
-            ++calls;
-            return Status{Code::os, 5, "should not open TLS session for invalid repo"};
-        }
-        Status finish_on_verified_session(Session&, const TlsHandshakeInfo&, const HttpRequest&,
-                                          HttpResponse&) override {
-            ++calls;
-            return Status{Code::os, 5, "should not send HTTP request for invalid repo"};
-        }
-    };
-    struct CountingCreds final : ForgeCredentialProvider {
-        int calls = 0;
-        Status token_for(const CallerIdentity&, const RepoRef&, std::string& out) override {
-            ++calls;
-            out = "ghp_should_never_be_fetched_1234567890";
-            return Status{};
-        }
-    };
-
     ManualClock clk(1700000000);
     AuditLog audit(clk);
-    CountingHttp http;
-    CountingCreds creds;
+    MockForgeHttp http;
+    StaticCreds creds;
     ForgeConfig cfg;
     cfg.api_base_url = "https://api.github.com";
     cfg.domain_grants = {{"robotgamedevelopers", AccessDomain::robot}};
     ForgeClient forge(http, creds, audit, cfg);
 
-    CallerIdentity caller{"emma", AiOwner::glenn};
+    CallerIdentity caller{"emma", "EMMA", AiOwner::glenn, "s1", "robotgamedevelopers"};
     const std::vector<std::string> bad_names = {
         "../mas-bandwidth/secret",
         "nexus/pulls",
@@ -2318,8 +2296,9 @@ void forge_rejects_malformed_repo_name_m16() {
     }
     PullRequestInfo pr;
     CHECK(!forge.view_pr(caller, RepoRef{"robotgamedevelopers/evil", "nexus"}, 1, pr).ok());
-    CHECK(http.calls == 0);
-    CHECK(creds.calls == 0);
+    CHECK(http.connects == 0);
+    CHECK(http.seen.empty());
+    CHECK(creds.token_calls == 0);
 }
 
 int main(int argc, char** argv) {
