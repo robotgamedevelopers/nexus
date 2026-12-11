@@ -108,10 +108,19 @@ const SecretRedactor& McpServer::redactor() const {
     return config_.redactor_override != nullptr ? *config_.redactor_override : static_cast<const SecretRedactor&>(default_redactor_);
 }
 
-bool McpServer::claim_request_id(const std::string& session_id, const std::string& id_key) {
+bool McpServer::claim_request_id(const std::string& window_key, const std::string& id_key) {
     constexpr std::size_t kMaxSeenPerSession = 4096u;
+    constexpr std::size_t kMaxTrackedWindows = 1024u;
     std::lock_guard<std::mutex> lock(id_mu_);
-    SessionIdWindow& win = seen_ids_by_session_[session_id];
+    if (seen_ids_by_session_.find(window_key) == seen_ids_by_session_.end()) {
+        while (seen_ids_by_session_.size() >= kMaxTrackedWindows && !window_order_.empty()) {
+            const std::string oldest = std::move(window_order_.front());
+            window_order_.pop_front();
+            seen_ids_by_session_.erase(oldest);
+        }
+        window_order_.push_back(window_key);
+    }
+    SessionIdWindow& win = seen_ids_by_session_[window_key];
     if (!win.seen.insert(id_key).second) return false;
     win.order.push_back(id_key);
     if (win.order.size() > kMaxSeenPerSession) {
@@ -119,6 +128,14 @@ bool McpServer::claim_request_id(const std::string& session_id, const std::strin
         win.order.pop_front();
     }
     return true;
+}
+
+void McpServer::reset_request_id_window(const std::string& window_key) {
+    std::lock_guard<std::mutex> lock(id_mu_);
+    seen_ids_by_session_.erase(window_key);
+    while (!window_order_.empty() && seen_ids_by_session_.find(window_order_.front()) == seen_ids_by_session_.end()) {
+        window_order_.pop_front();
+    }
 }
 
 std::string McpServer::make_error_response(const JsonValue* id, int code, const std::string& message) const {
@@ -236,7 +253,15 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_error_response(nullptr, -32600, "JSON-RPC request id must be an integer or non-empty string");
     }
     const std::string id_key = id->is_int() ? ("i:" + std::to_string(id->int_val)) : ("s:" + id->string_val);
-    if (!claim_request_id(caller.session_id, id_key)) {
+    // security.md L6: isolate replay windows per (ai_name, owner, is_child, session_id) so callers never share IDs.
+    const std::string window_key = caller.ai_name + std::string(1, '\x1f') + caller.owner +
+                                   std::string(1, '\x1f') + (caller.is_child ? "1" : "0") +
+                                   std::string(1, '\x1f') + caller.session_id;
+    // fable-whole.md M11: MCP `initialize` begins a new client connection whose JSON-RPC id sequence restarts at 1.
+    if (method == "initialize") {
+        reset_request_id_window(window_key);
+    }
+    if (!claim_request_id(window_key, id_key)) {
         audit_raw("mcp", method, "mcp.replay", "refused", "duplicate or replayed JSON-RPC request id " + id_key);
         return make_error_response(id, -32600, "REFUSED: duplicate or replayed JSON-RPC request id");
     }

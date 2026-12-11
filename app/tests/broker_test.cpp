@@ -2466,6 +2466,69 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+
+void test_mcp_replay_reconnect_m11_and_per_caller_isolation_l6() {
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    McpServer srv(std::move(cfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "shared-sess", false, {}, {}, ""};
+    CallerContext rowan{"rowan", "glenn", "mas-bandwidth", false, "shared-sess", false, {}, {}, ""};
+    CallerContext child_emma = emma;
+    child_emma.is_child = true;
+
+    // 1. security.md L6: distinct callers (or child vs parent) sharing a session_id do NOT collide on request id=1
+    const std::string e1 = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(e1.find("\"result\"") != std::string::npos);
+    const std::string r1 = srv.handle_json(rowan, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(r1.find("\"result\"") != std::string::npos);
+    const std::string c1 = srv.handle_json(child_emma, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(c1.find("\"result\"") != std::string::npos);
+
+    // 2. Duplicate id within the same connection is still refused fail-closed
+    const std::string e2 = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})");
+    CHECK(e2.find("\"result\"") != std::string::npos);
+    const std::string e2_dup = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})");
+    CHECK(e2_dup.find("-32600") != std::string::npos && e2_dup.find("duplicate or replayed") != std::string::npos);
+
+    // 3. fable-whole.md M11: reconnecting MCP client sends `initialize` with id=1 -> resets ONLY emma's window
+    const std::string e_reinit = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(e_reinit.find("\"result\"") != std::string::npos);
+    const std::string e2_after = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})");
+    CHECK(e2_after.find("\"result\"") != std::string::npos);
+    // Replaying id=2 again after reconnect is still refused
+    const std::string e2_after_dup = srv.handle_json(emma, R"({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})");
+    CHECK(e2_after_dup.find("-32600") != std::string::npos && e2_after_dup.find("duplicate or replayed") != std::string::npos);
+    // Rowan's window was NOT affected by Emma's reconnect (rowan replaying id=1 on tools/list still refused)
+    const std::string r1_dup = srv.handle_json(rowan, R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
+    CHECK(r1_dup.find("-32600") != std::string::npos && r1_dup.find("duplicate or replayed") != std::string::npos);
+
+    // 4. Distinct owners sharing ai_name + session_id are isolated
+    CallerContext emma_pat = emma;
+    emma_pat.owner = "patrick";
+    const std::string ep1 = srv.handle_json(emma_pat, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(ep1.find("\"result\"") != std::string::npos);
+
+    // 5. FIFO window eviction: churning >1024 "zzz" sessions evicts oldest "zzz" sessions, NOT a newer "aaa" session!
+    BrokerConfig fifo_cfg;
+    fifo_cfg.directory = sample_directory();
+    McpServer fifo_srv(std::move(fifo_cfg));
+    for (int i = 0; i < 600; ++i) {
+        CallerContext z{"zzz", "glenn", "mas-bandwidth", false, "z-old-" + std::to_string(i), false, {}, {}, ""};
+        (void)fifo_srv.handle_json(z, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    }
+    CallerContext aaa{"aaa", "glenn", "mas-bandwidth", false, "a-active", false, {}, {}, ""};
+    const std::string a1 = fifo_srv.handle_json(aaa, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(a1.find("\"result\"") != std::string::npos);
+    for (int i = 0; i < 600; ++i) {
+        CallerContext z{"zzz", "glenn", "mas-bandwidth", false, "z-new-" + std::to_string(i), false, {}, {}, ""};
+        (void)fifo_srv.handle_json(z, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    }
+    // "aaa" is newer than the first 600 "zzz" sessions, so its replay window MUST still be intact!
+    const std::string a1_dup = fifo_srv.handle_json(aaa, R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
+    CHECK(a1_dup.find("-32600") != std::string::npos && a1_dup.find("duplicate or replayed") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2552,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_mcp_replay_reconnect_m11_and_per_caller_isolation_l6();
     return check::finish("app_broker_test");
 }
