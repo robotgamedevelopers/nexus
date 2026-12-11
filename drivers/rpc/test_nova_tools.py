@@ -106,7 +106,7 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
         class Proc:
             pid, returncode = 4242, None
             stdin = SimpleNamespace(write=lambda b: None, close=lambda: None)
-            stdout = SimpleNamespace(readline=mock.AsyncMock(side_effect=[*lines, b""]))
+            stdout = SimpleNamespace(read=mock.AsyncMock(side_effect=[*lines, b""]))
 
             async def wait(self):
                 self.returncode = 1
@@ -144,6 +144,20 @@ class NovaTools(unittest.IsolatedAsyncioTestCase):
                               reserve=turn.reserve, nova=HELPER, sandbox=WALL, query_bus=True, native_send=True)
         self.assertEqual(served, {tool["name"] for tool in listed})
 
+
+    def test_single_line_over_64kib_does_not_crash_readline(self):
+        import sys
+        seen = []
+
+        async def progress(line):
+            seen.append(line)
+
+        code, text = asyncio.run(nova_tool._run(
+            [sys.executable, "-c", 'import sys; sys.stdout.write("A" * 100000); sys.stdout.flush()'],
+            b"{}", progress))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(text), 100000)
+        self.assertEqual(sum(len(s) for s in seen), 100000)
 
 if __name__ == "__main__":
     unittest.main()

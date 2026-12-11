@@ -1061,3 +1061,28 @@ class SshJobs(unittest.TestCase):
             result, seen, _ = self.call(bad, (0, b"", False))
             self.assertTrue(result["isError"], bad)
             self.assertEqual(seen, [], bad)
+
+
+class OversizedGitRepoLineTests(unittest.TestCase):
+    def test_oversized_repository_line_is_refused_not_truncated(self):
+        spawned = []
+
+        async def fake_spawn(argv):
+            spawned.append(argv)
+            raise AssertionError("should not spawn for oversized repository line")
+
+        async def run():
+            with tempfile.TemporaryDirectory(dir="/tmp", prefix="nx-git-") as base:
+                async with GitGrant("github.com", ai="emma", spawn=fake_spawn, base=base) as grant:
+                    sock = str(grant.directory / "git-upload-pack")
+                    for payload in (b"owner/repo" + b" " * 510 + b"/evil\n",
+                                    b"owner/repo" + b"a" * 600 + b"\n"):
+                        reader, writer = await asyncio.open_unix_connection(sock)
+                        writer.write(payload)
+                        await writer.drain()
+                        await reader.read()
+                        writer.close()
+                        await writer.wait_closed()
+
+        asyncio.run(run())
+        self.assertEqual(spawned, [])

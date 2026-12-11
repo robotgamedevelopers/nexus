@@ -177,5 +177,23 @@ class DriverLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(written[-1]["code"], "protocol")
 
 
+    async def test_cancelled_ask_clears_slot_for_next_ask(self):
+        async def during(args, reader, out):
+            args.asker.opened()
+            first = asyncio.create_task(args.asker.ask(ASK))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertIsNone(args.asker.asking)
+            second = asyncio.ensure_future(args.asker.ask(ASK))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"kind":"secret","ask":2,"outcome":"stored"}\n')
+            self.assertEqual(text(await second), "stored")
+        code, _, _ = await self.run_serve([{"kind": "server", "features": ["secrets"]}], during)
+        self.assertEqual(code, 0)
+
 if __name__ == "__main__":
     unittest.main()

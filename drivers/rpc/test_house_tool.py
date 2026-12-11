@@ -183,5 +183,12 @@ class Source(unittest.TestCase):
             self.assertEqual(lines[-1], "(stopped at 200 matches; narrow the pattern or the path)")
 
 
+    def test_nul_byte_in_path_is_refused_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_source(tmp)
+            result = house_tool.source_call({"source": str(root)}, {"action": "read", "path": "src/turn.cpp\x00evil"})
+            self.assertTrue(result["isError"])
+            self.assertIn("NUL", result["content"][0]["text"])
+
 if __name__ == "__main__":
     unittest.main()

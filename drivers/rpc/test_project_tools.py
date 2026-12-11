@@ -930,6 +930,23 @@ class HelperLog(unittest.TestCase):
                                           "text": "REFUSED reason=x" if code else "done"}]})
         self.assertEqual(tool_helper.log_line("/x/h", {"action": "rm -rf /; $(x)"}, 1), "nexus-mcp: h - exit 1")
 
+    def test_tool_helper_handles_non_dict_arguments_and_non_utf8_output(self):
+        import io
+        import subprocess
+        from nexus_rpc import tool_helper
+        ok = subprocess.CompletedProcess([], 0, b"ok\xff\xfe", b"")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=ok), \
+                mock.patch.object(tool_helper.sys, "stderr", io.StringIO()):
+            result = tool_helper.call("/srv/nexus-secrets", None, "/ctx", tool="nexus_secrets")
+        self.assertFalse(result["isError"])
+        self.assertIn("ok", result["content"][0]["text"])
+        err = subprocess.CompletedProcess([], 1, b"", b"bad\xffbytes\n")
+        with mock.patch.object(tool_helper.subprocess, "run", return_value=err), \
+                mock.patch.object(tool_helper.sys, "stderr", io.StringIO()):
+            result = tool_helper.call("/srv/nexus-secrets", ["not", "a", "dict"], "/ctx", tool="nexus_secrets")
+        self.assertTrue(result["isError"])
+        self.assertIn("bad", result["content"][0]["text"])
+
     def test_secrets_exec_maps_its_arguments_and_session_directory_and_waits_for_the_command(self):
         import subprocess
         from nexus_rpc import tool_helper, vault_tool

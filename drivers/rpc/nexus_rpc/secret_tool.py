@@ -124,4 +124,8 @@ class Asker:
         future = asyncio.get_running_loop().create_future()
         self.asking = (self.asks, future)
         self.write("ask-secret", ask=self.asks, account=account, what=what, why=why)
-        return result(await future)
+        try:
+            return result(await future)
+        finally:
+            if self.asking is not None and self.asking[1] is future:
+                self.asking = None

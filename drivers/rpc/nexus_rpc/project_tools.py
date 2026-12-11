@@ -407,11 +407,12 @@ async def shell(wall, root, scratch, command, setup=None, banner=None):
                 output.feed(chunk)
             await proc.wait()
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        await proc.wait()
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
     return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
             "isError": proc.returncode != 0}
