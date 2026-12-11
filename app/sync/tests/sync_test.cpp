@@ -1,3 +1,5 @@
+#include <cstring>
+#include <limits>
 #include "wire.h"
 
 #include <atomic>
@@ -2831,6 +2833,44 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+
+void test_knight_rider_cap_float_overflow_ub_regression() {
+    // Exact LibFuzzer+UBSan crash input: row_width_pt = ~3.83e16f previously overflowed uint32 cast.
+    {
+        const std::uint8_t raw[8] = {0x5b, 0x89, 0x70, 0x51, 0xa6, 0x07, 0x08, 0x5b};
+        std::uint32_t agents = 0;
+        float row_w = 0.0f;
+        std::memcpy(&agents, raw, 4);
+        std::memcpy(&row_w, raw + 4, 4);
+        const auto cap = sync_ns::compute_knight_rider_cap(agents, row_w);
+        CHECK(cap.requested_agents == sync_ns::kMaxActiveAgents);
+        CHECK(cap.rendered_lamps == sync_ns::kMaxActiveAgents);
+        CHECK(!cap.clipped);
+    }
+    // FLT_MAX row width and +inf quotient (3e38 / 0.2 -> +inf) must clamp cleanly without UB.
+    {
+        const float fmax = std::numeric_limits<float>::max();
+        const auto cap1 = sync_ns::compute_knight_rider_cap(16u, fmax);
+        CHECK(cap1.rendered_lamps == 16u && !cap1.clipped);
+
+        const auto cap2 = sync_ns::compute_knight_rider_cap(16u, 3.0e38f, 0.2f, 0.0f);
+        CHECK(cap2.rendered_lamps == 16u && !cap2.clipped);
+
+        // denom overflow (cell + gap -> +inf) must not produce NaN or UB.
+        const auto cap3 = sync_ns::compute_knight_rider_cap(4u, fmax, fmax, fmax);
+        CHECK(cap3.rendered_lamps == 1u && cap3.overflow_agents == 3u && cap3.clipped);
+
+        // Non-finite inputs (inf, -inf, NaN) clamp row width to 0 -> 1 lamp.
+        for (float bad : {std::numeric_limits<float>::infinity(),
+                          -std::numeric_limits<float>::infinity(),
+                          std::numeric_limits<float>::quiet_NaN(),
+                          -100.0f, 0.0f}) {
+            const auto cap = sync_ns::compute_knight_rider_cap(5u, bad);
+            CHECK(cap.rendered_lamps == 1u && cap.overflow_agents == 4u && cap.clipped);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2880,6 +2920,7 @@ int main(int argc, char** argv) {
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
         review_r5_outbox_past_cap_drops_link();
+        test_knight_rider_cap_float_overflow_ub_regression();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

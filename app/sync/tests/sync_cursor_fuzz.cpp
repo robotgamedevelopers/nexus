@@ -66,6 +66,9 @@ int main() {
     static const std::uint8_t c2[] = {1, 1,0,0,0,0,0,0,0, 1,0,0,0,0,0,0,0, 0xff,0xff,0xff,0xff};
     fuzz_one(c1, sizeof(c1));
     fuzz_one(c2, sizeof(c2));
+    // Minimized LibFuzzer+UBSan crash input (float-to-uint32 overflow in compute_knight_rider_cap).
+    static const std::uint8_t c3[] = {0x5b, 0x89, 0x70, 0x51, 0xa6, 0x07, 0x08, 0x5b};
+    fuzz_one(c3, sizeof(c3));
     fuzz_one(nullptr, 0);
     return 0;
 }

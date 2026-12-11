@@ -1243,9 +1243,18 @@ KnightRiderCapMetadata compute_knight_rider_cap(std::uint32_t active_agents,
     }
     std::uint32_t max_lamps = 1;
     if (out.max_bar_width_pt >= safe_cell) {
-        const float extra = (out.max_bar_width_pt - safe_cell) / (safe_cell + safe_gap);
-        const auto add = extra > 0.0f ? static_cast<std::uint32_t>(std::floor(extra)) : 0u;
-        max_lamps = 1u + std::min<std::uint32_t>(add, 4096u);
+        const float denom = safe_cell + safe_gap;
+        const float extra = (std::isfinite(denom) && denom > 0.0f)
+                                ? ((out.max_bar_width_pt - safe_cell) / denom)
+                                : 0.0f;
+        std::uint32_t add = 0u;
+        if (std::isfinite(extra) && extra > 0.0f) {
+            const float floored = std::floor(extra);
+            add = (floored >= 4096.0f) ? 4096u : static_cast<std::uint32_t>(floored);
+        } else if (std::isinf(extra) && extra > 0.0f) {
+            add = 4096u;
+        }
+        max_lamps = 1u + add;
     }
     out.rendered_lamps = std::min<std::uint32_t>(active_agents, max_lamps);
     out.overflow_agents = active_agents - out.rendered_lamps;
