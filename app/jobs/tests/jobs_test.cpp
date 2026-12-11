@@ -463,7 +463,8 @@ void submit_writes_starting_row_before_spawn() {
     JobSpec spec;
     spec.principal = "emma";
     spec.name = "write-first-job";
-    spec.argv = {self, "child", "exit", "0"};
+    // Use job-echo (blocks on stdin until "quit\n") so the child cannot exit before submit() returns under load.
+    spec.argv = {self, "job-echo"};
     spec.wall.profile_id = "sandbox-default";
     JobRecord out;
     CHECK_OK(mgr.submit(spec, out));
@@ -471,6 +472,11 @@ void submit_writes_starting_row_before_spawn() {
     CHECK(spy.saw_pre_spawn_row);
     CHECK(spy.saw_starting_with_pid);
     CHECK(out.state == JobState::running && out.pid > 0 && out.held_id > 0 && out.proc_start_time != 0);
+    const auto lent = mgr.lent_handles(out.id);
+    CHECK(!lent.empty() && lent[0]->valid());
+    if (!lent.empty() && lent[0]->valid()) {
+        CHECK_OK(nexus::core::platform::write_all(*lent[0], "quit\n", 5));
+    }
     while (out.state == JobState::running) CHECK_OK(mgr.poll(out.id, out));
     CHECK(out.state == JobState::exited);
 
