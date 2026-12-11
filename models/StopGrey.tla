@@ -280,7 +280,7 @@ Sweep(s) ==
     /\ cur' = [cur EXCEPT ![s] = FALSE]
     /\ old' = [old EXCEPT ![s] = FALSE]
     /\ UNCHANGED <<turn, agents, wake, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-                   psteer, htimer>>
+                   psteer, htimer, gone, told>>
 
 \* Only the AI's release takes a declaration off the ledger (docs/coming-back.md), besides the blank slate.
 Release(s) ==
@@ -453,7 +453,7 @@ MailOpens(s) ==
     /\ stopAllAsked' = FALSE
     /\ blank' = FALSE
     /\ UNCHANGED <<agents, wake, cur, old, job, queue, stoppedAI, out, steered>>
-    /\ UNCHANGED <<psteer, htimer>>
+    /\ UNCHANGED <<psteer, htimer, gone, told>>
 
 \* What waits is given into a turn that runs (or the one after it): once the person's prompt has ended the stop.
 MailGiven(s) ==
@@ -461,7 +461,7 @@ MailGiven(s) ==
     /\ mail' = [mail EXCEPT ![s] = 0]
     /\ pending' = pending - mail[s]
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
-    /\ UNCHANGED <<psteer, htimer>>
+    /\ UNCHANGED <<psteer, htimer, gone, told>>
 
 \* Another AI's message written into the turn that runs (Supervisor::bus, steered): not yet taken in.
 MailSteer(s) ==
