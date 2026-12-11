@@ -1491,6 +1491,48 @@ bool is_nova_bridge_tool_name(std::string_view tool_name) {
 
 DefaultPolicyEvaluator::DefaultPolicyEvaluator(BrokerDirectory dir) : dir_(std::move(dir)) {}
 
+namespace {
+
+bool is_fleet_rent_or_capacity_token(std::string_view tok) {
+    std::string low;
+    low.reserve(tok.size());
+    for (char ch : tok) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        low.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
+    }
+    return low == "rent" || low == "rented" || low == "launch" || low == "spot" ||
+           low == "provision" || low == "up" || low == "scale" || low == "capacity";
+}
+
+bool is_fleet_rent_or_capacity_action(const PolicyQuery& query) {
+    auto scan_ws = [](const std::string& text) -> bool {
+        std::size_t i = 0;
+        while (i < text.size()) {
+            while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+            const std::size_t start = i;
+            while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+            if (i > start) {
+                const std::string_view tok(text.data() + start, i - start);
+                if (!tok.empty() && tok[0] != '-' && is_fleet_rent_or_capacity_token(tok)) return true;
+            }
+        }
+        return false;
+    };
+    if (scan_ws(query.action)) return true;
+    const JsonValue* arr = query.arguments.find("args");
+    if (arr != nullptr && arr->is_array()) {
+        for (const auto& item : arr->array_val) {
+            if (item.is_string() && !item.string_val.empty() && item.string_val[0] != '-' &&
+                is_fleet_rent_or_capacity_token(item.string_val)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const {
     PolicyDecision dec;
     dec.domain = query.caller.access_domain();
@@ -1642,17 +1684,28 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
-        // security.md H8: enforce child write confinement and admin-only registry mutations on the host nova bridge
-        // without blocking non-admin reads or overriding explicit grants (e.g., fleet.run) or sandbox/cache tools.
+        // security.md H8 + Glenn's rented-machine ruling:
+        // - Child subagents are refused on ALL mutating host bridge operations (including nexus_fleet).
+        // - Mutating nexus_registry/nexus_config (including rented add/set/remove/return) is admin-only,
+        //   full stop: no grant or hook may allow it for a non-admin.
+        // - Renting or launching/scaling capacity via nexus_fleet (rent, rented writes, launch, spot,
+        //   provision, up, scale, capacity) is likewise admin-only, full stop. Other top-level non-admin
+        //   nexus_fleet plays defer to nova-fleet's fleet.run grants.
         if (query.caller.is_child && query.writes) {
             dec.allowed = false;
             dec.reason = "SEC REFUSED: child subagents cannot perform mutating host bridge operations";
             return dec;
         }
         if (query.writes && !query.caller.is_admin &&
-            (query.tool == "nexus_registry" || query.tool == "nexus_config" || query.tool == "nexus_fleet")) {
+            (query.tool == "nexus_registry" || query.tool == "nexus_config")) {
             dec.allowed = false;
             dec.reason = "POLICY REFUSED: mutating '" + query.tool + "' requires an admin caller";
+            return dec;
+        }
+        if (query.writes && !query.caller.is_admin && query.tool == "nexus_fleet" &&
+            is_fleet_rent_or_capacity_action(query)) {
+            dec.allowed = false;
+            dec.reason = "POLICY REFUSED: renting or launching capacity via 'nexus_fleet' is admin-only";
             return dec;
         }
         dec.allowed = true;
