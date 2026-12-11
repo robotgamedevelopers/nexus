@@ -101,6 +101,50 @@ if(NOT NEXUS_V1_LEGACY)
         message(STATUS "Nexus v2: NEXUS_V2_CORE_ONLY=ON — building core/ only (app/ and game/ skipped by explicit request)")
     endif()
 
+    # nova-sandbox (tools/sandbox): the C++ helper. The binary is nexus-sandbox.
+    if(UNIX)
+        if(MSVC)
+            set(nexus_sandbox_warnings /W4 /WX)
+        else()
+            set(nexus_sandbox_warnings -Wall -Wextra -Wpedantic -Werror)
+        endif()
+        find_package(Threads REQUIRED)
+        set(nexus_sandbox_sources
+            tools/sandbox/outer.cpp
+            tools/sandbox/spec.cpp
+            tools/sandbox/rules.cpp
+            tools/sandbox/bpf.cpp
+            tools/sandbox/profile.cpp
+            tools/sandbox/closefds.cpp
+            tools/sandbox/wall.cpp
+            tools/sandbox/supervise.cpp
+            tools/sandbox/probe.cpp
+            tools/sandbox/cli.cpp)
+        add_executable(nexus_sandbox_tool
+            tools/sandbox/main.cpp
+            ${nexus_sandbox_sources})
+        target_compile_options(nexus_sandbox_tool PRIVATE ${nexus_sandbox_warnings})
+        target_link_libraries(nexus_sandbox_tool PRIVATE Threads::Threads)
+        set_target_properties(nexus_sandbox_tool PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            OUTPUT_NAME nexus-sandbox
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        add_executable(nexus_sandbox_test
+            tools/sandbox/sandbox_test.cpp
+            ${nexus_sandbox_sources})
+        target_compile_options(nexus_sandbox_test PRIVATE ${nexus_sandbox_warnings})
+        target_link_libraries(nexus_sandbox_test PRIVATE Threads::Threads)
+        set_target_properties(nexus_sandbox_test PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF)
+        add_test(NAME sandbox_test
+            COMMAND nexus_sandbox_test "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(sandbox_test PROPERTIES LABELS unit TIMEOUT 120)
+    endif()
+
     include(cmake/no_test_timeouts.cmake)
     return()
 endif()
@@ -897,7 +941,41 @@ if(NEXUS_LINK)
         VERBATIM)
     add_custom_target(nexus_reserve_tool DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-reserve)
 
-    foreach(helper IN ITEMS tools sandbox secrets config sprint nova)
+    # nova-sandbox, folded to C++. Same target name and the same output path the server finds beside itself.
+    find_package(Threads REQUIRED)
+    set(nexus_sandbox_sources
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/outer.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/spec.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/rules.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/bpf.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/profile.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/closefds.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/wall.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/supervise.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/probe.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/cli.cpp)
+    add_executable(nexus_sandbox_tool
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/main.cpp
+        ${nexus_sandbox_sources})
+    target_compile_options(nexus_sandbox_tool PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_sandbox_tool PRIVATE Threads::Threads)
+    set_target_properties(nexus_sandbox_tool PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+        OUTPUT_NAME nexus-sandbox
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+    add_executable(nexus_sandbox_test
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/sandbox/sandbox_test.cpp
+        ${nexus_sandbox_sources})
+    target_compile_options(nexus_sandbox_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_sandbox_test PRIVATE Threads::Threads)
+    set_target_properties(nexus_sandbox_test PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+
+    foreach(helper IN ITEMS tools secrets config sprint nova)
         if(helper STREQUAL "tools")
             set(helper_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/toolkit)
         else()

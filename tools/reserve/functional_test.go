@@ -34,9 +34,15 @@ func built(t *testing.T) string {
 			return
 		}
 		helper = filepath.Join(dir, "nexus-reserve")
-		for _, b := range [][2]string{{".", helper}, {"../sandbox", filepath.Join(dir, "nexus-sandbox")}} {
-			cmd := exec.Command("go", "build", "-o", b[1], ".")
-			cmd.Dir = b[0]
+		for _, b := range []struct {
+			dir  string
+			args []string
+		}{
+			{".", []string{"go", "build", "-o", helper, "."}},
+			{"../sandbox", []string{"sh", "build.sh", "tool", filepath.Join(dir, "nexus-sandbox")}},
+		} {
+			cmd := exec.Command(b.args[0], b.args[1:]...)
+			cmd.Dir = b.dir
 			if out, err := cmd.CombinedOutput(); err != nil {
 				buildErr = errors.New(string(out))
 				return
