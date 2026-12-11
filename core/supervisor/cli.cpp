@@ -359,6 +359,10 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
     !s.ok()) return cli_err(err, "nexus core place-app: read app", s);
     pkg.window_bytes = pkg.server_bytes;
     if (!sign_seeds.empty()) { if (Status s = sign_with_seeds(root, sign_seeds, pkg); !s.ok()) return cli_err(err, "nexus core place-app: sign app", s); }
+    if (!file_present(root + "/trusted_keys")) {
+        return cli_err(err, "nexus core place-app",
+                       {Code::not_found, 0, "trusted_keys missing at " + root + "/trusted_keys; refusing unsigned/unpinned builds"});
+    }
     FileRecordStore fs_store(root);
     if (Status s = fs_store.init_survival(); !s.ok()) return cli_err(err, "nexus core place-app: init_survival", s);
     if (Status s = place_application(root, fs_store, default_verifier(), pkg, out_id);
