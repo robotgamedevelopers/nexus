@@ -30,7 +30,7 @@ HostCapabilities probe_host_os() {
     hc.note = "unsupported OS";
     return hc;
 }
-bool apply_kernel_wall_in_child(const WallPlan& plan, int) { return plan.unwalled; }
+bool apply_kernel_wall_in_child(const LinuxWallPlan&, bool unwalled, int) { return unwalled; }
 }  // namespace detail
 #endif
 
@@ -133,14 +133,55 @@ void read_available(int fd, std::string& dst, bool& open_flag) {
 
 }  // namespace
 
+WallPlan build_plan_for_live_host(const WallPolicySpec& spec, const SecretDetector& detector, WallObserver* observer) {
+    const HostCapabilities host = probe_host_wall();
+    WallPlan plan = build_plan(spec, host, detector, observer);
+    if (plan.ok()) {
+        plan.compiled_token_.from_live_host_ = true;
+    }
+    return plan;
+}
+
 RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector, bool capture_output,
                      WallObserver* observer) {
+    return run_walled_plan(build_plan_for_live_host(spec, detector, observer), capture_output, observer);
+}
+
+RunResult run_walled_plan(WallPlan plan, bool capture_output, WallObserver* observer) {
     RunResult res;
-    const HostCapabilities host = probe_host_wall();
-    res.plan = build_plan(spec, host, detector, observer);
+    res.plan = std::move(plan);
     if (!res.plan.ok()) return res;
-    if (spec.argv.empty()) {
+    const CompiledWallToken& tok = res.plan.compiled_token_;
+    if (!tok.compiled()) {
+        res.plan.refusals.push_back(
+            {"uncompiled_plan", "WallPlan must be built by build_plan_for_live_host (caller-crafted plans are refused)"});
+        return res;
+    }
+    if (!tok.from_live_host()) {
+        res.plan.refusals.push_back(
+            {"unprobed_host_plan",
+             "WallPlan must be compiled against the live host probe (caller-supplied HostCapabilities cannot execute)"});
+        return res;
+    }
+    if (res.plan.role != tok.role_ || res.plan.unwalled != tok.unwalled_ || res.plan.os != tok.os_ ||
+        res.plan.resolved_cwd != tok.resolved_cwd_ || res.plan.resolved_command != tok.resolved_command_ ||
+        res.plan.dial_fds != tok.dial_fds_ || res.plan.preserve_fds != tok.preserve_fds_ ||
+        res.plan.argv != tok.argv_ || res.plan.env != tok.env_ ||
+        res.plan.darwin.profile_text != tok.darwin_profile_ || res.plan.darwin.params != tok.darwin_params_ ||
+        res.plan.linux_plan != tok.linux_plan_) {
+        res.plan.refusals.push_back({"tampered_plan", "WallPlan enforcement fields were mutated after compilation"});
+        return res;
+    }
+    if (tok.argv_.empty()) {
         res.plan.refusals.push_back({"missing_argv", "argv must not be empty"});
+        return res;
+    }
+    if (tok.resolved_command_.empty()) {
+        res.plan.refusals.push_back({"missing_command", "resolved_command must not be empty"});
+        return res;
+    }
+    if (tok.unwalled_ && tok.role_ != SeatRole::admin) {
+        res.plan.refusals.push_back({"non_admin_unwalled", "only admin seats may execute unwalled"});
         return res;
     }
 
@@ -148,24 +189,43 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     res.plan.refusals.push_back({"unsupported_os", "Win32 wall execution not implemented yet"});
     return res;
 #else
+#if defined(__APPLE__)
+    constexpr TargetOS kCompiledHostOs = TargetOS::macos;
+    if (!tok.unwalled_ && tok.os_ != kCompiledHostOs) {
+        res.plan.refusals.push_back({"plan_os_mismatch", "WallPlan target OS does not match compiled host OS"});
+        return res;
+    }
+#elif defined(__linux__)
+    constexpr TargetOS kCompiledHostOs = TargetOS::linux_os;
+    if (!tok.unwalled_ && tok.os_ != kCompiledHostOs) {
+        res.plan.refusals.push_back({"plan_os_mismatch", "WallPlan target OS does not match compiled host OS"});
+        return res;
+    }
+#else
+    // FreeBSD / other POSIX: allow admin unwalled plans; refuse walled plans as unsupported_os.
+    if (!tok.unwalled_) {
+        res.plan.refusals.push_back({"unsupported_os", "wall execution is not implemented on this host OS"});
+        return res;
+    }
+#endif
     // Pre-build argv and envp arrays BEFORE fork() so child executes zero heap allocations.
-    std::string exec_binary = res.plan.resolved_command;
+    std::string exec_binary = tok.resolved_command_;
     std::vector<std::string> owned_args;
-    if (!res.plan.unwalled && res.plan.os == TargetOS::macos) {
+    if (!tok.unwalled_ && tok.os_ == TargetOS::macos) {
         exec_binary = "/usr/bin/sandbox-exec";
         owned_args.push_back("sandbox-exec");
         owned_args.push_back("-p");
-        owned_args.push_back(res.plan.darwin.profile_text);
-        for (const std::string& kv : res.plan.darwin.params) {
+        owned_args.push_back(tok.darwin_profile_);
+        for (const std::string& kv : tok.darwin_params_) {
             owned_args.push_back("-D");
             owned_args.push_back(kv);
         }
         owned_args.push_back("--");
-        owned_args.push_back(res.plan.resolved_command);
-        for (std::size_t i = 1; i < res.plan.argv.size(); ++i) owned_args.push_back(res.plan.argv[i]);
+        owned_args.push_back(tok.resolved_command_);
+        for (std::size_t i = 1; i < tok.argv_.size(); ++i) owned_args.push_back(tok.argv_[i]);
     } else {
-        owned_args.push_back(res.plan.argv[0]);
-        for (std::size_t i = 1; i < res.plan.argv.size(); ++i) owned_args.push_back(res.plan.argv[i]);
+        owned_args.push_back(tok.argv_[0]);
+        for (std::size_t i = 1; i < tok.argv_.size(); ++i) owned_args.push_back(tok.argv_[i]);
     }
 
     std::vector<char*> c_argv;
@@ -173,13 +233,13 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     for (std::string& s : owned_args) c_argv.push_back(const_cast<char*>(s.c_str()));
     c_argv.push_back(nullptr);
 
-    std::vector<std::string> owned_env = res.plan.env;
+    std::vector<std::string> owned_env = tok.env_;
     std::vector<char*> c_envp;
     c_envp.reserve(owned_env.size() + 1);
     for (std::string& s : owned_env) c_envp.push_back(const_cast<char*>(s.c_str()));
     c_envp.push_back(nullptr);
 
-    const char* cwd_cstr = res.plan.resolved_cwd.empty() ? nullptr : res.plan.resolved_cwd.c_str();
+    const char* cwd_cstr = tok.resolved_cwd_.empty() ? nullptr : tok.resolved_cwd_.c_str();
     const char* bin_cstr = exec_binary.c_str();
 
     int out_pipe[2] = {-1, -1};
@@ -207,8 +267,8 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
         set_cloexec(err_pipe[0]);
     }
 
-    std::vector<int> keep_fds = res.plan.dial_fds;
-    for (int pfd : spec.preserve_fds) { if (pfd >= 3) keep_fds.push_back(pfd); }
+    std::vector<int> keep_fds = tok.dial_fds_;
+    for (int pfd : tok.preserve_fds_) { if (pfd >= 3) keep_fds.push_back(pfd); }
     keep_fds.push_back(fail_pipe[1]);
     std::sort(keep_fds.begin(), keep_fds.end());
     keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
@@ -256,11 +316,11 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             if (::write(fail_pipe[1], msg, sizeof(msg) - 1) < 0) {}
             ::_exit(125);
         }
-        for (int dfd : res.plan.dial_fds) {
+        for (int dfd : tok.dial_fds_) {
             const int fl = ::fcntl(dfd, F_GETFD);
             if (fl >= 0) (void)::fcntl(dfd, F_SETFD, fl & ~FD_CLOEXEC);
         }
-        for (int pfd : spec.preserve_fds) {
+        for (int pfd : tok.preserve_fds_) {
             if (pfd >= 3) {
                 const int fl = ::fcntl(pfd, F_GETFD);
                 if (fl >= 0) (void)::fcntl(pfd, F_SETFD, fl & ~FD_CLOEXEC);
@@ -268,7 +328,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
         }
         set_cloexec(fail_pipe[1]);
         close_inherited_fds_except(keep_fds.data(), keep_fds.size());
-        if (!detail::apply_kernel_wall_in_child(res.plan, fail_pipe[1])) {
+        if (!detail::apply_kernel_wall_in_child(tok.linux_plan_, tok.unwalled_, fail_pipe[1])) {
             ::_exit(125);
         }
         ::execve(bin_cstr, c_argv.data(), c_envp.data());

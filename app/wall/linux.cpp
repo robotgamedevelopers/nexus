@@ -150,9 +150,8 @@ HostCapabilities probe_host_os() {
     return hc;
 }
 
-bool apply_kernel_wall_in_child(const WallPlan& plan, int err_fd) {
-    if (plan.unwalled) return true;
-    const LinuxWallPlan& lp = plan.linux_plan;
+bool apply_kernel_wall_in_child(const LinuxWallPlan& lp, bool unwalled, int err_fd) {
+    if (unwalled) return true;
     if (lp.seccomp_required && lp.seccomp_program.empty()) {
         write_err(err_fd, "wall plan requires seccomp but carries no program\n");
         return false;

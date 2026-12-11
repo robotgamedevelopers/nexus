@@ -1492,6 +1492,13 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.dial_fds.push_back(dfd);
         }
     }
+    for (int pfd : spec.preserve_fds) {
+        if (pfd < 3) {
+            plan.refusals.push_back({"bad_preserve_fd", "preserve_fd must be >= 3: " + std::to_string(pfd)});
+        } else if (std::find(plan.preserve_fds.begin(), plan.preserve_fds.end(), pfd) == plan.preserve_fds.end()) {
+            plan.preserve_fds.push_back(pfd);
+        }
+    }
 
     auto match_os_under = [&](const std::string& p, const std::string& r) -> bool {
         if (host.os == TargetOS::macos) {
@@ -1976,6 +1983,22 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         if (plan.no_ssh) line += " ssh=denied";
         plan.wall_line = std::move(line);
+    }
+    if (plan.ok()) {
+        plan.compiled_token_.compiled_ = true;
+        plan.compiled_token_.from_live_host_ = false;
+        plan.compiled_token_.role_ = plan.role;
+        plan.compiled_token_.unwalled_ = plan.unwalled;
+        plan.compiled_token_.os_ = plan.os;
+        plan.compiled_token_.resolved_cwd_ = plan.resolved_cwd;
+        plan.compiled_token_.resolved_command_ = plan.resolved_command;
+        plan.compiled_token_.dial_fds_ = plan.dial_fds;
+        plan.compiled_token_.preserve_fds_ = plan.preserve_fds;
+        plan.compiled_token_.argv_ = plan.argv;
+        plan.compiled_token_.env_ = plan.env;
+        plan.compiled_token_.darwin_profile_ = plan.darwin.profile_text;
+        plan.compiled_token_.darwin_params_ = plan.darwin.params;
+        plan.compiled_token_.linux_plan_ = plan.linux_plan;
     }
     return plan;
 }

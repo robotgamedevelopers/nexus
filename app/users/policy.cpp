@@ -747,6 +747,19 @@ LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabiliti
     return plan;
 }
 
+LaunchAsPlan plan_launch_as_live(const LaunchAsSpec& spec, const OsAccountBackend& os, const FsOps& fs,
+                                 const wall::SecretDetector& detector) {
+    const wall::HostCapabilities host = wall::probe_host_wall();
+    LaunchAsPlan plan = plan_launch_as(spec, host, os, fs, detector);
+    if (!plan.ok()) return plan;
+    // Rebuild WallPlan through build_plan_for_live_host so it carries the unforgeable live-host seal.
+    plan.wall_plan = wall::build_plan_for_live_host(plan.wall_spec, detector);
+    for (const wall::Refusal& r : plan.wall_plan.refusals) {
+        plan.refusals.push_back({"wall:" + r.code, r.detail});
+    }
+    return plan;
+}
+
 
 namespace {
 
@@ -799,6 +812,25 @@ Status SeatCapabilityGate::configure(const RosterPlan& roster,
                std::string_view(arena.data() + b.name_off, b.name_len);
     });
 
+    // security.md M5: refuse any duplicate ai_name, duplicate unix_slug, or cross-seat collision
+    // between one seat's ai_name and another seat's unix_slug, and resolve principals strictly by
+    // canonical ai_name only (never falling back across unix_slug).
+    for (std::size_t i = 0; i < seats.size(); ++i) {
+        const std::string_view ni(arena.data() + seats[i].name_off, seats[i].name_len);
+        const std::string_view si(arena.data() + seats[i].slug_off, seats[i].slug_len);
+        for (std::size_t j = i + 1; j < seats.size(); ++j) {
+            const std::string_view nj(arena.data() + seats[j].name_off, seats[j].name_len);
+            const std::string_view sj(arena.data() + seats[j].slug_off, seats[j].slug_len);
+            if (ni == nj || (!si.empty() && si == sj) || (!si.empty() && si == nj) || (!sj.empty() && sj == ni)) {
+                const Refusal ref{"ambiguous_principal",
+                                  "roster has colliding seat name/slug between '" + std::string(ni) +
+                                      "' and '" + std::string(nj) + "'"};
+                if (out_refusals) out_refusals->push_back(ref);
+                return {false, ref.code, ref.detail};
+            }
+        }
+    }
+
     auto find_seat = [&](std::string_view prin) -> const IndexedSeat* {
         auto it = std::lower_bound(seats.begin(), seats.end(), prin,
                                    [&](const IndexedSeat& s, std::string_view key) {
@@ -806,11 +838,6 @@ Status SeatCapabilityGate::configure(const RosterPlan& roster,
                                    });
         if (it != seats.end() && std::string_view(arena.data() + it->name_off, it->name_len) == prin) {
             return &(*it);
-        }
-        for (const IndexedSeat& s : seats) {
-            if (s.slug_len > 0 && std::string_view(arena.data() + s.slug_off, s.slug_len) == prin) {
-                return &s;
-            }
         }
         return nullptr;
     };
@@ -836,7 +863,7 @@ Status SeatCapabilityGate::configure(const RosterPlan& roster,
                                   "non-admin seat '" + g.principal + "' cannot hold '" + g.capability + "'"});
             continue;
         }
-        // Normalize grant under canonical ai_name so lookups by either ai_name or unix_slug resolve cleanly.
+        // Normalize grant under canonical seat name.
         const std::string_view canon_name(arena.data() + seat->name_off, seat->name_len);
         const std::string canon_copy(canon_name);
         auto [po, pl] = intern(canon_copy);
@@ -883,39 +910,20 @@ bool SeatCapabilityGate::seat_role(std::string_view principal, wall::SeatRole& o
         if (out_uid) *out_uid = it->uid;
         return true;
     }
-    for (const IndexedSeat& s : seats_) {
-        if (s.slug_len > 0 && sv(s.slug_off, s.slug_len) == principal) {
-            out_role = s.role;
-            if (out_uid) *out_uid = s.uid;
-            return true;
-        }
-    }
     return false;
 }
 
 bool SeatCapabilityGate::granted(std::string_view principal, std::string_view capability) const noexcept {
     if (principal.empty() || capability.empty()) return false;
-    std::string_view canon = principal;
-    wall::SeatRole role = wall::SeatRole::ai;
     auto sit = std::lower_bound(seats_.begin(), seats_.end(), principal,
                                 [this](const IndexedSeat& s, std::string_view key) {
                                     return sv(s.name_off, s.name_len) < key;
                                 });
-    if (sit != seats_.end() && sv(sit->name_off, sit->name_len) == principal) {
-        role = sit->role;
-        canon = sv(sit->name_off, sit->name_len);
-    } else {
-        bool found = false;
-        for (const IndexedSeat& s : seats_) {
-            if (s.slug_len > 0 && sv(s.slug_off, s.slug_len) == principal) {
-                role = s.role;
-                canon = sv(s.name_off, s.name_len);
-                found = true;
-                break;
-            }
-        }
-        if (!found) return false;
+    if (sit == seats_.end() || sv(sit->name_off, sit->name_len) != principal) {
+        return false;
     }
+    const wall::SeatRole role = sit->role;
+    const std::string_view canon = sv(sit->name_off, sit->name_len);
 
     if (role == wall::SeatRole::admin) {
         // First configured AI is admin seat; admin holds core admin capabilities unless invalid syntax.
