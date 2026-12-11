@@ -216,7 +216,11 @@ Status UdpSocket::open_bound(const std::string& bind_host, std::uint16_t port) {
     Status se; if (!init_sockets(se)) return se;
     sockaddr_storage ss = {}; sock_len_t len = 0; bool v6 = false;
     if (!fill_sockaddr(bind_host.empty() ? "0.0.0.0" : bind_host, port, ss, len, v6)) return Status{Code::invalid, 0, "invalid bind address"};
+#if defined(SOCK_CLOEXEC)
+    native_sock_t s = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+#else
     native_sock_t s = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+#endif
 #if defined(_WIN32)
     if (s == INVALID_SOCKET) return sock_error("socket");
 #else
