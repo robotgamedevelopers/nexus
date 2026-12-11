@@ -1,6 +1,7 @@
 // The link's epochs across restarts (CoreLinkEpoch.tla): a unit test, so no real time, no sockets and no network; the
 // sessions run on a simulated wire and a test clock, and the file store writes only inside this test's own directory.
-//   - no nonce is ever sent twice under one key, by any incarnation of a sender, at any counter width;
+//   - no nonce is ever sent twice under one key, by any incarnation of a sender, at any counter width, nor by two
+//     windows given the same key (the per-run salt);
 //   - a restarted peer (client, server or both) reconnects every time, however long it was down (no 70-minute wrap);
 //   - a packet recorded before a restart is never taken in after it (the floor);
 //   - the file store keeps its epochs and floor, is 0600, and is never reset under a key that may have been used: a
@@ -431,6 +432,55 @@ void test_file_store_restarts() {
 
 }  // namespace
 
+// Two windows given one link key (every window that bootstraps is), each with a client state of its own (another
+// device, or a state directory moved aside), mint the same epochs and counters, and a side whose epoch file was put
+// back from a backup mints its old ones again. The OCB nonce on the wire (its first kWireNonceBytes bytes) must still
+// never repeat under the key: each run's cipher draws a salt (link.h, t-v2-core-link-nonce-salt). Before the salt the
+// nonce was the 8-byte (direction, sequence) alone, so both windows' first packets sealed the same nonce.
+void test_two_windows_one_key_never_share_a_nonce() {
+    Wire wire;
+    TestClock clock;
+    std::set<std::vector<std::uint8_t>> wire_nonces;
+    std::size_t packets = 0, repeats = 0;
+    for (int window = 0; window < 2; ++window) {
+        link::MemoryEpochStore fresh;  // this window's own client state, new: its epochs start at 1 under the old key
+        link::Aes256OcbCipher cipher;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, cipher));
+        Port port(wire, true);
+        link::Session session(options(link::Role::client, wire, fresh, link::kCounterBits), cipher, port, clock);
+        link::ChannelId id = 0;
+        CHECK_LINK_OK(session.open_channel("nexus.mcp", id));
+        CHECK_LINK_OK(session.write_channel(id, "hello", 5));
+        for (int i = 0; i < 5; ++i) {
+            CHECK_LINK_OK(session.tick());
+            clock.advance(300);
+        }
+    }
+    for (const Packet& p : wire.recorded_c2s) {
+        CHECK(p.data.size() > link::kWireNonceBytes);
+        if (p.data.size() <= link::kWireNonceBytes) continue;
+        ++packets;
+        if (!wire_nonces.insert(std::vector<std::uint8_t>(p.data.begin(), p.data.begin() + link::kWireNonceBytes)).second) ++repeats;
+    }
+    CHECK(packets >= 2);
+    CHECK(repeats == 0);
+    // A packet still opens under the key on the other side, salt and all.
+    link::Aes256OcbCipher server;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(kKey, server));
+    std::uint64_t dseq = 0;
+    std::vector<std::uint8_t> plain;
+    CHECK(!wire.recorded_c2s.empty());
+    if (!wire.recorded_c2s.empty()) {
+        const auto& first = wire.recorded_c2s.front().data;
+        CHECK_LINK_OK(server.open(first.data(), first.size(), dseq, plain));
+        CHECK(dseq == ((std::uint64_t{1} << link::kCounterBits) | 1u));
+        // A bit flipped in the salt is a different nonce: the packet does not open.
+        std::vector<std::uint8_t> forged = first;
+        forged[0] ^= 0x01u;
+        CHECK(!server.open(forged.data(), forged.size(), dseq, plain).ok());
+    }
+}
+
 int main() {
     test_layout_and_counter_exhaustion();
     test_no_session_without_store();
@@ -442,5 +492,6 @@ int main() {
     test_file_store();
     test_file_store_fresh_install();
     test_file_store_restarts();
+    test_two_windows_one_key_never_share_a_nonce();
     return check::finish("link_epoch");
 }

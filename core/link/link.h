@@ -20,7 +20,7 @@ inline constexpr std::uint32_t kProtocolVersion = 1;
 inline constexpr std::size_t kAes256KeyBytes = nexus::core::crypto::kAes256KeySize;
 inline constexpr const char* kPqKexAlgorithms = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com";
 inline constexpr const char* kPqSshCiphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr";
-inline constexpr std::size_t kWireNonceBytes = 8, kWireTagBytes = 16, kTimingBytes = 4, kFragmentHeaderBytes = 10;
+inline constexpr std::size_t kWireSaltBytes = 4, kWireNonceBytes = kWireSaltBytes + 8, kWireTagBytes = 16, kTimingBytes = 4, kFragmentHeaderBytes = 10;
 inline constexpr std::size_t kDefaultMaxFragmentPayload = 1100, kMaxInstructionBytes = 1024 * 1024, kMaxFragmentsPerMessage = 2048;
 
 enum class Code { ok, invalid, not_found, busy, timeout, closed, protocol, auth_failed, replay, nonce_exhausted, os };
@@ -54,12 +54,18 @@ public: virtual ~PacketCipher() = default;
                         std::vector<std::uint8_t>& out_plaintext) = 0;
 };
 
+// A packet is `salt (4) || direction_seq (8, big-endian) || ciphertext || tag (16)`, and its OCB nonce is its first 12
+// bytes. The salt is drawn at random when the cipher is made, once per process, and is never kept: the link key is one
+// for good and every window that bootstraps is given it, so two windows (or a window whose state directory was moved
+// aside, or a side whose epoch file was put back from a backup) mint the same epochs and counters; the salt keeps their
+// nonces apart (2^-32 for a pair of runs; CoreLinkEpoch.tla NoNonceTwice with StaleCopy, roadmap t-v2-core-link-nonce-salt).
 class Aes256OcbCipher final : public PacketCipher {
 public: static Status create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out);
     std::size_t key_size() const override { return kAes256KeyBytes; }
     Status seal(std::uint64_t direction_seq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) override;
     Status open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) override;
 private: nexus::core::crypto::OcbSession session_;
+    std::uint8_t salt_[kWireSaltBytes] = {};
 };
 
 class DatagramTransport {

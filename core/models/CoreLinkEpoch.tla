@@ -14,7 +14,11 @@
  * load_or_create_link_key made it; the client has no link-client.adopted record of it, app/engine's
  * open_client_epoch_store); otherwise, and for another key's file, the open is refused and the side does not run.
  * A run that saves (a new epoch, a raised floor) writes the whole file again. The environment never removes both the
- * client's record and its epoch file (moving its state directory aside), which the code allows only with a new key.
+ * client's record and its epoch file (moving its state directory aside) except with StaleCopy, which stands also for a
+ * second window given the same key: a client state of its own, new, so its epochs start again at 1 under the used key.
+ * Each run's cipher draws a salt that is the nonce's first four bytes (link.h); the model takes each run's salt to be
+ * its own (two runs draw the same with odds 2^-32), so a nonce is <<side, run, seq>>: what a store fault or a second
+ * window mints again is still never the same nonce.
  *
  * Mode "ok" is the code. Each other mode is one old bug, reproduced by a reversed witness (core/models/witnesses):
  *   noepoch    no epoch kept: every run starts its sequence at 0 and counts on    NoNonceReuse          WLinkEpochNoEpoch
@@ -27,6 +31,8 @@
  *              the epochs again at 1 under the used key
  *   noadopted  the client before 19311e1f: no adoption record, its key always      NoNonceTwice          WLinkEpochNoAdopted
  *              new, so its missing file is a new store
+ *   nosalt     the nonce before the per-run salt: <<side, seq>> alone, so a        NoNonceTwice          WLinkEpochStale
+ *              restored epoch file or a second window seals a nonce again
  *)
 EXTENDS Integers, FiniteSets, CoreLinkLayout
 
@@ -73,7 +79,7 @@ VARIABLES
                         \* key's), "stale" (an older copy of its own)
     adopted,            \* the client's link-client.adopted record of the key is on disk
     down,               \* the side's last open was refused: it does not run
-    sent, twice,        \* every nonce ever sealed, <<side, seq>> (the key is one for good); one sealed a second time
+    sent, twice,        \* every nonce ever sealed, <<side, salt, seq>> (the key is one for good); one sealed a second time
     losses
 
 store == <<file, adopted, down, sent, twice, losses>>
@@ -88,6 +94,8 @@ MintFrom(p, n) ==
                   THEN [ok |-> TRUE, seq |-> SeqOf(n + 1, 0), next |-> n + 1]
                   ELSE [ok |-> FALSE, seq |-> seq[p], next |-> n]
 Mint(p) == MintFrom(p, next[p])
+\* The salt of p's current run (Aes256OcbCipher::create): its own in the code; none before it (every old mode).
+Salt(p) == IF Mode = "ok" THEN inc[p] ELSE 0
 
 UsesStore == ~KeepsNoEpoch /\ Mode # "wrapepoch"
 \* The nonces sealed are kept only where a store fault can occur: with none, every send is above all before
@@ -120,7 +128,7 @@ TypeOK ==
     /\ \A p \in Peers : next[p] \in 0..MaxEpoch /\ floor[p] \in 0..MaxEpoch /\ seq[p] \in 0..SeqLimit
     /\ reused \in BOOLEAN /\ replayAcc \in BOOLEAN /\ silenced \in BOOLEAN
     /\ file \in [Peers -> {"ok", "missing", "foreign", "stale"}] /\ adopted \in BOOLEAN /\ down \in [Peers -> BOOLEAN]
-    /\ sent \subseteq Peers \X (0..SeqLimit) /\ twice \in BOOLEAN /\ losses \in 0..MaxLosses
+    /\ sent \subseteq Peers \X Nat \X (0..SeqLimit) /\ twice \in BOOLEAN /\ losses \in 0..MaxLosses
 
 Init ==
     /\ inc = [c |-> 1, s |-> 2] /\ incs = 2
@@ -150,8 +158,8 @@ Send(p) ==
           /\ seq' = [seq EXCEPT ![p] = n.seq] /\ next' = [next EXCEPT ![p] = n.next]
           /\ maxSent' = [maxSent EXCEPT ![p] = Max(maxSent[p], n.seq)]
           /\ reused' = (reused \/ n.seq <= maxSent[p])
-          /\ twice' = (twice \/ IF Faults THEN <<p, n.seq>> \in sent ELSE n.seq <= maxSent[p])
-          /\ sent' = IF Faults THEN sent \cup {<<p, n.seq>>} ELSE sent
+          /\ twice' = (twice \/ IF Faults THEN <<p, Salt(p), n.seq>> \in sent ELSE n.seq <= maxSent[p])
+          /\ sent' = IF Faults THEN sent \cup {<<p, Salt(p), n.seq>>} ELSE sent
           /\ file' = Saved(p, n.next # next[p])
     /\ nudge' = [nudge EXCEPT ![p] = FALSE]
     /\ quiet' = [quiet EXCEPT ![p] = IF quiet[p] < QuietMax THEN quiet[p] + 1 ELSE quiet[p], ![Other(p)] = 0]
@@ -277,7 +285,8 @@ Tick ==
 
 \* The environment's store faults, between runs or during one: the epoch file deleted, or replaced by another key's,
 \* or (with StaleCopy) by an older copy of its own (a backup restored: the one from the side's first start, next 1,
-\* floor 0), or the client's adoption record deleted. Never the client's record and its file together (the header).
+\* floor 0), or the client's adoption record deleted; with StaleCopy also the client's record and its file together (its
+\* state directory moved aside, or a second window's own new state under the same key: the header).
 StoreFault ==
     /\ UsesStore /\ losses < MaxLosses
     /\ losses' = losses + 1
@@ -289,6 +298,8 @@ StoreFault ==
                            /\ file' = [file EXCEPT ![p] = "stale"] /\ UNCHANGED adopted
        \/ /\ adopted /\ file["c"] = "ok"
           /\ adopted' = FALSE /\ UNCHANGED file
+       \/ /\ StaleCopy /\ adopted /\ file["c"] = "ok"
+          /\ adopted' = FALSE /\ file' = [file EXCEPT !["c"] = "missing"]
     /\ UNCHANGED <<inc, incs, next, floor, seq, hasRx, rxHigh, rxSeen, peerInc, nudge, quiet, fromInc, net, maxSent, reused, rec,
                    recTaken, replayAcc, silenced, restarts, seenRestarts, swaps, replays, drops, extra, clock, down, sent, twice>>
 
@@ -307,8 +318,9 @@ FairSpec ==
 \* No <<sender, sequence>> is ever sent twice under the key, by any run of the sender: OCB's nonce never repeats. Held
 \* as its sufficient condition, which the code keeps: every sequence a side sends is above all it sent before.
 NoNonceReuse == ~reused
-\* The nonce itself: no (key, epoch, counter) is sealed twice in a direction, by any run, across store faults (the
-\* key is one for good, so a nonce is <<side, seq>>). The open must never start a used key's epochs again.
+\* The nonce itself: no (key, salt, epoch, counter) is sealed twice in a direction, by any run, across store faults (the
+\* key is one for good, so a nonce is <<side, salt, seq>>). The open must never start a used key's epochs again, and
+\* where nothing on disk can tell (a restored file, a second window) the run's salt keeps the nonce new.
 NoNonceTwice == ~twice
 \* No packet is ever taken in twice by a side, across any number of its restarts (the recorded one, replayed).
 NoReplayAcrossRestart == ~replayAcc

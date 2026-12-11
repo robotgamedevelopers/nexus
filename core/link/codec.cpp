@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -259,20 +260,44 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
 Status Aes256OcbCipher::create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out) {
     if (key.size() != kAes256KeyBytes) return Status{Code::invalid, 0, "Aes256OcbCipher: post-quantum policy requires 256-bit (32-byte) key"};
     nexus::core::crypto::Status s = out.session_.init(key.data(), key.size());
-    return s.ok() ? Status{} : Status{Code::invalid, 0, s.what};
+    if (!s.ok()) return Status{Code::invalid, 0, s.what};
+    platform::Status rs = platform::random_bytes(out.salt_, sizeof out.salt_);  // this run's salt (link.h)
+    return rs.ok() ? Status{} : Status{Code::os, rs.os_error, "Aes256OcbCipher: no salt: " + rs.what};
 }
 
 Status Aes256OcbCipher::seal(std::uint64_t dseq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) {
-    nexus::core::crypto::Status s = session_.seal_mosh(dseq, pt, pt_len, out);
-    if (s.ok()) return Status{};
-    using C = nexus::core::crypto::Code;
-    return (s.code == C::nonce_reused || s.code == C::limit_exceeded) ? Status{Code::nonce_exhausted, 0, s.what} : Status{Code::invalid, 0, s.what};
+    if (pt_len > 0 && pt == nullptr) return Status{Code::invalid, 0, "Aes256OcbCipher::seal: null plaintext"};
+    if (pt_len > std::numeric_limits<std::size_t>::max() - kWireNonceBytes - kWireTagBytes) return Status{Code::invalid, 0, "Aes256OcbCipher::seal: packet length overflow"};
+    // Sealed into `out` itself (its storage is kept from packet to packet) unless the plaintext lies inside it.
+    const bool alias = pt_len > 0 && !out.empty() && pt >= out.data() && pt < out.data() + out.size();
+    std::vector<std::uint8_t> tmp;
+    std::vector<std::uint8_t>& packet = alias ? tmp : out;
+    packet.resize(kWireNonceBytes + pt_len + kWireTagBytes);
+    std::memcpy(packet.data(), salt_, kWireSaltBytes);
+    put_u64_be(packet.data() + kWireSaltBytes, dseq);
+    nexus::core::crypto::Status s = session_.seal(packet.data(), nullptr, 0, pt, pt_len, packet.data() + kWireNonceBytes,
+                                                  packet.data() + kWireNonceBytes + pt_len);
+    if (!s.ok()) {
+        secure_zero(packet.data(), packet.size());
+        using C = nexus::core::crypto::Code;
+        return (s.code == C::nonce_reused || s.code == C::limit_exceeded) ? Status{Code::nonce_exhausted, 0, s.what} : Status{Code::invalid, 0, s.what};
+    }
+    if (alias) out = std::move(tmp);
+    return Status{};
 }
 
 Status Aes256OcbCipher::open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) {
-    nexus::core::crypto::Status s = session_.open_mosh(pkt, len, dseq, out);
-    if (s.ok()) return Status{};
-    return (s.code == nexus::core::crypto::Code::auth_failed) ? Status{Code::auth_failed, 0, s.what} : Status{Code::invalid, 0, s.what};
+    if (pkt == nullptr || len < kWireNonceBytes + kWireTagBytes) return Status{Code::invalid, 0, "Aes256OcbCipher::open: short packet"};
+    const std::size_t ct_len = len - kWireNonceBytes - kWireTagBytes;
+    out.resize(ct_len);
+    nexus::core::crypto::Status s = session_.open(pkt, nullptr, 0, pkt + kWireNonceBytes, ct_len, pkt + kWireNonceBytes + ct_len,
+                                                  out.data());
+    if (!s.ok()) {
+        out.clear();
+        return (s.code == nexus::core::crypto::Code::auth_failed) ? Status{Code::auth_failed, 0, s.what} : Status{Code::invalid, 0, s.what};
+    }
+    dseq = get_u64_be(pkt + kWireSaltBytes);
+    return Status{};
 }
 
 }  // namespace nexus::core::link

@@ -267,6 +267,35 @@ if(NEXUS_CORE_FUZZ)
     target_compile_options(fuzz_rescue_vt PRIVATE ${core_warnings})
 endif()
 
+# The link before the per-run salt (link.h, t-v2-core-link-nonce-salt): codec.cpp rewritten in a copy so the salt is
+# never drawn (all zero, as the nonce's four bytes were), then link_epoch_test built on it must fail its two-windows
+# case. Gone, the rewrite fails here.
+set(nosalt_from "platform::Status rs = platform::random_bytes(out.salt_, sizeof out.salt_);")
+file(READ ${PROJECT_SOURCE_DIR}/link/codec.cpp nosalt_src)
+string(FIND "${nosalt_src}" "${nosalt_from}" nosalt_at)
+if(nosalt_at EQUAL -1)
+    message(FATAL_ERROR "core_link_mut_nosalt: codec.cpp no longer has '${nosalt_from}'; plant the unsalted nonce again")
+endif()
+string(REPLACE "${nosalt_from}" "platform::Status rs{};" nosalt_src "${nosalt_src}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mut_nosalt/codec.cpp "${nosalt_src}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/link/codec.cpp)
+add_library(core_link_mut_nosalt STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+            ${CMAKE_CURRENT_BINARY_DIR}/mut_nosalt/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
+target_include_directories(core_link_mut_nosalt PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(core_link_mut_nosalt PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+target_compile_options(core_link_mut_nosalt PRIVATE ${core_warnings})
+add_executable(core_link_epoch_test_mut_nosalt link_epoch_test.cpp)
+target_compile_definitions(core_link_epoch_test_mut_nosalt PRIVATE ${test_definitions})
+target_link_libraries(core_link_epoch_test_mut_nosalt PRIVATE core_link_mut_nosalt)
+target_include_directories(core_link_epoch_test_mut_nosalt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_link_epoch_test_mut_nosalt PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_link_epoch_test_mut_nosalt)
+add_test(NAME core_link_epoch_test_mut_nosalt
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=$<TARGET_FILE:core_link_epoch_test_mut_nosalt>" "-DEXPECT=repeats == 0"
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_link_epoch_test_mut_nosalt)
+set_tests_properties(core_link_epoch_test_mut_nosalt PROPERTIES LABELS "unit;check" TIMEOUT 60)
+
 # The checks refuse what they must, as planted. expect_refusal.cmake runs a command and passes only when it fails
 # with the message given.
 set(expect ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)

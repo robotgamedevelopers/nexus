@@ -142,8 +142,11 @@ core_tlc(core_tlc_link_epoch_appowned CoreLinkEpoch witnesses/WLinkEpochAppOwned
 core_tlc(core_tlc_link_epoch_store CoreLinkEpoch CoreLinkEpochStore.cfg pass NODEADLOCK)
 core_tlc(core_tlc_link_epoch_oldopen CoreLinkEpoch witnesses/WLinkEpochOldOpen.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
 core_tlc(core_tlc_link_epoch_noadopted CoreLinkEpoch witnesses/WLinkEpochNoAdopted.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
-# The code's residual, held red on purpose: an older copy of a side's own file opens (nothing on disk can tell), so
-# a nonce is sent twice (Stale) and the peer floor goes back, so an old packet is taken in again (StaleFloor).
+# An older copy of a side's own file opens (nothing on disk can tell), or a second window brings a new client state
+# under the same key: an epoch is minted again, and the per-run salt keeps the nonce new (Salt passes; Stale is the
+# code before the salt, red). The code's residual, held red on purpose: the peer floor goes back, so an old packet is
+# taken in again (StaleFloor).
+core_tlc(core_tlc_link_epoch_salt CoreLinkEpoch CoreLinkEpochStale.cfg pass NODEADLOCK)
 core_tlc(core_tlc_link_epoch_stale CoreLinkEpoch witnesses/WLinkEpochStale.cfg invariant PROPERTY NoNonceTwice NODEADLOCK)
 core_tlc(core_tlc_link_epoch_stalefloor CoreLinkEpoch witnesses/WLinkEpochStaleFloor.cfg invariant PROPERTY NoReplayAcrossRestart
          NODEADLOCK)
