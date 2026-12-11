@@ -54,12 +54,27 @@ def simple_commands(line):
             i += 1
             word += line[i]
             in_word = True
-        elif c in "'\"":
+        elif c == "'":
             close = line.find(c, i + 1)
             stop = len(line) if close < 0 else close
             word += line[i + 1:stop]
             in_word = True
             i = stop
+        elif c == '"':
+            j = i + 1
+            while j < len(line):
+                ch = line[j]
+                if ch == "\\" and j + 1 < len(line):
+                    following = line[j + 1]
+                    word += following if following in ('"', "\\") else ch + following
+                    j += 2
+                elif ch == '"':
+                    break
+                else:
+                    word += ch
+                    j += 1
+            in_word = True
+            i = j
         elif c == "<" and line[i + 1:i + 2] == "<" and line[i + 2:i + 3] != "<":
             flush()
             m = _HEREDOC.match(line, i)
