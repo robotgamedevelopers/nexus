@@ -276,6 +276,25 @@ void pass_refusals() {
     CHECK_OK(write_all(a, "Xnothing!", 9));
     CHECK_REFUSED(recv_handle(b, received), Code::invalid);
     CHECK(!received.valid());
+
+    // core.md H13: across processes (taking the OpenEventW + DuplicateHandle path, not same-PID take_staged),
+    // a forged 'H' frame carrying an unstaged open handle in the child must be refused with Code::invalid
+    // without closing the child's handle.
+    const std::string name = endpoint("forge");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    Process child;
+    SpawnOptions options;
+    options.argv = {self, "child", "forge-handle", name};
+    CHECK_OK(Process::spawn(options, child));
+    Handle connection;
+    CHECK_OK(listener.accept(connection));
+    CHECK_REFUSED(recv_handle(connection, received), Code::invalid);
+    CHECK(!received.valid());
+    CHECK_OK(write_all(connection, "G", 1));
+    ExitStatus status;
+    CHECK_OK(child.wait(status));
+    CHECK(!status.signaled && status.code == 0);
 }
 #endif
 
