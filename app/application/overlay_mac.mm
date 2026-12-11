@@ -5,9 +5,12 @@
 #import <AppKit/AppKit.h>
 #include <CoreGraphics/CoreGraphics.h>
 
+#include <mutex>
+
 namespace nexus::app::application {
 namespace {
 
+std::mutex g_focus_mu;
 NSRunningApplication* g_saved_focus_owner = nil;
 
 bool mac_gui_available() noexcept {
@@ -36,7 +39,8 @@ std::vector<ScreenWindowInfo> query_platform_screen_windows() {
             ScreenWindowInfo info{};
             info.id = [w[(id)kCGWindowNumber] unsignedIntValue];
             info.layer = [w[(id)kCGWindowLayer] intValue];
-            if (app.bundleIdentifier) info.bundle = app.bundleIdentifier.UTF8String;
+            NSString* bid = app.bundleIdentifier;
+            if (bid != nil && bid.UTF8String != nullptr) info.bundle = bid.UTF8String;
             out.push_back(std::move(info));
         }
     }
@@ -48,15 +52,22 @@ void remember_platform_focus_owner() {
     @autoreleasepool {
         NSRunningApplication* front = NSWorkspace.sharedWorkspace.frontmostApplication;
         NSRunningApplication* me = NSRunningApplication.currentApplication;
-        if (front && ![front isEqual:me]) g_saved_focus_owner = front;
+        if (front && ![front isEqual:me]) {
+            std::lock_guard<std::mutex> lk(g_focus_mu);
+            g_saved_focus_owner = front;
+        }
     }
 }
 
 void return_platform_overlay_focus(bool give_back) {
     if (!mac_gui_available()) return;
     @autoreleasepool {
-        NSRunningApplication* owner = g_saved_focus_owner;
-        g_saved_focus_owner = nil;
+        NSRunningApplication* owner = nil;
+        {
+            std::lock_guard<std::mutex> lk(g_focus_mu);
+            owner = g_saved_focus_owner;
+            g_saved_focus_owner = nil;
+        }
         if (!give_back || !owner || owner.terminated) return;
         NSRunningApplication* me = NSRunningApplication.currentApplication;
         if ([owner isEqual:me]) return;
