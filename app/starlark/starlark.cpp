@@ -1094,15 +1094,52 @@ bool collect_game_tree_stat_stamp(
     out_files.clear();
     for (const char* sub : kSubdirs) {
         const fs::path d = game_dir / sub;
-        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
-        for (const auto& entry : fs::directory_iterator(d, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file(ec)) continue;
-            const std::string fname = entry.path().filename().string();
-            if (fname.empty() || fname[0] == '.') continue;
-            if (entry.path().extension() == ".star") {
-                out_files.push_back(entry.path());
+        std::error_code dir_ec;
+        if (!fs::exists(d, dir_ec)) {
+            if (dir_ec) {
+                out_error = "failed to inspect game subdirectory: " + d.string() + ": " + dir_ec.message();
+                return false;
             }
+            continue;
+        }
+        if (!fs::is_directory(d, dir_ec)) {
+            if (dir_ec) {
+                out_error = "failed to stat game subdirectory: " + d.string() + ": " + dir_ec.message();
+                return false;
+            }
+            continue;
+        }
+        // game.md M2: iterate with explicit error checking so stray entries never truncate
+        // the directory walk into a partial tree, and unreadable/broken .star entries fail closed.
+        fs::directory_iterator it(d, dir_ec);
+        if (dir_ec) {
+            out_error = "failed to open game subdirectory: " + d.string() + ": " + dir_ec.message();
+            return false;
+        }
+        fs::directory_iterator end;
+        for (; it != end; it.increment(dir_ec)) {
+            if (dir_ec) {
+                out_error = "failed while scanning game subdirectory: " + d.string() + ": " + dir_ec.message();
+                return false;
+            }
+            const fs::path entry_path = it->path();
+            const std::string fname = entry_path.filename().string();
+            if (fname.empty() || fname[0] == '.') continue;
+            if (entry_path.extension() != ".star") continue;
+            std::error_code file_ec;
+            const bool is_reg = it->is_regular_file(file_ec);
+            if (file_ec || !is_reg) {
+                out_error = "invalid or unreadable Starlark file entry: " + entry_path.string();
+                if (file_ec) {
+                    out_error += ": " + file_ec.message();
+                }
+                return false;
+            }
+            out_files.push_back(entry_path);
+        }
+        if (dir_ec) {
+            out_error = "failed while finishing scan of game subdirectory: " + d.string() + ": " + dir_ec.message();
+            return false;
         }
     }
     std::sort(out_files.begin(), out_files.end());
@@ -1503,6 +1540,20 @@ UiEvalResult StarlarkHost::eval_ui(
     callbacks.host_ctx = &host_;
     callbacks.host_invoke = host_invoke_trampoline;
     callbacks.test_reset = nullptr;
+
+    // game.md L3: nexus_a13_bundle_eval_ui takes NUL-terminated C strings; reject embedded
+    // NUL bytes fail-closed so UI context JSON or identifiers can never be silently truncated.
+    if (module_name.find('\0') != std::string::npos ||
+        fn_name.find('\0') != std::string::npos ||
+        ctx_json.find('\0') != std::string::npos) {
+        UiEvalResult out{};
+        out.ok = false;
+        out.error = "eval_ui arguments must not contain embedded NUL bytes";
+        out.err_module = module_name;
+        out.err_line = 1;
+        out.err_col = 1;
+        return out;
+    }
 
     EvalLimits eff = limits.value_or(default_limits_);
     NexusA13UiEvalResult res = nexus_a13_bundle_eval_ui(
