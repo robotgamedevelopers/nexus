@@ -10,20 +10,22 @@ CONSTANTS Sessions, MaxTurns, MaxTime, MaxCrashes
 VARIABLES clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
           children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
           signInHeld, returnOwed, returnCarried, cliActive, cliPrev, cliVerified, cliCanaryOk,
-          cliUpdating, mcpWait, inFlightSteers, cursor
+          cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue, steerKept, steerKeptHist,
+          ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed, cursor
 
-M == INSTANCE AppDrivers WITH Fault <- "none"
+M == INSTANCE AppDrivers WITH Fault <- "none", OpenFailures <- FALSE
 
 allTraceVars == <<cursor, clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq,
                   queueLen, children, creditsOut, quotaZero, hasFallback, resetAt, wakePending,
                   driverDown, signInHeld, returnOwed, returnCarried, cliActive, cliPrev,
-                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers>>
+                  cliVerified, cliCanaryOk, cliUpdating, mcpWait, inFlightSteers, queuedTotal, fromQueue,
+                  steerKept, steerKeptHist, ackAwait, steerLive, q, nextId, openedId, tooLargeKept, noticed>>
 
 TraceStep(r) ==
     CASE r.op = "tick"         -> M!Tick
       [] r.op = "fallback"     -> M!SetFallback(r.s, r.val)
       [] r.op = "open"         -> M!OpenHumanTurn(r.s)
-      [] r.op = "queue"        -> M!QueuePrompt(r.s)
+      [] r.op = "queue"        -> M!QueuePrompt(r.s, FALSE)
       [] r.op = "spawn_child"  -> M!SpawnChild(r.s)
       [] r.op = "finish_child" -> M!FinishChild(r.s)
       [] r.op = "complete_ok"  -> M!CompleteTurnOk(r.s)
@@ -72,4 +74,7 @@ TraceVerifiedCliOnly == M!VerifiedCliOnly
 TraceSteersSerializedFifo == M!SteersSerializedFifo
 TraceReturnCarriedRequiresOwed == M!ReturnCarriedRequiresOwed
 TraceNoChildrenWhenDown == M!NoChildrenWhenDown
+TraceNoQueuedPromptLost == M!NoQueuedPromptLost
+TraceSteerRecordsKept == M!SteerRecordsKept
+TraceNoPhantomSteer == M!NoPhantomSteer
 =============================================================================

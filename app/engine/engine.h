@@ -62,6 +62,14 @@ struct EngineConfig {
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
     float scale = 1.0f;
+    // This window's sync client_id: unique per window, so two windows on one server never share
+    // a command-dedup lineage. Empty: WindowSync makes one unique to this window instance.
+    // Two cases still share one: a constant id set here puts every window that uses it back on
+    // one lineage (a new epoch supersedes the last one's drained record, and a second live window
+    // on the id is refused by connection binding); and a window handover restored twice carries
+    // the same client_id and epoch into both windows, so the second one's seqs would be answered
+    // with the first one's outcomes. Restore a handover once.
+    std::string sync_client_id;
 };
 
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
@@ -120,7 +128,9 @@ public:
         return vault_ && vault_->is_seat_unusable(seat);
     }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
+    const edges::Redactor& edges_redactor() const noexcept { return *edges_redactor_; }
     bus::BusEngine& bus() noexcept { return *bus_; }
+    bus::Clock& bus_clock() noexcept { return *bus_clock_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
@@ -136,9 +146,13 @@ public:
     drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
     drivers::ProcessHost& driver_proc_host() noexcept { return *driver_proc_host_; }
 
-    // Attaches or pumps an A10 ServerSync bound to a transport channel.
+    // Attaches, pumps, or detaches an A10 ServerSync bound to a transport channel.
+    // start_sync_channel allocates a connection id (binding on first hello); stop_sync_channel unbinds on disconnect.
     [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
+    void stop_sync_channel();
     void pump_sync();
+    sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
+    std::size_t tick_bus();
 
     // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
@@ -188,6 +202,7 @@ private:
     std::unique_ptr<jobs::TimerWheel> timer_wheel_;
     std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
     std::unique_ptr<jobs::ReservePool> reserve_pool_;
+    std::unique_ptr<edges::Redactor> edges_redactor_;
     std::unique_ptr<edges::GitEngine> git_engine_;
     std::unique_ptr<edges::PlaysRunner> plays_runner_;
 
@@ -204,6 +219,8 @@ private:
 
     std::unique_ptr<sync::SessionCursorEngine> cursor_;
     std::unique_ptr<sync::ServerSync> server_sync_;
+    std::uint64_t next_sync_conn_id_ = 1;
+    std::uint64_t active_sync_conn_id_ = 0;
 
     std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
     std::unique_ptr<starlark::StarlarkHost> starlark_;
