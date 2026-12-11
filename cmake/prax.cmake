@@ -63,6 +63,11 @@ if(NOT NEXUS_PRAX_PIN MATCHES "^(fork|main)$")
     message(FATAL_ERROR "NEXUS_PRAX_PIN is '${NEXUS_PRAX_PIN}', not fork or main")
 endif()
 
+if(NEXUS_PRAX_PIN STREQUAL "fork")
+    # The sprint tab's page runs its scripts in QuickJS (PR_JS) at the fork pin; PR_JS no longer exists upstream.
+    set(PR_JS ON CACHE BOOL "" FORCE)
+endif()
+
 if(NEXUS_PRAX_PIN STREQUAL "main")
     # Upstream's configure runs its generators in Python 3 (Prax's cmake/generate.cmake), and they keep a cache in the
     # fetched tree (third_party/generated): say so by name here rather than deep in Prax's configure.
@@ -102,6 +107,19 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
         if(NOT TARGET prax::${gone})
             add_library(nexus_prax_gone_${gone} INTERFACE)
             add_library(prax::${gone} ALIAS nexus_prax_gone_${gone})
+        endif()
+    endforeach()
+else()
+    # Upstream moved each module's default constructor into prax::<m>_select (lib/<m>/select, the plan's N4).
+    # At the fork pin those constructors live in prax::<m>, so each selector name stands for its module here and
+    # targets link prax::<m>_select once for both pins. The flip (the plan's N8) deletes these.
+    foreach(sel font text task net http tls fetch process audio)
+        if(NOT TARGET prax::${sel}_select)
+            add_library(nexus_prax_select_${sel} INTERFACE)
+            if(TARGET prax::${sel})
+                target_link_libraries(nexus_prax_select_${sel} INTERFACE prax::${sel})
+            endif()
+            add_library(prax::${sel}_select ALIAS nexus_prax_select_${sel})
         endif()
     endforeach()
 endif()

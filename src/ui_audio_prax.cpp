@@ -4,6 +4,9 @@
 // started (the Linux window's silence until 2026-12-03).
 #include "ui_audio_output.h"
 #include "pr/audio.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/audio_select.h"
+#endif
 
 namespace nexus {
 namespace {

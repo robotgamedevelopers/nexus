@@ -17,6 +17,9 @@
 #include "pr/image_select.h"
 #include "pr/layout_scene.h"
 #include "pr/text.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/text_select.h"
+#endif
 #include "pr/texture_cache.h"
 
 #include "ui_compositor.h"

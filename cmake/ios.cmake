@@ -134,7 +134,7 @@ function(nexus_ios_targets)
     target_compile_options(nexus_ios_view PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_view PUBLIC nexus_policy nexus_ios_logic nexus_sync nexus_hitch nexus_reply_images nexus_scroll
         prax::image_select prax::compress_select prax::markdown prax::studio_kit prax::ui prax::ui_cpp prax::layout
-        prax::font prax::text prax::draw prax::app prax::core_cpp)
+        prax::font prax::font_select prax::text prax::text_select prax::draw prax::app prax::core_cpp)
 
     # The sprint tab's page (board.h): the desktop's, with the board's address from the server alone (no lookup here:
     # sprint.h findSprintBoard runs a process), over Prax's page stack as the desktop's nexus_board.
@@ -143,8 +143,9 @@ function(nexus_ios_targets)
     target_include_directories(nexus_ios_board PUBLIC src)
     target_compile_options(nexus_ios_board PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_board PUBLIC nexus_ios_view nexus_scroll prax::html prax::html_quickjs prax::svg_quickjs
-        prax::url_quickjs prax::dom prax::fetch prax::net prax::tls prax::http prax::image_select prax::compress_select
-        prax::text prax::font prax::draw prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
+        prax::url_quickjs prax::dom prax::fetch prax::fetch_select prax::net prax::net_select prax::tls prax::tls_select
+        prax::http prax::http_select prax::task_select prax::image_select prax::compress_select
+        prax::text prax::text_select prax::font prax::font_select prax::draw prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
 
     # What the window does around the view each frame (frame_host.h), with the board, without uploads or terminals of
     # its own (NEXUS_PROCESSES is 0 here, platform.h), with the server's terminals (remote_terminals.h, Prax's terminal
@@ -189,7 +190,7 @@ function(nexus_ios_targets)
     target_link_libraries(nexus_ios PRIVATE nexus_ios_frame nexus_ios_view nexus_ios_link nexus_ios_lock nexus_ios_voice nexus_ios_speech
         nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue
         prax::studio_app
-        prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
+        prax::app_select prax::font_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
         "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation" "-framework UserNotifications")
     # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
     # where cmake/ios_info.plist.in's CFBundleIcons names it.

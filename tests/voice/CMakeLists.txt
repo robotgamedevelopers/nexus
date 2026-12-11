@@ -82,7 +82,7 @@ if(TARGET nexus_view)
     # An AI's page on the phone, laid out offscreen: the title centred on the window, the prompt in the room left.
     if(TARGET nexus)
         add_executable(phone_layout_test test_phone_layout.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
-        target_link_libraries(phone_layout_test PRIVATE nexus_view prax::png prax::studio_app prax::gpu_select
+        target_link_libraries(phone_layout_test PRIVATE nexus_view prax::png prax::studio_app prax::font_select prax::gpu_select
             prax::draw_select prax::image_select prax::compress_select)
         target_compile_options(phone_layout_test PRIVATE ${NEXUS_WARNINGS})
         add_test(NAME phone_layout_unit COMMAND phone_layout_test)

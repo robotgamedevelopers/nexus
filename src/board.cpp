@@ -30,6 +30,14 @@
 #include "pr/tls.h"
 #include "pr/ui.h"
 #include "pr/url_quickjs.h"
+#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#include "pr/fetch_select.h"
+#include "pr/http_select.h"
+#include "pr/net_select.h"
+#include "pr/task_select.h"
+#include "pr/text_select.h"
+#include "pr/tls_select.h"
+#endif
 
 #include "build_parts.h"
 #include "style.h"
