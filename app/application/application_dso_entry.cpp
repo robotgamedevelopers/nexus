@@ -33,8 +33,12 @@ const nexus::app::application::BridgeBuildVariant& build_variant() noexcept {
 extern "C" {
 
 NEXUS_APP_EXPORT const NexusAppManifest* nexus_app_manifest(void) {
-    static NexusAppManifest kManifest{};
-    return nexus::app::application::bridge_manifest(build_variant(), kManifest);
+    static const NexusAppManifest kManifest = []() {
+        NexusAppManifest m{};
+        (void)nexus::app::application::bridge_manifest(build_variant(), m);
+        return m;
+    }();
+    return &kManifest;
 }
 
 NEXUS_APP_EXPORT const NexusAppManifest* nexus_app_get_manifest(void) {

@@ -334,9 +334,43 @@ void test_live_dso_surface_and_swap_handover() {
     std::printf("[PASS] live_dso_surface_and_swap_handover\n");
 }
 
+void test_concurrent_manifest_queries() {
+    core_plat::DynamicLibrary dso;
+    CHECK(dso.open(NEXUS_BRIDGE_DSO_PATH, dso).ok());
+    void* sym_manifest = nullptr;
+    void* sym_get_manifest = nullptr;
+    CHECK(dso.symbol("nexus_app_manifest", sym_manifest).ok());
+    CHECK(dso.symbol("nexus_app_get_manifest", sym_get_manifest).ok());
+    NexusAppManifestFn manifest_fn = nullptr;
+    NexusAppManifestFn get_manifest_fn = nullptr;
+    std::memcpy(&manifest_fn, &sym_manifest, sizeof(manifest_fn));
+    std::memcpy(&get_manifest_fn, &sym_get_manifest, sizeof(get_manifest_fn));
+
+    const NexusAppManifest* expected = manifest_fn();
+    CHECK(expected != nullptr && expected->struct_size == sizeof(NexusAppManifest));
+    CHECK(expected->abi_version == NEXUS_APP_ABI_VERSION);
+    CHECK(expected->record_write == 1u);
+
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t]() {
+            for (int i = 0; i < 200; ++i) {
+                const NexusAppManifest* m = ((t + i) % 2 == 0) ? manifest_fn() : get_manifest_fn();
+                CHECK(m == expected);
+                CHECK(m->struct_size == sizeof(NexusAppManifest));
+                CHECK(m->abi_version == NEXUS_APP_ABI_VERSION);
+                CHECK(m->record_write == 1u);
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    std::printf("[PASS] concurrent_manifest_queries\n");
+}
+
 } // namespace
 
 int main() {
+    test_concurrent_manifest_queries();
     test_overlay_controller_and_rescue_guard();
     test_handover_envelope_roundtrip();
     test_live_dso_surface_and_swap_handover();
