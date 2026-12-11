@@ -534,17 +534,8 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
         }
     }
 
-    // 2. Line ends with an uppercase env-name prefix that may be split before '='
-    if (is_env_name_char(static_cast<unsigned char>(line.back()))) {
-        std::size_t var_start = line.size();
-        while (var_start > 0 && is_env_name_char(static_cast<unsigned char>(line[var_start - 1]))) --var_start;
-        if (var_start < line.size() && line[var_start] >= 'A' && line[var_start] <= 'Z' &&
-            (line.size() - var_start) <= 128 && at_env_assignment_boundary(tail, line_start + var_start)) {
-            return tail.size() - (line_start + var_start);
-        }
-    }
-
-    // 3. Line has an in-progress JSON secret-env pair ("VAR_NAME": "val...)
+    // 2. Line has an in-progress JSON secret-env pair ("VAR_NAME": "val...) — checked before bare
+    // VAR_NAME prefix so the opening '"' is held back together with the key name.
     for (std::size_t q = line.rfind('"'); q != std::string_view::npos; ) {
         if (q + 1 < line.size() && line[q + 1] >= 'A' && line[q + 1] <= 'Z') {
             std::size_t k_end = q + 1;
@@ -584,6 +575,16 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
         }
         if (q == 0) break;
         q = line.rfind('"', q - 1);
+    }
+
+    // 3. Line ends with an uppercase env-name prefix that may be split before '='
+    if (is_env_name_char(static_cast<unsigned char>(line.back()))) {
+        std::size_t var_start = line.size();
+        while (var_start > 0 && is_env_name_char(static_cast<unsigned char>(line[var_start - 1]))) --var_start;
+        if (var_start < line.size() && line[var_start] >= 'A' && line[var_start] <= 'Z' &&
+            (line.size() - var_start) <= 128 && at_env_assignment_boundary(tail, line_start + var_start)) {
+            return tail.size() - (line_start + var_start);
+        }
     }
     if (line.back() == '"') return 1u;
     return 0;
