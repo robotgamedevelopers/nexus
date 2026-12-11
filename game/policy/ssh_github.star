@@ -149,6 +149,54 @@ def _is_valid_gh_repo(seg):
             return False
     return True
 
+def _is_positive_int_seg(seg):
+    if not seg:
+        return False
+    for idx in range(len(seg)):
+        if seg[idx] not in "0123456789":
+            return False
+    return True
+
+def _is_allowed_api_write_endpoint(method, rest_parts):
+    """Explicit fail-closed allowlist of safe mutating gh api endpoints under repos/<o>/<r>/..."""
+    n = len(rest_parts)
+    if method == "post":
+        if n == 1 and rest_parts[0] in ["issues", "pulls"]:
+            return True
+        if n == 3 and rest_parts[0] == "issues" and _is_positive_int_seg(rest_parts[1]) and rest_parts[2] in ["comments", "labels"]:
+            return True
+        if n == 3 and rest_parts[0] == "pulls" and _is_positive_int_seg(rest_parts[1]) and rest_parts[2] in ["reviews", "comments"]:
+            return True
+        return False
+    if method == "patch":
+        if n == 2 and rest_parts[0] in ["issues", "pulls"] and _is_positive_int_seg(rest_parts[1]):
+            return True
+        return False
+    return False
+
+def _host_matches_pattern(host, pattern):
+    pat = normalize_fleet_host(pattern)
+    if not pat:
+        return False
+    if pat == "*":
+        return True
+    if pat.endswith("*"):
+        prefix = pat[:-1]
+        if "*" in prefix:
+            return False
+        return host.startswith(prefix)
+    if "*" in pat:
+        return False
+    return host == pat
+
+def _host_allowed_by_patterns(host, patterns):
+    if type(patterns) != "list":
+        return False
+    for pat in patterns:
+        if type(pat) == "string" and _host_matches_pattern(host, pat):
+            return True
+    return False
+
 def _parse_strict_owner_repo(raw):
     """Parse exact owner/repo (or github.com/owner/repo URL). Rejects dots in owner, percent-encoding, and malformed targets."""
     s = raw.strip().lower()
@@ -277,12 +325,14 @@ def decide_ssh_call(context, fleet):
     if host not in machines:
         return {"allowed": False, "reason": "SSH REFUSED: unknown fleet host '" + host + "'"}
 
+    is_admin = bool(context.get("is_admin", False))
     grants = context.get("grants", {})
     allowed_hosts = context.get("hosts", grants.get("hosts", None) if type(grants) == "dict" else None)
-    if allowed_hosts != None:
-        norm_allowed = [normalize_fleet_host(h) for h in allowed_hosts]
-        if host not in norm_allowed:
-            return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' is not in AI host grants"}
+    if allowed_hosts == None:
+        if not is_admin:
+            return {"allowed": False, "reason": "SSH REFUSED: host grants are required for non-admin callers"}
+    elif not _host_allowed_by_patterns(host, allowed_hosts):
+        return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' is not in AI host grants"}
 
     m = machines[host]
     m_dom = m.get("domain", "robotgamedevelopers")
@@ -291,11 +341,15 @@ def decide_ssh_call(context, fleet):
     if is_child and bool(m.get("admin_only", False)):
         return {"allowed": False, "reason": "SSH REFUSED: child subagent cannot reach admin_only host '" + host + "'"}
 
-    # Take the SSH login user from identity ONLY (never from machine config, fleet default, or AI name).
+    # Take the SSH login user from identity ONLY (never from machine config, fleet default, or AI name),
+    # and enforce identity.hosts patterns when present.
     identity = context.get("identity", None)
     ssh_user = identity.get("user", "") if type(identity) == "dict" else ""
     if not ssh_user:
         return {"allowed": False, "reason": "SSH REFUSED: ssh login user must come from identity (never machine config or ai name)"}
+    id_hosts = identity.get("hosts", None) if type(identity) == "dict" else None
+    if id_hosts != None and not _host_allowed_by_patterns(host, id_hosts):
+        return {"allowed": False, "reason": "SSH REFUSED: host '" + host + "' is not permitted by identity host patterns"}
 
     return {"allowed": True, "host": host, "user": ssh_user, "address": m.get("address", host), "domain": domain}
 
@@ -334,9 +388,9 @@ def decide_github_call(context):
         _add_ref_repo(target_owner, target_repo)
 
     api_method = ""
-    api_base_field = ""
     pr_base = ""
     saw_raw_field = False
+    saw_admin_flag = False
     after_double_dash = False
     positionals = [args[0]]
 
@@ -362,6 +416,8 @@ def decide_github_call(context):
             if not takes_value:
                 if has_eq:
                     return {"allowed": False, "reason": "SEC-02 REFUSED: boolean flag " + flag + " does not accept a value"}
+                if lname == "--admin":
+                    saw_admin_flag = True
                 continue
             if has_eq:
                 val = a[eq + 1:]
@@ -382,9 +438,6 @@ def decide_github_call(context):
                 api_method = val.lower()
             elif lname == "--raw-field":
                 saw_raw_field = True
-                vl = val.lower()
-                if vl.startswith("base="):
-                    api_base_field = vl[len("base="):]
             elif lname == "--base":
                 pr_base = val.strip().lower()
             elif lname in ["--jq", "--template"]:
@@ -422,9 +475,6 @@ def decide_github_call(context):
                     api_method = val.lower()
                 elif lname == "--raw-field":
                     saw_raw_field = True
-                    vl = val.lower()
-                    if vl.startswith("base="):
-                        api_base_field = vl[len("base="):]
                 elif lname == "--base":
                     pr_base = val.strip().lower()
                 elif lname in ["--jq", "--template"]:
@@ -474,32 +524,8 @@ def decide_github_call(context):
             target_owner, target_repo = ep_parts[1], ep_parts[2]
             _add_ref_repo(target_owner, target_repo)
             rest_parts = ep_parts[3:]
-            if writes:
-                # Protected repo-root mutations (e.g. PATCH /repos/<o>/<r> setting private=false).
-                if len(rest_parts) == 0:
-                    return {"allowed": False, "reason": "SEC-02 REFUSED: mutating repository settings via gh api is blocked"}
-                # Protected collaborators and deploy keys endpoints.
-                if rest_parts[0] == "collaborators":
-                    return {"allowed": False, "reason": "SEC-02 REFUSED: mutating repository collaborators via gh api is blocked"}
-                if rest_parts[0] == "keys":
-                    return {"allowed": False, "reason": "SEC-02 REFUSED: mutating repository deploy keys via gh api is blocked"}
-                # Protected pull-request merge endpoint (PUT /repos/<o>/<r>/pulls/<n>/merge).
-                if len(rest_parts) == 3 and rest_parts[0] == "pulls" and rest_parts[2] == "merge":
-                    return {"allowed": False, "reason": "SEC-02 REFUSED: merging PR via gh api pulls/*/merge is blocked"}
-                # Protected direct merges endpoint (POST /repos/<o>/<r>/merges targeting protected or unspecified base).
-                if rest_parts[0] == "merges":
-                    base_norm = api_base_field.strip().lower().rstrip(".")
-                    if not base_norm or base_norm in PROTECTED_BRANCHES:
-                        return {"allowed": False, "reason": "SEC-02 REFUSED: gh api merges targeting protected/unspecified branch is blocked"}
-                # Protected git refs / branches (normalize trailing dots so refs/heads/v2. is also refused).
-                if len(rest_parts) >= 4 and rest_parts[0] == "git" and rest_parts[1] in ["refs", "ref"] and rest_parts[2] == "heads":
-                    br_norm = rest_parts[3].rstrip(".")
-                    if br_norm in PROTECTED_BRANCHES:
-                        return {"allowed": False, "reason": "SEC-02 REFUSED: mutating protected ref '" + br_norm + "' via gh api is blocked"}
-                if len(rest_parts) >= 2 and rest_parts[0] == "branches":
-                    br_norm = rest_parts[1].rstrip(".")
-                    if br_norm in PROTECTED_BRANCHES:
-                        return {"allowed": False, "reason": "SEC-02 REFUSED: mutating protected branch '" + br_norm + "' via gh api is blocked"}
+            if writes and not _is_allowed_api_write_endpoint(method, rest_parts):
+                return {"allowed": False, "reason": "SEC-02 REFUSED: mutating gh api endpoint '" + "/".join(rest_parts) + "' is not in write allowlist"}
         elif ep_parts[0] == "orgs" and len(ep_parts) >= 2 and not writes:
             if not _is_valid_gh_owner(ep_parts[1]):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: invalid orgs/ target in gh api"}
@@ -566,7 +592,11 @@ def decide_github_call(context):
     if cmd == "pr" and sub == "merge":
         if is_child:
             return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
-        pr_base_norm = (pr_base if pr_base else context.get("base_branch", "")).strip().lower().rstrip(".")
+        if saw_admin_flag:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge --admin is forbidden"}
+        pr_base_norm = pr_base.strip().lower().rstrip(".")
+        if not pr_base_norm:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge requires an explicit --base <branch>"}
         if pr_base_norm in PROTECTED_BRANCHES:
             return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge into protected branch '" + pr_base_norm + "' is blocked"}
 
@@ -608,20 +638,25 @@ def test_ssh_github_policy():
         fail("unknown ssh action must be refused")
     if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net", "identity": {"user": "glenn"}}, fleet)["allowed"]:
         fail("self ssh must be refused")
-    # SSH login user MUST come from identity ONLY (never from machine config or fleet default_user).
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+    # SSH login user MUST come from identity ONLY; missing grants_hosts fails closed unless is_admin == True;
+    # identity.hosts patterns (exact + prefix glob + '*') are enforced.
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space", "is_admin": True}, fleet)["allowed"]:
         fail("missing identity.user must be refused even when machine has user")
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "user": "buildbot"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "is_admin": True, "user": "buildbot"}, fleet)["allowed"]:
         fail("top-level user without identity dict must be refused")
-    r_space = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space.", "identity": {"user": "glenn"}}, fleet)
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space", "identity": {"user": "glenn"}}, fleet)["allowed"]:
+        fail("missing grants_hosts must fail closed for non-admin SSH caller")
+    r_space = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space.", "is_admin": True, "identity": {"user": "glenn"}}, fleet)
     if not r_space["allowed"] or r_space["user"] != "glenn":
-        fail("glenn+mas with identity.user should reach space")
-    r_id_user = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "identity": {"user": "buildbot"}, "hosts": ["nouser", "vision"]}, fleet)
+        fail("admin glenn+mas with identity.user should reach space")
+    r_id_user = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "identity": {"user": "buildbot", "hosts": ["nou*"]}, "hosts": ["nouser", "vision"]}, fleet)
     if not r_id_user["allowed"] or r_id_user["user"] != "buildbot":
-        fail("explicit identity.user + matching hosts grant must succeed")
+        fail("explicit identity.user + matching identity.hosts prefix glob + hosts grant must succeed")
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "vision", "identity": {"user": "buildbot", "hosts": ["nou*"]}, "hosts": ["*"]}, fleet)["allowed"]:
+        fail("host outside identity.hosts pattern must be refused")
     if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "vision", "identity": {"user": "robot"}, "hosts": ["space"]}, fleet)["allowed"]:
         fail("host outside per-AI hosts grant must be refused")
-    if decide_ssh_call({"ai": "emma", "owner": "patrick", "workspace_org": "mas-bandwidth", "host": "space", "identity": {"user": "patrick"}}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "patrick", "workspace_org": "mas-bandwidth", "host": "space", "is_admin": True, "identity": {"user": "patrick"}}, fleet)["allowed"]:
         fail("non-owner must be refused mas host")
 
     # Strict allowlist & bypass regressions (matching app/broker/policy.cpp)
@@ -705,10 +740,32 @@ def test_ssh_github_policy():
         fail("POST merges targeting protected branch v2 must be refused")
     if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "PUT", "repos/robotgamedevelopers/nexus/pulls/42/merge"]})["allowed"]:
         fail("PUT pulls/N/merge must be refused")
+    # Explicit write-endpoint allowlist: unlisted mutating endpoints refused by default, safe PR/issue writes allowed.
+    for bad_ep in [
+        ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/hooks", "-f", "name=web"],
+        ["api", "-X", "PUT", "repos/robotgamedevelopers/nexus/actions/secrets/MY_SECRET", "-f", "encrypted_value=x"],
+        ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/transfer", "-f", "new_owner=evil"],
+        ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/git/refs", "-f", "ref=refs/heads/x"],
+        ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/actions/workflows/ci.yml/dispatches", "-f", "ref=v2"],
+    ]:
+        if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": bad_ep})["allowed"]:
+            fail("unlisted mutating gh api endpoint must be refused: " + str(bad_ep))
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/issues/1/comments", "-f", "body=hi"]})["allowed"]:
+        fail("allowlisted POST issues/N/comments should succeed with write grant")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/pulls/1/reviews", "-f", "event=COMMENT"]})["allowed"]:
+        fail("allowlisted POST pulls/N/reviews should succeed with write grant")
+
+    # pr merge: ALWAYS refuse --admin, fail closed when --base missing, refuse protected branches, allow explicit feature base.
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "merge", "42", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr merge without explicit --base must fail closed")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "is_admin": True, "args": ["pr", "merge", "42", "--base", "feature/foo", "--admin", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr merge --admin must always be refused")
     if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "merge", "42", "--base", "v2", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
         fail("pr merge into protected branch v2 must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "base_branch": "main.", "args": ["pr", "merge", "42", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
-        fail("pr merge into protected branch main. via base_branch must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "merge", "42", "--base", "main.", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr merge into protected branch main. must be refused")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "merge", "42", "--base", "feature/foo", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr merge into explicit non-protected --base without --admin should succeed")
 
     # Per-AI repo grants (read vs write, exact owner/repo matching)
     if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
