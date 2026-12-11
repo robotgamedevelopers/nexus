@@ -6,6 +6,10 @@
 # where the command starts: AI is the AI's own directory, /home/person/NexusWorkspaces/ai, SUB a directory two
 # levels inside it, AI/work/bench; anything else is an absolute path. HOME is /home/person. No path is looked up on
 # disk: each case resolves by its spelling alone (`..`, `~`, $HOME, the /System/Volumes/Data firmlink).
+refuse	AI	echo "hello \" world" && find /
+refuse	AI	echo "ending in \\" && find /
+allow	AI	echo "hello \" && find / still quoted"
+allow	AI	echo "hello \" world" && find .
 refuse	AI	find / -name tla2tools.jar -maxdepth 5
 refuse	AI	find / -name x
 refuse	AI	find ~

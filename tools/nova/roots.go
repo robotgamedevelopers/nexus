@@ -76,7 +76,7 @@ func simpleCommands(line string) [][]string {
 			i++
 			word.WriteByte(line[i])
 			inWord = true
-		case c == '\'' || c == '"':
+		case c == '\'':
 			stop := strings.IndexByte(line[i+1:], c)
 			if stop < 0 {
 				stop = len(line)
@@ -86,6 +86,21 @@ func simpleCommands(line string) [][]string {
 			word.WriteString(line[i+1 : stop])
 			inWord = true
 			i = stop
+		case c == '"':
+			j := i + 1
+			for j < len(line) && line[j] != '"' {
+				if line[j] == '\\' && j+1 < len(line) {
+					next := line[j+1]
+					if next != '"' && next != '\\' {
+						word.WriteByte('\\')
+					}
+					j++
+				}
+				word.WriteByte(line[j])
+				j++
+			}
+			inWord = true
+			i = j
 		case c == '<' && i+1 < len(line) && line[i+1] == '<' && (i+2 >= len(line) || line[i+2] != '<'):
 			flush()
 			if m := heredocAt.FindStringSubmatch(line[i:]); m != nil {
