@@ -1,5 +1,7 @@
 #include "nexus/vault/cli.h"
 
+#include <filesystem>
+
 #include "nexus/vault/compat.h"
 #include "nexus/vault/format.h"
 #include "nexus/vault/fs.h"
@@ -351,11 +353,13 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
         if (!rs.ok()) {
             return fail_status(*io.err, rs, 1);
         }
-        if (const Status ps = compat::parse_legacy_kv_bundle(input_raw.view_utf8(), payload.secrets); !ps.ok()) {
+        if (const Status ps = compat::parse_legacy_kv_bundle(input_raw.view_utf8(), payload.secrets);
+            !ps.ok() || payload.secrets.empty()) {
             // Never echo raw secret bytes from invalid KV lines to stderr.
+            const ErrorCode ec = ps.ok() ? ErrorCode::invalid_argument : ps.code;
             return fail_status(
                 *io.err,
-                Status::fail(ps.code, "invalid KV bundle syntax (secret contents omitted)", seat, {}, {},
+                Status::fail(ec, "invalid KV bundle syntax (secret contents omitted)", seat, {}, {},
                              "use --name NAME --value-file PATH or --set NAME=VALUE for multi-line or raw values"),
                 1);
         }
