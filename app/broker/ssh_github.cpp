@@ -417,8 +417,18 @@ bool is_spoof_cli_flag(std::string_view arg) {
     std::string low(arg);
     for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return low == "--as" || low == "-as" || low.rfind("--as=", 0) == 0 || low.rfind("-as=", 0) == 0 ||
-           low == "--from" || low.rfind("--from=", 0) == 0 || low == "--caller" || low.rfind("--caller=", 0) == 0 ||
-           low == "--ai" || low.rfind("--ai=", 0) == 0;
+           low == "--actor" || low == "-actor" || low.rfind("--actor=", 0) == 0 || low.rfind("-actor=", 0) == 0 ||
+           low == "--from" || low == "-from" || low.rfind("--from=", 0) == 0 || low.rfind("-from=", 0) == 0 ||
+           low == "--caller" || low == "-caller" || low.rfind("--caller=", 0) == 0 || low.rfind("-caller=", 0) == 0 ||
+           low == "--ai" || low == "-ai" || low.rfind("--ai=", 0) == 0 || low.rfind("-ai=", 0) == 0;
+}
+
+bool is_forbidden_config_cli_flag(std::string_view arg) {
+    std::string low(arg);
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return low == "--pg" || low == "-pg" || low.rfind("--pg=", 0) == 0 || low.rfind("-pg=", 0) == 0 ||
+           low == "--file" || low == "-file" || low.rfind("--file=", 0) == 0 || low.rfind("-file=", 0) == 0 ||
+           low == "--output" || low == "-output" || low.rfind("--output=", 0) == 0 || low.rfind("-output=", 0) == 0;
 }
 
 }  // namespace
@@ -1168,6 +1178,32 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
                             "SEC REFUSED: invalid or spoofed action");
     }
+    // security.md H3: validate every whitespace-separated token in `action` before dispatch so
+    // an attacker cannot smuggle `--as`, `--from`, `--ai`, or arbitrary CLI flags via `action`.
+    auto validate_action_tokens = [&](const std::string& act, std::vector<std::string>& out_tokens,
+                                      std::string& err_out) -> bool {
+        out_tokens.clear();
+        if (act.empty()) return true;
+        split_ws_words(act, out_tokens);
+        for (const std::string& tok : out_tokens) {
+            if (is_spoof_cli_flag(tok)) {
+                err_out = "SEC REFUSED: caller identity flags (--as/--from/--ai) are server-pinned";
+                return false;
+            }
+            if (!tok.empty() && tok[0] == '-') {
+                err_out = "SEC REFUSED: CLI flags are forbidden inside bridge action";
+                return false;
+            }
+        }
+        return true;
+    };
+    std::vector<std::string> action_tokens;
+    {
+        std::string act_err;
+        if (!validate_action_tokens(action, action_tokens, act_err)) {
+            return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {}, act_err);
+        }
+    }
 
     int timeout_s = 120;
     if (const JsonValue* tv = args.find("timeoutSeconds")) {
@@ -1255,15 +1291,21 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         if (action.empty() && !extra_args.empty()) {
             action = extra_args.front();
             extra_args.erase(extra_args.begin());
+            std::string act_err;
+            if (!validate_action_tokens(action, action_tokens, act_err)) {
+                return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {}, act_err);
+            }
         }
         if (action.empty()) action = "help";
         split_ws_words(action, cli_argv);
-        if (!cli_argv.empty() && (cli_argv[0] == "run" || cli_argv[0] == "worker" || cli_argv[0] == "dash")) {
+        const std::string verb = cli_argv.empty() ? std::string("help") : cli_argv[0];
+        if (verb == "run" || verb == "worker" || verb == "dash") {
             return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                "SEC REFUSED: nova-sprint " + cli_argv[0] + " is a server service, never an AI call");
+                                "SEC REFUSED: nova-sprint " + verb + " is a server service, never an AI call");
         }
-        writes = (action != "help" && action != "version" && action != "show" && action != "queue" && action != "read");
-        if (action != "help" && action != "version") {
+        writes = (verb != "help" && verb != "version" && verb != "show" && verb != "queue" &&
+                  verb != "read" && verb != "next" && verb != "list" && verb != "status");
+        if (verb != "help" && verb != "version") {
             cli_argv.emplace_back("--as");
             cli_argv.push_back(caller.ai_name);
         }
@@ -1273,6 +1315,10 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         if (action.empty() && !extra_args.empty()) {
             action = extra_args.front();
             extra_args.erase(extra_args.begin());
+            std::string act_err;
+            if (!validate_action_tokens(action, action_tokens, act_err)) {
+                return make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {}, act_err);
+            }
         }
         if (action == "check" || action == "search" || action == "stats" || action == "verify") {
             cli_argv = {"memory", action};
@@ -1281,47 +1327,128 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         } else {
             split_ws_words(action.empty() ? "index" : action, cli_argv);
         }
-        writes = (action == "open" || action == "append");
+        const std::string verb = action.empty() ? std::string("index")
+                                                : (cli_argv.empty() ? action : cli_argv[0]);
+        writes = (action != "check" && action != "search" && action != "stats" && action != "verify" &&
+                  action != "document-search" && verb != "index" && verb != "show" && verb != "list" &&
+                  verb != "read" && verb != "help" && verb != "version");
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
     } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
         bin_name = "nova-config";
+        for (const auto& tok : extra_args) {
+            if (is_forbidden_config_cli_flag(tok)) {
+                return make_refusal(action, bin_name, "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                    "SEC REFUSED: --pg/--file/--output flags are forbidden on " + std::string(tool_name));
+            }
+        }
         if (!action.empty()) split_ws_words(action, cli_argv);
-        else if (tool_name == "nexus_config") cli_argv = {"friend", "watch"};
+        else if (tool_name == "nexus_config" && extra_args.empty()) cli_argv = {"friend", "watch"};
+        auto to_ascii_lower = [](std::string_view sv) {
+            std::string out;
+            out.reserve(sv.size());
+            for (char ch : sv) {
+                const unsigned char c = static_cast<unsigned char>(ch);
+                out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
+            }
+            return out;
+        };
+        auto is_config_read_verb = [](const std::string& tok) {
+            return tok == "list" || tok == "show" || tok == "get" || tok == "status" ||
+                   tok == "inventory" || tok == "history" || tok == "kinds" || tok == "schema" ||
+                   tok == "help" || tok == "version" || tok == "check" || tok == "plays" ||
+                   tok == "whoami" || tok == "watch";
+        };
+        auto is_config_noun = [](const std::string& tok) {
+            return tok == "machine" || tok == "friend" || tok == "service" || tok == "repo" ||
+                   tok == "fleet" || tok == "account" || tok == "host" || tok == "bench" ||
+                   tok == "config" || tok == "registry" || tok == "rented" || tok == "model" ||
+                   tok == "harness" || tok == "provider";
+        };
+        std::vector<std::string> pos;
+        for (const auto& tok : cli_argv) {
+            if (!tok.empty() && tok[0] != '-') pos.push_back(to_ascii_lower(tok));
+        }
+        for (const auto& tok : extra_args) {
+            if (!tok.empty() && tok[0] != '-') pos.push_back(to_ascii_lower(tok));
+        }
+        bool is_read = false;
+        if (!pos.empty()) {
+            if (is_config_read_verb(pos[0])) {
+                is_read = true;
+            } else if (pos.size() >= 2 && is_config_noun(pos[0]) && is_config_read_verb(pos[1])) {
+                is_read = true;
+            }
+        }
+        writes = !is_read;
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        for (const auto& tok : cli_argv) {
-            if (tok == "add" || tok == "set" || tok == "remove") writes = true;
-        }
     } else if (tool_name == "nexus_fleet") {
         bin_name = "nova-fleet";
-        split_ws_words(action.empty() ? "help" : action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
+        if (action_tokens.empty()) {
+            return make_refusal(action, bin_name, "bridge.nexus_fleet", caller.access_domain(), {},
+                                "nexus_fleet requires a non-empty action");
+        }
+        cli_argv = action_tokens;
+        auto to_ascii_lower = [](std::string_view sv) {
+            std::string out;
+            out.reserve(sv.size());
+            for (char ch : sv) {
+                const unsigned char c = static_cast<unsigned char>(ch);
+                out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : ch);
+            }
+            return out;
+        };
+        std::vector<std::string> fleet_pos;
+        for (const auto& tok : cli_argv) {
+            if (!tok.empty() && tok[0] != '-') fleet_pos.push_back(to_ascii_lower(tok));
+        }
+        for (const auto& tok : extra_args) {
+            if (!tok.empty() && tok[0] != '-') fleet_pos.push_back(to_ascii_lower(tok));
+        }
+        const std::string lower_verb = fleet_pos.empty() ? std::string("help") : fleet_pos[0];
+        if (lower_verb != "rented") {
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+        }
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "help" && action != "plays" && action != "show" && action != "check" && action != "health");
+        // Fail-closed READ allowlist: every play name (up, health, runner-packages, commit-guard, APPLY, etc.)
+        // and every unknown verb counts as a write (admin-only, refused for non-admins & children; no grant widens).
+        // `rented` is read-only only with no mutating subcommand; `nova-fleet rented` accepts only `--json` (no `--as`).
+        bool is_read = (lower_verb == "help" || lower_verb == "version" || lower_verb == "plays" ||
+                        lower_verb == "show" || lower_verb == "check" || lower_verb == "status" ||
+                        lower_verb == "list");
+        if (lower_verb == "rented") {
+            is_read = (fleet_pos.size() < 2 || fleet_pos[1] == "list" || fleet_pos[1] == "show" ||
+                       fleet_pos[1] == "status");
+        }
+        writes = !is_read;
     } else if (tool_name == "nexus_reserve") {
         bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
+        const std::string verb = cli_argv.empty() ? std::string("status") : cli_argv[0];
         cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "set" || action == "run");
+        writes = (verb != "status" && verb != "show" && verb != "list" && verb != "help" && verb != "version");
     } else if (tool_name == "nexus_sandbox") {
         bin_name = "nova-sandbox"; split_ws_words(action.empty() ? "check" : action, cli_argv);
+        const std::string verb = cli_argv.empty() ? std::string("check") : cli_argv[0];
         cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "run");
+        writes = (verb != "check" && verb != "probe" && verb != "status" && verb != "help" && verb != "version");
     } else if (tool_name == "nexus_roadmap") {
         bin_name = "nova-roadmap"; split_ws_words(action.empty() ? "check" : action, cli_argv);
+        const std::string verb = cli_argv.empty() ? std::string("check") : cli_argv[0];
         cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action == "render");
+        writes = (verb != "check" && verb != "show" && verb != "list" && verb != "status" && verb != "help" && verb != "version");
     } else if (tool_name == "nexus_go_cache_clean") {
         bin_name = "nova-go-cache-clean";
         if (action == "dry-run") cli_argv.emplace_back("--dry-run");
         else if (!action.empty() && action != "clean") split_ws_words(action, cli_argv);
+        const std::string verb = action.empty() ? std::string("clean") : (action_tokens.empty() ? action : action_tokens[0]);
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
-        writes = (action != "dry-run");
+        writes = (verb != "dry-run" && verb != "help" && verb != "version");
     } else {
         return make_refusal(action, "", "bridge.unknown", caller.access_domain(), {},
                             "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'");
