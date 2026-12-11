@@ -613,3 +613,66 @@ func TestOutputIsHeldToTheDriversSpillFile(t *testing.T) {
 		}
 	}
 }
+
+// up runs without database credentials, as nova-sprint 2.0.68 asks ("env -u NOVA_PG_ADMIN_PASSWORD -u
+// NOVA_SPRINT_PG_PASSWORD nova-sprint up --as <ai>"), and with the seat's nova-secrets configuration, so each phase
+// draws its own; every other verb runs as before.
+func TestUpRunsWithoutDatabaseCredentials(t *testing.T) {
+	const text = `{"services": [{"name": "sprint-run", "enabled": true,
+  "argv": ["/h/.local/bin/nova-secrets", "exec", "--store", "/h/s", "--as", "studio", "--key", "/h/k", "--pins=/h/p", "--sops", "/b/sops",
+           "--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD,NOVA_SPRINT_PG_PASSWORD", "--", "/h/.local/bin/nova-sprint", "run"],
+  "env": {"HOME": "/h", "NOVA_BUS_USER": "bus", "NOVA_PG_ADMIN_PASSWORD": "admin", "NOVA_SPRINT_PG_PASSWORD": "sprint", "NOVA_SECRETS_KEY": "/env/k"},
+  "cwd": "/h"}]}`
+	l, err := sprintLauncher([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fake
+	for _, v := range []string{"up", "show"} {
+		body := `{"action":"` + v + `","args":[]}`
+		if _, err := call(context.Background(), caller{Name: "rowan"}, strings.NewReader(body), l, f.run); err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+	}
+	up, show := f.calls[0], f.calls[1]
+	wantUp := []string{"/h/.local/bin/nova-secrets", "exec", "--store", "/h/s", "--as", "studio", "--key", "/h/k", "--pins=/h/p", "--sops", "/b/sops",
+		"--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD", "--", "/h/.local/bin/nova-sprint", "up", "--as", "rowan"}
+	if !slices.Equal(up.argv, wantUp) {
+		t.Fatalf("up argv %q", up.argv)
+	}
+	for _, kv := range up.env {
+		if strings.HasPrefix(kv, "NOVA_PG_ADMIN_PASSWORD=") || strings.HasPrefix(kv, "NOVA_SPRINT_PG_PASSWORD=") {
+			t.Fatalf("up's environment has %s: %q", kv, up.env)
+		}
+	}
+	// The service's own NOVA_SECRETS_KEY stands; the rest come from the prefix's flags.
+	for _, kv := range []string{"NOVA_SECRETS_STORE=/h/s", "NOVA_SECRETS_KEY=/env/k", "NOVA_SECRETS_SEAT=studio", "NOVA_SECRETS_PINS=/h/p",
+		"HOME=/h", "NOVA_BUS_USER=bus", "NOVA_SPRINT_AS=rowan", "NOVA_SPRINT_BUS_OWNER=nexus-server"} {
+		if !slices.Contains(up.env, kv) {
+			t.Fatalf("up's environment lacks %s: %q", kv, up.env)
+		}
+	}
+	// Another verb: the service's prefix and environment exactly, passwords and all.
+	if want := append(slices.Clone(l.Prefix), l.Sprint, "show", "--as", "rowan"); !slices.Equal(show.argv, want) {
+		t.Fatalf("show argv %q", show.argv)
+	}
+	if want := actingEnv(l, "rowan"); !slices.Equal(show.env, want) {
+		t.Fatalf("show env %q, want %q", show.env, want)
+	}
+	if !slices.Contains(show.env, "NOVA_SPRINT_PG_PASSWORD=sprint") || !slices.Contains(show.env, "NOVA_PG_ADMIN_PASSWORD=admin") {
+		t.Fatalf("show's environment changed: %q", show.env)
+	}
+}
+
+// When --only names only database credentials, up runs nova-sprint without the nova-secrets prefix, which refuses an
+// empty --only, and with the seat's configuration in its environment.
+func TestUpWithOnlyDatabaseCredentialsDropsThePrefix(t *testing.T) {
+	l := launcher{Prefix: []string{"/b/nova-secrets", "exec", "--store=/s", "--only", "NOVA_SPRINT_PG_PASSWORD", "--"}, Sprint: "/b/nova-sprint", Env: []string{"HOME=/h"}}
+	argv, env := l.withoutDBCredentials(l.argv("emma", "up", []string{"--dash", "tailnet"}), actingEnv(l, "emma"))
+	if !slices.Equal(argv, []string{"/b/nova-sprint", "up", "--dash", "tailnet", "--as", "emma"}) {
+		t.Fatalf("argv %q", argv)
+	}
+	if !slices.Contains(env, "NOVA_SECRETS_STORE=/s") || hasVar(env, "NOVA_SECRETS_SEAT") {
+		t.Fatalf("env %q", env)
+	}
+}

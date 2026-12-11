@@ -404,7 +404,11 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	if !slices.Contains(cold, r.Verb) {
 		env = actingEnv(l, ai)
 	}
-	first, err := run(ctx, l.argv(ai, r.Verb, args), env, l.Dir, stdin)
+	argv := l.argv(ai, r.Verb, args)
+	if r.Verb == "up" {
+		argv, env = l.withoutDBCredentials(argv, env)
+	}
+	first, err := run(ctx, argv, env, l.Dir, stdin)
 	if err != nil {
 		return first, err
 	}
