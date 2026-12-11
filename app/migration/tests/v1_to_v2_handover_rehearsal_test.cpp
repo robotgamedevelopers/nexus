@@ -535,9 +535,81 @@ void check_rollback_refused_without_cutover(const std::string& root, HostKind ho
     CHECK(tree_bytes(root) == before);
 }
 
+class FailOnceRestoreController final : public ServiceController {
+public:
+    Status activate_v2(const HandoverOptions&, std::vector<std::string>&) override { return Status::Ok(); }
+    Status restore_v1(const HandoverOptions&, std::vector<std::string>& actions) override {
+        ++restore_calls_;
+        actions.push_back("restore_v1_attempt_" + std::to_string(restore_calls_));
+        if (restore_calls_ == 1) {
+            return Status::IoError("transient service manager failure on restore_v1");
+        }
+        return Status::Ok();
+    }
+    int restore_calls() const noexcept { return restore_calls_; }
+
+private:
+    int restore_calls_ = 0;
+};
+
+void check_rollback_staged_and_retry_h4(const std::string& root) {
+    // 1. Staged marker is accepted by rollback_to_v1 and transitions to rolled_back.
+    {
+        auto fx = build_realistic_v1039_tree(root + "_staged", HostKind::MacOs);
+        fs::create_directories(fx.opts.v2_root_dir);
+        {
+            std::ofstream mk(fx.opts.v2_root_dir + "/cutover.marker", std::ios::binary);
+            mk << "staged\n";
+        }
+        DryRunServiceController ctrl;
+        fx.opts.service_controller = &ctrl;
+        fx.opts.allow_dry_run_controller = true;
+        HandoverEngine eng;
+        CHECK(eng.rollback_to_v1(fx.opts, "rollback from staged").ok());
+        CHECK(ctrl.restore_calls() == 1);
+        CHECK(eng.phase() == HandoverPhase::RolledBackToV1);
+        std::string marker;
+        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/cutover.marker", 64, marker).ok());
+        CHECK(marker == "rolled_back\n");
+        // Second rollback after rolled_back is refused.
+        CHECK(eng.rollback_to_v1(fx.opts, "duplicate rollback").code == StatusCode::Refused);
+    }
+
+    // 2. Failed restore_v1 MUST NOT mark rolled_back so retry succeeds cleanly (t-v2-cutover-h4).
+    {
+        auto fx = build_realistic_v1039_tree(root + "_retry", HostKind::Linux);
+        fs::create_directories(fx.opts.v2_root_dir);
+        {
+            std::ofstream mk(fx.opts.v2_root_dir + "/cutover.marker", std::ios::binary);
+            mk << "committed\n";
+        }
+        FailOnceRestoreController ctrl;
+        fx.opts.service_controller = &ctrl;
+        HandoverEngine eng;
+        Status s1 = eng.rollback_to_v1(fx.opts, "first attempt fails restore");
+        CHECK(!s1.ok());
+        CHECK(ctrl.restore_calls() == 1);
+        CHECK(eng.phase() == HandoverPhase::L9Rescue);
+        std::string marker_after_fail;
+        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/cutover.marker", 64, marker_after_fail).ok());
+        CHECK(marker_after_fail == "committed\n");
+
+        // Retry succeeds now that service manager recovers.
+        Status s2 = eng.rollback_to_v1(fx.opts, "retry after transient failure");
+        CHECK(s2.ok());
+        CHECK(ctrl.restore_calls() == 2);
+        CHECK(eng.phase() == HandoverPhase::RolledBackToV1);
+        std::string marker_after_ok;
+        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/cutover.marker", 64, marker_after_ok).ok());
+        CHECK(marker_after_ok == "rolled_back\n");
+    }
+}
+
 void run_unit_tests() {
     ScopedTempDir rb_dir("unit_rollback_fixture");
     check_rollback_refused_without_cutover(rb_dir.str(), HostKind::MacOs);
+    ScopedTempDir h4_dir("unit_rollback_h4_fixture");
+    check_rollback_staged_and_retry_h4(h4_dir.str());
     // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
     ScopedTempDir base_dir("unit_fixture");
     const std::string base = base_dir.str();
