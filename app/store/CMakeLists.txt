@@ -46,6 +46,7 @@ add_library(nexus_app_store STATIC
     schema.h
     schema.cpp
     fs.h
+    win32_fs_detail.h
     mem_fs.cpp
     ${store_os_fs}
     journal.h
