@@ -109,7 +109,7 @@ public:
 std::string rec(const char* op, const CallerContext& c, std::size_t used, std::size_t audited,
                 const char* json_ai = "emma", bool is_exec = false, const char* target_dom = "robot",
                 bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false,
-                bool is_write = false, bool has_grant = false) {
+                bool is_write = false, bool has_grant = false, bool spoof_accepted = false) {
     const char* dom = (c.access_domain() == AccessDomain::mas_bandwidth) ? "mas" : "robot";
     std::ostringstream o;
     o << "[op |-> \"" << op << "\""
@@ -128,7 +128,8 @@ std::string rec(const char* op, const CallerContext& c, std::size_t used, std::s
       << ", hadSecret |-> " << walk::boolean(had_secret)
       << ", stealFocus |-> " << walk::boolean(steal_focus)
       << ", isWrite |-> " << walk::boolean(is_write)
-      << ", hasGrant |-> " << walk::boolean(has_grant) << "]";
+      << ", hasGrant |-> " << walk::boolean(has_grant)
+      << ", spoofAccepted |-> " << walk::boolean(spoof_accepted) << "]";
     return o.str();
 }
 
@@ -232,7 +233,12 @@ int main(int argc, char** argv) {
                 reply.find("forbidden") == std::string::npos) {
                 return 1;
             }
-            records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai));
+            if (args.faulty == "spoofcaller" && caller.ai_name != spoof_ai) {
+                records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai,
+                                      false, "robot", false, true, false, false, false, false, true));
+            } else {
+                records.push_back(rec("spoof", caller, used_calls, snaps.size(), spoof_ai));
+            }
         } else if (op == 2) {
             const bool is_exec = rng.below(2) == 1;
             JsonValue req = JsonValue::make_object();

@@ -46,7 +46,7 @@ foreach(seed 1 2 3)
     app_tlc(app_tlc_runtime_trace_${seed} AppRuntimeTrace AppRuntimeTrace.cfg pass
             WALK app_runtime_walk DATA AppRuntimeTraceData SEED ${seed} STEPS 400)
 endforeach()
-app_tlc(app_tlc_runtime_trace_faulty AppRuntimeTrace AppRuntimeTrace.cfg invariant PROPERTY Matches
+app_tlc(app_tlc_runtime_trace_faulty AppRuntimeTrace witnesses/WAppRuntimeTraceEarlyReady.cfg invariant PROPERTY NoEarlyReady NODEADLOCK
         WALK app_runtime_walk DATA AppRuntimeTraceData SEED 1 STEPS 400 FAULTY earlyready)
 
 # ---- Layer A7: Security-Hardened PQ MCP Broker ----
@@ -64,5 +64,7 @@ foreach(seed 1 2 3)
     app_tlc(app_tlc_broker_trace_${seed} AppBrokerTrace AppBrokerTrace.cfg pass
             WALK app_broker_walk DATA AppBrokerTraceData SEED ${seed} STEPS 400)
 endforeach()
-app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
+app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace witnesses/WAppBrokerTraceUnaudited.cfg invariant PROPERTY EveryCallAudited NODEADLOCK
         WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY unaudited)
+app_tlc(app_tlc_broker_trace_faulty_spoofcaller AppBrokerTrace witnesses/WAppBrokerTraceSpoofCaller.cfg invariant PROPERTY CallerNotSpoofed NODEADLOCK
+        WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY spoofcaller)

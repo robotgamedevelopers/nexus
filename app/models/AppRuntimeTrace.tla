@@ -39,8 +39,4 @@ Matches == LET r == Trace[cursor] IN
     /\ heldAdopted = r.heldAdopted
     /\ pendingOutbound = r.pendingOutbound
     /\ rescueDelivered = r.rescueDelivered
-    /\ ~earlyReadyEmitted
-    /\ ~badManifestAccepted
-    /\ ~unflushedOnHandover
-    /\ ~deadlineBreached
 =============================================================================

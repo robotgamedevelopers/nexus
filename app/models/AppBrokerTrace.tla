@@ -36,12 +36,5 @@ Matches == LET r == Trace[cursor] IN
     /\ boundChild = r.child
     /\ usedCalls = r.usedCalls
     /\ auditCount = r.auditCount
-    /\ ~spoofAccepted
-    /\ ~nonAdminExecRan
-    /\ ~unflooredGhWriteRan
-    /\ ~wrongKeyLoaded
-    /\ ~classicalUsed
-    /\ ~rawSecretLeaked
-    /\ ~unauditedCall
-    /\ ~focusStolen
+    /\ spoofAccepted = r.spoofAccepted
 =============================================================================
