@@ -906,10 +906,10 @@ void test_linux_external_shm_no_sigbus() {
         bool shrink = true;
         while (!stop.load(std::memory_order_relaxed)) {
             if (shrink) {
-                (void)::ftruncate(fd, 0);
+                if (::ftruncate(fd, 0) != 0) {}
             } else {
-                (void)::ftruncate(fd, static_cast<off_t>(padded.size()));
-                (void)::pwrite(fd, padded.data(), padded.size(), 0);
+                if (::ftruncate(fd, static_cast<off_t>(padded.size())) != 0) {}
+                if (::pwrite(fd, padded.data(), padded.size(), 0) < 0) {}
             }
             shrink = !shrink;
         }
@@ -917,7 +917,7 @@ void test_linux_external_shm_no_sigbus() {
     std::uint64_t ok_or_invalid = 0;
     for (std::uint64_t i = 0; i < 300; ++i) {
         const win::SurfaceDesc rd{10 + i, 16, 16, 1.0f, iface::SurfaceKind::shm, padded_stride, win::PixelFormat::rgba8};
-        const Status st = p.submit_surface(1, rd, nullptr, platform::Handle(::dup(fd)));
+        const platform::Status st = p.submit_surface(1, rd, nullptr, platform::Handle(::dup(fd)));
         if (st.ok() || st.code == platform::Code::invalid) {
             ++ok_or_invalid;
         }
