@@ -4,6 +4,10 @@ load("testing.star", "assert_eq", "assert_fails", "assert_false", "assert_true")
 
 VALID_FIELD_TYPES = ("str", "int", "bool", "float", "list", "dict", "secret_ref", "any")
 
+def _is_finite_float(val):
+    # starlark-rust evaluates NaN == NaN as True, so test trichotomy against 0.0 and (val - val) == 0.0.
+    return (val == 0.0 or val < 0.0 or val > 0.0) and ((val - val) == 0.0)
+
 def _matches_type(val, field_type):
     if field_type == "any":
         return True
@@ -15,7 +19,7 @@ def _matches_type(val, field_type):
     if field_type == "bool":
         return t == "bool"
     if field_type == "float":
-        return t == "float" or t == "int"
+        return t == "int" or (t == "float" and _is_finite_float(val))
     if field_type == "list":
         return t == "list"
     if field_type == "dict":
@@ -142,3 +146,12 @@ def test_schema_validation_and_evolution():
         "weight": field_spec("int", required = False, default = 1),
     }, version = 2)
     assert_fails(lambda: assert_additive_evolution(v1, v2_retyped), "changed field type")
+
+    vf = define_schema("s1.test_float", {
+        "ratio": field_spec("float", required = True),
+    }, version = 1)
+    assert_true(validate_record(vf, {"ratio": 0.5})["ok"])
+    assert_fails(validate_record(vf, {"ratio": float("nan")}), "expected float")
+    assert_fails(validate_record(vf, {"ratio": float("inf")}), "expected float")
+    assert_fails(validate_record(vf, {"ratio": float("-inf")}), "expected float")
+    assert_fails(lambda: field_spec("float", required = False, default = float("nan")), "does not match")
