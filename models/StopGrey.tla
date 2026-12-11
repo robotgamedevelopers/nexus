@@ -163,14 +163,17 @@ CONSTANTS S, Fault, MaxMail, HarnessTimers
 ASSUME Fault \in {"none", "oldHoldsBlue", "stopAllShownOnly", "noSweep", "killedRunning", "blankKeepsQueue",
                   "blankKeepsWake", "blankKeepsOwn", "blankKeepsAgents", "blankKeepsSteer", "plainStopKeepsQueue", "blankKeepsHarnessTimer",
                   "blankLosesMail", "selfWakeFires", "peerOpens", "declHoldsBlue", "outShowsWorking",
-                  "peerGivenBackOpens", "whoIdle", "restartKeepsQueue", "adminRestartReleases"} /\
+                  "peerGivenBackOpens", "whoIdle", "restartKeepsQueue", "adminRestartReleases", "dropsSilently"} /\
        S # {} /\ MaxMail \in Nat /\ HarnessTimers \in BOOLEAN
 
 VARIABLES turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-          psteer, htimer
+          psteer, htimer, gone, told
 
+\* gone: other AIs' messages the blank slate dropped (the person's stop or restart, 2026-12-11: "both should clear
+\* everything"); told: the delivery notes their senders were given for them (Hub::dropMail). Never one without the other
+\* (DroppedTold).
 vars == <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, mail, pending, stoppedAI, out, steered,
-          psteer, htimer>>
+          psteer, htimer, gone, told>>
 
 \* The messages waiting in each session of `f`, summed over T.
 RECURSIVE Sum(_, _)
@@ -192,6 +195,7 @@ TypeOK ==
     /\ mail \in [S -> 0..MaxMail] /\ pending \in 0..MaxMail
     /\ stoppedAI \in BOOLEAN /\ out \in BOOLEAN /\ steered \in [S -> BOOLEAN] /\ psteer \in [S -> BOOLEAN]
     /\ htimer \in [S -> BOOLEAN]
+    /\ gone \in 0..MaxMail /\ told \in 0..MaxMail
 
 Init ==
     /\ turn = [s \in S |-> "none"] /\ agents = [s \in S |-> FALSE] /\ wake = [s \in S |-> FALSE]
@@ -202,6 +206,7 @@ Init ==
     /\ mail = [s \in S |-> 0] /\ pending = 0
     /\ stoppedAI = FALSE /\ out = FALSE /\ steered = [s \in S |-> FALSE] /\ psteer = [s \in S |-> FALSE]
     /\ htimer = [s \in S |-> FALSE]
+    /\ gone = 0 /\ told = 0
 
 \* Work that runs in session s: its turn (open, or being stopped), its sub-agents or background programs. Always shown.
 LiveRun(s) == turn[s] # "none" \/ agents[s]
@@ -343,9 +348,13 @@ StopDone(s) ==
        IN /\ turn' = [turn EXCEPT ![s] = IF opens THEN "open" ELSE "none"]
           /\ stopped' = [stopped EXCEPT ![s] = ~opens]
           \* The faulty one: another AI's message given back opens the next turn (given in it) while stopped.
+          \* Else what was written into the stopped turn and never taken in is dropped, as the blank slate drops what
+          \* waits (Supervisor::giveBack under blankTurn_), its sender told (Hub::dropMail): nothing is given back.
           /\ IF peerOpens
-             THEN /\ steered' = [steered EXCEPT ![s] = FALSE] /\ pending' = pending - 1 /\ UNCHANGED mail
-             ELSE GiveBack(s) /\ UNCHANGED pending
+             THEN /\ steered' = [steered EXCEPT ![s] = FALSE] /\ pending' = pending - 1 /\ UNCHANGED <<mail, gone, told>>
+             ELSE LET d == IF steered[s] THEN 1 ELSE 0 IN
+                  /\ steered' = [steered EXCEPT ![s] = FALSE] /\ pending' = pending - d /\ UNCHANGED mail
+                  /\ gone' = gone + d /\ told' = IF Fault = "dropsSilently" THEN told ELSE told + d
     /\ queue' = [queue EXCEPT ![s] = FALSE]
     /\ psteer' = [psteer EXCEPT ![s] = FALSE]
     /\ agents' = [agents EXCEPT ![s] = FALSE]
@@ -354,7 +363,17 @@ StopDone(s) ==
 \* The blank slate's own part, one server action for every caller (Hub::blankSlate): the AI's queued prompts and the
 \* person's words written into its turns dropped, its self-wakes cancelled, its declarations dropped, of every
 \* session. Each fault keeps one of them.
-BlankSlateKeeping(kq, st) ==
+\* Other AIs' messages waiting for its sessions are dropped too (the owner, 2026-12-11: "both should clear everything",
+\* with the check "a queued prompt AND a queued bus message are both gone after /restart"), each sender told (Hub::dropMail),
+\* never silently; with `ds` (its sessions closed: CloseEvery), those written into their turns and never taken in too.
+\* "blankLosesMail" drops them uncounted (lost); "dropsSilently" drops them and tells no sender.
+BlankSlateKeeping(kq, st, ds) ==
+    /\ LET d == Sum(mail, S) + (IF ds THEN Steered ELSE 0) IN
+       /\ mail' = [s \in S |-> 0]
+       /\ steered' = IF ds THEN [s \in S |-> FALSE] ELSE steered
+       /\ pending' = IF Fault = "blankLosesMail" THEN pending ELSE pending - d
+       /\ gone' = IF Fault = "blankLosesMail" THEN gone ELSE gone + d
+       /\ told' = IF Fault \in {"blankLosesMail", "dropsSilently"} THEN told ELSE told + d
     /\ queue' = IF Fault = "blankKeepsQueue" \/ kq THEN queue ELSE [s \in S |-> FALSE]
     /\ psteer' = IF Fault = "blankKeepsSteer" THEN psteer ELSE [s \in S |-> FALSE]
     \* The harness's process ended at its first idle point (Supervisor::retire), and its own timers with it.
@@ -366,7 +385,7 @@ BlankSlateKeeping(kq, st) ==
     /\ old' = IF Fault \in {"blankKeepsOwn", "declHoldsBlue"} THEN old ELSE [s \in S |-> FALSE]
     /\ blank' = st
     /\ stoppedAI' = st
-BlankSlate == BlankSlateKeeping(FALSE, TRUE)
+BlankSlate == BlankSlateKeeping(FALSE, TRUE, FALSE)
 
 StopEveryKeeping(shown, kq, st) ==
     /\ LET Stopping == IF Fault = "stopAllShownOnly" THEN {shown} ELSE S
@@ -376,7 +395,7 @@ StopEveryKeeping(shown, kq, st) ==
           /\ agents' = [s \in S |-> IF Ends(s) THEN FALSE ELSE agents[s]]
           /\ stopped' = [s \in S |-> IF s \in Stopping /\ turn[s] = "none" THEN TRUE ELSE stopped[s]]
     /\ stopAllAsked' = TRUE
-    /\ BlankSlateKeeping(kq, st)
+    /\ BlankSlateKeeping(kq, st, FALSE)
 StopEvery(shown) == StopEveryKeeping(shown, FALSE, TRUE)
 
 \* The person's stop, from the tab showing `shown` (Command-Escape, /stop, /stop all; Glenn, 2026-12-10: "its a blank
@@ -386,7 +405,7 @@ Stop(shown) ==
     IF Fault = "plainStopKeepsQueue"
     THEN /\ StopOne(shown)
          /\ stoppedAI' = TRUE
-         /\ UNCHANGED <<queue, wake, cur, old, stopAllAsked, blank, psteer, htimer>>
+         /\ UNCHANGED <<queue, wake, cur, old, stopAllAsked, blank, psteer, htimer, mail, pending, steered, gone, told>>
     ELSE StopEvery(shown)
 
 \* The person closed every session tab of the AI (Command-W or /close on each, the last one leaving the AI none
@@ -394,15 +413,11 @@ Stop(shown) ==
 \* which carries another AI's waiting messages to the session that remains, held there until the person prompts (the AI
 \* is stopped). The faulty one leaves them archived.
 CloseEvery ==
-    /\ mail' = IF Fault = "blankLosesMail" THEN [s \in S |-> 0]
-               ELSE [s \in S |-> IF s = Fresh THEN Sum(mail, S) + Steered ELSE 0]
-    /\ steered' = [s \in S |-> FALSE]
-    /\ UNCHANGED pending
     /\ turn' = [s \in S |-> "none"]
     /\ agents' = [s \in S |-> FALSE]
     /\ stopped' = [s \in S |-> TRUE]
     /\ stopAllAsked' = TRUE
-    /\ BlankSlate
+    /\ BlankSlateKeeping(FALSE, TRUE, TRUE)
 
 \* The conversation started fresh (/clear): its driver is ended (Supervisor::resetContext), and with it the turn, the
 \* sub-agents and the queue; its declarations stay on the ledger, of a conversation the person left.
@@ -421,7 +436,7 @@ Clear(s) ==
 \* Another AI's message: it waits for the session's next turn (the AI available), or, while the AI is stopped, is held
 \* (Hub::holdReason; its sender told so).
 MailSent(s) ==
-    /\ pending < MaxMail
+    /\ pending + gone < MaxMail
     /\ mail' = [mail EXCEPT ![s] = mail[s] + 1]
     /\ pending' = pending + 1
     /\ UNCHANGED <<turn, agents, wake, cur, old, job, stopped, stopAllAsked, queue, blank, stoppedAI, out, steered>>
@@ -519,7 +534,7 @@ RestartStays(p) == ~p /\ stoppedAI /\ Fault # "adminRestartReleases"
 RestartBy(p) ==
     /\ RestartsOn
     /\ StopEveryKeeping(Fresh, Fault = "restartKeepsQueue", RestartStays(p))
-    /\ UNCHANGED <<job, mail, pending, out, steered>>
+    /\ UNCHANGED <<job, out>>
 
 \* The account runs out of credits, or has them again. Out of credits opens and holds no turn here: it only changes
 \* what the pip shows of what is pending (OutOfCredits.tla has the rest).
@@ -530,19 +545,19 @@ Credits ==
 Next ==
     \/ \E s \in S:
         \/ /\ \/ Prompt(s) \/ Queue(s) \/ WakeFires(s)
-           /\ UNCHANGED <<job, mail, pending, out, steered, psteer, htimer>>
-        \/ Stop(s) /\ UNCHANGED <<job, mail, pending, out, steered>>
+           /\ UNCHANGED <<job, mail, pending, out, steered, psteer, htimer, gone, told>>
+        \/ Stop(s) /\ UNCHANGED <<job, out>>
         \/ /\ \/ Spawn(s) \/ Release(s) \/ SetWake(s) \/ AgentEnds(s)
-           /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered, htimer>>
-        \/ Clear(s) /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered>>
-        \/ /\ \/ Finish(s) \/ StopDone(s)
-           /\ UNCHANGED <<job, out, stoppedAI>>
-        \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending, out, stoppedAI, steered, psteer, htimer>>
-        \/ MailSent(s) \/ MailOpens(s) \/ MailGiven(s) \/ MailSteer(s) \/ TakeIn(s)
-        \/ (PersonSteer(s) \/ PersonTakeIn(s)) /\ UNCHANGED htimer
-        \/ SetHarnessTimer(s) \/ HarnessFires(s)
+           /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered, htimer, gone, told>>
+        \/ Clear(s) /\ UNCHANGED <<job, mail, pending, out, stoppedAI, steered, gone, told>>
+        \/ Finish(s) /\ UNCHANGED <<job, out, stoppedAI, gone, told>>
+        \/ StopDone(s) /\ UNCHANGED <<job, out, stoppedAI>>
+        \/ (Declare(s) \/ JobEnds(s) \/ Sweep(s)) /\ UNCHANGED <<mail, pending, out, stoppedAI, steered, psteer, htimer, gone, told>>
+        \/ (MailSent(s) \/ MailOpens(s) \/ MailGiven(s) \/ MailSteer(s) \/ TakeIn(s)) /\ UNCHANGED <<gone, told>>
+        \/ (PersonSteer(s) \/ PersonTakeIn(s)) /\ UNCHANGED <<htimer, gone, told>>
+        \/ (SetHarnessTimer(s) \/ HarnessFires(s)) /\ UNCHANGED <<gone, told>>
     \/ CloseEvery /\ UNCHANGED <<job, out>>
-    \/ Credits /\ UNCHANGED <<psteer, htimer>>
+    \/ Credits /\ UNCHANGED <<psteer, htimer, gone, told>>
     \/ \E p \in BOOLEAN : RestartBy(p)
 
 Spec == Init /\ [][Next]_vars
@@ -580,6 +595,10 @@ BlankSlateEmpty ==
 
 \* Another AI's message is never lost: every one sent and not yet given waits (or is held) in a session that is open.
 MailKept == pending = Sum(mail, S) + Steered
+
+\* Never silently: every other AI's message the blank slate dropped (the person's stop or restart) was told to its
+\* sender (Hub::dropMail). "dropsSilently" drops without telling (witness WStopGreyDropsSilently).
+DroppedTold == told = gone
 
 \* Stay stopped: while the AI is stopped no turn opens but by the person's prompt, which ends the stop. Their queue, typed
 \* before it, no longer opens one (Glenn, 2026-12-10: "stop clears queued prompts", which supersedes "or their own

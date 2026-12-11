@@ -290,6 +290,9 @@ struct Output {
     // a batch's members each from theirs: what the hub marks delivered and the store keeps as the turn's messages
     // (Hub::busWritten, Hub::turnMailAfter). A header quoted in a body is never one of them.
     std::vector<std::string> busIds{};
+    // Other AIs' messages written into a turn the person's stop or restart stopped, never taken in, which the blank
+    // slate dropped at that turn's done (giveBack): the hub tells each sender (Hub::dropMail; Drivers::run).
+    std::vector<std::string> peerDropped{};
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
     // What the step says in the server log alone, never in the transcript: a compaction that failed, or one left open
     // when its turn or its driver ended (models/Compaction.tla).

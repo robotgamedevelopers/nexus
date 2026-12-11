@@ -164,6 +164,10 @@ public:
     // One more of `sender`'s messages to `to`, an AI removed, was returned (Hub::returnCutMail: marked once, so counted
     // once): held for `sender` as the removal's note, which says how many, one line however many there are.
     void returned(std::uint64_t now, const std::string& sender, const std::string& to);
+    // `sender`'s message `id` to `to` was dropped by the person's stop or restart of `to` (Hub::dropMail: marked once,
+    // so told once): held for `sender` as a delivery note of its own, `why` in it ("stopped" or "restarted").
+    void dropped(std::uint64_t now, const std::string& sender, const std::string& id, const std::string& to,
+                 const std::string& why);
 
     struct Held {
         std::uint64_t first = 0;               // when the oldest held change came

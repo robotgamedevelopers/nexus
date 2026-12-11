@@ -1758,7 +1758,10 @@ void Supervisor::giveBack() {
     // models/StopGrey.tla BlankSlate, StopClearsQueue).
     if (blankTurn_ != 0 && blankTurn_ == state_.openTurn) {
         std::erase_if(written_, [this](const Written& w) {
-            return !taken(w.id) && !sync::keptByStop(peerWritten_.count(w.id) != 0 || sync::busPrompt(w.text));
+            const bool peer = peerWritten_.count(w.id) != 0 || sync::busPrompt(w.text);
+            const bool drop = !taken(w.id) && !sync::keptByStop(peer);
+            if (drop && peer) out_.peerDropped.push_back(w.text);     // never silently: its sender is told
+            return drop;
         });
     }
     // While the AI is stopped, the person's own words given back go first, in their own order, and open the next

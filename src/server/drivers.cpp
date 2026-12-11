@@ -118,6 +118,7 @@ void append(Output& into, Output from) {
     // it, merged or not.
     for (std::string& text : from.busWritten) into.busWritten.push_back(std::move(text));
     for (std::string& id : from.busIds) into.busIds.push_back(std::move(id));
+    for (std::string& text : from.peerDropped) into.peerDropped.push_back(std::move(text));
     if (from.friendNotesAt) into.friendNotesAt = from.friendNotesAt;
 }
 
@@ -2338,6 +2339,9 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
                 return false;
             }
             if (o.friendNotesAt) hub_->friendNotesGiven(id, *o.friendNotesAt);
+            // Other AIs' messages the blank slate dropped from a stopped turn: each sender told (Hub::dropMail).
+            for (const std::string& text : o.peerDropped)
+                hub_->dropMail(id, sync::busHeaderId(text), sync::Hub::senderOf(text), "stopped or restarted");
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
             if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {
@@ -2979,7 +2983,7 @@ std::string Drivers::restartAI(const std::string& name, const std::string& by, b
     // one that was not comes back ready, as after the person's /restart.
     if (hub_ != nullptr && !liveSessionsOf(name).empty()) {
         const bool personsStop = hub_->stopped(name);
-        hub_->blankSlate(name);
+        hub_->blankSlate(name, {}, "restarted");
         if (!personsStop) hub_->setStopped(name, false, "nexus-server restart-ai of an AI not stopped");
     }
     restartAsk(name, by, false);

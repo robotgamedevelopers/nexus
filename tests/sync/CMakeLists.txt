@@ -470,6 +470,9 @@ tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
 # restart-ai leaves a stop the person made.
 tlc_test(tlc_stop_grey_restart StopGrey StopGreyRestart.cfg pass NIGHTLY CAP 900)
 tlc_test(tlc_stop_grey_restart_live StopGrey StopGreyRestartLive.cfg pass NIGHTLY CAP 900)
+# The blank slate drops another AI's message only with its sender told (DroppedTold; Hub::dropMail): one that tells
+# nobody must be rejected.
+tlc_test(tlc_stop_grey_witness_drops_silently StopGrey witnesses/WStopGreyDropsSilently.cfg invariant PROPERTY DroppedTold)
 tlc_test(tlc_stop_grey_witness_restart_keeps_queue StopGrey witnesses/WStopGreyRestartKeepsQueue.cfg action
          PROPERTY RestartLeavesBlankSlate)
 tlc_test(tlc_stop_grey_witness_admin_restart_releases StopGrey witnesses/WStopGreyAdminRestartReleases.cfg action

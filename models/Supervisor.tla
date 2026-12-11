@@ -892,7 +892,7 @@ RelaunchedBy(p, x) ==
 Relaunched(x) == RelaunchedBy(TRUE, x)
 \* The person's stop first, the blank slate's own step (Supervisor::blankStep; the owner, 2026-12-11: "implicitly /stop
 \* before you restart", "both should clear everything"): every prompt waiting for the driver and every one queued is
-\* dropped (cut; another AI's message, which the blank slate holds, is not in this spec), a continuation with no turn
+\* dropped (cut; another AI's message among them, its sender told by the hub: StopGrey.tla DroppedTold), a continuation with no turn
 \* open is dropped, a recovery owed tells nothing, and the work is stopped: an open turn gets a stop (and the
 \* blank slate's "Stopped."), the last turn's child agents or harness work a stop with no turn open (astop). That the AI
 \* is then stopped and nothing opens a turn of it is StopGrey.tla's (Restart). The witness WSupRestartKeepsQueue gives a

@@ -111,13 +111,14 @@ files as they are now. It answers in the session, in one line, what it did.
 background programs with it; the prompts queued and the prompts sent to the server and not yet read are dropped; the
 person's words written into a turn and never taken in are dropped; the AI's own wakes and timers are cancelled, and a
 wake its harness held; its ledger declarations are dropped; the harness's own tasks and timers end with its process.
-Another AI's message is held as the stop holds it, never lost (`sync::keptByStop`). The window's own are untouched: a
+Another AI's message waiting for it is dropped too, never silently: its sender gets a delivery note and `nexus_bus_status
+delivery <id>` says `DROPPED`, so it can send it again (`Hub::dropMail`; the owner, 2026-12-11, "a queued prompt AND a
+queued bus message are both gone after /restart"). The window's own are untouched: a
 bubble held in the tab (typed, not sent) and every draft stay, as AGENTS.md's locked rules keep them (only the
 person's send or Command-Delete takes a held bubble).
 
 **After it**: the person's own `/restart` ends a stop, as their prompt does, so the AI is ready for their next
-prompt, at rest with nothing queued; another AI's message the stop held then goes to the fresh driver, as it would
-after the person's prompt. `nexus-server restart-ai` (an admin AI's or a shell's) of an AI the person had stopped
+prompt, at rest with nothing queued and nothing of another AI's left to open a turn. `nexus-server restart-ai` (an admin AI's or a shell's) of an AI the person had stopped
 clears and restarts the same way, and leaves it stopped: grey, nothing released until the person's prompt ("stay
 stopped."); of one not stopped, it leaves it ready too.
 

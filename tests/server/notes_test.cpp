@@ -2547,13 +2547,82 @@ void blankSlateBy(std::string_view text, const char* dir, bool restart = false) 
 
 void stopAllMakesABlankSlate() { blankSlateBy(sync::kStopAll, "stop-all-blank-slate"); }
 
+// Another AI's message queued for ada before the person's stop or restart (the owner, 2026-12-11: "both should clear
+// everything", with the check "a queued prompt AND a queued bus message are both gone after /restart"): dropped by the
+// blank slate, never silently: its sender's `delivery` query says DROPPED and its sender gets a delivery note. Written
+// into ada's working turn and never taken in, by /stop and by /restart; and, with `restart`, one held while ada was
+// stopped, by the restart after. Plant: set kStopHoldsPeerMail back to true, or drop Hub::dropMail's friend note.
+void friendsMailDroppedAndTold(bool restart) {
+    const fs::path root = fs::current_path() / (restart ? "restart-drops-friends-mail" : "stop-drops-friends-mail");
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num);
+    const auto act = [&](const std::string& text) {
+        std::string why;
+        sync::Action a;
+        a.num = num++;
+        a.kind = restart ? sync::ActionKind::Send : sync::ActionKind::Stop;
+        a.session = g.ids["ada"];
+        a.text = restart ? text : std::string();
+        CHECK(g.hub->apply(a, &why, "window"));
+        g.serve();
+    };
+    const auto droppedAndTold = [&](const std::string& id, const std::string& why) {
+        CHECK(g.hub->busDelivery(g.ids["bo"], id).starts_with("DROPPED"));
+        bool told = false;
+        for (const std::string& note : g.hub->friendNotes().ready("bo", kT0 + 1000 * kMin))
+            told = told || (has(note, "Your message " + id + " to ada was dropped") && has(note, why));
+        CHECK(told);
+    };
+    g.prompt("ada", "long work");
+    const std::uint64_t turn = g.turnOf("ada");
+    g.prompt("bo", "tell ada");
+    const std::string a = idIn(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"));
+    g.done("bo");
+    CHECK(!a.empty());
+    act("/restart");
+    blank::stoppedDone(g, "ada", turn);
+    for (int pass = 0; pass < 3; ++pass) g.serve();
+    g.opened("ada");
+    droppedAndTold(a, "stopped or restarted");
+    CHECK(g.hub->stopped("ada") == !restart);
+    // Nothing of it reaches ada again: not at its next turn, whatever opens it.
+    const std::size_t sent = g.toDriver("ada").size();
+    for (int pass = 0; pass < 3; ++pass) {
+        g.wall += 5 * kMin;
+        g.serve();
+    }
+    CHECK(g.turnOf("ada") == 0);
+    g.prompt("ada", "I am back");
+    CHECK(!has(g.toDriver("ada").substr(sent), "bo's results for ada"));
+    g.done("ada");
+    if (restart) {
+        // Held while ada was stopped, then the person's restart: dropped, its sender told.
+        CHECK(blank::stopIn(g, g.ids["ada"], "", num, nullptr));
+        g.prompt("bo", "tell ada again");
+        const std::string b = idIn(g.sendTimed("bo", "ada", "", "", "More", "bo's second note for ada"));
+        g.done("bo");
+        CHECK(g.hub->busDelivery(g.ids["bo"], b).starts_with("QUEUED"));
+        act("/restart");
+        for (int pass = 0; pass < 3; ++pass) g.serve();
+        g.opened("ada");
+        droppedAndTold(b, "restarted");
+        CHECK(!g.hub->stopped("ada"));
+        for (int pass = 0; pass < 3; ++pass) g.serve();
+        CHECK(!has(g.toDriver("ada"), "bo's second note for ada") && g.turnOf("ada") == 0);
+    }
+    fs::remove_all(root);
+}
+
 // /restart: the same blank slate, by the same code (Hub::blankSlate, Supervisor::blankStep), then a fresh driver; the
 // person's own restart ends a stop, so the AI is ready for their next prompt, at rest with nothing queued. Plant: drop
 // the blankSlate call from Hub::applyMessage's RestartAI branch, and the queue is taken as the next turn.
 void restartMakesABlankSlate() { blankSlateBy("", "restart-blank-slate", true); }
 
 // The person's /restart of an AI they had stopped: it comes back ready (the person's own act ends a stop, as a prompt
-// does), and what the stop held for it, another AI's message, goes to the fresh driver: never lost.
+// does), at rest: what the stop held for it, another AI's message, is dropped by the restart's blank slate, its sender
+// told (DROPPED), and no turn opens for it.
 void restartEndsThePersonsStop() {
     const fs::path root = fs::current_path() / "restart-ends-the-stop";
     fs::remove_all(root);
@@ -2567,7 +2636,8 @@ void restartEndsThePersonsStop() {
     blank::stoppedDone(g, "ada", turn);
     CHECK(g.hub->stopped("ada"));
     g.prompt("bo", "tell ada");
-    CHECK(has(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"), "STOPPED"));
+    const std::string receipt = g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada");
+    CHECK(has(receipt, "STOPPED"));
     g.done("bo");
     sync::Action send;
     send.num = num++;
@@ -2579,10 +2649,11 @@ void restartEndsThePersonsStop() {
     for (int turns = 0; turns < 6; ++turns) {
         g.serve();
         g.opened("ada");
-        if (g.turnOf("ada") != 0) g.done("ada");
+        CHECK(g.turnOf("ada") == 0);
         g.wall += 2 * kMin;
     }
-    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(!has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(g.hub->busDelivery(g.ids["bo"], idIn(receipt)).starts_with("DROPPED"));
     fs::remove_all(root);
 }
 
@@ -2811,11 +2882,10 @@ void closingEveryTabMakesABlankSlate() {
     fs::remove_all(root);
 }
 
-// The last tab closed with another AI's message waiting for the AI's next turn (Johnny's review of #1223, 2026-12-09):
-// the blank slate carries it onto the session that remains, the fresh one; friends' mail is never lost on either path
-// (models/BusMail.tla NoLoss). The person's queued prompt stays dropped. Stay stopped (Glenn, 2026-12-09 evening: "I
-// don't want other AIs to wake up that AI on messaging", which supersedes #1223's "given there as any message is"):
-// it is held there, its sender told why, and given only once the person prompts the AI, after their prompt.
+// The last tab closed with another AI's message waiting for the AI's next turn: the blank slate drops it, as it drops
+// the person's queued prompt, never silently: its sender's delivery query says DROPPED and it gets a delivery note (the
+// owner, 2026-12-11: "both should clear everything"; this supersedes carrying it to the session that remains, Johnny's
+// review of #1223). The AI is stopped; nothing of either reaches it, not even after the person's next prompt.
 void closingEveryTabCarriesFriendsMail() {
     const fs::path root = fs::current_path() / "close-every-carries-mail";
     fs::remove_all(root);
@@ -2835,7 +2905,8 @@ void closingEveryTabCarriesFriendsMail() {
     }
     // Available: bo's message, sent while ada works, waits for ada's next turn.
     g.prompt("bo", "tell ada");
-    CHECK(has(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"), "nx-"));
+    const std::string mail = idIn(g.sendTimed("bo", "ada", "", "", "Results", "bo's results for ada"));
+    CHECK(!mail.empty());
     g.done("bo");
     blank::queueIn(g, only, "queued for later", num);
     {
@@ -2862,7 +2933,7 @@ void closingEveryTabCarriesFriendsMail() {
     for (const auto& v : g.hub->state().sessions())
         if (v->info.aiName == "ada") fresh = v->id;
     CHECK(fresh != 0 && fresh != only);
-    // bo's message is carried to the fresh session and held there: ada is stopped, and no turn opens for it.
+    // bo's message is dropped, and bo is told; ada is stopped, and no turn opens.
     g.ids["ada"] = fresh;
     g.serve();
     g.opened("ada");
@@ -2872,15 +2943,18 @@ void closingEveryTabCarriesFriendsMail() {
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     CHECK(g.hub->state().find(fresh)->queue.empty());
     CHECK(g.shown("ada") == sync::Activity::Idle);
-    // The person's prompt ends the stop and opens the turn; bo's message follows it, never ahead of it.
+    CHECK(g.hub->busDelivery(g.ids["bo"], mail).starts_with("DROPPED"));
+    bool told = false;
+    for (const std::string& note : g.hub->friendNotes().ready("bo", kT0 + 1000 * kMin))
+        told = told || has(note, "Your message " + mail + " to ada was dropped");
+    CHECK(told);
+    // The person's prompt ends the stop and opens the turn: their words alone.
     g.prompt("ada", "back to work");
     CHECK(!g.hub->stopped("ada"));
-    const std::string sent = g.toDriver("ada");
-    CHECK(has(sent, "back to work"));
-    if (has(sent, "bo's results for ada")) CHECK(sent.find("back to work") < sent.find("bo's results for ada"));
+    CHECK(has(g.toDriver("ada"), "back to work"));
     g.done("ada");
     g.opened("ada");
-    CHECK(has(g.toDriver("ada"), "bo's results for ada"));
+    CHECK(!has(g.toDriver("ada"), "bo's results for ada"));
     CHECK(!has(g.toDriver("ada"), "queued for later"));
     fs::remove_all(root);
 }
@@ -3397,6 +3471,8 @@ int main() {
     stopStaysStopped(true);
     restartMakesABlankSlate();
     restartEndsThePersonsStop();
+    friendsMailDroppedAndTold(false);
+    friendsMailDroppedAndTold(true);
     stopKeepsLiveWorkBlue();
     closingOneTabOfSeveralStopsNoAI();
     outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();

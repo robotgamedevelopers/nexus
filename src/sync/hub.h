@@ -644,7 +644,8 @@ public:
         std::string prompt;     // as the driver was to be written it
         std::string display;    // its Bus entry's text, as the closed session showed it
     };
-    void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {});
+    // `why`: what the person did, for the senders of the messages it drops ("stopped", "restarted").
+    void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {}, const std::string& why = "stopped");
     // The blank slate's stop of one session `id` of AI `ai` (Responder::blankSlate, committed): its work stopped (its
     // turn, its child agents, its background work), its queue dropped, what waits for its driver dropped but another
     // AI's message; how many queued prompts it dropped (none when its step was not stored). blankSlate runs it on each open session of the AI; /merge on
@@ -764,6 +765,15 @@ public:
     // notes at its next turn (FriendNotes::returned). Once marked it is never marked or counted again; nothing is made
     // or held for it, so a full store never fails a restart. False only when the store did not take the step.
     bool returnCutMail(SessionId id, const CutMail& mail, const std::string& to);
+    // Another AI's message `id` (from `sender`) to session `id`'s AI, dropped by the person's stop or restart (the blank
+    // slate): marked durably once ("nexus:mail-dropped:<id>:<session>:<sender>"; busDelivery says DROPPED), and its sender
+    // told in a delivery note, never silently (sync/stop_rule.h kStopHoldsPeerMail; models/StopGrey.tla DroppedTold).
+    bool dropMail(SessionId session, const std::string& id, const std::string& sender, const std::string& why);
+    bool dropped(SessionId session, const std::string& id) const;
+    std::optional<SessionId> droppedTo(const std::string& id, const std::string& sender) const;
+    // The sender named in a message's envelope ("Nexus message from <sender> (id ...").
+    static std::string senderOf(const std::string& prompt);
+    std::string blankWhy_ = "stopped";      // what the blank slate under way is for (blankSlate's `why`)
     // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
     // marked, and stays queued for the next start.
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
