@@ -17,14 +17,21 @@ SYSTEM_READS = [
 ]
 
 PERSONAL_SUFFIXES = [
-    "/Music",
-    "/Pictures",
-    "/Movies",
-    "/Documents",
-    "/Desktop",
-    "/Downloads",
+    "/music",
+    "/pictures",
+    "/movies",
+    "/documents",
+    "/desktop",
+    "/downloads",
     "/.ssh",
+    "/.aws",
+    "/.gnupg",
+    "/.config/gh",
+    "/.git-credentials",
+    "/.netrc",
     "/.nexus/secrets",
+    "/.nexus/core",
+    "/.nexus/server/vault",
 ]
 
 def _norm(p):
@@ -45,18 +52,29 @@ def _is_under_or_eq(path, parent):
         return path.startswith("/")
     return path.startswith(parent + "/")
 
+def _has_unsafe_path_chars(p):
+    for bad in ["\"", "\\", "\n", "\r", "\t", "(", ")"]:
+        if bad in p:
+            return True
+    for seg in p.split("/"):
+        if seg == "..":
+            return True
+    return False
+
 def _is_safe_path(path, home):
     p = _norm(path)
     h = _norm(home)
-    if not p or not p.startswith("/") or ":" in p:
+    if not p or not p.startswith("/") or ":" in p or _has_unsafe_path_chars(p):
         return False
+    pl = p.lower()
+    hl = h.lower()
     # Never /, ~, or any ancestor of home (/Users, /home, etc.), nor /System, /Library, /Volumes whole.
-    if p in ["/", "/Users", "/home", "/Volumes", "/System", "/Library"]:
+    if pl in ["/", "/users", "/home", "/volumes", "/system", "/library"]:
         return False
-    if h and _is_under_or_eq(h, p):
+    if hl and _is_under_or_eq(hl, pl):
         return False
     for suf in PERSONAL_SUFFIXES:
-        if h and _is_under_or_eq(p, h + suf):
+        if hl and _is_under_or_eq(pl, hl + suf):
             return False
     return True
 
@@ -168,3 +186,25 @@ def test_wall_policy():
     sub_bad_s = narrow_child_wall(w, {"read": [], "write": [], "egress": [], "allow_secrets_exec": True})
     if sub_bad_w["ok"] or sub_bad_r["ok"] or sub_bad_s["ok"]:
         fail("child widening attempt must be refused")
+
+    # Traversal (..), Seatbelt SBPL injection chars, and case-insensitive personal/credential dirs dropped
+    w_adv = resolve_wall(ctx, {"reads": [
+        "/Users/glenn/NexusWorkspaces/../.ssh",
+        "/Users/glenn/.SSH",
+        "/Users/glenn/DOCUMENTS/tax",
+        "/Users/glenn/.aws",
+        "/Users/glenn/.config/gh",
+        "/Users/glenn/NexusWorkspaces/emma\") (allow default) (\"",
+    ]})
+    for adv in [
+        "/Users/glenn/NexusWorkspaces/../.ssh",
+        "/Users/glenn/.SSH",
+        "/Users/glenn/DOCUMENTS/tax",
+        "/Users/glenn/.aws",
+        "/Users/glenn/.config/gh",
+    ]:
+        if adv in w_adv["read"] or adv in w_adv["write"]:
+            fail("wall_floor failed to drop adversarial path: " + adv)
+    for rp in w_adv["read"]:
+        if "\"" in rp or "(" in rp or ".." in rp:
+            fail("wall_floor allowed SBPL injection or traversal path: " + rp)
