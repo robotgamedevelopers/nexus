@@ -1,7 +1,7 @@
 """Game Layer S2: fleet play capability gates (fleet.run) and reservation policy hooks (reserve.set)."""
 
 READ_VERBS = ["machines", "host", "tailnet", "rented", "status"]
-WRITE_VERBS = ["deploy", "restart", "sync", "play", "update"]
+WRITE_VERBS = ["deploy", "restart", "sync", "play", "update", "apply", "up", "cancel", "teardown"]
 
 def decide_fleet_play(context):
     verb = context.get("verb", "")
@@ -23,6 +23,8 @@ def decide_reserve_grant(context):
     is_child = bool(context.get("is_child", False))
     minutes = int(context.get("minutes", 30))
 
+    if capacity < 1:
+        return {"allowed": False, "reason": "RESERVE REFUSED: host capacity must be >= 1"}
     if slots < 1 or slots > capacity:
         return {"allowed": False, "reason": "RESERVE REFUSED: slots must be 1.." + str(capacity)}
     if minutes < 1 or minutes > 180:
@@ -49,3 +51,7 @@ def test_fleet_hooks_policy():
     g = decide_reserve_grant({"slots": 2, "capacity": 8, "exclusive": True, "is_child": False, "minutes": 60})
     if not g["allowed"] or g["slots"] != 8:
         fail("admin exclusive reserve should take full capacity")
+    if decide_fleet_play({"verb": "teardown", "is_admin": False, "is_child": False})["allowed"]:
+        fail("non-admin teardown must refuse")
+    if decide_reserve_grant({"slots": 1, "capacity": 0, "exclusive": True, "is_child": False})["allowed"]:
+        fail("zero capacity reserve must refuse")
