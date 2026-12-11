@@ -13,6 +13,9 @@ run again, and it is never read as red and never as passed. The causes:
   did not run (no runner)              cancelled before any runner took it (a runner lost, or none free)
   did not run (cancelled before start) a runner took it, but it was cancelled before its first step
   did not run (skipped)                skipped, never started
+  not needed (UNCHANGED's reason)      skipped because the change-detect gate (.github/changes.py) found nothing
+                                       this workflow builds changed: passed, since there is nothing of the change for
+                                       it to check; only with UNCHANGED set, and only for a leg that was skipped
   cancelled (after 40s)                stopped short of its limit by something else (a newer push, a person)
   did not finish (in_progress)         the run moved on before it ended
   missing                              a needed job that shows no result at all
@@ -32,6 +35,9 @@ Usage: everywhere.py NAME LIMIT [NOT_LEGS]
   NOT_LEGS  a comma-separated list of this run's jobs that are not checks and are left out (ci.yml's roadmap-publish)
 Environment:
   NEEDS     ${{ toJSON(needs) }}: every needed job by id with its result; it decides alone when the API cannot be read
+  UNCHANGED the gate's reason when it found this workflow's layers unchanged (its `changes` job's `reason` output
+            when `run` is false); empty or unset: none. A skipped leg is then "not needed", a pass; a leg that ran
+            is judged as ever, and a failed or missing gate leaves it empty, so its skipped legs stay not verified
   OPTIONAL  comma-separated leg names (shell patterns, e.g. "app (windows-*)") or needed job ids; unset: none
   GITHUB_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_API_URL: the run's jobs,
             for each leg's name and cause
@@ -80,9 +86,11 @@ def red_step(job):
     return None
 
 
-def classify_leg(job, limit, limit_s):
+def classify_leg(job, limit, limit_s, unchanged=""):
     """A job from the API as (label, kind, group)."""
     status, conclusion = job.get("status"), job.get("conclusion")
+    if unchanged and status == "completed" and conclusion == "skipped":
+        return f"not needed ({unchanged})", PASSED, None
     if status != "completed" or not conclusion:
         return f"did not finish ({status or 'unknown'})", UNVERIFIED, "did not finish"
     if conclusion == "success":
@@ -114,8 +122,10 @@ def classify_leg(job, limit, limit_s):
     return f"did not finish ({conclusion})", UNVERIFIED, "did not finish"
 
 
-def classify_need(result):
+def classify_need(result, unchanged=""):
     """A needed job's result (no API) as (label, kind, group)."""
+    if unchanged and result == "skipped":
+        return f"not needed ({unchanged})", PASSED, None
     if result == "success":
         return PASSED, PASSED, None
     if result == "failure":
@@ -171,6 +181,9 @@ class Verdict:
             parts.append("optional, not passed: " + ", ".join(f"{r['name']} ({r['label']})" for r in self.excused))
         if not self.red and not self.unverified:
             head = f"every leg passed ({n})" if not self.excused else f"every required leg passed ({n - len(self.excused)})"
+            idle = sum(1 for r in self.rows if r["label"].startswith("not needed ("))
+            if idle:
+                head += f", {idle} not needed by this change"
             parts.insert(0, head)
         return f"{self.own}: " + "; ".join(parts)
 
@@ -188,9 +201,9 @@ class Verdict:
         return "\n".join(lines + ["", self.line, ""])
 
 
-def judge(own, limit, needs, legs, optional):
+def judge(own, limit, needs, legs, optional, unchanged=""):
     """The verdict, pure: needs {id: {"result": ...}}, legs the API's jobs (None when it could not be read), optional
-    patterns."""
+    patterns, unchanged the gate's reason when it skipped this workflow's legs (empty: it did not)."""
     limit_s = limit_seconds(limit)
     notes, rows = [], []
 
@@ -203,10 +216,10 @@ def judge(own, limit, needs, legs, optional):
         legs = None
     if legs is None:
         for nid, need in sorted(needs.items()):
-            row(nid, classify_need((need or {}).get("result")), is_optional(nid, optional))
+            row(nid, classify_need((need or {}).get("result"), unchanged), is_optional(nid, optional))
     else:
         for job in legs:
-            row(job["name"], classify_leg(job, limit, limit_s), is_optional(job["name"], optional))
+            row(job["name"], classify_leg(job, limit, limit_s, unchanged), is_optional(job["name"], optional))
         # A needed job that did not pass must show as a leg that did not pass; a leg the list missed is named by its
         # job id, so it still counts.
         # A needed job whose result is not verified (cancelled, skipped) is already shown by a leg that did not pass,
@@ -216,7 +229,7 @@ def judge(own, limit, needs, legs, optional):
         required_kinds = {r["kind"] for r in rows if not r["optional"]}
         all_kinds = {r["kind"] for r in rows}
         for nid, need in sorted(needs.items()):
-            cls = classify_need((need or {}).get("result"))
+            cls = classify_need((need or {}).get("result"), unchanged)
             opt = is_optional(nid, optional)
             kinds = all_kinds if opt else required_kinds
             if cls[1] == PASSED or cls[1] in kinds:
@@ -285,7 +298,8 @@ def main(argv):
     except Exception as e:  # the API gives names and causes; the needed jobs' results decide without it
         print(f"::warning title={own}::could not list this run's legs ({e}); judging by the needed jobs alone")
         legs = None
-    v = judge(own, limit, needs, legs, optional)
+    unchanged = os.environ.get("UNCHANGED", "").strip()
+    v = judge(own, limit, needs, legs, optional, unchanged)
     for note in v.notes:
         print(f"::warning title={own}::{note}")
     print("\n".join(v.table()))
