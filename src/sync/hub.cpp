@@ -527,8 +527,8 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         // (hub_merge.cpp), never through here.
         const StoredSession* closing = store_.find(action.session);
         const std::string ai = closing != nullptr ? closing->info.aiName : std::string();
-        // Another AI's messages waiting for its next turn, which the archive would keep there: carried by the blank
-        // slate to the session that remains, when this is the AI's last.
+        // Another AI's messages waiting for its next turn, which the archive would keep there: when this is the AI's
+        // last, the blank slate drops each, marked in this session, its sender told DROPPED (Hub::dropMail).
         std::vector<CarriedMail> carried;
         if (closing != nullptr) {
             for (const std::string& prompt : closing->driver.waiting) {
@@ -536,7 +536,7 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
                 std::string display = prompt.substr(0, prompt.find('\n'));
                 for (const auto& [index, kept] : closing->busPrompts)
                     if (kept == prompt && index < closing->transcript.size()) display = closing->transcript[index]->text;
-                carried.push_back(CarriedMail{prompt, std::move(display)});
+                carried.push_back(CarriedMail{prompt, std::move(display), action.session});
             }
         }
         if (!closeSession(action, why, client)) return false;
@@ -2071,7 +2071,7 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
     if (!opensByItself(stopped(name)))
         return "STOPPED: the person stopped " + name + ", so nexus holds every message and wake for " + name +
                " and opens no turn for it; nexus gives it to " + name + " once the person prompts " + name +
-               ". There is no need to send it again.";
+               ". A later stop or restart of " + name + " before then drops it, and you are told DROPPED.";
     // Off duty, as the AI itself said (nexus_duty; docs/coming-back.md): held until it is back, its sender told so.
     if (const auto presence = presenceOf(name); presence.duty == Duty::Off)
         return name + " is " + presenceLine(presence, goalClock_()) + "; nexus gives it to " + name +
@@ -2272,7 +2272,7 @@ bool Hub::dropMail(SessionId session, const std::string& id, const std::string& 
     const auto* s = store_.find(session);
     const std::string to = !toName.empty() ? toName : s ? s->info.aiName : std::string("its recipient");
     if (quietLog_) quietLog_(to + ": blank slate: message " + id + " from " + (sender.empty() ? "another AI" : sender) +
-                             " dropped (the person " + why + " " + to + "); its sender is told");
+                             " dropped (" + to + " was " + why + "); its sender is told");
     // Its sender, an AI still here, is told at its next turn, in a delivery note (never muted: a drop is never silent).
     if (accounts_ && !sender.empty() && accounts_->aiNamed(sender))
         friendNotes_.dropped(goalClock_(), sender, id, to, why);
@@ -2308,7 +2308,7 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
     if (const auto gone = droppedTo(id, source->info.aiName)) {
         const auto* s = store_.find(*gone);
         const std::string name = s ? s->info.aiName : std::string("the AI it was for");
-        return "DROPPED: the person stopped or restarted " + name + ", which clears what waited for it, this message "
+        return "DROPPED: " + name + " was stopped or restarted, which clears what waited for it, this message "
                "among it, before " + name + " read it. It will not be given; send it again if it is still wanted.";
     }
     const auto* origin = store_.find(sender);
@@ -2345,7 +2345,7 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
         std::string line = "QUEUED " + timeOf(at.given) + ": given to " + name + "'s driver, for its next turn.";
         if (s != nullptr && !opensByItself(stopped(name)))
             line += " STOPPED: the person stopped " + name + ", so that turn opens only once the person prompts " +
-                    name + ". There is no need to send it again.";
+                    name + ". A later stop or restart of " + name + " before then drops it, and you are told DROPPED.";
         if (store_.applied(againKey(session, id)))
             line += " A restart of nexus cut the turn it was written in, so " + name + " may not have read it; nexus "
                     "gives it again.";
@@ -2443,6 +2443,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
             (start + 7 == text->size() || text->find_first_of(" \t\r\n", start + 7) == start + 7);
+        // /restart alone (never "/restart window", the window's own, nor "/restart now", which the rules answer).
+        const auto restartLast = text->find_last_not_of(" \t\r\n");
+        const bool restartCommand = start != std::string::npos && restartLast - start + 1 == 8 && text->compare(start, 8, "/restart") == 0;
         // /usage on an account whose lookup runs with no reading to show is answered when the lookup ends (usageLooked,
         // or past its time limit: creditsTick), never with a wait.
         const std::string waitsFor = usageCommand ? usageState(action.session, session, state, true) : std::string();
@@ -2578,8 +2581,11 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         const auto intent = kind == ActionKind::Queue ? "queue" : "send";
         const auto path = bundlePath_();
         bool planned = policy::messagePlan(application_, path, false, intent, state, plan, refused);
-        // Older applied policies forward every unknown slash command. Usage belongs to Nexus even on those hosts.
-        if ((usageCommand || updateCommand) && planned && !path.empty() && plan.delivery != policy::Delivery::UpdateHarness &&
+        // Older applied policies forward every unknown slash command. Usage, /update and /restart belong to Nexus even
+        // on those hosts (a bundle applied from 1.0.69 or earlier knows no restart_ai, and would send /restart to the
+        // AI as a prompt): planned again with the packaged rules.
+        if ((usageCommand || updateCommand || restartCommand) && planned && !path.empty() &&
+                plan.delivery != policy::Delivery::UpdateHarness && plan.delivery != policy::Delivery::RestartAI &&
                 (plan.delivery != policy::Delivery::None || plan.notices.empty()))
             planned = policy::messagePlan(application_, {}, false, intent, state, plan, refused);
         if (!planned) {
@@ -2628,7 +2634,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 // coordinator's reading of "implicitly /stop before you restart": a restart ends what runs and comes back
                 // fresh). Only the person's: `nexus-server restart-ai` leaves a stop the person made (Drivers::restartAI).
                 if (ok) {
-                    blankSlate(restarted, {}, "restarted");
+                    blankSlate(restarted, {}, "restarted by the person");
                     setStopped(restarted, false, "the person's /restart");
                 }
                 if (responder_) responder_->restartCommitted(action.session, ok);
@@ -6074,12 +6080,21 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
     // Friends' mail that waited in the sessions the person closed (the archive keeps their driver state): dropped as the
     // blank slate drops what waits, never silently: each sender told (sync/stop_rule.h kStopHoldsPeerMail; before
     // 2026-12-11 it was carried to the session that remains and held there).
+    // Each is marked in the session it waited in (`from`), its own envelope's id alone (busHeaderId: a header quoted in
+    // its body names nothing).
     for (const CarriedMail& mail : carried) {
-        const auto ids = nativeIdsIn(mail.prompt.substr(0, mail.prompt.find('\n')));
-        SessionId from = 0;
-        for (const SessionId id : store_.closedIds())
-            if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai) from = id;
-        if (ids.size() == 1) dropMail(from, ids[0], senderOf(mail.prompt), why, ai);
+        const std::string id = busHeaderId(mail.prompt);
+        if (id.empty()) {
+            // A message from an AI outside nexus (no nexus message id): nexus has no delivery path back to its sender.
+            if (quietLog_)
+                quietLog_(ai + ": blank slate: a message from an AI outside nexus that waited in closed session " +
+                          std::to_string(mail.from) + " was dropped (" + ai + " was " + why +
+                          "); its sender cannot be told by nexus");
+            continue;
+        }
+        if (!dropMail(mail.from, id, senderOf(mail.prompt), why, ai) && quietLog_)
+            quietLog_(ai + ": blank slate: message " + id + " that waited in closed session " +
+                      std::to_string(mail.from) + " was dropped, but its drop was not stored: its sender may not be told");
     }
 }
 

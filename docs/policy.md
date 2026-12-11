@@ -1328,7 +1328,7 @@ the AI still stopped still opens its turn, ahead of what is held, and drops noth
 (`supervisor_unit_person_prompt_while_stopped`). The hub holds a stop, and its end, from the moment it is made, whether
 or not the store takes the record: a failed write is logged as an ERROR and written again on each pass (`sync_unit`
 `stop_holds_when_its_record_fails`). A sender is told: its send receipt and `nexus_bus_status delivery` say `QUEUED ...
-nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. There is no need to send it again.`
+nexus holds it. STOPPED: the person stopped <ai>, ... once the person prompts <ai>. A later stop or restart of <ai> before then drops it, and you are told DROPPED.`
 A message on the message bus stays in its inbox as for an AI off duty. The pip is grey unless something actually runs: a
 turn (the stopped one until its done), a sub-agent or background program its harness still reports, a file job (Glenn,
 2026-12-10, re-d52e8105: "if an AI is waiting on a process or some job actively, they should stay blue for the duration

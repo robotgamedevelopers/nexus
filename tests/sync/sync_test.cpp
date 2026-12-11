@@ -5,6 +5,7 @@
 //   sync_test            runs every case
 //   sync_test <case>     runs one
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -37,6 +38,7 @@
 #include "sync/sessions.h"
 #include "sync/tab_sessions.h"
 #include "sync/wire.h"
+#include "policy/stale.h"
 #include "crafted_tables.h"
 
 namespace {
@@ -1225,6 +1227,62 @@ void restart_reaches_only_its_ai() {
           why.find("update nexus-server") != std::string::npos);
     CHECK(!restartAI("ada", 0, &send, &why) && !why.empty());
     CHECK(hasCapability(kHello.capabilities, kCapRestartAI));
+}
+
+// /restart under an applied server bundle from 1.0.69 or earlier, whose rules know no restart_ai and forward every
+// unknown slash command to the AI: planned again with the packaged rules, as /usage and /update are (Hub::applyMessage),
+// so it reaches the responder's restart and is never a prompt. "/restart now" is left to the applied rules. The
+// bundle is the packaged one with /restart taken out of the server's command rows; it goes in the working directory.
+// Plant: drop restartCommand from the exception in Hub::applyMessage, and /restart is sent to the AI.
+void restart_under_an_older_bundle() {
+    std::string why;
+    std::string bundle = nexus::policy::packagedBundle("server", why);
+    CHECK(why.empty() && !bundle.empty());
+    const std::string row = R"(\"/merge\", \"/restart\"])";
+    const auto at = bundle.find(row);
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    bundle.replace(at, row.size(), R"(\"/merge\"])");
+    const std::string path = "sync-test-old-server.bundle.json";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << bundle;
+    }
+    class Restarts : public RecordingResponder {
+    public:
+        std::string restartAI(SessionId id) override {
+            asked.push_back(id);
+            return "Restarting ada's driver: it ends now and starts again.";
+        }
+        std::vector<SessionId> asked;
+    };
+    // The old bundle is read and forwards what it does not know: "/restart now", which the exception leaves to the
+    // rules, goes to the AI as a prompt. So without the exception /restart alone would too.
+    {
+        Restarts responder;
+        MemoryStore store;
+        Hub hub(store, Limits{}, &responder, [&] { return path; });
+        withSessions(hub, {"ada"});
+        hub.apply(act(ActionKind::Send, 1, "/restart now"));
+        const auto* s = store.find(1);
+        CHECK(responder.asked.empty() && std::any_of(s->transcript.begin(), s->transcript.end(), [](const auto& e) {
+            return e->kind == EntryKind::Person && e->text == "/restart now";
+        }));
+    }
+    {
+        Restarts responder;
+        MemoryStore store;
+        Hub hub(store, Limits{}, &responder, [&] { return path; });
+        withSessions(hub, {"ada"});
+        CHECK(hub.apply(act(ActionKind::Send, 1, "  /restart \n")));
+        CHECK(responder.asked == std::vector<SessionId>{1});
+        CHECK(store.find(1)->queue.empty() && store.find(1)->driver.waiting.empty());
+        CHECK(hub.apply(act(ActionKind::Queue, 1, "/restart")));
+        CHECK(responder.asked.size() == 2 && store.find(1)->queue.empty());
+        const auto* s = store.find(1);
+        for (const auto& e : s->transcript) CHECK(e->kind != EntryKind::Person);
+    }
+    std::remove(path.c_str());
 }
 
 // The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
@@ -4237,6 +4295,60 @@ void hub_close_frees_the_place() {
     CHECK((r.closedIds == std::vector<SessionId>{1, 2}));
 }
 
+// Friends' mail that waited in an AI's last session tab when the person closed it (Hub::blankSlate's `carried`): each
+// Nexus AI's message is dropped and marked in the session it waited in, its sender's `delivery` query says DROPPED and
+// its sender gets a delivery note that says what was done and never that the person did what someone else did; a
+// message from an AI outside nexus (no nexus id) is dropped and logged, since nexus cannot tell its sender. A blank
+// slate for `nexus-server restart-ai` says it was that verb, not the person. Plant: mark the drop in the last closed
+// session found (any of the AI's), or skip the log for a message with no nexus id.
+void closing_last_tab_drops_carried_mail_and_tells() {
+    MemoryStore store;
+    RecordingResponder responder;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    std::vector<std::string> logged;
+    hub.quietLogWith([&](const std::string& line) { logged.push_back(line); });
+    withSessions(hub, {"ada", "bo"});
+    nexus::accounts::Registry registry;
+    registry.accounts = {{"home", "claude", nexus::accounts::Billing::Subscription, "", false, ""}};
+    registry.ais = {{"ada", {"home"}, "home"}, {"bo", {"home"}, "home"}};
+    hub.useAccounts(registry, nullptr);
+    const std::string id = "nx-2-0123456789abcdef0123456789abcdef";
+    const std::string fromBo = "Nexus message from bo (id " + id + ")\nbo's results for ada";
+    const std::string outside = "Message from carol on the message bus (id 1796003830024-0)\ncarol's note";
+    DriverState waits = store.find(1)->driver;
+    waits.waiting = {fromBo, outside};
+    CHECK(store.commit(1, {{nullptr, {}, waits}}, "", 0, nullptr));
+    std::string why;
+    CHECK(hub.apply(act(ActionKind::Close, 1, ""), &why));
+    CHECK(store.closed(1));
+    CHECK(store.applied("nexus:mail-dropped:" + id + ":1:bo") == 1);
+    CHECK(hub.busDelivery(2, id).starts_with("DROPPED: "));
+    CHECK(hub.busDelivery(2, id).find("the person") == std::string::npos);
+    bool told = false;
+    for (const std::string& note : hub.friendNotes().ready("bo", std::uint64_t(1) << 40))
+        told = told || (note.find("Your message " + id + " to ada was dropped: ada was stopped,") != std::string::npos);
+    CHECK(told);
+    CHECK(std::any_of(logged.begin(), logged.end(), [](const std::string& l) {
+        return l.find("an AI outside nexus") != std::string::npos && l.find("closed session 1") != std::string::npos &&
+               l.find("cannot be told") != std::string::npos;
+    }));
+    // `nexus-server restart-ai`'s blank slate (Drivers::restartAI): the note names the verb, not the person.
+    CHECK(hub.apply(ensure(0, "ada"), &why));
+    const SessionId again = hub.state().first("ada")->id;
+    const std::string id2 = "nx-2-fedcba9876543210fedcba9876543210";
+    DriverState waits2 = store.find(again)->driver;
+    waits2.waiting = {"Nexus message from bo (id " + id2 + ")\nbo's second note"};
+    CHECK(store.commit(again, {{nullptr, {}, waits2}}, "", 0, nullptr));
+    hub.blankSlate("ada", {}, "restarted by nexus-server restart-ai");
+    CHECK(hub.busDelivery(2, id2).starts_with("DROPPED: "));
+    bool named = false;
+    for (const std::string& note : hub.friendNotes().ready("bo", std::uint64_t(1) << 40))
+        if (note.find(id2) != std::string::npos)
+            named = note.find("ada was restarted by nexus-server restart-ai,") != std::string::npos &&
+                    note.find("the person") == std::string::npos;
+    CHECK(named);
+}
+
 // A load on the server (Command-L; sync/hub.h Hub::loadSession, models/SessionLife.tla Load) over the
 // MemoryStore: an archived session is open again under its own id, in the state at its place by id (creation), its
 // driver clean and its responder told; a load past the limit is refused with a notice in the session the tab shows; a
@@ -4757,6 +4869,8 @@ const Case kCases[] = {
     {"settings_are_the_sessions_own", settings_are_the_sessions_own},
     {"usage_of_acp_harnesses", usage_of_acp_harnesses},
     {"restart_reaches_only_its_ai", restart_reaches_only_its_ai},
+    {"restart_under_an_older_bundle", restart_under_an_older_bundle},
+    {"closing_last_tab_drops_carried_mail_and_tells", closing_last_tab_drops_carried_mail_and_tells},
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out,
      kSlow},  // 1.1 s macOS Debug, 9 to 17 s qemu (shard 3)
     {"model_command_forms", model_command_forms},

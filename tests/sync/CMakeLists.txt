@@ -470,6 +470,8 @@ tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
 # restart-ai leaves a stop the person made.
 tlc_test(tlc_stop_grey_restart StopGrey StopGreyRestart.cfg pass NIGHTLY CAP 900)
 tlc_test(tlc_stop_grey_restart_live StopGrey StopGreyRestartLive.cfg pass NIGHTLY CAP 900)
+# The same with another AI's message (MaxMail 1): a restart drops it only with its sender told (MailKept, DroppedTold).
+tlc_test(tlc_stop_grey_restart_mail StopGrey StopGreyRestartMail.cfg pass NIGHTLY CAP 1800)
 # The blank slate drops another AI's message only with its sender told (DroppedTold; Hub::dropMail): one that tells
 # nobody must be rejected.
 tlc_test(tlc_stop_grey_witness_drops_silently StopGrey witnesses/WStopGreyDropsSilently.cfg invariant PROPERTY DroppedTold)
@@ -498,7 +500,7 @@ endforeach()
 tlc_test(tlc_stop_grey_witness_stop_keeps_queue WStopGreyStopKeepsQueue witnesses/WStopGreyStopKeepsQueue.cfg action
          PROPERTY NoTurnWhileStopped)
 # Another AI's message waiting for the AI's next turn is never lost by the blank slate (MailKept): closing every tab
-# carries it to the session that remains; rejected when it is left in the archive.
+# drops it, accounted for, its sender told (DroppedTold); rejected when it is lost unaccounted for.
 tlc_test(tlc_stop_grey_mail_spec StopGrey StopGreyMail.cfg pass)
 tlc_test(tlc_stop_grey_witness_blank_loses_mail WStopGreyBlankLosesMail witnesses/WStopGreyBlankLosesMail.cfg invariant
          PROPERTY MailKept)

@@ -634,21 +634,23 @@ public:
     // stop each busy session they archive with this same per-session stop (blankSession), the queue dropped; neither
     // stops the AI itself (docs/merge.md). The server log says what it did. The conversation's context is never touched.
     // `carried`: another AI's messages that waited for a session's next turn when the person closed the AI's last
-    // open session tab (the archive keeps that session's driver state): carried onto the session that remains, the
-    // fresh one made for it when there is none, so friends' mail is never lost on either path (models/BusMail.tla
-    // NoLoss; Johnny's review of #1223, 2026-12-09). /stop all carries none: there they stay in their open session
-    // (blankDriverState). Both paths also stop the AI (setStopped; Glenn, 2026-12-09 evening, "stay stopped."), which
-    // supersedes #1223's "given there as any message is": friends' mail is held, on both paths, until the person
-    // prompts the AI (models/StopGrey.tla MailKept, NoTurnWhileStopped).
+    // open session tab (the archive keeps that session's driver state). Both paths stop the AI (setStopped; Glenn,
+    // 2026-12-09 evening, "stay stopped."), and since 2026-12-11 both drop another AI's waiting message, never silently:
+    // each sender is told DROPPED (Hub::dropMail; sync/stop_rule.h kStopHoldsPeerMail, false; the owner, 2026-12-11,
+    // "both should clear everything"; models/StopGrey.tla MailKept, DroppedTold). This supersedes #1223's carry to the
+    // session that remains and 2026-12-09's hold until the person prompts. /stop all carries none: its sessions are open,
+    // and blankSession drops what waits in each.
     struct CarriedMail {
         std::string prompt;     // as the driver was to be written it
         std::string display;    // its Bus entry's text, as the closed session showed it
+        SessionId from = 0;     // the closed session it waited in: its drop is marked there (busDelivery, DROPPED)
     };
-    // `why`: what the person did, for the senders of the messages it drops ("stopped", "restarted").
+    // `why`: what was done, for the senders of the messages it drops, "<ai> was <why>": "stopped", "restarted by the
+    // person", "restarted by nexus-server restart-ai". Never says the person did what an admin AI's restart-ai did.
     void blankSlate(const std::string& ai, const std::vector<CarriedMail>& carried = {}, const std::string& why = "stopped");
     // The blank slate's stop of one session `id` of AI `ai` (Responder::blankSlate, committed): its work stopped (its
-    // turn, its child agents, its background work), its queue dropped, what waits for its driver dropped but another
-    // AI's message; how many queued prompts it dropped (none when its step was not stored). blankSlate runs it on each open session of the AI; /merge on
+    // turn, its child agents, its background work), its queue dropped, what waits for its driver dropped, another AI's
+    // message among it, its sender told DROPPED (Hub::dropMail); how many queued prompts it dropped (none when its step was not stored). blankSlate runs it on each open session of the AI; /merge on
     // each busy session it archives (docs/merge.md; Glenn, 2026-12-10: "Yes it should stop."), `record` (its stop
     // record, hub_merge.cpp) kept in the same step. `stopGoal`: the person's stop (blankSlate) stops the session's goal
     // too, in nexus and in the harness.

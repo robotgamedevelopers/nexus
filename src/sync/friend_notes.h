@@ -164,8 +164,10 @@ public:
     // One more of `sender`'s messages to `to`, an AI removed, was returned (Hub::returnCutMail: marked once, so counted
     // once): held for `sender` as the removal's note, which says how many, one line however many there are.
     void returned(std::uint64_t now, const std::string& sender, const std::string& to);
-    // `sender`'s message `id` to `to` was dropped by the person's stop or restart of `to` (Hub::dropMail: marked once,
-    // so told once): held for `sender` as a delivery note of its own, `why` in it ("stopped" or "restarted").
+    // `sender`'s message `id` to `to` was dropped by a stop or restart of `to` (Hub::dropMail: marked once, so told
+    // once): held for `sender` as a delivery note of its own, "<to> was <why>", `why` saying what was done and, where
+    // it is known, by whom ("stopped", "restarted by the person", "restarted by nexus-server restart-ai"): never a
+    // claim that the person did what an admin AI's `nexus-server restart-ai` did.
     void dropped(std::uint64_t now, const std::string& sender, const std::string& id, const std::string& to,
                  const std::string& why);
 

@@ -401,7 +401,7 @@ void FriendNotes::dropped(std::uint64_t now, const std::string& sender, const st
     auto& held = held_[sender];
     if (held.events.empty()) held.first = now;
     held.events.push_back(FriendEvent{NoteKind::Delivery, to, "Your message " + id + " to " + to + " was dropped: " + to +
-        " was " + why + " by the person, which clears what waited for it. Send it again if it is still wanted "
+        " was " + why + ", which clears what waited for it. Send it again if it is still wanted "
         "(nexus_bus_status delivery " + id + " says DROPPED).", sender});
 }
 
