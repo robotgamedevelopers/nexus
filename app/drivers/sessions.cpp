@@ -388,6 +388,10 @@ Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
 }
 
 Status DriverSessionManager::persist_record(const std::string& session_id, Bytes record) {
+    if (record.size() > max_record_bytes_) {
+        return Status::refused("value for " + std::string(kSessionKind) + "/" + session_id +
+                               " exceeds max value bytes");
+    }
     return store_.transact([&](store::Transaction& tx) {
         return tx.put(std::string(kSessionKind), session_id, std::move(record), store::SchemaVersion{1, 0, 1});
     });
@@ -936,7 +940,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     // The session record this open will store, built before the write: a record over the store's limit could
     // never be stored, so the open is refused before a byte reaches the driver (never sent, then rolled back).
     Bytes record = serialize_session(rt.snap);
-    if (record.size() > store::kMaxValueBytes) {
+    if (record.size() > max_record_bytes_) {
         restore_in_memory();
         return Status::refused(std::string(kSessionRecordTooLarge));
     }
@@ -1008,7 +1012,7 @@ Status DriverSessionManager::drain_queue_internal(Runtime& rt, std::uint64_t now
                     ? "with what goes with it, its line is over this harness's limit of " +
                           std::to_string(max_write_line_bytes(rt.snap.config.harness)) + " bytes"
                     : "the session's stored record would be over the store's limit of " +
-                          std::to_string(store::kMaxValueBytes) + " bytes";
+                          std::to_string(max_record_bytes_) + " bytes";
             rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
                 SessionSnapshot::TranscriptItem::Kind::Notice, 0,
                 "A queued prompt of " + std::to_string(next_p.text.size()) + " bytes was not sent: " + why +
