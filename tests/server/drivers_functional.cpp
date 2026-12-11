@@ -1012,8 +1012,8 @@ void resume(Server& s, const std::string& dir, const std::string& fake) {
 
 // /restart typed in ada's tab (Drivers::restartAI, through the hub as the window sends it), never refused. Idle with
 // no supervisor yet (the common case after a server's start): one is made and the driver starts. Mid-turn, with a
-// prompt queued behind the turn: the turn is stopped, its driver ended at its done and started again on --resume of the
-// same harness session, and the queued prompt goes to the new driver (no blank slate). The drivers file edited, then a
+// prompt queued behind the turn: the person's stop first (the blank slate: the turn stopped, the queue dropped), its
+// driver ended at its done and started again on --resume of the same harness session, sent nothing; the AI ready. The drivers file edited, then a
 // restart: the new launch is the line as it is now (review of 06cebecc: the cached command was used). `nexus-server
 // restart-ai` is the same call (restartAI by name), and its wait reads UP once the driver said hello; for an AI with no
 // session here it says the start failed.
@@ -1045,8 +1045,9 @@ void restartAI(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.serveUntil([&] { return s.driver().openTurn != 0 && s.driver().session == "s-9"; }, 10));
     CHECK(s.hub->apply(s.action(sync::ActionKind::Queue, "later")));
     s.send("/restart");
-    CHECK(s.serveUntil([&] { return starts() == 2 && idle(s) && s.store.find(kAda)->queue.empty() &&
-                                    has(s.transcript().back(), "F Later."); }, 20));
+    CHECK(s.serveUntil([&] { return starts() == 2 && idle(s) && s.store.find(kAda)->queue.empty(); }, 20));
+    for (int pass = 0; pass < 10; ++pass) s.serveUntil([] { return false; }, 0.02);
+    CHECK(!has(s.transcript().back(), "F Later.") && s.driver().openTurn == 0 && !s.hub->stopped("ada"));
     CHECK(has(readFile(dir + "/starts.log"), "resume=s-9"));
     bool answered = false;
     for (const std::string& line : s.transcript()) answered = answered || has(line, "N Restarting ada's driver: the work");
