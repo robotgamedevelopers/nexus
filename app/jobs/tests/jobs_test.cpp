@@ -16,7 +16,9 @@
 #include <map>
 #include <set>
 #include <string>
+#include <chrono>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -984,6 +986,144 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
+void fast_exit_before_lend_records_exit_and_ends_session() {
+    phase("fast_exit_before_lend_records_exit_and_ends_session");
+    ManualClock clock(1700096000);
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    TagWallEnforcer wall;
+    MemoryEndedWorkStore ended_store;
+    EndedWorkTracker ended(clock, audit, &ended_store);
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+
+    // A) Deterministic fast-exit before lend_into(): WaitBeforeLendJobStore waits on the 2nd upsert
+    // (after spawn, before lend_into) until the ungated child exits, forcing submit() into its exited branch.
+    {
+        struct WaitBeforeLendJobStore final : public JobStore {
+            nexus::core::held::Manager& held;
+            MemoryJobStore inner;
+            int upsert_calls = 0;
+            bool waited = false;
+            explicit WaitBeforeLendJobStore(nexus::core::held::Manager& h) : held(h) {}
+            Status load(std::uint64_t& next_id, std::vector<JobRecord>& records) override {
+                return inner.load(next_id, records);
+            }
+            Status save_next_id(std::uint64_t next_id) override { return inner.save_next_id(next_id); }
+            Status upsert(const JobRecord& record) override {
+                ++upsert_calls;
+                if (upsert_calls == 2 && record.state == JobState::starting && record.held_id != 0) {
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                    nexus::core::held::HeldInfo hi;
+                    while (std::chrono::steady_clock::now() < deadline) {
+                        if (held.poll(record.held_id, hi).ok() &&
+                            hi.record.state == nexus::core::held::State::exited) {
+                            waited = true;
+                            break;
+                        }
+                        std::this_thread::yield();
+                    }
+                }
+                return inner.upsert(record);
+            }
+        } wait_store(held);
+
+        JobManager mgr(held, clock, audit, &wait_store, &caps, &wall, &ended);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "fast-exit-det";
+        sp.session_id = "sess-fast-det";
+        sp.argv = {self, "job-noise"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 4096;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+        CHECK(wait_store.waited);
+        CHECK(rec.state == JobState::exited);
+        CHECK(rec.has_exit_status && !rec.exit_status.signaled && rec.exit_status.code == 7);
+        CHECK(mgr.lent_handles(rec.id).empty());
+        CHECK(mgr.output_handles(rec.id).empty());
+        const std::string tail = mgr.tail_log(rec.id);
+        CHECK(tail.find("out-alpha") != std::string::npos);
+        CHECK(tail.find("err-beta") != std::string::npos);
+
+        const std::string subj = "job-" + std::to_string(rec.id);
+        std::uint64_t spawn_seq = 0;
+        std::uint64_t exit_seq = 0;
+        int exit_count = 0;
+        for (const AuditRecord& ar : sink.all()) {
+            if (ar.subject == subj && ar.kind == AuditKind::job_spawn && ar.outcome == "ok") {
+                spawn_seq = ar.seq;
+            }
+            if (ar.subject == subj && ar.kind == AuditKind::job_exit && ar.outcome == "exited" &&
+                ar.detail == "code=7") {
+                exit_seq = ar.seq;
+                ++exit_count;
+            }
+        }
+        CHECK(spawn_seq > 0 && exit_seq > spawn_seq && exit_count == 1);
+
+        EndedSessionState es;
+        CHECK(ended.inspect("sess-fast-det", es));
+        CHECK(!es.live);
+        CHECK(es.pending_lines.size() == 1);
+        CHECK(es.pending_lines.size() == 1 && es.pending_lines[0].outcome == EndedOutcome::finished_on_own);
+        CHECK(es.pending_lines.size() == 1 && es.pending_lines[0].pid == rec.pid);
+
+        // Subsequent poll_all() must not emit duplicate exit audits or ended-work lines.
+        CHECK_OK(mgr.poll_all());
+        CHECK(ended.inspect("sess-fast-det", es));
+        CHECK(!es.live && es.pending_lines.size() == 1);
+    }
+
+    // B) Natural ungated fast-exit without store wait hook.
+    {
+        const std::size_t audits_before = sink.all().size();
+        MemoryJobStore plain_store;
+        JobManager mgr(held, clock, audit, &plain_store, &caps, &wall, &ended);
+        JobSpec sp;
+        sp.principal = "worker-ai";
+        sp.name = "fast-exit-natural";
+        sp.session_id = "sess-fast-natural";
+        sp.argv = {self, "job-noise"};
+        sp.wall.profile_id = "ai-sandbox";
+        sp.log_capacity_bytes = 4096;
+        JobRecord rec;
+        CHECK_OK(mgr.submit(sp, rec));
+        while (rec.state == JobState::running) CHECK_OK(mgr.poll(rec.id, rec));
+        CHECK(rec.state == JobState::exited);
+        CHECK(rec.has_exit_status && !rec.exit_status.signaled && rec.exit_status.code == 7);
+        CHECK(mgr.lent_handles(rec.id).empty());
+        CHECK(mgr.output_handles(rec.id).empty());
+        const std::string tail = mgr.tail_log(rec.id);
+        CHECK(tail.find("out-alpha") != std::string::npos);
+        CHECK(tail.find("err-beta") != std::string::npos);
+
+        const std::string subj = "job-" + std::to_string(rec.id);
+        const auto all_audits = sink.all();
+        int exit_count = 0;
+        for (std::size_t i = audits_before; i < all_audits.size(); ++i) {
+            const AuditRecord& ar = all_audits[i];
+            if (ar.subject == subj && ar.kind == AuditKind::job_exit && ar.outcome == "exited" &&
+                ar.detail == "code=7") {
+                ++exit_count;
+            }
+        }
+        CHECK(exit_count == 1);
+
+        EndedSessionState es;
+        CHECK(ended.inspect("sess-fast-natural", es));
+        CHECK(!es.live);
+        CHECK(es.pending_lines.size() == 1);
+        CHECK(es.pending_lines.size() == 1 && es.pending_lines[0].outcome == EndedOutcome::finished_on_own);
+    }
+
+    CHECK_OK(held.shutdown());
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -1000,6 +1140,7 @@ int main(int argc, char** argv) {
     walled_job_runner_and_swap_adoption();
     submit_writes_starting_row_before_spawn();
     exit_redaction_before_log_ring_and_disk();
+    fast_exit_before_lend_records_exit_and_ends_session();
 #if !defined(_WIN32)
     wall_plan_channel_never_drained();
 #endif

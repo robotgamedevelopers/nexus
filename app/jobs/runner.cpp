@@ -775,7 +775,8 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         (void)store_->upsert(entry.record);
         return ls;
     }
-    if (entry.record.state == JobState::exited) {
+    const bool exited_on_submit = (entry.record.state == JobState::exited);
+    if (exited_on_submit) {
         drain_handles(entry);
         flush_redactor(entry);
         entry.lent_handles.clear();
@@ -787,14 +788,20 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         (void)held_.retire(hinfo.record.id);
         return ss;
     }
+    out = entry.record;
+    entries_.push_back(std::move(entry));
+    Status as = audit_.record(AuditKind::job_spawn, spec.principal, "job-" + std::to_string(job_id), "ok",
+                              "held=" + std::to_string(out.held_id) + ",wall=" +
+                              (spec.wall.admin_unwalled ? "admin" : spec.wall.profile_id));
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
         (void)ended_work_->start_session(spec.session_id);
     }
-    out = entry.record;
-    entries_.push_back(std::move(entry));
-    return audit_.record(AuditKind::job_spawn, spec.principal, "job-" + std::to_string(job_id), "ok",
-                         "held=" + std::to_string(out.held_id) + ",wall=" +
-                         (spec.wall.admin_unwalled ? "admin" : spec.wall.profile_id));
+    if (exited_on_submit) {
+        (void)audit_.record(AuditKind::job_exit, out.principal, "job-" + std::to_string(job_id), "exited",
+                            "code=" + std::to_string(out.exit_status.code));
+        (void)record_end_line(entries_.back(), EndedOutcome::finished_on_own);
+    }
+    return as;
 }
 
 Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {

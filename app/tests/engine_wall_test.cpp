@@ -278,6 +278,53 @@ void test_walled_job_and_driver_enforcement() {
         if (cr.exit_code != 0) std::fprintf(stderr, "run_walled_command output: %s\n", cr.output.c_str());
     }
 
+    // 1c. Ungated fast-exiting walled job: no stdin gate; after fast exit, output is in tail_log,
+    //     handle lists are empty, job_exit audit is present, ended-work line is written, and session is NOT left live.
+    {
+        jobs::JobSpec fast_spec;
+        fast_spec.principal = "emma";
+        fast_spec.name = "wall-fast-exit";
+        fast_spec.session_id = "s-wall-fast-exit";
+        fast_spec.directory = allowed_dir.string();
+        fast_spec.wall.admin_unwalled = false;
+        fast_spec.wall.profile_id = "emma";
+        fast_spec.wall.rw_paths = {allowed_dir.string()};
+        fast_spec.argv = {"/bin/sh", "-c", "echo FAST_WALL_OUT; echo FAST_WALL_ERR >&2", "sh"};
+        jobs::JobRecord fast_rec;
+        const auto fst = eng.jobs().submit(fast_spec, fast_rec);
+        CHECK(fst.ok());
+        if (fst.ok()) {
+            for (int i = 0; i < 400 && fast_rec.state == jobs::JobState::running; ++i) {
+                (void)eng.jobs().poll(fast_rec.id, fast_rec);
+                if (fast_rec.state != jobs::JobState::running) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(fast_rec.state == jobs::JobState::exited);
+            CHECK(fast_rec.has_exit_status && !fast_rec.exit_status.signaled && fast_rec.exit_status.code == 0);
+            CHECK(eng.jobs().lent_handles(fast_rec.id).empty());
+            CHECK(eng.jobs().output_handles(fast_rec.id).empty());
+            const std::string tail = eng.jobs().tail_log(fast_rec.id);
+            CHECK(tail.find("FAST_WALL_OUT") != std::string::npos);
+            CHECK(tail.find("FAST_WALL_ERR") != std::string::npos);
+
+            const std::string subj = "job-" + std::to_string(fast_rec.id);
+            bool saw_exit_audit = false;
+            for (const jobs::AuditRecord& ar : eng.jobs_audit().entries()) {
+                if (ar.subject == subj && ar.kind == jobs::AuditKind::job_exit && ar.outcome == "exited") {
+                    saw_exit_audit = true;
+                }
+            }
+            CHECK(saw_exit_audit);
+
+            jobs::EndedSessionState es;
+            CHECK(eng.ended_work().inspect("s-wall-fast-exit", es));
+            CHECK(!es.live);
+            CHECK(es.pending_lines.size() == 1);
+            CHECK(es.pending_lines.size() == 1 &&
+                  es.pending_lines[0].outcome == jobs::EndedOutcome::finished_on_own);
+        }
+    }
+
     // 2. [Item 6] allow_network=true MUST be refused without jobs.network, and allowed with jobs.network!
     {
         jobs::JobSpec net_spec;
