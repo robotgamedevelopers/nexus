@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -28,6 +30,10 @@
 
 namespace nexus::app::application {
 namespace {
+
+float sanitize_scale(float s) noexcept {
+    return (std::isfinite(s) && s > 0.0f) ? s : 1.0f;
+}
 
 struct EffectiveConfig {
     std::string version;
@@ -316,7 +322,11 @@ window::WidgetTree build_widget_tree_from_ui(
             if (!rn.value.empty()) dst.text = std::string(rn.value);
         }
         if (dst.kind == window::WidgetKind::KnightRider) {
-            dst.cursor_agents = static_cast<std::uint32_t>(std::max(1.0f, src.metric_b));
+            const double agents_d = std::isfinite(src.metric_b)
+                ? std::clamp(static_cast<double>(src.metric_b), 1.0,
+                             static_cast<double>(std::numeric_limits<std::uint32_t>::max()))
+                : 1.0;
+            dst.cursor_agents = static_cast<std::uint32_t>(agents_d);
         } else if (dst.kind == window::WidgetKind::Meter) {
             dst.meter_value = 0.82f;
         }
@@ -377,7 +387,7 @@ public:
           cfg_(std::move(cfg)),
           width_px_(init_w > 0 ? init_w : 960u),
           height_px_(init_h > 0 ? init_h : 640u),
-          scale_(init_scale > 0.0f ? init_scale : 1.0f),
+          scale_(sanitize_scale(init_scale)),
           shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false),
           starlark_host_(cap_host_),
           panel_("bridge.workspace", "nexus_bridge_panel.star", "view"),
@@ -448,7 +458,7 @@ public:
             (tick.width_px != width_px_ || tick.height_px != height_px_)) {
             width_px_ = tick.width_px;
             height_px_ = tick.height_px;
-            scale_ = tick.scale > 0.0f ? tick.scale : 1.0f;
+            scale_ = sanitize_scale(tick.scale);
             std::string rerr;
             if (surface_ && !surface_->resize(width_px_, height_px_, rerr)) {
                 return core::platform::Status{core::platform::Code::os, 0, rerr};
@@ -466,7 +476,7 @@ public:
             input.width_px > 0 && input.height_px > 0) {
             width_px_ = input.width_px;
             height_px_ = input.height_px;
-            scale_ = input.scale > 0.0f ? input.scale : 1.0f;
+            scale_ = sanitize_scale(input.scale);
             std::string rerr;
             if (surface_ && !surface_->resize(width_px_, height_px_, rerr)) {
                 return core::platform::Status{core::platform::Code::os, 0, rerr};
@@ -641,7 +651,12 @@ private:
                     "game/views/workspace.star",
                     "render_workspace",
                     "[{\"tabs\":[],\"active_tab_id\":0,\"viewport_width\":" +
-                        std::to_string(static_cast<int>(static_cast<float>(width_px_) / scale_)) +
+                        std::to_string(static_cast<int>(std::clamp(
+                            std::isfinite(static_cast<double>(width_px_) / static_cast<double>(scale_))
+                                ? static_cast<double>(width_px_) / static_cast<double>(scale_)
+                                : static_cast<double>(width_px_),
+                            1.0,
+                            static_cast<double>(std::numeric_limits<int>::max())))) +
                         "},[],false,\"\",{}]");
                 if (ws.ok) {
                     view_badge += has_sprint_schema_ ? " S3+S9" : " S3";

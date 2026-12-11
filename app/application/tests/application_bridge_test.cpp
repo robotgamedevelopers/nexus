@@ -1,12 +1,16 @@
 #include "app/application/application_abi.h"
+#include "app/application/frame_rasterizer.h"
 #include "app/application/handover_envelope.h"
 #include "app/application/overlay_controller.h"
+#include "app/application/surface_bridge.h"
 #include "app/runtime/abi.h"
 #include "core/interface/interface.h"
 #include "core/platform/platform.h"
 #include "core/window/window.h"
 
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -336,9 +340,76 @@ void test_live_dso_surface_and_swap_handover() {
 
 } // namespace
 
+void test_rasterizer_and_surface_overflow_hardening() {
+    // 1. Overflow / NaN guards in LinuxSurfaceBridge::allocate_slots() & commit_and_export()
+    auto surf = make_surface_bridge();
+    CHECK(surf != nullptr);
+    std::string serr;
+    CHECK(!surf->init(0x40000001u, 1u, serr));
+    CHECK(!serr.empty());
+    CHECK(!surf->init(0x3FFFFFFFu, 0x80000000u, serr));
+    CHECK(surf->init(16u, 16u, serr));
+    std::uint32_t slot = 0, stride = 0;
+    std::uint8_t* ptr = nullptr;
+    CHECK(surf->acquire_write_slot(slot, ptr, stride, serr));
+    core_iface::Surface meta{};
+    core_plat::Handle h;
+    CHECK(surf->commit_and_export(slot, 1u, std::numeric_limits<float>::quiet_NaN(), meta, h, serr));
+    CHECK(std::isfinite(meta.scale) && meta.scale == 1.0f);
+    surf->shutdown();
+
+    // 2. Float-cast-overflow & signed-overflow hardening in rasterize_frame_bgra8()
+    std::vector<std::uint8_t> buf(32u * 32u * 4u, 0u);
+    rasterize_frame_bgra8(nexus::app::window::RenderedFrame{}, 0x40000001u, 1u, 1.0f, RasterOverlayParams{}, buf.data(), 4u);
+
+    nexus::app::window::DrawCmd cmds[4]{};
+    cmds[0].kind = nexus::app::window::DrawCmdKind::RoundedRect;
+    cmds[0].rect = {1e20f, -1e20f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()};
+    cmds[0].rgba = 0x58A6FFFFu;
+    cmds[0].secondary_rgba = 0xFFFFFFFFu;
+    cmds[0].stroke_w = std::numeric_limits<float>::infinity();
+    cmds[1].kind = nexus::app::window::DrawCmdKind::SparklineSegment;
+    cmds[1].rect = {-1e12f, 1e12f, 10.0f, 10.0f};
+    cmds[1].rgba = 0xFFFFFFFFu;
+    cmds[2].kind = nexus::app::window::DrawCmdKind::TextRun;
+    cmds[2].rect = {1e20f, 1e20f, 50.0f, 20.0f};
+    cmds[2].text = "hardening";
+    cmds[2].rgba = 0xFFFFFFFFu;
+    cmds[3].kind = nexus::app::window::DrawCmdKind::PromptCaret;
+    cmds[3].rect = {31.0f, 31.0f, 1.0f, 1.0f};
+    cmds[3].rgba = 0xFFFFFFFFu;
+
+    nexus::app::window::RenderedFrame frame{};
+    frame.cmds = cmds;
+    frame.cmd_count = 4;
+    RasterOverlayParams ovp{};
+    ovp.visible = true;
+    ovp.alpha = std::numeric_limits<float>::quiet_NaN();
+    ovp.zoom = std::numeric_limits<float>::infinity();
+    rasterize_frame_bgra8(frame, 32u, 32u, std::numeric_limits<float>::quiet_NaN(), ovp, buf.data(), 32u * 4u);
+    ovp.alpha = 0.8f;
+    ovp.zoom = 1.0f;
+    rasterize_frame_bgra8(frame, 32u, 32u, 1.0f, ovp, buf.data(), 32u * 4u);
+
+    // 3. OverlayController NaN restoration / step_curve guard
+    OverlayController ov;
+    ov.restore_state(true, true, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), {});
+    CHECK(std::isfinite(ov.alpha()) && ov.alpha() == 1.0f);
+    CHECK(std::isfinite(ov.zoom()) && ov.zoom() == 1.0f);
+    core_iface::Input hk{};
+    hk.kind = core_iface::InputKind::key_down;
+    hk.modifiers = core_iface::mod::super;
+    hk.key_sym = '`';
+    (void)ov.route_input(hk, false);
+    ov.step_curve(std::numeric_limits<double>::quiet_NaN());
+    CHECK(std::isfinite(ov.alpha()) && std::isfinite(ov.zoom()));
+    std::printf("[PASS] rasterizer_and_surface_overflow_hardening\n");
+}
+
 int main() {
     test_overlay_controller_and_rescue_guard();
     test_handover_envelope_roundtrip();
     test_live_dso_surface_and_swap_handover();
+    test_rasterizer_and_surface_overflow_hardening();
     return 0;
 }

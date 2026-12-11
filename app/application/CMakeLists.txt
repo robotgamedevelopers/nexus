@@ -23,7 +23,7 @@ if(MSVC)
         set(bridge_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
     endif()
 else()
-    set(bridge_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
+    set(bridge_warnings -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 endif()
 
 if(NOT TARGET nexus_app_runtime)

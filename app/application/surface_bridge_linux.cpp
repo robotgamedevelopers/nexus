@@ -9,8 +9,10 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -22,6 +24,7 @@ namespace {
 std::atomic<std::uint64_t> g_shm_seq{1};
 
 int create_anonymous_shm_fd(std::size_t bytes) noexcept {
+    if (bytes == 0 || bytes > static_cast<std::size_t>(std::numeric_limits<off_t>::max())) return -1;
     int fd = -1;
 #if defined(__linux__) && defined(SYS_memfd_create)
     fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-app-surface", 1u));
@@ -127,7 +130,7 @@ public:
         out_meta.frame_number = frame_seq;
         out_meta.width_px = width_px_;
         out_meta.height_px = height_px_;
-        out_meta.scale = scale > 0.0f ? scale : 1.0f;
+        out_meta.scale = (std::isfinite(scale) && scale > 0.0f) ? scale : 1.0f;
         out_meta.kind = core::interface::SurfaceKind::shm;
         out_meta.stride = slots_[slot].stride;
         out_meta.format = 2u; // PixelFormat::bgra8
@@ -163,8 +166,20 @@ private:
     }
 
     bool allocate_slots(std::uint32_t width_px, std::uint32_t height_px, std::string& out_error) {
-        const std::uint32_t stride = width_px * 4u;
-        const std::size_t need = static_cast<std::size_t>(stride) * height_px;
+        const std::uint64_t stride64 = static_cast<std::uint64_t>(width_px) * 4u;
+        if (stride64 == 0 || stride64 > std::numeric_limits<std::uint32_t>::max()) {
+            out_error = "linux surface: stride overflow";
+            return false;
+        }
+        const std::uint64_t need64 = stride64 * static_cast<std::uint64_t>(height_px);
+        if (height_px == 0 || need64 / height_px != stride64 ||
+            need64 > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) ||
+            need64 > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) {
+            out_error = "linux surface: surface byte size overflow";
+            return false;
+        }
+        const std::uint32_t stride = static_cast<std::uint32_t>(stride64);
+        const std::size_t need = static_cast<std::size_t>(need64);
         std::array<LinuxSlot, kBridgeSlotCount> next{};
         for (std::size_t i = 0; i < kBridgeSlotCount; ++i) {
             const int fd = create_anonymous_shm_fd(need);
