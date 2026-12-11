@@ -8,6 +8,10 @@
 #include <string>
 #include <thread>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 #define CHECK(cond)                                                                         \
     do {                                                                                    \
         if (!(cond)) {                                                                      \
@@ -18,7 +22,12 @@
 
 int main() {
     using namespace nexus::app::engine;
-    const auto tmp = std::filesystem::temp_directory_path() / "nexus_engine_starlark_live_test";
+#if !defined(_WIN32)
+    const std::string pid_suffix = "_" + std::to_string(static_cast<unsigned long>(::getpid()));
+#else
+    const std::string pid_suffix = "_win";
+#endif
+    const auto tmp = std::filesystem::temp_directory_path() / ("nexus_engine_starlark_live_test" + pid_suffix);
     std::error_code ec;
     std::filesystem::remove_all(tmp, ec);
     std::filesystem::create_directories(tmp, ec);
@@ -100,7 +109,7 @@ int main() {
 
     // 5. Live production clock (default open(), no ManualClock) advances in real time for host_clock_now & jobs_now_ms.
     {
-        const auto tmp_clk = std::filesystem::temp_directory_path() / "nexus_engine_live_clock_test";
+        const auto tmp_clk = std::filesystem::temp_directory_path() / ("nexus_engine_live_clock_test" + pid_suffix);
         std::filesystem::remove_all(tmp_clk, ec);
         std::filesystem::create_directories(tmp_clk, ec);
 
@@ -143,7 +152,7 @@ int main() {
 
     // 6. Explicit ManualClock injection via EngineConfig::clock_override works for deterministic tests.
     {
-        const auto tmp2 = std::filesystem::temp_directory_path() / "nexus_engine_starlark_manual_clock_test";
+        const auto tmp2 = std::filesystem::temp_directory_path() / ("nexus_engine_starlark_manual_clock_test" + pid_suffix);
         std::filesystem::remove_all(tmp2, ec);
         std::filesystem::create_directories(tmp2, ec);
 
