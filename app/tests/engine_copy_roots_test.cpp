@@ -14,9 +14,11 @@
 #include <system_error>
 #include <vector>
 
-#include <limits.h>
-#include <stdlib.h>
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace engine = nexus::app::engine;
@@ -42,8 +44,9 @@ void write_file(const std::string& p, const std::string& body) {
 }
 
 std::string canon(const std::string& p) {
-    char buf[PATH_MAX];
-    return ::realpath(p.c_str(), buf) != nullptr ? std::string(buf) : std::string();
+    std::error_code ec;
+    const fs::path resolved = fs::canonical(p, ec);
+    return ec ? std::string() : resolved.string();
 }
 
 broker::CallerContext caller(const std::string& ai) {
@@ -66,7 +69,12 @@ bool writes(const std::string& path, const broker::BrokerDirectory& dir, const b
 }
 
 void test_engine_copy_roots_wiring() {
-    const fs::path top = fs::temp_directory_path() / ("nexus_engine_copy_roots_test_" + std::to_string(::getpid()));
+#if defined(_WIN32)
+    const int pid = ::_getpid();
+#else
+    const int pid = static_cast<int>(::getpid());
+#endif
+    const fs::path top = fs::temp_directory_path() / ("nexus_engine_copy_roots_test_" + std::to_string(pid));
     std::error_code ec;
     fs::remove_all(top, ec);
     const std::string state_dir = (top / "state").string();
