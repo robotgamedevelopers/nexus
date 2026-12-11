@@ -181,7 +181,7 @@ def _merge_command_table(config_overrides = {}):
     if config_overrides:
         for raw_name in config_overrides:
             name = raw_name.strip().lower()
-            if not name.startswith("/"):
+            if not name.startswith("/") or len(name) <= 1:
                 continue
             ov = config_overrides[raw_name]
             base = merged.get(name, {
@@ -191,8 +191,10 @@ def _merge_command_table(config_overrides = {}):
                 "listed": True,
                 "help": [],
             })
+            raw_ans = ov.get("answered", base["answered"])
+            ans = raw_ans if raw_ans in ("server", "window") else base["answered"]
             merged[name] = {
-                "answered": ov.get("answered", base["answered"]),
+                "answered": ans,
                 "op": ov.get("op", base["op"]),
                 "needs_model": ov.get("needs_model", base["needs_model"]),
                 "listed": ov.get("listed", base["listed"]),
@@ -205,10 +207,11 @@ def resolve_slash_command(line, config_overrides = {}):
     trimmed = line.strip()
     if not trimmed.startswith("/"):
         return {"kind": "not_command"}
-    sp = trimmed.find(" ")
-    tb = trimmed.find("\t")
-    if sp < 0 or (tb >= 0 and tb < sp):
-        sp = tb
+    sp = -1
+    for sep in (" ", "\t", "\n", "\r"):
+        idx = trimmed.find(sep)
+        if idx >= 0 and (sp < 0 or idx < sp):
+            sp = idx
     if sp >= 0:
         cmd = trimmed[:sp].lower()
         args = trimmed[sp + 1:].strip()
@@ -294,3 +297,12 @@ def test_commands_table():
         fail("unlisted commands/forms leaked into /help")
     if "/model <model> <effort>" not in forms or "/logout" not in forms:
         fail("missing expected /help rows")
+    r_nl = resolve_slash_command("/model\nfable high")
+    if r_nl["kind"] != "command" or r_nl["op"] != "set_model" or r_nl["args"] != "fable high":
+        fail("expected newline-delimited slash command to resolve")
+    r_bare = resolve_slash_command("/", {"/": {"answered": "server", "op": "bogus"}})
+    if r_bare["kind"] != "unknown":
+        fail("bare / must not be accepted as a config override command")
+    r_bad_ans = resolve_slash_command("/logout", {"/logout": {"answered": "bogus"}})
+    if r_bad_ans["answered"] != "window":
+        fail("invalid answered override must fall back to base answered")
