@@ -56,8 +56,10 @@ def _has_unsafe_path_chars(p):
     for bad in ["\"", "\\", "\n", "\r", "\t", "(", ")"]:
         if bad in p:
             return True
+    if "//" in p:
+        return True
     for seg in p.split("/"):
-        if seg == "..":
+        if seg == ".." or seg == ".":
             return True
     return False
 
@@ -127,7 +129,11 @@ def narrow_child_wall(parent_wall, child_request):
     if bool(child_request.get("allow_secrets_exec", False)):
         return {"ok": False, "reason": "WALL REFUSED: child subagent cannot run secrets.exec"}
 
-    for w in child_request.get("write", []):
+    norm_writes = []
+    for raw_w in child_request.get("write", []):
+        w = _norm(raw_w)
+        if not w or not w.startswith("/") or ":" in w or _has_unsafe_path_chars(w):
+            return {"ok": False, "reason": "WALL REFUSED: unsafe child write path '" + str(raw_w) + "'"}
         matched = False
         for pw in p_write:
             if _is_under_or_eq(w, pw):
@@ -135,9 +141,14 @@ def narrow_child_wall(parent_wall, child_request):
                 break
         if not matched:
             return {"ok": False, "reason": "WALL REFUSED: child write path '" + w + "' widens parent wall"}
+        norm_writes.append(w)
 
     allowed_read = p_read + p_write
-    for r in child_request.get("read", []):
+    norm_reads = []
+    for raw_r in child_request.get("read", []):
+        r = _norm(raw_r)
+        if not r or not r.startswith("/") or ":" in r or _has_unsafe_path_chars(r):
+            return {"ok": False, "reason": "WALL REFUSED: unsafe child read path '" + str(raw_r) + "'"}
         matched = False
         for pr in allowed_read:
             if _is_under_or_eq(r, pr):
@@ -145,6 +156,7 @@ def narrow_child_wall(parent_wall, child_request):
                 break
         if not matched:
             return {"ok": False, "reason": "WALL REFUSED: child read path '" + r + "' widens parent wall"}
+        norm_reads.append(r)
 
     for e in child_request.get("egress", []):
         if e not in p_egress:
@@ -152,8 +164,8 @@ def narrow_child_wall(parent_wall, child_request):
 
     return {
         "ok": True,
-        "read": list(child_request.get("read", [])),
-        "write": list(child_request.get("write", [])),
+        "read": norm_reads,
+        "write": norm_writes,
         "egress": list(child_request.get("egress", [])),
         "allow_ssh": False,
         "allow_secrets_exec": False,
@@ -187,13 +199,17 @@ def test_wall_policy():
     if sub_bad_w["ok"] or sub_bad_r["ok"] or sub_bad_s["ok"]:
         fail("child widening attempt must be refused")
 
-    # Traversal (..), Seatbelt SBPL injection chars, and case-insensitive personal/credential dirs dropped
+    # Traversal (.././), double-slashes, Seatbelt SBPL injection chars, and case-insensitive personal/credential dirs dropped
     w_adv = resolve_wall(ctx, {"reads": [
         "/Users/glenn/NexusWorkspaces/../.ssh",
         "/Users/glenn/.SSH",
         "/Users/glenn/DOCUMENTS/tax",
         "/Users/glenn/.aws",
         "/Users/glenn/.config/gh",
+        "/Users/.",
+        "/Users/glenn/.",
+        "/Users/glenn//.ssh",
+        "/Users/glenn/./.ssh",
         "/Users/glenn/NexusWorkspaces/emma\") (allow default) (\"",
     ]})
     for adv in [
@@ -202,9 +218,24 @@ def test_wall_policy():
         "/Users/glenn/DOCUMENTS/tax",
         "/Users/glenn/.aws",
         "/Users/glenn/.config/gh",
+        "/Users/.",
+        "/Users/glenn/.",
+        "/Users/glenn//.ssh",
+        "/Users/glenn/./.ssh",
     ]:
         if adv in w_adv["read"] or adv in w_adv["write"]:
             fail("wall_floor failed to drop adversarial path: " + adv)
     for rp in w_adv["read"]:
-        if "\"" in rp or "(" in rp or ".." in rp:
+        if "\"" in rp or "(" in rp or ".." in rp or "//" in rp:
             fail("wall_floor allowed SBPL injection or traversal path: " + rp)
+
+    # Child narrowing must also reject traversal, dot-segments, double-slashes, and SBPL injection
+    for bad_child in [
+        {"read": [], "write": ["/Users/glenn/NexusWorkspaces/emma/../../.ssh"], "egress": []},
+        {"read": ["/Users/glenn/NexusWorkspaces/emma/../../.ssh"], "write": [], "egress": []},
+        {"read": [], "write": ["/Users/glenn/NexusWorkspaces/emma/./sub"], "egress": []},
+        {"read": [], "write": ["/Users/glenn/NexusWorkspaces/emma//sub"], "egress": []},
+        {"read": [], "write": ["/Users/glenn/NexusWorkspaces/emma/\") (allow default) (\""], "egress": []},
+    ]:
+        if narrow_child_wall(w, bad_child)["ok"]:
+            fail("narrow_child_wall must refuse traversal/unsafe child path: " + str(bad_child))

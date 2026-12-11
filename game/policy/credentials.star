@@ -65,7 +65,7 @@ def resolve_credentials(ask, config = {}):
     target = ask.get("target", "")
     req_ai = ask.get("requested_ai", "")
     req_key = ask.get("key_requested", "")
-    target_domain = ask.get("target_domain", "")
+    target_domain = ask.get("target_domain", "").strip().lower()
 
     if not _valid_ai(ai) or not owner:
         return _fail_msg("invalid server caller ai or owner")
@@ -121,26 +121,37 @@ def resolve_credentials(ask, config = {}):
             if ai not in allowed_map:
                 return _fail_msg("no " + op + " credential configured for AI '" + ai + "'")
             cfg_entry = allowed_map[ai]
+            effective_sec = expected
             if type(cfg_entry) == "dict":
                 cfg_sec = cfg_entry.get("secret", "")
                 if cfg_sec and cfg_sec != expected:
                     return _fail_msg("service " + op + " secret '" + cfg_sec + "' must match per-AI secret " + expected)
-                for other_ai in allowed_map:
-                    if other_ai != ai and type(allowed_map[other_ai]) == "dict":
-                        if cfg_sec and allowed_map[other_ai].get("secret", "") == cfg_sec:
-                            return _fail_msg("service " + op + " secret '" + cfg_sec + "' must be unique per AI")
+                if cfg_sec:
+                    effective_sec = cfg_sec
+            elif type(cfg_entry) == "string" and cfg_entry and cfg_entry != expected:
+                return _fail_msg("service " + op + " secret '" + cfg_entry + "' must match per-AI secret " + expected)
+            for other_ai in allowed_map:
+                if other_ai != ai:
+                    other_entry = allowed_map[other_ai]
+                    other_sec = ""
+                    if type(other_entry) == "dict":
+                        other_sec = other_entry.get("secret", "")
+                    elif type(other_entry) == "string":
+                        other_sec = other_entry
+                    if other_sec and other_sec == effective_sec:
+                        return _fail_msg("service " + op + " secret '" + other_sec + "' must be unique per AI")
         return _ok_msg([expected], domain, secret = expected, service = op)
 
     if op == "github":
         tl = target.strip().lower()
         mas_target = (
             target_domain == "mas-bandwidth" or
+            tl == "mas-bandwidth" or
             tl.startswith("mas-bandwidth/") or
-            tl.startswith("https://github.com/mas-bandwidth/") or
-            tl.startswith("http://github.com/mas-bandwidth/") or
-            tl.startswith("repos/mas-bandwidth/") or
-            tl.startswith("/repos/mas-bandwidth/") or
-            "mas-bandwidth/" in tl
+            tl.endswith("/mas-bandwidth") or
+            tl.endswith(":mas-bandwidth") or
+            "/mas-bandwidth/" in tl or
+            ":mas-bandwidth/" in tl
         )
         if mas_target and (owner != "glenn" or domain != "mas-bandwidth"):
             return _fail_msg("repository '" + target + "' requires owner glenn in mas-bandwidth domain")
@@ -210,3 +221,14 @@ def test_credentials_policy():
     )
     if d_dup["outcome"] != "refused":
         fail("duplicate per-AI Discord secret must be refused")
+    d_dup_implicit = resolve_credentials(
+        {"ai": "emma", "owner": "glenn", "op": "discord"},
+        {"discord_accounts": {"emma": {}, "rowan": {"secret": "DISCORD_EMMA"}}},
+    )
+    if d_dup_implicit["outcome"] != "refused":
+        fail("implicit duplicate per-AI Discord secret must be refused")
+    # Case-insensitive target_domain and bare org target for mas-bandwidth refused
+    g_td = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "github", "target": "nexus", "target_domain": "MAS-BANDWIDTH"})
+    g_org = resolve_credentials({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "op": "github", "target": "orgs/mas-bandwidth"})
+    if g_td["outcome"] != "refused" or g_org["outcome"] != "refused":
+        fail("uppercase target_domain or org-level mas-bandwidth target must be refused outside mas-bandwidth domain")
