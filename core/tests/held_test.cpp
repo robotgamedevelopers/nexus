@@ -786,6 +786,85 @@ void slice1_aurora_hardening_regressions() {
 
 }  // namespace
 
+void core_m6_open_kills_verified_orphan_spares_stranger_and_prunes_lost() {
+    phase("core_m6_open_kills_verified_orphan_spares_stranger_and_prunes_lost");
+
+    // 1. Pure unit checks for NUL-delimited NEXUS_CORE_HELD=<token> matching.
+    {
+        const char env1[] = "FOO=bar\0NEXUS_CORE_HELD=abc123\0BAZ=qux\0";
+        CHECK(held::env_buffer_has_held_token(env1, sizeof(env1) - 1, "abc123"));
+        CHECK(!held::env_buffer_has_held_token(env1, sizeof(env1) - 1, "abc12"));
+        CHECK(!held::env_buffer_has_held_token(env1, sizeof(env1) - 1, "abc1234"));
+        CHECK(!held::env_buffer_has_held_token(env1, sizeof(env1) - 1, ""));
+        CHECK(!held::env_buffer_has_held_token(nullptr, 10, "abc123"));
+        const char env2[] = "OTHER_NEXUS_CORE_HELD=abc123\0";
+        CHECK(!held::env_buffer_has_held_token(env2, sizeof(env2) - 1, "abc123"));
+    }
+
+#if defined(__linux__) || defined(__APPLE__)
+    // 2. Live crash-recovery test: verified orphan is killed on Manager::open(), stranger PID is spared,
+    //    and prune_lost() removes all State::lost entries from the persisted table.
+    platform::Process p_orphan, p_stranger;
+    platform::SpawnOptions o1{};
+    o1.argv = {self, "child", "sleep"};
+    o1.inherit_environment = false;
+    o1.environment = {"NEXUS_CORE_HELD=tok-orphan-a"};
+    platform::SpawnOptions o2{};
+    o2.argv = {self, "child", "sleep"};
+    o2.inherit_environment = false;
+    o2.environment = {"NEXUS_CORE_HELD=tok-stranger-b"};
+    CHECK_OK(platform::Process::spawn(o1, p_orphan));
+    CHECK_OK(platform::Process::spawn(o2, p_stranger));
+
+    MemoryTable table;
+    table.snap.last_core_epoch = 1;
+    table.snap.next_id = 3;
+    table.snap.records.push_back(held::HeldRecord{
+        1, 1, "tok-orphan-a", p_orphan.pid(), "driver", {self, "child", "sleep"}, held::State::running, false, {}});
+    table.snap.records.push_back(held::HeldRecord{
+        2, 1, "tok-wrong-reused", p_stranger.pid(), "driver", {self, "child", "sleep"}, held::State::running, false, {}});
+
+    held::Manager mgr;
+    mgr.set_stop_timeouts_ms(50, 100);
+    CHECK_OK(mgr.open(&table));
+    CHECK(mgr.core_epoch() == 2);
+
+    // Verified orphan (record 1) MUST be terminated by Manager::open().
+    bool orphan_ended = false;
+    ExitStatus orphan_st{};
+    for (int i = 0; i < 200 && !orphan_ended; ++i) {
+        CHECK_OK(p_orphan.poll(orphan_ended, orphan_st));
+        if (!orphan_ended) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(orphan_ended);
+
+    // Mismatched-token process (record 2, simulating PID reuse) MUST NOT be killed!
+    bool stranger_ended = false;
+    ExitStatus stranger_st{};
+    CHECK_OK(p_stranger.poll(stranger_ended, stranger_st));
+    CHECK(!stranger_ended);
+
+    // Both records are State::lost; prune_lost() retires and removes both from the persisted table.
+    held::HeldInfo hi1, hi2;
+    CHECK_OK(mgr.get(1, hi1));
+    CHECK_OK(mgr.get(2, hi2));
+    CHECK(hi1.record.state == held::State::lost);
+    CHECK(hi2.record.state == held::State::lost);
+    CHECK_OK(mgr.prune_lost());
+    CHECK(table.snap.records.empty());
+    CHECK(mgr.list().empty());
+
+    // Clean up the spared stranger process before descriptor leak check.
+    CHECK_OK(p_stranger.kill_group());
+    for (int i = 0; i < 200 && !stranger_ended; ++i) {
+        CHECK_OK(p_stranger.poll(stranger_ended, stranger_st));
+        if (!stranger_ended) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(stranger_ended);
+    CHECK_OK(mgr.shutdown());
+#endif
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -806,6 +885,7 @@ int main(int argc, char** argv) {
     dead_child_lend_surfaces_exit_and_residual_output();
     stop_twice_refused_and_retire_guards();
     restart_reconcile_rejects_stale_pid_and_checks_token();
+    core_m6_open_kills_verified_orphan_spares_stranger_and_prunes_lost();
     open_q4_install_guard_inside_held_process();
     slice1_aurora_hardening_regressions();
     {

@@ -1,9 +1,20 @@
 // nexus core, layer 5: held processes. held.h says what each call promises; CoreHeld.tla names each step.
 #include "held/held.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <thread>
+#if !defined(_WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#endif
 
 namespace nexus::core::held {
 
@@ -15,6 +26,21 @@ const char* state_name(State state) {
         case State::retired: return "retired"; case State::lost: return "lost";
     }
     return "unknown";
+}
+
+bool env_buffer_has_held_token(const char* buf, std::size_t len, const std::string& token) {
+    if (buf == nullptr || len == 0 || token.empty()) return false;
+    const std::string needle = std::string(held_env_name) + "=" + token;
+    std::size_t pos = 0;
+    while (pos < len) {
+        std::size_t end = pos;
+        while (end < len && buf[end] != '\0') ++end;
+        if (end - pos == needle.size() && std::memcmp(buf + pos, needle.data(), needle.size()) == 0) {
+            return true;
+        }
+        pos = end + 1;
+    }
+    return false;
 }
 
 namespace {
@@ -65,6 +91,60 @@ Status build_environment(bool inherit, const std::vector<std::string>& overrides
     }
     out.push_back(std::string(held_env_name) + "=" + token);
     return Status{};
+}
+
+void terminate_verified_orphan(std::int64_t pid, const std::string& token, int term_timeout_ms) {
+#if defined(__linux__) || defined(__APPLE__)
+    if (pid <= 1 || token.empty()) return;
+    const pid_t p = static_cast<pid_t>(pid);
+    // Held processes always lead their own process group (pgid == pid).
+    if (::getpgid(p) != p) return;
+
+    std::string env_buf;
+    static constexpr std::size_t kMaxEnvBytes = 256u * 1024u;
+#if defined(__linux__)
+    const std::string env_path = "/proc/" + std::to_string(pid) + "/environ";
+    const int fd = ::open(env_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    char tmp[4096];
+    while (env_buf.size() < kMaxEnvBytes) {
+        const ssize_t n = ::read(fd, tmp, sizeof(tmp));
+        if (n > 0) {
+            const std::size_t room = kMaxEnvBytes - env_buf.size();
+            env_buf.append(tmp, std::min<std::size_t>(static_cast<std::size_t>(n), room));
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    ::close(fd);
+#elif defined(__APPLE__)
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, static_cast<int>(p)};
+    std::size_t sz = 0;
+    if (::sysctl(mib, 3, nullptr, &sz, nullptr, 0) != 0 || sz == 0 || sz > kMaxEnvBytes) return;
+    env_buf.resize(sz);
+    if (::sysctl(mib, 3, env_buf.data(), &sz, nullptr, 0) != 0) return;
+    env_buf.resize(sz);
+#endif
+
+    // Only signal if the process's live environment carries our exact 192-bit CSPRNG token (zero stranger kills).
+    if (!env_buffer_has_held_token(env_buf.data(), env_buf.size(), token)) return;
+
+    (void)::kill(-p, SIGTERM);
+    const int budget = std::max(0, term_timeout_ms);
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        if (::kill(-p, 0) != 0 && errno == ESRCH) return;
+        const auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count();
+        if (el >= budget) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    (void)::kill(-p, SIGKILL);
+#else
+    (void)pid; (void)token; (void)term_timeout_ms;
+#endif
 }
 
 }  // namespace
@@ -137,6 +217,8 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     notify(Step::open, 0, nullptr);
     for (Entry& e : entries_) {
         if (e.record.state != State::running) continue;
+        // Terminate any still-alive orphaned process group from the crashed core after token verification (core.md M6).
+        terminate_verified_orphan(e.record.pid, e.record.token, term_timeout_ms_);
         HeldRecord next = e.record; next.state = State::lost; next.has_exit_status = false;
         if (!(s = persist_record(next)).ok()) return s;
         e.record = std::move(next);
@@ -440,6 +522,19 @@ Status Manager::retire(HeldId id) {
     retired_meta_.push_back(std::move(meta));
     while (retired_meta_.size() > kMaxRetiredMeta) retired_meta_.pop_front();
     return Status{};
+}
+
+Status Manager::prune_lost() {
+    std::vector<HeldId> lost_ids;
+    for (const Entry& e : entries_) {
+        if (e.record.state == State::lost) lost_ids.push_back(e.record.id);
+    }
+    Status first_err;
+    for (HeldId id : lost_ids) {
+        Status rs = retire(id);
+        if (!rs.ok() && first_err.ok()) first_err = rs;
+    }
+    return first_err;
 }
 
 Status Manager::get(HeldId id, HeldInfo& out) const {
