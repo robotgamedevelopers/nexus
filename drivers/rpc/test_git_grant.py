@@ -342,7 +342,14 @@ class Grant(unittest.TestCase):
     def test_only_the_route_the_server_gave_is_a_host_the_walled_side_can_name(self):
         route = parse_route(MAS_ROUTE)
         self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/rowan.git", route), (route, "mas-bandwidth/rowan"))
-        self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/other", route), (route, "mas-bandwidth/other"))
+        self.assertEqual(split_request(f"@{MAS}/mas-bandwidth/rowan", route), (route, "mas-bandwidth/rowan"))
+        # The route is the AI's home and nothing else on that host: another repository its alias's key can read, a
+        # sibling under the same owner or one that differs only in case, is refused by name before any ssh (Johnny,
+        # 2026-12-10, on #1338: "the rpc grant fetches any repository on the routed host").
+        for asked in (f"@{MAS}/mas-bandwidth/other", f"@{MAS}/mas-bandwidth/other.git", f"@{MAS}/mas-bandwidth/Rowan",
+                      f"@{MAS}/mas-bandwidth/rowan-tools", f"@{MAS}/other/rowan", f"@{MAS}/mas-bandwidth/rowa"):
+            with self.assertRaises(ValueError, msg=asked):
+                split_request(asked, route)
         # Any other host, however spelled, and any host at all for a driver with no route: refused.
         for asked in ("@git.example.net/o/r", "@github.com/o/r", f"@{MAS}.evil.example/o/r", f"@{MAS.upper()}/o/r",
                       f"@{MAS}", f"@{MAS}/", "@/o/r", "@", f"@-oProxyCommand=id/o/r", f"@{MAS}:22/o/r",

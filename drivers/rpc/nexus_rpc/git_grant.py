@@ -109,14 +109,18 @@ def parse_route(text):
 
 def split_request(line, route=None):
     """What the AI's git asked for, as (route or None, "owner/repo"): a bare repository is github.com's; "@<host>/..."
-    names a second git host, which must be the one route this driver was given. Anything else is a ValueError: the
-    walled side picks among the hosts the server chose, and never adds one."""
+    names a second git host, which must be the one route this driver was given, and on it the route's one repository,
+    the AI's home: the alias's key may read others there, and the grant reaches none of them (Johnny, 2026-12-10, on
+    #1338), as the Claude driver's grant reaches the home alone (drivers/claude/src/git-grant.ts gitRouteSshArgs).
+    Anything else is a ValueError: the walled side picks among what the server chose, and never adds to it."""
     if not line.startswith("@"):
         return None, parse_repository(line)
     host, slash, repository = line[1:].partition("/")
     if route is None or slash != "/" or host != route.host:
         raise ValueError("Unknown git host.")
-    return route, parse_repository(repository)
+    if parse_repository(repository) != route.repository:
+        raise ValueError("Not this AI's home on that git host.")
+    return route, route.repository
 
 
 def ssh_argv(alias, repository, service, route=None):
