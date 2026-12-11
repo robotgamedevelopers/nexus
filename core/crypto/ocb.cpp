@@ -21,7 +21,7 @@ Block double_block(const Block& b) noexcept {
     const std::uint64_t carry = std::uint64_t{0} - (b.hi >> 63);
     return {(b.hi << 1) | (b.lo >> 63), (b.lo << 1) ^ (carry & std::uint64_t{0x87})};
 }
-unsigned count_trailing_zeros(std::size_t n) noexcept { unsigned tz = 0; while ((n & std::size_t{1}) == 0) { n >>= 1; ++tz; } return tz; }
+unsigned count_trailing_zeros(std::size_t n) noexcept { if (n == 0) return 0; unsigned tz = 0; while ((n & std::size_t{1}) == 0) { n >>= 1; ++tz; } return tz; }
 struct ScrubGuard {
     void* data_; std::size_t size_;
     ScrubGuard(void* data, std::size_t size) noexcept : data_(data), size_(size) {}

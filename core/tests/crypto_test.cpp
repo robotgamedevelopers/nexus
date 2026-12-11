@@ -215,7 +215,7 @@ void rfc7253_and_openssl_vectors() {
 
     std::vector<std::uint8_t> seq(128);
     for (std::size_t i = 0; i < seq.size(); ++i) seq[i] = static_cast<std::uint8_t>(i);
-    auto slice = [&](std::size_t n) { return std::vector<std::uint8_t>(seq.begin(), seq.begin() + n); };
+    auto slice = [&](std::size_t n) { return std::vector<std::uint8_t>(seq.begin(), seq.begin() + static_cast<std::ptrdiff_t>(n)); };
 
     AesOcb ocb128;
     CHECK_CRYPTO_OK(ocb128.init(key128.data(), key128.size()));
@@ -955,6 +955,149 @@ void cnsa2_key_size_guards() {
     static_assert(kMlDsa65PublicKeyBytes == 1952 && kMlDsa65SecretKeyBytes == 4032 && kMlDsa65SignatureBytes == 3309);
 }
 
+void move_assign_heap_staging_alias_and_sig_edges() {
+    phase("move-assign, >16KiB heap-staging failure, alias overlap, and signature edges");
+
+    const auto key128 = from_hex("000102030405060708090a0b0c0d0e0f");
+    const auto key256 = from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+
+    // Move assignment on AesBlockCipher, AesOcb, and OcbSession clears source and replaces target.
+    {
+        AesBlockCipher c1, c2;
+        CHECK_CRYPTO_OK(c1.init(key128.data(), key128.size()));
+        CHECK_CRYPTO_OK(c2.init(key256.data(), key256.size()));
+        c2 = std::move(c1);
+        CHECK(!c1.initialized() && c1.key_size() == 0);
+        CHECK(c2.initialized() && c2.key_size() == kAes128KeySize);
+
+        AesOcb o1, o2;
+        CHECK_CRYPTO_OK(o1.init(key128.data(), key128.size()));
+        CHECK_CRYPTO_OK(o2.init(key256.data(), key256.size()));
+        o2 = std::move(o1);
+        CHECK(!o1.initialized() && o1.key_size() == 0);
+        CHECK(o2.initialized() && o2.key_size() == kAes128KeySize);
+
+        OcbSession s1, s2;
+        CHECK_CRYPTO_OK(s1.init(key128.data(), key128.size()));
+        CHECK_CRYPTO_OK(s2.init(key256.data(), key256.size()));
+        std::vector<std::uint8_t> pkt;
+        CHECK_CRYPTO_OK(s1.seal_mosh(5, nullptr, 0, pkt));
+        s2 = std::move(s1);
+        CHECK(!s1.initialized() && s1.key_size() == 0 && s1.blocks_encrypted() == 0);
+        CHECK(s2.initialized() && s2.key_size() == kAes128KeySize && s2.blocks_encrypted() == 1);
+    }
+
+    // >16384-byte heap-staging path in AesOcb::open and OcbSession::open_mosh on auth failure + aliased seal_mosh/open_mosh.
+    {
+        OcbSession tx, rx;
+        CHECK_CRYPTO_OK(tx.init_pq(key256.data(), key256.size()));
+        CHECK_CRYPTO_OK(rx.init_pq(key256.data(), key256.size()));
+
+        const std::size_t big_len = 20000;
+        std::vector<std::uint8_t> pt(big_len);
+        for (std::size_t i = 0; i < big_len; ++i) pt[i] = static_cast<std::uint8_t>(i * 37u + 11u);
+        // Aliased seal_mosh: `pt` aliases `out_packet` buffer.
+        std::vector<std::uint8_t> pkt = pt;
+        CHECK_CRYPTO_OK(tx.seal_mosh(1, pkt.data(), big_len, pkt));
+        CHECK(pkt.size() == kMoshWireNonceSize + big_len + kOcbTagSize);
+
+        // Corrupt tag on >16KiB packet; verify open_mosh fails closed and preserves non-empty `out_pt`.
+        pkt.back() ^= 0x40u;
+        std::uint64_t seq = 888;
+        std::vector<std::uint8_t> out_pt = {0x12, 0x34};
+        CHECK_CRYPTO_REFUSED(rx.open_mosh(pkt.data(), pkt.size(), seq, out_pt), Code::auth_failed);
+        CHECK(seq == 888 && (out_pt == std::vector<std::uint8_t>{0x12, 0x34}));
+        pkt.back() ^= 0x40u;
+
+        // Aliased open_mosh: `packet` points into `out_pt` buffer.
+        out_pt = pkt;
+        CHECK_CRYPTO_OK(rx.open_mosh(out_pt.data(), out_pt.size(), seq, out_pt));
+        CHECK(seq == 1 && out_pt == pt);
+
+        // Detached AesOcb >16KiB open auth failure leaves output buffer untouched.
+        AesOcb ocb;
+        CHECK_CRYPTO_OK(ocb.init_pq(key256.data(), key256.size()));
+        const std::uint8_t nonce[kOcbNonceSize] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9};
+        std::vector<std::uint8_t> ct(big_len), dec(big_len, 0x5A);
+        std::uint8_t tag[kOcbTagSize]{};
+        CHECK_CRYPTO_OK(ocb.seal(nonce, nullptr, 0, pt.data(), pt.size(), ct.data(), tag));
+        tag[0] ^= 0x01u;
+        CHECK_CRYPTO_REFUSED(ocb.open(nonce, nullptr, 0, ct.data(), ct.size(), tag, dec.data()), Code::auth_failed);
+        for (std::uint8_t b : dec) CHECK(b == 0x5Au);
+    }
+
+    // hex_to_bytes clears output on failure; RFC 8032 Ed25519 KATs and canonical point / signature checks.
+    {
+        Bytes hex_out = {0xAA, 0xBB};
+        CHECK(!hex_to_bytes("01ZZ", hex_out));
+        CHECK(hex_out.empty());
+        hex_out = {0xCC};
+        CHECK(!hex_to_bytes("abc", hex_out));
+        CHECK(hex_out.empty());
+
+        // RFC 8032 Section 7.1 TEST 1 (empty message) & TEST 2 (0x72).
+        const auto ed_seed1 = from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        const auto ed_want_pk1 = from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        const auto ed_want_sig1 = from_hex(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
+        std::array<std::uint8_t, kEd25519SeedBytes> s1_arr{};
+        std::memcpy(s1_arr.data(), ed_seed1.data(), kEd25519SeedBytes);
+        std::array<std::uint8_t, kEd25519PublicKeyBytes> pk1_arr{};
+        std::array<std::uint8_t, kEd25519SecretKeyBytes> sk1_arr{};
+        ed25519_keypair_from_seed(s1_arr, pk1_arr, sk1_arr);
+        CHECK(std::memcmp(pk1_arr.data(), ed_want_pk1.data(), kEd25519PublicKeyBytes) == 0);
+        const Bytes sig1 = ed25519_sign(nullptr, 0, sk1_arr);
+        CHECK(sig1 == ed_want_sig1);
+        CHECK(ed25519_verify(nullptr, 0, sig1.data(), sig1.size(), pk1_arr.data(), pk1_arr.size()));
+
+        // Reject non-canonical public keys (y = 2^255 - 19, -0).
+        std::array<std::uint8_t, kEd25519PublicKeyBytes> noncanon_pk = pk1_arr;
+        std::memset(noncanon_pk.data(), 0xff, 31);
+        noncanon_pk[0] = 0xed;
+        noncanon_pk[31] = 0x7f;
+        CHECK(!ed25519_verify(nullptr, 0, sig1.data(), sig1.size(), noncanon_pk.data(), noncanon_pk.size()));
+        std::array<std::uint8_t, kEd25519PublicKeyBytes> neg_zero_pk{};
+        neg_zero_pk[0] = 0x01;
+        neg_zero_pk[31] = 0x80;
+        CHECK(!ed25519_verify(nullptr, 0, sig1.data(), sig1.size(), neg_zero_pk.data(), neg_zero_pk.size()));
+
+        // parse_trusted_keys & verify_app_signature downgrade/envelope refusals.
+        std::array<std::uint8_t, kMlDsa65SeedBytes> pq_seed{};
+        pq_seed[0] = 0x42;
+        Bytes pq_pk, pq_sk;
+        CHECK_OK(mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk));
+        const std::string ed_hex = bytes_to_hex(pk1_arr.data(), pk1_arr.size());
+        const std::string pq_hex = bytes_to_hex(pq_pk.data(), pq_pk.size());
+        const std::string tk_text = "# comment\nkey-1 " + ed_hex + " " + pq_hex + "\n";
+        std::vector<TrustedKey> keys;
+        CHECK_OK(parse_trusted_keys(tk_text, "test", keys));
+        CHECK(keys.size() == 1 && keys[0].id == "key-1");
+
+        std::vector<TrustedKey> dup_keys;
+        CHECK_REFUSED(parse_trusted_keys("key-1 " + ed_hex + " " + pq_hex + "\nkey-1 " + ed_hex + " " + pq_hex + "\n",
+                                         "dup", dup_keys),
+                      nexus::core::platform::Code::invalid);
+
+        const Bytes srv_h = sha256("srv"), win_h = sha256("win");
+        const Bytes payload = build_app_signing_payload("0123456789abcdef", 1, 0, 0, 1, srv_h, win_h);
+        std::string app_sig;
+        CHECK_OK(sign_app_signature("key-1", payload, sk1_arr, pq_sk, app_sig));
+        CHECK_OK(verify_app_signature(keys, payload, app_sig));
+
+        // Classical-only / PQ-only / untrusted key / tampered payload refusals.
+        CHECK_REFUSED(verify_app_signature(keys, payload, "-"), nexus::core::platform::Code::invalid);
+        CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 key-1 - " + pq_hex), nexus::core::platform::Code::invalid);
+        CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 key-1 " + bytes_to_hex(sig1.data(), sig1.size()) + " -"),
+                      nexus::core::platform::Code::invalid);
+        CHECK_REFUSED(verify_app_signature(keys, payload, "NXSIG1 other-key " + bytes_to_hex(sig1.data(), sig1.size()) + " " + pq_hex),
+                      nexus::core::platform::Code::invalid);
+        Bytes bad_payload = payload;
+        bad_payload[0] ^= 0x01u;
+        CHECK_REFUSED(verify_app_signature(keys, bad_payload, app_sig), nexus::core::platform::Code::invalid);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -969,5 +1112,6 @@ int main() {
     pq_sign_kats_and_rng_fail_closed();
     slice1_null_guards_and_ocb_zeroization();
     cnsa2_key_size_guards();
+    move_assign_heap_staging_alias_and_sig_edges();
     return check::finish("core_crypto_test");
 }
