@@ -415,11 +415,11 @@ Status EndedWorkTracker::write_notice(const std::string& session_id, std::uint64
         !as.ok()) {
         // Fail closed: a notice whose record was not written is not given; the session is as it was before.
         *st = before;
-        (void)persist(*st);
+        const Status undo = persist(*st);
         out_notice_id = 0;
         out_block.clear();
         out_has_notice = false;
-        return audit_gate::rolled_back("ended-work notice", as);
+        return audit_gate::undone("ended-work notice", as, undo);
     }
     return Status{};
 }
@@ -455,10 +455,10 @@ Status EndedWorkTracker::confirm_notice(const std::string& session_id, std::uint
     if (Status as = audit_.record(AuditKind::ended_notice, session_id, "ended-work-" + std::to_string(notice_id),
                                   "confirmed");
         !as.ok()) {
-        // Fail closed: the ended-work lines are not dropped on a confirmation the log does not hold.
+        // Fail closed: the ended-work lines are not dropped on a confirmation the log does not hold. The notice stays
+        // owed and carried, so it is confirmed again or given again after a restart: a repeat, never a loss.
         *st = before;
-        (void)persist(*st);
-        return audit_gate::rolled_back("ended-work confirm", as);
+        return audit_gate::undone("ended-work confirm", as, persist(*st));
     }
     return Status{};
 }
@@ -756,7 +756,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     // Fail closed: a job whose spawn cannot be audited is never started (audit_gate.h).
     const std::string wall_name = spec.wall.admin_unwalled ? "admin" : spec.wall.profile_id;
     if (Status as = audit_.record(AuditKind::job_spawn, spec.principal, "job-" + std::to_string(job_id), "intent",
-                                  "wall=" + wall_name);
+                                  "wall=" + wall_name + ",name=" + req.kind);
         !as.ok()) {
         return audit_gate::not_done("job submit", as);
     }
@@ -826,16 +826,24 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     if (Status as = audit_.record(AuditKind::job_spawn, spec.principal, "job-" + std::to_string(job_id), "ok",
                                   "held=" + std::to_string(entry.record.held_id) + ",wall=" + wall_name);
         !as.ok()) {
-        // The spawn's record was not written: stop the job, so no job runs that the log does not show started.
-        if (entry.record.state == JobState::running) {
-            ExitStatus ignored;
-            (void)held_.stop(hinfo.record.id, ignored);
-            (void)held_.retire(hinfo.record.id);
+        // The spawn's record was not written. A job that already finished on its own stays exited, as it is, and
+        // the caller is told its record failed (its intent record stands for it). A running job is stopped, so no
+        // job runs that the log does not show started.
+        if (entry.record.state == JobState::exited) {
+            if (ended_work_ != nullptr && !spec.session_id.empty()) {
+                (void)ended_work_->start_session(spec.session_id);
+            }
+            out = entry.record;
+            entries_.push_back(std::move(entry));
+            return audit_gate::done_unrecorded("job submit", as);
         }
+        ExitStatus ignored;
+        Status undo = held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
         entry.record.state = JobState::lost;
         entry.record.ended_unix = clock_.now_seconds();
-        (void)store_->upsert(entry.record);
-        return audit_gate::rolled_back("job submit", as);
+        undo = audit_gate::first_failure(undo, store_->upsert(entry.record));
+        return audit_gate::undone("job submit", as, undo);
     }
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
         (void)ended_work_->start_session(spec.session_id);

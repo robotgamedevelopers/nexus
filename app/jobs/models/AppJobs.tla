@@ -19,7 +19,8 @@
 (*                    eaten, and an output after it is never drained       *)
 (*   "unauditedaction" A guarded action (a spawn, a timer post or fire, a  *)
 (*                    declaration, an ended-work notice or confirmation)   *)
-(*                    happens while the audit log cannot be written        *)
+(*                    happens, or housekeeping removes a directory, while  *)
+(*                    the audit log cannot be written                      *)
 (*                    (app/jobs/audit_gate.h: before this, the result of   *)
 (*                    audit_.record was discarded or told after the act)   *)
 (*                                                                         *)
@@ -424,6 +425,18 @@ HousekeepStep(isSymlink) ==
     /\ UNCHANGED chanVars
     /\ UNCHANGED auditVars
 
+\* Removing a candidate directory (Housekeeper::run): its intent record is written first, and a candidate whose record
+\* cannot be written is kept.
+HousekeepRemove ==
+    /\ up
+    /\ Audited
+    /\ auditKinds' = auditKinds \cup {"hk"}
+    /\ UNCHANGED <<up, restarts, now, jobState, jobWalled, jobCommitted, jobsStarted, endedOwed, endedCarried, endedArrived,
+                   timerKey, timerDue, timerLastAt, resHeld, resExcl, resSaid, ownActive,
+                   faultUnwalled, faultAutoRestart, faultDroppedEnded, faultHousekeepEscape, faultAuditShrink,
+                   faultLedgerDropped, faultTimerBurst>>
+    /\ UNCHANGED chanVars
+
 ----------------------------------------------------------------------------
 \* Draining a job's lent channels, and the walled child reading its plan
 
@@ -458,7 +471,7 @@ Next ==
     \/ \E t \in Timers, k \in Keys : PostTimer(t, k)
     \/ \E t \in Timers : DeliverTimer(t) \/ CancelTimer(t)
     \/ \E o \in Owners : (\E n \in 1..Capacity : ReserveAcquire(o, n)) \/ ReserveAcquireExcl(o) \/ ReserveRelease(o)
-    \/ OwnDeclare \/ OwnRelease \/ Tick \/ HousekeepStep(TRUE)
+    \/ OwnDeclare \/ OwnRelease \/ Tick \/ HousekeepStep(TRUE) \/ HousekeepRemove
     \/ \E i \in 1..5 : EngineDrain(i)
     \/ HelperReadsPlan
     \/ AuditFails \/ AuditRecovers

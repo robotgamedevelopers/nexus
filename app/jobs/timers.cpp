@@ -125,17 +125,17 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
         // Fail closed: the new timer is cancelled (the store keeps no deletes) and the timers it replaced stand again.
         entry.cancelled = true;
         entry.next_due_unix = 0;
-        (void)store_->upsert_timer(entry);
+        Status undo = store_->upsert_timer(entry);
         timers_.push_back(entry);
         for (const auto& r : replaced) {
             for (TimerEntry& prev : timers_) {
                 if (prev.id != r.first) continue;
                 prev.next_due_unix = r.second;
                 prev.replaced = false;
-                (void)store_->upsert_timer(prev);
+                undo = audit_gate::first_failure(undo, store_->upsert_timer(prev));
             }
         }
-        return audit_gate::rolled_back("timer post", as);
+        return audit_gate::undone("timer post", as, undo);
     }
     timers_.push_back(entry);
     out = entry;

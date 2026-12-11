@@ -3,9 +3,11 @@
 // notice is never given or confirmed, and nothing is removed by housekeeping. Stops (cancel, release) still happen
 // and say their record failed; refusals stand and say so. No sleeps, sockets or network; time is a ManualClock.
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -377,6 +379,90 @@ void ended_notice_not_given_or_confirmed_unrecorded() {
     CHECK(after.pending_lines.empty());
 }
 
+void exit_unrecorded_keeps_the_exit() {
+    phase("exit_unrecorded_keeps_the_exit");
+    ManualClock clock{1700000000};
+    GateSink sink;
+    sink.refuse = refuse_kind(AuditKind::job_exit, "exited");
+    AuditLog audit(clock, &sink);
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    AllCaps caps;
+    MemoryJobStore store;
+    {
+        JobManager mgr(held, clock, audit, &store, &caps);
+        JobSpec spec = admin_sleeper();
+        spec.argv = {self, "audit-helper", "line-exit", "7"};  // runs until it reads a line: still running at lend
+        JobRecord rec;
+        CHECK_OK(mgr.submit(spec, rec));
+        CHECK(rec.state == JobState::running);
+        const auto lent = mgr.lent_handles(rec.id);
+        CHECK(!lent.empty() && lent[0] != nullptr);
+        if (!lent.empty() && lent[0] != nullptr) {
+            CHECK_OK(nexus::core::platform::write_all(*lent[0], "go\n", 3));
+        }
+        Status ps;
+        while (rec.state == JobState::running) {
+            ps = mgr.poll(rec.id, rec);
+            if (!ps.ok()) break;
+        }
+        // The exit stands, with its code; the failed record is told beside it, recognisably.
+        CHECK(rec.state == JobState::exited && rec.has_exit_status && rec.exit_status.code == 7);
+        CHECK(!ps.ok() && contains(ps.what, "job exit: done, but its outcome audit record was not written"));
+        CHECK(sink.refused == 1);
+        JobRecord again;
+        CHECK_OK(mgr.get(rec.id, again));
+        CHECK(again.state == JobState::exited && again.exit_status.code == 7);
+        CHECK_OK(mgr.poll(rec.id, again));  // told once
+    }
+    CHECK_OK(held.shutdown());
+}
+
+// An owned store whose remove fails: the declaration's rollback cannot be done.
+class NoRemoveOwnedStore final : public OwnedStore {
+public:
+    MemoryOwnedStore inner;
+    Status load(std::uint64_t& next_id, std::vector<OwnedEntry>& entries) override { return inner.load(next_id, entries); }
+    Status save_meta(std::uint64_t next_id) override { return inner.save_meta(next_id); }
+    Status upsert(const OwnedEntry& entry) override { return inner.upsert(entry); }
+    Status remove(const std::string&, const std::string&) override {
+        return Status{Code::os, 5, "owned store: remove failed (test)"};
+    }
+};
+
+void failed_rollback_is_not_called_rolled_back() {
+    phase("failed_rollback_is_not_called_rolled_back");
+    ManualClock clock{1700000000};
+    GateSink sink;
+    sink.refuse = refuse_kind(AuditKind::own_declare);
+    AuditLog audit(clock, &sink);
+    NoRemoveOwnedStore store;
+    OwnedLedger ledger(clock, audit, &store);
+    CHECK_OK(ledger.load());
+    OwnedEntry out;
+    const Status s = ledger.declare("emma", "bench run", "+90m", "kill it", out);
+    CHECK(!s.ok());
+    CHECK(contains(s.what, "rollback failed (owned store: remove failed (test))"));
+    CHECK(!contains(s.what, "rolled back"));
+}
+
+void audit_errors_name_no_server_path() {
+    phase("audit_errors_name_no_server_path");
+    ManualClock clock{1700000000};
+    const std::string path = fs::absolute("work/no-such-dir/secret-place/audit.tsv").string();
+    FileAuditSink sink(path);
+    AuditLog audit(clock, &sink);
+    OwnedLedger ledger(clock, audit);
+    CHECK_OK(ledger.load());
+    OwnedEntry out;
+    const Status s = ledger.declare("emma", "bench run", "+90m", "kill it", out);
+    CHECK(!s.ok());
+    CHECK(contains(s.what, "nexus_own declare: audit not written (audit: cannot open the audit log); rolled back"));
+    CHECK(!contains(s.what, "secret-place"));
+}
+
 #if !defined(_WIN32)
 void housekeeping_removes_nothing_unrecorded() {
     phase("housekeeping_removes_nothing_unrecorded");
@@ -426,6 +512,11 @@ void housekeeping_removes_nothing_unrecorded() {
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
+    if (argc >= 4 && std::string(argv[1]) == "audit-helper" && std::string(argv[2]) == "line-exit") {
+        std::string line;
+        std::getline(std::cin, line);
+        return std::atoi(argv[3]);
+    }
     CHECK_OK(nexus::core::platform::self_path(self));
     fs::remove_all("work");
     fs::create_directories("work");
@@ -438,6 +529,9 @@ int main(int argc, char** argv) {
     timer_cancel_is_never_held_back();
     own_declare_rolled_back_release_not_held();
     ended_notice_not_given_or_confirmed_unrecorded();
+    exit_unrecorded_keeps_the_exit();
+    failed_rollback_is_not_called_rolled_back();
+    audit_errors_name_no_server_path();
 #if !defined(_WIN32)
     housekeeping_removes_nothing_unrecorded();
 #endif

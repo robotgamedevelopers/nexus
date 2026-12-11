@@ -136,6 +136,18 @@ GitClone(caller, repoDom, cacheDom, sshPq) ==
     /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
                    playState, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
 
+\* A network fetch into a scratch git dir (GitEngine::fetch): guarded like a clone, with the same domain and PQ-SSH
+\* checks; it changes nothing this model tracks besides the audit log.
+GitFetch(caller, repoDom, sshPq) ==
+    /\ auditLen < MaxAudits
+    /\ (CanReadRepo(caller, repoDom) \/ Mode = "crossownercache")
+    /\ (sshPq = TRUE \/ Mode = "classicalforge")
+    /\ faultCrossOwnerCache' = (faultCrossOwnerCache \/ ~CanReadRepo(caller, repoDom))
+    /\ faultClassicalCrypto' = (faultClassicalCrypto \/ ~sshPq)
+    /\ Guarded
+    /\ UNCHANGED <<prState, prHead, ciHead, ciGreen, resFree, benchReserved, benchActive, benchResult,
+                   playState, faultMergeStaleHead, faultPathsEscape, faultUnreservedBench, faultBypassPushGuard, faultDoublePlayRun>>
+
 GitPush(caller, repoDom, guardedIssue, sshPq) ==
     /\ auditLen < MaxAudits
     /\ CanReadRepo(caller, repoDom)
@@ -260,6 +272,7 @@ PlayCancel(id) ==
 
 Next ==
     \/ \E c \in Callers, r \in Domains, m \in Domains, pq \in BOOLEAN : GitClone(c, r, m, pq)
+    \/ \E c \in Callers, r \in Domains, pq \in BOOLEAN : GitFetch(c, r, pq)
     \/ \E c \in Callers, r \in Domains, g \in BOOLEAN, pq \in BOOLEAN : GitPush(c, r, g, pq)
     \/ \E h \in Heads, pq \in BOOLEAN : ForgeCreatePr(h, pq)
     \/ \E h \in Heads, gr \in BOOLEAN, pq \in BOOLEAN : ForgeCheckCi(h, gr, pq)

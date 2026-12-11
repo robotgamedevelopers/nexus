@@ -393,10 +393,25 @@ Status ForgeClient::create_pr(const CallerIdentity& caller, const CreatePrReques
 
     // A pull request once opened is not taken back, so its record is written before the request is sent, and a
     // record that cannot be written stops it (audit_gate.h). Its number is not known yet: the intent names the repo.
-    const Status intent =
-        audit_.record(AuditKind::job_spawn, caller.principal, "forge:pr#new", "intent",
-                      "repo=" + req.repo.org + "/" + req.repo.name + ",head=" + req.head + ",base=" + req.base);
-    if (!intent.ok()) return audit_gate::not_done("forge create_pr", intent);
+    // The checks call_json makes before connecting (domain, API base, credential) come first, so a request refused
+    // by them leaves no intent behind: a domain or base refusal is call_json's own, made before any connection, and a
+    // missing credential is refused here. Only a refusal of the TLS handshake itself follows an intent.
+    std::string why;
+    if (check_forge_domain(cfg_.domain_grants, caller, req.repo, why) && is_valid_https_base_url(cfg_.api_base_url, why)) {
+        std::string token;
+        const Status cs = creds_.token_for(caller, req.repo, token);
+        const bool have_token = cs.ok() && !token.empty();
+        token.assign(token.size(), '\0');
+        if (!have_token) {
+            const Status au = audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred", "refused",
+                                            cs.ok() ? "empty token" : cs.what);
+            return audit_gate::refused(cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs, au);
+        }
+        const Status intent =
+            audit_.record(AuditKind::job_spawn, caller.principal, "forge:pr#new", "intent",
+                          "repo=" + req.repo.org + "/" + req.repo.name + ",head=" + req.head + ",base=" + req.base);
+        if (!intent.ok()) return audit_gate::not_done("forge create_pr", intent);
+    }
     HttpResponse resp;
     const std::string path = "/repos/" + req.repo.org + "/" + req.repo.name + "/pulls";
     Status s = call_json(caller, req.repo, "create_pr", "POST", path, oss.str(), resp);

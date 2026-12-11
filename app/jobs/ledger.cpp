@@ -157,8 +157,7 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     if (!(ss = store_->upsert(entry)).ok()) return ss;
     if (Status as = audit_.record(AuditKind::own_declare, owner, id, "ok", what); !as.ok()) {
         // Fail closed: a declaration the log does not hold is taken back out of the store.
-        (void)store_->remove(owner, id);
-        return audit_gate::rolled_back("nexus_own declare", as);
+        return audit_gate::undone("nexus_own declare", as, store_->remove(owner, id));
     }
     entries_.push_back(entry);
     out = entry;

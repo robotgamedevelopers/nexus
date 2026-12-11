@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "check.h"
+#include "edges/audit_gate.h"
 #include "edges/edges.h"
 
 #if !defined(_WIN32)
@@ -512,6 +513,87 @@ void bench_deal_fails_closed(const std::string& git_bin) {
     CHECK_OK(held.shutdown());
 }
 
+// A job's exit record refused: the job ran, and its exit code and output are kept, with the failed record told beside
+// them (audit_gate::is_done_unrecorded), never in their place. seq writes more than a pipe holds, so it is still
+// running when the engine lends its outputs and its exit is seen by poll, which writes the "exited" record.
+void exit_record_refused_keeps_the_outcome(const std::string& git_bin) {
+    phase("exit_record_refused_keeps_the_outcome");
+    const std::string base = (fs::current_path() / "work_audit_exit").lexically_normal().string();
+    fs::remove_all(base);
+    fs::create_directories(base + "/worktrees");
+    const std::string repo_dir = base + "/repo";
+    CHECK(run_git(git_bin, {"init", "-q", "-b", "main", repo_dir}) == 0);
+    CHECK(run_git(git_bin, {"-C", repo_dir, "config", "user.name", "Base"}) == 0);
+    CHECK(run_git(git_bin, {"-C", repo_dir, "config", "user.email", "base@example.com"}) == 0);
+    fs::create_directories(repo_dir + "/app/edges");
+    commit_file(git_bin, repo_dir, "app/edges/allowed.txt", "base");
+
+    ManualClock clock{1700054000};
+    FailingAuditSink sink;
+    sink.fail_when = [](const AuditRecord& r) { return r.kind == AuditKind::job_exit && r.outcome == "exited"; };
+    AuditLog audit(clock, &sink);
+    AllowAllCaps caps;
+    RecordingWall wall;
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
+
+    // run_walled_command: the exit code and output stand.
+    WallSpec ws;
+    ws.profile_id = "edge-wall";
+    CommandResult cr;
+    Status s = run_walled_command(jobs, clock, "emma", "seq", "s1", {"/usr/bin/seq", "1", "40000"}, base, ws, {}, 60,
+                                  nullptr, cr);
+    CHECK(audit_gate::is_done_unrecorded(s));
+    CHECK(contains(s.what, "job exit: done, but its outcome audit record was not written"));
+    CHECK(cr.exit_code == 0 && !cr.timed_out && !cr.signaled);
+    CHECK(contains(cr.output, "40000"));
+    CHECK(sink.refused >= 1);
+
+    // A bench deal: the finished command is judged PASS, its worktree removed, its outcome recorded, and the failed
+    // exit records are told beside the verdict.
+    ReservePool reserve(clock, audit, nullptr, &caps);
+    GitPolicy gpol;
+    gpol.pinned_git_path = git_bin;
+    gpol.wall.profile_id = "git-wall";
+    GitEngine git(jobs, clock, audit, gpol);
+    BenchConfig bcfg;
+    bcfg.machine_name = "vision";
+    bcfg.worker_wall.profile_id = "bench-wall";
+    BenchWorker worker(git, jobs, reserve, clock, audit, bcfg);
+    CallerIdentity emma{"emma", "EMMA", AiOwner::glenn, "sb", "mas-bandwidth"};
+    WorkDealRequest deal{"d-exit", "c-exit", emma, {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true},
+                         RepoRef{"mas-bandwidth", "nexus"}, repo_dir, "", "main", "deal/exit", base + "/worktrees",
+                         {"/usr/bin/seq", "1", "40000"}, {"app/edges/"}, 1, false, 60};
+    WorkDealResult res;
+    s = worker.run_deal(deal, res);
+    CHECK(res.verdict == Verdict::pass);
+    CHECK(res.exit_code == 0 && contains(res.log_tail, "40000"));
+    CHECK(audit_gate::is_done_unrecorded(s));
+    CHECK(sink.has("edge:bench:d-exit", "PASS"));
+    CHECK(!fs::exists(base + "/worktrees/deal-d-exit"));
+    CHECK(reserve.active_leases().empty());
+
+    // Cleanup in a log outage: git cannot be run to remove the worktree (its job's intent is refused), so the
+    // directory is removed without git and the caller told; a retry of the same deal then works.
+    sink.fail_when = [](const AuditRecord& r) {
+        return r.kind == AuditKind::job_spawn && r.outcome == "intent" &&
+               r.detail.find("name=git-worktree-rm") != std::string::npos;
+    };
+    s = worker.run_deal(deal, res);
+    CHECK(res.verdict == Verdict::pass);
+    CHECK(!fs::exists(base + "/worktrees/deal-d-exit"));
+    CHECK(contains(s.what, "bench d-exit cleanup: done"));
+    sink.fail_when = [](const AuditRecord&) { return false; };
+    CHECK_OK(worker.run_deal(deal, res));
+    CHECK(res.verdict == Verdict::pass);
+    CHECK(!fs::exists(base + "/worktrees/deal-d-exit"));
+
+    CHECK_OK(held.shutdown());
+}
+
 #endif
 
 }  // namespace
@@ -531,6 +613,7 @@ int main() {
     if (!git_bin.empty()) {
         git_clone_fetch_push_fail_closed(git_bin);
         bench_deal_fails_closed(git_bin);
+        exit_record_refused_keeps_the_outcome(git_bin);
     }
 #endif
     return check::finish("app_edges_audit_fail_test");
