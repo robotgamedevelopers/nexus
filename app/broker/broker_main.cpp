@@ -3,8 +3,15 @@
 #include "core/platform/platform.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
+
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#elif !defined(_WIN32)
+extern char** environ;
+#endif
 
 namespace {
 
@@ -13,22 +20,56 @@ using nexus::app::broker::CallerContext;
 using nexus::app::broker::HostProcessRunner;
 using nexus::app::broker::McpServer;
 
+void wipe_bytes(char* ptr, std::size_t len) noexcept {
+    if (ptr == nullptr || len == 0) return;
+    volatile char* vp = ptr;
+    for (std::size_t i = 0; i < len; ++i) vp[i] = '\0';
+}
+
+void wipe_string(std::string& s) noexcept {
+    if (!s.empty()) {
+        wipe_bytes(&s[0], s.size());
+        s.clear();
+    }
+}
+
 std::string read_host_env(const char* name) {
 #if defined(_WIN32)
     char* val = nullptr; std::size_t len = 0;
     if (_dupenv_s(&val, &len, name) != 0 || val == nullptr) return {};
-    std::string out(val); std::free(val); return out;
+    std::string out(val);
+    wipe_bytes(val, std::strlen(val));
+    std::free(val);
+    return out;
 #else
     const char* raw = std::getenv(name);
     return raw != nullptr ? std::string(raw) : std::string();
 #endif
 }
 
+// fable-whole.md L6: zero secret bytes directly in the process's initial environment block
+// (/proc/<pid>/environ, ps eww) BEFORE unsetting the entry so the HMAC key and auth token
+// cannot be read back from initial environment memory.
 std::string take_and_scrub_env(const char* name) {
     std::string out = read_host_env(name);
 #if defined(_WIN32)
     _putenv_s(name, "");
 #else
+    const std::size_t name_len = std::strlen(name);
+#if defined(__APPLE__)
+    char** envp = *_NSGetEnviron();
+#else
+    char** envp = environ;
+#endif
+    if (envp != nullptr) {
+        for (char** cur = envp; *cur != nullptr; ++cur) {
+            char* entry = *cur;
+            if (std::strncmp(entry, name, name_len) == 0 && entry[name_len] == '=') {
+                char* val = entry + name_len + 1;
+                wipe_bytes(val, std::strlen(val));
+            }
+        }
+    }
     ::unsetenv(name);
 #endif
     return out;
@@ -96,6 +137,8 @@ int main(int argc, char** argv) {
     // Require cryptographic server-minted session authentication for all active transport modes or --admin privilege.
     if (use_stdio || has_dial || caller.is_admin) {
         if (!nexus::app::broker::verify_broker_session_token(hmac_key, caller, auth_token)) {
+            wipe_string(hmac_key);
+            wipe_string(auth_token);
             std::cerr << "nexus_broker_host: AUTH REFUSED: valid server-minted NEXUS_BROKER_AUTH_TOKEN required\n";
             return 1;
         }
