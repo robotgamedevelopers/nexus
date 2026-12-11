@@ -4295,7 +4295,8 @@ void hub_close_frees_the_place() {
     CHECK((r.closedIds == std::vector<SessionId>{1, 2}));
 }
 
-// Friends' mail that waited in an AI's last session tab when the person closed it (Hub::blankSlate's `carried`): each
+// Friends' mail that waited in an AI's last session tab when the person closed it with Command-W (Hub::blankSlate's
+// `carried`): each
 // Nexus AI's message is dropped and marked in the session it waited in, its sender's `delivery` query says DROPPED and
 // its sender gets a delivery note that says what was done and never that the person did what someone else did; a
 // message from an AI outside nexus (no nexus id) is dropped and logged, since nexus cannot tell its sender. A blank
@@ -4319,7 +4320,8 @@ void closing_last_tab_drops_carried_mail_and_tells() {
     waits.waiting = {fromBo, outside};
     CHECK(store.commit(1, {{nullptr, {}, waits}}, "", 0, nullptr));
     std::string why;
-    CHECK(hub.apply(act(ActionKind::Close, 1, ""), &why));
+    // Command-W (an archive): a plain close is refused while prompts wait in the session.
+    CHECK(hub.apply(act(ActionKind::Close, 1, std::string(kArchiveClose)), &why));
     CHECK(store.closed(1));
     CHECK(store.applied("nexus:mail-dropped:" + id + ":1:bo") == 1);
     CHECK(hub.busDelivery(2, id).starts_with("DROPPED: "));

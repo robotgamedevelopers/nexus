@@ -253,8 +253,9 @@ struct Limits {
 extern const char* const kReceived;         // the placeholder reply: "(received)"
 extern const char* const kDefaultHarness;   // the harness of a session made with no Responder: "claude"
 
-// A driver's state after the blank slate (Responder::blankSlate): what waits for the driver keeps only other AIs'
-// messages (sync::busPrompt; models/BusMail.tla NoLoss), with their goal marks, and no continuation is owed.
+// A driver's state after the blank slate (Responder::blankSlate, and Drivers' for a session with no supervisor): what
+// waits for the driver keeps only what sync::keptByStop keeps of other AIs' messages (nothing, since 2026-12-11: each
+// dropped is told to its sender by Hub::blankSession), with their goal marks, and no continuation is owed.
 DriverState blankDriverState(const DriverState& state);
 
 // What a send, a queue, a stop and a change of a session's settings do once they are within the hub's limits.

@@ -39,7 +39,9 @@ DriverState blankDriverState(const DriverState& state) {
     out.waiting.clear();
     out.waitingGoals.clear();
     for (std::size_t i = 0; i < state.waiting.size(); ++i) {
-        if (!busPrompt(state.waiting[i])) continue;
+        // The one rule (sync/stop_rule.h keptByStop): since 2026-12-11 nothing of another AI's survives; the hub tells
+        // each sender of what this drops (Hub::blankSession, Hub::dropMail).
+        if (!keptByStop(busPrompt(state.waiting[i]))) continue;
         if (std::find(state.waitingGoals.begin(), state.waitingGoals.end(), i) != state.waitingGoals.end())
             out.waitingGoals.push_back(out.waiting.size());
         out.waiting.push_back(state.waiting[i]);
