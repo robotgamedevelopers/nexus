@@ -16,7 +16,7 @@ from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
 from nexus_rpc.git_grant import (CODEX_SOCKET_ROOT_MAX, GITHUB_URLS, SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant, GitRoute,
-                                 codex_socket_root, socket_root, git_env, parse_alias, parse_repository, parse_route,
+                                 codex_socket_root, socket_root, git_env, git_error, parse_alias, parse_repository, parse_route,
                                  split_request, ssh_argv)
 
 MAS = "git-mas.tailbd3740.ts.net"
@@ -443,6 +443,97 @@ class GrantClose(unittest.TestCase):
         self.assertEqual(err.getvalue().splitlines(),
                          ["nexus broker: ai=t tool=git target=github.com command=close result=1 connection(s) still open "
                           "0 s after the grant closed, their ssh to github.com not ended: killed"])
+
+
+class GrantRefusal(unittest.TestCase):
+    """A connection the driver ends before ssh said anything ends the AI's git at once. git-connect's printf|cat|nc -U
+    gives git nothing when the driver closes the socket, and git waits for the host's first line for ever (Johnny,
+    2026-12-10, on #1338: any AI could cause it with a name the grant refuses). The driver answers one Git error
+    packet ("ERR <why>", which git reads before anything else and dies on), so git ends, its pipe closes, and the helper
+    ends with it. No socket and no real time: a fed StreamReader, a writer that keeps what it was given, a fake ssh."""
+
+    class Writer:
+        def __init__(self):
+            self.data, self.closed = b"", False
+
+        def write(self, data):
+            self.data += data
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    def serve(self, asked, spawn=None, route=MAS_ROUTE):
+        async def run():
+            grant = GitGrant("github-rowan", ai="t", spawn=spawn, route=parse_route(route) if route else None)
+            reader = asyncio.StreamReader()
+            reader.feed_data(asked + b"\n")
+            reader.feed_eof()
+            writer = self.Writer()
+            with mock.patch.object(sys, "stderr", io.StringIO()):
+                await grant._serve("git-upload-pack", reader, writer)
+            return writer
+        return asyncio.run(run())
+
+    @staticmethod
+    def packet(text):
+        body = text.encode() + b"\n"
+        return b"%04x" % (len(body) + 4) + body
+
+    def test_a_refused_name_is_one_git_error_packet_then_the_end(self):
+        def spawn(argv):
+            raise AssertionError("no ssh for a refused name")
+        for asked, why in ((f"@{MAS}/mas-bandwidth/other".encode(), "Not this AI's home on that git host."),
+                           (b"@git.example.net/o/r", "Unknown git host."), (b"o/../r", "Invalid GitHub repository."),
+                           (b"\xff", "Invalid GitHub repository.")):
+            writer = self.serve(asked, spawn)
+            self.assertEqual(writer.data, self.packet("ERR nexus: refused: " + why), asked)
+            self.assertTrue(writer.closed)
+
+    def test_an_ssh_that_ends_before_any_answer_is_one_git_error_packet(self):
+        class Out:
+            async def read(self, n):
+                return b""
+
+        class Ssh:
+            returncode = None
+
+            def __init__(self):
+                self.stdin, self.stdout = mock.Mock(drain=mock.AsyncMock()), Out()
+
+            async def wait(self):
+                self.returncode = 255
+                return 255
+
+        async def spawn(argv):
+            return Ssh()
+        writer = self.serve(f"@{MAS}/mas-bandwidth/rowan".encode(), spawn)
+        self.assertEqual(writer.data, self.packet("ERR nexus: the git host's ssh ended with exit 255 before any answer"))
+        self.assertTrue(writer.closed)
+
+    def test_an_ssh_that_answered_is_passed_through_untouched(self):
+        class Out:
+            chunks = [b"0000"]
+
+            async def read(self, n):
+                return self.chunks.pop(0) if self.chunks else b""
+
+        class Ssh:
+            returncode = None
+
+            def __init__(self):
+                self.stdin, self.stdout = mock.Mock(drain=mock.AsyncMock()), Out()
+
+            async def wait(self):
+                self.returncode = 128
+                return 128
+
+        async def spawn(argv):
+            return Ssh()
+        writer = self.serve(f"@{MAS}/mas-bandwidth/rowan".encode(), spawn)
+        self.assertEqual(writer.data, b"0000")
 
 
 class Broker(unittest.TestCase):
@@ -1197,15 +1288,27 @@ class GrantFunctional(unittest.TestCase):
                     _, err = await asyncio.wait_for(proc.communicate(), 30)
                     self.assertEqual(proc.returncode, 0, err)
                     # A host the driver was given no route for, named on the grant's socket as the rewrite would name
-                    # it: the driver closes the connection before any ssh, whatever it names.
+                    # it, or another repository on the routed host: the driver answers one Git error packet and closes
+                    # the connection before any ssh, whatever it names.
                     before = len(seen)
-                    for asked in ("@git.example.net/mas-bandwidth/rowan.git", "@github.com/o/r.git"):
+                    for asked, why in (("@git.example.net/mas-bandwidth/rowan.git", "Unknown git host."),
+                                       ("@github.com/o/r.git", "Unknown git host."),
+                                       (f"@{MAS}/mas-bandwidth/other.git", "Not this AI's home on that git host.")):
                         reader, writer = await asyncio.open_unix_connection(str(grant.sockets[0]))
                         writer.write(asked.encode() + b"\n0000")
                         await writer.drain()
-                        self.assertEqual(await asyncio.wait_for(reader.read(), 10), b"")
+                        self.assertEqual(await asyncio.wait_for(reader.read(), 10),
+                                         git_error("refused: " + why))
                         writer.close()
                     self.assertEqual(len(seen), before)
+                    # The AI's own git, refused the same way through git-connect, ends with the host's error and does
+                    # not wait (Johnny, 2026-12-10): before the error packet it waited for ever on nc.
+                    proc = await asyncio.create_subprocess_exec(*git, "fetch", "-q",
+                                                                f"git@{MAS}:mas-bandwidth/other.git", "main", env=env,
+                                                                stderr=asyncio.subprocess.PIPE)
+                    _, err = await asyncio.wait_for(proc.communicate(), 30)
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn(b"remote error: nexus: refused: Not this AI's home on that git host.", err)
             return mas_calls, logged.getvalue()
 
         mas_calls, logged = asyncio.run(run())
@@ -1222,6 +1325,7 @@ class GrantFunctional(unittest.TestCase):
         self.assertIn(f"target={MAS}/mas-bandwidth/rowan command=git-receive-pack result=exit 0", logged)
         self.assertIn("target=github.com/o/r command=git-receive-pack result=exit 0", logged)
         self.assertIn("target=?/? command=git-upload-pack result=refused", logged)
+        self.assertEqual(logged.count("target=?/? command=git-upload-pack result=refused"), 4)
         self.assertNotIn("git.example.net", logged)
 
     @unittest.skipUnless(shutil.which("git") and Path("/usr/bin/nc").exists(), "requires git and /usr/bin/nc")

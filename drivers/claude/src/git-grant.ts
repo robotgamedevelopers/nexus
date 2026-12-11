@@ -2,7 +2,9 @@
 // the one host of the server's closed list of git hosts the launcher gave it a route to (docs/policy.md "Git hosts").
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import type { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
+import type { Duplex, Readable, Writable } from 'node:stream';
 
 const remotePattern = /^git@([a-z0-9][a-z0-9.-]*):([a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.git)$/u;
 
@@ -86,6 +88,41 @@ export function gitHostGrant(route: GitRoute, env: Record<string, string>) {
     return serveGit(service => gitRouteSshArgs(route, service), gitRouteSources(route), env, false);
 }
 
+/** One Git error packet, "ERR nexus: <why>": the first thing git reads from a host, and on it git says "remote error"
+ * and ends. The helper's nc passes nothing back when the driver only ends the socket, and git waits for the host's
+ * first line for ever (Johnny, 2026-12-10, on #1338). `why` is the driver's own words. */
+export function gitError(why: string): Buffer {
+    const body = Buffer.from('ERR nexus: ' + why + '\n');
+    return Buffer.concat([Buffer.from((body.length + 4).toString(16).padStart(4, '0')), body]);
+}
+
+/** What pipeGit needs of the ssh it was given: ChildProcessWithoutNullStreams, or a test's fake. */
+export interface GitChild extends EventEmitter { stdin: Writable; stdout: Readable; kill(): boolean }
+
+/** One connection of the grant: the AI's git to ssh and back. An ssh that ends, or cannot start, before it said
+ * anything ends the AI's git with one Git error packet (gitError) rather than a closed socket git would wait on. */
+export function pipeGit(socket: Duplex, child: GitChild): void {
+    let answered = false;
+    let ended = false;
+    const end = (why: string) => {
+        if (ended) return;
+        ended = true;
+        if (answered || socket.destroyed) socket.end();
+        else socket.end(gitError(why));
+    };
+    child.stdin.on('error', () => socket.destroy());
+    socket.on('error', () => child.kill());
+    child.on('error', () => { end('the git host\'s ssh could not start'); });
+    socket.on('close', () => child.kill());
+    socket.pipe(child.stdin);
+    child.stdout.on('data', () => { answered = true; });
+    child.stdout.pipe(socket, {end: false});
+    child.on('close', (code: number | null, signal: string | null) => {
+        end('the git host\'s ssh ended with ' + (code === null ? 'signal ' + String(signal) : 'exit ' + String(code)) +
+            ' before any answer');
+    });
+}
+
 function serveGit(sshArgs: (service: string) => string[], sources: string[], env: Record<string, string>, project: boolean) {
     const directory = mkdtempSync(kSocketRoot + '/nexus-git-');
     const sockets: string[] = [];
@@ -93,13 +130,7 @@ function serveGit(sshArgs: (service: string) => string[], sources: string[], env
         const path = directory + '/' + service;
         sockets.push(path);
         const listener = createServer({allowHalfOpen: true}, socket => {
-            const child = spawn('/usr/bin/ssh', sshArgs(service), {stdio: ['pipe', 'pipe', 'inherit']});
-            child.stdin.on('error', () => socket.destroy());
-            socket.on('error', () => child.kill());
-            child.on('error', () => socket.destroy());
-            socket.on('close', () => child.kill());
-            socket.pipe(child.stdin);
-            child.stdout.pipe(socket);
+            pipeGit(socket, spawn('/usr/bin/ssh', sshArgs(service), {stdio: ['pipe', 'pipe', 'inherit']}));
         });
         listener.listen(path);
         listener.unref();

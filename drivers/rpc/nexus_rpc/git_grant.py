@@ -123,6 +123,15 @@ def split_request(line, route=None):
     return route, route.repository
 
 
+def git_error(why):
+    """One Git error packet, "ERR nexus: <why>": the first thing git reads from a host, and on it git says "remote
+    error" and ends. git-connect (printf|cat|nc -U) passes nothing back when the driver only closes the socket, and git
+    waits for the host's first line for ever; with this packet it ends at once, and the helper with it (Johnny,
+    2026-12-10, on #1338). `why` is the driver's own words, never what the walled side sent."""
+    body = ("ERR nexus: " + why + "\n").encode()
+    return b"%04x" % (len(body) + 4) + body
+
+
 def ssh_argv(alias, repository, service, route=None):
     """The ssh the driver runs for one connection: only github.com, or with `route` only that host, on the port, as the
     user and against the pinned key name the server's list gives; only one of Git's two services."""
@@ -342,12 +351,18 @@ class GitGrant:
         repository = "?"
         host = "github.com"
         result = "refused"
+        why = None          # what ended the connection before ssh said anything: told to the AI's git (git_error)
+        answered = False    # ssh wrote at least one byte to the AI's git
         try:
             line = await reader.readuntil(b"\n")
             asked = line.decode(errors="replace").strip()[:512]
             if asked.startswith("@"):
                 host = "?"      # a host the walled side named: logged by name only once it is the route's
-            route, repository = split_request(asked, self.route)
+            try:
+                route, repository = split_request(asked, self.route)
+            except ValueError as error:
+                why = f"refused: {error}"
+                raise
             if route is not None:
                 host = route.host
             proc = await self._spawn(ssh_argv(self.alias, repository, service, route))
@@ -360,7 +375,9 @@ class GitGrant:
                 proc.stdin.close()
 
             async def outbound():
+                nonlocal answered
                 while chunk := await proc.stdout.read(65536):
+                    answered = True
                     writer.write(chunk)
                     await writer.drain()
 
@@ -370,8 +387,10 @@ class GitGrant:
             await asyncio.gather(up, return_exceptions=True)
             await proc.wait()
             result = f"exit {proc.returncode}"
+            if not answered:
+                why = f"the git host's ssh ended with {result} before any answer"
         except (OSError, ConnectionError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
-            pass
+            why = why or "the connection to the git host failed"
         finally:
             if proc and proc.returncode is None:
                 try:
@@ -380,6 +399,11 @@ class GitGrant:
                     pass
                 await proc.wait()
             self._procs.discard(proc)
+            if why and not answered:
+                try:
+                    writer.write(git_error(why))
+                except (OSError, ConnectionError):
+                    pass
             writer.close()
             log(self.ai, "git", f"{host}/{repository}", service, result)
 

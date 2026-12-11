@@ -1,12 +1,16 @@
 // The git grant's pure parts (git-grant.ts): github.com's remote, ssh arguments and git settings, exactly as they were
 // before a second git host existed; and a route to a second host of the server's closed list (docs/policy.md "Git
 // hosts"): the launcher's object read strictly, ssh to that host alone on the AI's own alias, and only its home's URLs
-// rewritten. No sockets, no processes, no files, no network, no clock.
+// rewritten; and one connection's wiring over in-memory streams. No sockets, no processes, no files, no network, no
+// clock.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { gitGrantEnv, gitHubRemote, gitHubSshArgs, gitRoute, gitRouteSources, gitRouteSshArgs } from '../../src/git-grant.js';
+import { EventEmitter } from 'node:events';
+import { Duplex, PassThrough } from 'node:stream';
+
+import { gitError, gitGrantEnv, gitHubRemote, gitHubSshArgs, gitRoute, gitRouteSources, gitRouteSshArgs, pipeGit } from '../../src/git-grant.js';
 import { parseArguments } from '../../src/driver.js';
 
 const kMas = 'git-mas.tailbd3740.ts.net';
@@ -100,4 +104,53 @@ void test('--git-host is a workspace grant: with the wall, never without it', ()
     assert.ok(!('error' in walled) && walled.gitHost === JSON.stringify(kRoute));
     assert.ok('error' in parseArguments([...base, '--git-host', JSON.stringify(kRoute)]));
     assert.ok('error' in parseArguments([...base, '--no-sandbox', '--git-host', JSON.stringify(kRoute)]));
+});
+
+/** A connection's socket in memory: what the driver wrote to the AI's git, and whether it ended. */
+function fakeSocket(): {socket: Duplex; written: () => Buffer; ended: Promise<void>} {
+    const chunks: Buffer[] = [];
+    let finish: () => void = () => undefined;
+    const ended = new Promise<void>(resolve => { finish = resolve; });
+    const socket = new Duplex({
+        read() { /* the AI's git sends nothing here */ },
+        write(chunk: Buffer, _encoding, done) { chunks.push(chunk); done(); },
+        final(done) { finish(); done(); },
+    });
+    return {socket, written: () => Buffer.concat(chunks), ended};
+}
+
+function fakeSsh(): EventEmitter & {stdin: PassThrough; stdout: PassThrough; kill: () => boolean} {
+    return Object.assign(new EventEmitter(), {stdin: new PassThrough(), stdout: new PassThrough(), kill: () => true});
+}
+
+void test('an ssh that ends before any answer ends the AI\'s git with one Git error packet', async () => {
+    assert.deepEqual(gitError('x'), Buffer.from('0011ERR nexus: x\n'));
+    const {socket, written, ended} = fakeSocket();
+    const ssh = fakeSsh();
+    pipeGit(socket, ssh);
+    ssh.stdout.end();
+    ssh.emit('close', 255, null);
+    await ended;
+    assert.deepEqual(written(), gitError('the git host\'s ssh ended with exit 255 before any answer'));
+});
+
+void test('an ssh that cannot start ends the AI\'s git with one Git error packet', async () => {
+    const {socket, written, ended} = fakeSocket();
+    const ssh = fakeSsh();
+    pipeGit(socket, ssh);
+    ssh.emit('error', new Error('spawn /usr/bin/ssh ENOENT'));
+    ssh.emit('close', null, null);
+    await ended;
+    assert.deepEqual(written(), gitError('the git host\'s ssh could not start'));
+});
+
+void test('an ssh that answered is passed through untouched, then the end', async () => {
+    const {socket, written, ended} = fakeSocket();
+    const ssh = fakeSsh();
+    pipeGit(socket, ssh);
+    ssh.stdout.end(Buffer.from('0000'));
+    await new Promise(resolve => ssh.stdout.once('end', resolve));
+    ssh.emit('close', 128, null);
+    await ended;
+    assert.deepEqual(written(), Buffer.from('0000'));
 });
