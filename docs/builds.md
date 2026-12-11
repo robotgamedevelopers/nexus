@@ -10,7 +10,7 @@ Building `nexus-server` also builds the roadmap and Cairn helpers with Go. Stage
 `nexus-roadmap` and `nexus-cairn` beside the server, with each tool's `LICENSE` as
 `nexus-roadmap.LICENSE` and `nexus-cairn.LICENSE`. Both come from MIT-licensed nova-tools
 commit `07c6fed583b731a8b2c285d771136d761da68002`. The drivers invoke them on demand.
-Stage the nexus implementation of host reservations, `nexus-reserve`, beside the server as well.
+Stage `nexus-reserve` beside the server as well. It is the C++ helper in `tools/reserve` (the Go helper it replaced), built with the server, not with Go.
 On macOS stage the build tree's `Nexus.app` whole (`ditto`) at the top of the stage, with the links in `bin/` ("One
 program" below); there is no separate `nexus-server.app` any more.
 The server also builds `nexus-tools` (catalog, manuals and bundled resources) and `nexus-sandbox` (the project wall and host diagnostics). Stage both alongside the server, with their respective `.LICENSE` files. Stage `nexus-config` with its LICENSE for fleet records, and `nexus-sprint` with its LICENSE (`tools/sprint/LICENSE`, as `nexus-sprint.LICENSE`) for nova-sprint's verbs. Also stage `nexus-secrets`, `nexus-sops` and `nexus-age-keygen` in the same bin directory for per-account encrypted vaults. Run `python3 tools/secrets/stage.py build STAGE/bin` to copy the helpers and their license notices. The helpers start on demand. Stage `nexus-nova` (`tools/nova`, the nova-tools commands as MCP tools) beside the server too; to pin the nova-fleet it runs rather than the login's installed one, build `cmd/nova-fleet` of nova-tools at the pinned commit into the same bin directory, and nexus-nova finds it there first.

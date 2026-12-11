@@ -537,10 +537,8 @@ if(TARGET nexus_cairn_tool)
 endif()
 
 if(TARGET nexus_reserve_tool)
-    nexus_go_tests_compiled(reserve ${PROJECT_SOURCE_DIR}/tools/reserve)
-    add_test(NAME driver_reserve COMMAND ${NEXUS_GO} test ./...)
-    set_tests_properties(driver_reserve PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tools/reserve
-        LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
+    add_test(NAME driver_reserve COMMAND ${CMAKE_BINARY_DIR}/reserve-fold/reserve_test)
+    set_tests_properties(driver_reserve PROPERTIES LABELS unit TIMEOUT 60)
 endif()
 
 if(TARGET nexus_sprint_tool)

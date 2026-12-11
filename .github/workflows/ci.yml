@@ -222,7 +222,10 @@ jobs:
           runtime=$(mktemp -d "$RUNNER_TEMP/nexus-rpc.XXXXXX")
           trap 'rm -rf "$runtime"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap cairn reserve; do
+          cmake -S tools/reserve -B "$runtime/reserve-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$runtime/reserve-build" --target nexus-reserve
+          cp "$runtime/reserve-build/nexus-reserve" "$runtime/nexus-reserve"
+          for helper in roadmap cairn; do
             (cd "tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/nexus-$helper" .) &
           done
           python3 -m venv "$runtime/venv"
@@ -291,9 +294,12 @@ jobs:
       - name: The sandbox's functional tests
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
-      - name: nexus_reserve run through the packaged wall
+      - name: nexus-reserve C++ unit tests
         if: ${{ !cancelled() }}
-        run: bash .github/go-tests.sh tools/reserve -tags functional .
+        run: |
+          cmake -S tools/reserve -B "$RUNNER_TEMP/reserve-unit" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/reserve-unit" --target reserve_test
+          ctest --test-dir "$RUNNER_TEMP/reserve-unit" --output-on-failure
 
   # The sandbox's macOS wall (sandbox-exec), on a fleet Mac: its functional tests there, as go-functional runs the Linux
   # wall's. A test for one system is in that system's file (functional_darwin_test.go, functional_linux_test.go), never
@@ -307,9 +313,12 @@ jobs:
           persist-credentials: false
       - name: The sandbox's functional tests
         run: bash .github/go-tests.sh tools/sandbox -tags functional ./...
-      - name: nexus_reserve run through the packaged wall
+      - name: nexus-reserve C++ unit tests
         if: ${{ !cancelled() }}
-        run: bash .github/go-tests.sh tools/reserve -tags functional .
+        run: |
+          cmake -S tools/reserve -B "$RUNNER_TEMP/reserve-unit" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/reserve-unit" --target reserve_test
+          ctest --test-dir "$RUNNER_TEMP/reserve-unit" --output-on-failure
 
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run
@@ -354,7 +363,10 @@ jobs:
           helpers=$(mktemp -d "$RUNNER_TEMP/nexus-helpers.XXXXXX")
           trap 'rm -rf "$helpers"' EXIT
           go=$(command -v go || echo "$HOME/sdk/bin/go")
-          for helper in roadmap reserve; do
+          cmake -S ../../tools/reserve -B "$helpers/reserve-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$helpers/reserve-build" --target nexus-reserve
+          cp "$helpers/reserve-build/nexus-reserve" "$helpers/nexus-reserve"
+          for helper in roadmap; do
             (cd "../../tools/$helper" && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$helpers/nexus-$helper" .)
           done
           export NEXUS_TEST_ROADMAP="$helpers/nexus-roadmap" NEXUS_TEST_RESERVE="$helpers/nexus-reserve"

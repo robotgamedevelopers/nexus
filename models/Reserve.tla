@@ -1,5 +1,5 @@
 ---------------------------- MODULE Reserve ----------------------------
-(* nexus_reserve's ledger (tools/reserve/main.go transition): one Nexus host's slots, held by sessions.
+(* nexus_reserve's ledger (tools/reserve/reserve.cpp transition): one Nexus host's slots, held by sessions.
 
    A session holds at most one lease. A lease takes Take slots (the request's `slots`, 1 unless given, never more
    than the host's capacity), or with exclusive every slot. A lease ends by release or expiry. Every answer says how
