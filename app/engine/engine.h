@@ -35,6 +35,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nexus::app::engine {
@@ -61,6 +62,9 @@ struct EngineConfig {
     std::uint32_t viewport_h = 720;
     // Optional deterministic clock for tests; nullptr uses real wall-clock bus::SystemClock.
     bus::Clock* clock_override = nullptr;
+    // (actor, grant) pairs written into A2 kind "engine_grant" after the store opens.
+    // Empty: no grants. Nothing is implied for any seat name.
+    std::vector<std::pair<std::string, std::string>> initial_grants;
     float scale = 1.0f;
     // This window's sync client_id: unique per window, so two windows on one server never share
     // a command-dedup lineage. Empty: WindowSync makes one unique to this window instance.
@@ -172,6 +176,13 @@ public:
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
     // structured Engine/Game commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+
+    // Fail-closed capability grants in A2 Store kind "engine_grant" (key "actor:grant").
+    // An empty actor, an empty grant, or a missing row is a deny. A stored "admin" grant
+    // covers any other grant for that same actor. No seat name is special.
+    [[nodiscard]] core::platform::Status grant_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] core::platform::Status revoke_capability(const std::string& actor, const std::string& grant);
+    [[nodiscard]] bool has_grant(const std::string& actor, const std::string& grant) const;
 
     // First configured admin seat. Empty when no roster was loaded or none is an admin.
     [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_admin_; }

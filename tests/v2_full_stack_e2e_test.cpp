@@ -154,6 +154,20 @@ std::string l6_rpc(SpawnedEnginePeer& peer, std::uint64_t chan_id, const std::st
 }
 
 
+void seed_engine_grant(const std::string& state_dir, const std::string& actor, const std::string& grant) {
+    namespace fs = std::filesystem;
+    fs::create_directories(state_dir + "/store");
+    auto gfs = nexus::app::store::make_os_fs();
+    std::unique_ptr<nexus::app::store::Store> gstore;
+    nexus::app::store::OpenOptions gopts;
+    gopts.create_if_missing = true;
+    E2E_CHECK(nexus::app::store::Store::open(*gfs, state_dir + "/store", gopts, gstore).is_ok());
+    const std::string key = actor + ":" + grant;
+    E2E_CHECK(gstore->transact([&](nexus::app::store::Transaction& tx) {
+        return tx.put("engine_grant", key, nexus::app::store::Bytes{'1'});
+    }).is_ok());
+}
+
 void write_pat_roster(const std::string& state_dir) {
     namespace fs = std::filesystem;
     fs::create_directories(state_dir + "/nexus-config");
@@ -216,6 +230,8 @@ void run_whole_stack_3tier_e2e(
     // Spawn supervised `nexus-engine` (loading `application.dylib` / `application.so`) over L6 IPC,
     // lending a real descriptor across L6 SCM_RIGHTS!
     write_pat_roster(base_dir + "/engine-state");
+    // api_write below names actor rowan; the grant is the actor the script checks, not a built-in seat.
+    seed_engine_grant(base_dir + "/engine-state", "rowan", "registry.machine.add");
     SpawnedEnginePeer eng1 = spawn_supervised_engine(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
 
@@ -497,6 +513,8 @@ void run_whole_stack_3tier_e2e(
     // -------------------------------------------------------------------------
     const std::string ssp_state = base_dir + "/ssp-server-state";
     write_pat_roster(ssp_state);
+    // SSP client api_write uses the roster admin (pat-ai-1) as the actor.
+    seed_engine_grant(ssp_state, "pat-ai-1", "registry.machine.add");
     const std::string ready_file = base_dir + "/ssp.ready";
     cp::Process ssp_srv;
     {

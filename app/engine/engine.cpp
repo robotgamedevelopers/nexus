@@ -932,6 +932,9 @@ Status UnifiedServerEngine::open(bool is_restart_recovery) {
     if (!st_open.is_ok()) {
         return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
     }
+    for (const auto& [actor, grant] : cfg_.initial_grants) {
+        if (Status gs = grant_capability(actor, grant); !gs.ok()) return gs;
+    }
     if (loaded.files_present) {
         const store::Status roster_put = store_->transact([&](store::Transaction& tx) -> store::Status {
             if (auto ps = tx.put("roster", "owner", str_to_bytes(roster_owner_)); !ps.is_ok()) return ps;
@@ -1421,6 +1424,41 @@ void UnifiedServerEngine::pump_sync() {
     }
 }
 
+Status UnifiedServerEngine::grant_capability(const std::string& actor, const std::string& grant) {
+    if (!store_) return Status{Code::closed, 0, "grant_capability: store not open"};
+    if (actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return Status{Code::invalid, 0, "grant_capability: invalid actor or grant"};
+    }
+    const store::Status st = store_->transact([&](store::Transaction& tx) {
+        return tx.put("engine_grant", actor + ":" + grant, str_to_bytes("1"));
+    });
+    if (!st.is_ok()) return Status{Code::os, 0, "grant_capability: " + st.message()};
+    return Status{};
+}
+
+Status UnifiedServerEngine::revoke_capability(const std::string& actor, const std::string& grant) {
+    if (!store_) return Status{Code::closed, 0, "revoke_capability: store not open"};
+    if (actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return Status{Code::invalid, 0, "revoke_capability: invalid actor or grant"};
+    }
+    const store::Status st = store_->transact([&](store::Transaction& tx) {
+        return tx.erase("engine_grant", actor + ":" + grant);
+    });
+    if (!st.is_ok() && st.code() != store::Status::Code::NotFound) {
+        return Status{Code::os, 0, "revoke_capability: " + st.message()};
+    }
+    return Status{};
+}
+
+bool UnifiedServerEngine::has_grant(const std::string& actor, const std::string& grant) const {
+    if (!store_ || actor.empty() || grant.empty() || actor.find(':') != std::string::npos) {
+        return false;
+    }
+    if (store_->get("engine_grant", actor + ":" + grant).has_value()) return true;
+    if (grant != "admin" && store_->get("engine_grant", actor + ":admin").has_value()) return true;
+    return false;
+}
+
 bool UnifiedServerEngine::dispatch_starlark_capability(
     const std::string& cap,
     const std::string& args_json,
@@ -1669,7 +1707,17 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
 
     if (cap == "host_has_grant") {
         handled = true;
-        out_json = rpc_caller_.empty() ? "false" : "true";
+        // No transport caller is a deny. The named actor is allowed only with a matching
+        // A2 Store grant (or a stored admin grant). Seat names are not hard-coded.
+        if (rpc_caller_.empty()) {
+            out_json = "false";
+            return true;
+        }
+        const std::string actor =
+            (obj.count("actor") && obj.at("actor").as_string()) ? *obj.at("actor").as_string() : "";
+        const std::string grant =
+            (obj.count("grant") && obj.at("grant").as_string()) ? *obj.at("grant").as_string() : "";
+        out_json = has_grant(actor, grant) ? "true" : "false";
         return true;
     }
 
