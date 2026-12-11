@@ -100,60 +100,67 @@ arguments). Both are
 `Drivers::restartAI`, and reach only that AI: every live session of it, never another AI's. `/restart window`
 restarts the window itself.
 
-It always restarts, and it takes priority (the owner, 2026-12-11: "Restart should restart. It takes priority.", "If in
-doubt, just restart.", "Just. Restart."): there is no refusal and no question. It ends what runs and starts the driver
-again, resuming the same harness session (`--resume`) on the files as they are now, and answers in the session, in one
-line, what it did:
+It always restarts, it takes priority, and it means what it says (the owner, 2026-12-11: "Restart should restart. It
+takes priority.", "Just. Restart.", "both should clear everything", "It's fair to say you should probably implicitly
+/stop before you restart.", "These are intentionally destructive commands. They mean what they say."): there is no
+refusal, no question and no soft mode. It is the person's stop first, the very same code (`Hub::blankSlate`, and
+`Supervisor::blankStep` in each session), then a fresh driver, resuming the same harness session (`--resume`) on the
+files as they are now. It answers in the session, in one line, what it did.
 
-- **idle**: the driver is ended quietly (never a failed start, nothing in the transcript) and started again at once,
-  with nothing to send: no turn opens and nothing is spent.
+**What the stop clears, the restart clears**: every turn of the AI is stopped at the harness, its child agents and
+background programs with it; the prompts queued and the prompts sent to the server and not yet read are dropped; the
+person's words written into a turn and never taken in are dropped; the AI's own wakes and timers are cancelled, and a
+wake its harness held; its ledger declarations are dropped; the harness's own tasks and timers end with its process.
+Another AI's message is held as the stop holds it, never lost (`sync::keptByStop`). The window's own are untouched: a
+bubble held in the tab (typed, not sent) and every draft stay, as AGENTS.md's locked rules keep them (only the
+person's send or Command-Delete takes a held bubble).
+
+**After it**: the person's own `/restart` ends a stop, as their prompt does, so the AI is ready for their next
+prompt, at rest with nothing queued; another AI's message the stop held then goes to the fresh driver, as it would
+after the person's prompt. `nexus-server restart-ai` (an admin AI's or a shell's) of an AI the person had stopped
+clears and restarts the same way, and leaves it stopped: grey, nothing released until the person's prompt ("stay
+stopped."); of one not stopped, it leaves it ready too.
+
+- **idle**: the driver is ended and started again at once, with nothing to send: no turn opens and nothing is spent.
 - **idle with no driver yet** (since the server started or a swap): a supervisor is made for the session and the
   driver starts.
 - **mid-turn**: the turn is stopped as `/stop` stops it, and once its done comes the driver is ended and started
-  again. A driver that does not end the turn by the stop's deadline is ended for the restart, never shown as a crash:
-  the turn is cut with the restart named, its text kept, and the person's words written into it and never taken in
-  wait for the new driver. **Child agents, background programs** and the harness's own tasks and
-  timers end with the driver.
-- **queued work is kept**: unlike `/stop`, a restart is no blank slate. Prompts waiting for the driver, the person's
-  words written into the stopped turn and not taken in, the queue, other AIs' messages and the AI's own wakes all stay,
-  and go to the new driver once it is up.
-- **stopped**: the driver is started again too, fresh on the files, and the AI stays stopped: no turn opens, and
-  nothing queued, no message and no timer is released until the person's next prompt.
+  again. A driver that does not end the turn by the stop's deadline, or exits first, is ended for the restart, never
+  shown as a crash and owed no recovery: the turn is cut with the restart named, its text kept.
 - **down, or held**: failed starts held back, a failed driver, a turn that ended in an error, a hold for a sign-in or a
   missing login: every hold on starting lifts and the driver starts. A start that then fails (a login still missing,
   say) fails as any start does, and says so. Only the person's own `/restart` lifts a hold for a sign-in: nothing but
-  the person brings a sign-in card (rough edge re-8ef092a8). `nexus-server restart-ai`, an admin AI's or a shell's,
-  keeps that hold: what runs still ends, and the line says the start failed because only the person's sign-in mends it
-  (`AdminNeverPastSignIn`, its exemption for the person's restart alone).
+  the person brings a sign-in card (rough edge re-8ef092a8). `nexus-server restart-ai` keeps that hold: what runs
+  still ends, and the line says the start failed because only the person's sign-in mends it (`AdminNeverPastSignIn`,
+  its exemption for the person's restart alone).
 - **out of credits** with a reset ahead: the driver starts, and the credits' hold stays on everything outbound: the new
-  driver is sent nothing before the reset, the server's "Please continue" among it (`OutOfCredits.tla`
-  `RestartAIWith`, witness `WCreditsRestartSends`). A wake its harness held through the hold is kept for it. The
+  driver is sent nothing before the reset (`OutOfCredits.tla` `RestartAIWith`, witness `WCreditsRestartSends`). The
   person's own prompt lifts the hold, as ever.
 - **a model-limit choice pending**: the driver starts, and what waits for the choice stays held until the person
-  chooses (`WaitingSound` reads an idle driver with prompts held this way as sound).
+  chooses.
 - **no driver can start**: the AI is not in ais.json, the drivers file gives it no driver, its place is on another
   machine (nexus has no path to start a driver on that machine from here), or the server is stopping. What runs still
   ends, and the line says the start failed, with the cause. This is a failed start, never a refusal.
 
 A restart is carried out once its answer is in the session, at each session's next serve, whatever runs then, so one
-accepted always happens; its driver line is read again from the drivers file first. A start it owes that can no longer
-be given once the old driver has gone (the AI taken out of ais.json, its place moved, the driver that ended said it has
-no login) is dropped and said in the session as a failed start, never left waiting. If the server stops mid-restart,
-the next server sends no "Please continue" for the turn the restart stopped, nor for child agents the restart was
-ending. A driver that exits while the restart stops its turn is ended for the restart too: no crash shown, no recovery
-owed, the person's words written into the turn given back (`RestartExitNoCrash`, witness `WSupRestartExitCrash`). The log says who
-asked; `who <name>`'s last driver end says `ended by the person's restart`. A swap waits while a restart's stop or
-start is owed (`Drivers::swappable`).
+accepted always happens; its driver line is read again from the drivers file first, and the answer reads the files as
+they are now. A start it owes that can no longer be given once the old driver has gone (the AI taken out of ais.json,
+its place moved, the driver that ended said it has no login) is dropped and said in the session as a failed start,
+never left waiting. If the server stops mid-restart, the next server sends no "Please continue" for the turn the
+restart stopped, nor for child agents the restart was ending. The log says who asked; `who <name>`'s last driver end
+says `ended by the person's restart`. A swap waits while a restart's stop or start is owed (`Drivers::swappable`).
 
-The model is `models/Supervisor.tla` (`PersonRestart`, `CanStart`, `EndsWhatRuns`, `rl`, `re`, `rf`;
-`RestartKeepsPrompts`, `RestartStartsUnlessItCannot`, `RestartOwedOnlyByStart`, `RestartRelaunches`), checked on
-`MCSupervisorRestartAI.cfg` (with fairness) and `MCSupervisorRestartAILimits.cfg` (among usage and model limits), both
-nightly, with the reversed witnesses `WSupRestartLosesPrompt` (a restart that drops what waits) and
-`WSupRestartNeverStarts` (the owed driver is never started), and bound to the code by the supervisor's trace walk with
-`--restarts` (`restart-ai` steps, in every state). That a stopped AI stays stopped is `models/StopGrey.tla`'s
-(`Restart`, `RestartStaysStopped`, `RestartKeepsWork`; `StopGreyRestart.cfg` and `StopGreyRestartLive.cfg`, nightly),
-with the witnesses `WStopGreyRestartWakes` (a restart that ends the person's stop) and `WStopGreyRestartDropsQueue` (a
-restart that drops the queue).
+The model is `models/Supervisor.tla` (`PersonRestart`, `BlankStop`, `RelaunchedBy`, `CanStart`, `rl`, `re`, `rf`, `rp`;
+`RestartLeavesBlankSlate`, `RestartStartsUnlessItCannot`, `RestartOwedOnlyByStart`, `RestartRelaunches`,
+`RestartExitNoCrash`), checked on `MCSupervisorRestartAI.cfg` (with fairness), `MCSupervisorRestartAILimits.cfg` and
+`MCSupervisorRestartAILimitsLive.cfg` (among usage and model limits), nightly, with the reversed witnesses
+`WSupRestartKeepsQueue` (a restart that keeps a queued prompt), `WSupRestartNeverStarts` (the owed driver is never
+started) and `WSupRestartExitCrash` (an exit during the restart's stop shown as a crash), and bound to the code by the
+supervisor's trace walk with `--restarts` (`restart-ai` steps, the person's or an admin's, in every state). The stop's
+mark and the blank slate across the AI's sessions are `models/StopGrey.tla`'s (`RestartBy`, `RestartLeavesBlankSlate`,
+`RestartAiKeepsTheStop`, `PersonsRestartIsReady`; `StopGreyRestart.cfg` and `StopGreyRestartLive.cfg`, nightly), with
+the witnesses `WStopGreyRestartKeepsQueue` (a restart that keeps the queue) and `WStopGreyAdminRestartReleases`
+(`restart-ai` ending the person's stop).
 
 ## Why a driver is down, and starting it again
 

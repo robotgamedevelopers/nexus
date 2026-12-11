@@ -2515,12 +2515,23 @@ void blankSlateBy(std::string_view text, const char* dir, bool restart = false) 
     CHECK(has(g.toDriver("ada"), blank::stopLine(turn)));
     g.ids["ada"] = second;
     CHECK(count(g.toDriver("ada"), "\"kind\":\"stop\"") == 1);
-    g.says("ada", driver::ChildAgents{0});
+    // Its agent ends with its driver: a restart has ended that driver already and started a fresh one, which says
+    // nothing before its hello.
+    if (!restart) g.says("ada", driver::ChildAgents{0});
     g.ids["ada"] = first;
     blank::stoppedDone(g, "ada", turn);
     // What outlived the stopped turn is stopped too, as a stop with no turn open stops it.
     CHECK(count(g.toDriver("ada"), blank::stopLine(turn)) == 2);
     g.says("ada", driver::ChildAgents{0});
+    // The restart's fresh drivers say hello (each session's: the stopped one's after its done, the one at rest's at once).
+    if (restart) {
+        for (const sync::SessionId id : {first, second}) {
+            g.ids["ada"] = id;
+            for (int pass = 0; pass < 3; ++pass) g.serve();
+            g.opened("ada");
+        }
+        g.ids["ada"] = first;
+    }
     // The queue is gone, not taken as the next turn; the declaration is dropped; the pip is grey.
     CHECK(g.turnOf("ada") == 0);
     CHECK(!has(g.toDriver("ada"), "queued for later"));
@@ -2911,6 +2922,7 @@ void stopStaysStopped(bool restartAi = false) {
         if (old > 0) CHECK(g.host.procs.contains(old) && !g.host.procs[old].inOpen);
         CHECK(g.drivers->pid(g.ids["ada"]) > 0 && g.drivers->pid(g.ids["ada"]) != old);
         CHECK(g.hub->stopped("ada"));
+        g.opened("ada");    // the fresh driver says hello, and is sent nothing
     }
     CHECK(g.turnOf("ada") == 0);
     // Grey; its own wake, its timer and its declaration are gone (the blank slate).
