@@ -740,6 +740,63 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_commands_single_slash_table() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
+    check_str(rep.ok, "load failed: " + rep.error);
+
+    // 1. Canonical window and server commands resolve to stable op names (C++ switches on op, not spelling)
+    CallOutcome out_logout = host.call("game/views/commands.star", "resolve_slash_command", R"(["/logout"])");
+    check_str(out_logout.ok, "resolve /logout failed: " + out_logout.error);
+    check(out_logout.result_json.find("\"answered\":\"window\"") != std::string::npos &&
+              out_logout.result_json.find("\"op\":\"sign_out\"") != std::string::npos,
+          "/logout must map to window sign_out");
+
+    CallOutcome out_usage = host.call("game/views/commands.star", "resolve_slash_command", R"(["/usage"])");
+    check_str(out_usage.ok, "resolve /usage failed: " + out_usage.error);
+    check(out_usage.result_json.find("\"answered\":\"server\"") != std::string::npos &&
+              out_usage.result_json.find("\"op\":\"show_usage\"") != std::string::npos,
+          "/usage must map to server show_usage");
+
+    CallOutcome out_model = host.call("game/views/commands.star", "resolve_slash_command", R"(["  /MODEL fable high  "])");
+    check_str(out_model.ok, "resolve /MODEL failed: " + out_model.error);
+    check(out_model.result_json.find("\"op\":\"set_model\"") != std::string::npos &&
+              out_model.result_json.find("\"args\":\"fable high\"") != std::string::npos,
+          "/MODEL must normalize case and preserve args");
+
+    // 2. Removed commands return plain redirect (never sent to AI)
+    CallOutcome out_switch = host.call("game/views/commands.star", "resolve_slash_command", R"(["/switch a@b.com"])");
+    check_str(out_switch.ok, "resolve /switch failed: " + out_switch.error);
+    check(out_switch.result_json.find("\"kind\":\"removed\"") != std::string::npos &&
+              out_switch.result_json.find("Use /select <email>.") != std::string::npos,
+          "/switch must redirect to /select");
+
+    // 3. Help sheet omits unlisted commands (/account, /secrets) and unlisted forms (bare /goal)
+    CallOutcome help_out = host.call("game/views/commands.star", "list_help_rows", R"([])");
+    check_str(help_out.ok, "list_help_rows failed: " + help_out.error);
+    check(help_out.result_json.find("\"/model <model> <effort>\"") != std::string::npos &&
+              help_out.result_json.find("\"/logout\"") != std::string::npos &&
+              help_out.result_json.find("\"/account\"") == std::string::npos &&
+              help_out.result_json.find("\"/secrets\"") == std::string::npos &&
+              help_out.result_json.find("\"form\":\"/goal\"") == std::string::npos,
+          "list_help_rows must include listed forms and omit unlisted commands/forms");
+
+    // 4. Config override extends the single table without touching C++
+    CallOutcome ov_out = host.call(
+        "game/views/commands.star", "resolve_slash_command",
+        R"(["/deploy prod", {"/deploy": {"answered": "server", "op": "deploy_build"}}])");
+    check_str(ov_out.ok, "config override failed: " + ov_out.error);
+    check(ov_out.result_json.find("\"op\":\"deploy_build\"") != std::string::npos &&
+              ov_out.result_json.find("\"args\":\"prod\"") != std::string::npos,
+          "config override must resolve custom command op");
+
+    // 5. Workspace routes through the same canonical table
+    CallOutcome ws_out = host.call("game/views/workspace.star", "dispatch_slash_command", R"(["/restart"])");
+    check_str(ws_out.ok, "workspace dispatch_slash_command failed: " + ws_out.error);
+    check(ws_out.result_json.find("\"op\":\"restart_window\"") != std::string::npos,
+          "workspace must dispatch via canonical commands.star table");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +816,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_commands_single_slash_table();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

@@ -632,6 +632,7 @@ std::vector<std::string> ViewsHost::default_module_paths(
     std::vector<std::string> mods = {
         "game/views/ui_dsl.star",
         "game/views/theme.star",
+        "game/views/commands.star",
         "game/views/workspace.star",
         "game/views/fleet_app.star",
         "game/views/mail_app.star",

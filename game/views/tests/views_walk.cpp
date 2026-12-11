@@ -71,6 +71,7 @@ std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool in
     std::vector<std::string> rels = {
         "game/views/ui_dsl.star",
         "game/views/theme.star",
+        "game/views/commands.star",
         "game/views/workspace.star",
         "game/views/fleet_app.star",
         "game/views/mail_app.star",
