@@ -32,6 +32,17 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["include_project_tools"] = s.config.include_project_tools;
     o["native_bus_sender"] = s.config.native_bus_sender;
     o["max_subagents"] = JsonValue(static_cast<std::uint64_t>(clamp_max_subagents(s.config.max_subagents)));
+    auto encode_str_vec = [](const std::vector<std::string>& v) {
+        JsonValue::Array a;
+        for (const auto& item : v) a.emplace_back(item);
+        return JsonValue(std::move(a));
+    };
+    o["read_dirs"] = encode_str_vec(s.config.read_dirs);
+    o["keep_out"] = encode_str_vec(s.config.keep_out);
+    o["deny_write"] = encode_str_vec(s.config.deny_write);
+    if (s.config.net_tcp.has_value()) {
+        o["net_tcp"] = encode_str_vec(*s.config.net_tcp);
+    }
     o["next_turn"] = JsonValue(s.next_turn);
     o["open_turn"] = JsonValue(s.open_turn);
     o["vendor_session_id"] = s.vendor_session_id;
@@ -49,7 +60,10 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
     o["credits_last_woke"] = JsonValue(s.credits.last_woke_reset_at());
+    o["loaded_from_dirty_tree"] = s.loaded_from_dirty_tree;
     o["open_turn_is_peer"] = s.open_turn_is_peer;
+    o["open_turn_is_wake"] = s.open_turn_is_wake;
+    o["turn_errored"] = s.turn_errored;
     o["turn_answered"] = s.turn_answered;
     o["mcp_wait_active"] = s.mcp_wait_active;
     o["mcp_wait_nonce"] = s.mcp_wait_nonce;
@@ -57,6 +71,31 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
     o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
     o["growing_text"] = s.growing_text;
+    o["growing_continuing"] = s.growing_continuing;
+    if (s.meter.has_value()) {
+        JsonValue::Object mo;
+        if (s.meter->context_used.has_value()) mo["context_used"] = JsonValue(*s.meter->context_used);
+        if (s.meter->context_window.has_value()) mo["context_window"] = JsonValue(*s.meter->context_window);
+        if (s.meter->cost_usd.has_value()) mo["cost_usd"] = JsonValue(*s.meter->cost_usd);
+        if (s.meter->tokens.has_value()) {
+            JsonValue::Object tko;
+            tko["input"] = JsonValue(s.meter->tokens->input);
+            tko["output"] = JsonValue(s.meter->tokens->output);
+            if (s.meter->tokens->cached_read.has_value()) tko["cached_read"] = JsonValue(*s.meter->tokens->cached_read);
+            if (s.meter->tokens->cached_write.has_value()) tko["cached_write"] = JsonValue(*s.meter->tokens->cached_write);
+            mo["tokens"] = JsonValue(std::move(tko));
+        }
+        JsonValue::Array qa_m;
+        for (const auto& q : s.meter->quota) {
+            JsonValue::Object qo;
+            qo["minutes"] = JsonValue(static_cast<std::uint64_t>(q.minutes));
+            qo["used_percent"] = JsonValue(q.used_percent);
+            qo["model"] = q.model;
+            qa_m.emplace_back(std::move(qo));
+        }
+        mo["quota"] = JsonValue(std::move(qa_m));
+        o["meter"] = JsonValue(std::move(mo));
+    }
     JsonValue::Array ta;
     for (const auto& ti : s.transcript) {
         JsonValue::Object to;
@@ -138,6 +177,23 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(false);
     out.config.max_subagents = clamp_max_subagents(
         static_cast<unsigned>(doc.get_u64("max_subagents").value_or(kDefaultMaxSubagents)));
+    auto decode_str_vec = [&](std::string_view key, std::vector<std::string>& dst) {
+        if (const JsonValue* arr = doc.get(key); arr && arr->as_array()) {
+            for (const auto& item : *arr->as_array()) {
+                if (const auto* s = item.as_string()) dst.push_back(*s);
+            }
+        }
+    };
+    decode_str_vec("read_dirs", out.config.read_dirs);
+    decode_str_vec("keep_out", out.config.keep_out);
+    decode_str_vec("deny_write", out.config.deny_write);
+    if (const JsonValue* nt = doc.get("net_tcp"); nt && nt->as_array()) {
+        std::vector<std::string> ports;
+        for (const auto& item : *nt->as_array()) {
+            if (const auto* s = item.as_string()) ports.push_back(*s);
+        }
+        out.config.net_tcp = std::move(ports);
+    }
     out.next_turn = next_turn_val;
     out.open_turn = doc.get_u64("open_turn").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
@@ -155,7 +211,10 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
                         doc.get_u64("credits_last_woke").value_or(0));
+    out.loaded_from_dirty_tree = doc.get_bool("loaded_from_dirty_tree").value_or(false);
     out.open_turn_is_peer = doc.get_bool("open_turn_is_peer").value_or(false);
+    out.open_turn_is_wake = doc.get_bool("open_turn_is_wake").value_or(false);
+    out.turn_errored = doc.get_bool("turn_errored").value_or(false);
     out.turn_answered = doc.get_bool("turn_answered").value_or(false);
     out.mcp_wait_active = doc.get_bool("mcp_wait_active").value_or(false);
     out.mcp_wait_nonce = doc.get_str("mcp_wait_nonce").value_or("");
@@ -163,6 +222,32 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.mcp_preempt_count = static_cast<std::uint32_t>(doc.get_u64("mcp_preempt_count").value_or(0));
     out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
     out.growing_text = doc.get_str("growing_text").value_or("");
+    out.growing_continuing = doc.get_bool("growing_continuing").value_or(false);
+    if (const JsonValue* mo = doc.get("meter"); mo && mo->is_object()) {
+        SessionMeter m;
+        m.context_used = mo->get_u64("context_used");
+        m.context_window = mo->get_u64("context_window");
+        m.cost_usd = mo->get_double("cost_usd");
+        if (const JsonValue* tko = mo->get("tokens"); tko && tko->is_object()) {
+            MeterTokens tk;
+            tk.input = tko->get_u64("input").value_or(0);
+            tk.output = tko->get_u64("output").value_or(0);
+            tk.cached_read = tko->get_u64("cached_read");
+            tk.cached_write = tko->get_u64("cached_write");
+            m.tokens = tk;
+        }
+        if (const JsonValue* qa_m = mo->get("quota"); qa_m && qa_m->as_array()) {
+            for (const auto& item : *qa_m->as_array()) {
+                if (!item.is_object()) continue;
+                MeterQuota q;
+                q.minutes = static_cast<unsigned>(item.get_u64("minutes").value_or(0));
+                q.used_percent = item.get_double("used_percent").value_or(0.0);
+                q.model = item.get_str("model").value_or("");
+                m.quota.push_back(std::move(q));
+            }
+        }
+        out.meter = std::move(m);
+    }
     if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
         for (const auto& item : *ta->as_array()) {
             const auto ks = item.get_str("kind").value_or("notice");
