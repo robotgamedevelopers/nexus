@@ -1493,6 +1493,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
     }
 
+    std::vector<int> validated_preserve_fds;
+    for (int pfd : spec.preserve_fds) {
+        if (pfd < 3) {
+            plan.refusals.push_back({"bad_preserve_fd", "preserve_fd must be >= 3: " + std::to_string(pfd)});
+        } else if (std::find(validated_preserve_fds.begin(), validated_preserve_fds.end(), pfd) ==
+                   validated_preserve_fds.end()) {
+            validated_preserve_fds.push_back(pfd);
+        }
+    }
+
     auto match_os_under = [&](const std::string& p, const std::string& r) -> bool {
         if (host.os == TargetOS::macos) {
             return under_path_casefolded(fold_firmlink(p), fold_firmlink(r));
@@ -1946,6 +1956,14 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const std::string& wd : plan.write_dirs) {
             plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
         }
+        plan.linux_plan.keep_fds = plan.dial_fds;
+        for (int pfd : validated_preserve_fds) {
+            if (std::find(plan.linux_plan.keep_fds.begin(), plan.linux_plan.keep_fds.end(), pfd) ==
+                plan.linux_plan.keep_fds.end()) {
+                plan.linux_plan.keep_fds.push_back(pfd);
+            }
+        }
+        std::sort(plan.linux_plan.keep_fds.begin(), plan.linux_plan.keep_fds.end());
         build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
                       !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
     }

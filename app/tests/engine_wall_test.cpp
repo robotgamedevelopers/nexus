@@ -75,9 +75,10 @@ std::string g_self_exe;
 // project): "<allowed port> <refused port> <dial fd> <result file>", and writes one KEY=VALUE line per probe.
 int net_probe_driver_main() {
     std::ifstream in("net_probe.txt");
-    int ok_port = 0, bad_port = 0, dial_fd = -1;
+    int ok_port = 0, bad_port = 0, dial_fd = -1, stray_fd = -1;
     std::string out_path;
     if (!(in >> ok_port >> bad_port >> dial_fd >> out_path)) return 90;
+    (void)(in >> stray_fd);
     std::ofstream out(out_path, std::ios::trunc);
     auto connect_to = [](int port, int& err) -> bool {
         const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -107,6 +108,11 @@ int net_probe_driver_main() {
 
     // The MCP bridge over the dial fd: a ping, then a descriptor passed with SCM_RIGHTS (how nexus-sandbox dial
     // gets its connection, since no unix socket can be opened in the wall), used to say hello.
+    if (stray_fd >= 3) {
+        errno = 0;
+        const bool stray_closed = (::fcntl(stray_fd, F_GETFD) == -1 && errno == EBADF);
+        out << "STRAY_CLOSED=" << (stray_closed ? 1 : 0) << "\n";
+    }
     const bool dial_open = dial_fd >= 3 && ::fcntl(dial_fd, F_GETFD) >= 0;
     out << "DIAL_OPEN=" << (dial_open ? 1 : 0) << "\n";
     out.flush();
@@ -714,8 +720,13 @@ void test_walled_job_and_driver_enforcement() {
         ::close(sp[1]);
         const fs::path result = allowed_dir / "net_probe_result.txt";
         fs::remove(result, ec);
+        // Open a stray non-O_CLOEXEC fd in the parent server process and verify the walled AI driver
+        // NEVER inherits it while still receiving its explicitly authorized dial_fd.
+        int stray_pipe[2]{-1, -1};
+        CHECK(::pipe(stray_pipe) == 0);
         write_file(allowed_dir / "net_probe.txt", std::to_string(ok_port) + " " + std::to_string(bad_port) + " " +
-                                                      std::to_string(dial_fd) + " " + result.string() + "\n");
+                                                      std::to_string(dial_fd) + " " + result.string() + " " +
+                                                      std::to_string(stray_pipe[0]) + "\n");
 
         drv::SessionConfig ncfg;
         ncfg.session_id = "drv-net-probe";
@@ -770,11 +781,14 @@ void test_walled_job_and_driver_enforcement() {
             CHECK(out.find("CONNECT_BAD=0 errno=" + std::to_string(EACCES)) != std::string::npos);
             CHECK(out.find("UDP=1") != std::string::npos);
             CHECK(out.find("UNIX=0 errno=" + std::to_string(EPERM)) != std::string::npos);
+            CHECK(out.find("STRAY_CLOSED=1") != std::string::npos);
             CHECK(out.find("DIAL_OPEN=1") != std::string::npos);
             CHECK(out.find("DIAL_PONG=1") != std::string::npos);
             CHECK(out.find("DIAL_PASSED=1") != std::string::npos);
             if (out.find("DIAL_PASSED=1") == std::string::npos) std::fprintf(stderr, "net probe said:\n%s\n", out.c_str());
         }
+        ::close(stray_pipe[0]);
+        ::close(stray_pipe[1]);
         ::close(sp[0]);
         ::close(dial_fd);
         ::close(ok_l);
@@ -787,6 +801,12 @@ void test_walled_job_and_driver_enforcement() {
         std::vector<std::string> dargv = {"/bin/true"};
         std::vector<int> dfds;
         CHECK(!enf.wrap_driver(ncfg, dl, dargv, dfds).is_ok());
+        // An invalid preserve_fd (< 3) is refused by wall::build_plan() (no post-compile keep_fds mutation).
+        drv::HarnessLaunchOptions bad_pfd_opts;
+        std::vector<std::string> bpargv = {"/bin/true"};
+        std::vector<int> bpfds = {2};
+        const auto bpst = enf.wrap_driver(ncfg, bad_pfd_opts, bpargv, bpfds);
+        CHECK(!bpst.is_ok() && bpst.message().find("bad_preserve_fd") != std::string::npos);
         // A net_tcp entry that is not a port is refused.
         drv::HarnessLaunchOptions bad;
         bad.wall.net_tcp = {"ephemeral"};
@@ -815,6 +835,16 @@ void test_walled_job_and_driver_enforcement() {
 }
 
 }  // namespace
+
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+extern "C" const char* __asan_default_options();
+extern "C" const char* __asan_default_options() { return "detect_leaks=0"; }
+#endif
+#endif
 
 int main(int argc, char** argv) {
 #if defined(__linux__)

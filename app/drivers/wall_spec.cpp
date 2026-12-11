@@ -149,7 +149,7 @@ bool is_default_memory_place(std::string_view norm_mem, std::string_view norm_ho
 Status write_private_file_at(int dir_fd, const std::string& filename, std::string_view content) {
     const std::string tmp = ".nexus-tmp-" + filename;
     ::unlinkat(dir_fd, tmp.c_str(), 0);
-    const int fd = ::openat(dir_fd, tmp.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    const int fd = ::openat(dir_fd, tmp.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) {
         return Status::failed("cannot stage " + filename + ": errno " + std::to_string(errno));
     }
@@ -176,7 +176,7 @@ Status write_private_file_at(int dir_fd, const std::string& filename, std::strin
 }
 
 Status open_or_mkdir_chain(const std::string& root, const std::vector<std::string>& parts, int& out_fd) {
-    int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         if (errno != ENOENT) return Status::failed("cannot open directory " + root + ": errno " + std::to_string(errno));
         // Create root recursively if it is inside tmp or a test path: walk segments cautiously without touching parent/..
@@ -189,7 +189,7 @@ Status open_or_mkdir_chain(const std::string& root, const std::vector<std::strin
             if (next == std::string::npos) break;
             pos = next;
         }
-        fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return Status::failed("cannot open created directory " + root);
     }
     for (const auto& part : parts) {
@@ -198,7 +198,7 @@ Status open_or_mkdir_chain(const std::string& root, const std::vector<std::strin
             ::close(fd);
             return Status::failed("mkdirat " + part + " failed: errno " + std::to_string(err));
         }
-        const int next_fd = ::openat(fd, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        const int next_fd = ::openat(fd, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         ::close(fd);
         if (next_fd < 0) {
             return Status::failed("openat " + part + " failed (symlink/permissions): errno " + std::to_string(errno));
@@ -589,7 +589,7 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
             (void)::fchmod(cfg_fd, 0700);
         }
         JsonValue::Object root_obj;
-        const int rfd = ::openat(cfg_fd, "config.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        const int rfd = ::openat(cfg_fd, "config.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         if (rfd >= 0) {
             struct stat fst{};
             if (::fstat(rfd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_uid == ::getuid() &&
@@ -803,10 +803,10 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
 #if !defined(_WIN32)
     auto read_dict = [](const std::string& home, const std::vector<std::string>& parts,
                         const char* file, JsonValue& out) -> bool {
-        int fd = ::open(home.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int fd = ::open(home.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return false;
         for (const auto& p : parts) {
-            const int nfd = ::openat(fd, p.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            const int nfd = ::openat(fd, p.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             ::close(fd);
             if (nfd < 0) return false;
             struct stat dst{};
@@ -816,7 +816,7 @@ bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
             }
             fd = nfd;
         }
-        const int rfd = ::openat(fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        const int rfd = ::openat(fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
         ::close(fd);
         if (rfd < 0) return false;
         struct stat fst{};
@@ -926,10 +926,10 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
         }
         ::close(ag_fd);
     } else {
-        int fd = ::open(std::string(account_home).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int fd = ::open(std::string(account_home).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd >= 0) {
             for (const char* p : {"room", ".agents", "agents"}) {
-                const int nfd = ::openat(fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                const int nfd = ::openat(fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
                 ::close(fd);
                 fd = nfd;
                 if (fd < 0) break;
@@ -1084,8 +1084,8 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
 #if !defined(_WIN32)
     auto open_owned_sub = [](int parent_fd, const char* name) -> int {
         const int fd = (parent_fd < 0)
-                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (fd < 0) return -1;
         struct stat st{};
         if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
@@ -1142,7 +1142,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
     ::close(cur_fd);
     if (session_fd < 0) return closed_ids;
 
-    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
     struct stat lkst{};
     if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
@@ -1150,7 +1150,7 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         ::close(lock_fd); ::close(session_fd); return closed_ids;
     }
 
-    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (log_fd < 0) {
         (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
     }

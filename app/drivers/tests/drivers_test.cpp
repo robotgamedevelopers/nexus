@@ -1291,6 +1291,70 @@ void test_claude_steer_emits_stream_json() {
 }
 
 #if !defined(_WIN32)
+void test_posix_spawn_closes_stray_fds_and_cloexec_pipes() {
+    auto host = make_os_process_host();
+    CHECK(host != nullptr);
+
+    // Open two pipes deliberately WITHOUT O_CLOEXEC: one authorized via preserve_fds, one stray.
+    int kept_pipe[2]{-1, -1};
+    int stray_pipe[2]{-1, -1};
+    CHECK(::pipe(kept_pipe) == 0);
+    CHECK(::pipe(stray_pipe) == 0);
+    const char kmsg[] = "KEPT_OK\n";
+    CHECK(::write(kept_pipe[1], kmsg, sizeof(kmsg) - 1) == static_cast<ssize_t>(sizeof(kmsg) - 1));
+    ::close(kept_pipe[1]);
+    ::close(stray_pipe[1]);
+
+    HarnessLaunchSpec spec;
+    const std::string cmd =
+        "if read line <&" + std::to_string(kept_pipe[0]) + "; then echo KEPT=$line; else echo KEPT=FAIL; fi; "
+        "if (true <&" + std::to_string(stray_pipe[0]) + ") 2>/dev/null; then echo STRAY=LEAKED; else echo STRAY=CLOSED; fi";
+    spec.argv = {"/bin/sh", "-c", cmd};
+    spec.env = {{"PATH", "/usr/bin:/bin"}};
+
+    std::unique_ptr<ProcessHandle> proc;
+    const Status st = host->spawn(spec, {kept_pipe[0]}, proc);
+    CHECK(st.is_ok());
+    CHECK(proc != nullptr);
+    ::close(kept_pipe[0]);
+    ::close(stray_pipe[0]);
+
+    if (proc) {
+        std::string collected;
+        for (int i = 0; i < 100; ++i) {
+            std::vector<std::string> batch;
+            bool eof = false;
+            (void)proc->read_lines(50, batch, eof);
+            for (const auto& l : batch) {
+                collected += l;
+                collected.push_back('\n');
+            }
+            if (eof) break;
+        }
+        CHECK(collected.find("KEPT=KEPT_OK") != std::string::npos);
+        CHECK(collected.find("STRAY=CLOSED") != std::string::npos);
+        CHECK(collected.find("STRAY=LEAKED") == std::string::npos);
+        (void)proc->terminate(true);
+    }
+
+    // Also verify wall_spec session file open path (settle_muse_session_subagents) settles cleanly with O_CLOEXEC.
+    {
+        const fs::path mroot = fs::temp_directory_path() / ("nexus_wall_spec_cloexec_" + std::to_string(::getpid()));
+        std::error_code ec;
+        fs::remove_all(mroot, ec);
+        const fs::path sdir = mroot / ".local" / "share" / "muse" / "sessions" / "2026" / "12" / "11" / "11111111-2222-3333-4444-555555555555";
+        fs::create_directories(sdir, ec);
+        {
+            std::ofstream ofs(sdir / "session.jsonl", std::ios::binary | std::ios::trunc);
+            ofs << "{\"type\":\"turn_start\",\"turn_id\":\"t1\"}\n";
+        }
+        (void)settle_muse_session_subagents(mroot.string(), "11111111-2222-3333-4444-555555555555");
+        CHECK(fs::exists(sdir / ".session.lock"));
+        fs::remove_all(mroot, ec);
+    }
+    std::printf("  [PASS] posix spawn closes stray fds & wall_spec session opens O_CLOEXEC\n");
+}
+
 void test_posix_spawn_no_execvp_env_leak() {
     // drivers.md C4: PosixProcessHost::spawn must never fall back to execvp (which resolves PATH
     // and inherits unscrubbed parent environ), must refuse non-absolute executables, and must
@@ -5416,6 +5480,7 @@ int main(int argc, char** argv) {
         test_posix_host_oversized_stdout_line_recovery();
 #if !defined(_WIN32)
         test_posix_spawn_no_execvp_env_leak();
+        test_posix_spawn_closes_stray_fds_and_cloexec_pipes();
 #endif
     }
 

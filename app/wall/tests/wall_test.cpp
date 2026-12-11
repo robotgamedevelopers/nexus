@@ -1383,5 +1383,91 @@ int main(int argc, char** argv) {
     }
 #endif
 
+#if !defined(_WIN32)
+    // AI-role live preserve_fds / stray inherited-fd leak regression test:
+    // (a) build_plan validates preserve_fds (>= 3) and compiles sorted/deduplicated keep_fds,
+    // (b) a stray non-O_CLOEXEC fd open in the parent is NOT inherited by a walled AI-role child,
+    // (c) an explicitly authorized preserve_fds fd IS inherited and readable by the walled AI-role child.
+    {
+        HostCapabilities lin;
+        lin.os = TargetOS::linux_os;
+        lin.arch = CpuArch::x86_64;
+        lin.landlock_available = true;
+        lin.landlock_abi = 6;
+        lin.seccomp_available = true;
+
+        const fs::path wroot = fs::temp_directory_path() / ("nexus_wall_ai_fd_leak_test_" + std::to_string(::getpid()));
+        std::error_code ec;
+        fs::remove_all(wroot, ec);
+        fs::create_directories(wroot / "home");
+        fs::create_directories(wroot / "tmp");
+
+        WallPolicySpec bad_pfd;
+        bad_pfd.role = SeatRole::ai;
+        bad_pfd.seat_name = "emma";
+        bad_pfd.login_home = wroot.string();
+        bad_pfd.ai_home = (wroot / "home").string();
+        bad_pfd.tmp_dir = (wroot / "tmp").string();
+        bad_pfd.cwd = bad_pfd.ai_home;
+        bad_pfd.preflight_command = false;
+        bad_pfd.argv = {"/bin/sh", "-c", "true"};
+        bad_pfd.preserve_fds = {2};
+        const WallPlan bad_plan = build_plan(bad_pfd, lin);
+        CHECK(!bad_plan.ok());
+        bool saw_bad_pfd = false;
+        for (const auto& r : bad_plan.refusals) {
+            if (r.code == "bad_preserve_fd") saw_bad_pfd = true;
+        }
+        CHECK(saw_bad_pfd);
+
+        WallPolicySpec good_pfd = bad_pfd;
+        good_pfd.dial_fds = {11, 7};
+        good_pfd.preserve_fds = {9, 7, 15, 9};
+        const WallPlan good_plan = build_plan(good_pfd, lin);
+        CHECK(good_plan.ok());
+        CHECK((good_plan.linux_plan.keep_fds == std::vector<int>{7, 9, 11, 15}));
+
+        // Open BOTH pipes deliberately WITHOUT O_CLOEXEC to test active child fd scrubbing.
+        int auth_pipe[2]{-1, -1};
+        int stray_pipe[2]{-1, -1};
+        CHECK(::pipe(auth_pipe) == 0);
+        CHECK(::pipe(stray_pipe) == 0);
+        const char auth_msg[] = "AUTH_FD_OK\n";
+        const char stray_msg[] = "STRAY_SECRET_LEAK\n";
+        CHECK(::write(auth_pipe[1], auth_msg, sizeof(auth_msg) - 1) == static_cast<ssize_t>(sizeof(auth_msg) - 1));
+        CHECK(::write(stray_pipe[1], stray_msg, sizeof(stray_msg) - 1) == static_cast<ssize_t>(sizeof(stray_msg) - 1));
+        ::close(auth_pipe[1]);
+        ::close(stray_pipe[1]);
+
+        WallPolicySpec ai_sp;
+        ai_sp.role = SeatRole::ai;
+        ai_sp.admin_unwalled = false;
+        ai_sp.seat_name = "emma";
+        ai_sp.login_home = wroot.string();
+        ai_sp.ai_home = (wroot / "home").string();
+        ai_sp.tmp_dir = (wroot / "tmp").string();
+        ai_sp.cwd = (wroot / "home").string();
+        ai_sp.net_deny = true;
+        ai_sp.preflight_command = false;
+        ai_sp.preserve_fds = {auth_pipe[0]};
+        const std::string cmd =
+            "if read line <&" + std::to_string(auth_pipe[0]) + "; then echo AUTH=$line; else echo AUTH=FAIL; fi; "
+            "if (true <&" + std::to_string(stray_pipe[0]) + ") 2>/dev/null; then echo STRAY=LEAKED; else echo STRAY=CLOSED; fi";
+        ai_sp.argv = {"/bin/sh", "-c", cmd};
+
+        const RunResult rr = run_walled(ai_sp, default_secret_detector(), true);
+        ::close(auth_pipe[0]);
+        ::close(stray_pipe[0]);
+        CHECK(rr.plan.ok());
+        CHECK(!rr.plan.unwalled);
+        CHECK(rr.launched);
+        CHECK(rr.exit_code == 0);
+        CHECK(rr.stdout_text.find("AUTH=AUTH_FD_OK") != std::string::npos);
+        CHECK(rr.stdout_text.find("STRAY=CLOSED") != std::string::npos);
+        CHECK(rr.stdout_text.find("STRAY=LEAKED") == std::string::npos);
+        fs::remove_all(wroot, ec);
+    }
+#endif
+
     return wall_check::finish("app_wall_test");
 }

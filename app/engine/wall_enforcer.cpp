@@ -276,8 +276,22 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
     if (argv.empty()) {
         return Status{Code::invalid, 0, "wall refused: empty command argv"};
     }
+    // Feed caller-requested fds into WallPolicySpec BEFORE compiling the plan so wall::build_plan()
+    // validates them and compiles plan.linux_plan.keep_fds with zero post-compile mutation.
+    wall::WallPolicySpec compiled_spec = pspec;
+    if (held_req != nullptr) {
+        for (const auto& ch : held_req->channels) {
+            for (int tfd : ch.target_fds) {
+                if (tfd >= 3) compiled_spec.preserve_fds.push_back(tfd);
+            }
+        }
+    } else if (driver_preserve_fds != nullptr) {
+        for (int pfd : *driver_preserve_fds) {
+            compiled_spec.preserve_fds.push_back(pfd);
+        }
+    }
     const wall::HostCapabilities host = wall::probe_host_wall();
-    const wall::WallPlan plan = wall::build_plan(pspec, host);
+    const wall::WallPlan plan = wall::build_plan(compiled_spec, host);
     if (!plan.ok()) {
         const std::string reason =
             plan.refusals.empty() ? "plan rejected" : (plan.refusals[0].code + ": " + plan.refusals[0].detail);
@@ -313,23 +327,12 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
             return Status{Code::invalid, 0,
                           "wall refused: untrusted or missing nexus-wall-exec helper: " + trust_reason};
         }
-        // Preserve caller-requested fds >= 3 (dial_fds / held channels) across nexus-wall-exec close-all;
-        // the wall plan memfd itself is added AFTER this so it is always closed before execve.
-        wall::LinuxWallPlan linux_plan = plan.linux_plan;
-        if (held_req != nullptr) {
-            for (const auto& ch : held_req->channels) {
-                for (int tfd : ch.target_fds) {
-                    if (tfd >= 3) linux_plan.keep_fds.push_back(tfd);
-                }
-            }
-        } else if (driver_preserve_fds != nullptr) {
-            for (int pfd : *driver_preserve_fds) {
-                if (pfd >= 3) linux_plan.keep_fds.push_back(pfd);
-            }
-        }
+        // Serialize the compiled plan.linux_plan directly without mutating keep_fds after build_plan().
+        // The wall plan memfd is created AFTER serialization and is never part of plan.linux_plan.keep_fds,
+        // so nexus-wall-exec always closes --plan-fd before execve into the walled child.
         std::string encoded;
         std::string ser_err;
-        if (!wall::serialize_linux_plan(linux_plan, encoded, &ser_err)) {
+        if (!wall::serialize_linux_plan(plan.linux_plan, encoded, &ser_err)) {
             return Status{Code::invalid, 0, "wall refused: " + ser_err};
         }
         const int mfd = make_plan_memfd(encoded);
