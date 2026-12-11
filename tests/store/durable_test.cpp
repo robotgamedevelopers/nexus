@@ -1873,7 +1873,11 @@ void test_friend_notes_hub() {
         CHECK(hub.apply(act(6, ActionKind::Send, ada, "go on"), &why, "w"));
         CHECK(told() == one("ada was prompted again: its stop is over."));
         CHECK(hub.apply(act(7, ActionKind::Stop, ada, std::string(sync::kStopAll)), &why, "w"));
-        CHECK(told() == one(stoppedLine));
+        // bo's held message, given to ada's waiting turn by "go on" and never read, is dropped by the stop (the owner,
+        // 2026-12-11: "both should clear everything"), and bo is told so beside the stop, never silently.
+        const auto last = told();
+        CHECK(last.size() == 1 && last.front().find(stoppedLine) != std::string::npos &&
+              last.front().find("to ada was dropped: ada was stopped") != std::string::npos);
     }
 }
 

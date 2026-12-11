@@ -914,8 +914,9 @@ void testPersonRestart() {
         CHECK(!s.signInHeld() && kinds(o) == std::vector<Kind>{Kind::Start});
     }
     {
-        // Stopped, with another AI's message waiting and a prompt the person queued before the stop held: the restart's
-        // new driver is sent none of them, and the queue stays; only the person's next prompt opens a turn.
+        // Stopped, with another AI's message waiting: the restart's blank slate drops it (handed to the hub in
+        // peerDropped, so its sender is told), its new driver is sent nothing; only the person's next prompt opens a
+        // turn.
         bool stopped = false;
         Config c = config();
         c.stopped = [&stopped] { return stopped; };
@@ -926,12 +927,13 @@ void testPersonRestart() {
         s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
         stopped = true;
         s.prompt("from the bus", kStart + 2, false, false, true);
-        const auto waiting = s.state().waiting;
+        CHECK(s.state().waiting.size() == 1);
         o = s.restart(kStart + 3);
+        CHECK(o.peerDropped == std::vector<std::string>{"from the bus"} && s.state().waiting.empty());
         o = s.exited("exited with status 0", kStart + 4);
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
         o = s.message(Hello{1, "h"}, kStart + 5);
-        CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting == waiting);
+        CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty());
         o = s.tick(kStart + 6);
         CHECK(written(o).empty() && s.state().openTurn == 0);
         stopped = false;
@@ -4093,8 +4095,9 @@ void testStopGivesBackThePersonsOnly() {
 
 // The blank slate's stopped turn (Glenn, 2026-12-10: "stop clears queued prompts" / "its a blank slate. tabula rasa."):
 // what was written into it and never taken in is dropped as the queue is, the person's words and a goal's command
-// with it; another AI's message is kept, held while the AI is stopped (sync::keptByStop). No turn opens; the person's
-// next prompt goes alone, ahead of the held message (models/StopGrey.tla StopClearsQueue).
+// with it, and another AI's message too, handed to the hub in Output::peerDropped so its sender is told (the owner,
+// 2026-12-11: "both should clear everything"; sync::keptByStop false). No turn opens; the person's next prompt goes
+// alone (models/StopGrey.tla StopClearsQueue, DroppedTold).
 void testBlankSlateDropsGivenBackSteers() {
     bool stopped = false;
     Config c = config();
@@ -4116,7 +4119,8 @@ void testBlankSlateDropsGivenBackSteers() {
     CHECK(written(o).empty() || std::none_of(written(o).begin(), written(o).end(), [](const ServerMessage& m) {
         return std::holds_alternative<driver::Send>(m);
     }));
-    CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
+    CHECK(s.state().waiting.empty());
+    CHECK(o.peerDropped.size() == 1 && sync::busPrompt(o.peerDropped.front()));
     CHECK(s.queue().empty());
     // The harness is ended at the stopped turn's done (blank_slate_ends_the_harness).
     CHECK(ended(s, o));
@@ -4131,12 +4135,12 @@ void testBlankSlateDropsGivenBackSteers() {
     for (const ServerMessage& m : written(o))
         if (const auto* send = std::get_if<driver::Send>(&m)) prompts.push_back(send->prompt);
     CHECK(prompts == std::vector<std::string>{"fresh"});
-    CHECK(s.state().waiting.size() == 1 && sync::busPrompt(s.state().waiting.front()));
+    CHECK(s.state().waiting.empty());
 }
 
-// The blank slate keeps another AI's message waiting for the next turn, its text whole, also when it is all that waits
-// (a bug found on the way: the kept prompts were moved out of a list that then stayed, so /stop all gave other AIs'
-// messages to the AI as empty prompts).
+// The blank slate drops another AI's message waiting for the next turn too, also when it is all that waits (the owner,
+// 2026-12-11: "both should clear everything"): the hub tells its sender (Hub::blankSession, Hub::dropMail). Before, it
+// was kept whole (a bug then: kept prompts moved out of a list that stayed gave them to the AI as empty prompts).
 void testBlankSlateKeepsPeerMessagesWhole() {
     bool stopped = false;
     Config c = config();
@@ -4150,7 +4154,7 @@ void testBlankSlateKeepsPeerMessagesWhole() {
     CHECK(s.state().waiting == std::vector<std::string>{note});
     stopped = true;
     s.blankSlate(kStart + 3);
-    CHECK(s.state().waiting == std::vector<std::string>{note});
+    CHECK(s.state().waiting.empty());
 }
 
 // The harness's own later work (Glenn, 2026-12-10: "If the AI has any tasks or timers set in their own harness for the
@@ -4258,7 +4262,7 @@ void testPersonLeadsAfterStop() {
         s.exited("exited with status 0", kStart + 5);
         o = s.message(Hello{1, "h"}, kStart + 6);
         CHECK(sentPrompt(o) == "me first");
-        CHECK(s.state().waiting == std::vector<std::string>{note});
+        CHECK(s.state().waiting.empty());       // bo's note dropped by the stop, its sender told (the hub)
     }
     // Idle, with a step between the end of the stop and the prompt.
     {

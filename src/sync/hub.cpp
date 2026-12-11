@@ -2261,7 +2261,8 @@ std::optional<SessionId> Hub::droppedTo(const std::string& id, const std::string
     return std::nullopt;
 }
 
-bool Hub::dropMail(SessionId session, const std::string& id, const std::string& sender, const std::string& why) {
+bool Hub::dropMail(SessionId session, const std::string& id, const std::string& sender, const std::string& why,
+                   const std::string& toName) {
     if (id.empty() || dropped(session, id)) return true;
     std::string problem;
     if (!storeCommit(0, {}, "nexus:mail-dropped:" + id + ":" + std::to_string(session) + ":" + sender, 1, &problem)) {
@@ -2269,7 +2270,7 @@ bool Hub::dropMail(SessionId session, const std::string& id, const std::string& 
         return false;
     }
     const auto* s = store_.find(session);
-    const std::string to = s ? s->info.aiName : std::string("its recipient");
+    const std::string to = !toName.empty() ? toName : s ? s->info.aiName : std::string("its recipient");
     if (quietLog_) quietLog_(to + ": blank slate: message " + id + " from " + (sender.empty() ? "another AI" : sender) +
                              " dropped (the person " + why + " " + to + "); its sender is told");
     // Its sender, an AI still here, is told at its next turn, in a delivery note (never muted: a drop is never silent).
@@ -2306,7 +2307,7 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
     }
     if (const auto gone = droppedTo(id, source->info.aiName)) {
         const auto* s = store_.find(*gone);
-        const std::string name = s ? s->info.aiName : std::string("its recipient");
+        const std::string name = s ? s->info.aiName : std::string("the AI it was for");
         return "DROPPED: the person stopped or restarted " + name + ", which clears what waited for it, this message "
                "among it, before " + name + " read it. It will not be given; send it again if it is still wanted.";
     }
@@ -6078,7 +6079,7 @@ void Hub::blankSlate(const std::string& ai, const std::vector<CarriedMail>& carr
         SessionId from = 0;
         for (const SessionId id : store_.closedIds())
             if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai) from = id;
-        if (ids.size() == 1) dropMail(from, ids[0], senderOf(mail.prompt), why);
+        if (ids.size() == 1) dropMail(from, ids[0], senderOf(mail.prompt), why, ai);
     }
 }
 

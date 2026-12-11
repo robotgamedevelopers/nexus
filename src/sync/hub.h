@@ -768,7 +768,9 @@ public:
     // Another AI's message `id` (from `sender`) to session `id`'s AI, dropped by the person's stop or restart (the blank
     // slate): marked durably once ("nexus:mail-dropped:<id>:<session>:<sender>"; busDelivery says DROPPED), and its sender
     // told in a delivery note, never silently (sync/stop_rule.h kStopHoldsPeerMail; models/StopGrey.tla DroppedTold).
-    bool dropMail(SessionId session, const std::string& id, const std::string& sender, const std::string& why);
+    // `toName`: the recipient AI's name, when `session` (a closed one's) cannot be read for it.
+    bool dropMail(SessionId session, const std::string& id, const std::string& sender, const std::string& why,
+                  const std::string& toName = {});
     bool dropped(SessionId session, const std::string& id) const;
     std::optional<SessionId> droppedTo(const std::string& id, const std::string& sender) const;
     // The sender named in a message's envelope ("Nexus message from <sender> (id ...").

@@ -1150,7 +1150,10 @@ void Supervisor::blankStep(Millis now, const std::string& clearGoal, bool markGo
             // Another AI's: a bus message, or a command another AI sent (admitted raw, peerWaiting_).
             const bool peer = sync::busPrompt(state_.waiting[i]) ||
                 std::find(peerWaiting_.begin(), peerWaiting_.end(), state_.waiting[i]) != peerWaiting_.end();
-            if (!sync::keptByStop(peer) && !state_.waiting[i].starts_with(kPendingGoalClear)) continue;
+            if (!sync::keptByStop(peer) && !state_.waiting[i].starts_with(kPendingGoalClear)) {
+                if (peer) out_.peerDropped.push_back(state_.waiting[i]);   // never silently: the hub tells its sender
+                continue;
+            }
             if (std::find(state_.waitingGoals.begin(), state_.waitingGoals.end(), i) != state_.waitingGoals.end())
                 goals.push_back(kept.size());
             // A copy: when every prompt is kept, the waiting list stays as it is, and must still hold them (a move here
