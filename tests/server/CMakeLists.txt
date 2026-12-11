@@ -575,7 +575,11 @@ tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAs
 tlc_test(tlc_supervisor_witness_switch_untold WSupSwitchUntold WSupSwitchUntold.cfg action PROPERTY SwitchContinues)
 # The setting bubbles (Supervisor.tla Said): said once in effect, only for a change, kept across a restart; reversed,
 # said at the pick, and said for a turn that erred first.
-tlc_test(tlc_supervisor_shown MCSupervisor MCSupervisorShown.cfg pass WORKERS 8)
+# MCSupervisorShown.cfg: 4,434,235 distinct states, 249 s on eight workers (amd-3, loaded); MCSupervisorShownError.cfg
+# 336 s; MCSupervisorShownEffort.cfg: 302,255, 21 s.
+tlc_test(tlc_supervisor_shown MCSupervisor MCSupervisorShown.cfg pass WORKERS 8 NIGHTLY CAP 900)
+tlc_test(tlc_supervisor_shown_error MCSupervisor MCSupervisorShownError.cfg pass WORKERS 8 NIGHTLY CAP 900)
+tlc_test(tlc_supervisor_shown_effort MCSupervisor MCSupervisorShownEffort.cfg pass WORKERS 4)
 tlc_test(tlc_supervisor_witness_shown_at_pick WSupShownAtPick WSupShownAtPick.cfg action PROPERTY ShownInEffect)
 tlc_test(tlc_supervisor_witness_shown_on_error WSupShownOnError WSupShownOnError.cfg action PROPERTY ShownInEffect)
 tlc_test(tlc_supervisor_witness_switch_into_turn WSupSwitchIntoTurn WSupSwitchIntoTurn.cfg action
