@@ -16,18 +16,6 @@ using namespace nexus::app::vault;
 
 namespace {
 
-std::string tla_set(const std::set<std::string>& items) {
-    std::string out = "{";
-    bool first = true;
-    for (const auto& s : items) {
-        if (!first) out += ", ";
-        first = false;
-        out += "\"" + s + "\"";
-    }
-    out += "}";
-    return out;
-}
-
 std::string tla_func(const std::string& a, const std::string& b) {
     return "[admin |-> \"" + a + "\", alice |-> \"" + b + "\"]";
 }
@@ -110,7 +98,7 @@ int main(int argc, char** argv) {
         push_record(op_fields + ", outcome |-> \"" + outcome + "\", refusalFix |-> " + walk::boolean(last_refusal_fix) +
                     ", leak |-> " + walk::boolean(leak) + ", diskOk |-> " + walk::boolean(disk_ok) +
                     ", rawSecret |-> " + walk::boolean(raw_sec) + ", pemKey |-> " + walk::boolean(pem_key) +
-                    ", execGranted |-> " + walk::boolean(last_exec_granted) + ", regSeats |-> " + tla_set(reg_seats) +
+                    ", execGranted |-> " + walk::boolean(last_exec_granted) + ", regSeats |-> " + walk::tla_set(reg_seats) +
                     ", stored |-> " + tla_func(s_admin, s_alice) + ", pending |-> " + tla_func(p_admin, p_alice));
     };
 

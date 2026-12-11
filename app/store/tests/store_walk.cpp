@@ -5,6 +5,7 @@
 //   app_store_walk SEED STEPS OUT.tla [--faulty-watchbefore|--faulty-ignoremid]
 
 #include "store.h"
+#include "walk.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -171,19 +172,15 @@ struct TraceWriter {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) {
-        std::fprintf(stderr, "usage: %s SEED STEPS OUT.tla [--faulty-KIND]\n", argv[0]);
+    walk::Args args;
+    if (!walk::parse(argc, argv, args)) {
         return 1;
     }
-    const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
-    const int min_steps = std::atoi(argv[2]);
-    const std::string out_path = argv[3];
-    std::string faulty;
-    if (argc > 4 && std::strncmp(argv[4], "--faulty-", 9) == 0) {
-        faulty = argv[4] + 9;
-    }
+    const int min_steps = args.steps;
+    const std::string& out_path = args.out;
+    const std::string& faulty = args.faulty;
 
-    Rng rng(seed == 0 ? 1 : seed);
+    Rng rng(args.seed == 0 ? 1 : args.seed);
     MemFs mem;
     WalkFs wfs(mem);
     TraceWriter tw;
@@ -373,20 +370,5 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Write AppStoreTraceData.tla
-    std::FILE* f = std::fopen(out_path.c_str(), "wb");
-    if (f == nullptr) {
-        std::fprintf(stderr, "cannot write %s\n", out_path.c_str());
-        return 1;
-    }
-    std::fprintf(f, "---- MODULE AppStoreTraceData ----\nEXTENDS Sequences, Integers\n\nTrace == <<\n");
-    for (std::size_t i = 0; i < tw.records.size(); ++i) {
-        std::fprintf(f, "  %s%s\n", tw.records[i].c_str(), (i + 1 < tw.records.size()) ? "," : "");
-    }
-    std::fprintf(f, ">>\n====\n");
-    if (std::fclose(f) != 0) {
-        return 1;
-    }
-    std::printf("records %zu\n", tw.records.empty() ? 0 : tw.records.size() - 1);
-    return 0;
+    return walk::write(out_path, "AppStoreTraceData", tw.records) ? 0 : 1;
 }

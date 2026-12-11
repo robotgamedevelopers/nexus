@@ -1,8 +1,7 @@
 #include "views_host.h"
-#include "walk_harness.h"
+#include "walk.h"
 
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -14,7 +13,7 @@ namespace {
 using namespace nexus::views;
 
 using walk::next_rng;
-using walk::tla_bool;
+using walk::boolean;
 
 struct DashTraceState {
     std::string op;
@@ -36,19 +35,17 @@ std::string format_record(const DashTraceState& s) {
        << ", cardState |-> [c \\in {\"c1\", \"c2\"} |-> IF c = \"c1\" THEN \"" << s.card_state.at("c1")
        << "\" ELSE \"" << s.card_state.at("c2") << "\"]"
        << ", workerWait |-> [w \\in {\"w1\"} |-> \"" << s.worker_wait << "\"]"
-       << ", coordHeld |-> " << tla_bool(s.coord_held)
-       << ", coordAssigned |-> " << tla_bool(s.coord_assigned)
+       << ", coordHeld |-> " << boolean(s.coord_held)
+       << ", coordAssigned |-> " << boolean(s.coord_assigned)
        << ", displayedPip |-> [w \\in {\"w1\"} |-> \"" << s.displayed_pip << "\"]"
-       << ", postDoneRetryAttempted |-> " << tla_bool(s.post_done_retry)
-       << ", staleActionAccepted |-> " << tla_bool(s.stale_accepted)
+       << ", postDoneRetryAttempted |-> " << boolean(s.post_done_retry)
+       << ", staleActionAccepted |-> " << boolean(s.stale_accepted)
        << ", c1Epoch |-> " << s.c1_epoch
        << ", cardArg |-> \"" << s.card_arg << "\""
        << ", waitArg |-> \"" << s.wait_arg << "\""
        << "]";
     return os.str();
 }
-
-
 
 void sync_store_and_check_dashboard(ViewsHost& host, const DashTraceState& s, bool expect_r239_pulse) {
     auto& caps = host.capabilities();
@@ -113,14 +110,14 @@ void sync_store_and_check_dashboard(ViewsHost& host, const DashTraceState& s, bo
 } // namespace
 
 int main(int argc, char** argv) {
-    walk::WalkArgs wargs;
-    if (!walk::parse_walk_args(argc, argv, "nexus_sprint_dash_walk", wargs)) {
+    walk::Args wargs;
+    if (!walk::parse(argc, argv, wargs, true)) {
         return 2;
     }
-    const std::string& repo_root = wargs.repo_root;
+    const std::string& repo_root = wargs.root;
     uint32_t seed = wargs.seed;
-    size_t steps = wargs.steps;
-    const std::string& out_path = wargs.out_path;
+    size_t steps = static_cast<size_t>(wargs.steps);
+    const std::string& out_path = wargs.out;
     const std::string& faulty = wargs.faulty;
 
     ViewsHost host;
@@ -234,7 +231,7 @@ int main(int argc, char** argv) {
         recs.push_back(format_record(st));
     }
 
-    if (!walk::write_tla_trace("SprintDashboardTraceData", recs, out_path)) {
+    if (!walk::write(out_path, "SprintDashboardTraceData", recs)) {
         return 1;
     }
 

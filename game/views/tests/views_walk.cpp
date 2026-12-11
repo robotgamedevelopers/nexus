@@ -1,5 +1,5 @@
 #include "views_host.h"
-#include "walk_harness.h"
+#include "walk.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -16,7 +16,7 @@ using namespace nexus::views;
 namespace fs = std::filesystem;
 
 using walk::next_rng;
-using walk::tla_bool;
+using walk::boolean;
 using walk::tla_set;
 
 struct TraceState {
@@ -41,10 +41,10 @@ std::string format_record(const TraceState& st) {
     os << "[op |-> \"" << st.op << "\""
        << ", liveGen |-> " << st.live_gen
        << ", lastGoodGen |-> " << st.last_good_gen
-       << ", liveTested |-> " << tla_bool(st.live_tested)
+       << ", liveTested |-> " << boolean(st.live_tested)
        << ", liveKeys |-> " << tla_set(st.live_keys)
        << ", ephemeralKeys |-> " << tla_set(st.ephemeral_keys)
-       << ", lockedIntact |-> " << tla_bool(st.locked_intact)
+       << ", lockedIntact |-> " << boolean(st.locked_intact)
        << ", layerPalette |-> \"" << st.palette << "\""
        << ", readerBundleGen |-> " << st.reader_bundle_gen
        << ", readerThemeGen |-> " << st.reader_theme_gen
@@ -88,19 +88,17 @@ std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool in
     return out;
 }
 
-
-
 } // namespace
 
 int main(int argc, char** argv) {
-    walk::WalkArgs wargs;
-    if (!walk::parse_walk_args(argc, argv, "nexus_game_views_walk", wargs)) {
+    walk::Args wargs;
+    if (!walk::parse(argc, argv, wargs, true)) {
         return 2;
     }
-    const std::string& repo_root = wargs.repo_root;
+    const std::string& repo_root = wargs.root;
     uint32_t seed = wargs.seed;
-    size_t steps = wargs.steps;
-    const std::string& out_path = wargs.out_path;
+    size_t steps = static_cast<size_t>(wargs.steps);
+    const std::string& out_path = wargs.out;
     const std::string& faulty = wargs.faulty;
 
     ViewsHost host;
@@ -242,7 +240,7 @@ int main(int argc, char** argv) {
         recs.push_back(format_record(st));
     }
 
-    if (!walk::write_tla_trace("GameViewsReloadTraceData", recs, out_path)) {
+    if (!walk::write(out_path, "GameViewsReloadTraceData", recs)) {
         return 1;
     }
 

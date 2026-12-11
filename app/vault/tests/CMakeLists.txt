@@ -21,7 +21,7 @@ target_link_libraries(vault_unit_test PRIVATE Threads::Threads)
 add_executable(vault_walk vault_walk.cpp)
 target_compile_definitions(vault_walk PRIVATE ${test_definitions})
 target_link_libraries(vault_walk PRIVATE nexus_app_vault)
-target_include_directories(vault_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(vault_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/tests)
 target_compile_options(vault_walk PRIVATE ${vault_warnings})
 
 add_executable(vault_fuzz_corpus_test fuzz_corpus_test.cpp)

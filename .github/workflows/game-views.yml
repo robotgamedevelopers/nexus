@@ -109,6 +109,7 @@ jobs:
           sparse-checkout: |
             game/views
             game/sprint
+            core/tests
             .github
       - name: Configure and build game/views
         env:

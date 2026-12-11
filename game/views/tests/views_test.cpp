@@ -1,5 +1,5 @@
 #include "views_host.h"
-#include "walk_harness.h"
+#include "walk.h"
 
 #include <atomic>
 #include <chrono>
@@ -742,13 +742,15 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
 }
 
 void test_v2_one_walk_harness() {
-    // 1. Deterministic LCG RNG & TLA+ formatters
+    // 1. Deterministic RNGs & TLA+ formatters
     uint32_t r = 1;
     check(walk::next_rng(r) == 1015568748u, "walk::next_rng deterministic LCG step 1");
-    check(walk::tla_bool(true) == "TRUE" && walk::tla_bool(false) == "FALSE", "walk::tla_bool");
+    walk::Random rnd_a(7), rnd_b(7);
+    check(rnd_a.below(1000) == rnd_b.below(1000), "walk::Random deterministic mt19937");
+    check(walk::boolean(true) == "TRUE" && walk::boolean(false) == "FALSE", "walk::boolean");
     check(walk::tla_set({"k1", "k2"}) == "{\"k1\", \"k2\"}", "walk::tla_set");
 
-    // 2. CLI parser handles --root, positional <seed> <steps> <out.tla>, and --faulty-*
+    // 2. CLI parser handles --root (when required), positional <seed> <steps> <out.tla>, and --faulty-*
     char p0[] = "test_walk";
     char p1[] = "--root";
     char p2[] = "/repo";
@@ -756,14 +758,17 @@ void test_v2_one_walk_harness() {
     char p4[] = "15";
     char p5[] = "trace.tla";
     char p6[] = "--faulty-stale";
-    char* argv_ok[] = {p0, p1, p2, p3, p4, p5, p6};
-    walk::WalkArgs wa;
-    check(walk::parse_walk_args(7, argv_ok, "test_walk", wa), "parse_walk_args valid");
-    check(wa.repo_root == "/repo" && wa.seed == 42u && wa.steps == 15u &&
-              wa.out_path == "trace.tla" && wa.faulty == "stale",
-          "parse_walk_args fields");
+    char* argv_root[] = {p0, p1, p2, p3, p4, p5, p6};
+    walk::Args wa;
+    check(walk::parse(7, argv_root, wa, true), "walk::parse with --root valid");
+    check(wa.root == "/repo" && wa.seed == 42u && wa.steps == 15 &&
+              wa.out == "trace.tla" && wa.faulty == "stale",
+          "walk::parse --root fields");
+    char* argv_plain[] = {p0, p3, p4, p5, p6};
+    check(walk::parse(5, argv_plain, wa), "walk::parse without --root valid");
+    check(!walk::parse(5, argv_plain, wa, true), "walk::parse refuses missing --root when required");
     char* argv_bad[] = {p0, p3};
-    check(!walk::parse_walk_args(2, argv_bad, "test_walk", wa), "parse_walk_args refuses missing args");
+    check(!walk::parse(2, argv_bad, wa), "walk::parse refuses missing args");
 }
 
 int main(int argc, char** argv) {
