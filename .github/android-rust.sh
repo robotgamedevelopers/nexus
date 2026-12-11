@@ -12,7 +12,11 @@ set -euo pipefail
 caches=${1:?usage: android-rust.sh CACHES [--have-only]}
 mode=${2:-}
 target=aarch64-linux-android
-have() { rustup target list --installed --toolchain "$RUSTUP_TOOLCHAIN" | grep -qx "$target"; }
+have() {
+    local installed
+    installed=$(rustup target list --installed --toolchain "$RUSTUP_TOOLCHAIN")
+    grep -qxF "$target" <<< "$installed"
+}
 
 if have; then
     exit 0
@@ -21,13 +25,16 @@ if [ "$mode" = --have-only ]; then
     echo "::error::$(hostname -s) has no Rust $target target in $caches yet: cache-warm.yml adds it (gh workflow run cache-warm.yml --ref main)" >&2
     exit 1
 fi
-lock="$caches/rustup.lock"
-until mkdir "$lock" 2>/dev/null; do
+mkdir -p "$caches"
+lock="$caches/rustup.lockfile"
+until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
     # A lock older than 10 minutes was left by a job that was cut off (as fleet-build says).
-    if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rmdir "$lock" 2>/dev/null || true; continue; fi
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
     sleep 1
 done
-trap 'rmdir "$lock" 2>/dev/null || true' EXIT
+trap 'rm -f "$lock"' EXIT
 if ! have; then
     rustup target add "$target" --toolchain "$RUSTUP_TOOLCHAIN"
 fi
+rm -f "$lock"
+trap - EXIT

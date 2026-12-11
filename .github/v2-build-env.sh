@@ -20,7 +20,7 @@
 set -euo pipefail
 name=${1:?usage: v2env=\$(bash .github/v2-build-env.sh NAME); eval \"\$v2env\"}
 case "$name" in
-  *[!A-Za-z0-9._-]*) echo "::error::v2-build-env.sh: '$name' is not a plain directory name" >&2; exit 1 ;;
+  *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*) echo "::error::v2-build-env.sh: '$name' is not a plain directory name" >&2; exit 1 ;;
 esac
 if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
   echo "::error::v2-build-env.sh runs only on the fleet's own runners, not on '${RUNNER_ENVIRONMENT:-}' ones" >&2
