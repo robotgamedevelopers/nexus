@@ -22,6 +22,8 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <atomic>
+#include <thread>
 #endif
 #include "window/window.h"
 
@@ -823,7 +825,7 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
 }
 
 void test_linux_external_shm_no_sigbus() {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(SYS_memfd_create)
     phase("test_linux_external_shm_no_sigbus");
     win::Presenter p;
     win::WindowOptions opts;
@@ -833,30 +835,31 @@ void test_linux_external_shm_no_sigbus() {
     CHECK_OK(p.activate_initial(1));
 
     const auto px = solid_rgba(16, 16, 0x22u, 0x99u, 0xEEu, 0xFFu);
-    int fd = -1;
-#if defined(SYS_memfd_create)
-    fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-h10-test", 1u));
-#endif
-    if (fd < 0) {
-        char tmpl[] = "/tmp/nexus-h10-XXXXXX";
-        fd = ::mkstemp(tmpl);
-        if (fd >= 0) ::unlink(tmpl);
+    const std::uint32_t padded_stride = 80;  // > row_bytes (64) to exercise per-row pread into dense scratch
+    std::vector<std::uint8_t> padded(static_cast<std::size_t>(padded_stride) * 16u, 0xAAu);
+    for (std::uint32_t y = 0; y < 16u; ++y) {
+        std::memcpy(padded.data() + static_cast<std::size_t>(y) * padded_stride,
+                    px.data() + static_cast<std::size_t>(y) * 64u, 64u);
     }
+
+    const int fd = static_cast<int>(::syscall(SYS_memfd_create, "nexus-h10-test", 1u));
     CHECK(fd >= 0);
     if (fd < 0) return;
 
-    const int dup_fd = ::dup(fd);
-    CHECK(dup_fd >= 0);
-    std::size_t written = 0;
-    while (written < px.size()) {
-        const ssize_t n = ::write(fd, px.data() + written, px.size() - written);
-        CHECK(n > 0);
-        if (n <= 0) break;
-        written += static_cast<std::size_t>(n);
-    }
+    auto write_all = [](int target_fd, const std::uint8_t* data, std::size_t len) -> bool {
+        std::size_t off = 0;
+        while (off < len) {
+            const ssize_t n = ::pwrite(target_fd, data + off, len - off, static_cast<off_t>(off));
+            if (n <= 0) return false;
+            off += static_cast<std::size_t>(n);
+        }
+        return true;
+    };
+    CHECK(write_all(fd, padded.data(), padded.size()));
 
-    const win::SurfaceDesc desc{1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8};
-    CHECK_OK(p.submit_surface(1, desc, nullptr, platform::Handle(dup_fd)));
+    // Valid memfd with padded stride presents exact pixels.
+    const win::SurfaceDesc desc{1, 16, 16, 1.0f, iface::SurfaceKind::shm, padded_stride, win::PixelFormat::rgba8};
+    CHECK_OK(p.submit_surface(1, desc, nullptr, platform::Handle(::dup(fd))));
     iface::FrameTick tick{};
     CHECK_OK(p.tick_frame(tick));
     CHECK(p.snapshot().presented_frame == 1);
@@ -865,21 +868,63 @@ void test_linux_external_shm_no_sigbus() {
     CHECK_OK(p.readback_presented(rw, rh, rb));
     CHECK(rw == 16 && rh == 16 && rb == px);
 
-    // core.md H10: truncating the backing fd to 0 must fail closed (Code::invalid), never crash with SIGBUS,
-    // and must preserve the previously presented frame.
+    // core.md H10: truncating the backing memfd to 0 and passing its handle must fail closed
+    // (Code::invalid), never crash with SIGBUS, and preserve the previously presented frame.
     CHECK(::ftruncate(fd, 0) == 0);
-    const win::SurfaceDesc desc2{2, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8};
-    CHECK_REFUSED(p.submit_surface(1, desc2, nullptr), platform::Code::invalid);
+    const win::SurfaceDesc desc_trunc{2, 16, 16, 1.0f, iface::SurfaceKind::shm, padded_stride, win::PixelFormat::rgba8};
+    CHECK_REFUSED(p.submit_surface(1, desc_trunc, nullptr, platform::Handle(::dup(fd))), platform::Code::invalid);
     CHECK_OK(p.tick_frame(tick));
     CHECK(p.snapshot().presented_frame == 1);
     CHECK_OK(p.readback_presented(rw, rh, rb));
     CHECK(rw == 16 && rh == 16 && rb == px);
 
-    // Passing a non-regular fd (pipe) must also fail closed with Code::invalid.
+    // Huge strides must be refused cleanly with Code::invalid (never allocate stride * height / bad_alloc).
+    CHECK(write_all(fd, padded.data(), padded.size()));
+    const win::SurfaceDesc desc_big1{3, 16, 16, 1.0f, iface::SurfaceKind::shm, 64u * 1024u * 1024u, win::PixelFormat::rgba8};
+    CHECK_REFUSED(p.submit_surface(1, desc_big1, nullptr, platform::Handle(::dup(fd))), platform::Code::invalid);
+    const win::SurfaceDesc desc_big2{4, 16, 16, 1.0f, iface::SurfaceKind::shm, 0x80000000u, win::PixelFormat::rgba8};
+    CHECK_REFUSED(p.submit_surface(1, desc_big2, nullptr, platform::Handle(::dup(fd))), platform::Code::invalid);
+
+    // Non-memfd regular file (e.g. disk/FUSE/NFS) and pipe must both be refused with Code::invalid.
+    char tmpl[] = "/tmp/nexus-h10-reg-XXXXXX";
+    const int reg_fd = ::mkstemp(tmpl);
+    CHECK(reg_fd >= 0);
+    if (reg_fd >= 0) {
+        ::unlink(tmpl);
+        CHECK(write_all(reg_fd, padded.data(), padded.size()));
+        CHECK_REFUSED(p.submit_surface(1, desc_trunc, nullptr, platform::Handle(reg_fd)), platform::Code::invalid);
+    }
     int pipe_fds[2] = {-1, -1};
     CHECK(::pipe(pipe_fds) == 0);
-    CHECK_REFUSED(p.submit_surface(1, desc2, nullptr, platform::Handle(pipe_fds[0])), platform::Code::invalid);
+    CHECK_REFUSED(p.submit_surface(1, desc_trunc, nullptr, platform::Handle(pipe_fds[0])), platform::Code::invalid);
     ::close(pipe_fds[1]);
+
+    // Two-thread concurrent ftruncate race: writer rapidly truncates/restores the memfd while reader
+    // calls submit_surface -> zero SIGBUS, every call either succeeds or fails cleanly with Code::invalid.
+    std::atomic<bool> stop{false};
+    std::thread writer([&]() {
+        bool shrink = true;
+        while (!stop.load(std::memory_order_relaxed)) {
+            if (shrink) {
+                (void)::ftruncate(fd, 0);
+            } else {
+                (void)::ftruncate(fd, static_cast<off_t>(padded.size()));
+                (void)::pwrite(fd, padded.data(), padded.size(), 0);
+            }
+            shrink = !shrink;
+        }
+    });
+    std::uint64_t ok_or_invalid = 0;
+    for (std::uint64_t i = 0; i < 300; ++i) {
+        const win::SurfaceDesc rd{10 + i, 16, 16, 1.0f, iface::SurfaceKind::shm, padded_stride, win::PixelFormat::rgba8};
+        const Status st = p.submit_surface(1, rd, nullptr, platform::Handle(::dup(fd)));
+        if (st.ok() || st.code == platform::Code::invalid) {
+            ++ok_or_invalid;
+        }
+    }
+    stop.store(true, std::memory_order_relaxed);
+    writer.join();
+    CHECK(ok_or_invalid == 300);
     ::close(fd);
 #endif
 }
