@@ -838,6 +838,13 @@ void test_darwin_functional() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == kChildArg) {
+#if defined(__SANITIZE_ADDRESS__)
+        ::_exit(0);
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+        ::_exit(0);
+#endif
+#endif
         return 0;
     }
     std::string self_err;

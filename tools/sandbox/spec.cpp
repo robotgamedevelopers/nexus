@@ -58,7 +58,10 @@ bool is_loopback_ip(const std::string& host) {
     }
     struct in6_addr addr6 {};
     if (inet_pton(AF_INET6, host.c_str(), &addr6) == 1) {
-        return IN6_IS_ADDR_LOOPBACK(&addr6) != 0;
+        if (IN6_IS_ADDR_LOOPBACK(&addr6) != 0) {
+            return true;
+        }
+        return IN6_IS_ADDR_V4MAPPED(&addr6) != 0 && addr6.s6_addr[12] == 127;
     }
     return false;
 }
@@ -171,7 +174,11 @@ void resolve_command(const std::string& name, const std::vector<std::string>& en
     found = abs_path(found);
     struct stat st {};
     if (::stat(found.c_str(), &st) != 0) {
-        err_out = refuse("not_found", name + " is on no PATH entry or does not exist");
+        if (errno == ENOENT) {
+            err_out = refuse("not_found", name + " is on no PATH entry or does not exist");
+        } else {
+            err_out = refuse("not_executable", found + " is not an executable file");
+        }
         return;
     }
     if (S_ISDIR(st.st_mode) || (st.st_mode & 0111) == 0) {
@@ -669,7 +676,10 @@ std::optional<Wall> parse_and_build(const std::vector<std::string>& args, const 
     }
     pass_env = s.pass_env;
     const std::string target_os = os.empty() ? host_os() : os;
-    return build(s, target_os, bad, env);
+    std::vector<Refusal> more;
+    auto w = build(s, target_os, more, env);
+    bad.insert(bad.end(), more.begin(), more.end());
+    return w;
 }
 
 std::string signal_text(int sig) {

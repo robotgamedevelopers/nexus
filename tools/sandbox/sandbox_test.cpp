@@ -1243,9 +1243,11 @@ void test_profile() {
         CHECK(!mc.empty());
         const std::size_t at = mc.find("MCSystemRoots == {");
         CHECK(at != std::string::npos);
-        const std::size_t end = mc.find('}', at);
+        const std::size_t end = (at != std::string::npos) ? mc.find('}', at) : std::string::npos;
         CHECK(end != std::string::npos);
-        const std::string body = mc.substr(at + 18, end - (at + 18));
+        const std::string body = (at != std::string::npos && end != std::string::npos)
+                                     ? mc.substr(at + 18, end - (at + 18))
+                                     : std::string();
         std::vector<std::string> model_roots;
         std::size_t pos = 0;
         while (true) {
@@ -1346,9 +1348,71 @@ void test_linux_headers_and_stillat() {
 
 }  // namespace
 
+void test_differential_regressions() {
+    // 1. bad_deny_sockets reports SANDBOX REFUSED and exits 125 (not malformed exit 2).
+    for (const char* bad_ds : {"rel", "/"}) {
+        std::string out, errb;
+        const int code = sandbox_run(
+            {"--deny-sockets", bad_ds, "--", "/bin/sh"},
+            [&](const std::string& s) { out += s; }, [&](const std::string& s) { errb += s; },
+            {"PATH=/usr/bin:/bin"});
+        EQ(code, 125);
+        CHECK(out.empty());
+        CHECK(contains(errb, "SANDBOX REFUSED reason=bad_deny_sockets:"));
+        CHECK(!contains(errb, "; run:"));
+    }
+
+    // 2. parse_and_build returns partial Wall when build() itself succeeds despite parse_args() errors,
+    //    so outside-cwd refusal is reported alongside bad_flag / no_command.
+    {
+        TempDir td;
+        std::vector<std::string> pass;
+        std::vector<Refusal> bad;
+        auto w = parse_and_build({"--bogus", "--", "/bin/sh"}, {}, pass, bad, "linux");
+        CHECK(w.has_value());
+        EQ(reasons(bad), (std::vector<std::string>{"bad_flag"}));
+    }
+
+    // 3. ENOTDIR/EACCES on command path produces not_executable (exit 126), while ENOENT produces not_found (127).
+    {
+        TempDir td;
+        const std::string reg = td.path + "/regfile";
+        write_file_mode(reg, "x", 0755);
+        std::string out, errb;
+        const int code = sandbox_run(
+            {"--read", td.path, "--", reg + "/sub"},
+            [&](const std::string& s) { out += s; }, [&](const std::string& s) { errb += s; },
+            {"PATH=/usr/bin:/bin"});
+        EQ(code, 126);
+        CHECK(contains(errb, "SANDBOX REFUSED reason=not_executable:"));
+    }
+
+    // 4. IPv4-mapped IPv6 loopback [::ffff:127.0.0.1]:8080 is accepted under --net-deny --net-allow.
+    {
+        std::vector<std::string> pass;
+        std::vector<Refusal> bad;
+        auto w = parse_and_build({"--net-deny", "--net-allow", "[::ffff:127.0.0.1]:8080", "--", "/bin/sh"},
+                                 {}, pass, bad, "linux");
+        CHECK(bad.empty());
+        CHECK(w.has_value());
+        if (w) {
+            EQ(w->net_ports, (std::vector<std::uint16_t>{8080}));
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2) {
         g_repo_root = argv[1];
+    } else {
+        for (const char* cand : {".", "..", "../.."}) {
+            struct stat st {};
+            if (::stat((std::string(cand) + "/models/MCProcessWall.tla").c_str(), &st) == 0 &&
+                ::stat((std::string(cand) + "/tools/sandbox/darwin.sb.tmpl").c_str(), &st) == 0) {
+                g_repo_root = cand;
+                break;
+            }
+        }
     }
     test_parse_args();
     test_build();
@@ -1364,6 +1428,7 @@ int main(int argc, char** argv) {
     test_seccomp_filter();
     test_profile();
     test_closefds_and_probe_paths();
+    test_differential_regressions();
 #ifdef __linux__
     test_linux_headers_and_stillat();
 #endif

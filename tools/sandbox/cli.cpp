@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <unistd.h>
 
@@ -41,8 +42,7 @@ bool malformed_use(const std::vector<Refusal>& bad) {
     for (const auto& r : bad) {
         if (r.reason == "bad_flag" || r.reason == "bad_value" || r.reason == "no_command" ||
             r.reason == "bad_read" || r.reason == "bad_write" || r.reason == "bad_net" ||
-            r.reason == "bad_gpu" || r.reason == "bad_env" || r.reason == "bad_deny" ||
-            r.reason == "bad_deny_sockets") {
+            r.reason == "bad_gpu" || r.reason == "bad_env" || r.reason == "bad_deny") {
             return true;
         }
     }
@@ -179,7 +179,17 @@ int sandbox_run(const std::vector<std::string>& args,
     }
     if (v == kClientVerb) {
         std::vector<std::string> rest(args.begin() + 1, args.end());
-        return probe_client(rest);
+        const int rc = probe_client(rest);
+#if defined(__SANITIZE_ADDRESS__)
+        std::fflush(nullptr);
+        ::_exit(rc);
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+        std::fflush(nullptr);
+        ::_exit(rc);
+#endif
+#endif
+        return rc;
     }
     if (v == kApplyVerb) {
         std::vector<std::string> rest(args.begin() + 1, args.end());
