@@ -171,4 +171,13 @@ private:
     std::vector<AuditEvent> audit_;
 };
 
+// Returns true iff `name` is `API_KEY` or ends with `_API_KEY` (UI R266 / v1.0.48 parity, t-v2-api-key-trim).
+bool is_api_key_secret_name(std::string_view name) noexcept;
+
+// Normalizes a secret value for vault save (UI R266 / t-v2-api-key-trim):
+// - If is_api_key_secret_name(name), strips leading and trailing ASCII clipboard whitespace (' ', '\t', '\r', '\n')
+//   and refuses whitespace-only values with ErrorCode::invalid_argument.
+// - Every other secret name (passphrases, tokens, binary secrets, etc.) keeps its exact bytes untouched.
+Status normalize_secret_for_save(std::string_view name, const SecretBytes& value, SecretBytes& out);
+
 } // namespace nexus::app::vault

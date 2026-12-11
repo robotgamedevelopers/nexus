@@ -622,6 +622,46 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     return Status::success();
 }
 
+bool is_api_key_secret_name(std::string_view name) noexcept {
+    constexpr std::string_view kExact = "API_KEY";
+    constexpr std::string_view kSuffix = "_API_KEY";
+    if (name == kExact) return true;
+    return name.size() >= kSuffix.size() &&
+           name.compare(name.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0;
+}
+
+Status normalize_secret_for_save(std::string_view name, const SecretBytes& value, SecretBytes& out) {
+    if (value.empty()) {
+        out.clear();
+        return Status::fail(ErrorCode::invalid_argument, "secret value must be non-empty");
+    }
+    if (!is_api_key_secret_name(name)) {
+        if (&out != &value) out = value;
+        return Status::success();
+    }
+    auto is_padding = [](std::uint8_t b) noexcept {
+        return b == ' ' || b == '\t' || b == '\r' || b == '\n';
+    };
+    const std::uint8_t* bytes = value.data();
+    const std::size_t n = value.size();
+    std::size_t first = 0;
+    while (first < n && is_padding(bytes[first])) {
+        ++first;
+    }
+    if (first == n) {
+        out.clear();
+        return Status::fail(ErrorCode::invalid_argument,
+                            "API key value must be non-empty after trimming whitespace");
+    }
+    std::size_t last = n;
+    while (last > first && is_padding(bytes[last - 1])) {
+        --last;
+    }
+    SecretBytes trimmed(bytes + first, last - first);
+    out = std::move(trimmed);
+    return Status::success();
+}
+
 Status VaultStore::accept_secret(std::string_view seat, std::string_view name, const SecretBytes& value,
                                    const PqIdentity& seat_key, std::size_t symmetric_bits) {
     if (!is_valid_secret_name(name)) {
@@ -630,6 +670,12 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
     if (value.empty() || value.size() > 65536) {
         return Status::fail(ErrorCode::invalid_argument, "secret value must be non-empty and <= 64 KiB",
                             std::string(seat));
+    }
+    SecretBytes normalized;
+    Status ns = normalize_secret_for_save(name, value, normalized);
+    if (!ns.ok()) {
+        ns.seat = std::string(seat);
+        return ns;
     }
     if (symmetric_bits != 256) {
         return Status::fail(ErrorCode::weak_cipher_refused,
@@ -641,7 +687,7 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
     Status vs = verify_seat_identity({}, seat, seat_key, &rec);
     if (!vs.ok()) return vs;
 
-    Status ws = upsert_seat_payload(seat, name, value, false, seat_key, symmetric_bits);
+    Status ws = upsert_seat_payload(seat, name, normalized, false, seat_key, symmetric_bits);
     if (ws.ok()) {
         // Clear any earlier held entry for same (seat, name)
         pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
@@ -650,20 +696,20 @@ Status VaultStore::accept_secret(std::string_view seat, std::string_view name, c
                                       }),
                        pending_.end());
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)}, "stored", ""});
-        if (secret_observer_) secret_observer_(name, value);
+        if (secret_observer_) secret_observer_(name, normalized);
         return Status::success();
     }
     if (ws.code == ErrorCode::io_error || ws.code == ErrorCode::lock_busy) {
         bool updated = false;
         for (auto& p : pending_) {
             if (!p.is_key_seed && p.seat == seat && p.name == name) {
-                p.value = value;
+                p.value = normalized;
                 updated = true;
                 break;
             }
         }
-        if (!updated) pending_.push_back({std::string(seat), std::string(name), value, false});
-        if (secret_observer_) secret_observer_(name, value);
+        if (!updated) pending_.push_back({std::string(seat), std::string(name), normalized, false});
+        if (secret_observer_) secret_observer_(name, normalized);
         record_audit({"accept_secret", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)},
                       "held_pending_durability", ws.message});
         return Status::fail(ErrorCode::held_pending_durability,
