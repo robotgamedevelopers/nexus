@@ -558,6 +558,7 @@ def view(ctx):
 
     // 2. Subsequent valid reload replaces the fallback error panel cleanly.
     const std::string good_star = R"STAR(
+load("ui.star", "ui")
 def view(ctx):
     return ui.surface(
         id = "broken",
