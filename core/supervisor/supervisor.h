@@ -131,7 +131,7 @@ enum class Step {
     place = 1, start_swap, cand_hello, cand_self_check, cand_ready, cand_surface, cand_crash_check, check_timeout,
     finish_check, cand_crash_before_switch, frame_switch, probation_advance, promote, cand_crash_probation,
     cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
-    lg_restart_present, lg_restart_fail, power_loss, ring_step_back, promote_retry,
+    lg_restart_present, lg_restart_fail, power_loss, ring_step_back, promote_retry, operator_rollback,
 };
 
 class Observer {
@@ -196,7 +196,7 @@ private: friend struct WalkFaultAccess;
     void sync_external_shuns();
     void stop_and_revoke(PairId& pair);
     void clear_cand_state();
-    void begin_probation_rollback(const std::string& why, Step step, std::int64_t now);
+    void begin_probation_rollback(const std::string& why, Step step, std::int64_t now, bool shun_candidate = true);
     void present_pending(PairId pair, std::uint64_t& pending, bool& has_new, std::uint64_t* dst, bool clear_pending);
     std::string app_dir(const std::string& build_id) const;
     bool placed_on_disk(const std::string& build_id) const;
@@ -206,6 +206,7 @@ private: friend struct WalkFaultAccess;
     void push_good_ring(const std::string& build_id);
     Status save_record_durable();
     void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now);
+    void abort_checking_candidate(const std::string& reason, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);
@@ -239,7 +240,7 @@ private: friend struct WalkFaultAccess;
     // A start of last_good that failed, judged at the next step as a failed restart is (begin_restart_last_good).
     std::string pending_start_fail_;
     bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false, restart_ready_to_present_ = false;
-    bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
+    bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false, pending_fail_shun_ = true;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
     std::vector<std::uint8_t> cand_handover_;
     std::int64_t lg_srv_hb_ms_ = 0, lg_win_hb_ms_ = 0, cand_srv_hb_ms_ = 0, cand_win_hb_ms_ = 0;

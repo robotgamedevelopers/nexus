@@ -1019,10 +1019,10 @@ void test_live_swap_caller() {
         FakePeer peer;
         supervisor::Supervisor sup;
         std::string base;
-        Rig(const std::string& dir, supervisor::Options o)
+        Rig(const std::string& dir, supervisor::Options o, supervisor::Observer* obs = nullptr)
             : root(fs::absolute(dir).string()),
               store(root),
-              sup(root, store, held, peer, clock, o, supervisor::default_verifier()) {
+              sup(root, store, held, peer, clock, o, supervisor::default_verifier(), obs) {
             fs::remove_all(root);
             test_signer().install_trusted_keys(root);
             CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("lkg"), base));
@@ -1089,13 +1089,22 @@ void test_live_swap_caller() {
         CHECK(live.in_progress());
         CHECK(r.sup.snapshot().candidate == cand);
         CHECK_OK(live.abort(r.sup));
+        // Display mode: probation abort MUST wait for on_frame_tick() in rollback_pending.
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::rollback_pending);
+        CHECK(live.in_progress());
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::in_progress);
+        r.sup.on_frame_tick();
+        live.observe(r.sup);
         CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
         CHECK(r.sup.snapshot().last_good == lkg);
-        CHECK(r.sup.is_shunned(cand));
+        // Operator abort MUST NOT shun a healthy candidate; it can be swapped in again.
+        CHECK(!r.sup.is_shunned(cand));
         CHECK(live.outcome() == supervisor::LiveSwapOutcome::rolled_back);
         CHECK(!live.in_progress());
         CHECK(r.peer.pair_alive(lg));
         CHECK(r.held.active == lg);
+        CHECK_OK(live.begin(r.sup, cand));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::checking);
     }
 
     {
@@ -1108,7 +1117,8 @@ void test_live_swap_caller() {
         CHECK_OK(live.abort(r.sup));
         CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
         CHECK(r.sup.snapshot().last_good == lkg);
-        CHECK(r.sup.is_shunned(cand));
+        // Operator abort during check MUST NOT shun a healthy candidate.
+        CHECK(!r.sup.is_shunned(cand));
         CHECK(live.outcome() == supervisor::LiveSwapOutcome::rolled_back);
     }
 
@@ -1169,6 +1179,72 @@ void test_live_swap_caller() {
         CHECK(r.sup.snapshot().phase == supervisor::Phase::rescue);
         CHECK(live.outcome() == supervisor::LiveSwapOutcome::rescue);
         CHECK(!live.in_progress());
+    }
+
+    // Regression (Item 4): LiveSwap::abort must refresh via observe(sup) before rollback_to(""),
+    // so a stale view after promotion refuses abort instead of swapping to good_ring[1].
+    {
+        Rig r("t_live_swap_abort_stale_after_promote", opts);
+        const std::string b = r.place("stale_b");
+        supervisor::LiveSwap live;
+        // First promote b so good_ring has [b, a].
+        CHECK_OK(live.begin(r.sup, b));
+        r.peer.pass_check(r.sup.snapshot().candidate_pair, 510);
+        CHECK_OK(live.poll(r.sup));
+        r.clock.now += 2000;
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().last_good == b);
+        CHECK(r.sup.snapshot().good_ring.size() == 2);
+        // Now place and swap to c, advance into probation, and promote directly via sup.step() without observe.
+        const std::string c = r.place("stale_c");
+        CHECK_OK(live.begin(r.sup, c));
+        r.peer.pass_check(r.sup.snapshot().candidate_pair, 511);
+        CHECK_OK(live.poll(r.sup));
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::probation);
+        r.clock.now += 2000;
+        CHECK_OK(r.sup.step());
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == c);
+        CHECK(live.in_progress());  // stale view!
+        // abort() must observe first, see promotion, refuse with Code::invalid, and keep c running.
+        CHECK_REFUSED(live.abort(r.sup), Code::invalid);
+        CHECK(!live.in_progress());
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::promoted);
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(r.sup.snapshot().last_good == c);
+    }
+
+    // Regression (Item 1 & 2): Operator abort that falls into rescue must NOT return ok,
+    // and must NOT shun the healthy candidate or log cand_crash_*.
+    {
+        struct StepRecorder : supervisor::Observer {
+            std::vector<supervisor::Step> steps;
+            void on_step(supervisor::Step s, const std::string&, bool, const std::string&) override {
+                steps.push_back(s);
+            }
+        } rec;
+        auto h_opts = opts;
+        h_opts.headless = true;
+        Rig r("t_live_swap_abort_rescue_status", h_opts, &rec);
+        const std::string cand = r.place("abort_rescue");
+        supervisor::LiveSwap live;
+        CHECK_OK(live.begin(r.sup, cand));
+        const auto lg = r.sup.snapshot().last_good_pair;
+        r.peer.live[lg].alive = false;
+        const platform::Status st = live.abort(r.sup);
+        CHECK(!st.ok());
+        CHECK(r.sup.snapshot().phase == supervisor::Phase::rescue);
+        CHECK(live.outcome() == supervisor::LiveSwapOutcome::rescue);
+        CHECK(!live.in_progress());
+        CHECK(!r.sup.is_shunned(cand));
+        bool saw_op_rb = false, saw_cand_crash = false;
+        for (auto s : rec.steps) {
+            if (s == supervisor::Step::operator_rollback) saw_op_rb = true;
+            if (s == supervisor::Step::cand_crash_check || s == supervisor::Step::cand_crash_before_switch ||
+                s == supervisor::Step::cand_crash_probation) saw_cand_crash = true;
+        }
+        CHECK(saw_op_rb);
+        CHECK(!saw_cand_crash);
     }
 }
 

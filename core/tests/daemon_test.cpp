@@ -2,6 +2,7 @@
 // record does, it shows rescue instead, and it marks its own core build good on its own health, whatever the
 // application's phase. A fake clock, a fake application peer and a headless window; the record on files in the test's
 // own directory. No real time, no sockets, no processes.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -336,6 +337,9 @@ public:
         inbox.push_back(surface);
         return {};
     }
+    bool pair_alive(supervisor::PairId pair) const override {
+        return std::find(live.begin(), live.end(), pair) != live.end();
+    }
     void poll_events(std::vector<supervisor::AppEvent>& out) override {
         for (supervisor::PairId pair : live) {
             push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::heartbeat);
@@ -653,7 +657,17 @@ void test_inflight_rollback() {
     CHECK(rolled.rfind("ok rolling back to last-known-good " + a, 0) == 0);
     CHECK(sup.snapshot().phase == supervisor::Phase::running);
     CHECK(sup.snapshot().last_good == a);
-    CHECK(sup.is_shunned(b));
+    // Operator rollback must NOT shun a healthy candidate; it can be swapped in again.
+    CHECK(!sup.is_shunned(b));
+
+    // Rollback that falls into rescue must NOT answer "ok rolling back": returns "error ...".
+    CHECK(daemon.control("swap " + b).rfind("ok swapping to " + b, 0) == 0);
+    const auto lg = sup.snapshot().last_good_pair;
+    peer.live.erase(std::remove(peer.live.begin(), peer.live.end(), lg), peer.live.end());
+    const std::string rescued = daemon.control("rollback");
+    CHECK(rescued.rfind("error ", 0) == 0);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(!sup.is_shunned(b));
 }
 
 }  // namespace

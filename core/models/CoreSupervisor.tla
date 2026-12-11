@@ -94,7 +94,8 @@ VARIABLES
     marked,            \* the daemon has written its core build's good mark in this run
     shell,             \* the shell behind the rescue view: "none" or "running"
     rescueShown,       \* the rescue view has shown in this run of the daemon
-    markDropped        \* ghost (H3, Mode "markdrop" only): mark_good failed and was marked done without retry
+    markDropped,       \* ghost (H3, Mode "markdrop" only): mark_good failed and was marked done without retry
+    abortRollback      \* TRUE when rollbackpending was initiated by operator abort (must not shun)
 
 vars == <<
     placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed,
@@ -102,7 +103,7 @@ vars == <<
     candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
     lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
     diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
-    daemon, marked, shell, rescueShown, markDropped
+    daemon, marked, shell, rescueShown, markDropped, abortRollback
 >>
 \* Every variable but rescueShown, which each step sets by RescueShownNext: what fairness is stated over.
 stepVars == <<
@@ -111,7 +112,7 @@ stepVars == <<
     candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
     lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
     diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
-    daemon, marked, shell, markDropped
+    daemon, marked, shell, markDropped, abortRollback
 >>
 
 RingRange(r) == {r[i] : i \in 1..Len(r)}
@@ -155,6 +156,7 @@ ResetCand ==
     /\ candHbOk' = TRUE
     /\ probReady' = FALSE
     /\ swapFromRunning' = FALSE
+    /\ abortRollback' = FALSE
 
 Init ==
     /\ placedMem = {First}
@@ -198,6 +200,7 @@ Init ==
     /\ shell = "none"
     /\ rescueShown = FALSE
     /\ markDropped = FALSE
+    /\ abortRollback = FALSE
 
 ----------------------------------------------------------------------------
 \* Step 1: Place (verifies signature and runs automatic apps/ GC).
@@ -213,7 +216,7 @@ Place(a) ==
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, lgAlive, lgReadyToPresent,
         lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 FlushPlace ==
     /\ placedDisk # placedMem
@@ -223,7 +226,7 @@ FlushPlace ==
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 ----------------------------------------------------------------------------
 \* Step 2: Start beside.
@@ -250,7 +253,7 @@ StartSwap(a) ==
     /\ UNCHANGED <<
         placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, shun, failed, active,
         presentedSurface, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 ----------------------------------------------------------------------------
 \* Step 3: Check.
@@ -282,7 +285,7 @@ CandHelloPass ==
         active, presentedSurface, cand, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandHelloAcceptBad ==
     /\ Mode = "badversion"
@@ -296,7 +299,7 @@ CandHelloAcceptBad ==
         active, presentedSurface, cand, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandHelloReject ==
     /\ CandMayFail
@@ -316,7 +319,7 @@ CandSelfCheckPass ==
         active, presentedSurface, cand, candCompat, candHello, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandSelfCheckFail ==
     /\ CandMayFail
@@ -335,7 +338,7 @@ CandBecomeReady ==
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandRenderSurface ==
     /\ phase = "checking"
@@ -347,7 +350,7 @@ CandRenderSurface ==
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandCrashAtCheck ==
     /\ CandMayFail
@@ -388,7 +391,7 @@ FinishCheck ==
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 ----------------------------------------------------------------------------
 \* Step 4: Switch at frame boundary.
@@ -405,7 +408,7 @@ FrameSwitch ==
         candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands,
         candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandCrashBeforeSwitch ==
     /\ CandMayFail
@@ -440,7 +443,7 @@ ProbationAdvance ==
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 Promote ==
     /\ phase = "probation"
@@ -476,7 +479,39 @@ PromoteSaveFails ==
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing,
         rescueBuild, recordUnreadable, clobberedUnreadable, crashes, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
+
+OperatorAbortCheck ==
+    /\ phase \in {"checking", "readytoswitch"}
+    /\ candAlive
+    /\ liveCands' = liveCands \ {cand}
+    /\ probation' = None
+    /\ phase' = IF lgAlive THEN "running" ELSE "rescue"
+    /\ active' = IF lgAlive THEN "lg" ELSE "none"
+    /\ presentedSurface' = IF lgAlive THEN lastGood ELSE None
+    /\ EmergencyPersist
+    /\ rescueBuild' = IF lgAlive THEN rescueBuild ELSE cand
+    /\ ResetCand
+    /\ UNCHANGED <<
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, shun, failed,
+        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, skippedRing, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell,
+        markDropped>>
+
+OperatorAbortProbation ==
+    /\ phase = "probation"
+    /\ candAlive
+    /\ candAlive' = FALSE
+    /\ liveCands' = liveCands \ {cand}
+    /\ phase' = "rollbackpending"
+    /\ abortRollback' = TRUE
+    /\ candHbOk' = TRUE
+    /\ probReady' = FALSE
+    /\ UNCHANGED <<
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, active,
+        presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
+        candHasSurface, lgAlive, lgReadyToPresent, lgCrashes,
+        swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell,
+        markDropped>>
 
 CandCrashProbation ==
     /\ CandMayFail
@@ -490,7 +525,7 @@ CandCrashProbation ==
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes,
         swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 CandHbStall ==
     /\ CandMayStall
@@ -503,7 +538,7 @@ CandHbStall ==
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, probReady, lgAlive,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 ProbationHbTimeout ==
     /\ phase = "probation"
@@ -517,7 +552,7 @@ ProbationHbTimeout ==
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes,
         swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 StepBackOrRescue(nextShun, nextFailed, nextActive, nextPresented) ==
     LET baseShun == IF Mode = "noshun" THEN nextShun ELSE nextShun \cup {lastGood}
@@ -528,7 +563,7 @@ StepBackOrRescue(nextShun, nextFailed, nextActive, nextPresented) ==
            /\ presentedSurface' = nextPresented
            /\ phase' = "restarting"
            /\ lgReadyToPresent' = FALSE
-           /\ UNCHANGED <<lastGood, goodRing, skippedRing, rescueBuild, daemon, marked, shell, markDropped>>
+           /\ UNCHANGED <<lastGood, goodRing, skippedRing, rescueBuild, daemon, marked, shell, markDropped, abortRollback>>
            /\ shun' = nextShun /\ failed' = nextFailed
       ELSE IF Len(tail) >= 1 /\ Mode # "skipring"
              THEN /\ shun' = baseShun
@@ -559,9 +594,9 @@ FrameRollback ==
     /\ probation' = None
     /\ EmergencyPersist
     /\ ResetCand
-    /\ LET sh1 == IF Mode = "noshun" THEN shun ELSE shun \cup {cand}
-           fl1 == failed \cup {cand} IN
-       LET ring1 == IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood) IN
+    /\ LET sh1 == IF abortRollback \/ Mode = "noshun" THEN shun ELSE shun \cup {cand}
+           fl1 == IF abortRollback THEN failed ELSE failed \cup {cand} IN
+       LET ring1 == IF abortRollback \/ Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood) IN
        IF (lgAlive \/ (Mode = "deadwarmrollback" /\ swapFromRunning /\ lastGood # None))
          THEN /\ shun' = sh1 /\ failed' = fl1 /\ goodRing' = ring1
               /\ active' = "lg"
@@ -597,7 +632,7 @@ LastGoodIdleCrash ==
         presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
         lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 RunningLgCrash ==
     /\ LgMayStall
@@ -609,14 +644,14 @@ RunningLgCrash ==
               /\ active' = "none"
               /\ phase' = "restarting"
               /\ lgReadyToPresent' = FALSE
-              /\ UNCHANGED <<lastGood, goodRing, shun, failed, presentedSurface, skippedRing, rescueBuild, diskFull, ballast, enospcBricked, daemon, marked, shell, markDropped>>
+              /\ UNCHANGED <<lastGood, goodRing, shun, failed, presentedSurface, skippedRing, rescueBuild, diskFull, ballast, enospcBricked, daemon, marked, shell, markDropped, abortRollback>>
          ELSE /\ EmergencyPersist
               /\ StepBackOrRescue(shun, failed, "none", presentedSurface)
     /\ UNCHANGED <<
         placedMem, placedDisk, placedSigned, promoted, probation,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 RestartLgReady ==
     /\ phase = "restarting"
@@ -628,7 +663,7 @@ RestartLgReady ==
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
         lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 FrameRestartPresent ==
     /\ phase = "restarting"
@@ -643,7 +678,7 @@ FrameRestartPresent ==
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, lgAlive, lgCrashes,
         swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 RestartLgFail ==
     /\ LgMayFail
@@ -654,14 +689,14 @@ RestartLgFail ==
          THEN /\ lgCrashes' = lgCrashes + 1
               /\ active' = "none"
               /\ phase' = "restarting"
-              /\ UNCHANGED <<lastGood, goodRing, shun, failed, presentedSurface, skippedRing, rescueBuild, diskFull, ballast, enospcBricked, daemon, marked, shell, markDropped>>
+              /\ UNCHANGED <<lastGood, goodRing, shun, failed, presentedSurface, skippedRing, rescueBuild, diskFull, ballast, enospcBricked, daemon, marked, shell, markDropped, abortRollback>>
          ELSE /\ EmergencyPersist
               /\ StepBackOrRescue(shun, failed, "none", presentedSurface)
     /\ UNCHANGED <<
         placedMem, placedDisk, placedSigned, promoted, probation,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 EnospcHit ==
     /\ ~diskFull
@@ -673,7 +708,7 @@ EnospcHit ==
         phase, active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 PowerLoss ==
     /\ crashes < MaxWorldCrashes
@@ -746,7 +781,7 @@ RecoverUnreadable ==
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes, daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 \* The daemon marks its core build good on its own health: whatever the application's phase. The old `core run`
 \* (Mode "exitonrescue") marked only with an application running or probation (or none recorded at all).
@@ -762,7 +797,7 @@ DaemonMark ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         daemon, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 \* The old `core run` only: before its mark, with a last_good recorded and no application running, it ended.
 DaemonExit ==
@@ -779,7 +814,7 @@ DaemonExit ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 \* H2: startup/restart encounters a transient supervisor.lock holder (e.g. probe or outgoing teardown).
 \* In "supervisor", cli_main retries up to 500 ms until the transient lock clears (while still refusing a real
@@ -794,7 +829,7 @@ DaemonLockTransient ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         marked, shell, markDropped
-       >>
+       , abortRollback>>
 
 \* H3: Daemon::mark_good hits a clearable non-busy error (e.g. ENOSPC / diskFull).
 \* In "supervisor", marked stays FALSE and retries after backoff until it succeeds.
@@ -812,7 +847,7 @@ DaemonMarkError ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         daemon, shell
-       >>
+       , abortRollback>>
 
 \* H4: non-IPC stdin (/dev/null) returns immediate EOF on frame 0.
 \* In "supervisor", is_lifeline_handle() is FALSE for non-IPC handles so the daemon stays up.
@@ -827,7 +862,7 @@ DaemonDevNullStdin ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         marked, shell, markDropped
-       >>
+       , abortRollback>>
 
 \* A shell behind the rescue view, once the view has shown in this run (the old daemon ran none).
 ShellStart ==
@@ -843,7 +878,7 @@ ShellStart ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         daemon, marked
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 \* The old `place-app --activate` only: a placed build written straight into last_good and the ring.
 ActivateDirect(a) ==
@@ -861,7 +896,7 @@ ActivateDirect(a) ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         daemon, marked, shell
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 \* The person types `exit`, or the shell dies.
 ShellEnd ==
@@ -874,7 +909,7 @@ ShellEnd ==
         lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
         diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
         daemon, marked
-       , markDropped>>
+       , markDropped, abortRollback>>
 
 \* Every step: the view shows from the first step into rescue on, until the daemon restarts (a power loss).
 RescueShownNext ==
@@ -891,7 +926,7 @@ AppNext ==
     \/ CandBecomeReady \/ CandRenderSurface \/ CandCrashAtCheck \/ TimeoutAtCheck \/ FinishCheck
     \/ FrameSwitch \/ CandCrashBeforeSwitch
     \/ ProbationAdvance \/ Promote \/ PromoteSaveFails \/ CandCrashProbation \/ CandHbStall
-    \/ ProbationHbTimeout \/ FrameRollback \/ LastGoodIdleCrash
+    \/ ProbationHbTimeout \/ OperatorAbortCheck \/ OperatorAbortProbation \/ FrameRollback \/ LastGoodIdleCrash
     \/ RunningLgCrash \/ RestartLgReady \/ FrameRestartPresent \/ RestartLgFail
     \/ EnospcHit \/ PowerLoss \/ StartUnreadable \/ RecoverUnreadable \/ SteadyStep
 

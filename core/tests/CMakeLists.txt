@@ -42,7 +42,7 @@ core_test(core_supervisor_functional_test supervisor_functional_test.cpp functio
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 core_test(core_window_test window_test.cpp functional nexus_core_window)
 core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
-core_test(core_daemon_test daemon_test.cpp unit nexus_core_daemon)
+core_test(core_daemon_test daemon_test.cpp functional nexus_core_daemon)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)

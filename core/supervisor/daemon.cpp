@@ -193,6 +193,7 @@ std::string Daemon::control(const std::string& request) {
         return answer(live_.begin(supervisor_, arg), "swapping to " + arg + ": its check, then probation");
     }
     if (verb == "rollback" && words.size() <= 2) {
+        live_.observe(supervisor_);
         if (live_.in_progress() && (arg.empty() || arg == snap.last_good)) {
             const std::string lkg = live_.last_known_good();
             return answer(live_.abort(supervisor_),

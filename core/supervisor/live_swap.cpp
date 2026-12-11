@@ -56,11 +56,15 @@ Status LiveSwap::poll(Supervisor& sup) {
 }
 
 Status LiveSwap::abort(Supervisor& sup) {
+    observe(sup);
     if (!open_) {
         return {Code::invalid, 0, "live swap: no swap is in progress"};
     }
+    if (fault_noop_abort_) {
+        observe(sup);
+        return {};
+    }
     const Status rolled = sup.rollback_to("");
-    sup.on_frame_tick();
     observe(sup);
     return rolled;
 }

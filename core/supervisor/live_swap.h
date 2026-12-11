@@ -38,10 +38,14 @@ public:
     const std::string& candidate() const { return candidate_; }
 
 private:
+    friend struct LiveSwapFaultAccess;
+    void inject_noop_abort_for_test(bool enable) { fault_noop_abort_ = enable; }
+
     std::string lkg_;
     std::string candidate_;
     LiveSwapOutcome outcome_ = LiveSwapOutcome::idle;
     bool open_ = false;
+    bool fault_noop_abort_ = false;
 };
 
 }  // namespace nexus::core::supervisor
