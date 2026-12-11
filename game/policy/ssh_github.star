@@ -121,7 +121,8 @@ GH_CMD_SHORT_FLAGS = {
 
 SSH_ALLOWED_ACTIONS = ["run", "copy_to", "copy_from"]
 PROTECTED_BRANCHES = ["main", "master", "v2"]
-VALID_IDENT_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789._-"
+VALID_OWNER_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-"
+VALID_REPO_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789._-"
 
 def normalize_fleet_host(raw):
     name = raw.lower().rstrip(".")
@@ -131,16 +132,25 @@ def normalize_fleet_host(raw):
             return parts[0]
     return name
 
-def _is_valid_gh_ident(seg):
+def _is_valid_gh_owner(seg):
+    """Valid GitHub owner/org name: [a-z0-9-], no dots, no leading/trailing hyphen."""
+    if not seg or seg.startswith("-") or seg.endswith("-"):
+        return False
+    for idx in range(len(seg)):
+        if seg[idx] not in VALID_OWNER_CHARS:
+            return False
+    return True
+
+def _is_valid_gh_repo(seg):
     if not seg or seg == "." or seg == "..":
         return False
     for idx in range(len(seg)):
-        if seg[idx] not in VALID_IDENT_CHARS:
+        if seg[idx] not in VALID_REPO_CHARS:
             return False
     return True
 
 def _parse_strict_owner_repo(raw):
-    """Parse exact owner/repo (or github.com/owner/repo URL). Rejects percent-encoding and malformed targets."""
+    """Parse exact owner/repo (or github.com/owner/repo URL). Rejects dots in owner, percent-encoding, and malformed targets."""
     s = raw.strip().lower()
     if not s or "%" in s or "?" in s or "#" in s or "\\" in s:
         return None
@@ -157,9 +167,44 @@ def _parse_strict_owner_repo(raw):
     parts = s.split("/")
     if len(parts) != 2:
         return None
-    if not _is_valid_gh_ident(parts[0]) or not _is_valid_gh_ident(parts[1]):
+    if not _is_valid_gh_owner(parts[0]) or not _is_valid_gh_repo(parts[1]):
         return None
     return (parts[0], parts[1])
+
+def _extract_github_url_repo(raw):
+    """Extract (owner, repo) from a GitHub URL positional (e.g. https://github.com/o/r/pull/1).
+    Returns None if not a URL, ('INVALID', '') if malformed/non-github URL, or (owner, repo)."""
+    s = raw.strip().lower()
+    is_gh_url = False
+    if s.startswith("https://github.com/"):
+        s = s[len("https://github.com/"):]
+        is_gh_url = True
+    elif s.startswith("http://github.com/"):
+        s = s[len("http://github.com/"):]
+        is_gh_url = True
+    elif s.startswith("github.com/"):
+        s = s[len("github.com/"):]
+        is_gh_url = True
+    elif "://" in s:
+        return ("INVALID", "")
+    if not is_gh_url:
+        return None
+    if "%" in s or "\\" in s:
+        return ("INVALID", "")
+    q_idx = s.find("?")
+    if q_idx >= 0:
+        s = s[:q_idx]
+    h_idx = s.find("#")
+    if h_idx >= 0:
+        s = s[:h_idx]
+    parts = [seg for seg in s.split("/") if seg != ""]
+    if len(parts) < 2:
+        return ("INVALID", "")
+    owner_seg = parts[0]
+    repo_seg = parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+    if not _is_valid_gh_owner(owner_seg) or not _is_valid_gh_repo(repo_seg):
+        return ("INVALID", "")
+    return (owner_seg, repo_seg)
 
 def _lookup_long_flag(cmd, flag):
     if cmd == "api":
@@ -180,34 +225,35 @@ def _lookup_short_flag(cmd, ch):
         return GH_COMMON_SHORT_FLAGS[ch]
     return GH_CMD_SHORT_FLAGS.get(cmd, {}).get(ch, None)
 
-def _check_repo_grant(grants_repos, owner_name, repo_name, writes):
-    """Enforce per-AI repo grants when provided: dict {owner/repo: read|write} or list [owner/repo]."""
+def _check_repo_grant(grants_repos, owner_name, repo_name, writes, is_admin):
+    """Fail-closed per-AI repo grant check (v1 dict form: {owner/repo | owner/* | '*': read|write})."""
     if grants_repos == None:
-        return (True, "")
+        if is_admin:
+            return (True, "")
+        return (False, "GH REFUSED: repo grants are required for non-admin callers")
+    if type(grants_repos) != "dict":
+        return (False, "GH REFUSED: repo grants must be a dict mapping repo/wildcard to read|write")
     full = owner_name + "/" + repo_name
     wild = owner_name + "/*"
-    if type(grants_repos) == "list":
-        allowed_list = [r.lower() for r in grants_repos]
-        if full in allowed_list or wild in allowed_list:
-            return (True, "")
+    exact_level = None
+    org_level = None
+    global_level = None
+    for k in grants_repos:
+        kl = k.lower()
+        if kl == full:
+            exact_level = str(grants_repos[k]).lower()
+        elif kl == wild:
+            org_level = str(grants_repos[k]).lower()
+        elif kl == "*":
+            global_level = str(grants_repos[k]).lower()
+    level = exact_level if exact_level != None else (org_level if org_level != None else global_level)
+    if level == None:
         return (False, "GH REFUSED: repo '" + full + "' is not in AI repo grants")
-    if type(grants_repos) == "dict":
-        level = None
-        for k in grants_repos:
-            kl = k.lower()
-            if kl == full:
-                level = str(grants_repos[k]).lower()
-                break
-            if kl == wild and level == None:
-                level = str(grants_repos[k]).lower()
-        if level == None:
-            return (False, "GH REFUSED: repo '" + full + "' is not in AI repo grants")
-        if writes and level != "write":
-            return (False, "GH REFUSED: repo '" + full + "' grant is '" + level + "', write required")
-        if level not in ["read", "write"]:
-            return (False, "GH REFUSED: invalid grant level '" + level + "' for '" + full + "'")
-        return (True, "")
-    return (False, "GH REFUSED: invalid repo grants configuration")
+    if level not in ["read", "write"]:
+        return (False, "GH REFUSED: invalid grant level '" + level + "' for '" + full + "'")
+    if writes and level != "write":
+        return (False, "GH REFUSED: repo '" + full + "' grant is '" + level + "', write required")
+    return (True, "")
 
 def decide_ssh_call(context, fleet):
     ai = context.get("ai", "")
@@ -245,16 +291,11 @@ def decide_ssh_call(context, fleet):
     if is_child and bool(m.get("admin_only", False)):
         return {"allowed": False, "reason": "SSH REFUSED: child subagent cannot reach admin_only host '" + host + "'"}
 
-    # Never use the AI name as the SSH login user: resolve from explicit identity or fleet machine config.
-    ssh_user = context.get("user", "")
-    if not ssh_user and type(grants) == "dict":
-        ssh_user = grants.get("user", "")
+    # Take the SSH login user from identity ONLY (never from machine config, fleet default, or AI name).
+    identity = context.get("identity", None)
+    ssh_user = identity.get("user", "") if type(identity) == "dict" else ""
     if not ssh_user:
-        ssh_user = m.get("user", "")
-    if not ssh_user:
-        ssh_user = fleet.get("default_user", "")
-    if not ssh_user:
-        return {"allowed": False, "reason": "SSH REFUSED: ssh login user is required (never defaults to ai name)"}
+        return {"allowed": False, "reason": "SSH REFUSED: ssh login user must come from identity (never machine config or ai name)"}
 
     return {"allowed": True, "host": host, "user": ssh_user, "address": m.get("address", host), "domain": domain}
 
@@ -262,6 +303,7 @@ def decide_github_call(context):
     args = context.get("args", [])
     owner = context.get("owner", "").lower()
     org = context.get("workspace_org", "")
+    is_admin = bool(context.get("is_admin", False))
     is_child = bool(context.get("is_child", False))
     domain = classify_domain(org)
 
@@ -276,15 +318,24 @@ def decide_github_call(context):
 
     target_owner = ""
     target_repo = ""
+    referenced_repos = []
+
+    def _add_ref_repo(ro, rr):
+        pair = (ro, rr)
+        if pair not in referenced_repos:
+            referenced_repos.append(pair)
+
     ctx_repo = context.get("repo", "")
     if ctx_repo:
         parsed_ctx = _parse_strict_owner_repo(ctx_repo)
         if parsed_ctx == None:
             return {"allowed": False, "reason": "SEC-02 REFUSED: invalid context repo '" + ctx_repo + "'"}
-        target_owner = parsed_ctx[0]
-        target_repo = parsed_ctx[1]
+        target_owner, target_repo = parsed_ctx[0], parsed_ctx[1]
+        _add_ref_repo(target_owner, target_repo)
 
     api_method = ""
+    api_base_field = ""
+    pr_base = ""
     saw_raw_field = False
     after_double_dash = False
     positionals = [args[0]]
@@ -326,10 +377,16 @@ def decide_github_call(context):
                 if target_owner and (target_owner != parsed[0] or target_repo != parsed[1]):
                     return {"allowed": False, "reason": "SEC-02 REFUSED: conflicting --repo targets"}
                 target_owner, target_repo = parsed[0], parsed[1]
+                _add_ref_repo(target_owner, target_repo)
             elif lname == "--method":
                 api_method = val.lower()
             elif lname == "--raw-field":
                 saw_raw_field = True
+                vl = val.lower()
+                if vl.startswith("base="):
+                    api_base_field = vl[len("base="):]
+            elif lname == "--base":
+                pr_base = val.strip().lower()
             elif lname in ["--jq", "--template"]:
                 if "env" in val.lower():
                     return {"allowed": False, "reason": "SEC-02 REFUSED: " + lname + " cannot inspect env"}
@@ -360,10 +417,16 @@ def decide_github_call(context):
                     if target_owner and (target_owner != parsed[0] or target_repo != parsed[1]):
                         return {"allowed": False, "reason": "SEC-02 REFUSED: conflicting repo targets"}
                     target_owner, target_repo = parsed[0], parsed[1]
+                    _add_ref_repo(target_owner, target_repo)
                 elif lname == "--method":
                     api_method = val.lower()
                 elif lname == "--raw-field":
                     saw_raw_field = True
+                    vl = val.lower()
+                    if vl.startswith("base="):
+                        api_base_field = vl[len("base="):]
+                elif lname == "--base":
+                    pr_base = val.strip().lower()
                 elif lname in ["--jq", "--template"]:
                     if "env" in val.lower():
                         return {"allowed": False, "reason": "SEC-02 REFUSED: " + lname + " cannot inspect env"}
@@ -404,21 +467,45 @@ def decide_github_call(context):
             return {"allowed": False, "reason": "SEC-02 REFUSED: HTTP method '" + method + "' is not allowed for gh api"}
 
         if ep_parts[0] == "repos" and len(ep_parts) >= 3:
-            if not _is_valid_gh_ident(ep_parts[1]) or not _is_valid_gh_ident(ep_parts[2]):
+            if not _is_valid_gh_owner(ep_parts[1]) or not _is_valid_gh_repo(ep_parts[2]):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: invalid repos/ target in gh api"}
             if target_owner and (target_owner != ep_parts[1] or target_repo != ep_parts[2]):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: conflicting repo targets"}
             target_owner, target_repo = ep_parts[1], ep_parts[2]
-            rest = "/".join(ep_parts[3:])
+            _add_ref_repo(target_owner, target_repo)
+            rest_parts = ep_parts[3:]
             if writes:
-                for br in PROTECTED_BRANCHES:
-                    if rest == "git/refs/heads/" + br or rest.startswith("git/refs/heads/" + br + "/") or rest == "branches/" + br or rest.startswith("branches/" + br + "/"):
-                        return {"allowed": False, "reason": "SEC-02 REFUSED: mutating protected ref '" + br + "' via gh api is blocked"}
+                # Protected repo-root mutations (e.g. PATCH /repos/<o>/<r> setting private=false).
+                if len(rest_parts) == 0:
+                    return {"allowed": False, "reason": "SEC-02 REFUSED: mutating repository settings via gh api is blocked"}
+                # Protected collaborators and deploy keys endpoints.
+                if rest_parts[0] == "collaborators":
+                    return {"allowed": False, "reason": "SEC-02 REFUSED: mutating repository collaborators via gh api is blocked"}
+                if rest_parts[0] == "keys":
+                    return {"allowed": False, "reason": "SEC-02 REFUSED: mutating repository deploy keys via gh api is blocked"}
+                # Protected pull-request merge endpoint (PUT /repos/<o>/<r>/pulls/<n>/merge).
+                if len(rest_parts) == 3 and rest_parts[0] == "pulls" and rest_parts[2] == "merge":
+                    return {"allowed": False, "reason": "SEC-02 REFUSED: merging PR via gh api pulls/*/merge is blocked"}
+                # Protected direct merges endpoint (POST /repos/<o>/<r>/merges targeting protected or unspecified base).
+                if rest_parts[0] == "merges":
+                    base_norm = api_base_field.strip().lower().rstrip(".")
+                    if not base_norm or base_norm in PROTECTED_BRANCHES:
+                        return {"allowed": False, "reason": "SEC-02 REFUSED: gh api merges targeting protected/unspecified branch is blocked"}
+                # Protected git refs / branches (normalize trailing dots so refs/heads/v2. is also refused).
+                if len(rest_parts) >= 4 and rest_parts[0] == "git" and rest_parts[1] in ["refs", "ref"] and rest_parts[2] == "heads":
+                    br_norm = rest_parts[3].rstrip(".")
+                    if br_norm in PROTECTED_BRANCHES:
+                        return {"allowed": False, "reason": "SEC-02 REFUSED: mutating protected ref '" + br_norm + "' via gh api is blocked"}
+                if len(rest_parts) >= 2 and rest_parts[0] == "branches":
+                    br_norm = rest_parts[1].rstrip(".")
+                    if br_norm in PROTECTED_BRANCHES:
+                        return {"allowed": False, "reason": "SEC-02 REFUSED: mutating protected branch '" + br_norm + "' via gh api is blocked"}
         elif ep_parts[0] == "orgs" and len(ep_parts) >= 2 and not writes:
-            if not _is_valid_gh_ident(ep_parts[1]):
+            if not _is_valid_gh_owner(ep_parts[1]):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: invalid orgs/ target in gh api"}
             target_owner = ep_parts[1]
             target_repo = "*"
+            _add_ref_repo(target_owner, target_repo)
         else:
             return {"allowed": False, "reason": "SEC-02 REFUSED: gh api endpoint must target repos/<owner>/<repo>/..."}
     else:
@@ -438,27 +525,50 @@ def decide_github_call(context):
             if target_owner and (target_owner != parsed_pos[0] or target_repo != parsed_pos[1]):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: conflicting repo targets"}
             target_owner, target_repo = parsed_pos[0], parsed_pos[1]
+            _add_ref_repo(target_owner, target_repo)
         elif cmd == "repo" and sub == "list" and len(positionals) >= 3:
             org_pos = positionals[2].strip().lower()
-            if "%" in org_pos or not _is_valid_gh_ident(org_pos):
+            if "%" in org_pos or not _is_valid_gh_owner(org_pos):
                 return {"allowed": False, "reason": "SEC-02 REFUSED: invalid positional org '" + positionals[2] + "'"}
             target_owner = org_pos
             target_repo = "*"
+            _add_ref_repo(target_owner, target_repo)
 
-    if target_owner == "mas-bandwidth" and (owner != "glenn" or domain != "mas-bandwidth"):
-        return {"allowed": False, "reason": "SEC-02 REFUSED: mas-bandwidth target requires owner glenn in mas-bandwidth domain"}
+        # Parse any GitHub URL positional (e.g. pr view https://github.com/owner/repo/pull/1) so every
+        # referenced owner/repo (both -R and URL positionals) is checked against domain and grants.
+        for p_idx in range(2, len(positionals)):
+            url_repo = _extract_github_url_repo(positionals[p_idx])
+            if url_repo != None:
+                if url_repo[0] == "INVALID":
+                    return {"allowed": False, "reason": "SEC-02 REFUSED: invalid URL positional '" + positionals[p_idx] + "'"}
+                if not target_owner:
+                    target_owner, target_repo = url_repo[0], url_repo[1]
+                _add_ref_repo(url_repo[0], url_repo[1])
 
+    # Enforce mas-bandwidth domain isolation across EVERY referenced repo.
+    for ref_pair in referenced_repos:
+        if ref_pair[0] == "mas-bandwidth" and (owner != "glenn" or domain != "mas-bandwidth"):
+            return {"allowed": False, "reason": "SEC-02 REFUSED: mas-bandwidth target requires owner glenn in mas-bandwidth domain"}
+
+    # Fail closed on missing repo grants unless is_admin == True; authorize EVERY referenced owner/repo.
     grants = context.get("grants", {})
     grants_repos = context.get("repos", grants.get("repos", None) if type(grants) == "dict" else None)
+    if grants_repos == None and not is_admin:
+        return {"allowed": False, "reason": "GH REFUSED: repo grants are required for non-admin callers"}
     if grants_repos != None:
-        if not target_owner or not target_repo:
+        if not referenced_repos:
             return {"allowed": False, "reason": "GH REFUSED: explicit owner/repo target required when repo grants are active"}
-        ok_grant, grant_reason = _check_repo_grant(grants_repos, target_owner, target_repo, writes)
-        if not ok_grant:
-            return {"allowed": False, "reason": grant_reason}
+        for ref_pair in referenced_repos:
+            ok_grant, grant_reason = _check_repo_grant(grants_repos, ref_pair[0], ref_pair[1], writes, is_admin)
+            if not ok_grant:
+                return {"allowed": False, "reason": grant_reason}
 
-    if cmd == "pr" and sub == "merge" and is_child:
-        return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
+    if cmd == "pr" and sub == "merge":
+        if is_child:
+            return {"allowed": False, "reason": "GH REFUSED: child subagent cannot merge PRs directly"}
+        pr_base_norm = (pr_base if pr_base else context.get("base_branch", "")).strip().lower().rstrip(".")
+        if pr_base_norm in PROTECTED_BRANCHES:
+            return {"allowed": False, "reason": "SEC-02 REFUSED: pr merge into protected branch '" + pr_base_norm + "' is blocked"}
 
     full_repo = (target_owner + "/" + target_repo) if target_owner and target_repo else ""
     return {"allowed": True, "command": cmd, "subcommand": sub, "repo": full_repo, "writes": writes, "domain": domain}
@@ -490,78 +600,126 @@ def test_ssh_github_policy():
             "space": {"address": "10.0.0.3", "domain": "mas-bandwidth", "user": "glenn"},
             "nouser": {"address": "10.0.0.4", "domain": "robotgamedevelopers"},
         },
+        "default_user": "fallback",
     }
-    if decide_ssh_call({"ai": "", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space", "identity": {"user": "glenn"}}, fleet)["allowed"]:
         fail("empty ai must be refused")
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space", "action": "exec_raw"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space", "action": "exec_raw", "identity": {"user": "glenn"}}, fleet)["allowed"]:
         fail("unknown ssh action must be refused")
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "studio.tail.ts.net", "identity": {"user": "glenn"}}, fleet)["allowed"]:
         fail("self ssh must be refused")
-    r_space = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space."}, fleet)
+    # SSH login user MUST come from identity ONLY (never from machine config or fleet default_user).
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+        fail("missing identity.user must be refused even when machine has user")
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "user": "buildbot"}, fleet)["allowed"]:
+        fail("top-level user without identity dict must be refused")
+    r_space = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "mas-bandwidth", "host": "Space.", "identity": {"user": "glenn"}}, fleet)
     if not r_space["allowed"] or r_space["user"] != "glenn":
-        fail("glenn+mas should reach space using configured login user, not ai name")
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser"}, fleet)["allowed"]:
-        fail("host with no configured ssh login user must refuse instead of using ai name")
-    r_id_user = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "user": "buildbot", "hosts": ["nouser", "vision"]}, fleet)
+        fail("glenn+mas with identity.user should reach space")
+    r_id_user = decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "nouser", "identity": {"user": "buildbot"}, "hosts": ["nouser", "vision"]}, fleet)
     if not r_id_user["allowed"] or r_id_user["user"] != "buildbot":
-        fail("explicit identity user + matching hosts grant must succeed")
-    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "vision", "hosts": ["space"]}, fleet)["allowed"]:
+        fail("explicit identity.user + matching hosts grant must succeed")
+    if decide_ssh_call({"ai": "emma", "owner": "glenn", "workspace_org": "robotgamedevelopers", "host": "vision", "identity": {"user": "robot"}, "hosts": ["space"]}, fleet)["allowed"]:
         fail("host outside per-AI hosts grant must be refused")
-    if decide_ssh_call({"ai": "emma", "owner": "patrick", "workspace_org": "mas-bandwidth", "host": "space"}, fleet)["allowed"]:
+    if decide_ssh_call({"ai": "emma", "owner": "patrick", "workspace_org": "mas-bandwidth", "host": "space", "identity": {"user": "patrick"}}, fleet)["allowed"]:
         fail("non-owner must be refused mas host")
 
     # Strict allowlist & bypass regressions (matching app/broker/policy.cpp)
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["auth", "token"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["auth", "token"]})["allowed"]:
         fail("gh auth must fail SEC-02")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["pr", "view", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
         fail("robot domain cannot reach mas-bandwidth repo")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "-Rmas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["pr", "view", "1", "-Rmas-bandwidth/nexus"]})["allowed"]:
         fail("attached -Rmas-bandwidth must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo=https://github.com/mas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["pr", "view", "1", "--repo=https://github.com/mas-bandwidth/nexus"]})["allowed"]:
         fail("URL repo mas-bandwidth must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["repo", "view", "mas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["repo", "view", "mas-bandwidth/nexus"]})["allowed"]:
         fail("positional mas-bandwidth repo must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/mas-bandwidth/nexus/pulls"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["api", "repos/mas-bandwidth/nexus/pulls"]})["allowed"]:
         fail("gh api repos/mas-bandwidth must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-qenv.GH_TOKEN"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-qenv.GH_TOKEN"]})["allowed"]:
         fail("attached -qenv must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-Fbody=@/etc/passwd"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-Fbody=@/etc/passwd"]})["allowed"]:
         fail("attached -F file flag must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["pr", "list", "--hostname", "evil.example"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["pr", "list", "--hostname", "evil.example"]})["allowed"]:
         fail("--hostname override must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-H", "Authorization: token x"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-H", "Authorization: token x"]})["allowed"]:
         fail("Authorization header override must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-HAuthorization: token x"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["api", "repos/mas-bandwidth/nexus/pulls", "-HAuthorization: token x"]})["allowed"]:
         fail("attached -HAuthorization override must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["api", "graphql", "-f", "query={viewer{login}}"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["api", "graphql", "-f", "query={viewer{login}}"]})["allowed"]:
         fail("gh api graphql must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["search", "repos", "--owner=mas-bandwidth"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["search", "repos", "--owner=mas-bandwidth"]})["allowed"]:
         fail("gh search repos --owner= must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "repos/mas%2dbandwidth/nexus/pulls"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["api", "repos/mas%2dbandwidth/nexus/pulls"]})["allowed"]:
         fail("percent-encoded org in api path must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "list", "--repo", "mas%2dbandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["pr", "list", "--repo", "mas%2dbandwidth/nexus"]})["allowed"]:
         fail("percent-encoded org in --repo must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["release", "upload", "v1.0.0", "/etc/passwd", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["release", "upload", "v1.0.0", "/etc/passwd", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
         fail("gh release upload of arbitrary files must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "-X", "DELETE", "repos/robotgamedevelopers/nexus/issues/1"]})["allowed"]:
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["api", "-X", "DELETE", "repos/robotgamedevelopers/nexus/issues/1"]})["allowed"]:
         fail("gh api -X DELETE must be refused")
-    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["api", "-X", "PATCH", "repos/robotgamedevelopers/nexus/git/refs/heads/v2"]})["allowed"]:
+
+    # Dots in GitHub owner names must be refused (repos/mas-bandwidth./nexus).
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["api", "repos/mas-bandwidth./nexus/pulls"]})["allowed"]:
+        fail("dot in GitHub owner name in api path must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "is_admin": True, "args": ["pr", "view", "1", "--repo", "mas-bandwidth./nexus"]})["allowed"]:
+        fail("dot in GitHub owner name in --repo must be refused")
+
+    # PR/issue URL positionals (alone and paired with -R <other-repo>) must be authorized against grants & domain.
+    ro_grants = {"repos": {"robotgamedevelopers/nexus": "read"}}
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "https://github.com/mas-bandwidth/nexus/pull/1"]})["allowed"]:
+        fail("PR URL positional to mas-bandwidth must be refused in robot domain")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "https://github.com/robotgamedevelopers/secret-repo/pull/1"]})["allowed"]:
+        fail("PR URL positional to ungranted repo must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "-R", "robotgamedevelopers/nexus", "https://github.com/robotgamedevelopers/secret-repo/pull/1"]})["allowed"]:
+        fail("PR URL positional to ungranted repo alongside granted -R must be refused")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "https://github.com/robotgamedevelopers/nexus/pull/1"]})["allowed"]:
+        fail("PR URL positional to granted repo should be allowed")
+
+    # Fail-closed on missing grants unless is_admin == True; v1 "*" wildcard; drop non-v1 list form.
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("missing grants_repos must fail closed for non-admin")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "is_admin": True, "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
+        fail("is_admin=True without grants_repos should allow glenn+mas pr checks")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": {"repos": ["robotgamedevelopers/nexus"]}, "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("non-v1 list form grants_repos must be refused")
+    if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": {"repos": {"*": "read"}}, "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/any"]})["allowed"]:
+        fail("v1 '*' read grant should allow read")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": {"repos": {"*": "read"}}, "args": ["pr", "comment", "1", "--body", "hi", "--repo", "robotgamedevelopers/any"]})["allowed"]:
+        fail("v1 '*' read grant must refuse write")
+
+    # Protected endpoints & trailing-dot ref normalization.
+    rw_grants = {"repos": {"robotgamedevelopers/nexus": "write"}}
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "PATCH", "repos/robotgamedevelopers/nexus/git/refs/heads/v2"]})["allowed"]:
         fail("gh api -X PATCH on protected ref v2 must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "PATCH", "repos/robotgamedevelopers/nexus/git/refs/heads/v2."]})["allowed"]:
+        fail("gh api -X PATCH on trailing-dot protected ref v2. must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "PUT", "repos/robotgamedevelopers/nexus/collaborators/evil"]})["allowed"]:
+        fail("PUT collaborators must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/keys", "-f", "key=ssh-ed25519 AAAA"]})["allowed"]:
+        fail("POST deploy keys must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "PATCH", "repos/robotgamedevelopers/nexus", "-f", "private=false"]})["allowed"]:
+        fail("PATCH repo settings (private=false) must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "POST", "repos/robotgamedevelopers/nexus/merges", "-f", "base=v2", "-f", "head=feat"]})["allowed"]:
+        fail("POST merges targeting protected branch v2 must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["api", "-X", "PUT", "repos/robotgamedevelopers/nexus/pulls/42/merge"]})["allowed"]:
+        fail("PUT pulls/N/merge must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "merge", "42", "--base", "v2", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr merge into protected branch v2 must be refused")
+    if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "base_branch": "main.", "args": ["pr", "merge", "42", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
+        fail("pr merge into protected branch main. via base_branch must be refused")
 
     # Per-AI repo grants (read vs write, exact owner/repo matching)
-    ro_grants = {"repos": {"robotgamedevelopers/nexus": "read"}}
     if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
         fail("read grant should allow pr view")
     if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "comment", "1", "--body", "hi", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
         fail("read-only grant must refuse mutating pr comment")
     if decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": ro_grants, "args": ["pr", "view", "1", "--repo", "robotgamedevelopers/other"]})["allowed"]:
         fail("ungranted repo must be refused")
-    rw_grants = {"repos": {"robotgamedevelopers/nexus": "write"}}
     if not decide_github_call({"owner": "glenn", "workspace_org": "robotgamedevelopers", "grants": rw_grants, "args": ["pr", "comment", "1", "--body", "hi", "--repo", "robotgamedevelopers/nexus"]})["allowed"]:
         fail("write grant should allow pr comment")
 
-    if not decide_github_call({"owner": "glenn", "workspace_org": "mas-bandwidth", "args": ["pr", "checks", "1", "--repo", "mas-bandwidth/nexus"]})["allowed"]:
-        fail("glenn+mas pr checks should succeed")
     if decide_git_push({"branch": "main", "force": False, "is_admin": False, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
         fail("non-admin direct push to main must refuse")
     if decide_git_push({"branch": "emma/feat", "force": True, "is_admin": True, "is_child": False, "has_author_trailer": True, "tests_green": True})["allowed"]:
