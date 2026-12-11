@@ -173,8 +173,8 @@ bool utf8_valid(std::string_view s) {
 
 std::size_t utf8_chars(std::string_view s) {
     std::size_t n = 0;
-    for (unsigned char c : s) {
-        if ((c & 0xc0) != 0x80) ++n;
+    for (char ch : s) {
+        if ((static_cast<unsigned char>(ch) & 0xc0u) != 0x80u) ++n;
     }
     return n;
 }
