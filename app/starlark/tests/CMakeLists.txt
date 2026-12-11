@@ -19,6 +19,12 @@ if(NEXUS_STARLARK_TESTS)
     add_test(NAME a13_starlark_unit COMMAND nexus_a13_starlark_test)
     set_tests_properties(a13_starlark_unit PROPERTIES TIMEOUT 120)
 
+    add_executable(nexus_a13_tree_and_nul_test starlark_tree_and_nul_test.cpp)
+    target_link_libraries(nexus_a13_tree_and_nul_test PRIVATE nexus_app_starlark)
+    target_compile_options(nexus_a13_tree_and_nul_test PRIVATE ${a13_test_warnings})
+    add_test(NAME a13_starlark_tree_and_nul COMMAND nexus_a13_tree_and_nul_test)
+    set_tests_properties(a13_starlark_tree_and_nul PROPERTIES TIMEOUT 60)
+
     add_executable(nexus_a13_torture_fuzz starlark_torture_fuzz.cpp)
     target_link_libraries(nexus_a13_torture_fuzz PRIVATE nexus_app_starlark)
     target_compile_options(nexus_a13_torture_fuzz PRIVATE ${a13_test_warnings})
