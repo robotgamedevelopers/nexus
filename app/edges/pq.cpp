@@ -135,6 +135,13 @@ Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPoli
     Status s = build_pq_ssh_options(policy, identity_file, opts);
     if (!s.ok()) return s;
     std::string cmd = shell_quote_posix(pinned_ssh_path);
+    // No ssh config file: the server user's ~/.ssh/config (HostName, ProxyCommand, aliases) must not change which
+    // host is dialled, so allowed_hosts names exactly the host ssh connects to.
+#if defined(_WIN32)
+    cmd += " -F NUL";
+#else
+    cmd += " -F /dev/null";
+#endif
     for (const std::string& opt : opts) {
         cmd += " -o " + shell_quote_posix(opt);
     }
