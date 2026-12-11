@@ -45,6 +45,10 @@ check "a shell" refuse "" "bash"
 check "a quote in a word" refuse "" "$(line nexus-server new "a'b")"
 check "more after the line" refuse "" "$(line nexus-server new); id"
 check "nothing" refuse "" ""
+check "invalid NEXUS_ var with slash" refuse "" "$(line env NEXUS_A/B=1 nexus-server new)"
+check "invalid NEXUS_ var with hyphen" refuse "" "$(line env NEXUS_A-B=1 nexus-server new)"
+check "invalid NEXUS_ var with lowercase" refuse "" "$(line env NEXUS_low=1 nexus-server new)"
+check "trailing space" refuse "" "$(printf 'exec "$SHELL" -l -c %s' "$(quote "$(quote nexus-server) $(quote new) ")")"
 
 [ $failures -eq 0 ] || { echo "gate_test: $failures failed"; exit 1; }
 echo "gate_test: all passed"

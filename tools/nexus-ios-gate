@@ -44,19 +44,35 @@ while [ -n "$rest" ]; do
     esac
     words="$words $word"
     case $rest in
-        " "*) rest=${rest# } ;;
+        " "*)
+            rest=${rest# }
+            [ -n "$rest" ] || refuse "trailing space"
+            ;;
         "") ;;
         *) refuse "words are not apart" ;;
     esac
 done
 
 # [env NEXUS_<NAME>=<value>...] nexus-server new|history-page <arguments>
+set -f
+IFS=' '
 set -- $words
 if [ "${1:-}" = env ]; then
     shift
     while [ $# -gt 0 ]; do
         case $1 in
-            NEXUS_[A-Z_]*=*) shift ;;
+            *=*)
+                key=${1%%=*}
+                case $key in
+                    NEXUS_[A-Z0-9_]*)
+                        case $key in
+                            *[!A-Z0-9_]*) refuse "invalid NEXUS_ variable name" ;;
+                        esac
+                        shift
+                        ;;
+                    *) break ;;
+                esac
+                ;;
             *) break ;;
         esac
     done
@@ -66,4 +82,5 @@ case ${2:-} in
     new | history-page) ;;
     *) refuse "not new or history-page" ;;
 esac
+[ -n "${SHELL:-}" ] || refuse "SHELL is not set"
 exec "$SHELL" -l -c "exec$words"
