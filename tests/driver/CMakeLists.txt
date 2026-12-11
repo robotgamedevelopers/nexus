@@ -550,6 +550,11 @@ if(TARGET nexus_sprint_tool)
         LABELS unit TIMEOUT 120 ENVIRONMENT "GOTOOLCHAIN=local")
 endif()
 
+if(TARGET nexus_config_test)
+    add_test(NAME driver_config COMMAND nexus_config_test)
+    set_tests_properties(driver_config PROPERTIES LABELS unit TIMEOUT 120)
+endif()
+
 if(TARGET nexus_tools_tool)
     add_test(NAME driver_config_package COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/driver/config_package.py ${CMAKE_BINARY_DIR}/nexus-config)
     set_tests_properties(driver_config_package PROPERTIES LABELS functional TIMEOUT 120)
