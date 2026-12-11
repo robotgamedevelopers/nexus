@@ -485,6 +485,12 @@ Limited(x, m) ==
                                  !.lims[x.prompt] = @ + 1, !.lerr = @ \/ y2.errored]
        ELSE y2
 
+\* The done of a turn the person's restart stopped (re; the blank slate's, Supervisor::blankStep's blankTurn_): child
+\* agents or the harness's own work it still reports outlive it, and are stopped as a stop with no turn open stops them
+\* (astop), before the driver is ended for the restart.
+LeftoverStop(x, y) ==
+    IF x.re /\ x.open # 0 /\ y.phase = "idle" /\ y.open = 0 /\ (y.agents \/ y.busy) THEN [y EXCEPT !.astop = x.open] ELSE y
+
 \* A message from the driver.
 ReceiveWith(x, m, Txt(_, _)) ==
     CASE x.phase = "ending"   -> x
@@ -514,7 +520,7 @@ ReceiveWith(x, m, Txt(_, _)) ==
       [] m.t # x.open          -> End(x)
       [] m.kind = "text-end"   -> Flush(x)
       [] m.kind = "tool"       -> Fx(Flush(x), E("T", x.open, 0))
-      [] m.kind = "done"       -> Close(IF m.v = "stopped" THEN Fx(Flush(x), E("K", x.open, 0)) ELSE Flush(x))
+      [] m.kind = "done"       -> LeftoverStop(x, Close(IF m.v = "stopped" THEN Fx(Flush(x), E("K", x.open, 0)) ELSE Flush(x)))
       [] OTHER                 -> x
 
 \* text gathers for the open turn; for any other turn it breaks the protocol.
@@ -1245,9 +1251,11 @@ StopForOpen == [][Len(s'.stops) > Len(s.stops) => Len(s'.stops) = Len(s.stops) +
 \* work still run, for the last turn (astop: the turn of such a stop the step wrote, 0 for none).
 AgentStopForLast ==
     [][s'.astop # 0 =>
-         /\ s'.asked \/ s'.rq
-         /\ s.phase = "idle" /\ s.open = 0 /\ (s.agents \/ s.busy)
-         /\ s'.astop = s.next - 1]_vars
+         \/ /\ s'.asked \/ s'.rq
+            /\ s.phase = "idle" /\ s.open = 0 /\ (s.agents \/ s.busy)
+            /\ s'.astop = s.next - 1
+         \* or at the done of a turn the person's restart stopped, for that turn (LeftoverStop)
+         \/ s.re /\ s.open # 0 /\ s'.astop = s.open /\ (s'.agents \/ s'.busy)]_vars
 
 \* What the step took from the queue: the prompts in it before and in it no more.
 TakenBy(x, y) == {x.queue[i] : i \in 1 .. Len(x.queue)} \ {y.queue[i] : i \in 1 .. Len(y.queue)}
