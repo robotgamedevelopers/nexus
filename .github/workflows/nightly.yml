@@ -103,7 +103,7 @@ jobs:
   # (NEXUS_CORE_TRACE_SEEDS), not a 3-seed sample. No time limit: NEXUS_TLC_UNCAPPED=ON (cmake/no_test_timeouts.cmake
   # takes every TIMEOUT off). On the nexus-pr runners, which take a dispatch on any branch: the nexus-nightly group
   # admits only nightly.yml on main, and until v2 is the default branch this job runs by dispatch on v2
-  # (gh workflow run nightly.yml --ref v2 -f only="v2-models v2-nightly-tier v2-nightly-windows").
+  # (gh workflow run nightly.yml --ref v2 -f only="v2-models v2-nightly-tier v2-nightly-windows v2-macos-universal").
   v2-models:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-models '))
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -192,6 +192,57 @@ jobs:
       - name: The nightly tier
         shell: bash
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  # v2 on macOS as no pull request builds it any more (v2-macos.yml, 2026-12-11: a pull request builds every layer once,
+  # arm64 only): each layer alone (its own CMakeLists.txt), universal, arm64 and x86-64 in one for macOS 11, every
+  # library and program checked to carry both, and its tests (on arm64), as the per-layer macOS legs of core.yml and
+  # the app-*.yml workflows did; and core for iOS 16, compile only (iOS is parked, Glenn: "MacOS only for now"). On the
+  # nexus-pr Macs, by dispatch on v2 like v2-models (its comment says how).
+  v2-macos-universal:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-macos-universal '))
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-macos-universal
+      - name: Every layer alone, universal, with its tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad=()
+          for layer in core app app/store app/vault app/bus app/sync app/window app/drivers app/jobs app/edges \
+                       app/migration app/wall app/users; do
+            dir="$NEXUS_BUILD/${layer//\//-}"
+            echo "::group::$layer (universal)"
+            cmake -S "$layer" -B "$dir" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DNEXUS_TLC_UNCAPPED=ON
+            cmake --build "$dir" --parallel "$JOBS"
+            # Every static library, shared library and program the build made carries both architectures.
+            while IFS= read -r made; do
+              archs=$(lipo -archs "$made" 2>/dev/null || true)
+              case " $archs " in *" arm64 "*" x86_64 "* | *" x86_64 "*" arm64 "*) ;; *) bad+=("$made: ${archs:-not Mach-O}") ;; esac
+            done < <(find "$dir" -path '*/CMakeFiles' -prune -o -type f \( -name '*.a' -o -name '*.dylib' -o -perm -u+x \) \
+                       -print | while IFS= read -r f; do file -b "$f" | grep -q '^Mach-O' && echo "$f"; done)
+            if [ -f "$dir/Nexus.app/Contents/MacOS/Nexus" ]; then /usr/bin/codesign --verify --deep --strict "$dir/Nexus.app"; fi
+            bash .github/ctest.sh --test-dir "$dir" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+            echo "::endgroup::"
+          done
+          if [ ${#bad[@]} -gt 0 ]; then
+            printf '::error::not universal: %s\n' "${bad[@]}"
+            exit 1
+          fi
+      - name: Core for iOS, compile only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S core -B "$NEXUS_BUILD/core-ios" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DNEXUS_TLC_UNCAPPED=ON
+          cmake --build "$NEXUS_BUILD/core-ios" --parallel "$JOBS"
 
   # The nightly tier on Windows, where the top-level build is core alone: core's torture, chaos and load runs, and
   # ui_kit's wall-clock bench (red per commit on Windows at a 7.5 ms median, the v2 review H2: reported here, every

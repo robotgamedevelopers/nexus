@@ -1,0 +1,212 @@
+# v2 on macOS, per pull request and push: one arm64 build of every layer (core, app A1-A13, game S1-S9) from the
+# top-level CMakeLists.txt, in this runner's kept build directory with the machine's ccache, and the unit and
+# functional tests of what the change touches. It replaced the ~20 macOS legs of core.yml, app*.yml, game*.yml and
+# v2-unified.yml (2026-12-11): each configured and built its own layer, so a pull request asked the three fleet Macs
+# (mini-m5) for 20 jobs plus ci.yml's 5, at about 75 pushes an hour. Each job here has 2 minutes, as every
+# per-commit job does; the limit never goes up, and a job that cannot fit is split by layer group.
+#
+#   v2-macos            the top-level build, arm64 (every layer's tests registered as when each built alone: the
+#                       unified configure registers each layer's own tests), the tests that the change-detect gate's
+#                       macos-layers name (.github/changes.py TEST_LAYERS), and app/starlark's cargo tests when it is
+#                       among them. Core's Nexus.app bundle and its signature are checked as core-build.sh checks them.
+#   v2-macos (cutover)  app/cutover, a project of its own (its packaging and hot-swap end to end), when the gate finds
+#                       a layer it builds on changed
+#
+# Universal (arm64 and x86-64) builds of each layer and core's iOS compile run in the nightly (v2-macos-universal).
+# No TLC runs here (#966): every model check is the nightly's.
+
+name: v2-macos
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-macos-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches, and so whether this workflow runs
+  # at all, which tests v2-macos runs, and whether the cutover job runs. A draft pull request runs none of it.
+  changes:
+    name: v2-macos (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+      macos-layers: ${{ steps.gate.outputs.macos-layers }}
+      cutover: ${{ steps.gate.outputs.cutover }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate v2-macos
+
+  macos:
+    name: v2-macos
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-macos
+          rust: "true"
+      - name: Configure and build every layer (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          echo "$cargo_bin" >> "$GITHUB_PATH"
+          export PATH="$cargo_bin:$PATH"
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          configured=$(date +%s)
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          # Core's bundle, as core-build.sh macos checks it when core builds alone.
+          for part in Nexus.app/Contents/Info.plist Nexus.app/Contents/MacOS/Nexus Nexus.app/Contents/Resources/nexus.icns \
+                      application.dylib; do
+            if [ ! -e "$NEXUS_BUILD/core/$part" ]; then echo "::error::the build made no core/$part"; exit 1; fi
+          done
+          /usr/bin/codesign --verify --deep --strict "$NEXUS_BUILD/core/Nexus.app"
+          echo "v2-macos: configure $((configured - start)) s, build $(( $(date +%s) - configured )) s ($JOBS jobs)"
+      - name: The tests of what this change touches
+        shell: bash
+        env:
+          LAYERS: ${{ needs.changes.outputs.macos-layers }}
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          ctest --test-dir "$NEXUS_BUILD" --show-only=json-v1 > "$RUNNER_TEMP/v2-macos-tests.json"
+          regex=$(python3 -I .github/changes.py tests "$LAYERS" "$NEXUS_BUILD" < "$RUNNER_TEMP/v2-macos-tests.json")
+          if [ -z "$regex" ]; then echo "::error::the gate's layers ($LAYERS) select no test"; exit 1; fi
+          case " $LAYERS " in
+            *" app/starlark "* | " all ")
+              env -u CC -u CXX -u CFLAGS -u CXXFLAGS \
+                cargo test --release --locked --offline \
+                  --manifest-path app/starlark/rust/Cargo.toml \
+                  --target-dir "$NEXUS_CARGO_TARGET_DIR"
+              ;;
+          esac
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -R "$regex" -j "$TEST_JOBS" --output-on-failure
+          echo "v2-macos: tests $(( $(date +%s) - start )) s"
+
+  cutover:
+    name: v2-macos (cutover)
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.cutover == 'true'
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-macos-cutover
+          rust: "true"
+      - name: Build and run Nexus.app + IOSurface bridge + cutover packaging & swap E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/cutover-tmp"
+          export TMPDIR="$RUNNER_TEMP/cutover-tmp"
+          cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DNEXUS_CUTOVER_TESTS=ON \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py): red only
+  # when a leg finished on its own and was red; a leg that did not finish leaves it not verified, its title marked; a
+  # leg the gate skipped (UNCHANGED, the gate's reason) is "not needed", a pass. As in every v2 workflow, two jobs, since
+  # a job's title is fixed before it runs.
+  v2-macos-everywhere-legs:
+    name: v2-macos-everywhere-legs
+    needs: [changes, macos, cutover]
+    if: always() && github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
+        id: verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/everywhere.py v2-macos-everywhere 2m
+
+  v2-macos-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      v2-macos-everywhere${{ needs.v2-macos-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.v2-macos-everywhere-legs.outputs.marker)
+      || ((needs.v2-macos-everywhere-legs.outputs.state != 'passed' && needs.v2-macos-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [v2-macos-everywhere-legs]
+    if: always() && github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.v2-macos-everywhere-legs.result }}
+          STATE: ${{ needs.v2-macos-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.v2-macos-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.v2-macos-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.v2-macos-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-v2-macos-everywhere: not verified: v2-macos-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=v2-macos-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=v2-macos-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi

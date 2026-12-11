@@ -7,6 +7,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -17,12 +18,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches app's layers or one they build on; otherwise they are skipped and app-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: app (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate app
+
   build:
     strategy:
       fail-fast: false
       matrix:
         target: [linux-gcc, linux-clang, freebsd]
     name: app (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -42,36 +72,14 @@ jobs:
         if: matrix.target == 'linux-gcc' || matrix.target == 'linux-clang'
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  apple:
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [macos]
-    name: app (${{ matrix.target }})
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            core
-            app
-            .github
-      - name: Build app A1, with runtime hygiene checks
-        run: |
-          v2env=$(bash .github/v2-build-env.sh "app-${{ matrix.target }}")
-          eval "$v2env"
-          bash .github/app-build.sh "${{ matrix.target }}" "$V2_BUILD"
-      - name: App A1 tests
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   windows:
     strategy:
       fail-fast: false
       matrix:
         compiler: [msvc, clang-cl]
     name: app (windows-${{ matrix.compiler }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 2
     defaults:
@@ -114,8 +122,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-everywhere-legs:
     name: app-everywhere-legs
-    needs: [build, apple, windows]
-    if: always()
+    needs: [changes, build, windows]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -136,6 +144,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-everywhere 2m
 
@@ -146,7 +155,7 @@ jobs:
       || ((needs.app-everywhere-legs.outputs.state != 'passed' && needs.app-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

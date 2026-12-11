@@ -1,5 +1,5 @@
 # Nexus v1.0.38/v1.0.39 -> v2 Live State Migration & Handover Rehearsal (app/migration):
-# fast (< 2m) multi-OS CI across Linux (GCC & Clang) and macOS (AppleClang universal arm64+x86_64).
+# fast (< 2m) multi-OS CI across Linux (GCC & Clang); macOS is v2-macos.yml's (arm64), universal the nightly's.
 # No TLC in PR CI (#966; models & traces run in nightly/bench certification).
 
 name: app-migration
@@ -8,6 +8,7 @@ on:
   push:
     branches: [v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +19,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches app-migration's layers or one they build on; otherwise they are skipped and app-migration-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: app-migration (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate app-migration
+
   linux:
     strategy:
       fail-fast: false
@@ -30,6 +58,8 @@ jobs:
             cxx: clang++
             cc: clang
     name: app-migration (${{ matrix.name }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -65,43 +95,6 @@ jobs:
       - name: app/migration tests
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  apple:
-    name: app-migration (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            core
-            app/store
-            app/common
-            app/vault
-            app/bus
-            app/migration
-            .github
-      - name: Build app/migration (macos)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-migration-macos")
-          eval "$v2env"
-          dir="$V2_BUILD"
-          cmake -S app/migration -B "$dir" \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DAPP_MIGRATION_MODELS=OFF
-          cmake --build "$dir" --parallel "$JOBS"
-          for made in libnexus_app_migration.a app_migration_probe v1_to_v2_handover_rehearsal_test; do
-            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
-              echo "::error::app-migration (macos): missing $made" >&2
-              exit 1
-            fi
-          done
-      - name: app/migration tests
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -112,8 +105,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-migration-everywhere-legs:
     name: app-migration-everywhere-legs
-    needs: [linux, apple]
-    if: always()
+    needs: [changes, linux]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -134,6 +127,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-migration-everywhere 2m
 
@@ -144,7 +138,7 @@ jobs:
       || ((needs.app-migration-everywhere-legs.outputs.state != 'passed' && needs.app-migration-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-migration-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

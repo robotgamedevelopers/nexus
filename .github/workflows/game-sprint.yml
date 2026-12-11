@@ -1,5 +1,5 @@
 # Game Layers S7 (sprint card machine), S8 (sprint run loop, merge queue, playbook), and S9 non-UI MCP verbs in
-# Starlark: per pull request and push, on the fleet's own self-hosted Linux and macOS runners, each job in 2 minutes.
+# Starlark: per pull request and push, on the fleet's own self-hosted Linux runners (macOS: v2-macos.yml), each job in 2 minutes.
 # Zero TLC runs here (#966: models, reversed witnesses, and live traces run nightly or explicitly).
 
 name: game-sprint
@@ -8,6 +8,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -18,8 +19,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches game-sprint's layers or one they build on; otherwise they are skipped and game-sprint-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: game-sprint (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate game-sprint
+
   linux:
     name: game-sprint (linux)
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -41,29 +71,6 @@ jobs:
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  macos:
-    name: game-sprint (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory and Rust/Cargo cache
-        uses: ./.github/actions/fleet-build
-        with:
-          name: game-sprint-macos
-          rust: "true"
-      - name: Configure, build, and test game/sprint
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
-          export PATH="$cargo_bin:$PATH"
-          cmake -S game/sprint -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -74,8 +81,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   game-sprint-everywhere-legs:
     name: game-sprint-everywhere-legs
-    needs: [linux, macos]
-    if: always()
+    needs: [changes, linux]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -96,6 +103,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py game-sprint-everywhere 2m
 
@@ -106,7 +114,7 @@ jobs:
       || ((needs.game-sprint-everywhere-legs.outputs.state != 'passed' && needs.game-sprint-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [game-sprint-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

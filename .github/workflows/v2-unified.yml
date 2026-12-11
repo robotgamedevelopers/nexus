@@ -2,8 +2,9 @@
 # verifies that a plain top-level `cmake -S . -B "$NEXUS_BUILD"` builds the unified Kernel, Engine,
 # and Game stack within all dependency allow-lists and passes the mock-backed whole-stack 3-tier E2E
 # verification harness (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
-# `--verify-client` check, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS
-# fleet runners. Note: this 31-layer E2E is mock-backed, not yet a live real-CLI or interactive-window E2E.
+# `--verify-client` check, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux
+# fleet runners; on macOS, v2-macos.yml builds the same tree and runs the same tests. Note: this 31-layer E2E
+# is mock-backed, not yet a live real-CLI or interactive-window E2E.
 
 name: v2-unified
 
@@ -11,6 +12,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +23,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches v2-unified's layers or one they build on; otherwise they are skipped and v2-unified-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: v2-unified (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate v2-unified
+
   linux:
     strategy:
       fail-fast: false
@@ -33,6 +62,8 @@ jobs:
             cc: clang
             cxx: clang++
     name: v2-unified (${{ matrix.target }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -74,38 +105,6 @@ jobs:
           bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
             -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test|engine_state_dir_.*|app_engine_.*)$"
 
-  macos:
-    name: v2-unified (macos-arm64)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - name: Build directory and Rust/Cargo cache
-        uses: ./.github/actions/fleet-build
-        with:
-          name: v2-unified-macos-arm64
-          rust: "true"
-      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run mock-backed 31-layer E2E stack
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
-          export PATH="$cargo_bin:$PATH"
-          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
-          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
-            nexus_core nexus_app nexus-engine application nexus_unified_client_app nexus_application_bridge application_bridge_test packaging_cutover_test \
-            build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
-            core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
-            v1_to_v2_handover_rehearsal_test app_migration_cutover_refused_test v2_full_stack_e2e_test
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure \
-            -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|app_migration_cutover_refused|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
-
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
   # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
@@ -116,8 +115,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   v2-unified-everywhere-legs:
     name: v2-unified-everywhere-legs
-    needs: [linux, macos]
-    if: always()
+    needs: [changes, linux]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -138,6 +137,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py v2-unified-everywhere 2m
 
@@ -148,7 +148,7 @@ jobs:
       || ((needs.v2-unified-everywhere-legs.outputs.state != 'passed' && needs.v2-unified-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [v2-unified-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}

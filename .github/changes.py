@@ -27,7 +27,8 @@ app/bus is app/bus's, since a test may read it.
 
 Usage:
   changes.py gate WORKFLOW        in a workflow's `changes` job: writes run, layers, reason, macos-layers and cutover to
-                                  GITHUB_OUTPUT, and a line to the step summary
+                                  GITHUB_OUTPUT, and a line to the step summary. reason is why a leg of WORKFLOW the gate
+                                  skips is not needed: empty when it skips none (v2-macos: the cutover leg)
   changes.py layers PATH...       the layers of these paths, one per line (for a person)
   changes.py tests LAYERS BUILD   reads `ctest --show-only=json-v1` of BUILD on stdin, prints the ctest -R regex of the
                                   tests that LAYERS (space separated, or "all") need run (v2-macos.yml)
@@ -237,6 +238,9 @@ def gate(workflow, get=_get):
         # everywhere.py names each skipped leg "not needed (<reason>)"
         "reason": "" if run else f"nothing of {' '.join(needs)} changed",
     }
+    if workflow == "v2-macos" and run and not cutover:
+        # Its one leg the gate may skip while the workflow runs: the cutover's.
+        values["reason"] = f"nothing of {' '.join(sorted(WORKFLOWS['app-cutover']))} changed"
     write_output(values)
     line = f"{workflow}: {'runs' if run else 'skipped'}; {why}"
     print(line)
@@ -294,7 +298,7 @@ def check(root):
         if "ready_for_review" not in text:
             bad.append(f".github/workflows/{wf}.yml: its pull_request trigger lacks ready_for_review, so a draft made "
                        "ready would run nothing")
-        if "UNCHANGED: ${{ needs.changes.outputs.reason }}" not in text:
+        if "-everywhere-legs:" in text and "UNCHANGED: ${{ needs.changes.outputs.reason }}" not in text:
             bad.append(f".github/workflows/{wf}.yml: its -everywhere-legs job does not pass the gate's reason "
                        "(UNCHANGED), so a skipped layer would read as not verified")
     # A v2 workflow that runs per pull request and is not in WORKFLOWS escapes the gate.

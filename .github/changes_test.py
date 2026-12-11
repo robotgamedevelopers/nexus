@@ -143,6 +143,13 @@ class Gate(unittest.TestCase):
         self.assertEqual((v["run"], v["reason"], v["cutover"]), ("true", "", "true"))
         self.assertEqual(v["macos-layers"], "app/bus app/migration engine root")
 
+    def test_v2_macos_without_the_cutover_names_its_reason(self):
+        _, v, _ = self.run_gate("v2-macos", "pull_request", {"pull_request": {"number": 7, "changed_files": 1}},
+                                self.pr_files("game/views/x.star"))
+        self.assertEqual((v["run"], v["cutover"]), ("true", "false"))
+        self.assertTrue(v["reason"].startswith("nothing of app app/bus"), v["reason"])
+        self.assertEqual(v["macos-layers"], "engine game/views root")
+
     def test_rename_counts_both_names(self):
         def get(url, token):
             return [{"filename": "app/bus/x.cpp", "previous_filename": "app/vault/x.cpp"}] if "page=1" in url else []

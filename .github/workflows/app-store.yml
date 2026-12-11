@@ -1,4 +1,4 @@
-# Engine Layer A2 (app/store): fast (< 2m) multi-OS CI across Linux, macOS, and Windows on fleet self-hosted runners.
+# Engine Layer A2 (app/store): fast (< 2m) multi-OS CI across Linux and Windows (macOS: v2-macos.yml) on fleet self-hosted runners.
 # Runs no TLC model checks per #966 (models run in the nightly); builds nexus_app_store + app_store_probe with warnings
 # as errors, checks build_unit_app_store_inputs, and runs app_store_unit + app_store_functional.
 
@@ -8,6 +8,7 @@ on:
   push:
     branches: [main, v2]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -18,6 +19,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The change-detect gate (.github/changes.py): which layers this change touches. The legs below run only when it
+  # touches app-store's layers or one they build on; otherwise they are skipped and app-store-everywhere passes, naming each
+  # "not needed" (UNCHANGED). A draft pull request runs none of this workflow (v2-lint.yml is its fast gate); marking
+  # it ready for review runs it. macOS is v2-macos.yml's: one build of every layer, not a leg per workflow.
+  changes:
+    name: app-store (changes)
+    if: github.event.pull_request.draft != true
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Which layers this change touches
+        id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/changes.py gate app-store
+
   linux:
     strategy:
       fail-fast: false
@@ -28,6 +56,8 @@ jobs:
           - name: linux-clang
             cxx: clang++
     name: app-store (${{ matrix.name }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     steps:
@@ -54,40 +84,14 @@ jobs:
       - name: app/store tests
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
-  apple:
-    name: app-store (macos)
-    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            app/store
-            .github
-      - name: Build app/store (macos)
-        run: |
-          set -euo pipefail
-          v2env=$(bash .github/v2-build-env.sh "app-store-macos")
-          eval "$v2env"
-          dir="$V2_BUILD"
-          cmake -S app/store -B "$dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DAPP_STORE_MODELS=OFF
-          cmake --build "$dir" --parallel "$JOBS"
-          for made in libnexus_app_store.a app_store_probe; do
-            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
-              echo "::error::app-store (macos): missing $made" >&2
-              exit 1
-            fi
-          done
-      - name: app/store tests
-        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
-
   windows:
     strategy:
       fail-fast: false
       matrix:
         compiler: [msvc, clang-cl]
     name: app-store (windows-${{ matrix.compiler }})
+    needs: [changes]
+    if: needs.changes.outputs.run == 'true'
     runs-on: [self-hosted, nexus-pr, Windows, X64]
     timeout-minutes: 2
     defaults:
@@ -129,8 +133,8 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-store-everywhere-legs:
     name: app-store-everywhere-legs
-    needs: [linux, apple, windows]
-    if: always()
+    needs: [changes, linux, windows]
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions:
@@ -151,6 +155,7 @@ jobs:
         id: verdict
         env:
           NEEDS: ${{ toJSON(needs) }}
+          UNCHANGED: ${{ needs.changes.outputs.reason }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/everywhere.py app-store-everywhere 2m
 
@@ -161,7 +166,7 @@ jobs:
       || ((needs.app-store-everywhere-legs.outputs.state != 'passed' && needs.app-store-everywhere-legs.outputs.state != 'red')
       && ' (not verified: the verdict did not run)' || '') }}
     needs: [app-store-everywhere-legs]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
     permissions: {}
