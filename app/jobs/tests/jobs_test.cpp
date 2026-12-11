@@ -218,6 +218,45 @@ void audit_append_and_file_persistence() {
     CHECK(static_cast<bool>(std::getline(in, line1)));
     CHECK(static_cast<bool>(std::getline(in, line2)));
     CHECK(line1.find("job_spawn") != std::string::npos && line2.find("reserve_acquire") != std::string::npos);
+
+    // fable-whole.md L11: reopening FileAuditSink resumes sequence continuity (next seq == 3, never restarts at 1).
+    {
+        FileAuditSink sink2(log_path);
+        AuditLog audit2(clock, &sink2);
+        CHECK(audit2.count() == 2);
+        clock.advance(5);
+        CHECK_OK(audit2.record(AuditKind::job_exit, "emma", "job-1", "ok", "code=0"));
+        CHECK(audit2.count() == 3);
+        const auto recs2 = audit2.entries();
+        CHECK(recs2.size() == 3 && recs2[2].seq == 3);
+    }
+
+#if !defined(_WIN32)
+    // fable-whole.md L11: audit log created with 0600 permissions and O_NOFOLLOW refuses symlinks.
+    {
+        struct stat st{};
+        CHECK(::stat(log_path.c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777) == 0600);
+
+        const std::string target = "work/audit_symlink_target.log";
+        const std::string link = "work/audit_symlink.log";
+        fs::remove(target);
+        fs::remove(link);
+        {
+            std::ofstream t(target);
+            t << "untouched\n";
+        }
+        CHECK(::symlink("audit_symlink_target.log", link.c_str()) == 0);
+        FileAuditSink link_sink(link);
+        AuditLog link_audit(clock, &link_sink);
+        CHECK(!link_audit.record(AuditKind::job_spawn, "emma", "job-x", "ok", "").ok());
+        CHECK(link_audit.count() == 0);
+        std::ifstream verify_target(target);
+        std::string content;
+        CHECK(static_cast<bool>(std::getline(verify_target, content)) && content == "untouched");
+        CHECK(!std::getline(verify_target, content));
+    }
+#endif
 }
 
 void walled_job_runner_and_swap_adoption() {
