@@ -406,7 +406,9 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 	}
 	argv := l.argv(ai, r.Verb, args)
 	if r.Verb == "up" {
-		argv, env = l.withoutDBCredentials(argv, env)
+		if argv, env, err = l.withoutDBCredentials(argv, env); err != nil {
+			return result{}, err
+		}
 	}
 	first, err := run(ctx, argv, env, l.Dir, stdin)
 	if err != nil {

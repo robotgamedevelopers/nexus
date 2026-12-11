@@ -664,15 +664,95 @@ func TestUpRunsWithoutDatabaseCredentials(t *testing.T) {
 	}
 }
 
+// fixedHost makes the seat's and HOME's defaults the test's own, with no read of the real host.
+func fixedHost(t *testing.T, host, home string) {
+	t.Helper()
+	h, u := hostname, userHome
+	hostname = func() (string, error) { return host, nil }
+	userHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { hostname, userHome = h, u })
+}
+
+// The Studio's live sprint-run (2026-12-11): --store, --as, --key, --sops and --only, no --pins and no
+// NOVA_SECRETS_PINS. nova-sprint refused up ("control-seat secrets configuration is incomplete") until the pins took
+// nova-secrets' default, $HOME/.config/nova-secrets/pins with the service's HOME.
+func TestUpWithTheLiveSprintRunPrefix(t *testing.T) {
+	fixedHost(t, "elsewhere.local", "/nothome")
+	const text = `{"services": [{"name": "sprint-run", "enabled": true,
+  "argv": ["/Users/glenn/.local/bin/nova-secrets", "exec", "--store", "/Users/glenn/.local/share/nova/secrets", "--as", "studio",
+           "--key", "/Users/glenn/.config/nova-secrets/studio.key", "--sops", "/opt/homebrew/bin/sops",
+           "--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD,NOVA_SPRINT_PG_PASSWORD", "--", "/Users/glenn/.local/bin/nova-sprint", "run", "--listen", "100.76.29.55:8080"],
+  "env": {"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "HOME": "/Users/glenn", "NOVA_BUS_REDIS": "r:6379", "NOVA_BUS_USER": "bus",
+          "NOVA_PG_DSN": "postgres://sprint@db/sprint", "NOVA_PG_PASSWORD_ENV": "NOVA_SPRINT_PG_PASSWORD", "PATH": "/Users/glenn/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"},
+  "cwd": "/Users/glenn"}]}`
+	l, err := sprintLauncher([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fake
+	if _, err := call(context.Background(), caller{Name: "emma"}, strings.NewReader(`{"action":"up"}`), l, f.run); err != nil {
+		t.Fatal(err)
+	}
+	up := f.calls[0]
+	want := []string{"/Users/glenn/.local/bin/nova-secrets", "exec", "--store", "/Users/glenn/.local/share/nova/secrets", "--as", "studio",
+		"--key", "/Users/glenn/.config/nova-secrets/studio.key", "--sops", "/opt/homebrew/bin/sops",
+		"--only", "GH_GATE_TOKEN,NOVA_BUS_PASSWORD", "--", "/Users/glenn/.local/bin/nova-sprint", "up", "--as", "emma"}
+	if !slices.Equal(up.argv, want) {
+		t.Fatalf("argv %q", up.argv)
+	}
+	for _, kv := range []string{"NOVA_SECRETS_STORE=/Users/glenn/.local/share/nova/secrets", "NOVA_SECRETS_SEAT=studio",
+		"NOVA_SECRETS_KEY=/Users/glenn/.config/nova-secrets/studio.key", "NOVA_SECRETS_PINS=/Users/glenn/.config/nova-secrets/pins"} {
+		if !slices.Contains(up.env, kv) {
+			t.Fatalf("up's environment lacks %s: %q", kv, up.env)
+		}
+	}
+	for _, name := range dbCredentials {
+		if hasVar(up.env, name) {
+			t.Fatalf("up's environment has %s: %q", name, up.env)
+		}
+	}
+}
+
 // When --only names only database credentials, up runs nova-sprint without the nova-secrets prefix, which refuses an
-// empty --only, and with the seat's configuration in its environment.
+// empty --only, and with the seat's whole configuration: the flags the prefix gave, nova-secrets' defaults for the rest
+// (the seat the short hostname, the key and pins under HOME's .config/nova-secrets).
 func TestUpWithOnlyDatabaseCredentialsDropsThePrefix(t *testing.T) {
+	fixedHost(t, "mini-m5.tail.ts.net", "/nothome")
 	l := launcher{Prefix: []string{"/b/nova-secrets", "exec", "--store=/s", "--only", "NOVA_SPRINT_PG_PASSWORD", "--"}, Sprint: "/b/nova-sprint", Env: []string{"HOME=/h"}}
-	argv, env := l.withoutDBCredentials(l.argv("emma", "up", []string{"--dash", "tailnet"}), actingEnv(l, "emma"))
+	argv, env, err := l.withoutDBCredentials(l.argv("emma", "up", []string{"--dash", "tailnet"}), actingEnv(l, "emma"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Equal(argv, []string{"/b/nova-sprint", "up", "--dash", "tailnet", "--as", "emma"}) {
 		t.Fatalf("argv %q", argv)
 	}
-	if !slices.Contains(env, "NOVA_SECRETS_STORE=/s") || hasVar(env, "NOVA_SECRETS_SEAT") {
+	want := []string{"HOME=/h", "NOVA_SPRINT_AS=emma", "NOVA_SPRINT_BUS_OWNER=nexus-server", "NOVA_SECRETS_STORE=/s",
+		"NOVA_SECRETS_KEY=/h/.config/nova-secrets/mini-m5.key", "NOVA_SECRETS_PINS=/h/.config/nova-secrets/pins", "NOVA_SECRETS_SEAT=mini-m5"}
+	if !slices.Equal(env, want) {
 		t.Fatalf("env %q", env)
+	}
+	// With no HOME in the service, the login's home stands in.
+	l.Env = nil
+	if _, env, err = l.withoutDBCredentials(l.argv("emma", "up", nil), actingEnv(l, "emma")); err != nil || !slices.Contains(env, "NOVA_SECRETS_PINS=/nothome/.config/nova-secrets/pins") {
+		t.Fatalf("env %q, %v", env, err)
+	}
+}
+
+// A prefix with two --only is refused for up: which one nova-secrets takes is not this helper's to guess.
+func TestUpRefusesTwoOnly(t *testing.T) {
+	fixedHost(t, "h", "/h")
+	l := launcher{Prefix: []string{"/b/nova-secrets", "exec", "--only", "A", "--only=NOVA_SPRINT_PG_PASSWORD", "--"}, Sprint: "/b/nova-sprint", Env: []string{"HOME=/h"}}
+	var f fake
+	if _, err := call(context.Background(), caller{Name: "emma"}, strings.NewReader(`{"action":"up"}`), l, f.run); err == nil || !strings.Contains(err.Error(), "more than one --only") {
+		t.Fatalf("err %v", err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("ran %q", f.calls)
+	}
+	// One --only=, the form with the value joined: the credential leaves it.
+	l.Prefix = []string{"/b/nova-secrets", "exec", "--only=A,NOVA_SPRINT_PG_PASSWORD", "--"}
+	argv, _, err := l.withoutDBCredentials(l.argv("emma", "up", nil), nil)
+	if err != nil || !slices.Equal(argv, []string{"/b/nova-secrets", "exec", "--only=A", "--", "/b/nova-sprint", "up", "--as", "emma"}) {
+		t.Fatalf("argv %q, %v", argv, err)
 	}
 }
