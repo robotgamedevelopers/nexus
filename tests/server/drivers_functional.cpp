@@ -1016,10 +1016,12 @@ void resume(Server& s, const std::string& dir, const std::string& fake) {
 // and started again with nothing sent. `nexus-server restart-ai` is the same call (restartAI by name); for an AI with
 // no session here it says the start failed.
 void restartAI(Server& s, const std::string& dir, const std::string& fake) {
-    setUp(dir, fake, "record " + dir + "/starts.log\n" + kHello + "send\nemit {\"kind\":\"session\",\"id\":\"s-9\"}\n"
-        "await-file " + dir + "/never\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
-        "send\nemit {\"kind\":\"text\",\"delta\":\"Later.\"}\nemit {\"kind\":\"text-end\"}\n"
-        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
+    // Each driver plays the script from its top: "later" has a block of its own, whichever driver it reaches.
+    setUp(dir, fake, "record " + dir + "/starts.log\n" + kHello +
+        "prompt later\nemit {\"kind\":\"text\",\"delta\":\"Later.\"}\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\n"
+        "send\nemit {\"kind\":\"session\",\"id\":\"s-9\"}\n"
+        "await-file " + dir + "/never\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n");
     const auto starts = [&] {
         const std::string log = readFile(dir + "/starts.log");
         std::size_t n = 0;

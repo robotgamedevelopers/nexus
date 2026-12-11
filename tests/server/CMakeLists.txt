@@ -708,10 +708,10 @@ endforeach()
 tlc_test(tlc_supervisor_trace_compactions_reports_seed_4 SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
          REPORTS SEED 4 STEPS 1000)
 # With the person's restarts of the AI's driver among the steps (/restart, `nexus-server restart-ai`; Supervisor.tla
-# PersonRestart), in whatever state the walk is in: a turn open or stopping, idle, starting, ending, none, held, and
-# where no driver can start. Reports seed 3 restarts among child agents and the harness's own work; churn seed 13
-# among the AI's removals.
-foreach(seed 3 5 6)
+# PersonRestart), in whatever state the walk is in. Seed 1 restarts 7 times with a turn open or stopping; seed 6 3 so,
+# 4 idle and 4 starting, ending or with none; seed 7 5 times where no driver can start (none configured, the place
+# elsewhere); reports seed 3 among child agents and the harness's own work; churn seed 13 among the AI's removals.
+foreach(seed 1 6 7)
     tlc_test(tlc_supervisor_trace_restarts_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS
              SEED ${seed} STEPS 600)
 endforeach()

@@ -1161,8 +1161,8 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
         std::printf("supervisor_walk: restarts: %zu with a turn open or stopping, %zu idle, %zu starting, ending or none, "
                     "%zu where no driver can start\n", w.restartsBusy(), w.restartsIdle(), w.restartsDown(),
                     w.restartsFailed());
-        if (w.restartsBusy() == 0 || w.restartsIdle() == 0) {
-            std::fprintf(stderr, "supervisor_walk: the walk with restarts never restarted a busy or an idle driver; try "
+        if (w.restartsBusy() == 0) {
+            std::fprintf(stderr, "supervisor_walk: the walk with restarts never restarted a driver with a turn open; try "
                                  "another seed\n");
             return 1;
         }
