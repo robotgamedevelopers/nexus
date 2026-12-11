@@ -3,10 +3,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "app/broker/secret_string.h"
 
 namespace nexus::app::broker {
 
@@ -54,5 +57,20 @@ bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool re
                 std::size_t max_bytes = 1024u * 1024u);
 
 std::string dump_json(const JsonValue& value);
+
+// A member whose string value is a secret (a session token): parse_json_secret_fields writes it to *out, a
+// SecretString, and leaves it out of the JsonValue tree, so it is never held in a std::string. Matched by key at any
+// depth; the last one wins. A member of that name whose value is not a string is parsed as usual.
+struct JsonSecretField {
+    std::string_view key;
+    SecretString* out = nullptr;
+};
+
+bool parse_json_secret_fields(std::string_view text, JsonValue& out, std::string& why,
+                              std::initializer_list<JsonSecretField> secret_fields, std::size_t max_bytes = 1024u * 1024u);
+
+// Append s as a JSON string literal (quotes included) to a SecretString: for a request body that carries a secret,
+// built without a JsonValue.
+void json_append_escaped(SecretString& dst, std::string_view s);
 
 }  // namespace nexus::app::broker

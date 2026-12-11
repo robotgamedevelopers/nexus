@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "app/broker/json.h"
+#include "app/broker/secret_string.h"
 
 namespace nexus::app::broker {
 
@@ -82,7 +83,8 @@ public:
 class SecretRedactor {
 public:
     virtual ~SecretRedactor() = default;
-    virtual void register_secret(std::string value) = 0;
+    // Takes a view: the redactor keeps its own wiped copy, so registering never leaves a caller's copy behind.
+    virtual void register_secret(std::string_view value) = 0;
     virtual std::string redact(std::string_view input) const = 0;
 };
 
@@ -130,20 +132,28 @@ struct PqTlsSessionInfo {
 
 using PqVerifyFn = std::function<bool(const PqTlsSessionInfo&, std::string&)>;
 
+// Header values and bodies carry credentials (Authorization, a login body, a response's session tokens), so they are
+// SecretStrings: every copy and every freed buffer is zeroed (secret_string.h).
+using HttpHeaders = std::vector<std::pair<std::string, SecretString>>;
+
 struct HttpRequest {
     std::string method = "GET", url;
-    std::vector<std::pair<std::string, std::string>> headers;
-    std::string body;
+    HttpHeaders headers;
+    SecretString body;
     bool allow_redirects = false;
     PqVerifyFn on_handshake_verify;
 };
 
 struct HttpResponse {
     int status_code = 0;
-    std::vector<std::pair<std::string, std::string>> headers;
-    std::string body, error;
+    HttpHeaders headers;
+    SecretString body;
+    std::string error;
     PqTlsSessionInfo tls;
 };
+
+// IMAP and SMTP command lines: LOGIN and AUTH PLAIN carry the mailbox password, so every line is a SecretString.
+using MailCommands = std::vector<SecretString>;
 
 struct TcpLineExchange {
     std::string host;
@@ -158,10 +168,10 @@ public:
     virtual bool check_pq_tls(const std::string& host, std::uint16_t port, PqTlsSessionInfo& out_tls, std::string& out_error) = 0;
     virtual HttpResponse http_request(const HttpRequest& req) = 0;
     virtual bool mail_session(const std::string& protocol, const std::string& host, std::uint16_t port,
-                              const std::vector<std::string>& commands, PqTlsSessionInfo& out_tls,
+                              const MailCommands& commands, PqTlsSessionInfo& out_tls,
                               std::vector<std::string>& out_responses, std::string& out_error) = 0;
     virtual bool mail_session_verified(const std::string& protocol, const std::string& host, std::uint16_t port,
-                                       const std::vector<std::string>& commands, const PqVerifyFn& on_handshake_verify,
+                                       const MailCommands& commands, const PqVerifyFn& on_handshake_verify,
                                        PqTlsSessionInfo& out_tls, std::vector<std::string>& out_responses, std::string& out_error) {
         PqTlsSessionInfo pre;
         if (!check_pq_tls(host, port, pre, out_error)) return false;

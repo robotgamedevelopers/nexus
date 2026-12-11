@@ -442,6 +442,7 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
 
     core::platform::Process proc;
     const core::platform::Status sp = core::platform::Process::spawn(opts, proc);
+    for (std::string& e : opts.environment) wipe_secret_string(e);  // secrets.exec puts secrets here; the child has them
     in_b.reset(); out_b.reset(); err_b.reset();
     if (!sp.ok()) { out.spawn_error = sp.what; return out; }
 
@@ -985,11 +986,17 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
             const auto it = dir.raw_secrets_for_tests.find(sec_name);
             if (it != dir.raw_secrets_for_tests.end() && !has_nul(it->second)) {
                 if (redactor != nullptr) redactor->register_secret(it->second);
-                spec.env.push_back(sec_name + "=" + it->second);
+                // The child's environment is std::string (the process API's type): built at its final size, so no
+                // reallocation frees a partial copy, and zeroed as soon as the child has run.
+                std::string entry;
+                entry.reserve(sec_name.size() + 1u + it->second.size());
+                entry.append(sec_name).append(1, '=').append(it->second.data(), it->second.size());
+                spec.env.push_back(std::move(entry));
             }
         }
 
         const CommandOutput out = runner.run(spec, timeout_s, {});
+        for (std::string& e : spec.env) wipe_secret_string(e);
         if (!out.spawn_error.empty()) {
             return BrokerInfraResult{false, false, "SECRETS EXEC ERROR: " + out.spawn_error, dec.capability, target,
                                      action, dec.domain, only};

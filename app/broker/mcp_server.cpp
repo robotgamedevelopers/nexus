@@ -39,7 +39,7 @@ public:
         r.error = "no PQ-TLS transport installed in broker";
         return r;
     }
-    bool mail_session(const std::string&, const std::string&, std::uint16_t, const std::vector<std::string>&,
+    bool mail_session(const std::string&, const std::string&, std::uint16_t, const MailCommands&,
                       PqTlsSessionInfo&, std::vector<std::string>&, std::string& err) override {
         err = "no PQ-TLS transport installed in broker";
         return false;
@@ -88,9 +88,11 @@ std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
     return tools;
 }
 
+// The key, the token and the vault values are SecretStrings (BrokerConfig, BrokerDirectory): each is zeroed as the
+// server, and the policy evaluator's copy of the directory, are destroyed.
 McpServer::~McpServer() {
-    wipe_secret_string(config_.broker_hmac_key);
-    wipe_secret_string(config_.presented_auth_token);
+    config_.broker_hmac_key.clear();
+    config_.presented_auth_token.clear();
 }
 
 McpServer::McpServer(BrokerConfig config)
@@ -99,7 +101,7 @@ McpServer::McpServer(BrokerConfig config)
       tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge)) {
     if (config_.scrub_callback) default_redactor_.set_scrubber(config_.scrub_callback);
     if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
-    auto reg = [&](const std::string& s) {
+    auto reg = [&](std::string_view s) {
         if (s.empty()) return;
         default_redactor_.register_secret(s);
         if (config_.redactor_override != nullptr) config_.redactor_override->register_secret(s);

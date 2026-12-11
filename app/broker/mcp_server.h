@@ -39,8 +39,8 @@ struct BrokerConfig {
     SessionManagerHost* session_host = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
-    std::string broker_hmac_key;
-    std::string presented_auth_token;
+    SecretString broker_hmac_key;
+    SecretString presented_auth_token;
     bool enforce_peer_uid = true;
 };
 

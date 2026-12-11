@@ -79,7 +79,7 @@ struct BrokerDirectory {
     std::map<std::string, BskyAccountEntry> bsky_accounts;
     std::map<std::string, MailAccountEntry> mail_accounts;
     std::map<std::string, DiscordAccountEntry> discord_accounts;
-    std::map<std::string, std::string> raw_secrets_for_tests;
+    std::map<std::string, SecretString> raw_secrets_for_tests;
 };
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why);
@@ -95,8 +95,14 @@ std::string mint_broker_session_token(std::string_view secret_key, const CallerC
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex);
 bool verify_socket_peer_same_uid(core::platform::native_handle fd, std::string& why);
 
-// Overwrite secret string bytes through a volatile pointer before clearing (safe against dead-store elimination).
+// Overwrite secret string bytes (its whole capacity) through secure_wipe before clearing. For a std::string that a
+// foreign API hands back; the broker's own secrets are SecretStrings and need no call.
 void wipe_secret_string(std::string& s) noexcept;
+
+// Read an environment variable into a SecretString and remove it from the environment: its value's bytes in the
+// environment block (what /proc/self/environ shows of the initial environment, or the block setenv made) are
+// overwritten in place first, since unsetenv only unlinks the entry and leaves the bytes where they were.
+SecretString take_and_scrub_env(const char* name);
 
 struct SecretWipeGuard {
     std::string* target = nullptr;
@@ -196,12 +202,12 @@ public:
 
     ~DefaultSecretRedactor() override;
     void set_scrubber(ScrubFn fn);
-    void register_secret(std::string value) override;
+    void register_secret(std::string_view value) override;
     std::string redact(std::string_view input) const override;
 
 private:
     mutable std::mutex mu_;
-    std::vector<std::string> secrets_;
+    std::vector<SecretString> secrets_;
     ScrubFn scrubber_;
 };
 

@@ -6,12 +6,18 @@
 #include <iostream>
 #include <string>
 
+#if !defined(_WIN32)
+#include <cerrno>
+#include <unistd.h>
+#endif
+
 namespace {
 
 using nexus::app::broker::BrokerConfig;
 using nexus::app::broker::CallerContext;
 using nexus::app::broker::HostProcessRunner;
 using nexus::app::broker::McpServer;
+using nexus::app::broker::SecretString;
 
 std::string read_host_env(const char* name) {
 #if defined(_WIN32)
@@ -24,14 +30,35 @@ std::string read_host_env(const char* name) {
 #endif
 }
 
-std::string take_and_scrub_env(const char* name) {
-    std::string out = read_host_env(name);
+// --auth-fd N: the server's HMAC key and this session's token come on an inherited descriptor, as "KEY\nTOKEN\n",
+// and never touch the environment (which /proc/<pid>/environ shows to every process of the same uid). The descriptor
+// is read to its end (at most 4 KiB) and closed.
+bool read_auth_fd(long fd, SecretString& key, SecretString& token) {
 #if defined(_WIN32)
-    _putenv_s(name, "");
+    (void)fd; (void)key; (void)token;
+    std::cerr << "nexus_broker_host: --auth-fd is not supported on Windows; pass the key in the environment\n";
+    return false;
 #else
-    ::unsetenv(name);
+    SecretString all;
+    all.reserve(4096);
+    char buf[512];
+    while (all.size() < 4096u) {
+        const ssize_t n = ::read(static_cast<int>(fd), buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        all.append(std::string_view(buf, static_cast<std::size_t>(n)));
+    }
+    nexus::app::broker::secure_wipe(buf, sizeof buf);
+    ::close(static_cast<int>(fd));
+    const std::string_view v = all.view();
+    const std::size_t nl = v.find('\n');
+    if (nl == std::string_view::npos) return false;
+    std::string_view tok = v.substr(nl + 1);
+    while (!tok.empty() && (tok.back() == '\n' || tok.back() == '\r')) tok.remove_suffix(1);
+    key.assign(v.substr(0, nl));
+    token.assign(tok);
+    return !key.empty();
 #endif
-    return out;
 }
 
 void collect_safe_host_env(std::vector<std::string>& dst) {
@@ -43,7 +70,7 @@ void collect_safe_host_env(std::vector<std::string>& dst) {
 
 int usage() {
     std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--admin] [--child] "
-                 "[--nova-bin-dir DIR] [--dial-fd N | --stdio]\n";
+                 "[--nova-bin-dir DIR] [--auth-fd N] [--dial-fd N | --stdio]\n";
     return 2;
 }
 
@@ -54,6 +81,7 @@ int main(int argc, char** argv) {
     bool use_stdio = false;
     bool has_dial = false;
     std::string nova_bin_dir;
+    long auth_fd = -1;
     nexus::core::platform::native_handle dial_raw = nexus::core::platform::invalid_handle;
 
     for (int i = 1; i < argc; ++i) {
@@ -72,6 +100,13 @@ int main(int argc, char** argv) {
         else if (arg == "--admin") caller.is_admin = true;
         else if (arg == "--child") caller.is_child = true;
         else if (arg == "--stdio") use_stdio = true;
+        else if (arg == "--auth-fd") {
+            std::string raw;
+            if (!need(raw)) return usage();
+            char* end = nullptr;
+            auth_fd = std::strtol(raw.c_str(), &end, 10);
+            if (end == raw.c_str() || *end != '\0' || auth_fd < 0) return usage();
+        }
         else if (arg == "--dial-fd") {
             std::string raw;
             if (!need(raw)) return usage();
@@ -89,11 +124,15 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // F8: Immediately extract and scrub server HMAC key + session capability token from process environment.
-    std::string hmac_key = take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
-    std::string auth_token = take_and_scrub_env("NEXUS_BROKER_AUTH_TOKEN");
-    nexus::app::broker::SecretWipeGuard hmac_wipe(hmac_key);
-    nexus::app::broker::SecretWipeGuard token_wipe(auth_token);
+    // F8: the server HMAC key and session capability token, as SecretStrings. From --auth-fd when given; else from the
+    // environment, whose value bytes are overwritten in place before unsetenv (take_and_scrub_env). Both variables are
+    // scrubbed either way, so a key left in the environment by a caller never stays readable there.
+    SecretString hmac_key = nexus::app::broker::take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
+    SecretString auth_token = nexus::app::broker::take_and_scrub_env("NEXUS_BROKER_AUTH_TOKEN");
+    if (auth_fd >= 0 && !read_auth_fd(auth_fd, hmac_key, auth_token)) {
+        std::cerr << "nexus_broker_host: --auth-fd gave no KEY\\nTOKEN pair\n";
+        return 1;
+    }
 
     // Require cryptographic server-minted session authentication for all active transport modes or --admin privilege.
     if (use_stdio || has_dial || caller.is_admin) {
@@ -107,6 +146,7 @@ int main(int argc, char** argv) {
     BrokerConfig cfg;
     cfg.directory.nova_bin_dir = std::move(nova_bin_dir);
     cfg.process_runner = &host_runner;
+    // SecretString moves zero the object moved from (a short string's bytes live inside it), so no copy is left here.
     cfg.broker_hmac_key = std::move(hmac_key);
     cfg.presented_auth_token = std::move(auth_token);
     collect_safe_host_env(cfg.inherited_env);

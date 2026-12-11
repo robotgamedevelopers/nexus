@@ -250,6 +250,11 @@ std::string hex_encode(const void* data, std::size_t len) {
 }
 
 bool hex_decode(std::string_view hex, std::vector<std::uint8_t>& out) {
+    // Wipe what out held (its whole capacity) before any check can return: a refused input never leaves the previous
+    // secret in the caller's buffer.
+    out.resize(out.capacity());
+    if (!out.empty()) wipe_memory(out.data(), out.size());
+    out.clear();
     if (hex.size() % 2 != 0) return false;
     auto val = [](char c) -> int {
         if (c >= '0' && c <= '9') return c - '0';
@@ -257,8 +262,6 @@ bool hex_decode(std::string_view hex, std::vector<std::uint8_t>& out) {
         if (c >= 'A' && c <= 'F') return c - 'A' + 10;
         return -1;
     };
-    if (!out.empty()) wipe_memory(out.data(), out.size());
-    out.clear();
     out.reserve(hex.size() / 2);
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         int hi = val(hex[i]);

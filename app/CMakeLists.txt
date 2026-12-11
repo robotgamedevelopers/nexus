@@ -53,6 +53,8 @@ target_link_libraries(nexus_app_runtime PUBLIC nexus_core_interface nexus_core_p
 target_compile_options(nexus_app_runtime PRIVATE ${app_warnings})
 
 add_library(nexus_app_broker STATIC
+    broker/secret_string.h
+    broker/secret_string.cpp
     broker/json.h
     broker/json.cpp
     broker/traits.h

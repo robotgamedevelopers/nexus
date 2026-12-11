@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 
 #if defined(_WIN32)
@@ -31,10 +32,6 @@ std::string to_lower(std::string_view s) {
     std::string out(s);
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return out;
-}
-
-void wipe_str(std::string& s) {
-    wipe_secret_string(s);
 }
 
 bool valid_ai_token(std::string_view s) {
@@ -155,14 +152,16 @@ std::array<std::uint8_t, 32> sha256_digest(const std::uint8_t* data, std::size_t
     std::uint32_t h[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
     };
-    std::vector<std::uint8_t> msg(data, data + len);
-    msg.push_back(0x80u);
-    while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
+    // The message is the HMAC key block (and, for a long key, the key itself): it lives in a wiping buffer sized once.
+    const std::size_t padded = ((len + 8u) / 64u + 1u) * 64u;
+    std::vector<std::uint8_t, WipingAllocator<std::uint8_t>> msg(padded, 0u);
+    if (len != 0) std::memcpy(msg.data(), data, len);
+    msg[len] = 0x80u;
     const std::uint64_t bit_len = static_cast<std::uint64_t>(len) * 8u;
-    for (int i = 7; i >= 0; --i) msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu));
+    for (int i = 0; i < 8; ++i) msg[padded - 1u - static_cast<std::size_t>(i)] = static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFFu);
 
+    std::uint32_t w[64];
     for (std::size_t off = 0; off < msg.size(); off += 64u) {
-        std::uint32_t w[64];
         for (int i = 0; i < 16; ++i) {
             const std::size_t j = off + static_cast<std::size_t>(i * 4);
             w[i] = (static_cast<std::uint32_t>(msg[j]) << 24) | (static_cast<std::uint32_t>(msg[j + 1]) << 16) |
@@ -185,6 +184,7 @@ std::array<std::uint8_t, 32> sha256_digest(const std::uint8_t* data, std::size_t
         }
         h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
     }
+    secure_wipe(w, sizeof w);
     std::array<std::uint8_t, 32> out{};
     for (int i = 0; i < 8; ++i) {
         out[static_cast<std::size_t>(i * 4)] = static_cast<std::uint8_t>((h[i] >> 24) & 0xFFu);
@@ -195,35 +195,39 @@ std::array<std::uint8_t, 32> sha256_digest(const std::uint8_t* data, std::size_t
     return out;
 }
 
-std::string hmac_sha256_hex(std::string_view key, std::string_view msg) {
+// HMAC-SHA256 of msg under key, as 64 lower-case hex digits into `hex`. Every intermediate that holds key material
+// (the key block, its ipad/opad forms, both digests) is wiped before return; the result is a SecretString.
+void hmac_sha256_hex_into(std::string_view key, std::string_view msg, SecretString& hex) {
     std::array<std::uint8_t, 64> kblock{};
     if (key.size() > 64u) {
-        const auto kh = sha256_digest(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
+        auto kh = sha256_digest(reinterpret_cast<const std::uint8_t*>(key.data()), key.size());
         std::copy(kh.begin(), kh.end(), kblock.begin());
-    } else {
+        secure_wipe(kh.data(), kh.size());
+    } else if (!key.empty()) {
         std::memcpy(kblock.data(), key.data(), key.size());
     }
-    std::vector<std::uint8_t> inner(64u + msg.size());
+    std::vector<std::uint8_t, WipingAllocator<std::uint8_t>> inner(64u + msg.size());
     for (std::size_t i = 0; i < 64u; ++i) inner[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x36u);
     if (!msg.empty()) std::memcpy(inner.data() + 64u, msg.data(), msg.size());
-    const auto ih = sha256_digest(inner.data(), inner.size());
+    auto ih = sha256_digest(inner.data(), inner.size());
 
     std::array<std::uint8_t, 96> outer{};
     for (std::size_t i = 0; i < 64u; ++i) outer[i] = static_cast<std::uint8_t>(kblock[i] ^ 0x5cu);
     std::copy(ih.begin(), ih.end(), outer.begin() + 64u);
-    const auto oh = sha256_digest(outer.data(), outer.size());
+    auto oh = sha256_digest(outer.data(), outer.size());
 
-    volatile std::uint8_t* wk = kblock.data();
-    for (std::size_t i = 0; i < kblock.size(); ++i) wk[i] = 0;
+    secure_wipe(kblock.data(), kblock.size());
+    secure_wipe(outer.data(), outer.size());
+    secure_wipe(ih.data(), ih.size());
 
     static constexpr char kHex[] = "0123456789abcdef";
-    std::string hex;
+    hex.clear();
     hex.reserve(64);
     for (std::uint8_t b : oh) {
         hex.push_back(kHex[(b >> 4) & 0x0Fu]);
         hex.push_back(kHex[b & 0x0Fu]);
     }
-    return hex;
+    secure_wipe(oh.data(), oh.size());
 }
 
 std::string canonical_caller_claim(const CallerContext& c) {
@@ -321,20 +325,45 @@ bool CallerContext::is_valid() const {
 
 std::string mint_broker_session_token(std::string_view secret_key, const CallerContext& caller) {
     if (secret_key.size() < 16u || !caller.is_valid()) return {};
-    return hmac_sha256_hex(secret_key, canonical_caller_claim(caller));
+    SecretString token;
+    hmac_sha256_hex_into(secret_key, canonical_caller_claim(caller), token);
+    // The minting side hands the token on as text (the server puts it in the broker's environment); its copy is its own.
+    return std::string(token.view());
 }
 
 void wipe_secret_string(std::string& s) noexcept {
-    if (!s.empty()) {
-        volatile char* p = &s[0];
-        for (std::size_t i = 0; i < s.size(); ++i) p[i] = '\0';
-        s.clear();
+    secure_wipe(&s[0], s.capacity());
+    s.clear();
+}
+
+SecretString take_and_scrub_env(const char* name) {
+#if defined(_WIN32)
+    char* val = nullptr;
+    std::size_t len = 0;
+    SecretString out;
+    if (_dupenv_s(&val, &len, name) == 0 && val != nullptr) {
+        out.assign(val);
+        secure_wipe(val, std::strlen(val));
+        std::free(val);
     }
+    _putenv_s(name, "");
+    return out;
+#else
+    char* raw = std::getenv(name);
+    if (raw == nullptr) return SecretString();
+    const std::size_t n = std::strlen(raw);
+    SecretString out(std::string_view(raw, n));
+    // getenv points at the bytes after '=' in the environment entry itself: zero them where they are.
+    secure_wipe(raw, n);
+    ::unsetenv(name);
+    return out;
+#endif
 }
 
 bool verify_broker_session_token(std::string_view secret_key, const CallerContext& caller, std::string_view token_hex) {
     if (secret_key.size() < 16u || token_hex.size() != 64u || !caller.is_valid()) return false;
-    const std::string expected = hmac_sha256_hex(secret_key, canonical_caller_claim(caller));
+    SecretString expected;
+    hmac_sha256_hex_into(secret_key, canonical_caller_claim(caller), expected);
     unsigned char diff = 0;
     for (std::size_t i = 0; i < 64u; ++i) {
         const unsigned char a = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(token_hex[i])));
@@ -1673,18 +1702,16 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
 
 DefaultSecretRedactor::~DefaultSecretRedactor() {
     std::lock_guard<std::mutex> lock(mu_);
-    for (std::string& s : secrets_) wipe_str(s);
-    secrets_.clear();
+    secrets_.clear();  // SecretStrings: each is zeroed as it goes.
 }
 
-void DefaultSecretRedactor::register_secret(std::string value) {
+void DefaultSecretRedactor::register_secret(std::string_view value) {
     if (value.empty()) return;
     std::lock_guard<std::mutex> lock(mu_);
-    if (std::find(secrets_.begin(), secrets_.end(), value) == secrets_.end()) {
-        secrets_.push_back(std::move(value));
-        std::sort(secrets_.begin(), secrets_.end(),
-                  [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-    }
+    for (const SecretString& s : secrets_) if (s == value) return;
+    secrets_.emplace_back(value);
+    std::sort(secrets_.begin(), secrets_.end(),
+              [](const SecretString& a, const SecretString& b) { return a.size() > b.size(); });
 }
 
 void strip_control_and_bidi(std::string& text) { strip_control_and_bidi_impl(text); }
@@ -1695,20 +1722,28 @@ void DefaultSecretRedactor::set_scrubber(ScrubFn fn) {
 }
 
 std::string DefaultSecretRedactor::redact(std::string_view input) const {
-    std::string out(input);
+    // The text may hold registered secrets until they are replaced: it is worked on in a SecretString, and only the
+    // redacted result becomes a std::string.
+    SecretString work(input);
     ScrubFn ext;
     {
         std::lock_guard<std::mutex> lock(mu_);
         ext = scrubber_;
-        for (const std::string& sec : secrets_) {
-            if (sec.empty()) continue;
-            std::size_t pos = 0;
-            while ((pos = out.find(sec, pos)) != std::string::npos) {
-                out.replace(pos, sec.size(), "<REDACTED>");
-                pos += 10;
+        for (const SecretString& sec : secrets_) {
+            if (sec.empty() || work.find(sec.view()) == SecretString::npos) continue;
+            SecretString next;
+            next.reserve(work.size());
+            std::size_t from = 0, pos = 0;
+            while ((pos = work.find(sec.view(), from)) != SecretString::npos) {
+                next.append(work.view().substr(from, pos - from));
+                next.append("<REDACTED>");
+                from = pos + sec.size();
             }
+            next.append(work.view().substr(from));
+            work = std::move(next);
         }
     }
+    std::string out(work.view());
     if (ext) {
         out = ext(out);
     } else {

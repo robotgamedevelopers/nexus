@@ -12,7 +12,8 @@ namespace {
 
 constexpr int kMaxJsonDepth = 64;
 
-void append_utf8(std::string& dst, std::uint32_t cp) {
+template <class Str>
+void append_utf8(Str& dst, std::uint32_t cp) {
     if (cp <= 0x7Fu) {
         dst.push_back(static_cast<char>(cp));
     } else if (cp <= 0x7FFu) {
@@ -32,7 +33,8 @@ void append_utf8(std::string& dst, std::uint32_t cp) {
 
 class Parser {
 public:
-    Parser(std::string_view s, bool reject_dups) : s_(s), reject_dups_(reject_dups) {}
+    Parser(std::string_view s, bool reject_dups, std::initializer_list<JsonSecretField> secret_fields = {})
+        : s_(s), reject_dups_(reject_dups), secret_fields_(secret_fields) {}
 
     bool parse(JsonValue& out, std::string& why) {
         skip_ws();
@@ -71,7 +73,8 @@ private:
         return true;
     }
 
-    bool parse_string_raw(std::string& out) {
+    template <class Str>
+    bool parse_string_raw(Str& out) {
         if (pos_ >= s_.size() || s_[pos_] != '"') return fail("expected string");
         ++pos_;
         out.clear();
@@ -172,6 +175,18 @@ private:
                 skip_ws();
                 if (pos_ >= s_.size() || s_[pos_] != ':') return fail("expected ':'");
                 ++pos_;
+                if (SecretString* secret_out = secret_target(k)) {
+                    skip_ws();
+                    if (pos_ < s_.size() && s_[pos_] == '"') {
+                        if (!parse_string_raw(*secret_out)) return false;
+                        skip_ws();
+                        if (pos_ >= s_.size()) return fail("unterminated object");
+                        if (s_[pos_] == '}') { ++pos_; return true; }
+                        if (s_[pos_] != ',') return fail("expected ',' or '}' in object");
+                        ++pos_;
+                        continue;
+                    }
+                }
                 JsonValue v;
                 if (!parse_value(v, depth + 1)) return false;
                 out.object_val.emplace_back(std::move(k), std::move(v));
@@ -205,13 +220,21 @@ private:
         return fail("unexpected character in JSON");
     }
 
+    SecretString* secret_target(std::string_view key) const {
+        SecretString* hit = nullptr;
+        for (const JsonSecretField& f : secret_fields_) if (f.out != nullptr && f.key == key) hit = f.out;
+        return hit;
+    }
+
     std::string_view s_;
     bool reject_dups_ = false;
+    std::initializer_list<JsonSecretField> secret_fields_;
     std::size_t pos_ = 0;
     std::string err_;
 };
 
-void append_escaped(std::string& dst, std::string_view s) {
+template <class Str>
+void append_escaped(Str& dst, std::string_view s) {
     dst.push_back('"');
     for (const unsigned char uc : s) {
         switch (uc) {
@@ -320,6 +343,16 @@ bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool re
     if (text.size() > max_bytes) { why = "JSON exceeds limit of " + std::to_string(max_bytes) + " bytes"; return false; }
     return Parser(text, reject_duplicate_keys).parse(out, why);
 }
+
+bool parse_json_secret_fields(std::string_view text, JsonValue& out, std::string& why,
+                              std::initializer_list<JsonSecretField> secret_fields, std::size_t max_bytes) {
+    out = JsonValue::make_null();
+    why.clear();
+    if (text.size() > max_bytes) { why = "JSON exceeds limit of " + std::to_string(max_bytes) + " bytes"; return false; }
+    return Parser(text, false, secret_fields).parse(out, why);
+}
+
+void json_append_escaped(SecretString& dst, std::string_view s) { append_escaped(dst, s); }
 
 std::string dump_json(const JsonValue& value) {
     std::string out;

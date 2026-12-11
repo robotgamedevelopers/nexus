@@ -710,13 +710,10 @@ class VaultBrokerRedactorAdapter final : public broker::SecretRedactor {
 public:
     explicit VaultBrokerRedactorAdapter(vault::Redactor& redactor) : redactor_(redactor) {}
 
-    void register_secret(std::string value) override {
+    void register_secret(std::string_view value) override {
         if (value.empty()) return;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            redactor_.add_secret_view("broker", value);
-        }
-        vault::wipe_memory(value.data(), value.size());
+        std::lock_guard<std::mutex> lock(mu_);
+        redactor_.add_secret_view("broker", value);
     }
 
     std::string redact(std::string_view input) const override {
