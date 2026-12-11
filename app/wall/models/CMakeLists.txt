@@ -35,7 +35,7 @@ foreach(seed 1 2 3)
     wall_tlc(app_wall_tlc_trace_${seed} AppWallTrace AppWallTrace.cfg pass
              WALK wall_walk DATA AppWallTraceData SEED ${seed} STEPS 300)
 endforeach()
-wall_tlc(app_wall_tlc_trace_faulty AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
+wall_tlc(app_wall_tlc_trace_faulty AppWallTrace witnesses/WAppWallTraceSiblingRead.cfg invariant PROPERTY SiblingIsolated
          WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY siblingread)
-wall_tlc(app_wall_tlc_trace_driverdark AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
+wall_tlc(app_wall_tlc_trace_driverdark AppWallTrace witnesses/WAppWallTraceDriverDark.cfg invariant PROPERTY ProviderReachable
          WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY driverdark)
