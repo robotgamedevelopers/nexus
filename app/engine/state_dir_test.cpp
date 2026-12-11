@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -125,9 +126,23 @@ std::string start_once(const std::string& home, const std::string& root, const s
     return reply;
 }
 
+
+void write_pat_roster(const std::string& state) {
+    fs::create_directories(state + "/nexus-config");
+    {
+        std::ofstream out(state + "/nexus-config/accounts.json", std::ios::binary);
+        out << "{\"version\":3,\"owner\":\"pat\",\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+    }
+    {
+        std::ofstream out(state + "/nexus-config/ais.json", std::ios::binary);
+        out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\"}]}";
+    }
+}
+
 void two_starts_share_one_store(const std::string& base) {
     const std::string home = base + "/home", root = home + "/.nexus/core";
     fs::create_directories(home + "/.nexus");
+    write_pat_roster(home + "/.nexus");
     const std::string id = place_app(home, root);
 
     const std::string put = start_once(home, root, id,
@@ -148,6 +163,8 @@ void two_starts_share_one_store(const std::string& base) {
 void override_beats_app_root(const std::string& base) {
     const std::string home = base + "/home-override", root = home + "/.nexus/core", over = base + "/override-state";
     fs::create_directories(home + "/.nexus");
+    fs::create_directories(over);
+    write_pat_roster(over);
     const std::string id = place_app(home, root);
     const std::string put = start_once(home, root, id,
         "{\"op\":\"store.put\",\"kind\":\"state-dir-test\",\"key\":\"k\",\"value\":\"v\"}",

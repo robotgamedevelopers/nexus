@@ -153,6 +153,20 @@ std::string l6_rpc(SpawnedEnginePeer& peer, std::uint64_t chan_id, const std::st
                        reply.channel.payload.size());
 }
 
+
+void write_pat_roster(const std::string& state_dir) {
+    namespace fs = std::filesystem;
+    fs::create_directories(state_dir + "/nexus-config");
+    {
+        std::ofstream out(state_dir + "/nexus-config/accounts.json", std::ios::binary);
+        out << "{\"version\":3,\"owner\":\"pat\",\"accounts\":[{\"name\":\"pat-work\",\"provider\":\"claude\",\"billing\":\"subscription\"}]}";
+    }
+    {
+        std::ofstream out(state_dir + "/nexus-config/ais.json", std::ios::binary);
+        out << "{\"version\":2,\"ais\":[{\"name\":\"pat-ai-1\",\"accounts\":[\"pat-work\"],\"default\":\"pat-work\"},{\"name\":\"pat-ai-2\",\"accounts\":[\"pat-work\"]}]}";
+    }
+}
+
 void run_whole_stack_3tier_e2e(
     const std::string& engine_exe,
     const std::string& app_module_path,
@@ -201,6 +215,7 @@ void run_whole_stack_3tier_e2e(
 
     // Spawn supervised `nexus-engine` (loading `application.dylib` / `application.so`) over L6 IPC,
     // lending a real descriptor across L6 SCM_RIGHTS!
+    write_pat_roster(base_dir + "/engine-state");
     SpawnedEnginePeer eng1 = spawn_supervised_engine(
         engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
 
@@ -284,7 +299,7 @@ void run_whole_stack_3tier_e2e(
                   .find("\"ok\":true") != std::string::npos);
     const std::string bus_rcpt = l6_rpc(
         eng1, 12,
-        "{\"op\":\"bus.send\",\"to\":\"emma\",\"subject\":\"v2-cutover\",\"body\":\"all 31 layers live\"}");
+        "{\"op\":\"bus.send\",\"to\":\"pat-ai-2\",\"subject\":\"v2-cutover\",\"body\":\"all 31 layers live\"}");
     E2E_CHECK(bus_rcpt.find("\"ok\":true") != std::string::npos);
 
     // Day-1 host CLI bridge check: nova-sprint & nova-cairn bridged cleanly without live DB migration!
@@ -434,8 +449,8 @@ void run_whole_stack_3tier_e2e(
     E2E_CHECK(after_store.find("macos-client-linux-server-v2") != std::string::npos);
 
     const std::string after_bus = l6_rpc(eng2, 21, "{\"op\":\"bus.status\",\"message_id\":\"\"}");
-    E2E_CHECK(after_bus.find("emma") != std::string::npos);
-    E2E_CHECK(after_bus.find("rowan") != std::string::npos);
+    E2E_CHECK(after_bus.find("pat-ai-1") != std::string::npos);
+    E2E_CHECK(after_bus.find("pat-ai-2") != std::string::npos);
 
     const std::string after_fleet = l6_rpc(
         eng2, 22,
@@ -481,6 +496,7 @@ void run_whole_stack_3tier_e2e(
     // Phase 5: Real Core Layer 4 SSP (AES-256-OCB3 UDP) Client <-> Server E2E
     // -------------------------------------------------------------------------
     const std::string ssp_state = base_dir + "/ssp-server-state";
+    write_pat_roster(ssp_state);
     const std::string ready_file = base_dir + "/ssp.ready";
     cp::Process ssp_srv;
     {
@@ -551,6 +567,7 @@ void run_whole_stack_3tier_e2e(
                 fs::perms::others_read | fs::perms::others_exec);
     }
     {
+        write_pat_roster(base_dir + "/bridge-state");
         ae::EngineConfig bridge_cfg;
         bridge_cfg.state_dir = base_dir + "/bridge-state";
         bridge_cfg.repo_root = repo_root;
@@ -560,18 +577,18 @@ void run_whole_stack_3tier_e2e(
         E2E_CHECK(bridge_eng.open(false).ok());
 
         const std::string sprint_out = bridge_eng.handle_rpc(
-            "emma", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
+            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
         E2E_CHECK(sprint_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(sprint_out.find("nova-sprint") != std::string::npos);
         E2E_CHECK(sprint_out.find("status") != std::string::npos);
 
         const std::string cairn_out = bridge_eng.handle_rpc(
-            "emma", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
+            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
         E2E_CHECK(cairn_out.find(R"("ok":true)") != std::string::npos);
         E2E_CHECK(cairn_out.find("nova-cairn") != std::string::npos);
 
         const std::string denied_out = bridge_eng.handle_rpc(
-            "emma", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
+            "pat-ai-1", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
         E2E_CHECK(denied_out.find(R"("ok":false)") != std::string::npos);
         bridge_eng.close();
     }

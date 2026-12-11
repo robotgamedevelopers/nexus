@@ -72,6 +72,20 @@ struct EngineConfig {
     std::string sync_client_id;
 };
 
+// AI roster and owner loaded from <state_dir>/nexus-config/{accounts,ais}.json.
+// Both files absent: files_present is false and the roster is empty.
+// One file missing, corrupt JSON, or a registry the v1 validators refuse: load fails closed.
+struct ConfiguredRoster {
+    bool files_present = false;
+    std::string owner;
+    std::string workspace_org = "robotgamedevelopers";
+    std::vector<std::string> ais;
+    std::vector<bool> is_admin;
+    std::string admin_name;
+};
+
+[[nodiscard]] core::platform::Status load_configured_roster(const std::string& state_dir, ConfiguredRoster& out);
+
 // Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
 class A2StoreBusBackend final : public bus::StoreBackend {
 public:
@@ -159,6 +173,10 @@ public:
     // structured Engine/Game commands.
     [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
 
+    // First configured admin seat. Empty when no roster was loaded or none is an admin.
+    [[nodiscard]] const std::string& transport_caller() const noexcept { return roster_admin_; }
+    [[nodiscard]] const std::string& roster_owner() const noexcept { return roster_owner_; }
+
     // Saves/restores A10 cursor & engine handover across live L7 swaps.
     [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
     [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
@@ -229,6 +247,13 @@ private:
 
     mutable std::mutex game_mu_;
     std::map<std::string, std::string> active_reserves_;
+
+    std::string roster_owner_;
+    std::string roster_org_ = "robotgamedevelopers";
+    std::string roster_admin_;
+    std::vector<std::string> roster_ais_;
+    std::vector<bool> roster_is_admin_;
+    std::string rpc_caller_;
 };
 
 // Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
