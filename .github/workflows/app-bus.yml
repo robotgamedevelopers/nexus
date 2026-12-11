@@ -1,5 +1,6 @@
 # nexus application layer A9 (app/bus/, docs/design/nexus-2-layers.md "A9 Native Durable Bus"): per pull request and
-# push, on the fleet's own nexus-pr runners, each job in 2 minutes. No TLC in PR CI (#966).
+# push, on the fleet's own nexus-pr runners, each job in 2 minutes. Runs app/bus unit/check tests across Linux, macOS,
+# and Windows, plus the app/bus TLC models and trace checks (models job, -DNEXUS_APP_BUS_MODELS=ON) inside the 2m cap.
 
 name: app-bus
 
@@ -42,7 +43,8 @@ jobs:
           v2env=$(bash .github/v2-build-env.sh "app-bus-$COMPILER")
           eval "$v2env"
           dir="$V2_BUILD"
-          cmake -S app/bus -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$cxx"
+          cmake -S app/bus -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$cxx" \
+            -DNEXUS_APP_BUS_MODELS=OFF
           cmake --build "$dir" --parallel "$JOBS"
       - name: app/bus tests
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
@@ -65,7 +67,8 @@ jobs:
           v2env=$(bash .github/v2-build-env.sh "app-bus-macos")
           eval "$v2env"
           dir="$V2_BUILD"
-          cmake -S app/bus -B "$dir" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake -S app/bus -B "$dir" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DNEXUS_APP_BUS_MODELS=OFF
           cmake --build "$dir" --parallel "$JOBS"
       - name: app/bus tests
         run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
@@ -96,7 +99,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = & ./.github/v2-build-dir.ps1 "app-bus-$env:COMPILER"
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
-          cmake -S app/bus -B $dir -A x64 @toolset
+          cmake -S app/bus -B $dir -A x64 @toolset -DNEXUS_APP_BUS_MODELS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           & ./.github/windows-cmake-build.ps1 -Dir $dir
           "APP_BUS_BUILD=$dir" >> $env:GITHUB_ENV
@@ -104,6 +107,67 @@ jobs:
         run: |
           & ./.github/ctest.ps1 --test-dir "$env:APP_BUS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  models:
+    name: app-bus (models)
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/bus
+            app/common
+            .github
+      - name: Java and the pinned TLC jar from the runner's machine
+        run: |
+          set -euo pipefail
+          java=""
+          for c in "$(command -v java || true)" "$HOME/sdk/bin/java" /opt/nova/sdk/bin/java /usr/bin/java; do
+            if [ -n "$c" ] && [ -x "$c" ] && "$c" -version >/dev/null 2>&1; then java=$c; break; fi
+          done
+          if [ -z "$java" ]; then
+            echo "::error::no working java on $(hostname -s) (looked on PATH, at \$HOME/sdk/bin/java, /opt/nova/sdk/bin/java and /usr/bin/java): install a JDK 21 on this runner's machine through the fleet play, then re-run"
+            exit 1
+          fi
+          "$java" -version
+          echo "JAVA=$java" >> "$GITHUB_ENV"
+          dirname "$java" >> "$GITHUB_PATH"
+          jar=""
+          for c in "$HOME/sdk/tla/tla2tools.jar" /opt/tla/tla2tools.jar /opt/nova/sdk/tla/tla2tools.jar; do
+            if [ -f "$c" ]; then jar=$c; break; fi
+          done
+          if [ -z "$jar" ]; then
+            echo "::error::no TLC jar on $(hostname -s) (looked at \$HOME/sdk/tla/tla2tools.jar, /opt/tla/tla2tools.jar and /opt/nova/sdk/tla/tla2tools.jar): place tla2tools.jar v1.7.4 there (sha256 in .github/tla2tools.sha256), then re-run"
+            exit 1
+          fi
+          want=$(cut -d' ' -f1 .github/tla2tools.sha256)
+          have=$(sha256sum "$jar" | cut -d' ' -f1)
+          if [ "$want" != "$have" ]; then
+            echo "::error::$jar on $(hostname -s) is not the pinned tla2tools.jar v1.7.4 (sha256 $have, want $want): replace it with the pinned jar, then re-run"
+            exit 1
+          fi
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Configure and build app/bus (unit + TLC models)
+        run: |
+          set -euo pipefail
+          v2env=$(bash .github/v2-build-env.sh "app-bus-models")
+          eval "$v2env"
+          dir="$V2_BUILD"
+          cmake -S app/bus -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DNEXUS_APP_BUS_TESTS=ON -DNEXUS_APP_BUS_MODELS=ON
+          cmake --build "$dir" --parallel "$JOBS"
+      - name: app/bus unit and TLC tests
+        run: |
+          set -euo pipefail
+          n=$(ctest --test-dir "$V2_BUILD" -N -L '^model$' | sed -n 's/^Total Tests: //p')
+          if [ "${n:-0}" -le 0 ]; then
+            echo "::error::expected app/bus model TLC checks, ctest lists ${n:-none}"
+            exit 1
+          fi
+          cjobs=$(( TEST_JOBS < 8 ? TEST_JOBS : 8 ))
+          NEXUS_TLC_CORES=4 bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$cjobs" --output-on-failure
 
   # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
   # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
@@ -115,7 +179,7 @@ jobs:
   # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
   app-bus-everywhere-legs:
     name: app-bus-everywhere-legs
-    needs: [build, apple, windows]
+    needs: [build, apple, windows, models]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
