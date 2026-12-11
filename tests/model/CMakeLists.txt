@@ -181,6 +181,16 @@ if(NEXUS_SERVER_PARTS)
     target_link_libraries(find_walk PRIVATE nexus_model)
     target_compile_options(find_walk PRIVATE ${warnings})
 
+    # nexus_reserve's ledger and job-slot lifecycle (tools/reserve/reserve.cpp), for ReserveTrace.tla.
+    if(NOT WIN32)
+        add_executable(reserve_walk reserve_walk.cpp
+            ${PROJECT_SOURCE_DIR}/tools/reserve/reserve.cpp
+            ${PROJECT_SOURCE_DIR}/tools/reserve/run.cpp)
+        target_include_directories(reserve_walk PRIVATE ${PROJECT_SOURCE_DIR}/tools/reserve)
+        target_compile_options(reserve_walk PRIVATE ${warnings})
+        add_dependencies(model_checks reserve_walk)
+    endif()
+
     # The UI voice's session (src/ui_audio_session.h), for UiAudioTrace.tla.
     add_executable(ui_audio_walk ui_audio_walk.cpp)
     target_link_libraries(ui_audio_walk PRIVATE nexus_ui_audio_session)
@@ -1002,11 +1012,20 @@ tlc_test(tlc_secrets_witness_retire_silent WSecRetireSilent WSecRetireSilent.cfg
 # The Tailscale shim's node lifecycle (src/tailscale/lifecycle, models/Tailscale.tla): the spec on its small instance,
 # every property (its environment comes to rest once every node is closed, hence NODEADLOCK); each reversed witness
 # rejected; the code's walks checked against the spec over several seeds; and each of the walk's faults rejected.
-# nexus_reserve's ledger (tools/reserve/reserve.cpp transition): slots are the number to take, and each answer's free count is
-# the truth; the two reversed witnesses are the admission that ignored the count and the free count by holders.
+# nexus_reserve's ledger and job-slot lifecycle (tools/reserve/reserve.cpp transition + run.cpp): slots are the number
+# to take, capacity can be lowered under live leases, running/draining jobs hold live leases; the three reversed
+# witnesses are admission ignoring the count, free count by holders, and unbounded post-reap drain expiring a lease.
 tlc_test(tlc_reserve_spec Reserve Reserve.cfg pass)
 tlc_test(tlc_reserve_witness_one_slot Reserve witnesses/WReserveOneSlot.cfg invariant PROPERTY WithinCapacity)
 tlc_test(tlc_reserve_witness_count_holders Reserve witnesses/WReserveCountHolders.cfg invariant PROPERTY SaidTrue)
+tlc_test(tlc_reserve_witness_unbounded_drain Reserve witnesses/WReserveUnboundedDrain.cfg invariant PROPERTY RunningJobHoldsLiveLease)
+if(NOT WIN32)
+    foreach(seed 1 2 3)
+        tlc_test(tlc_reserve_trace_${seed} ReserveTrace ReserveTrace.cfg pass SIMPLEWALK reserve_walk DATA ReserveTraceData SEED ${seed} STEPS 600)
+    endforeach()
+    tlc_test(tlc_reserve_trace_faulty_unbounded_drain ReserveTrace ReserveTrace.cfg invariant PROPERTY TraceMatches
+             SIMPLEWALK reserve_walk DATA ReserveTraceData SEED 1 STEPS 400 FAULTY unbounded-drain)
+endif()
 
 # nexus_sprint never acts as an AI without the AI asking, and keeps the hook the AI made across a new bus hook
 # (tools/sprint/main.go call and rehook.go, models/SprintHook.tla): the spec; the four reversed witnesses, the helper

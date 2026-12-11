@@ -94,6 +94,7 @@ struct Guard {
     std::function<bool()> group_gone;
     std::function<void()> kill_group;
     std::function<void(std::int64_t)> sleep_ms;
+    std::function<void()> cleanup;
 };
 
 // True when the parent was gone and the group was killed.
@@ -101,6 +102,7 @@ bool watch(const Guard& guard);
 
 // 0: not --watch. 1: ppid and pgid are set. 2: --watch with unusable arguments (err set, including newline).
 int watch_invocation(int argc, char** argv, int& ppid, int& pgid, std::string& err);
+int watch_invocation(int argc, char** argv, int& ppid, int& pgid, std::string& scratch, std::string& err);
 
 bool granted(const std::string& dir, const std::string& principal, const std::string& capability);
 std::string refusal(const std::string& dir, const std::string& principal, const std::string& capability);

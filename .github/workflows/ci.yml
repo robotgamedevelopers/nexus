@@ -299,7 +299,16 @@ jobs:
         run: |
           cmake -S tools/reserve -B "$RUNNER_TEMP/reserve-unit" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/reserve-unit" --target reserve_test
-          ctest --test-dir "$RUNNER_TEMP/reserve-unit" --output-on-failure
+          ctest --test-dir "$RUNNER_TEMP/reserve-unit" -L unit --output-on-failure
+      - name: nexus_reserve run through the packaged wall
+        if: ${{ !cancelled() }}
+        run: |
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          cmake -S tools/reserve -B "$RUNNER_TEMP/reserve-func" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/reserve-func" --target nexus-reserve reserve_functional_test
+          mkdir -p "$RUNNER_TEMP/reserve-func-wall"
+          (cd tools/sandbox && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/reserve-func-wall/nexus-sandbox" .)
+          NEXUS_SANDBOX_BIN="$RUNNER_TEMP/reserve-func-wall/nexus-sandbox" ctest --test-dir "$RUNNER_TEMP/reserve-func" -L functional --output-on-failure
 
   # The sandbox's macOS wall (sandbox-exec), on a fleet Mac: its functional tests there, as go-functional runs the Linux
   # wall's. A test for one system is in that system's file (functional_darwin_test.go, functional_linux_test.go), never
@@ -318,7 +327,16 @@ jobs:
         run: |
           cmake -S tools/reserve -B "$RUNNER_TEMP/reserve-unit" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/reserve-unit" --target reserve_test
-          ctest --test-dir "$RUNNER_TEMP/reserve-unit" --output-on-failure
+          ctest --test-dir "$RUNNER_TEMP/reserve-unit" -L unit --output-on-failure
+      - name: nexus_reserve run through the packaged wall
+        if: ${{ !cancelled() }}
+        run: |
+          go=$(command -v go || echo "$HOME/sdk/bin/go")
+          cmake -S tools/reserve -B "$RUNNER_TEMP/reserve-func" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/reserve-func" --target nexus-reserve reserve_functional_test
+          mkdir -p "$RUNNER_TEMP/reserve-func-wall"
+          (cd tools/sandbox && CGO_ENABLED=0 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$RUNNER_TEMP/reserve-func-wall/nexus-sandbox" .)
+          NEXUS_SANDBOX_BIN="$RUNNER_TEMP/reserve-func-wall/nexus-sandbox" ctest --test-dir "$RUNNER_TEMP/reserve-func" -L functional --output-on-failure
 
   # The Claude driver (drivers/claude), on a fleet Linux runner: compiled under the strict tsconfig, linted with warnings as
   # errors, and its unit tests (a scripted query: no process, clock or network). The protocol's conformance cases run

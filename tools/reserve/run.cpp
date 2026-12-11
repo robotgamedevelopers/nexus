@@ -12,11 +12,15 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <csignal>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #include <chrono>
 #include <string>
@@ -171,8 +175,41 @@ bool parent_dead(int ppid) {
     return errno != EPERM;
 }
 
+#if defined(__linux__) && defined(SYS_close_range)
+bool try_close_range(unsigned first, unsigned last) {
+    if (first > last) return true;
+    return ::syscall(SYS_close_range, first, last, 0U) == 0;
+}
+#endif
+
 void close_from(int first, int keep_a, int keep_b) {
-    for (int fd = first; fd < 256; ++fd) {
+    if (first < 0) first = 0;
+#if defined(__linux__) && defined(SYS_close_range)
+    int keeps[2];
+    int nkeep = 0;
+    if (keep_a >= first) keeps[nkeep++] = keep_a;
+    if (keep_b >= first && keep_b != keep_a) keeps[nkeep++] = keep_b;
+    if (nkeep == 2 && keeps[0] > keeps[1]) {
+        const int tmp = keeps[0];
+        keeps[0] = keeps[1];
+        keeps[1] = tmp;
+    }
+    bool closed_all = true;
+    unsigned cur = static_cast<unsigned>(first);
+    for (int i = 0; i < nkeep; ++i) {
+        const unsigned k = static_cast<unsigned>(keeps[i]);
+        if (cur < k && !try_close_range(cur, k - 1U)) {
+            closed_all = false;
+            break;
+        }
+        cur = k + 1U;
+    }
+    if (closed_all && try_close_range(cur, ~0U)) return;
+#endif
+    long max_fd = ::sysconf(_SC_OPEN_MAX);
+    if (max_fd <= 0) max_fd = 1024;
+    if (max_fd > 65536) max_fd = 65536;
+    for (int fd = first; fd < static_cast<int>(max_fd); ++fd) {
         if (fd == keep_a || fd == keep_b) continue;
         ::close(fd);
     }
@@ -203,6 +240,7 @@ void drain_fd(int fd, Cap& cap, bool& eof) {
         const ssize_t n = ::read(fd, buf, sizeof buf);
         if (n < 0) {
             if (errno == EINTR) continue;
+            if (errno != EAGAIN && errno != EWOULDBLOCK) eof = true;
             return;
         }
         if (n == 0) {
@@ -386,14 +424,16 @@ CallStatus spawn(const std::string& wall, const std::string& project, const std:
     return {};
 }
 
-pid_t start_watch(const std::string& self, pid_t parent, pid_t group) {
+pid_t start_watch(const std::string& self, pid_t parent, pid_t group, const std::string& scratch) {
     const std::string pps = std::to_string(static_cast<long long>(parent));
     const std::string pgs = std::to_string(static_cast<long long>(group));
     const pid_t pid = ::fork();
     if (pid < 0) return -1;
     if (pid == 0) {
         ::setpgid(0, 0);
-        ::execl(self.c_str(), self.c_str(), "--watch", pps.c_str(), pgs.c_str(), static_cast<char*>(nullptr));
+        close_from(3, -1, -1);
+        ::execl(self.c_str(), self.c_str(), "--watch", pps.c_str(), pgs.c_str(), scratch.c_str(),
+                static_cast<char*>(nullptr));
         _exit(127);
     }
     ::setpgid(pid, pid);
@@ -417,14 +457,23 @@ bool watch(const Guard& guard) {
     while (!guard.group_gone()) {
         if (guard.parent_gone()) {
             guard.kill_group();
+            if (guard.cleanup) {
+                for (int i = 0; i < 20 && !guard.group_gone(); ++i) {
+                    guard.sleep_ms(50);
+                }
+                guard.cleanup();
+            }
             return true;
         }
         guard.sleep_ms(kPollMs);
     }
+    if (guard.cleanup && guard.parent_gone()) {
+        guard.cleanup();
+    }
     return false;
 }
 
-int watch_process(int ppid, int pgid) {
+int watch_process(int ppid, int pgid, const std::string& scratch) {
     Guard guard;
     guard.parent_gone = [ppid] { return parent_dead(ppid); };
     guard.group_gone = [pgid] {
@@ -434,6 +483,9 @@ int watch_process(int ppid, int pgid) {
     };
     guard.kill_group = [pgid] { ::kill(-pgid, SIGKILL); };
     guard.sleep_ms = [](std::int64_t ms) { sleep_ms(ms); };
+    if (!scratch.empty() && scratch[0] == '/' && base_name(scratch).rfind("nexus-project-", 0) == 0) {
+        guard.cleanup = [scratch] { remove_tree(scratch); };
+    }
     watch(guard);
     return 0;
 }
@@ -540,7 +592,7 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
     int exec_errno = 0;
     CallStatus started_job = spawn(wall, resolved_project, scratch, req.argv, child, exec_errno);
     if (!started_job.ok()) return started_job;
-    const pid_t watch_pid = start_watch(self, ::getpid(), child.pid);
+    const pid_t watch_pid = start_watch(self, ::getpid(), child.pid, scratch);
     if (watch_pid < 0) {
         return CallStatus{"project job: watchdog", false};
     }
@@ -587,8 +639,26 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
             }
             if (!reason.empty() && child.pid > 0) ::kill(-child.pid, SIGKILL);
         }
-        // Sleep briefly even after pipe EOF so a quiet child does not busy-spin waitpid.
-        sleep_ms(eof ? 10 : 250);
+        const auto now = std::chrono::steady_clock::now();
+        auto next_wake = now + std::chrono::milliseconds(250);
+        if (reason.empty()) {
+            if (deadline < next_wake) next_wake = deadline;
+            if (!held.empty() && renew_at < next_wake) next_wake = renew_at;
+        }
+        int wait_ms = 0;
+        if (next_wake > now) {
+            const auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(next_wake - now).count();
+            wait_ms = diff > 0 ? static_cast<int>(diff) : 1;
+        }
+        if (!eof) {
+            struct pollfd pfd {};
+            pfd.fd = child.out_fd;
+            pfd.events = POLLIN;
+            (void)::poll(&pfd, 1, wait_ms);
+        } else {
+            // Sleep briefly after pipe EOF so a quiet child does not busy-spin waitpid.
+            sleep_ms(wait_ms < 10 ? wait_ms : 10);
+        }
     }
     if (child.pid > 0) ::kill(-child.pid, SIGKILL);
     if (!reaped && child.pid > 0) {
@@ -596,10 +666,30 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
         ::waitpid(child.pid, &ignored, 0);
     }
     child.pid = -1;
-    const int flags = ::fcntl(child.out_fd, F_GETFL, 0);
-    if (flags >= 0) ::fcntl(child.out_fd, F_SETFL, flags & ~O_NONBLOCK);
-    eof = false;
-    drain_fd(child.out_fd, cap, eof);
+    // Keep child.out_fd non-blocking and bound the final post-reap drain at 1s (matching Go's WaitDelay = 1s),
+    // so an escaped grandchild keeping stdout/stderr open cannot stall the helper past its budget.
+    const auto drain_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!eof) {
+        drain_fd(child.out_fd, cap, eof);
+        if (eof) break;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= drain_until) break;
+        const auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(drain_until - now).count();
+        const int wait_ms = rem_ms > 0 ? static_cast<int>(rem_ms) : 1;
+        struct pollfd pfd {};
+        pfd.fd = child.out_fd;
+        pfd.events = POLLIN;
+        const int pr = ::poll(&pfd, 1, wait_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) break;
+        if ((pfd.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            drain_fd(child.out_fd, cap, eof);
+            if ((pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0 && !eof) break;
+        }
+    }
     if (!reason.empty()) return CallStatus{reason, false};
     int exit_code = -1;
     if (WIFEXITED(status)) exit_code = WEXITSTATUS(status);

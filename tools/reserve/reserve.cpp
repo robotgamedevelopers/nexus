@@ -1179,8 +1179,10 @@ int mcp_main(int argc, char** argv, std::string_view stdin_data, std::string& st
     return 0;
 }
 
-int watch_invocation(int argc, char** argv, int& ppid, int& pgid, std::string& err) {
-    if (argc != 4 || argv == nullptr || argv[1] == nullptr || std::string(argv[1]) != "--watch") return 0;
+int watch_invocation(int argc, char** argv, int& ppid, int& pgid, std::string& scratch, std::string& err) {
+    if ((argc != 4 && argc != 5) || argv == nullptr || argv[1] == nullptr || std::string(argv[1]) != "--watch") {
+        return 0;
+    }
     int parent = 0;
     int group = 0;
     if (argv[2] == nullptr || argv[3] == nullptr || !atoi_full(argv[2], parent) || !atoi_full(argv[3], group) ||
@@ -1190,7 +1192,13 @@ int watch_invocation(int argc, char** argv, int& ppid, int& pgid, std::string& e
     }
     ppid = parent;
     pgid = group;
+    scratch = (argc == 5 && argv[4] != nullptr) ? std::string(argv[4]) : std::string{};
     return 1;
+}
+
+int watch_invocation(int argc, char** argv, int& ppid, int& pgid, std::string& err) {
+    std::string ignored;
+    return watch_invocation(argc, argv, ppid, pgid, ignored, err);
 }
 
 }  // namespace nexus::reserve

@@ -7,13 +7,14 @@
 int main(int argc, char** argv) {
     int ppid = 0;
     int pgid = 0;
+    std::string watch_scratch;
     std::string watch_err;
-    const int watch_kind = nexus::reserve::watch_invocation(argc, argv, ppid, pgid, watch_err);
+    const int watch_kind = nexus::reserve::watch_invocation(argc, argv, ppid, pgid, watch_scratch, watch_err);
     if (watch_kind == 2) {
         std::fputs(watch_err.c_str(), stderr);
         return 2;
     }
-    if (watch_kind == 1) return nexus::reserve::watch_process(ppid, pgid);
+    if (watch_kind == 1) return nexus::reserve::watch_process(ppid, pgid, watch_scratch);
 
     std::string in;
     char buf[4096];

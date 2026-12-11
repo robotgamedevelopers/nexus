@@ -289,6 +289,52 @@ void test_watch() {
     run(2, 100, true, 2);
     run(100, 3, false, -1);
     run(0, 0, false, 0);
+
+    // Watchdog runs cleanup after killing an orphaned group, and does not run it when the parent is still alive.
+    {
+        int kills = 0;
+        int cleanups = 0;
+        bool gone = false;
+        nexus::reserve::Guard guard;
+        guard.parent_gone = [] { return true; };
+        guard.group_gone = [&] { return gone; };
+        guard.kill_group = [&] {
+            ++kills;
+            gone = true;
+        };
+        guard.sleep_ms = [](std::int64_t) {};
+        guard.cleanup = [&] { ++cleanups; };
+        CHECK(nexus::reserve::watch(guard));
+        CHECK(kills == 1);
+        CHECK(cleanups == 1);
+    }
+    {
+        int cleanups = 0;
+        nexus::reserve::Guard guard;
+        guard.parent_gone = [] { return false; };
+        guard.group_gone = [] { return true; };
+        guard.kill_group = [] {};
+        guard.sleep_ms = [](std::int64_t) {};
+        guard.cleanup = [&] { ++cleanups; };
+        CHECK(!nexus::reserve::watch(guard));
+        CHECK(cleanups == 0);
+    }
+    {
+        char a0[] = "nexus-reserve";
+        char a1[] = "--watch";
+        char a2[] = "123";
+        char a3[] = "456";
+        char a4[] = "/tmp/nexus-project-abc123";
+        char* av[] = {a0, a1, a2, a3, a4};
+        int ppid = 0;
+        int pgid = 0;
+        std::string scratch;
+        std::string err;
+        CHECK(nexus::reserve::watch_invocation(5, av, ppid, pgid, scratch, err) == 1);
+        CHECK(ppid == 123);
+        CHECK(pgid == 456);
+        CHECK(scratch == "/tmp/nexus-project-abc123");
+    }
 }
 
 void test_no_slot_line_and_usage() {
