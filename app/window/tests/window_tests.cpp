@@ -1946,6 +1946,36 @@ void test_secret_dialog_ai_name_takes_the_shared_ai_name_rule() {
     }
 }
 
+void test_synthesize_cue_sample_rate_clamp_and_precision() {
+    CueSpec spec{};
+    spec.from_hz = 440.0f;
+    spec.to_hz = 880.0f;
+    spec.duration_ms = 100.0f;
+    spec.notes = 1;
+    spec.gain = 0.5f;
+
+    // Lower clamp: 0 Hz and 100 Hz clamp to 8000 Hz.
+    const SynthesizedCue lo0 = synthesize_cue(spec, 0u);
+    CHECK(lo0.sample_rate == 8000u);
+    CHECK(lo0.samples.size() == 800u);
+
+    const SynthesizedCue lo1 = synthesize_cue(spec, 100u);
+    CHECK(lo1.sample_rate == 8000u);
+    CHECK(lo1.samples.size() == 800u);
+
+    // Upper clamp: huge/hostile sample_rate (UINT32_MAX) clamps to 384000 Hz without uint32 overflow or OOM.
+    const SynthesizedCue hi = synthesize_cue(spec, 0xFFFFFFFFu);
+    CHECK(hi.sample_rate == 384000u);
+    CHECK(hi.samples.size() == 38400u);
+    CHECK(hi.peak_abs > 0.0f);
+
+    // Exact double arithmetic at 48000 Hz.
+    spec.duration_ms = 250.0f;
+    const SynthesizedCue std48 = synthesize_cue(spec, 48000u);
+    CHECK(std48.sample_rate == 48000u);
+    CHECK(std48.samples.size() == 12000u);
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1970,6 +2000,7 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    test_synthesize_cue_sample_rate_clamp_and_precision();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }
