@@ -4,10 +4,13 @@ import argparse
 import ctypes
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 IDENTIFIER = "com.robotgamedevelopers.nexus"
+RENAME_SWAP = 0x2
+RENAME_EXCL = 0x4
 
 
 def checked(*args):
@@ -31,27 +34,43 @@ def same_signer(installed, staged):
     checked("/usr/bin/codesign", "--verify", "-R", "=" + requirement, staged)
 
 
+def _renamex_np(src, dst, flags):
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(src), os.fsencode(dst), flags):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def install(source, destination):
-    if destination.is_symlink() or source.resolve() == destination.resolve():
-        raise ValueError("choose a separate application directory as the install destination")
-    if destination.suffix != ".app" or not source.is_dir():
+    if source.is_symlink() or destination.is_symlink() or source.resolve() == destination.resolve():
+        raise ValueError("choose a separate non-symlink application directory as the install destination")
+    if source.suffix != ".app" or destination.suffix != ".app" or not source.is_dir():
         raise ValueError("expected a built .app and a destination .app")
-    with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=destination.parent) as temp:
+    if not destination.parent.is_dir():
+        raise ValueError(f"install destination parent directory does not exist: {destination.parent}")
+    if destination.exists() and not destination.is_dir():
+        raise ValueError(f"install destination exists and is not a directory: {destination}")
+
+    temp = tempfile.mkdtemp(prefix=".nexus-install-", dir=destination.parent)
+    installed = False
+    try:
         staged = Path(temp) / "Nexus.app"
         checked("/usr/bin/ditto", source, staged)
         verify(staged)
         if not destination.exists():
-            staged.rename(destination)
+            _renamex_np(staged, destination, RENAME_EXCL)
+            installed = True
             return
         verify(destination)
         same_signer(destination, staged)
         # Both directory entries live on the same volume. A failed swap leaves the old client in place.
-        libc = ctypes.CDLL(None, use_errno=True)
-        rename = libc.renamex_np
-        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        if rename(os.fsencode(staged), os.fsencode(destination), 0x2):
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error))
+        _renamex_np(staged, destination, RENAME_SWAP)
+        installed = True
+    finally:
+        shutil.rmtree(temp, ignore_errors=installed)
 
 
 if __name__ == "__main__":
@@ -62,7 +81,10 @@ if __name__ == "__main__":
     try:
         install(args.source, args.destination)
     except subprocess.CalledProcessError as exc:
-        parser.exit(1, exc.stderr or str(exc))
+        msg = exc.stderr or exc.stdout or str(exc)
+        if not msg.endswith("\n"):
+            msg += "\n"
+        parser.exit(1, msg)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
     print(f"Installed {args.destination}")
