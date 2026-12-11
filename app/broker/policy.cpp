@@ -1642,10 +1642,20 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
-        if (query.tool == "nexus_cairn" && query.caller.is_child &&
-            (query.action == "open" || query.action == "append")) {
+        // security.md H8 + Glenn's fleet-admin ruling ("The only AI that may administer the fleet is admin"):
+        // - Child subagents are refused on ALL mutating host bridge operations.
+        // - Every mutating nexus_fleet play/verb and every mutating nexus_registry/nexus_config call
+        //   (including rented add/set/remove/return) is admin-only, full stop: no grant or hook widens it.
+        // - Non-admin reads on fleet/registry/config and normal nexus_ssh use remain open.
+        if (query.caller.is_child && query.writes) {
             dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
+            dec.reason = "SEC REFUSED: child subagents cannot perform mutating host bridge operations";
+            return dec;
+        }
+        if (query.writes && !query.caller.is_admin &&
+            (query.tool == "nexus_registry" || query.tool == "nexus_config" || query.tool == "nexus_fleet")) {
+            dec.allowed = false;
+            dec.reason = "POLICY REFUSED: mutating '" + query.tool + "' requires an admin caller";
             return dec;
         }
         dec.allowed = true;

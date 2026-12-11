@@ -1132,8 +1132,8 @@ void test_spot5_host_nova_bridge_real_mock_executables() {
     CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list --as emma") != std::string::npos);
 
     const std::string fleet_out = extract_text(
-        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
-    CHECK(!is_err && fleet_out.find("BIN=nova-fleet AI=emma LEAK= ARGS=health --as emma") != std::string::npos);
+        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"status"})"), is_err);
+    CHECK(!is_err && fleet_out.find("BIN=nova-fleet AI=emma LEAK= ARGS=status --as emma") != std::string::npos);
 
     const std::string res_out = extract_text(
         call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"set","args":["space","+1h"]})"), is_err);
@@ -2466,6 +2466,222 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+
+void test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement() {
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.nova_bin_dir = "/usr/local/bin";
+    cfg.directory.enable_host_nova_bridge = true;
+    cfg.process_runner = &runner;
+    McpServer srv(std::move(cfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-h3-h8", false, {}, {}, ""};
+    CallerContext admin_emma = emma;
+    admin_emma.is_admin = true;
+    admin_emma.session_id = "sess-h3-h8-adm";
+    CallerContext child_emma = admin_emma;
+    child_emma.is_child = true;
+    child_emma.session_id = "sess-h3-h8-child";
+
+    bool is_err = false;
+    int id = 1;
+
+    // security.md H3: `--as` / `-as` / `--actor` / `-actor` / `--from` / `-from` / `--ai` / `-ai` / `--caller` / `-caller`
+    // smuggled inside `action` or `args`, plus `--pg`/`--file`/`--output` on registry/config, MUST fail closed!
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_bus_status", R"({"action":"who --as rowan"})"},
+             {"nexus_cairn", R"({"action":"index --as=rowan"})"},
+             {"nexus_sprint", R"({"action":"show --from glenn"})"},
+             {"nexus_fleet", R"({"action":"health -as=rowan"})"},
+             {"nexus_reserve", R"({"action":"status --ai=rowan"})"},
+             {"nexus_roadmap", R"({"action":"check --unknown-flag"})"},
+             {"nexus_sprint", R"({"action":"show","args":["-from","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-from=rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-ai","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-ai=rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-caller","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-caller=rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["--actor","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["--actor=rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-actor","rowan"]})"},
+             {"nexus_sprint", R"({"action":"show","args":["-actor=rowan"]})"},
+             {"nexus_registry", R"({"action":"machine list","args":["--pg","postgres://evil"]})"},
+             {"nexus_registry", R"({"action":"machine list","args":["-pg=postgres://evil"]})"},
+             {"nexus_registry", R"({"action":"machine list","args":["--file","/etc/passwd"]})"},
+             {"nexus_config", R"({"action":"friend list","args":["-file=/tmp/x"]})"},
+             {"nexus_config", R"({"action":"friend list","args":["--output","/tmp/out"]})"},
+             {"nexus_registry", R"({"action":"machine list","args":["-output=/tmp/out"]})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
+        CHECK(is_err);
+    }
+    CHECK(runner.specs.empty());
+
+    // security.md H8 + admin-only rented/capacity ruling: non-admin callers refused on mutating & unknown
+    // registry/config ops (including rented add/set/remove/return) AND on fleet rent/capacity plays.
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_registry", R"({"action":"friend set"})"},
+             {"nexus_registry", R"({"action":"machine SET"})"},
+             {"nexus_registry", R"({"action":"Machine Add"})"},
+             {"nexus_registry", R"({"action":"rented add","args":["box"]})"},
+             {"nexus_registry", R"({"action":"rented set","args":["box","--return_by","2026-12-31"]})"},
+             {"nexus_registry", R"({"action":"rented remove","args":["box"]})"},
+             {"nexus_registry", R"({"action":"rented return","args":["box"]})"},
+             {"nexus_registry", R"({"action":"fleet cancel"})"},
+             {"nexus_registry", R"({"action":"commit-guard"})"},
+             {"nexus_config", R"({"action":"set"})"},
+             {"nexus_config", R"({"action":"machine SET"})"},
+             {"nexus_config", R"({"action":"rented set","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"rent","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"rented add","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"rented","args":["set","box"]})"},
+             {"nexus_fleet", R"({"action":"launch","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"spot","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"provision","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"up"})"},
+             {"nexus_fleet", R"({"action":"","args":["up"]})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
+             {"nexus_fleet", R"({"action":"APPLY"})"},
+             {"nexus_fleet", R"({"action":"cancel"})"},
+             {"nexus_fleet", R"({"action":"scale","args":["2"]})"},
+             {"nexus_fleet", R"({"action":"capacity","args":["add"]})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
+        CHECK(is_err);
+    }
+    CHECK(runner.specs.empty());
+
+    // Even an always-allow starlark_hook (simulating a grant like fleet.run / registry.rented.write)
+    // MUST NOT override the admin-only refusal on rented or capacity-launching writes!
+    struct AlwaysAllowHook final : PolicyEvaluator {
+        PolicyDecision evaluate(const PolicyQuery&) const override {
+            PolicyDecision d;
+            d.allowed = true;
+            return d;
+        }
+    } allow_hook;
+    {
+        BrokerConfig hook_cfg;
+        hook_cfg.directory = sample_directory();
+        hook_cfg.directory.nova_bin_dir = "/usr/local/bin";
+        hook_cfg.directory.enable_host_nova_bridge = true;
+        hook_cfg.process_runner = &runner;
+        hook_cfg.starlark_hook = &allow_hook;
+        McpServer hook_srv(std::move(hook_cfg));
+        int hid = 1;
+        for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+                 {"nexus_registry", R"({"action":"rented add","args":["box"]})"},
+                 {"nexus_registry", R"({"action":"rented set","args":["box"]})"},
+                 {"nexus_registry", R"({"action":"rented remove","args":["box"]})"},
+                 {"nexus_registry", R"({"action":"rented return","args":["box"]})"},
+                 {"nexus_fleet", R"({"action":"rent","args":["box"]})"},
+                 {"nexus_fleet", R"({"action":"launch","args":["box"]})"},
+                 {"nexus_fleet", R"({"action":"up"})"},
+                 {"nexus_fleet", R"({"action":"health"})"},
+                 {"nexus_fleet", R"({"action":"commit-guard"})"},
+             }) {
+            (void)extract_text(call_tool_json(hook_srv, emma, hid++, tool, args_json), is_err);
+            CHECK(is_err);
+        }
+        CHECK(runner.specs.empty());
+    }
+
+    // Non-admin reads on registry/config (including rented/model/harness/provider + kinds/schema),
+    // fleet reads AND non-renting top-level fleet plays (nova-fleet decides fleet.run grants),
+    // and sandbox/cache tools MUST remain open!
+    const std::vector<std::pair<std::string, std::string>> non_admin_allowed = {
+        {"nexus_registry", R"({"action":"machine show","args":["b1"]})"},
+        {"nexus_registry", R"({"action":"inventory"})"},
+        {"nexus_registry", R"({"action":"history"})"},
+        {"nexus_registry", R"({"action":"kinds"})"},
+        {"nexus_registry", R"({"action":"schema"})"},
+        {"nexus_registry", R"({"action":"service list"})"},
+        {"nexus_registry", R"({"action":"rented list"})"},
+        {"nexus_registry", R"({"action":"rented show","args":["box"]})"},
+        {"nexus_registry", R"({"action":"model show","args":["m1"]})"},
+        {"nexus_registry", R"({"action":"harness list"})"},
+        {"nexus_registry", R"({"action":"provider list"})"},
+        {"nexus_registry", R"({"action":"","args":["machine","list","--json"]})"},
+        {"nexus_fleet", R"({"action":"rented"})"},
+        {"nexus_fleet", R"({"action":"plays"})"},
+        {"nexus_fleet", R"({"action":"status"})"},
+        {"nexus_sandbox", R"({"action":"run"})"},
+        {"nexus_go_cache_clean", R"({"action":"clean"})"},
+    };
+    for (const auto& [tool, args_json] : non_admin_allowed) {
+        (void)extract_text(call_tool_json(srv, emma, id++, tool, args_json), is_err);
+        CHECK(!is_err);
+    }
+    CHECK(runner.specs.size() == non_admin_allowed.size());
+
+    // Non-child admin succeeds on mutating registry/config/rented and fleet rent/launch/up operations
+    const std::size_t before_adm = runner.specs.size();
+    int adm_id = 1;
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_registry", R"({"action":"friend set"})"},
+             {"nexus_registry", R"({"action":"rented add","args":["box"]})"},
+             {"nexus_registry", R"({"action":"rented return","args":["box"]})"},
+             {"nexus_config", R"({"action":"set"})"},
+             {"nexus_fleet", R"({"action":"rent","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"launch","args":["box"]})"},
+             {"nexus_fleet", R"({"action":"up"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, admin_emma, adm_id++, tool, args_json), is_err);
+        CHECK(!is_err);
+    }
+    CHECK(runner.specs.size() == before_adm + 9);
+
+    // security.md H8 (child confinement): even an admin child is refused on all mutating bridge ops & fleet plays
+    const std::size_t before_child = runner.specs.size();
+    int child_id = 1;
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_bus_send", R"({"to":"rowan","subject":"s","body":"b"})"},
+             {"nexus_cairn", R"({"action":"open"})"},
+             {"nexus_sprint", R"({"action":"take","args":["c1"]})"},
+             {"nexus_reserve", R"({"action":"set","args":["b1","+1h"]})"},
+             {"nexus_registry", R"({"action":"friend set"})"},
+             {"nexus_registry", R"({"action":"machine SET"})"},
+             {"nexus_registry", R"({"action":"Machine Add"})"},
+             {"nexus_registry", R"({"action":"rented set","args":["box","--return_by","2026-12-31"]})"},
+             {"nexus_registry", R"({"action":"rented remove","args":["box"]})"},
+             {"nexus_registry", R"({"action":"fleet cancel"})"},
+             {"nexus_registry", R"({"action":"commit-guard"})"},
+             {"nexus_fleet", R"({"action":"apply"})"},
+             {"nexus_fleet", R"({"action":"APPLY"})"},
+             {"nexus_fleet", R"({"action":"up"})"},
+             {"nexus_fleet", R"({"action":"health"})"},
+             {"nexus_fleet", R"({"action":"cancel"})"},
+             {"nexus_fleet", R"({"action":"commit-guard"})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, child_emma, child_id++, tool, args_json), is_err);
+        CHECK(is_err);
+    }
+    CHECK(runner.specs.size() == before_child);
+
+    // Child read-only operations across bridge tools succeed
+    for (const auto& [tool, args_json] : std::vector<std::pair<std::string, std::string>>{
+             {"nexus_sprint", R"({"action":"show","args":["c1"]})"},
+             {"nexus_bus_status", R"({"action":"who"})"},
+             {"nexus_roadmap", R"({"action":"check"})"},
+             {"nexus_fleet", R"({"action":"status"})"},
+             {"nexus_fleet", R"({"action":"plays"})"},
+             {"nexus_fleet", R"({"action":"rented"})"},
+             {"nexus_registry", R"({"action":"machine list"})"},
+             {"nexus_registry", R"({"action":"rented list"})"},
+             {"nexus_registry", R"({"action":"rented show","args":["box"]})"},
+             {"nexus_cairn", R"({"action":"search","args":["x"]})"},
+         }) {
+        (void)extract_text(call_tool_json(srv, child_emma, child_id++, tool, args_json), is_err);
+        CHECK(!is_err);
+    }
+    CHECK(runner.specs.size() == before_child + 10);
+}
 }  // namespace
 
 int main() {
@@ -2489,5 +2705,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_bridge_h3_action_flag_spoof_and_h8_writes_child_confinement();
     return check::finish("app_broker_test");
 }
