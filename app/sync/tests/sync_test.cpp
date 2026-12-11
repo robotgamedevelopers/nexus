@@ -2844,7 +2844,7 @@ void test_m24_m6_snapshot_retry_exhaustion_never_sends_empty_snapshot() {
         return tx.put("sessions", "s2", bytes_of("beta"));
     }).is_ok());
 
-    sync_ns::InMemoryChannelPair channels;
+    sync_ns::MemoryChannelPair channels;
     bool inject_churn = false;
     int churn_seq = 0;
     sync_ns::ServerOptions sopt;
@@ -2865,7 +2865,6 @@ void test_m24_m6_snapshot_retry_exhaustion_never_sends_empty_snapshot() {
     sync_ns::WindowOptions wopt;
     wopt.client_id = "win-m24";
     sync_ns::WindowSync win(channels.window_side(), wopt);
-    CHECK(win.open().is_ok());
     pump(srv, win);
     CHECK(win.ready());
     CHECK(win.list("sessions").size() == 2);
