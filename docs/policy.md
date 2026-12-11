@@ -1263,10 +1263,12 @@ are closed."). `/stop all`, and closing every session tab of an AI (Command-W or
 session), run one server action, `Hub::blankSlate`: every turn of that AI ends at the harness; its queued prompts are
 dropped; its pending self-wakes, one-shot and repeating timers it set for itself, are cancelled (another AI's wake for
 it is kept); its ledger declarations are dropped; its sub-agents and background programs are stopped; the pip goes grey,
-and nothing re-arms a turn by itself. A message another AI already sent it is never lost: with `/stop all` it stays in
-its session, and when the last tab is closed it is carried to the fresh session that remains (models/StopGrey.tla
-`MailKept`); it is held there until the person prompts the AI, which supersedes #1223's "it goes as any new message
-would" (stay stopped, below). A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a
+and nothing re-arms a turn by itself. A message another AI already sent is never lost silently: a stop or restart drops it and tells the sender (the owner,
+2026-12-11, typed "yes" to "both should clear everything", with the check "a queued prompt AND a queued bus message are
+both gone after /restart"; this supersedes keeping it in its session, or carrying it to the fresh session when the last
+tab is closed): its sender gets a delivery note and `nexus_bus_status delivery <id>` says `DROPPED`, so it can send it
+again (`Hub::dropMail`; models/StopGrey.tla `MailKept`, `DroppedTold`). A message from an AI outside nexus, over the
+message bus, has no delivery path back: its drop is logged. A remote `nexus_ssh` job's declaration is dropped, but nexus_ssh has no verb that stops a
 remote job, so the process keeps running on its machine. The window sends `/stop all` as one stop that says `all` to a
 server whose Hello names `blank-slate`, and as a plain stop of every session to one that does not. `/close all` stops
 each busy session with the blank slate's per-session stop (`Hub::blankSession`), its queue dropped (this supersedes
@@ -1278,8 +1280,8 @@ blank slate, through the same `Hub::blankSlate`, which supersedes "Plain `/stop`
 stop only the session on screen and keep its queue (`StopKeepsQueue`)". The person's words written into the stopped turn
 that the harness never took in are dropped with the queue at its done (`Supervisor::giveBack`), so nothing of the
 person's runs after a stop until the person types again; the window's held (unsent) bubbles and drafts are untouched. A
-stop never clears, compacts or resets the conversation's context. Another AI's messages and wakes stay held, not dropped
-(`sync::keptByStop` and `kStopHoldsPeerMail` in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
+stop never clears, compacts or resets the conversation's context. Another AI's messages waiting at the stop are dropped, their senders
+told (`sync::keptByStop` and `kStopHoldsPeerMail`, now false, in `src/sync/stop_rule.h`, the one place that decides it). An archive's own
 stop (Command-W) says `archive` to a server whose Hello names `stop-blank` and stops that session's turn alone, so
 closing one tab of several still stops no AI. The harness's own tasks and timers go too (Glenn, 2026-12-10: "If the AI
 has any tasks or timers set in their own harness for the session being stopped, they are cleared on /stop"): what a
@@ -1314,7 +1316,7 @@ person's own prompt to it (a prompt typed in its tab, a queued one, an empty Ent
 opening): nothing else ends it, not another AI, not a wake, not a restart (the server keeps it in its store,
 `nexus:stopped:<ai>`). Closing one session tab of several stops no AI. While an AI is stopped no turn of it opens but by
 the person: its own wakes and timers are cancelled by the stop (they were held, not fired, until tabula rasa superseded
-it, 2026-12-10); other AIs' messages and their wakes for it are held, never lost, and given in the turn the person's
+it, 2026-12-10); other AIs' messages that arrive after the stop, and their wakes for it, are held, never lost, and given in the turn the person's
 prompt opens or the ones after it, the person's words first; no goal reminder, recovery, limit's wake or harness's own
 wake opens a turn. Every stop cancels a wake kept through a credits hold and a limit's wake, and the person's next
 prompt opens the turn with their words alone (`Supervisor::blankSlate`; `supervisor_unit_stop_drops_wakes`): tabula rasa
