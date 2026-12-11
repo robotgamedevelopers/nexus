@@ -277,22 +277,23 @@ bool under_dir_prefix(std::string_view path, std::string_view root) {
 }
 
 bool is_forbidden_cwd_tree(std::string_view canon) {
-    if (canon.empty() || canon == "/") return true;
+    const std::string low = to_lower(canon);
+    if (low.empty() || low == "/") return true;
     for (const char* comp : {".ssh", ".gnupg", ".aws", ".kube", ".nexus"}) {
-        if (has_path_component(canon, comp)) return true;
+        if (has_path_component(low, comp)) return true;
     }
     static constexpr std::array<const char*, 13> kBlockedTrees = {
-        "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/System", "/Library",
-        "/Volumes", "/root", "/proc", "/sys", "/dev", "/boot",
+        "/etc", "/private/etc", "/usr", "/bin", "/sbin", "/system", "/library",
+        "/volumes", "/root", "/proc", "/sys", "/dev", "/boot",
     };
-    for (const char* t : kBlockedTrees) if (under_dir_prefix(canon, t)) return true;
-    if (canon == "/Users" || canon == "/home" || canon == "/var" || canon == "/private" || canon == "/private/var") {
+    for (const char* t : kBlockedTrees) if (under_dir_prefix(low, t)) return true;
+    if (low == "/users" || low == "/home" || low == "/var" || low == "/private" || low == "/private/var") {
         return true;
     }
     // Reject bare /Users/<owner> or /home/<owner> root (require a concrete project/tmp subdirectory).
-    for (std::string_view prefix : {std::string_view("/Users/"), std::string_view("/home/")}) {
-        if (canon.rfind(prefix, 0) == 0) {
-            const std::string_view rest = canon.substr(prefix.size());
+    for (std::string_view prefix : {std::string_view("/users/"), std::string_view("/home/")}) {
+        if (low.rfind(prefix, 0) == 0) {
+            const std::string_view rest = std::string_view(low).substr(prefix.size());
             if (rest.empty() || rest.find('/') == std::string_view::npos) return true;
         }
     }
@@ -319,8 +320,17 @@ AccessDomain classify_access_domain(std::string_view workspace_org) {
     return workspace_org == "mas-bandwidth" ? AccessDomain::mas_bandwidth : AccessDomain::robotgamedevelopers;
 }
 
+bool valid_caller_field(std::string_view s, std::size_t max_len) {
+    if (s.empty() || s.size() > max_len) return false;
+    for (const unsigned char c : s) {
+        if (c < 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
 bool CallerContext::is_valid() const {
-    return valid_ai_token(ai_name) && !owner.empty() && !session_id.empty() && valid_ai_token(bound_account());
+    return valid_ai_token(ai_name) && valid_caller_field(owner, 128) &&
+           valid_caller_field(session_id, 256) && valid_ai_token(bound_account());
 }
 
 std::string mint_broker_session_token(std::string_view secret_key, const CallerContext& caller) {
@@ -849,7 +859,18 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
     }
 #endif
 
-    const std::string target_cwd = !cwd.empty() ? cwd : (!allowed_roots.empty() ? allowed_roots.front() : std::string());
+    std::string default_root;
+    for (const std::string& r : allowed_roots) {
+        if (!r.empty()) {
+            default_root = r;
+            break;
+        }
+    }
+    if (cwd.empty() && !allowed_roots.empty() && default_root.empty()) {
+        why = "SEC REFUSED: empty workspace floor in allowed_roots";
+        return false;
+    }
+    const std::string target_cwd = !cwd.empty() ? cwd : default_root;
     if (target_cwd.empty()) return true;
     if (target_cwd.find('\0') != std::string::npos || has_path_component(target_cwd, "..")) {
         why = "SEC REFUSED: invalid or traversal cwd '" + target_cwd + "'";
@@ -860,7 +881,16 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
         why = "SEC REFUSED: nexus_secrets exec cwd must be an absolute path";
         return false;
     }
-    const int dir_fd = ::open(target_cwd.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    std::string trimmed_cwd = target_cwd;
+    while (trimmed_cwd.size() > 1 && trimmed_cwd.back() == '/') trimmed_cwd.pop_back();
+    struct stat leaf_lst {};
+    if (::lstat(trimmed_cwd.c_str(), &leaf_lst) != 0 || S_ISLNK(leaf_lst.st_mode)) {
+        why = (errno == ELOOP || S_ISLNK(leaf_lst.st_mode))
+                  ? "SEC REFUSED: nexus_secrets exec cwd cannot be a symlink or non-directory"
+                  : ("SEC REFUSED: nexus_secrets exec cwd inaccessible: " + target_cwd);
+        return false;
+    }
+    const int dir_fd = ::open(trimmed_cwd.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (dir_fd < 0) {
         why = (errno == ELOOP || errno == ENOTDIR)
                   ? "SEC REFUSED: nexus_secrets exec cwd cannot be a symlink or non-directory"
@@ -871,7 +901,7 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
     const bool fstat_ok = (::fstat(dir_fd, &fd_st) == 0);
     ::close(dir_fd);
     char real_buf[PATH_MAX];
-    if (!fstat_ok || ::realpath(target_cwd.c_str(), real_buf) == nullptr) {
+    if (!fstat_ok || ::realpath(trimmed_cwd.c_str(), real_buf) == nullptr) {
         why = "SEC REFUSED: failed to canonicalize nexus_secrets exec cwd";
         return false;
     }
@@ -893,23 +923,32 @@ bool validate_secrets_exec_target(const std::string& program, const std::string&
             char root_buf[PATH_MAX];
             const std::string canon_root = (::realpath(r.c_str(), root_buf) != nullptr) ? std::string(root_buf) : r;
             if (under_dir_prefix(canon_cwd, canon_root)) {
-                // Verify no intermediate component between canon_root and target_cwd was a symlink if prefixed by r.
-                if (under_dir_prefix(target_cwd, r) && target_cwd.size() > r.size()) {
-                    std::size_t pos = r.size();
-                    if (target_cwd[pos] == '/') ++pos;
-                    bool bad_link = false;
-                    while (pos < target_cwd.size()) {
-                        const std::size_t sl = target_cwd.find('/', pos);
-                        const std::string sub = target_cwd.substr(0, sl);
+                // Verify no component whose parent is at or inside canon_root is a symlink
+                // (catches intermediate symlinks even across root aliases or trailing slashes).
+                bool bad_link = false;
+                std::size_t pos = 1;
+                while (pos < trimmed_cwd.size()) {
+                    while (pos < trimmed_cwd.size() && trimmed_cwd[pos] == '/') ++pos;
+                    if (pos >= trimmed_cwd.size()) break;
+                    const std::size_t sl = trimmed_cwd.find('/', pos);
+                    const std::string sub = trimmed_cwd.substr(0, sl);
+                    const std::size_t slash_pos = sub.find_last_of('/');
+                    const std::string parent = (slash_pos == 0) ? "/" : sub.substr(0, slash_pos);
+                    char parent_real[PATH_MAX];
+                    if (::realpath(parent.c_str(), parent_real) != nullptr &&
+                        under_dir_prefix(parent_real, canon_root)) {
                         struct stat lst {};
-                        if (::lstat(sub.c_str(), &lst) != 0 || S_ISLNK(lst.st_mode)) { bad_link = true; break; }
-                        if (sl == std::string::npos) break;
-                        pos = sl + 1;
+                        if (::lstat(sub.c_str(), &lst) != 0 || S_ISLNK(lst.st_mode)) {
+                            bad_link = true;
+                            break;
+                        }
                     }
-                    if (bad_link) {
-                        why = "SEC REFUSED: symlink component inside workspace cwd is forbidden";
-                        return false;
-                    }
+                    if (sl == std::string::npos) break;
+                    pos = sl + 1;
+                }
+                if (bad_link) {
+                    why = "SEC REFUSED: symlink component inside workspace cwd is forbidden";
+                    return false;
                 }
                 in_allowed = true;
                 break;
@@ -1412,18 +1451,23 @@ std::string github_security_floor(const std::vector<std::string>& args, std::str
             return "SEC-02 REFUSED: gh api requires exactly one relative endpoint argument";
         }
         std::string ep = positionals[1];
+        for (const unsigned char c : ep) {
+            if (c <= 0x20u || c == 0x7Fu || c == '\\') {
+                return "SEC-02 REFUSED: invalid gh api endpoint path";
+            }
+        }
         if (ep.find("://") != std::string::npos || ep.rfind("//", 0) == 0) {
             return "SEC-02 REFUSED: gh api absolute URLs are not allowed (use relative repos/... or orgs/...)";
         }
         while (!ep.empty() && ep.front() == '/') ep.erase(0, 1);
         const std::size_t q = ep.find_first_of("?#");
         const std::string ep_path = (q == std::string::npos) ? ep : ep.substr(0, q);
-        if (ep_path.empty() || ep_path == ".." || ep_path.rfind("../", 0) == 0 ||
-            ep_path.find("/../") != std::string::npos ||
-            (ep_path.size() >= 3 && ep_path.compare(ep_path.size() - 3, 3, "/..") == 0)) {
+        const std::string ep_low = to_lower(ep_path);
+        if (ep_path.empty() || has_path_component(ep_path, ".") || has_path_component(ep_path, "..") ||
+            ep_low.find("%2e") != std::string::npos || ep_low.find("%2f") != std::string::npos ||
+            ep_low.find("%5c") != std::string::npos) {
             return "SEC-02 REFUSED: invalid gh api endpoint path";
         }
-        const std::string ep_low = to_lower(ep_path);
         if (ep_low == "graphql" || ep_low.rfind("graphql/", 0) == 0) {
             return "SEC-02 REFUSED: gh api graphql is disallowed in central broker mode";
         }
@@ -1642,11 +1686,17 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
         dec.allowed = true;
     } else if (dir_.enable_host_nova_bridge && is_nova_bridge_tool_name(query.tool)) {
         dec.capability = "bridge." + query.tool + (query.action.empty() ? "" : "." + query.action);
-        if (query.tool == "nexus_cairn" && query.caller.is_child &&
-            (query.action == "open" || query.action == "append")) {
-            dec.allowed = false;
-            dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
-            return dec;
+        if (query.tool == "nexus_cairn" && query.caller.is_child) {
+            std::string_view av(query.action);
+            while (!av.empty() && std::isspace(static_cast<unsigned char>(av.front()))) av.remove_prefix(1);
+            std::size_t end = 0;
+            while (end < av.size() && !std::isspace(static_cast<unsigned char>(av[end]))) ++end;
+            const std::string sub = to_lower(av.substr(0, end));
+            if (query.writes || sub == "open" || sub == "append") {
+                dec.allowed = false;
+                dec.reason = "SEC REFUSED: child subagents cannot open or append session cairns";
+                return dec;
+            }
         }
         dec.allowed = true;
     } else {

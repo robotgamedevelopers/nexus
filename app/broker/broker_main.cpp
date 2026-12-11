@@ -121,13 +121,7 @@ int main(int argc, char** argv) {
     }
 
     if (use_stdio) {
-        std::string line;
-        while (std::getline(std::cin, line)) {
-            if (line.empty()) continue;
-            const std::string reply = server.handle_json(caller, line);
-            if (!reply.empty()) std::cout << reply << "\n" << std::flush;
-        }
-        return 0;
+        return server.serve_istream(std::cin, caller, std::cout) ? 0 : 1;
     }
 
     std::cout << "ok ai=" << caller.ai_name << " domain=" << nexus::app::broker::access_domain_name(caller.access_domain())

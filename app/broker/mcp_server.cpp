@@ -2,7 +2,10 @@
 #include "app/broker/mcp_server.h"
 
 #include <chrono>
+#include <istream>
+#include <ostream>
 #include <set>
+#include <streambuf>
 
 namespace nexus::app::broker {
 namespace {
@@ -385,7 +388,6 @@ core::platform::Status McpServer::serve_stream(const core::platform::Handle& str
     if (!stream.valid()) {
         return core::platform::Status{core::platform::Code::invalid, 0, "mcp serve_stream: invalid stream handle"};
     }
-    constexpr std::size_t kMaxFrameBytes = 1024u * 1024u;
     std::string buf;
     char chunk[4096];
     while (true) {
@@ -444,6 +446,35 @@ core::platform::Status McpServer::serve_stream(const core::platform::Handle& str
         }
     }
     return core::platform::Status{};
+}
+
+bool McpServer::serve_istream(std::istream& in, const CallerContext& caller, std::ostream& out) {
+    std::streambuf* sb = in.rdbuf();
+    if (sb == nullptr) return false;
+    std::string line;
+    while (true) {
+        const int ch = sb->sbumpc();
+        if (ch == std::char_traits<char>::eof() || ch == '\n') {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (!line.empty()) {
+                const std::string reply = handle_json(caller, line);
+                if (!reply.empty()) {
+                    out << reply << '\n';
+                    out.flush();
+                }
+                line.clear();
+            }
+            if (ch == std::char_traits<char>::eof()) return true;
+            continue;
+        }
+        if (line.size() >= kMaxFrameBytes) {
+            line.clear();
+            out << make_error_response(nullptr, -32700, "MCP frame exceeds 1 MiB limit") << '\n';
+            out.flush();
+            return false;
+        }
+        line.push_back(static_cast<char>(ch));
+    }
 }
 
 core::platform::Status McpServer::accept_and_serve_dial(const core::platform::Handle& dial_fd,

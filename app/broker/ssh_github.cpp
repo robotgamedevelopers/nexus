@@ -47,6 +47,12 @@ bool has_ctrl_or_nul(std::string_view s) {
     return false;
 }
 
+std::string to_lower_ascii(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
 void wipe_secret(std::string& s) {
     if (!s.empty()) {
         volatile char* p = &s[0];
@@ -719,7 +725,10 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     if (action == "run") {
         if (command.empty()) return make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "nexus_ssh: command required");
     } else if (action == "wait") {
-        if (job.empty()) return make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "nexus_ssh: job required");
+        if (!valid_ssh_name(job)) {
+            return make_refusal(action, host, "ssh.wait", caller.access_domain(), {},
+                                "nexus_ssh: valid wait job identifier required");
+        }
     } else if (action == "copy_to" || action == "copy_from") {
         if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
             return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)");
@@ -1181,6 +1190,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     std::string bin_name;
     std::vector<std::string> cli_argv;
     bool writes = false;
+    std::string policy_action = action;
 
     if (tool_name == "nexus_tools") {
         PolicyQuery pq{caller, "nexus_tools", action.empty() ? "help" : action, "nova-tools", false, args};
@@ -1256,14 +1266,20 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
             action = extra_args.front();
             extra_args.erase(extra_args.begin());
         }
-        if (action.empty()) action = "help";
-        split_ws_words(action, cli_argv);
-        if (!cli_argv.empty() && (cli_argv[0] == "run" || cli_argv[0] == "worker" || cli_argv[0] == "dash")) {
+        split_ws_words(action.empty() ? "help" : action, cli_argv);
+        if (cli_argv.empty()) cli_argv.emplace_back("help");
+        if (cli_argv[0].front() == '-') {
             return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
-                                "SEC REFUSED: nova-sprint " + cli_argv[0] + " is a server service, never an AI call");
+                                "SEC REFUSED: invalid nova-sprint subcommand");
         }
-        writes = (action != "help" && action != "version" && action != "show" && action != "queue" && action != "read");
-        if (action != "help" && action != "version") {
+        const std::string sub = to_lower_ascii(cli_argv[0]);
+        if (sub == "run" || sub == "worker" || sub == "dash") {
+            return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                "SEC REFUSED: nova-sprint " + sub + " is a server service, never an AI call");
+        }
+        policy_action = sub;
+        writes = (sub != "help" && sub != "version" && sub != "show" && sub != "queue" && sub != "read");
+        if (sub != "help" && sub != "version") {
             cli_argv.emplace_back("--as");
             cli_argv.push_back(caller.ai_name);
         }
@@ -1274,14 +1290,34 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
             action = extra_args.front();
             extra_args.erase(extra_args.begin());
         }
-        if (action == "check" || action == "search" || action == "stats" || action == "verify") {
-            cli_argv = {"memory", action};
-        } else if (action == "document-search") {
-            cli_argv = {"memory", "search"};
-        } else {
-            split_ws_words(action.empty() ? "index" : action, cli_argv);
+        std::vector<std::string> words;
+        split_ws_words(action.empty() ? "index" : action, words);
+        if (words.empty()) words.emplace_back("index");
+        if (words[0].front() == '-') {
+            return make_refusal(action, bin_name, "bridge.nexus_cairn", caller.access_domain(), {},
+                                "SEC REFUSED: invalid nova-cairn subcommand");
         }
-        writes = (action == "open" || action == "append");
+        const std::string sub = to_lower_ascii(words[0]);
+        if (words.size() == 1 && (sub == "check" || sub == "search" || sub == "stats" || sub == "verify")) {
+            cli_argv = {"memory", sub};
+            policy_action = sub;
+        } else if (words.size() == 1 && sub == "document-search") {
+            cli_argv = {"memory", "search"};
+            policy_action = "document-search";
+        } else {
+            cli_argv = std::move(words);
+            policy_action = sub;
+        }
+        writes = (sub == "open" || sub == "append");
+        if (!writes && to_lower_ascii(cli_argv[0]) != "memory" && sub != "help" && sub != "version") {
+            for (const std::string& ex : extra_args) {
+                const std::string low_ex = to_lower_ascii(ex);
+                if (low_ex == "open" || low_ex == "append") {
+                    writes = true;
+                    break;
+                }
+            }
+        }
         cli_argv.emplace_back("--as");
         cli_argv.push_back(caller.ai_name);
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
@@ -1327,7 +1363,7 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
                             "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'");
     }
 
-    PolicyQuery pq{caller, std::string(tool_name), action, bin_name, writes, args};
+    PolicyQuery pq{caller, std::string(tool_name), policy_action, bin_name, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
     if (!dec.allowed) return make_refusal(action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
 

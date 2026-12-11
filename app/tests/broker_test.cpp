@@ -14,6 +14,7 @@
 #include <functional>
 #include <iterator>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -2466,6 +2467,206 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+void test_broker_security_hardening_regression() {
+    CallerContext emma{"emma", "glenn", "robotgamedevelopers", false, "s-w38-1", false, {}, {}, ""};
+    CallerContext child_emma{"emma", "glenn", "robotgamedevelopers", false, "child-w38-1", true, {}, {}, ""};
+
+    // 1. Bounded --stdio / serve_istream framing (<= 1 MiB) + CRLF handling.
+    {
+        RecordingProcessRunner runner;
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+
+        std::istringstream ok_in(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\r\n");
+        std::ostringstream ok_out;
+        CHECK(srv.serve_istream(ok_in, emma, ok_out));
+        CHECK(ok_out.str().find("\"result\"") != std::string::npos);
+
+        const std::string oversize(McpServer::kMaxFrameBytes + 64, 'a');
+        std::istringstream bad_in(
+            oversize + "\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n");
+        std::ostringstream bad_out;
+        CHECK(!srv.serve_istream(bad_in, emma, bad_out));
+        CHECK(bad_out.str().find("-32700") != std::string::npos);
+        CHECK(bad_out.str().find("exceeds 1 MiB") != std::string::npos);
+        CHECK(bad_out.str().find("\"id\":2") == std::string::npos);
+    }
+
+    // 2. CallerContext::is_valid rejects NUL/control characters and overlong owner/session_id.
+    {
+        CallerContext bad_owner = emma;
+        bad_owner.owner = "glenn\nspoof";
+        CHECK(!bad_owner.is_valid());
+        bad_owner.owner = std::string("glenn") + '\0' + "x";
+        CHECK(!bad_owner.is_valid());
+        bad_owner.owner = std::string(129, 'o');
+        CHECK(!bad_owner.is_valid());
+
+        CallerContext bad_sess = emma;
+        bad_sess.session_id = "sess\r\ninject";
+        CHECK(!bad_sess.is_valid());
+        bad_sess.session_id = std::string(257, 's');
+        CHECK(!bad_sess.is_valid());
+
+        RecordingProcessRunner runner;
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+        const std::string reply = srv.handle_json(
+            bad_owner, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+        CHECK(reply.find("-32001") != std::string::npos);
+    }
+
+#if !defined(_WIN32)
+    // 3. Case-insensitive is_forbidden_cwd_tree + validate_secrets_exec_target empty-root & symlink bypasses.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path base = fs::temp_directory_path(ec) /
+                              ("nexus_broker_sec_hardening_" + std::to_string(::getpid()));
+        fs::remove_all(base, ec);
+        const fs::path real_ws = base / "real_ws";
+        const fs::path real_sub = real_ws / "sub" / "deep";
+        const fs::path dot_ssh_upper = real_ws / ".SSH" / "sub";
+        fs::create_directories(real_sub, ec);
+        fs::create_directories(dot_ssh_upper, ec);
+        CHECK(!ec);
+
+        const fs::path root_alias = base / "root_alias";
+        const fs::path inner_link = real_ws / "inner_link";
+        fs::create_directory_symlink(real_ws, root_alias, ec);
+        fs::create_directory_symlink(real_ws / "sub", inner_link, ec);
+        CHECK(!ec);
+
+        std::string resolved, why;
+        // Case-insensitive forbidden component (.SSH).
+        CHECK(!validate_secrets_exec_target("/bin/echo", dot_ssh_upper.string(), {real_ws.string()},
+                                             resolved, why));
+
+        // Non-empty allowed_roots with only empty string must fail closed when cwd is empty.
+        CHECK(!validate_secrets_exec_target("/bin/echo", "", {""}, resolved, why));
+
+        // Leading empty string in allowed_roots must not fail-open when a real root follows.
+        CHECK(validate_secrets_exec_target("/bin/echo", "", {"", real_ws.string()}, resolved, why));
+        CHECK(!resolved.empty());
+
+        // Trailing slash on leaf symlink must NOT bypass O_NOFOLLOW.
+        CHECK(!validate_secrets_exec_target("/bin/echo", inner_link.string() + "/", {real_ws.string()},
+                                             resolved, why));
+
+        // Intermediate symlink via symlinked root_alias or double trailing slash must be caught.
+        CHECK(!validate_secrets_exec_target("/bin/echo", (inner_link / "deep").string(),
+                                             {root_alias.string()}, resolved, why));
+        CHECK(!validate_secrets_exec_target("/bin/echo", (inner_link / "deep").string(),
+                                             {real_ws.string() + "//"}, resolved, why));
+
+        // Genuine non-symlink workspace subdir still passes.
+        CHECK(validate_secrets_exec_target("/bin/echo", real_sub.string(), {real_ws.string()},
+                                            resolved, why));
+
+        fs::remove_all(base, ec);
+    }
+#endif
+
+    // 4. gh api encoded traversal, backslash, and whitespace endpoint bypasses refused.
+    {
+        RecordingProcessRunner runner;
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "ok\n";
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+
+        int id = 1;
+        bool is_err = false;
+        const char* bad_eps[] = {
+            R"({"args":["api","repos/robotgamedevelopers/nexus/%2e%2e/%2e%2e/mas-bandwidth/emma"]})",
+            R"({"args":["api","repos/robotgamedevelopers/nexus/..%2f..%2fmas-bandwidth/emma"]})",
+            R"({"args":["api","repos/robotgamedevelopers/nexus/..%5Cmas-bandwidth/emma"]})",
+            R"({"args":["api","repos/robotgamedevelopers/nexus\\..\\mas-bandwidth\\emma"]})",
+            R"({"args":["api","repos/robotgamedevelopers/nexus/issues\nX"]})",
+            R"({"args":["api","repos/robotgamedevelopers/nexus/./issues"]})",
+        };
+        for (const char* args_json : bad_eps) {
+            (void)extract_text(call_tool_json(srv, emma, id++, "nexus_github", args_json), is_err);
+            CHECK(is_err);
+        }
+        CHECK(runner.specs.empty());
+
+        const std::string ok_ep = extract_text(
+            call_tool_json(srv, emma, id++, "nexus_github",
+                           R"({"args":["api","repos/robotgamedevelopers/nexus/pulls?state=open"]})"),
+            is_err);
+        CHECK(!is_err);
+        CHECK(runner.specs.size() == 1);
+    }
+
+    // 5. nexus_cairn / nexus_sprint subcommand bypasses + nexus_ssh wait job injection refused.
+    {
+        RecordingProcessRunner runner;
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "ok\n";
+        BrokerConfig cfg;
+        cfg.directory = sample_directory();
+        cfg.directory.enable_host_nova_bridge = true;
+        cfg.process_runner = &runner;
+        McpServer srv(std::move(cfg));
+
+        int id = 1;
+        bool is_err = false;
+        const char* cairn_bypass[] = {
+            R"({"action":" open"})",
+            R"({"action":"OPEN"})",
+            R"({"action":"append extra"})",
+            R"({"action":"index","args":["open"]})",
+            R"({"action":"--store","args":["/tmp","open"]})",
+        };
+        for (const char* a : cairn_bypass) {
+            (void)extract_text(call_tool_json(srv, child_emma, id++, "nexus_cairn", a), is_err);
+            CHECK(is_err);
+        }
+
+        const char* sprint_bypass[] = {
+            R"({"action":"WORKER"})",
+            R"({"action":" run"})",
+            R"({"action":"Dash"})",
+            R"({"action":"-h","args":["worker"]})",
+        };
+        for (const char* a : sprint_bypass) {
+            (void)extract_text(call_tool_json(srv, emma, id++, "nexus_sprint", a), is_err);
+            CHECK(is_err);
+        }
+
+        const char* ssh_bad_wait[] = {
+            R"({"action":"wait","host":"vision","job":"job-1; id"})",
+            R"({"action":"wait","host":"vision","job":"--help"})",
+            R"({"action":"wait","host":"vision","job":"job 1"})",
+            R"({"action":"wait","host":"vision","job":"job-1\nid"})",
+        };
+        for (const char* a : ssh_bad_wait) {
+            (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh", a), is_err);
+            CHECK(is_err);
+        }
+        CHECK(runner.specs.empty());
+
+        // Legitimate child cairn search for keyword "open" still works; valid ssh wait job still works.
+        (void)extract_text(call_tool_json(srv, child_emma, id++, "nexus_cairn",
+                                          R"({"action":"search","args":["open"]})"),
+                           is_err);
+        CHECK(!is_err);
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_ssh",
+                                          R"({"action":"wait","host":"vision","job":"job-77"})"),
+                           is_err);
+        CHECK(!is_err);
+        CHECK(runner.specs.size() == 2);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2489,5 +2690,6 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_broker_security_hardening_regression();
     return check::finish("app_broker_test");
 }
