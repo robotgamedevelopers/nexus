@@ -1272,6 +1272,23 @@ void test_id_keys_minted_into_seat_or_refused() {
     CHECK(!store.verify_with_minted_key("seat-n", "SIGN_NIA", msg.data(), msg.size(), "sign", sig_ssh));
     CHECK(!store.verify_with_minted_key("seat-n", "ID_NIA", msg.data(), msg.size(), "ssh", sig_sign));
 
+    // Signing key purpose binding: SIGN_* only in "sign" context; ID_* / ID_*_MAS only in "ssh" context.
+    std::vector<std::uint8_t> bad_sig;
+    CHECK_REFUSED(store.sign_with_minted_key("nia", "seat-n", "SIGN_NIA", id_n, msg.data(), msg.size(), "ssh", bad_sig),
+                  ErrorCode::invalid_argument);
+    CHECK(bad_sig.empty());
+    CHECK_REFUSED(store.sign_with_minted_key("nia", "seat-n", "SIGN_NIA", id_n, msg.data(), msg.size(), "other", bad_sig),
+                  ErrorCode::invalid_argument);
+    CHECK_REFUSED(store.sign_with_minted_key("nia", "seat-n", "ID_NIA", id_n, msg.data(), msg.size(), "sign", bad_sig),
+                  ErrorCode::invalid_argument);
+    CHECK(bad_sig.empty());
+    CHECK_REFUSED(store.sign_with_minted_key("nia", "seat-n", "ID_NIA", id_n, msg.data(), msg.size(), "", bad_sig),
+                  ErrorCode::invalid_argument);
+    CHECK(!store.verify_with_minted_key("seat-n", "SIGN_NIA", msg.data(), msg.size(), "ssh", sig_sign));
+    CHECK(!store.verify_with_minted_key("seat-n", "SIGN_NIA", msg.data(), msg.size(), "other", sig_sign));
+    CHECK(!store.verify_with_minted_key("seat-n", "ID_NIA", msg.data(), msg.size(), "sign", sig_ssh));
+    CHECK(!store.verify_with_minted_key("seat-n", "ID_NIA", msg.data(), msg.size(), "", sig_ssh));
+
     // Recorded owner glenn (the owner enum, not an AI named glenn) also gets the mas SSH key.
     PqIdentity id_s;
     CHECK_OK(store.create_seat_identity("seat-s", "sam", Owner::glenn, id_s, false, false));
@@ -1279,6 +1296,15 @@ void test_id_keys_minted_into_seat_or_refused() {
     SshKeySelection sel_s;
     CHECK_OK(store.select_ssh_keys("seat-s", sel_s));
     CHECK(sel_s.key_names == (std::vector<std::string>{"ID_SAM", "ID_SAM_MAS"}));
+    std::vector<std::uint8_t> sig_mas;
+    CHECK_OK(store.sign_with_minted_key("sam", "seat-s", "ID_SAM_MAS", id_s, msg.data(), msg.size(), "ssh", sig_mas));
+    CHECK(store.verify_with_minted_key("seat-s", "ID_SAM_MAS", msg.data(), msg.size(), "ssh", sig_mas));
+    std::vector<std::uint8_t> sig_mas_bad;
+    CHECK_REFUSED(
+        store.sign_with_minted_key("sam", "seat-s", "ID_SAM_MAS", id_s, msg.data(), msg.size(), "sign", sig_mas_bad),
+        ErrorCode::invalid_argument);
+    CHECK(sig_mas_bad.empty());
+    CHECK(!store.verify_with_minted_key("seat-s", "ID_SAM_MAS", msg.data(), msg.size(), "sign", sig_mas));
     bool saw_sign_s = false;
     for (const auto& pub : store.public_keys("seat-s")) {
         if (pub.key_name == "SIGN_SAM" && pub.scope == KeyScope::signing) saw_sign_s = true;

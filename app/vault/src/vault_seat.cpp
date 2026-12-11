@@ -79,6 +79,31 @@ const char* scope_comment(KeyScope scope) {
     return "default";
 }
 
+bool expected_signing_context_for_key(const SeatRecord& rec, std::string_view key_name,
+                                      std::string_view& expected_ctx) {
+    for (const auto& mk : rec.minted_keys) {
+        if (mk.key_name != key_name) continue;
+        switch (mk.scope) {
+        case KeyScope::primary:
+        case KeyScope::mas:
+            expected_ctx = "ssh";
+            return true;
+        case KeyScope::signing:
+            expected_ctx = "sign";
+            return true;
+        }
+    }
+    if (key_name.rfind("SIGN_", 0) == 0) {
+        expected_ctx = "sign";
+        return true;
+    }
+    if (key_name.rfind("ID_", 0) == 0) {
+        expected_ctx = "ssh";
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 VaultStore::VaultStore(std::string root_dir) : root_dir_(std::move(root_dir)) {}
@@ -1121,6 +1146,16 @@ Status VaultStore::sign_with_minted_key(std::string_view caller_ai, std::string_
                                 std::string(key_name) + "'",
                             rec.seat, {}, {}, "only glenn-owned AIs hold and forward ID_<NAME>_MAS");
     }
+    std::string_view expected_ctx;
+    if (expected_signing_context_for_key(rec, key_name, expected_ctx) && context != expected_ctx) {
+        record_audit({"sign", std::string(caller_ai), rec.seat, owner_name(rec.owner), {std::string(key_name)},
+                      "context_mismatch", std::string(context)});
+        return Status::fail(ErrorCode::invalid_argument,
+                            "key '" + std::string(key_name) + "' requires signing context '" +
+                                std::string(expected_ctx) + "', got '" + std::string(context) + "'",
+                            rec.seat, std::string(expected_ctx), std::string(context),
+                            "use SIGN_* keys only with context 'sign' and ID_* / ID_*_MAS keys only with context 'ssh'");
+    }
     VaultPayload payload;
     Status ls = load_seat_payload(caller_ai, target_seat, identity, payload);
     if (!ls.ok()) return ls;
@@ -1143,6 +1178,10 @@ bool VaultStore::verify_with_minted_key(std::string_view seat, std::string_view 
     const SeatRecord* rec = find_seat(seat);
     if (!rec) return false;
     if (is_mas_key_name(key_name) && rec->owner != Owner::glenn) return false;
+    std::string_view expected_ctx;
+    if (!expected_signing_context_for_key(*rec, key_name, expected_ctx) || context != expected_ctx) {
+        return false;
+    }
     for (const auto& mk : rec->minted_keys) {
         if (mk.key_name != key_name || mk.algorithm != crypto::kHybridSshKeyAlg) continue;
         // Parse "<alg> <b64> ..."

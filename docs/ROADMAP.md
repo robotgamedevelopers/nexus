@@ -23,7 +23,7 @@ possible in Starlark.
 | (b) security practice/push-guard: the push guard for AI sessions in nexus, on every driver (A5) | ✅ |
 | (b) security practice/nexus-lock: the desktop client lock (Touch ID, Windows Hello, idle relock) kept in the 2.0 window (A11) | ❌ |
 | (b) security github/nexus-own-login: AI GitHub work through the broker's central login config, never Glenn's login (A7) | ❌ |
-| (b) security identity/id-keys: per-AI ssh and signing keys minted into that AI's seat of the vault (A3) | ✅ |
+| (b) security identity/id-keys: per-AI ssh and signing keys minted into that AI's seat of the vault (A3) | ❌ |
 | (b) security identity/id-children: children walled, agent socket and credential helpers stripped (A5) | ❌ |
 | (b) security identity/id-studio-seat: a seat survives reboots and key changes, or fails loudly naming the fix (A3) | ❌ |
 | (b) security identity2/id-main-seat: the main session is the admin seat and is not walled; every child is, decided by nexus (A4, A5) | ❌ |
