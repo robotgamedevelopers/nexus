@@ -1273,8 +1273,11 @@ QueueSound ==
 \* An idle driver has nothing waiting, but where what waits is held for the person's choice after a model limit, or for
 \* an account that has not hit its limit (Held), with a driver the person's restart started past that hold (rs): it
 \* waits with it.
+\* A prompt waits at an idle driver only while held: for the person's choice or a continuation's account on a driver a
+\* restart started (Held, rs), or by the credits' hold (ch), which sends nothing to the account before its reset
+\* (Supervisor::writeNext).
 WaitingSound ==
-    /\ s.phase = "idle" /\ ~(Held(s) /\ s.rs) => s.waiting = <<>>
+    /\ s.phase = "idle" /\ ~(Held(s) /\ s.rs) /\ ~s.ch => s.waiting = <<>>
     /\ \A i \in 1 .. Len(s.waiting) : s.fate[s.waiting[i]] = "waiting"
 
 \* The failed-start limit holds.

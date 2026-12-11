@@ -466,7 +466,8 @@ tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSup
 tlc_test(tlc_supervisor_witness_restart_exit_crash WSupRestartExitCrash WSupRestartExitCrash.cfg action
          PROPERTY RestartExitNoCrash)
 # The credits' hold with the restart (review of d61e2697): a hold for a sign-in held with the credits' hold always wins.
-# Its instance (MCSupervisorRestartAICredits.cfg: going out of credits, a restart by the person or by `restart-ai`, and
+# Its instance (MCSupervisorRestartAICredits.cfg: 114,611 distinct states, 189 s on four workers of a loaded host;
+# going out of credits, a restart by the person or by `restart-ai`, and
 # one change more) nightly, and its reversed witness per commit: a restart's owed start given past the credits' hold
 # whatever holds with it, as Supervisor::startDriver did, so `restart-ai` starts a driver past a sign-in's hold.
 tlc_test(tlc_supervisor_restart_ai_credits MCSupervisor MCSupervisorRestartAICredits.cfg pass WORKERS 8 NIGHTLY CAP 1800)
