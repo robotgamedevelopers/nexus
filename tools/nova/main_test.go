@@ -301,7 +301,10 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(work, "link")); err != nil {
 		t.Fatal(err)
 	}
-	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":/tmp", "NEXUS_WALL_WRITE=" + work + ":/tmp"}
+	// The scratch root stands for /tmp: on Linux t.TempDir is under /tmp, where a wall naming /tmp itself would hold
+	// work/../.. and the link's target, and the refusals below would test nothing.
+	scratch := t.TempDir()
+	env := []string{"NEXUS_WALL_READ=/usr:/opt/homebrew:" + work + ":" + scratch, "NEXUS_WALL_WRITE=" + work + ":" + scratch}
 	refused := func(raw string, env []string) {
 		t.Helper()
 		var got ran
@@ -327,7 +330,7 @@ func TestSandboxGrantsStayInsideTheWall(t *testing.T) {
 	refused(`{"action":"run","read":["`+work+`"],"argv":["/bin/ls"]}`, []string{"NEXUS_WALL_READ=" + work})
 	for _, raw := range []string{
 		`{"action":"run","argv":["/bin/ls"]}`,
-		`{"action":"run","read":["/usr/share","` + work + `/sub"],"write":["` + work + `","/tmp"],"argv":["/bin/ls"]}`,
+		`{"action":"run","read":["/usr/share","` + work + `/sub"],"write":["` + work + `","` + scratch + `"],"argv":["/bin/ls"]}`,
 	} {
 		var got ran
 		code, _ := call(t, "sandbox", wall, raw, env, fake("", 0, &got))
