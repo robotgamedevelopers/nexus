@@ -262,5 +262,44 @@ int main() {
         CHECK_OK(platform::read_file_tail(tail_file, 16, tail_out));
         CHECK(tail_out == "NEWEST_TAIL_16B!");
     }
+
+    // core.md M10 & L10:
+    // 1) starts >= kFirstStarts in boot::launch acquires judge.lock before writing `refused`, so it cannot race
+    //    with mark_good() and leave a build both good and refused.
+    // 2) boot::install does not clear `tried` while boot.lock is held (mid-first-start).
+    {
+        std::printf("-- core.md M10/L10: judge.lock on cut-short refusal and tried preservation during boot.lock\n");
+        write("build-m10", "core-m10-binary-bytes");
+        std::string m10_id;
+        CHECK_OK(boot::install(root, "build-m10", m10_id));
+        write(root + "/cores/" + m10_id + "/tried", "tried 3\n");
+        {
+            platform::Lock jlock;
+            CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + m10_id + "/judge.lock", jlock));
+            platform::ExitStatus ended{};
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+            CHECK(!fs::exists(root + "/cores/" + m10_id + "/refused"));
+        }
+
+        // Switch current away so build-m10 can be reinstalled while boot.lock is held.
+        write("build-l10-other", "core-l10-other-binary-bytes");
+        std::string other_id;
+        CHECK_OK(boot::install(root, "build-l10-other", other_id));
+        write(root + "/cores/" + m10_id + "/tried", "tried 2\n");
+        {
+            platform::Lock block;
+            CHECK_OK(platform::Lock::try_acquire(root + "/boot.lock", block));
+            std::string reinstall_id;
+            CHECK_OK(boot::install(root, "build-m10", reinstall_id));
+            CHECK(reinstall_id == m10_id);
+            CHECK(boot::first_starts(root, m10_id) == 2);
+        }
+        // Once boot.lock is released, reinstalling clears stale `tried`.
+        CHECK_OK(boot::install(root, "build-l10-other", other_id));
+        std::string reinstall_id2;
+        CHECK_OK(boot::install(root, "build-m10", reinstall_id2));
+        CHECK(reinstall_id2 == m10_id);
+        CHECK(boot::first_starts(root, m10_id) == 0);
+    }
     return check::finish("core_boot_test");
 }
