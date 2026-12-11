@@ -23,11 +23,10 @@ func ownArgv(ai string, extra ...string) []string {
 }
 
 func TestAISSHRunsTheClientWithTheAIsOwnKeyOnly(t *testing.T) {
-	dir := t.TempDir()
 	var ran []string
 	var keyText string
 	h := aiSSHHost{
-		keyDir: filepath.Join(dir, "ai-ssh"),
+		keyDir: testKeyDir(t),
 		value: func(name string) (string, error) {
 			if name != "ID_STELLA" {
 				return "", errors.New("no such name")
@@ -60,7 +59,7 @@ func TestAISSHRunsTheClientWithTheAIsOwnKeyOnly(t *testing.T) {
 }
 
 func TestAISSHRefusesAnythingButTheAIsOwnCall(t *testing.T) {
-	h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return testAIKey, nil },
+	h := aiSSHHost{keyDir: testKeyDir(t), value: func(string) (string, error) { return testAIKey, nil },
 		run: func([]string, []string) (int, error) { t.Fatal("the client ran"); return 0, nil }}
 	h.now, h.after = fakeClock(nil)
 	bad := map[string][]string{
@@ -99,7 +98,7 @@ func TestAISSHRefusesAnythingButTheAIsOwnCall(t *testing.T) {
 }
 
 func TestAISSHWithNoKeyNeverFallsBack(t *testing.T) {
-	h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return "", errors.New("no-name") },
+	h := aiSSHHost{keyDir: testKeyDir(t), value: func(string) (string, error) { return "", errors.New("no-name") },
 		run: func([]string, []string) (int, error) { t.Fatal("the client ran"); return 0, nil }}
 	h.now, h.after = fakeClock(nil)
 	var stderr bytes.Buffer
@@ -148,7 +147,7 @@ func TestAISSHTakesTheBrokersCalls(t *testing.T) {
 			t.Fatalf("%s: %v", name, one.Argv)
 		}
 		ran := false
-		h := aiSSHHost{keyDir: t.TempDir(), value: func(string) (string, error) { return testAIKey, nil },
+		h := aiSSHHost{keyDir: testKeyDir(t), value: func(string) (string, error) { return testAIKey, nil },
 			run: func([]string, []string) (int, error) { ran = true; return 0, nil }}
 		h.now, h.after = fakeClock(nil)
 		var stderr bytes.Buffer
@@ -170,8 +169,8 @@ func fakeClock(fired *[]time.Duration) (func() time.Time, func(time.Duration, fu
 }
 
 func TestAISSHSweepsWhatAKilledCallLeftAndRefusesALooseDirectory(t *testing.T) {
-	root := t.TempDir()
-	keys := filepath.Join(root, "ai-ssh")
+	keys := testKeyDir(t)
+	root := filepath.Dir(keys)
 	if err := aiSSHKeyDir(keys); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +215,7 @@ func TestAISSHSweepsWhatAKilledCallLeftAndRefusesALooseDirectory(t *testing.T) {
 
 func TestAISSHKeyGoesAfterItsLife(t *testing.T) {
 	var fired []time.Duration
-	h := aiSSHHost{keyDir: filepath.Join(t.TempDir(), "ai-ssh"), value: func(string) (string, error) { return testAIKey, nil },
+	h := aiSSHHost{keyDir: testKeyDir(t), value: func(string) (string, error) { return testAIKey, nil },
 		run: func([]string, []string) (int, error) { return 0, nil }}
 	h.now, h.after = fakeClock(&fired)
 	var stderr bytes.Buffer
@@ -226,4 +225,14 @@ func TestAISSHKeyGoesAfterItsLife(t *testing.T) {
 	if len(fired) != 1 || fired[0] != aiSSHKeyLife {
 		t.Fatalf("after: %v", fired)
 	}
+}
+
+// testKeyDir is a key directory to be, under a parent only this login may write: a test's temporary directory follows
+// the umask (0775 on a CI runner), which ai-ssh rightly refuses.
+func testKeyDir(t *testing.T) string {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(root, "ai-ssh")
 }
