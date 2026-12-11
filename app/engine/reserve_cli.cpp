@@ -1,0 +1,196 @@
+#include "app/engine/reserve_cli.h"
+
+#include "app/engine/jobs_store.h"
+#include "app/store/store.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nexus::app::engine {
+
+namespace {
+
+bool parse_strict_int(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    const long v = std::strtol(s.c_str(), &end, 10);
+    if (end == nullptr || *end != '\0') return false;
+    if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+const char* kReserveUsage =
+    "usage: nexus-engine reserve <status|acquire|renew|release|set> --state-dir <dir> [options]\n"
+    "  status\n"
+    "  acquire --owner <name> [--slots <n>] [--exclusive] [--minutes <m>] [--job]\n"
+    "  renew   --owner <name> --lease <token> [--minutes <m>]\n"
+    "  release --owner <name> --lease <token>\n"
+    "  set     --slots <n> [--principal <name>]\n";
+
+}  // namespace
+
+int run_reserve_cli(const std::vector<std::string>& args, const std::string& state_dir_arg,
+                    jobs::Clock& clock, std::string& out_stdout, std::string& out_stderr) {
+    out_stdout.clear();
+    out_stderr.clear();
+
+    if (args.empty()) {
+        out_stderr = kReserveUsage;
+        return 2;
+    }
+
+    const std::string verb = args[0];
+    if (verb == "-h" || verb == "--help" || verb == "help") {
+        out_stdout = kReserveUsage;
+        return 0;
+    }
+    if (verb != "status" && verb != "acquire" && verb != "renew" && verb != "release" && verb != "set") {
+        out_stderr = "nexus-engine reserve: unknown subcommand '" + verb + "'\n" + kReserveUsage;
+        return 2;
+    }
+
+    std::string state_dir = state_dir_arg;
+    jobs::ReserveRequest req;
+    req.action = verb;
+
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto need_val = [&](const char* flag, std::string& dst) -> bool {
+            if (i + 1 >= args.size()) {
+                out_stderr = std::string("nexus-engine reserve: ") + flag + " requires a value\n";
+                return false;
+            }
+            dst = args[++i];
+            return true;
+        };
+        if (a == "--state-dir") {
+            if (!need_val("--state-dir", state_dir)) return 2;
+        } else if (a == "--owner") {
+            if (!need_val("--owner", req.owner)) return 2;
+        } else if (a == "--principal") {
+            if (!need_val("--principal", req.principal)) return 2;
+        } else if (a == "--lease") {
+            if (!need_val("--lease", req.lease)) return 2;
+        } else if (a == "--slots") {
+            std::string raw;
+            if (!need_val("--slots", raw)) return 2;
+            int v = 0;
+            if (!parse_strict_int(raw, v) || v < 1 || v > jobs::kMaxReserveCapacity) {
+                out_stderr = "nexus-engine reserve: --slots must be 1.." + std::to_string(jobs::kMaxReserveCapacity) + "\n";
+                return 2;
+            }
+            req.slots = v;
+            req.has_slots = true;
+        } else if (a == "--minutes") {
+            std::string raw;
+            if (!need_val("--minutes", raw)) return 2;
+            int v = 0;
+            if (!parse_strict_int(raw, v) || v < jobs::kMinReserveMinutes || v > jobs::kMaxReserveMinutes) {
+                out_stderr = "nexus-engine reserve: --minutes must be " + std::to_string(jobs::kMinReserveMinutes) +
+                             ".." + std::to_string(jobs::kMaxReserveMinutes) + "\n";
+                return 2;
+            }
+            req.minutes = v;
+            req.has_minutes = true;
+        } else if (a == "--exclusive") {
+            req.exclusive = true;
+            req.has_exclusive = true;
+        } else if (a == "--job") {
+            req.job = true;
+        } else {
+            out_stderr = "nexus-engine reserve: unknown flag '" + a + "'\n";
+            return 2;
+        }
+    }
+
+    if (state_dir.empty()) {
+        out_stderr = "nexus-engine reserve: --state-dir is required\n";
+        return 2;
+    }
+    if ((verb == "acquire" || verb == "renew" || verb == "release") && req.owner.empty()) {
+        out_stderr = "nexus-engine reserve " + verb + ": --owner is required\n";
+        return 2;
+    }
+    if ((verb == "renew" || verb == "release") && req.lease.empty()) {
+        out_stderr = "nexus-engine reserve " + verb + ": --lease is required\n";
+        return 2;
+    }
+    if (verb == "set" && !req.has_slots) {
+        out_stderr = "nexus-engine reserve set: --slots is required\n";
+        return 2;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(state_dir, ec);
+    if (ec) {
+        out_stderr = "nexus-engine reserve: failed to create state dir: " + ec.message() + "\n";
+        return 1;
+    }
+
+    auto fs = store::make_os_fs();
+    std::unique_ptr<store::Store> st;
+    const store::Status st_open = store::Store::open(*fs, state_dir + "/store", store::OpenOptions{}, st);
+    if (!st_open.is_ok()) {
+        out_stderr = "nexus-engine reserve: A2 Store::open failed: " + st_open.message() + "\n";
+        return 1;
+    }
+
+    A2ReserveStore rstore(*st);
+    jobs::FileAuditSink audit_sink(state_dir + "/reserve-audit.jsonl");
+    jobs::AuditLog audit(clock, &audit_sink);
+    jobs::ReservePool pool(clock, audit, &rstore);
+    if (const auto lst = pool.load(); !lst.ok()) {
+        out_stderr = "nexus-engine reserve: load failed: " + lst.what + "\n";
+        return 1;
+    }
+
+    jobs::ReserveReply reply;
+    const auto exec_st = pool.execute(req, reply);
+    if (reply.exit_code_hint == jobs::kReserveNoSlotExit) {
+        out_stdout = "state=busy available=" + std::to_string(reply.available) +
+                     "/" + std::to_string(reply.capacity) + "\n";
+        return jobs::kReserveNoSlotExit;
+    }
+    if (!exec_st.ok()) {
+        out_stderr = "nexus-engine reserve " + verb + " failed: " + exec_st.what + "\n";
+        return 1;
+    }
+
+    if (verb == "status") {
+        out_stdout = "state=status capacity=" + std::to_string(reply.capacity) +
+                     " available=" + std::to_string(reply.available) + "\n";
+        const auto leases = pool.active_leases();
+        for (const auto& l : leases) {
+            out_stdout += "lease owner=" + l.owner + " token=" + l.token +
+                          " slots=" + std::to_string(l.slots) +
+                          " exclusive=" + (l.exclusive ? "1" : "0") +
+                          " expires=" + std::to_string(l.expires_unix) + "\n";
+        }
+        return 0;
+    }
+    if (verb == "set") {
+        out_stdout = "state=" + reply.state + " capacity=" + std::to_string(reply.capacity) +
+                     " available=" + std::to_string(reply.available) + "\n";
+        return 0;
+    }
+    if (reply.has_lease) {
+        out_stdout = "state=" + reply.state +
+                     " lease=" + reply.your_lease.token +
+                     " owner=" + reply.your_lease.owner +
+                     " slots=" + std::to_string(reply.your_lease.slots) +
+                     " expires=" + std::to_string(reply.your_lease.expires_unix) +
+                     " available=" + std::to_string(reply.available) +
+                     "/" + std::to_string(reply.capacity) + "\n";
+        return 0;
+    }
+    out_stdout = "state=" + reply.state + " available=" + std::to_string(reply.available) +
+                 "/" + std::to_string(reply.capacity) + "\n";
+    return 0;
+}
+
+}  // namespace nexus::app::engine

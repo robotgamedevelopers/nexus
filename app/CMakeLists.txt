@@ -131,7 +131,9 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/wall_enforcer.h
         engine/wall_enforcer.cpp
         engine/jobs_store.h
-        engine/jobs_store.cpp)
+        engine/jobs_store.cpp
+        engine/reserve_cli.h
+        engine/reserve_cli.cpp)
     target_include_directories(nexus_app_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../core
@@ -285,6 +287,11 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(app_engine_corrupt_session_test PRIVATE ${app_warnings})
         add_test(NAME app_engine_corrupt_session_test COMMAND app_engine_corrupt_session_test)
         set_tests_properties(app_engine_corrupt_session_test PROPERTIES LABELS "unit;functional" TIMEOUT 60)
+        add_executable(app_engine_reserve_cli_test engine/reserve_cli_test.cpp)
+        target_link_libraries(app_engine_reserve_cli_test PRIVATE nexus_app_engine)
+        target_compile_options(app_engine_reserve_cli_test PRIVATE ${app_warnings})
+        add_test(NAME app_engine_reserve_cli_test COMMAND app_engine_reserve_cli_test)
+        set_tests_properties(app_engine_reserve_cli_test PROPERTIES LABELS "unit;functional" TIMEOUT 30)
         add_executable(app_engine_bridge_test engine/engine_bridge_test.cpp)
         target_link_libraries(app_engine_bridge_test PRIVATE nexus_app_engine)
         target_compile_options(app_engine_bridge_test PRIVATE ${app_warnings})

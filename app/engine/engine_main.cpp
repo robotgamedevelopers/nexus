@@ -1,5 +1,7 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
+#include "app/engine/reserve_cli.h"
+#include <ctime>
 #include "app/runtime/loader.h"
 
 #include <cstdio>
@@ -30,11 +32,23 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|self-check> [options]\n");
+                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|reserve|self-check> [options]\n");
         return 2;
     }
 
     const std::string mode = argv[1];
+    if (mode == "reserve") {
+        struct WallClock final : nexus::app::jobs::Clock {
+            std::int64_t now_seconds() override { return static_cast<std::int64_t>(std::time(nullptr)); }
+        } wall_clock;
+        std::vector<std::string> rargs;
+        for (int i = 2; i < argc; ++i) rargs.emplace_back(argv[i]);
+        std::string r_out, r_err;
+        const int rc = run_reserve_cli(rargs, {}, wall_clock, r_out, r_err);
+        if (!r_out.empty()) std::fwrite(r_out.data(), 1, r_out.size(), stdout);
+        if (!r_err.empty()) std::fwrite(r_err.data(), 1, r_err.size(), stderr);
+        return rc;
+    }
     EngineConfig cfg;
     std::string module_path;
     std::string bind_host = "127.0.0.1";  // loopback unless --bind names the tailnet address; never a wildcard
