@@ -107,6 +107,12 @@ struct Root {
         // Short timings, so the heartbeat cases run in seconds: core beats every 200 ms, a side silent 1 s is hung.
         const std::string config = "heartbeat_timeout_ms 1000\nprobation_ms 3000\n";
         CHECK_OK(platform::durable_replace(root + "/config", config.data(), config.size()));
+        std::string tk_line;
+        CHECK_OK(nexus::core::crypto::format_trusted_key_from_seeds(kSeeds, tk_line));
+        const std::string tk_file = home + "/trusted_keys.pub";
+        CHECK_OK(platform::durable_replace(tk_file, tk_line.data(), tk_line.size()));
+        Ran pinned = run_cli({"trust-key", "--root", root, "--key-file", tk_file}, env);
+        CHECK(pinned.code == 0);
         Ran placed = run_cli({"place-app", "--root", root, "--app", app, "--sign-seeds", kSeeds}, env);
         CHECK(placed.code == 0);
         app_id = placed.out.substr(0, placed.out.find('\n'));

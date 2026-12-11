@@ -268,17 +268,23 @@ Status sign_with_seeds(const std::string& root, const std::string& spec, AppPack
     crypto::Bytes pq_pk, pq_sk;
     crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
     if (Status s = crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk); !s.ok()) return s;
+    (void)root;
     const std::string key_id = spec.substr(0, c1);
-    if (!file_present(root + "/trusted_keys")) {
-        const std::string tk = key_id + " " + crypto::bytes_to_hex(ed_pk.data(), ed_pk.size()) + " " + crypto::bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
-        if (Status s = platform::durable_make_directory(root); !s.ok()) return s;
-        if (Status s = platform::durable_replace(root + "/trusted_keys", tk.data(), tk.size());
-        !s.ok()) return s;
-    }
+    // Never trust-on-first-use: root/trusted_keys must be explicitly pinned via `core trust-key` or `core install --trusted-keys`.
     const std::string hash = hash_package(pkg);
     const auto sh = crypto::sha256(pkg.server_bytes);
     const auto payload = crypto::build_app_signing_payload(hash, pkg.schema.major, pkg.schema.minor, pkg.min_readable_state_epoch, pkg.current_state_epoch, sh, sh);
     return crypto::sign_app_signature(key_id, payload, ed_sk, pq_sk, pkg.signature);
+}
+
+Status install_trusted_keys_file(const std::string& root, const std::string& key_file) {
+    if (root.empty() || key_file.empty()) return {Code::invalid, 0, "trusted_keys: root and key_file required"};
+    std::string text;
+    if (Status s = platform::read_file(key_file, crypto::kMaxTrustedKeysBytes, text); !s.ok()) return s;
+    std::vector<crypto::TrustedKey> parsed;
+    if (Status s = crypto::parse_trusted_keys(text, key_file, parsed); !s.ok()) return s;
+    if (Status s = platform::durable_make_directory(root); !s.ok()) return s;
+    return platform::durable_replace(root + "/trusted_keys", text.data(), text.size());
 }
 
 std::string resolve_home_dir() {
@@ -361,12 +367,12 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
         if (Status s = held::install(args[1], args[2], id, &table); !s.ok()) return cli_err(err, "nexus core install", s);
         std::fprintf(out, "installed %s as current; it starts at the launcher's next start\n", id.c_str()); return 0;
     }
-    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, sign_seeds, svc_kind, svc_path;
+    std::string home = resolve_home_dir(), root, exe, app_lib, app_sig, sign_seeds, trusted_keys_path, svc_kind, svc_path;
     bool force_boot = false, write_svc = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i]; auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
         if (a == "--root" && next(root)) {} else if (a == "--executable" && next(exe)) {} else if (a == "--app" && next(app_lib)) {}
-        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {}
+        else if (a == "--signature" && next(app_sig)) {} else if (a == "--sign-seeds" && next(sign_seeds)) {} else if (a == "--trusted-keys" && next(trusted_keys_path)) {}
         else if (a == "--install-boot") force_boot = true; else if (a == "--write-service") write_svc = true;
         else if (a == "--service" && i + 2 < args.size()) { svc_kind = args[++i]; svc_path = args[++i]; }
         else { std::fprintf(err, "usage: core install [--root DIR] [--executable EXE] [--install-boot] [--app LIB] [--signature SIG|--sign-seeds ID:ED:PQ] [--service launchd|systemd PATH|--write-service]\n"); return 2; }
@@ -384,6 +390,9 @@ int cmd_install(const std::vector<std::string>& args, std::FILE* out, std::FILE*
     if (Status s = boot::install(root, exe, core_id); !s.ok()) {
         if (s.code == Code::exists && (!app_lib.empty() || write_svc || !svc_path.empty())) core_id = read_link_id(root, "current");
         else return cli_err(err, "nexus core install", s);
+    }
+    if (!trusted_keys_path.empty()) {
+        if (Status s = install_trusted_keys_file(root, trusted_keys_path); !s.ok()) return cli_err(err, "nexus core install: trusted-keys", s);
     }
     if (!app_lib.empty()) { if (int rc = place_app_impl(root, app_lib, app_sig, sign_seeds, {1, 0}, 0, 1, false, app_id, err); rc != 0) return rc; }
     if (write_svc || !svc_path.empty()) { if (int rc = service_config_impl(root, home, svc_kind, svc_path, write_svc, out, err, true); rc != 0) return rc; }
@@ -413,6 +422,24 @@ int cmd_place_app(const std::vector<std::string>& args, std::FILE* out, std::FIL
     return 0;
 }
 
+int cmd_trust_key(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    std::string home = resolve_home_dir(), root, key_file;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&](std::string& dst) { if (i + 1 >= args.size()) return false; dst = args[++i]; return true; };
+        if (a == "--root" && next(root)) {}
+        else if (a == "--key-file" && next(key_file)) {}
+        else { std::fprintf(err, "usage: core trust-key [--root DIR] --key-file PATH\n"); return 2; }
+    }
+    root = resolve_core_root(root, home);
+    if (root.empty() || key_file.empty()) { std::fprintf(err, "nexus core trust-key: --key-file and root required\n"); return 2; }
+    RecordHeldTable table(root);
+    if (Status s = held::check_live_install_origin(root, &table); !s.ok()) { std::fprintf(err, "nexus core trust-key: %s\n", s.what.c_str()); return 1; }
+    if (Status s = install_trusted_keys_file(root, key_file); !s.ok()) return cli_err(err, "nexus core trust-key", s);
+    std::fprintf(out, "pinned trusted_keys at %s/trusted_keys\n", root.c_str());
+    return 0;
+}
+
 int cmd_service_config(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     std::string home = resolve_home_dir(), root, kind, out_path; bool write_def = false;
     for (std::size_t i = 1; i < args.size(); ++i) {
@@ -439,6 +466,7 @@ int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FIL
     if (word == "reset-record") return cmd_reset_record(args, out, err);
     if (word == "install") return cmd_install(args, out, err);
     if (word == "place-app") return cmd_place_app(args, out, err);
+    if (word == "trust-key") return cmd_trust_key(args, out, err);
     if (word == "service-config") return cmd_service_config(args, out, err);
     if (word == "boot" || word == "install-boot" || word == "mark-good" || word == "service") return boot::verb(args);
     std::fprintf(err, "usage: core <status|logs|swap|reset-record|rollback|last-good|shun|boot|install|place-app|service-config|install-boot|mark-good|service> ...\n");

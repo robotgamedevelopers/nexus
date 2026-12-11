@@ -1,6 +1,6 @@
 # Set up nexus for your human
 
-> **Branch `v2` status:** `v2` does **not yet build an interactive app by default**, and the v2 fresh-Mac install/setup flow is still in progress (L4–L5 in [ROADMAP.md](ROADMAP.md)). The walkthrough below describes the v1 (`main` / `-DNEXUS_V1_LEGACY=ON`) interactive app setup; use branch `main` to install nexus today.
+> **Branch `v2` status:** `v2` does **not yet build an interactive app by default**, and the v2 fresh-Mac install/setup flow is still in progress (L4–L5 in [ROADMAP.md](ROADMAP.md)). The walkthrough below describes the v1 (`main` / `-DNEXUS_V1_LEGACY=ON`) interactive app setup; use branch `main` to install nexus today, or see [v2-setup.md](v2-setup.md) for the current `v2` build and explicit signing trust-root steps.
 
 You are the AI the person already uses. Follow this page in the terminal you already have; the person never needs
 one. At the end nexus runs on this machine with one AI, you (your own harness and subscription), and the person does

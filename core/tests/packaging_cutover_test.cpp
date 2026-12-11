@@ -261,9 +261,13 @@ int main() {
         "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f";
     const auto clean_env = make_isolated_env(temp_home, core_home);
 
+    std::string tk_line;
+    CHECK(nexus::core::crypto::format_trusted_key_from_seeds(seeds, tk_line).ok());
+    const std::string tk_file = temp_home + "/trusted_keys.pub";
+    CHECK(nexus::core::platform::durable_replace(tk_file, tk_line.data(), tk_line.size()).ok());
     std::vector<std::string> install_args = {
         cli_bin, "install", "--executable", v200_exe, "--install-boot",
-        "--app", app_mod, "--sign-seeds", seeds};
+        "--trusted-keys", tk_file, "--app", app_mod, "--sign-seeds", seeds};
 #if !defined(_WIN32)
     install_args.push_back("--write-service");
 #endif

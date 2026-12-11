@@ -1,6 +1,6 @@
 # ![nexus](docs/nexus-banner.png)
 
-> **Branch `v2` status:** `v2` is under active development and **does not yet build a real interactive `Nexus.app` window or end-to-end install by default** (default builds compile the `core/` kernel, `app/` engine libraries, `game/` Starlark layer, and mock-backed verification targets; interactive app and fresh-Mac install are tracked as L3–L6 in [docs/ROADMAP.md](docs/ROADMAP.md)). To build and install the current interactive app, use branch `main` (v1) or pass `-DNEXUS_V1_LEGACY=ON`.
+> **Branch `v2` status:** `v2` is under active development and **does not yet build a real interactive `Nexus.app` window or end-to-end install by default** (default builds compile the `core/` kernel, `app/` engine libraries, `game/` Starlark layer, and mock-backed verification targets; interactive app and fresh-Mac install are tracked as L3–L6 in [docs/ROADMAP.md](docs/ROADMAP.md)). To build and install the current interactive app, use branch `main` (v1) or pass `-DNEXUS_V1_LEGACY=ON`. For the in-progress v2 build and fresh-Mac setup steps, see [docs/v2-setup.md](docs/v2-setup.md).
 
 **Talk to all your AIs in one keyboard-driven window.** On macOS, press ⌘-tilde (the key left of 1) and your AIs are right there; on Linux and Windows, Alt-tilde. Open a new terminal with ⌘-t (Alt-t). Switch tabs with ⌘-1/2/3 (Alt-1/2/3). Hide the overlay with ESC. Type `/help` in any AI’s prompt for more keyboard shortcuts and slash commands.
 
