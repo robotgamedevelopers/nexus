@@ -31,7 +31,7 @@ struct PqRngState {
 thread_local PqRngState g_pq_rng{};
 
 int pq_rng_draw(std::uint8_t* output, std::size_t n) noexcept {
-    if (output != nullptr && n > 0) std::memset(output, 0, n);
+    if (output != nullptr && n > 0) ::crypto_wipe(output, n);
     ++g_pq_rng.calls;
     if (!g_pq_rng.active || g_pq_rng.faulted || g_pq_rng.calls != 1 || output == nullptr || n != kMlDsa65SeedBytes) {
         g_pq_rng.faulted = true;
@@ -67,7 +67,13 @@ inline void store_be64(std::uint8_t* p, std::uint64_t v) noexcept {
 inline std::uint32_t rotr32(std::uint32_t x, unsigned n) noexcept { return (x >> n) | (x << (32 - n)); }
 
 class Sha256State {
-public: void update(const std::uint8_t* data, std::size_t len) {
+public: ~Sha256State() {
+        ::crypto_wipe(h_.data(), h_.size() * sizeof(std::uint32_t));
+        ::crypto_wipe(buf_.data(), buf_.size());
+        buf_len_ = 0;
+        total_ = 0;
+    }
+    void update(const std::uint8_t* data, std::size_t len) {
         total_ += len;
         std::size_t off = 0;
         if (buf_len_ > 0) {
@@ -86,7 +92,7 @@ public: void update(const std::uint8_t* data, std::size_t len) {
         store_be64(buf_.data() + 56, total_ * 8u);
         compress(buf_.data());
         Bytes out(32);
-        for (int i = 0; i < 8; ++i) store_be32(out.data() + i * 4, h_[i]);
+        for (std::size_t i = 0; i < 8; ++i) store_be32(out.data() + i * 4, h_[i]);
         return out;
     }
 
@@ -106,6 +112,7 @@ private: void compress(const std::uint8_t* blk) noexcept {
             h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
         }
         h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d; h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += h;
+        ::crypto_wipe(w, sizeof(w));
     }
 
     std::array<std::uint32_t, 8> h_ = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
@@ -147,7 +154,8 @@ std::vector<std::string_view> split_ws(std::string_view s) {
 
 bool valid_key_id(std::string_view id) noexcept {
     if (id.empty() || id.size() > 64 || id == "-") return false;
-    for (unsigned char c : id) {
+    for (char ch : id) {
+        const auto c = static_cast<unsigned char>(ch);
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return false;
     }
     return true;
@@ -189,8 +197,10 @@ std::string bytes_to_hex(const std::uint8_t* data, std::size_t len) {
 }
 
 bool hex_to_bytes(std::string_view hex, Bytes& out) {
+    if (!out.empty()) ::crypto_wipe(out.data(), out.size());
+    out.clear();
     if (hex.size() % 2 != 0) return false;
-    out.clear(); out.reserve(hex.size() / 2);
+    out.reserve(hex.size() / 2);
     auto nib = [](char c, int& v) noexcept {
         if (c >= '0' && c <= '9') { v = c - '0'; return true; }
         if (c >= 'a' && c <= 'f') { v = 10 + c - 'a'; return true; }
@@ -199,7 +209,11 @@ bool hex_to_bytes(std::string_view hex, Bytes& out) {
     };
     for (std::size_t i = 0; i < hex.size(); i += 2) {
         int hi = 0, lo = 0;
-        if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) return false;
+        if (!nib(hex[i], hi) || !nib(hex[i + 1], lo)) {
+            if (!out.empty()) ::crypto_wipe(out.data(), out.size());
+            out.clear();
+            return false;
+        }
         out.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
     }
     return true;
@@ -244,6 +258,7 @@ ScopedPqRngFault::~ScopedPqRngFault() { g_pq_rng.fault = PqRngFault::None; }
 }  // namespace internal
 
 platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi, Bytes& pk_out, Bytes& sk_out) {
+    if (!sk_out.empty()) ::crypto_wipe(sk_out.data(), sk_out.size());
     pk_out.assign(kMlDsa65PublicKeyBytes, 0);
     sk_out.assign(kMlDsa65SecretKeyBytes, 0);
     internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, xi.data());
@@ -368,13 +383,13 @@ extern "C" int PQCLEAN_randombytes(std::uint8_t* output, std::size_t n) {
         case PqRngFault::None: return nexus::core::crypto::pq_rng_draw(output, n);
         case PqRngFault::DisabledOnCall: st.mode = PqRngMode::Disabled; st.seed = nullptr; return nexus::core::crypto::pq_rng_draw(output, n);
         case PqRngFault::WrongLength:
-            if (output != nullptr && n > 0) std::memset(output, 0, n);
+            if (output != nullptr && n > 0) ::crypto_wipe(output, n);
             return nexus::core::crypto::pq_rng_draw(output, n == 32 ? 31 : 32);
         case PqRngFault::ExtraCall:
             (void)nexus::core::crypto::pq_rng_draw(output, n);
             return nexus::core::crypto::pq_rng_draw(output, n);
         case PqRngFault::SuppressCall:
-            if (output != nullptr && n > 0) std::memset(output, 0, n);
+            if (output != nullptr && n > 0) ::crypto_wipe(output, n);
             return -1;
     }
     return -1;

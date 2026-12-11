@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <array>
+#include "crypto/crypto.h"
 #include "crypto/pq_sign.h"
 #include <chrono>
 #include <cstdlib>
@@ -259,13 +260,29 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
 Status sign_with_seeds(const std::string& root, const std::string& spec, AppPackage& pkg) {
     const std::size_t c1 = spec.find(':'), c2 = c1 == std::string::npos ? std::string::npos : spec.find(':', c1 + 1);
     if (c1 == std::string::npos || c2 == std::string::npos || c1 == 0) return {Code::invalid, 0, "sign-seeds expects KEY_ID:ED32_HEX:PQ32_HEX"};
-    crypto::Bytes ed_b, pq_b;
+    crypto::Bytes ed_b, pq_b, pq_pk, pq_sk;
+    std::array<std::uint8_t, 32> ed_seed{}, pq_seed{};
+    std::array<std::uint8_t, crypto::kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, crypto::kEd25519SecretKeyBytes> ed_sk{};
+    struct SeedWiper {
+        crypto::Bytes& ed_b;
+        crypto::Bytes& pq_b;
+        std::array<std::uint8_t, 32>& ed_seed;
+        std::array<std::uint8_t, 32>& pq_seed;
+        std::array<std::uint8_t, crypto::kEd25519SecretKeyBytes>& ed_sk;
+        crypto::Bytes& pq_sk;
+        ~SeedWiper() {
+            if (!ed_b.empty()) crypto::secure_zero(ed_b.data(), ed_b.size());
+            if (!pq_b.empty()) crypto::secure_zero(pq_b.data(), pq_b.size());
+            crypto::secure_zero(ed_seed.data(), ed_seed.size());
+            crypto::secure_zero(pq_seed.data(), pq_seed.size());
+            crypto::secure_zero(ed_sk.data(), ed_sk.size());
+            if (!pq_sk.empty()) crypto::secure_zero(pq_sk.data(), pq_sk.size());
+        }
+    } wiper{ed_b, pq_b, ed_seed, pq_seed, ed_sk, pq_sk};
     if (!crypto::hex_to_bytes(spec.substr(c1 + 1, c2 - c1 - 1), ed_b) || ed_b.size() != 32 ||
         !crypto::hex_to_bytes(spec.substr(c2 + 1), pq_b) || pq_b.size() != 32) return {Code::invalid, 0, "sign-seeds requires 32-byte hex seeds"};
-    std::array<std::uint8_t, 32> ed_seed{}, pq_seed{};
     std::memcpy(ed_seed.data(), ed_b.data(), 32); std::memcpy(pq_seed.data(), pq_b.data(), 32);
-    std::array<std::uint8_t, crypto::kEd25519PublicKeyBytes> ed_pk{}; std::array<std::uint8_t, crypto::kEd25519SecretKeyBytes> ed_sk{};
-    crypto::Bytes pq_pk, pq_sk;
     crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
     if (Status s = crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk); !s.ok()) return s;
     const std::string key_id = spec.substr(0, c1);
