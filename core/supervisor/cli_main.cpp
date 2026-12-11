@@ -75,7 +75,7 @@ int run_app_host(int argc, char** argv) {
     }
     std::fprintf(stdout, "IFACE\n");
     std::fflush(stdout);
-    using AbiFn = int (*)(NexusAppRunOptsRaw*);
+    using AbiFn = int (*)(void*);
     AbiFn fn = nullptr;
     static_assert(sizeof fn == sizeof sym, "fn ptr");
     std::memcpy(&fn, &sym, sizeof fn);
