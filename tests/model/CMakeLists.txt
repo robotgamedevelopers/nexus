@@ -294,7 +294,8 @@ set_tests_properties(image_clip_unit PROPERTIES LABELS unit TIMEOUT 30)
 # With STRIPWALK, it is strip_walk (the AI strip, AIS ais), and FAULTY one of its faults (forget, wait).
 # With SUPWALK, it is tests/server's supervisor_walk (an AI tab's driver supervisor), and FAULTY one of its faults
 # (turn, resume, queue, ...); REPORTS has it send the driver's reports of child agents, busy and limits; SWAPS has
-# swaps adopt the driver alive and retire it, stale, at its idle point; COMPACTIONS has it send its harness's compactions.
+# swaps adopt the driver alive and retire it, stale, at its idle point; COMPACTIONS has it send its harness's compactions;
+# RESTARTS has the person restart the AI's driver (/restart).
 # With ACCWALK, it is tests/accounts' accounts_walk (the hub's accounts and ais), and FAULTY one of its faults
 # (stay, harness). Called from tests/accounts.
 # With RECONNECTWALK, it is tests/sync's reconnect_walk (the window's link making its session again), and FAULTY one of
@@ -332,7 +333,7 @@ function(tlc_test name module cfg expect)
     if(NOT NEXUS_SERVER_PARTS)
         return()
     endif()
-    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SESSIONMENUWALK SUPWALK PASSWALK ACCWALK
+    set(options GOALTRACE ENROLLCANCELTRACE LOGINPREPTRACE SERVICETRACE PICKERTRACE PLUGINTRACE BOARDCHURN CHURN REPORTS SWAPS COMPACTIONS RESTARTS NIGHTLY LINKWALK LABEL OVERLAY LOCKWALK IOSLOCKWALK WATCHWALK GLIDEWALK PANWALK MENUWALK SESSIONMENUWALK SUPWALK PASSWALK ACCWALK
         SECWALK SIGNWALK PASTEWALK RECONNECTWALK RELAYWALK DRIVERWALK DRIVERTESTS AGENTSWALK STRIPWALK SHARD TSWALK SPRINTWALK CONFIGWALK NODEADLOCK BUSDELIVERYTRACE BUSPEERTRACE
         IMAGEWALK ATTACHWALK ATTENTIONWALK PYWALK READYWALK)
     set(one_value CREDITMODE PROPERTY SEED STEPS AIS BOARDS WINDOWS FAULTY WORKERS CAP SPLIT SPLITMODE TEMPORALCFG
@@ -546,6 +547,9 @@ function(tlc_test name module cfg expect)
     endif()
     if(T_COMPACTIONS)
         list(APPEND defs -DCOMPACTIONS=ON)
+    endif()
+    if(T_RESTARTS)
+        list(APPEND defs -DRESTARTS=ON)
     endif()
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${tlc_script})
     nexus_tlc_processors(${T_WORKERS} processors)

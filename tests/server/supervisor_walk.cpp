@@ -3,7 +3,7 @@
 // processes, no clock: the walk plays the driver and the person, keeps the time itself, and commits each step's
 // durable state as the server's store does, so that a restart starts from exactly what was committed.
 //
-//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | --faulty-resume | --faulty-queue |
+//   supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--restarts] [--faulty-turn | --faulty-resume | --faulty-queue |
 //                                   --faulty-setting | --faulty-account | --faulty-activity | --faulty-dir |
 //                                   --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove |
 //                                   --faulty-unknown | --faulty-continue | --faulty-switch] <out.tla>
@@ -47,6 +47,11 @@
 //   retire-stale
 //             with --swaps only: the driver adopted from the build before, at an idle point, is retired
 //             (Supervisor::retireStale, as Drivers takes it)
+//   restart-ai
+//             with --restarts only: the person restarts the AI's driver (/restart, `nexus-server restart-ai`;
+//             Supervisor::restart) at a quiet point: an idle driver ended and started again, or one started for an AI
+//             that shows down. Before each draw that does not take it, the walk asks for one where it is refused
+//             (Supervisor::restartRefusal) and requires that nothing changes
 //   restart-unknown, learn
 //             with --ais-churn only: a restart whose committed AIs list does not read, so the server holds
 //             none and the AI reads out (Drivers::listed); then the first list applied, with the AI in it
@@ -224,8 +229,9 @@ Config config() {
 
 class Walk {
 public:
-    Walk(Fault fault, bool churn, bool reports, bool swaps, bool compactions = false)
-        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps), compactions_(compactions) {
+    Walk(Fault fault, bool churn, bool reports, bool swaps, bool compactions = false, bool restartsAI = false)
+        : fault_(fault), churn_(churn), reports_(reports), swaps_(swaps), compactions_(compactions),
+          restartsAI_(restartsAI) {
         Output out;
         sup_.emplace(configured(), committed_, now_, &out);
         carryOut(out);
@@ -269,6 +275,19 @@ public:
         }
         if (s.forgetDue() && r % 8 == 1 && (!s.phaseDeadline() || *s.phaseDeadline() > std::max(now_, *s.forgetDue()))) {
             return later();
+        }
+        // With --restarts, the person restarts the AI's driver where a restart is taken (Supervisor.tla PersonRestart);
+        // where it is refused, a restart must change nothing (no step: the model has none to take).
+        if (restartsAI_ && r % 8 == 5 && switches_ < kMaxSwitches) {
+            if (s.restartRefusal().empty() && s.restartHasDriver()) {
+                return restartAI();
+            }
+            const Supervisor::Snapshot before = s.snapshot();
+            const bool owed = s.relaunchOwed();
+            if (!(s.restart(now_) == Output{}) || !(s.snapshot() == before) || s.relaunchOwed() != owed) {
+                fail("a restart where it is refused (" + s.restartRefusal() + ") changed the supervisor");
+            }
+            ++restartsRefused_;
         }
         // With --reports, the person picks an account sooner than the other switches come while a turn works (a usage
         // limit then hands its work to the one picked) and while a continuation waits for another account.
@@ -362,6 +381,9 @@ public:
     std::size_t agentStops() const { return agentStops_; }
     std::size_t adopts() const { return adopts_; }
     std::size_t retiredStale() const { return retiredStale_; }
+    std::size_t restartsIdle() const { return restartsIdle_; }
+    std::size_t restartsDown() const { return restartsDown_; }
+    std::size_t restartsRefused() const { return restartsRefused_; }
 
 private:
     // The session's model and effort, and its account, as the store keeps them: a restart starts from them.
@@ -439,6 +461,17 @@ private:
     bool signin() {
         ++switches_;
         return take("signin", "", 0, "", sup_->signedIn(now_));
+    }
+
+    // The person restarts the AI's driver (/restart; Drivers::restartAI): an idle one, or none while it shows down.
+    bool restartAI() {
+        ++switches_;
+        if (sup_->phase() == Phase::Idle) {
+            ++restartsIdle_;
+        } else {
+            ++restartsDown_;
+        }
+        return take("restart-ai", "", 0, "", sup_->restart(now_));
     }
 
     // An AI with fleet admin asks nexus to start the driver again (Drivers::adminStart).
@@ -967,6 +1000,7 @@ private:
           << ", errored |-> " << (s.turnErrored() ? "TRUE" : "FALSE") << ", owe |-> " << (s.owed() ? "TRUE" : "FALSE")
           << ", owework |-> " << (s.owedWork() ? "TRUE" : "FALSE") << ", rec |-> " << s.recoveries()
           << ", sh |-> " << (s.signInHeld() ? "TRUE" : "FALSE")
+          << ", rl |-> " << (s.relaunchOwed() ? "TRUE" : "FALSE")
           << ", switches |-> " << switches_;
         const Supervisor::Snapshot snap = s.snapshot();
         o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "
@@ -999,6 +1033,10 @@ private:
     std::size_t holds_ = 0;
     std::size_t adopts_ = 0;
     std::size_t retiredStale_ = 0;
+    bool restartsAI_ = false;   // the person restarts the AI's driver (--restarts)
+    std::size_t restartsIdle_ = 0;      // restarts of an idle driver
+    std::size_t restartsDown_ = 0;      // restarts of an AI shown down with no driver alive
+    std::size_t restartsRefused_ = 0;   // restarts asked where they are refused, which changed nothing
     std::size_t continued_ = 0; // sends of a continuation
     std::size_t lost_ = 0;      // restarts that lost a continuation (the continue fault)
     std::uint64_t astop_ = 0;           // the turn of the stop this step wrote with no turn open, 0 for none
@@ -1058,9 +1096,9 @@ bool parse(const char* s, std::uint64_t& v) {
 }
 
 int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool reports, bool swaps, bool compactions,
-         const char* path) {
+         bool restartsAI, const char* path) {
     Rng rng{seed};
-    Walk w(fault, churn, reports, swaps, compactions);
+    Walk w(fault, churn, reports, swaps, compactions, restartsAI);
     for (std::uint64_t i = 0; i < steps && w.step(rng); ++i) {
     }
     std::ofstream out(path);
@@ -1074,7 +1112,8 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
                             ", faulty continue", ", faulty switch"};
     out << "---- MODULE SupervisorTraceData ----\nEXTENDS Integers   \\* the resume prompts are negative ids (Supervisor.tla Resumes)\n";
     out << "\\* Written by tests/server/supervisor_walk: seed " << seed << ", " << steps << " steps"
-        << (churn ? ", AIs churn" : "") << (reports ? ", reports" : "") << (swaps ? ", swaps" : "") << faults[static_cast<int>(fault)] << ".\n";
+        << (churn ? ", AIs churn" : "") << (reports ? ", reports" : "") << (swaps ? ", swaps" : "")
+        << (restartsAI ? ", restarts" : "") << faults[static_cast<int>(fault)] << ".\n";
     out << "TracePrompts == " << w.sent() << "\n";
     out << "TraceMaxWaiting == " << kPrompts << "\n";
     out << "TraceMaxFailedStarts == " << kMaxFailed << "\n";
@@ -1118,6 +1157,15 @@ int walk(std::uint64_t seed, std::uint64_t steps, Fault fault, bool churn, bool 
         std::fprintf(stderr, "supervisor_walk: the walk never said a provider was not reached (ErrorCode::Unreachable), "
                      "so its trace binds nothing of it; try another seed\n");
         return 1;
+    }
+    if (restartsAI) {
+        std::printf("supervisor_walk: %zu restarts of an idle driver, %zu of an AI shown down, %zu refused\n",
+                    w.restartsIdle(), w.restartsDown(), w.restartsRefused());
+        if (w.restartsIdle() == 0 || w.restartsRefused() == 0) {
+            std::fprintf(stderr, "supervisor_walk: the walk with restarts never restarted an idle driver, or never asked "
+                                 "for one where it is refused; try another seed\n");
+            return 1;
+        }
     }
     if (swaps && w.retiredStale() == 0) {
         std::fprintf(stderr, "supervisor_walk: the walk with swaps never retired a stale driver; try another seed\n");
@@ -1163,6 +1211,7 @@ int main(int argc, char** argv) {
     bool reports = false;
     bool swaps = false;
     bool compactions = false;
+    bool restartsAI = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ais-churn") {
@@ -1173,6 +1222,8 @@ int main(int argc, char** argv) {
             swaps = true;
         } else if (a == "--compactions") {
             compactions = true;
+        } else if (a == "--restarts") {
+            restartsAI = true;
         } else if (a == "--faulty-continue") {
             fault = Fault::Continue;
             ++faults;
@@ -1222,7 +1273,7 @@ int main(int argc, char** argv) {
     std::uint64_t seed = 0, steps = 0;
     if (rest.size() != 3 || !parse(rest[0].c_str(), seed) || !parse(rest[1].c_str(), steps) || faults > 1 ||
         ((fault == Fault::Remove || fault == Fault::Unknown) && !churn) || (fault == Fault::Continue && !reports)) {
-        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--faulty-turn | "
+        std::fprintf(stderr, "usage: supervisor_walk <seed> <steps> [--ais-churn] [--reports] [--swaps] [--compactions] [--restarts] [--faulty-turn | "
                      "--faulty-resume | --faulty-queue | --faulty-setting | --faulty-account | --faulty-activity | "
                      "--faulty-dir | --faulty-limit | --faulty-interrupt | --faulty-recover | --faulty-remove | "
                      "--faulty-unknown (both "
@@ -1230,5 +1281,5 @@ int main(int argc, char** argv) {
                      "<out.tla>\n");
         return 2;
     }
-    return walk(seed, steps, fault, churn, reports, swaps, compactions, rest[2].c_str());
+    return walk(seed, steps, fault, churn, reports, swaps, compactions, restartsAI, rest[2].c_str());
 }

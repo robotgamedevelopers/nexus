@@ -705,6 +705,18 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_supervisor_trace_compactions_reports_seed_4 SupervisorTrace SupervisorTrace.cfg pass SUPWALK COMPACTIONS
          REPORTS SEED 4 STEPS 1000)
+# With the person's restarts of the AI's driver among the steps (/restart, `nexus-server restart-ai`; Supervisor.tla
+# PersonRestart), each taken at a quiet point, and asked for where it is refused (the walk requires that changes
+# nothing). Seeds 3, 5 and 6 restart idle drivers and AIs shown down (2 and 1, 2 and 1, 1 and 2); reports seed 3 restarts
+# among child agents and the harness's own work; churn seed 13 among the AI's removals.
+foreach(seed 3 5 6)
+    tlc_test(tlc_supervisor_trace_restarts_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS
+             SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_supervisor_trace_restarts_reports_seed_3 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS REPORTS
+         SEED 3 STEPS 1000)
+tlc_test(tlc_supervisor_trace_restarts_ais_seed_13 SupervisorTrace SupervisorTrace.cfg pass SUPWALK RESTARTS CHURN
+         SEED 13 STEPS 600)
 # A restart that loses the continuation must be rejected (seed 12 restarts with one owed).
 tlc_test(tlc_supervisor_trace_faulty_continue_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK REPORTS SEED 12 STEPS 1000 FAULTY continue)

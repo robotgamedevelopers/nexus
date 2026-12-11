@@ -51,7 +51,8 @@
 #               continue (with REPORTS), CHURN ON for the AI taken out of ais.json and put back (supervisor_walk
 #               --ais-churn), REPORTS ON for the driver's reports of child agents, busy and limits (--reports),
 #               SWAPS ON for swaps that adopt the driver alive and the stale driver's retirement (--swaps), and
-#               COMPACTIONS ON for the harness's compactions (--compactions)
+#               COMPACTIONS ON for the harness's compactions (--compactions), and RESTARTS ON for the person's
+#               restarts of the AI's driver (--restarts)
 #   DRIVERWALK  optional, in place of WALK: the Claude driver's walk (drivers/claude/dist/test/walk.js), run under
 #               NODE; it is run first and writes ClaudeDriverTraceData.tla into WORK, with SEED and STEPS, and FAULTY
 #               one of settings, refusal, latch, secret, bus
@@ -545,6 +546,9 @@ elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     endif()
     if(COMPACTIONS)
         list(APPEND walk_args "--compactions")
+    endif()
+    if(RESTARTS)
+        list(APPEND walk_args "--restarts")
     endif()
     execute_process(COMMAND "${SUPWALK}" ${walk_args} "${WORK}/SupervisorTraceData.tla"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)

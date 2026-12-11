@@ -1018,6 +1018,46 @@ Output Supervisor::adminStart(Millis now) {
     return finish();
 }
 
+// models/Supervisor.tla RestartQuiet: what keeps the person's restart from being taken now, in RestartQuiet's order.
+std::string Supervisor::restartRefusal() const {
+    if (down_) return "nexus-server is stopping";
+    if (!config_.present) return "it is not in ais.json";
+    if (config_.command.empty()) return "the drivers file gives it no driver";
+    if (!config_.here) return "its place is on another machine, where its session runs";
+    if (signInHeld_ || noCredential_) return "its harness needs a sign-in, which only the person gives: press Enter on the sign-in card";
+    if (state_.modelLimitPending) return "a model limit waits for the person's choice of a model or an account";
+    if (credits_.out() || creditsHold_) return "it is out of credits, and nexus starts nothing on its account before the reset";
+    if (state_.openTurn != 0) return "a turn is open";
+    if (phase_ == Phase::Starting) return "its driver is starting";
+    if (phase_ == Phase::Ending) return "its driver is ending";
+    if (!state_.waiting.empty()) return "prompts wait for it";
+    if (!state_.continuationPrompt.empty()) return "a continuation is owed";
+    if (childAgents_ != 0)
+        return std::to_string(childAgents_) + (childAgents_ == 1 ? " child agent or background program runs"
+                                                                 : " child agents or background programs run");
+    if (harnessBusy_) return "its harness works with no turn open (busy)";
+    return {};
+}
+
+// models/Supervisor.tla PersonRestart (Relaunched): at a quiet point only, so it never cuts work (RestartNeverCutsWork).
+Output Supervisor::restart(Millis now) {
+    lastNow_ = now;
+    if (!restartRefusal().empty() || !restartHasDriver()) return finish();
+    relaunch_ = true;
+    held_ = false;
+    failed_ = 0;
+    crashed_ = false;
+    turnErrored_ = false;
+    limitErrored_ = false;
+    if (phase_ == Phase::Idle) {
+        retiring_ = true;
+        ending_ = "ended by the person's restart, to start again on the files as they are now";
+        endQuietly(now);
+    }
+    advance(now);
+    return finish();
+}
+
 // A stop ends what runs when it arrives: the open turn, or, while the driver starts, the turn about to begin (its
 // prompt is never written; the driver keeps starting for the next). Finding the turn already stopping, or nothing
 // running, it changes nothing: no stop is kept for a later turn. Finding the turn stopping by the server's own stop
@@ -2162,9 +2202,10 @@ void Supervisor::close(Millis now) {
 }
 
 void Supervisor::startDriver(Millis now) {
-    if (phase_ != Phase::None || !deliverable() || held_ || down_ || !config_.here || !config_.present) {
+    if (phase_ != Phase::None || !(deliverable() || relaunch_) || held_ || down_ || !config_.here || !config_.present) {
         return;
     }
+    relaunch_ = false;          // the person's restart owed this start (restart; Supervisor.tla StartDriver)
     childAgents_ = 0;
     childLabels_.clear();
     childModels_.clear();

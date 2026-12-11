@@ -951,6 +951,7 @@ AdoptWith(R, H) ==
     /\ s.ad < MaxAdopts
     /\ s.procs > 0 /\ s.phase \notin {"none", "starting"}
     /\ ~s.down
+    /\ ~s.rl    \* a start the person's restart owes is not in the swap's record: the swap waits (Drivers::swappable)
     /\ Keep
     /\ \E r \in R, h \in H : s' = [Fresh EXCEPT !.stale = TRUE, !.ad = @ + 1,
                                          !.reports = IF s.stale THEN @ ELSE r, !.hold = h]

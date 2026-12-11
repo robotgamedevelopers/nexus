@@ -1803,6 +1803,12 @@ bool Drivers::swappable(std::string* why) const {
             *why = "session " + std::to_string(id) + "'s driver is starting";
             return false;
         }
+        // The person's restart owes a start (Supervisor::relaunchOwed), which a swap's record does not carry: the swap
+        // waits for it (Supervisor.tla Adopt takes no driver while rl holds).
+        if (t.sup.relaunchOwed()) {
+            *why = "session " + std::to_string(id) + "'s driver is being restarted";
+            return false;
+        }
         // A closed session (an archive, Command-W) whose driver is still ending: its process belongs to no session the
         // record could name, so the swap waits for it to exit (models/SwapAdopt.tla SwapPoint, witness
         // WSwapAdoptClosedLive).
