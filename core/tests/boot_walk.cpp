@@ -105,9 +105,18 @@ public:
             if (!platform::durable_replace(root + "/fallback", text.data(), text.size()).ok()) std::abort();
             faulted = true;
         }
-        if (step == boot::Step::spawnfirst) in_first_start = true;
+        if (step == boot::Step::spawnfirst) {
+            in_first_start = true;
+            saw_spawnfirst_this_launch = true;
+        }
         if (step == boot::Step::seen || step == boot::Step::termstop) in_first_start = false;
-        if (step == boot::Step::judgebusy) saw_judgebusy = true;
+        if (step == boot::Step::judgebusy) {
+            if (saw_spawnfirst_this_launch) {
+                saw_judgebusy_site2 = true;
+            } else {
+                saw_judgebusy_site1 = true;
+            }
+        }
         if ((step == boot::Step::ended || step == boot::Step::deadline) && in_first_start) {
             in_first_start = false;
             if (hold_judge_lock && stop_after == 0 && !has(id, "good")) {
@@ -131,7 +140,9 @@ public:
     bool trigger_termstop_on_spawn = false;
     bool saw_termstop = false;
     bool hold_judge_lock = false;
-    bool saw_judgebusy = false;
+    bool saw_judgebusy_site1 = false;
+    bool saw_judgebusy_site2 = false;
+    bool saw_spawnfirst_this_launch = false;
     bool in_first_start = false;
     platform::Lock judge_lock;
 };
@@ -189,9 +200,13 @@ int main(int argc, char** argv) {
     };
     while (static_cast<int>(recorder.records.size()) - 1 < args.steps || (recorder.early_promote && !recorder.faulted)) {
         const std::string cur = current_id();
+        const int cur_starts = cur.empty() ? 0 : boot::first_starts(root, cur);
+        const bool need_site1 = !recorder.early_promote && recorder.saw_termstop && !recorder.saw_judgebusy_site1;
+        const bool need_site2 = !recorder.early_promote && recorder.saw_termstop && recorder.saw_judgebusy_site1 && !recorder.saw_judgebusy_site2;
         const bool need_install_for_judgebusy =
-            (!recorder.early_promote && recorder.saw_termstop && !recorder.saw_judgebusy && !can_judge_busy(cur) && installs < 8);
-        if ((need_install_for_judgebusy || random.below(10) < 3) && installs < 8) {
+            installs < 8 && ((need_site1 && !can_judge_busy(cur)) || (need_site2 && (!can_judge_busy(cur) || cur_starts >= 3)));
+        const bool setup_done = recorder.early_promote || (recorder.saw_termstop && recorder.saw_judgebusy_site1 && recorder.saw_judgebusy_site2);
+        if ((need_install_for_judgebusy || (setup_done && random.below(10) < 3)) && installs < 8) {
             const std::string path = builds + "/" + std::to_string(++installs);
             if (!boot_core::copy_of_self(path, std::to_string(installs))) return 1;
             recorder.stop_after = (!recorder.early_promote && !need_install_for_judgebusy && random.below(4) == 0) ? 1 : 0;  // die after placing
@@ -204,20 +219,25 @@ int main(int argc, char** argv) {
                 return fail("install", s);
             }
         } else {
-            const bool force_judgebusy =
-                (!recorder.early_promote && recorder.saw_termstop && !recorder.saw_judgebusy && can_judge_busy(cur));
+            const bool force_site1_cut = need_site1 && can_judge_busy(cur) && cur_starts < 3;
+            const bool force_site1_busy = need_site1 && can_judge_busy(cur) && cur_starts >= 3;
+            const bool force_site2_busy = need_site2 && can_judge_busy(cur) && cur_starts < 3;
+            const bool force_judgebusy = force_site1_busy || force_site2_busy;
             const char* plan = (!recorder.early_promote && !recorder.saw_termstop)
                                    ? "hang"
-                                   : (force_judgebusy ? "crash" : plans[random.below(3)]);
+                                   : ((force_site1_cut || force_judgebusy) ? "crash" : plans[random.below(3)]);
             if (!boot_core::set_plan(root, plan)) return 1;
             clock.hang = std::string(plan) == "hang";
             const bool do_termstop = (!recorder.early_promote && !recorder.saw_termstop && std::string(plan) == "hang");
-            const bool try_judgebusy = force_judgebusy || (!recorder.early_promote && !do_termstop && random.below(5) == 0);
-            recorder.stop_after = (do_termstop || try_judgebusy) ? 0 : (random.below(5) == 0 ? 1 + static_cast<int>(random.below(6)) : 0);
+            const bool try_judgebusy = force_judgebusy || (!recorder.early_promote && !do_termstop && !force_site1_cut && random.below(5) == 0);
+            recorder.stop_after = force_site1_cut
+                                      ? 1
+                                      : ((do_termstop || try_judgebusy) ? 0 : (random.below(5) == 0 ? 1 + static_cast<int>(random.below(6)) : 0));
             recorder.trigger_termstop_on_spawn = do_termstop;
             recorder.hold_judge_lock = try_judgebusy && recorder.stop_after == 0;
             recorder.in_first_start = false;
-            if (recorder.hold_judge_lock && can_judge_busy(cur) && boot::first_starts(root, cur) >= 3) {
+            recorder.saw_spawnfirst_this_launch = false;
+            if (recorder.hold_judge_lock && can_judge_busy(cur) && cur_starts >= 3) {
                 (void)platform::Lock::try_acquire(root + "/cores/" + cur + "/judge.lock", recorder.judge_lock);
             }
             const bool had_termstop_before = recorder.saw_termstop;
@@ -226,6 +246,7 @@ int main(int argc, char** argv) {
             recorder.trigger_termstop_on_spawn = false;
             recorder.hold_judge_lock = false;
             recorder.in_first_start = false;
+            recorder.saw_spawnfirst_this_launch = false;
             recorder.judge_lock.release();
             recorder.gate.release();
             if (!had_termstop_before && recorder.saw_termstop) {
@@ -241,7 +262,7 @@ int main(int argc, char** argv) {
             }
         }
     }
-    if (!recorder.early_promote && (!recorder.saw_termstop || !recorder.saw_judgebusy)) return 1;
+    if (!recorder.early_promote && (!recorder.saw_termstop || !recorder.saw_judgebusy_site1 || !recorder.saw_judgebusy_site2)) return 1;
     const std::string bounds = "TraceCores == 1.." + std::to_string(recorder.ids.size()) +
                                "\nTraceMaxCrashes == " + std::to_string(deaths + 1) + "\n";
     return walk::write(args.out, "CoreBootTraceData", recorder.records, bounds) ? 0 : 1;

@@ -3,6 +3,7 @@
 // is read (launch_test.cpp starts builds).
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 #include "boot/boot.h"
 #include "check.h"
@@ -36,10 +37,40 @@ std::string text(const std::string& path) {
 
 void write(const std::string& path, const std::string& bytes) { std::ofstream(path, std::ios::binary) << bytes; }
 
+class FakeClock : public boot::Clock {
+public:
+    bool hang = false;
+    std::int64_t now = 0;
+    std::int64_t now_ms() override { return now; }
+    void sleep_ms(int ms) override {
+        if (hang) {
+            now += ms;
+        } else {
+            std::this_thread::yield();
+        }
+    }
+};
+
+boot::LaunchOptions test_launch_options() {
+    boot::LaunchOptions opts;
+    opts.deadline_ms = 50;
+    opts.poll_ms = 5;
+    return opts;
+}
+
 class Stopper : public boot::Observer {
 public:
     std::vector<boot::Step> steps;
-    void seen(boot::Step step, const std::string&, const char*) override { steps.push_back(step); }
+    std::string root_to_check_fallback;
+    bool saw_spawnfirst = false;
+    boot::FallbackStatus fallback_at_spawnfirst;
+    void seen(boot::Step step, const std::string&, const char*) override {
+        steps.push_back(step);
+        if (step == boot::Step::spawnfirst && !root_to_check_fallback.empty()) {
+            saw_spawnfirst = true;
+            (void)boot::read_fallback_status(root_to_check_fallback, fallback_at_spawnfirst);
+        }
+    }
 };
 
 void installs(const std::string& root) {
@@ -191,6 +222,8 @@ void verbs(const std::string& root) {
 
 int main() {
     const std::string root = fs::absolute("root").string();
+    FakeClock clock;
+    const boot::LaunchOptions opts = test_launch_options();
     fs::remove_all(root);
     fs::remove_all("no-such-parent");
     installs(root);
@@ -211,7 +244,7 @@ int main() {
 #if !defined(_WIN32)
         if (::geteuid() != 0) {
             fs::permissions(good_path, fs::perms::none);
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::os);
+            CHECK_REFUSED(boot::launch(root, clock, opts, ended), Code::os);
             CHECK(!fs::exists(root + "/cores/" + gid + "/refused"));
             fs::permissions(good_path, fs::perms::owner_read | fs::perms::owner_write);
         }
@@ -219,7 +252,7 @@ int main() {
         HANDLE hold = CreateFileW(fs::path(good_path).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                                   FILE_ATTRIBUTE_NORMAL, nullptr);
         CHECK(hold != INVALID_HANDLE_VALUE);
-        CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+        CHECK_REFUSED(boot::launch(root, clock, opts, ended), Code::busy);
         CHECK(!fs::exists(root + "/cores/" + gid + "/refused"));
         CloseHandle(hold);
 #endif
@@ -229,7 +262,7 @@ int main() {
         CHECK_OK(boot::install(root, "build-dir-good", did));
         write(root + "/cores/" + did + "/tried", "tried\n");
         fs::create_directory(root + "/cores/" + did + "/good");
-        CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::invalid);
+        CHECK_REFUSED(boot::launch(root, clock, opts, ended), Code::invalid);
         CHECK(!fs::exists(root + "/cores/" + did + "/refused"));
     }
 
@@ -253,7 +286,7 @@ int main() {
             platform::Lock jlock;
             CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + tid + "/judge.lock", jlock));
             platform::ExitStatus ended{};
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::not_found);
+            CHECK_REFUSED(boot::launch(root, clock, opts, ended), Code::not_found);
             CHECK(!fs::exists(root + "/cores/" + tid + "/refused"));
         }
 
@@ -290,7 +323,7 @@ int main() {
             platform::ExitStatus ended{};
             Stopper obs;
 #if !defined(_WIN32)
-            CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs));
+            CHECK_OK(boot::launch(root, clock, opts, ended, &obs));
             CHECK(!ended.signaled && ended.code == 0);
             CHECK(obs.steps.size() == 3 && obs.steps[0] == boot::Step::judgebusy &&
                   obs.steps[1] == boot::Step::spawn && obs.steps[2] == boot::Step::ended);
@@ -298,7 +331,7 @@ int main() {
             CHECK_OK(boot::read_fallback_status(root, fbs));
             CHECK(fbs.active && fbs.judge_lock_busy && fbs.current_id == m10_id && fbs.fallback_id == fb_id);
 #else
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs), Code::not_found);
+            CHECK_REFUSED(boot::launch(root, clock, opts, ended, &obs), Code::not_found);
             CHECK(obs.steps.size() == 1 && obs.steps[0] == boot::Step::judgebusy);
 #endif
             CHECK(!fs::exists(root + "/cores/" + m10_id + "/refused"));
@@ -319,7 +352,7 @@ int main() {
             platform::ExitStatus ended{};
             Stopper obs;
 #if !defined(_WIN32)
-            CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs));
+            CHECK_OK(boot::launch(root, clock, opts, ended, &obs));
             CHECK(!ended.signaled && ended.code == 0);
             CHECK(obs.steps.size() == 6 && obs.steps[0] == boot::Step::start &&
                   obs.steps[1] == boot::Step::spawnfirst && obs.steps[2] == boot::Step::ended &&
@@ -329,7 +362,7 @@ int main() {
             CHECK_OK(boot::read_fallback_status(root, fbs));
             CHECK(fbs.active && fbs.judge_lock_busy && fbs.current_id == site2_id && fbs.fallback_id == fb_id);
 #else
-            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended, &obs), Code::not_found);
+            CHECK_REFUSED(boot::launch(root, clock, opts, ended, &obs), Code::not_found);
             CHECK(obs.steps.size() >= 4 && obs.steps[0] == boot::Step::start &&
                   obs.steps[1] == boot::Step::spawnfirst && obs.steps[2] == boot::Step::ended &&
                   obs.steps[3] == boot::Step::judgebusy);
@@ -342,12 +375,49 @@ int main() {
         // Normal boot of a good current clears the advisory boot.fallback marker.
         CHECK_OK(boot::install(root, "build-m10-good-fb", fb_id));
         platform::ExitStatus good_ended{};
-        CHECK_OK(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, good_ended));
+        CHECK_OK(boot::launch(root, clock, opts, good_ended));
         CHECK(!good_ended.signaled && good_ended.code == 0);
         boot::FallbackStatus cleared_fbs;
         CHECK_OK(boot::read_fallback_status(root, cleared_fbs));
         CHECK(!cleared_fbs.active && !cleared_fbs.judge_lock_busy);
+
+        // Re-establish boot.fallback via judge.lock contention, then verify a first start of a new `current`
+        // clears stale boot.fallback before spawning (not only after promotion).
+        CHECK_OK(boot::install(root, "build-m10", m10_id));
+        {
+            platform::Lock jlock;
+            CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + m10_id + "/judge.lock", jlock));
+            platform::ExitStatus busy_ended{};
+            CHECK_OK(boot::launch(root, clock, opts, busy_ended));
+        }
+#else
+        write(root + "/boot.fallback", "reason=judge_lock_busy\ncurrent=" + m10_id + "\nfallback=" + m10_id + "\ndetail=stale\n");
 #endif
+        {
+            boot::FallbackStatus pre_fbs;
+            CHECK_OK(boot::read_fallback_status(root, pre_fbs));
+            CHECK(pre_fbs.active && pre_fbs.judge_lock_busy);
+#if !defined(_WIN32)
+            write("build-first-clear", "#!/bin/sh\n# first-clear\nexit 0\n");
+#else
+            write("build-first-clear", "core-first-clear-bytes");
+#endif
+            std::string first_clear_id;
+            CHECK_OK(boot::install(root, "build-first-clear", first_clear_id));
+            platform::ExitStatus first_ended{};
+            Stopper first_obs;
+            first_obs.stop_after = 2;  // stop right at Step::spawnfirst, before promotion or fallback
+            first_obs.root_to_check_fallback = root;
+            platform::Status first_s = boot::launch(root, clock, opts, first_ended, &first_obs);
+            CHECK(!first_s.ok() && first_s.what.find("stopped after step") != std::string::npos);
+            CHECK(first_obs.steps.size() == 2 && first_obs.steps[0] == boot::Step::start &&
+                  first_obs.steps[1] == boot::Step::spawnfirst);
+            CHECK(first_obs.saw_spawnfirst);
+            CHECK(!first_obs.fallback_at_spawnfirst.active && !first_obs.fallback_at_spawnfirst.judge_lock_busy);
+            boot::FallbackStatus post_fbs;
+            CHECK_OK(boot::read_fallback_status(root, post_fbs));
+            CHECK(!post_fbs.active && !post_fbs.judge_lock_busy);
+        }
 
         // CoreBoot.tla Install never clears `tried`.
         write("build-l10-other", "core-l10-other-binary-bytes");

@@ -170,8 +170,8 @@ Judge ==
 \* Outside world holds judge.lock when the launcher is about to refuse a build (either at Start after FirstStarts
 \* cut-short starts, or at Judge after a failed first start): boots fallback without writing `refused` (M10).
 JudgeBusy ==
-    /\ \/ (lpc = "down" /\ current \notin good /\ current \notin refused /\ current \in tried /\ starts[current] >= FirstStarts)
-       \/ (lpc = "judge" /\ target \notin good)
+    /\ \/ (lpc = "down" /\ current \notin refused /\ current \in tried /\ starts[current] >= FirstStarts)
+       \/ (lpc = "judge")
     /\ lpc' = "spawn"
     /\ target' = fallback
     /\ UNCHANGED <<placedMem, placedDisk, current, fallback, good, tried, refused, core, ipc, inst, crashes, starts,

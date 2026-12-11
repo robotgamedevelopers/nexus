@@ -384,6 +384,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         return s;
     }
     if (report(Step::start, current, "spawnfirst")) return stopped(Step::start);
+    clear_fallback_notice(root);
     Status started = spawn(current);
     if (report(Step::spawnfirst, current)) return stopped(Step::spawnfirst);
     std::string why;  // why it is refused, once it has ended without its mark
