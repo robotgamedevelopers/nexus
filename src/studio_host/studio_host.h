@@ -130,3 +130,51 @@ NexusStudioApp* nexusStudioWindowStudioApp(NexusStudioWindow* window);
 } // namespace nexus
 
 #endif
+
+#include "pr/draw_renderer.h"
+#include "pr/draw_select.h"
+#include "pr/gpu.h"
+#include "pr/surface.h"
+#include "pr/texture_cache.h"
+
+namespace nexus {
+
+// Shared GPU device + surface-tracking state driven by studio_host.cpp (and tested directly by test_studio_host.cpp
+// on the memory GPU backend on both fork and upstream pins).
+struct NexusStudioHostGpu {
+    PrGpuDevice* device = nullptr;
+    PrDrawRenderer* renderer = nullptr;
+    PrTextureCache* textures = nullptr;
+    bool presentedOnce = false;
+    int deviceCreates = 0;
+    int deviceDestroys = 0;
+    int surfaceUpdates = 0;
+    void* lastSurfaceHandle = nullptr;
+};
+
+enum class NexusStudioHostGpuStep {
+    Ready,
+    Pending,
+    Failed,
+};
+
+enum class NexusStudioHostSurfaceStep {
+    Ready,
+    Skip,
+    Failed,
+};
+
+struct NexusStudioHostGpuHooks {
+    PrGpuDevice* (*createDevice)(void* ctx) = nullptr;
+    bool (*isLost)(void* ctx, const PrGpuDevice* device) = nullptr;
+    PrDrawRendererBackend rendererBackend = PrDrawRendererBackend_Default;
+    void (*onCloseGpu)(void* ctx) = nullptr;
+    void* ctx = nullptr;
+};
+
+void nexusStudioHostCloseGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks = nullptr);
+NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks);
+NexusStudioHostSurfaceStep nexusStudioHostFollowSurface(NexusStudioHostGpu* gpu, PrSurface surface,
+    PrStatus (*applySurface)(void* ctx, PrSurface surface), void* ctx);
+
+} // namespace nexus

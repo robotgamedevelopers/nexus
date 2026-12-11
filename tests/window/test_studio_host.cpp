@@ -1,20 +1,15 @@
-// Headless verification of the studio_host GPU/frame lifecycle on Prax's memory GPU backend
+// Headless verification of studio_host.cpp's real GPU/recovery and surface-tracking code on Prax's memory GPU backend
 // (V2-PORT-PLAN.md, Slice N1b): device ready, a frame, lost-device recovery, and surface change.
 
 #include <cstdio>
-#include <cstdlib>
 
 #include "pr/draw_list.h"
-#include "pr/draw_renderer.h"
-#include "pr/draw_select.h"
 #include "pr/font_set.h"
-#include "pr/gpu.h"
 #include "pr/gpu_memory.h"
 #include "pr/kit.h"
 #include "pr/kit_box.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_tree.h"
-#include "pr/surface.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
@@ -39,51 +34,13 @@ void check(bool ok, const char* expr, int line) {
 
 #define CHECK(x) check((x), #x, __LINE__)
 
-struct HeadlessHost {
-    PrGpuDevice* device = nullptr;
-    PrDrawRenderer* renderer = nullptr;
-    PrTextureCache* textures = nullptr;
+struct TestEnv {
     bool readyFired = false;
-    int presenterCreates = 0;
-    void* activeSurfaceHandle = nullptr;
-
-    void openDevice() {
-        PrGpuDeviceOptions opts = prGpuDeviceOptionsDefault();
-        opts.ready = [](void* ctx, PrGpuDevice*) { static_cast<HeadlessHost*>(ctx)->readyFired = true; };
-        opts.readyContext = this;
-        device = prGpuMemoryCreate(&opts);
-        CHECK(device != nullptr);
-        if (device != nullptr) {
-            CHECK(prGpuDeviceIsReady(device));
-            CHECK(!prGpuDeviceIsLost(device));
-            CHECK(prDrawRendererCreate(PrDrawRendererBackend_Cpu, device, nullptr, &renderer) == PrStatus_Ok);
-            CHECK(renderer != nullptr);
-            if (textures != nullptr)
-                prTextureCacheSetDevice(textures, device);
-        }
-    }
-
-    void closeDevice() {
-        if (textures != nullptr)
-            prTextureCacheSetDevice(textures, nullptr);
-        prDrawRendererDestroy(renderer);
-        renderer = nullptr;
-        prGpuDeviceDestroy(device);
-        device = nullptr;
-        activeSurfaceHandle = nullptr;
-    }
-
-    // Mirrors studio_host's surface tracking across Android pause/resume:
-    // null handle -> skip frame; unchanged handle -> keep presenter; new handle -> recreate presenter.
-    bool followSurface(PrSurface surface) {
-        if (surface.handle == nullptr)
-            return false;
-        if (activeSurfaceHandle != surface.handle) {
-            activeSurfaceHandle = surface.handle;
-            ++presenterCreates;
-        }
-        return true;
-    }
+    bool injectLost = false;
+    int closeCallbacks = 0;
+    int applySurfaceCalls = 0;
+    PrStatus applySurfaceStatus = PrStatus_Ok;
+    void* appliedHandle = nullptr;
 };
 
 void runFrame(PrUi* ui, PrKit* kit, PrTextureCache* textures, double time) {
@@ -111,7 +68,7 @@ void runFrame(PrUi* ui, PrKit* kit, PrTextureCache* textures, double time) {
     prTextureCacheTrim(textures);
 }
 
-void testDeviceReadyFrameRecoveryAndSurfaceChange() {
+void testRealStudioHostLifecycle() {
     PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     CHECK(shaper != nullptr);
     PrFontSet* fonts = prFontSetCreate(nullptr);
@@ -121,43 +78,101 @@ void testDeviceReadyFrameRecoveryAndSurfaceChange() {
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts);
     PrKit* kit = prKitCreate(ui, &theme);
 
-    HeadlessHost host;
+    TestEnv env;
+    nexus::NexusStudioHostGpu gpu{};
     PrTextureCacheDesc cacheDesc = prTextureCacheDescDefault(nullptr);
-    host.textures = prTextureCacheCreate(&cacheDesc);
-    CHECK(host.textures != nullptr);
-    prKitSetTextures(kit, host.textures);
+    gpu.textures = prTextureCacheCreate(&cacheDesc);
+    CHECK(gpu.textures != nullptr);
+    prKitSetTextures(kit, gpu.textures);
 
-    // 1. Device ready on memory GPU backend
-    host.openDevice();
-    CHECK(host.readyFired);
+    nexus::NexusStudioHostGpuHooks hooks{};
+    hooks.ctx = &env;
+    hooks.rendererBackend = PrDrawRendererBackend_Cpu;
+    hooks.createDevice = [](void* ctx) -> PrGpuDevice* {
+        auto* e = static_cast<TestEnv*>(ctx);
+        PrGpuDeviceOptions opts = prGpuDeviceOptionsDefault();
+        opts.ready = [](void* rctx, PrGpuDevice*) { static_cast<TestEnv*>(rctx)->readyFired = true; };
+        opts.readyContext = e;
+        return prGpuMemoryCreate(&opts);
+    };
+    hooks.isLost = [](void* ctx, const PrGpuDevice* dev) -> bool {
+        return static_cast<TestEnv*>(ctx)->injectLost || prGpuDeviceIsLost(dev);
+    };
+    hooks.onCloseGpu = [](void* ctx) { ++static_cast<TestEnv*>(ctx)->closeCallbacks; };
 
-    // 2. First frame
+    const auto applySurface = [](void* ctx, PrSurface s) -> PrStatus {
+        auto* e = static_cast<TestEnv*>(ctx);
+        ++e->applySurfaceCalls;
+        e->appliedHandle = s.handle;
+        return e->applySurfaceStatus;
+    };
+
+    // 1. Device creation & ready on memory GPU backend via studio_host.cpp
+    CHECK(nexus::nexusStudioHostEnsureGpu(&gpu, &hooks) == nexus::NexusStudioHostGpuStep::Ready);
+    CHECK(env.readyFired);
+    CHECK(gpu.device != nullptr);
+    CHECK(gpu.renderer != nullptr);
+    CHECK(gpu.deviceCreates == 1);
+    CHECK(gpu.deviceDestroys == 0);
+
+    // 2. First frame + surface tracking
     int surfaceA = 1;
-    CHECK(host.followSurface(PrSurface{PrSurfaceKind_Wayland, &surfaceA}));
-    CHECK(host.presenterCreates == 1);
-    runFrame(ui, kit, host.textures, 1000.0);
+    CHECK(nexus::nexusStudioHostFollowSurface(&gpu, PrSurface{PrSurfaceKind_Wayland, &surfaceA}, applySurface, &env)
+        == nexus::NexusStudioHostSurfaceStep::Ready);
+    CHECK(gpu.surfaceUpdates == 1);
+    CHECK(env.appliedHandle == &surfaceA);
+    runFrame(ui, kit, gpu.textures, 1000.0);
+    gpu.presentedOnce = true;
 
-    // 3. Lost-device recovery: tear down GPU objects, recreate device/renderer, run another frame
-    host.readyFired = false;
-    host.closeDevice();
-    host.openDevice();
-    CHECK(host.readyFired);
-    CHECK(host.followSurface(PrSurface{PrSurfaceKind_Wayland, &surfaceA}));
-    CHECK(host.presenterCreates == 2);
-    runFrame(ui, kit, host.textures, 1000.016);
+    // 3. Lost-device recovery via studio_host.cpp: destroys old device/renderer and creates fresh ones
+    env.readyFired = false;
+    env.injectLost = true;
+    // On the recovery step, once closeGpu runs, the new device is healthy:
+    hooks.createDevice = [](void* ctx) -> PrGpuDevice* {
+        auto* e = static_cast<TestEnv*>(ctx);
+        e->injectLost = false;
+        PrGpuDeviceOptions opts = prGpuDeviceOptionsDefault();
+        opts.ready = [](void* rctx, PrGpuDevice*) { static_cast<TestEnv*>(rctx)->readyFired = true; };
+        opts.readyContext = e;
+        return prGpuMemoryCreate(&opts);
+    };
+    CHECK(nexus::nexusStudioHostEnsureGpu(&gpu, &hooks) == nexus::NexusStudioHostGpuStep::Ready);
+    CHECK(env.readyFired);
+    CHECK(env.closeCallbacks == 1);
+    CHECK(gpu.deviceDestroys == 1);
+    CHECK(gpu.deviceCreates == 2);
+    CHECK(gpu.device != nullptr);
+    CHECK(gpu.renderer != nullptr);
+    runFrame(ui, kit, gpu.textures, 1000.016);
 
-    // 4. Surface change: pause (null surface) skips frame; same surface keeps presenter; new surface recreates
-    CHECK(!host.followSurface(PrSurface{PrSurfaceKind_AndroidWindow, nullptr}));
-    CHECK(host.presenterCreates == 2);
-    CHECK(host.followSurface(PrSurface{PrSurfaceKind_Wayland, &surfaceA}));
-    CHECK(host.presenterCreates == 2);
+    // 4. Surface change: null surface skips; same surface is a no-op update; new surface updates presenter;
+    //    InvalidState from presenter skips frame cleanly.
+    CHECK(nexus::nexusStudioHostFollowSurface(&gpu, PrSurface{PrSurfaceKind_AndroidWindow, nullptr}, applySurface, &env)
+        == nexus::NexusStudioHostSurfaceStep::Skip);
+    CHECK(nexus::nexusStudioHostFollowSurface(&gpu, PrSurface{PrSurfaceKind_Wayland, &surfaceA}, applySurface, &env)
+        == nexus::NexusStudioHostSurfaceStep::Ready);
+    const int updatesAfterA = gpu.surfaceUpdates;
+    CHECK(nexus::nexusStudioHostFollowSurface(&gpu, PrSurface{PrSurfaceKind_Wayland, &surfaceA}, applySurface, &env)
+        == nexus::NexusStudioHostSurfaceStep::Ready);
+    CHECK(gpu.surfaceUpdates == updatesAfterA);
     int surfaceB = 2;
-    CHECK(host.followSurface(PrSurface{PrSurfaceKind_AndroidWindow, &surfaceB}));
-    CHECK(host.presenterCreates == 3);
-    runFrame(ui, kit, host.textures, 1000.033);
+    CHECK(nexus::nexusStudioHostFollowSurface(&gpu, PrSurface{PrSurfaceKind_AndroidWindow, &surfaceB}, applySurface, &env)
+        == nexus::NexusStudioHostSurfaceStep::Ready);
+    CHECK(gpu.surfaceUpdates == updatesAfterA + 1);
+    CHECK(env.appliedHandle == &surfaceB);
 
-    host.closeDevice();
-    prTextureCacheDestroy(host.textures);
+    env.applySurfaceStatus = PrStatus_InvalidState;
+    CHECK(nexus::nexusStudioHostFollowSurface(&gpu, PrSurface{PrSurfaceKind_AndroidWindow, &surfaceB}, applySurface, &env)
+        == nexus::NexusStudioHostSurfaceStep::Skip);
+
+    // 5. Device lost before ever presenting fails cleanly instead of looping
+    gpu.presentedOnce = false;
+    env.injectLost = true;
+    CHECK(nexus::nexusStudioHostEnsureGpu(&gpu, &hooks) == nexus::NexusStudioHostGpuStep::Failed);
+
+    nexus::nexusStudioHostCloseGpu(&gpu, &hooks);
+    CHECK(gpu.device == nullptr && gpu.renderer == nullptr);
+    prTextureCacheDestroy(gpu.textures);
     prKitDestroy(kit);
     nexus::destroyUi(ui);
     prLayoutTreeDestroy(tree);
@@ -168,7 +183,7 @@ void testDeviceReadyFrameRecoveryAndSurfaceChange() {
 } // namespace
 
 int main() {
-    testDeviceReadyFrameRecoveryAndSurfaceChange();
+    testRealStudioHostLifecycle();
     if (gFailures != 0) {
         std::fprintf(stderr, "test_studio_host: %d failure(s)\n", gFailures);
         return 1;

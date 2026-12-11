@@ -1,14 +1,87 @@
 // nexus's own window host implementation on upstream Prax primitives (V2-PORT-PLAN.md, Slice N1b).
 //
-// Under the fork pin (!NEXUS_PRAX_IS_UPSTREAM), studio_host.h is a header-only pass-through to Prax's PrStudioApp /
-// PrStudioWindow, so this translation unit is intentionally empty. Under the main (upstream) pin
-// (NEXUS_PRAX_IS_UPSTREAM), it implements NexusStudioApp and NexusStudioWindow over PrApp, PrGpuDevice,
-// PrDrawRenderer, PrDrawDisplay, PrDrawPresenter, PrUi, PrKit, and prKitWindow, including:
-//   - async GPU device creation and lost-device recovery (matching Prax's studio_gallery reference main),
-//   - Wayland surfaces using PrGpuSwapChainSync_Latest (fork commit c396c417),
-//   - presenter surface tracking across Android pause/resume via praxPresenterFollowWindow (fork commit 8dbacfad).
+// The GPU device/recovery and surface-tracking helpers (nexusStudioHostEnsureGpu, nexusStudioHostCloseGpu,
+// nexusStudioHostFollowSurface) compile on both pins so test_studio_host.cpp drives the real production code on the
+// memory GPU backend. The full PrApp/PrDrawPresenter host compiles under NEXUS_PRAX_IS_UPSTREAM (the fork pin uses
+// studio_host.h's pass-through to Prax's PrStudioApp/PrStudioWindow).
 
 #include "studio_host/studio_host.h"
+
+namespace nexus {
+
+void nexusStudioHostCloseGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks) {
+    if (gpu == nullptr)
+        return;
+    if (hooks != nullptr && hooks->onCloseGpu != nullptr)
+        hooks->onCloseGpu(hooks->ctx);
+    if (gpu->textures != nullptr)
+        prTextureCacheSetDevice(gpu->textures, nullptr);
+    prDrawRendererDestroy(gpu->renderer);
+    gpu->renderer = nullptr;
+    if (gpu->device != nullptr) {
+        prGpuDeviceDestroy(gpu->device);
+        gpu->device = nullptr;
+        ++gpu->deviceDestroys;
+    }
+    gpu->lastSurfaceHandle = nullptr;
+}
+
+NexusStudioHostGpuStep nexusStudioHostEnsureGpu(NexusStudioHostGpu* gpu, const NexusStudioHostGpuHooks* hooks) {
+    if (gpu == nullptr || hooks == nullptr || hooks->createDevice == nullptr)
+        return NexusStudioHostGpuStep::Failed;
+
+    const auto deviceLost = [&](const PrGpuDevice* dev) -> bool {
+        if (hooks->isLost != nullptr)
+            return hooks->isLost(hooks->ctx, dev);
+        return prGpuDeviceIsLost(dev);
+    };
+
+    if (gpu->device != nullptr && prGpuDeviceIsReady(gpu->device) && deviceLost(gpu->device)) {
+        if (!gpu->presentedOnce)
+            return NexusStudioHostGpuStep::Failed;
+        nexusStudioHostCloseGpu(gpu, hooks);
+    }
+
+    if (gpu->device == nullptr) {
+        gpu->device = hooks->createDevice(hooks->ctx);
+        if (gpu->device == nullptr)
+            return NexusStudioHostGpuStep::Failed;
+        ++gpu->deviceCreates;
+    }
+
+    if (!prGpuDeviceIsReady(gpu->device) || deviceLost(gpu->device))
+        return NexusStudioHostGpuStep::Pending;
+
+    if (gpu->renderer == nullptr) {
+        const PrStatus st = prDrawRendererCreate(hooks->rendererBackend, gpu->device, nullptr, &gpu->renderer);
+        if (st != PrStatus_Ok)
+            return NexusStudioHostGpuStep::Failed;
+        if (gpu->textures != nullptr)
+            prTextureCacheSetDevice(gpu->textures, gpu->device);
+    }
+
+    return NexusStudioHostGpuStep::Ready;
+}
+
+NexusStudioHostSurfaceStep nexusStudioHostFollowSurface(NexusStudioHostGpu* gpu, PrSurface surface,
+    PrStatus (*applySurface)(void* ctx, PrSurface surface), void* ctx) {
+    if (gpu == nullptr || surface.handle == nullptr)
+        return NexusStudioHostSurfaceStep::Skip;
+    if (applySurface != nullptr) {
+        const PrStatus st = applySurface(ctx, surface);
+        if (st == PrStatus_InvalidState)
+            return NexusStudioHostSurfaceStep::Skip;
+        if (st != PrStatus_Ok)
+            return NexusStudioHostSurfaceStep::Failed;
+    }
+    if (gpu->lastSurfaceHandle != surface.handle) {
+        gpu->lastSurfaceHandle = surface.handle;
+        ++gpu->surfaceUpdates;
+    }
+    return NexusStudioHostSurfaceStep::Ready;
+}
+
+} // namespace nexus
 
 #if NEXUS_PRAX_IS_UPSTREAM
 
@@ -20,8 +93,6 @@
 #include "pr/app_select.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
-#include "pr/draw_renderer.h"
-#include "pr/draw_select.h"
 #include "pr/geom.h"
 #include "pr/gpu_select.h"
 #include "pr/kit_window.h"
@@ -29,7 +100,6 @@
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text_select.h"
-#include "pr/texture_cache.h"
 #include "pr/time.h"
 
 namespace nexus {
@@ -58,11 +128,8 @@ struct NexusStudioApp {
     NexusStudioAppDesc desc{};
     PrApp* app = nullptr;
     PrTaskPool* pool = nullptr;
-    PrTextureCache* textures = nullptr;
-    PrGpuDevice* device = nullptr;
-    PrDrawRenderer* renderer = nullptr;
+    NexusStudioHostGpu gpu{};
     PrDrawDisplay* display = nullptr;
-    bool presentedOnce = false;
     PrStatus status = PrStatus_Ok;
     std::vector<std::unique_ptr<NexusStudioWindow>> windows;
 };
@@ -82,56 +149,45 @@ void reportDrawStatus(NexusStudioWindow* w, PrStatus status) {
     }
 }
 
-void closeGpu(NexusStudioApp* studio) {
-    for (auto& w : studio->windows) {
-        prDrawPresenterDestroy(w->presenter);
-        w->presenter = nullptr;
-    }
-    if (studio->textures != nullptr)
-        prTextureCacheSetDevice(studio->textures, nullptr);
-    prDrawDisplayDestroy(studio->display);
-    studio->display = nullptr;
-    prDrawRendererDestroy(studio->renderer);
-    studio->renderer = nullptr;
-    prGpuDeviceDestroy(studio->device);
-    studio->device = nullptr;
+NexusStudioHostGpuHooks makeGpuHooks(NexusStudioApp* studio) {
+    NexusStudioHostGpuHooks hooks{};
+    hooks.ctx = studio;
+    hooks.rendererBackend = PrDrawRendererBackend_Default;
+    hooks.createDevice = [](void* ctx) -> PrGpuDevice* {
+        auto* s = static_cast<NexusStudioApp*>(ctx);
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = s->pool;
+        options.ready = [](void* readyCtx, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(readyCtx)); };
+        options.readyContext = s->app;
+        return prGpuDeviceCreate(PrGpuBackend_Default, &options);
+    };
+    hooks.onCloseGpu = [](void* ctx) {
+        auto* s = static_cast<NexusStudioApp*>(ctx);
+        for (auto& w : s->windows) {
+            prDrawPresenterDestroy(w->presenter);
+            w->presenter = nullptr;
+        }
+        prDrawDisplayDestroy(s->display);
+        s->display = nullptr;
+    };
+    return hooks;
 }
 
 bool ensureGpuAndPresenter(NexusStudioWindow* w) {
     NexusStudioApp* studio = w->studio;
-    if (studio->device != nullptr && prGpuDeviceIsReady(studio->device) && prGpuDeviceIsLost(studio->device)) {
-        if (!studio->presentedOnce) {
-            studio->status = PrStatus_NotSupported;
-            prAppExit(studio->app, 1);
-            return false;
-        }
-        closeGpu(studio);
-    }
-    if (studio->device == nullptr) {
-        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
-        options.pool = studio->pool;
-        options.ready = [](void* context, PrGpuDevice*) { prAppWake(static_cast<PrApp*>(context)); };
-        options.readyContext = studio->app;
-        studio->device = prGpuDeviceCreate(PrGpuBackend_Default, &options);
-        if (studio->device == nullptr) {
-            studio->status = PrStatus_NotSupported;
-            prAppExit(studio->app, 1);
-            return false;
-        }
-    }
-    if (!prGpuDeviceIsReady(studio->device) || prGpuDeviceIsLost(studio->device))
+    const NexusStudioHostGpuHooks hooks = makeGpuHooks(studio);
+    const NexusStudioHostGpuStep step = nexusStudioHostEnsureGpu(&studio->gpu, &hooks);
+    if (step == NexusStudioHostGpuStep::Failed) {
+        studio->status = PrStatus_NotSupported;
+        prAppExit(studio->app, 1);
         return false;
-    if (studio->renderer == nullptr) {
-        const PrStatus st = prDrawRendererCreate(PrDrawRendererBackend_Default, studio->device, nullptr, &studio->renderer);
-        if (st != PrStatus_Ok) {
-            studio->status = st;
-            prAppExit(studio->app, 1);
-            return false;
-        }
-        studio->display = prDrawDisplayCreate(studio->device);
-        if (studio->textures != nullptr)
-            prTextureCacheSetDevice(studio->textures, studio->device);
     }
+    if (step == NexusStudioHostGpuStep::Pending)
+        return false;
+
+    if (studio->display == nullptr)
+        studio->display = prDrawDisplayCreate(studio->gpu.device);
+
     if (w->presenter == nullptr) {
         const PrSurface surface = prAppWindowSurface(w->window);
         if (surface.handle == nullptr)
@@ -142,7 +198,7 @@ bool ensureGpuAndPresenter(NexusStudioWindow* w) {
         if (surface.kind == PrSurfaceKind_Wayland)
             swapChain.sync = PrGpuSwapChainSync_Latest;
         PrDrawPresenterDesc desc{
-            .renderer = studio->renderer,
+            .renderer = studio->gpu.renderer,
             .display = studio->display,
             .surface = surface,
             .swapChain = swapChain,
@@ -187,8 +243,10 @@ void destroyWindowResources(NexusStudioWindow* w, PrStatus reason) {
     w->kit = nullptr;
     prUiDestroy(w->ui);
     w->ui = nullptr;
-    prAppWindowDestroy(w->window);
-    w->window = nullptr;
+    if (w->window != nullptr) {
+        prAppWindowDestroy(w->window);
+        w->window = nullptr;
+    }
     prDrawListRelease(w->list);
     w->list = nullptr;
     prLayoutCompositorDestroy(w->compositor);
@@ -201,8 +259,13 @@ void destroyWindowResources(NexusStudioWindow* w, PrStatus reason) {
 
 bool onWindowOpen(void* context, PrAppWindow* window, const PrAppFrame*) {
     auto* w = static_cast<NexusStudioWindow*>(context);
-    if (w->desc.open != nullptr && !w->desc.open(w->desc.context, w))
+    if (w->desc.open != nullptr && !w->desc.open(w->desc.context, w)) {
+        // Prax destroys `window` when `open` returns false: clear `w->window` before releasing our kit/ui/tree
+        // so destroyWindowResources does not double-destroy `window`, and do not fire `close` for an unopened window.
+        w->window = nullptr;
+        destroyWindowResources(w, PrStatus_Cancelled);
         return false;
+    }
     w->opened = true;
     prAppWindowRequestFrame(window);
     return true;
@@ -221,11 +284,14 @@ PrAppOutput onWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* 
         return PrAppOutput{.settling = true};
 
     // Follow the window's surface across pause/resume (Android gives a new ANativeWindow on resume, fork 8dbacfad).
-    const PrStatus surfaceStatus = praxPresenterFollowWindow(w->presenter, window);
-    if (surfaceStatus == PrStatus_InvalidState)
+    const NexusStudioHostSurfaceStep surfaceStep = nexusStudioHostFollowSurface(
+        &studio->gpu, prAppWindowSurface(window),
+        [](void* ctx, PrSurface s) { return prDrawPresenterSetSurface(static_cast<PrDrawPresenter*>(ctx), s); },
+        w->presenter);
+    if (surfaceStep == NexusStudioHostSurfaceStep::Skip)
         return PrAppOutput{.settling = true};
-    if (surfaceStatus != PrStatus_Ok) {
-        reportDrawStatus(w, surfaceStatus);
+    if (surfaceStep == NexusStudioHostSurfaceStep::Failed) {
+        reportDrawStatus(w, PrStatus_InvalidState);
         return PrAppOutput{.settling = true};
     }
 
@@ -233,8 +299,8 @@ PrAppOutput onWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* 
     prDrawPresenterWait(w->presenter);
     const double tWait1 = prTimeMonotonicMilliseconds();
 
-    if (studio->textures != nullptr)
-        prTextureCacheSetTime(studio->textures, f->time);
+    if (studio->gpu.textures != nullptr)
+        prTextureCacheSetTime(studio->gpu.textures, f->time);
 
     if (w->desc.palette != nullptr) {
         PrKitPalette pal = prKitPaletteStudio(prKitThemeVariantFromColorScheme(f->preferences.colorScheme));
@@ -279,14 +345,14 @@ PrAppOutput onWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* 
     const double tRender1 = prTimeMonotonicMilliseconds();
 
     if (presentStatus == PrStatus_Ok) {
-        studio->presentedOnce = true;
+        studio->gpu.presentedOnce = true;
         reportDrawStatus(w, PrStatus_Ok);
     } else {
         reportDrawStatus(w, presentStatus);
     }
 
-    if (studio->textures != nullptr)
-        prTextureCacheTrim(studio->textures);
+    if (studio->gpu.textures != nullptr)
+        prTextureCacheTrim(studio->gpu.textures);
 
     w->lastFrameEndMs = tRender1;
     if (w->desc.trace != nullptr) {
@@ -305,8 +371,8 @@ PrAppOutput onWindowFrame(void* context, PrAppWindow* window, const PrAppFrame* 
     }
 
     PrAppOutput output = prUiOutput(w->ui);
-    if (studio->textures != nullptr) {
-        const double next = prTextureCacheNextFrame(studio->textures);
+    if (studio->gpu.textures != nullptr) {
+        const double next = prTextureCacheNextFrame(studio->gpu.textures);
         if (next != 0.0 && (output.frameTime == 0.0 || next < output.frameTime))
             output.frameTime = next;
     }
@@ -348,7 +414,7 @@ bool onAppStart(void* context, PrApp* app) {
     texturesDesc.tasks = studio->pool;
     texturesDesc.arrived = [](void* ctx) { prAppWake(static_cast<PrApp*>(ctx)); };
     texturesDesc.arrivedContext = app;
-    studio->textures = prTextureCacheCreate(&texturesDesc);
+    studio->gpu.textures = prTextureCacheCreate(&texturesDesc);
 
     if (studio->desc.start != nullptr && !studio->desc.start(studio->desc.context, studio)) {
         if (studio->status == PrStatus_Ok)
@@ -386,10 +452,11 @@ void onAppShutdown(void* context, PrApp*) {
         studio->desc.shutdown(studio->desc.context, studio);
     for (auto& w : studio->windows)
         destroyWindowResources(w.get(), PrStatus_Ok);
-    closeGpu(studio);
+    const NexusStudioHostGpuHooks hooks = makeGpuHooks(studio);
+    nexusStudioHostCloseGpu(&studio->gpu, &hooks);
     studio->windows.clear();
-    prTextureCacheDestroy(studio->textures);
-    studio->textures = nullptr;
+    prTextureCacheDestroy(studio->gpu.textures);
+    studio->gpu.textures = nullptr;
     prTaskPoolDestroy(studio->pool);
     studio->pool = nullptr;
 }
@@ -397,7 +464,7 @@ void onAppShutdown(void* context, PrApp*) {
 } // namespace
 
 PrApp* nexusStudioAppApp(NexusStudioApp* app) { return app != nullptr ? app->app : nullptr; }
-PrGpuDevice* nexusStudioAppDevice(NexusStudioApp* app) { return app != nullptr ? app->device : nullptr; }
+PrGpuDevice* nexusStudioAppDevice(NexusStudioApp* app) { return app != nullptr ? app->gpu.device : nullptr; }
 
 PrStatus nexusStudioAppRun(const NexusStudioAppDesc* desc) {
     if (desc == nullptr)
@@ -442,8 +509,8 @@ PrStatus nexusStudioWindowCreate(NexusStudioApp* app, const NexusStudioWindowDes
 
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, app->desc.fonts);
     w->kit = prKitCreate(w->ui, &theme);
-    if (app->textures != nullptr)
-        prKitSetTextures(w->kit, app->textures);
+    if (app->gpu.textures != nullptr)
+        prKitSetTextures(w->kit, app->gpu.textures);
 
     PrAppWindowDesc winDesc{
         .title = cstrView(desc->title),
