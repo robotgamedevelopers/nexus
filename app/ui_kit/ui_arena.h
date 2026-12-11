@@ -134,6 +134,10 @@ public:
 
     void clear() noexcept;
 
+    // Synthesize a minimal, valid error-panel tree when a view fails at startup before any good
+    // tree exists (game.md H7: never leave a blank panel with no visible error).
+    void build_error_fallback(std::string_view surface_id, std::string_view title, std::string_view message);
+
     [[nodiscard]] bool decode_from(const uint8_t* data, size_t len, std::string& out_error);
     [[nodiscard]] bool decode_from(const std::vector<uint8_t>& bytes, std::string& out_error) {
         return decode_from(bytes.data(), bytes.size(), out_error);

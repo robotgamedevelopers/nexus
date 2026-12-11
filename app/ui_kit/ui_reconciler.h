@@ -210,6 +210,8 @@ public:
     [[nodiscard]] size_t staging_bytes_capacity() const noexcept { return staging_bytes_.capacity(); }
 
 private:
+    void ensure_error_fallback_rendered(float viewport_height_px = 720.0f);
+
     std::string panel_id_;
     std::string module_name_;
     std::string fn_name_;

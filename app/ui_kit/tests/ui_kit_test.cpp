@@ -533,6 +533,46 @@ def view(ctx):
     std::printf("[PASS] test_seed_defaults_json_unescape_and_handover\n");
 }
 
+
+void test_h7_broken_view_at_start_renders_error_panel_not_blank() {
+    UiTestHarness h(NEXUS_UI_KIT_PRELUDE_DIR);
+
+    // 1. Broken syntax at startup: mount fails with compile error, yet panel is NOT blank.
+    const std::string broken_star = R"STAR(
+load("ui.star", "ui")
+def view(ctx):
+    return ui.surface(id = "broken", root = ui.text("x",
+)STAR";
+    CHECK(!h.reload_modules({ModuleSource{"broken.star", broken_star}}));
+    CHECK(!h.mount_panel("broken", "broken.star", "view"));
+    const UiPanelRuntime* rt = h.panel("broken");
+    CHECK(rt != nullptr);
+    CHECK(!rt->has_last_good());
+    CHECK(rt->banner().active);
+    CHECK(!rt->banner().last_good_preserved);
+    CHECK(rt->last_good().valid());
+    CHECK(rt->last_good().nodes().size() >= 2u);
+    const auto err_node = h.find_by_key("broken", "__nexus_error_text");
+    CHECK(err_node != nullptr);
+    CHECK(err_node->label.find("View error (") != std::string::npos);
+
+    // 2. Subsequent valid reload replaces the fallback error panel cleanly.
+    const std::string good_star = R"STAR(
+load("ui.star", "ui")
+def view(ctx):
+    return ui.surface(
+        id = "broken",
+        root = ui.column([ui.text("recovered", key = "ok")]),
+    )
+)STAR";
+    CHECK(h.reload_modules({ModuleSource{"broken.star", good_star}}));
+    CHECK(rt->has_last_good());
+    CHECK(!rt->banner().active);
+    CHECK(h.find_by_key("broken", "__nexus_error_text") == nullptr);
+    CHECK(h.find_by_key("broken", "ok") != nullptr);
+    std::printf("[PASS] test_h7_broken_view_at_start_renders_error_panel_not_blank\n");
+}
+
 int main() {
     test_all_32_widgets_and_responsive_viewport();
     test_watches_filtering_and_zero_unwatched_evals();
@@ -541,6 +581,7 @@ int main() {
     test_keyed_reconciliation_virtualized_and_l6_handover();
     test_per_panel_fault_isolation_and_locked_policy();
     test_seed_defaults_json_unescape_and_handover();
+    test_h7_broken_view_at_start_renders_error_panel_not_blank();
     std::printf("ALL APP/UI_KIT TESTS PASSED\n");
     return 0;
 }
