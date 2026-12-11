@@ -76,3 +76,11 @@
           ~ ('' if volumes_read | bool else (' | aws volumes not read: ' ~ ((health_volumes.stderr | default('') | trim) if health_volumes.rc is defined
                else 'no AWS_ACCESS_KEY_ID in the environment') ~ '; run: nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping'))
           ] }}"
+
+    # The run's per-host summary for the fleet page, on the dash host (roles/health/tasks/summary.yml). Untagged, so a
+    # run limited by --tags (housekeeping) never writes a partial one; summary.yml writes only for a run with both
+    # variables set and no --limit.
+    - name: the health summary for the fleet page (nova_health_summary_host, nova_health_summary_path)
+      ansible.builtin.include_role:
+        name: health
+        tasks_from: summary

@@ -341,6 +341,7 @@
     # ---- WSL2 / Windows unattended reliability (WSL machines only; windows-runners fixes any gap) ----
     - name: the Windows side's unattended reliability (keepalive, SYSTEM watchdog, sleep/crash, Tailscale unattended, Windows OpenSSH)
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv:
           - bash
           - -c

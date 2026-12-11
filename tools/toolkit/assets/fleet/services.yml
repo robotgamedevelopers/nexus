@@ -342,6 +342,7 @@
     # gets, and the play fails if it is not found.
     - name: where a bare program of a record is (darwin)
       ansible.builtin.command:
+        expand_argument_vars: false   # a $ in argv is the program's own, never the module's environment
         argv: [sh, -c, 'command -v "$1"', sh, "{{ item.argv[0] }}"]
       environment:
         PATH: "{{ ({'PATH': nova_service_path} | combine(item.env)).PATH }}"

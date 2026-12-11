@@ -25,7 +25,7 @@ The [shared guide](../../docs/README.md) covers choosing tools and trying them t
 This installs the command on your control node; the `install` play deploys tools to the inventory machines.
 On Windows, run it under WSL2: ansible-core has no native Windows controller.
 
-The control machine needs ansible-core 2.15 or later on PATH. On macOS `brew install ansible`; on Linux a venv (Debian and Ubuntu ship python3 without it, so there the
+The control machine needs ansible-core 2.16 or later on PATH (the plays turn off `ansible.builtin.command`'s expansion of environment variables in argv, `expand_argument_vars`, new in 2.16). On macOS `brew install ansible`; on Linux a venv (Debian and Ubuntu ship python3 without it, so there the
 line starts `sudo apt-get update -qq && sudo apt-get install -y python3-venv && `; `nova-fleet check` prints the line for this machine, and says so when
 python3 has no venv module):
 
@@ -279,7 +279,7 @@ Its inputs are `rules` (the rules file's text; empty reads the caller's configur
 | `sshd` | sshd's key exchange post-quantum only (ML-KEM and sntrup761 hybrids) and 256-bit ciphers, each machine checked on a fresh connection from the control node and rolled back if it fails (all machines but the control node unless named) | nothing |
 | `windows-runners` | a WSL machine held running from boot with its `SYSTEM` self-heal watchdog, unattended Windows settings, out-of-band Windows OpenSSH, and any Windows-side GitHub Actions runners | the record's `windows_runners` and `windows_admin_runners`; `gh` on the control node logged in with admin on each repository or organization; each admin runner's password in the machine's seat |
 | `trial-users` | one unprivileged trial user per nova-reserve slot on each Linux bench `trial_users_hosts` names (`trial1`..`trialN`, a scratch, input and output directory each, hard limits), root's `nova-sandbox` from the release, `nova-trial-reset` and the pinned opencode (`/opt/nova/trial/bin/opencode`, the trial's harness), and a sudoers rule that lets the login run that `nova-sandbox` as them, only with `--system-roots minimal --net-deny`, and `nova-trial-reset` as root (bench group; `-l` required) | `trial_users_hosts`, `nova_tools_version`, `nova_reserve_slots`, `trial_users_logins` |
-| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
+| `ai-users-macos` | each AI its own hidden, password-less, non-admin user on every Mac (`stella`, `johnny`, `emma`, `alex`, `aurora`, uid = gid 451..455, a private group each, all in `nexus-ai` (gid 450) with the login), home `/Users/<name>` its own `0700`, the login's home no looser than `0750`; ssh as itself with its own key only, agent forwarding to fleet machines only and sshd forwarding an agent for the AIs only; the Nexus server's launch-as-user sudo rule (`/etc/sudoers.d/nexus-ai`, the person runs one fixed command as each AI, never as root) and its runtime root; on the control node each AI's seat keys copied into its own `~/.config/nova-secrets` (every machine whose row is darwin) | `nova_ai_logins` (ai-logins' vars file) |
 | `tailscale` | each machine on the tailnet, its address the MagicDNS name, its firewall closed to all but the tailnet | `TAILSCALE_AUTHKEY` in the environment for a machine not on the tailnet (`up` mints it) |
 
 ```
@@ -554,8 +554,12 @@ removed once the service it names is gone. A service still installed fails the r
 service and the svc.sh uninstall to run; a failed removal ends that machine's retires, and says so.
 Before a runner is stopped or restarted onto a changed
 unit, the job it is running ends and no new one is handed to it (`tasks/wait-idle.yml`). A listener takes the next
-job within a second of finishing one, so the host alone cannot say a runner is idle. A registered runner's custom
-labels are first taken off on GitHub, so no job naming one is dispatched to it, and kept in `<dir>/.nova-labels-off`.
+job within a second of finishing one, so the host alone cannot say a runner is idle. The runner is found on GitHub by
+the play's name for it under the record's scope (never by what its directory's `.runner` says: a job writes there), and
+its custom labels are first taken off, so no job naming one is dispatched to it, and kept in root's
+`<github_runner_state_dir>/labels-off/<name>` (`/var/lib/nova-fleet/runner`, on macOS `/var/db/nova-runner`; 0700).
+A record stray's url, read from its `.runner`, is used only when it is exactly `https://github.com/<owner>[/<repo>]`
+under an owner the record names, and its name only when it is one of this machine's runner names.
 Then GitHub is asked until it shows the runner `busy=false`, and the host until no `Runner.Worker` from its `bin` runs,
 each polled every `github_runner_idle_delay` (15) seconds `github_runner_idle_retries` (240) times. Still busy then, the
 run fails and the runner keeps running. Once the runner runs again its labels are put back (`tasks/idle-restore.yml`);
@@ -629,17 +633,17 @@ Mac or Windows runner is not this one:
 | Host type | What wraps a job | Where it can write |
 |---|---|---|
 | Linux runner (amd-1, amd-2, amd-3, hetzner1, hetzner2, hulk, intel, vision, and captain's WSL2 Linux runners) | the runner's systemd unit: `ProtectSystem=strict`, `BindPaths=` of private `_work/_tmp` and `_work/_var-tmp` over `/tmp` and `/var/tmp`, `ReadWritePaths=` | its own runner directory (with `_work/_temp` as `TMPDIR`), the caches and tool homes listed above; nothing else |
-| mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory) |
+| mini-m5, macbook, studio (macOS) | none: a LaunchDaemon dropped to the runner login, `sandbox-exec` is not in its `ProgramArguments`; only a command run through `nova-sandbox` has a wall (Seatbelt, writes only the `--write` dirs) | the runner login's whole home and the system's temp (`/var/folders`, which macOS cleans; `/tmp` there is on disk, not memory); with a runner login of its own nothing outside them, which the play proves ("The runner login") |
 | captain's Windows runners (WSL machine, Windows side) | none (Windows services run as the login; `windows-runners` play) | the login's whole profile and `C:\` as the login may |
 | a command run through `nova-sandbox` (any host) | Landlock and seccomp on Linux, Seatbelt on macOS | only its `--write` dirs; `TMPDIR` is `.nova-sandbox-tmp` under the first, and `/tmp` is not granted |
 
 A macOS daemon starts with `/opt/homebrew/bin` on its PATH, before the
 system's, so a job finds Homebrew's formulae and its `python3`.
 
-**The runner login.** The runners run as `github_runner_user`: on Linux `ghrunner`, a login of their own, so
-a CI job has no root and no way to get it; on WSL and macOS the login the play connects as (WSL's interop gives any
+**The runner login.** The runners run as `github_runner_user`: on Linux and macOS `ghrunner`, a login of their own,
+so a CI job has no root and no way to get it; on WSL the login the play connects as (WSL's interop gives any
 login root). `-e github_runner_user=<the fleet
-login>` keeps a Linux host's runners as the fleet login for a run (for every run, and every play that reads it, set `github_runner_user` in its `host_vars` file); another name on macOS fails the run. The play makes the login (home
+login>` keeps a host's runners as the fleet login for a run (for every run, and every play that reads it, set `github_runner_user` in its `host_vars` file). On Linux the play makes the login (home
 `/home/<login>`, `github_runner_home`, mode `0750`) with its password locked, in no group but its own and `kvm` (where
 the host has one), refuses an account of that name that is not a runner login already (a uid below 1000, or any other
 group; `-e github_runner_retire_stale_login=true` retires a hand-made one with a uid below 1000 that nothing uses: no
@@ -665,6 +669,60 @@ login in four runs, each `--check --diff` first: `install` (the shared tools and
 `sdk-toolchain` (the shared SDK, while `~/sdk` stays in use until it is whole), `runner-packages`, then `github-runners`
 once the record's `runner_env` names the runner login's paths.
 
+**The runner login on a Mac.** A hidden standard account (`roles/github-runner/files/macos-runner-login.sh`): a user
+and a private group of the same name and id, `github_runner_macos_uid` (440: below 500, so off the login window and out
+of System Settings as `IsHidden 1` keeps it; clear of the AI users' 450..455 and of the system's `_oahd`, 441), `Password
+*` and no `AuthenticationAuthority` (no login at the window, by ssh password or by `su`; no secure token, no keychain),
+home `/Users/<login>` its own at 0700, a member of `_developer` (`github_runner_macos_groups`, so Xcode's debugger and
+test runner attach to its own processes without a prompt; `DevToolsSecurity` is turned on) and of
+`com.apple.access_ssh` where Remote Login is limited to it, and of nothing else: a name or id another account or group
+holds, or a group it is in beyond those, fails the run before anything is written (`RUNNER-LOGIN-CLASH`). Its runners
+are the same LaunchDaemons, with `UserName` and `HOME` the runner login's, each runner's own `RUSTUP_HOME` and
+`CARGO_HOME` (as on Linux), and the default `PATH` starting with `/opt/nova/bin`; the runner directories, release
+cache and download are written as the login. sshd takes it only with a key of root's
+(`/etc/ssh/sshd_config.d/90-nova-runner-login.conf`: a `Match User` whose `AuthorizedKeysFile` is
+`/etc/ssh/nova-runner-login/%u.keys`, publickey only, no forwarding of any kind), and that file holds only the loopback
+key ("ssh localhost"), so a job that writes `~/.ssh/authorized_keys` opens nothing; `sshd -T` for the runner login and
+for the fleet login is read back (`RUNNER-LOGIN-SSHD`). pf refuses its ssh to every tailnet address (rules in
+`/etc/pf.anchors/nova-runner-login`, loaded into the anchor `github_runner_macos_pf_anchor`, under `com.apple/`, which
+macOS's own `/etc/pf.conf` evaluates, so that file is not edited; `RUNNER-LOGIN-PF` when the main rules lack the
+anchor), and tailscaled's socket, which dials for any process that opens it, is made root's and `admin`'s, 0660, so
+the fleet login keeps its CLI. One LaunchDaemon, `com.nova.runner-login-guard` (root's
+`/opt/nova/libexec/nova-runner-login-guard.sh`), does both at boot and at each start of tailscaled (it watches the
+socket's path), and every `github_runner_macos_guard_interval` (60) seconds: pf enabled (`pfctl -E`) with the rules
+loaded, the socket closed. tailscaled accepts on its new socket as soon as it makes it, so a connection opened in the
+moments before the guard closes it stays open. A daemon's output goes to the runner login's
+`/Library/Logs/nova-runner/<label>.log`, in root's directory (`github_runner_macos_log_dir`), never into the runner's
+directory, where a job could leave a link launchd would open. The run
+then proves, as the login: its ssh to this machine's tailnet address is refused while root's connects, and it cannot
+open tailscaled's socket (`RUNNER-LOGIN-NET`); `sudo -l -U <login>` says it is not allowed to run sudo; and
+`macos-runner-login-proof.sh` (as root, every check made as the login with `sudo -u`, nothing changed) finds it can
+read or enter none of the fleet login's home, `~/.ssh`, `~/.config`, `~/.config/nova-secrets` and `~/.nexus`, no other
+home under `/Users` (each tried as the login), and no data volume under `/Volumes` but those named in
+`github_runner_macos_volumes_open` (read from the mount point's owner, group and mode, so the login never opens an
+external volume) (`OPEN`); no writable volume is mounted with ownership ignored (`NOOWNERS`); its home is its own at 0700 (`HOMEMODE`);
+and it owns or may write nothing on the data volume outside its home and `github_runner_macos_scratch` (`WRITABLE`,
+by owner, others' write bit or a group it is in, and by `access(2)` as the login for any path with an ACL), and
+likewise on every writable volume under `/Volumes`; a volume root is judged by its ACL too, and each volume named in
+`github_runner_macos_volumes_open` has its tree scanned for a key, token or credential file the login can read
+(`SECRET`). Every TCP listener on the machine of another login is named (`LISTEN <login> <command> <address>`): a job
+can connect to anything on loopback, a wildcard or an address of the machine, so each must be proven to authenticate
+its clients and then named in `github_runner_macos_listen_ok` (`"<login> <command> <port>"`, globs, `_` for a space in a
+command; by default only sshd, `root launchd 22`), or closed. Any finding fails the run naming it
+(`RUNNER-LOGIN-REACHES`), as does a scan that did not finish (`RUNNER-LOGIN-SCAN`). On a Mac whose runners carry the
+`simulator` label (`github_runner_macos_simulator_label`), `macos-simulator-probe.sh` runs as the login from a
+system-domain launchd job, as its runners run: in a device set of its own it makes an iPhone device on the newest iOS
+runtime, boots it, runs a process in it, shuts it down and deletes it (`RUNNER-LOGIN-SIMULATOR <machine> <login>:
+SIM-RUNTIME ...; SIM-DEVICE ...; SIM-BOOTED; SIM-SPAWN ok; SIM-DONE`), and a failure fails the run before any runner
+moves (`RUNNER-LOGIN-SIMULATOR-FAILED`). Every check comes before any runner is made or moved. A runner moves as on
+Linux: its daemon file names the directory it runs from (`RUNNER-MOVE`), its job ends, its daemon is booted out, its
+registration comes with it (read by the old directory's owner, written by the login, each checked), the daemon file is
+written for the new directory and loaded, and only then is the old directory deleted; a failed move loads the old daemon
+file again (`RUNNER-MOVE-FAILED`). `install` makes `/opt/nova` (`bin` root's and wheel's, `sdk` the fleet login's) on
+a Mac too, and `sdk-toolchain` shares the SDK there. A Mac moves to the runner login in the same four runs as a Linux
+host, one machine at a time. One runner login serves every scope of a machine, on Linux and macOS alike: a job of one
+repository can read and change what another's jobs leave in that login's home (its caches, its runners' directories).
+
 **Case-folding scratch.** A test that needs a file system that takes `Probe` and `probe` for one name, as macOS and
 Windows do, runs on a Linux runner in `/srv/casefold/scratch` (`github_runner_casefold_dir`, a directory at least two
 levels below `/`; anything else fails the run with `CASEFOLD-DIR`). The play makes root's sparse ext4 image with the
@@ -678,11 +736,12 @@ the feature fails it, and the run fails with `CASEFOLD-MISSING` unless a directo
 `Probe` and `probe` to one entry. A host with no case-folding scratch sets `github_runner_casefold_dir: ''` in its
 `host_vars` file.
 
-**ssh localhost.** On a Mac, where the runners run as the fleet login, a job can reach its own machine over `ssh
-localhost` (nexus's link tests do). `github_runner_ssh_localhost` (default `true`) gives the login a key of its own,
+**ssh localhost.** On a Mac a job can reach its own machine over `ssh
+localhost` (nexus's link tests do). `github_runner_ssh_localhost` (default `true`) gives the runner login a key of its own,
 `~/.ssh/nova-localhost` (ed25519, made on the machine once, never leaving it), authorized in `~/.ssh/authorized_keys` from
 loopback only (`from="127.0.0.1,::1"`), so no other machine can use it and the fleet's refusal of machine-to-machine logins
-(ssh-names) holds; a `Host localhost 127.0.0.1 ::1` block first in `~/.ssh/config` (closed by `Match all`) offers that
+(ssh-names) holds (a runner login of its own: in root's `/etc/ssh/nova-runner-login/<login>.keys`, the only file sshd
+reads for it, and its home written as itself); a `Host localhost 127.0.0.1 ::1` block first in `~/.ssh/config` (closed by `Match all`) offers that
 key alone and checks the machine's own ed25519 host key from `~/.ssh/nova-localhost.known_hosts`. A run ends with a real
 `ssh localhost true` as the login (`SSH-LOCALHOST <machine> <login> ok`) and fails without it. `--tags ssh-localhost`
 runs it alone. Not on Linux, where a runner login of its own is refused by the machine's sshd.
@@ -743,8 +802,15 @@ events may use them.
 | `github_runner_env` | the service's environment, `{NAME: value}`, inherited by every job; default the machine record's `runner_env` (the inventory's `nova_runner_env`; `nova-config machine set <machine> --runner_env '<json-object>'`, cmd/nova-config/README.md), so every run for any url writes it. A `PATH` replaces the default (`nova_bin_dir` first, then the system's); a `TMPDIR` replaces `github_runner_tmpdir`. `-e github_runner_env` replaces the record's for one run; there a path under the login's home may be written `{{ ansible_facts['user_dir'] }}/...`, rendered per machine (the record holds literal values). [docs/examples/github-runners-env.yml](../../docs/examples/github-runners-env.yml) is a vars file with the url, scope, labels and an environment for Ubuntu runners, for `-e @github-runners-env.yml` (read from the directory you run in) |
 | `github_runner_tmpdir` | a Linux runner's `TMPDIR`, its own job temp: `<runner dir>/_work/_temp` (a record's `TMPDIR` is refused) |
 | `github_runner_sandbox` | Linux: the unit's write wall (default true); `github_runner_write_env_keys`, `github_runner_write_tools`, `github_runner_write_extra` name what it opens beyond the runner's own directory |
-| `github_runner_user` | the login the runners run as: `ghrunner` on Linux, a login of its own ("The runner login"); the play's login on WSL and macOS; on Linux the play's login keeps the old way |
-| `github_runner_home` | that login's home: the play's login's, or `/home/<login>` |
+| `github_runner_user` | the login the runners run as: `ghrunner` on Linux and macOS, a login of its own ("The runner login"); the play's login on WSL; the play's login keeps the old way |
+| `github_runner_home` | that login's home: the play's login's, or `/home/<login>` (Linux), `/Users/<login>` (macOS) |
+| `github_runner_macos_uid` | 440: a Mac's runner login's uid and its group's gid, 401..499 |
+| `github_runner_macos_groups` | `[_developer]`: the groups a Mac's runner login is in beyond its own |
+| `github_runner_macos_scratch` | the shared scratch places the scan of what a Mac's runner login can write leaves out: `/private/tmp`, `/private/var/tmp`, `/private/var/folders`, `/Users/Shared` |
+| `github_runner_macos_volumes_open` | `[]`: volumes under `/Volumes` a Mac's runner login may read (a `host_vars` list, each judged by hand) |
+| `github_runner_macos_tailscaled_socket`, `github_runner_macos_tailscaled_group` | `/var/run/tailscaled.socket`, `admin`: the socket made 0660 root's and that group's |
+| `github_runner_macos_pf_anchor` | `com.apple/900.nova-runner-login`: the pf anchor of the runner login's rules |
+| `github_runner_macos_simulator_label` | `simulator`: a Mac whose runners carry it runs the simulator probe as the runner login |
 | `github_runner_base_labels` | `[fleet]`: the labels every runner gets, Linux, macOS and the Windows side |
 | `github_runner_version`, `github_runner_sha256` | the pinned actions/runner release and its digests |
 | `github_runner_ci_limit_seconds` | 120: the per-commit job limit every runner enforces ("CI rules") |
@@ -2218,6 +2284,23 @@ admin's, by name. The whole fleet's housekeeping and cost in one place, changing
 nova-secrets exec --only NOVA_PG_PASSWORD,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- nova-fleet health -- --check --tags housekeeping
 ```
 
+The fleet page's health column (`nova-config dash --health <file>`): with `nova_health_summary_host` and
+`nova_health_summary_path` both set, a whole run (no `--tags` and no `--limit`, so a part of the fleet never replaces
+the fleet's summary; under `--check` too) ends by writing one summary, once, to that path on that machine, 0640, by a
+copy that renames a temp file into place. Nothing a machine printed is copied: each field is re-derived from what the
+run registered to the grammar the dash reads, printable ASCII only, so one machine's text cannot make another
+machine's line: `HEALTH <machine> DISK <machine> <part=n% ...>` (or `HEALTH <machine> ok` without a disk report),
+`HEALTH FAIL <machine>: <reason>; ...` (a reason the play does not write is `another reason (read the health run)`),
+`HEALTH FAIL <machine>: the run failed on it before its receipt (read the health run)`, `HOUSEKEEPING <machine>
+<when (why): removed n (size), ended when>` (or `none`, or `unrecognised (read the health run)`), and
+`fatal: [<machine>]: UNREACHABLE!` for one the run registered nothing of. A Mac, whose run ends after its sshd check,
+is ok or fails with that reason. A run in which every machine failed ends before its post tasks and writes none, and
+the page shows the old file's age.
+
+```
+nova-fleet health -- --check -e nova_health_summary_host=hetzner2 -e nova_health_summary_path=/home/nova/.local/state/nova/health-summary.txt
+```
+
 A Mac also gets the open-files watch: a Mac whose `kern.num_files` reaches `kern.maxfiles` freezes, and the boot after
 keeps no trace of who held them. `/usr/local/sbin/nova-files-watch` runs every `nova_health_files_watch_interval` (10)
 seconds from the LaunchDaemon `com.nova.files-watch`, as root so `lsof` counts every process's descriptors. Under
@@ -2245,6 +2328,7 @@ tail /Library/Logs/nova-files-watch.log            # a Mac: who held the files
 | `nova_health_disk_clean_age_min`, `nova_health_disk_clean_pressed_min`, `nova_health_disk_clean_on_calendar` | `2880`, `360`, hourly | minutes |
 | `nova_health_files_watch`, `nova_health_files_watch_interval`, `nova_health_files_watch_max`, `nova_health_files_watch_top` | `true`, `10`, `50000`, `10` | a Mac; seconds, open files, processes |
 | `nova_health_housekeeping_status` | `~/.nexus/server/housekeeping.status` | the HOUSEKEEPING line's file; empty: not read |
+| `nova_health_summary_host`, `nova_health_summary_path` | empty, empty | where a whole run writes its per-machine summary for `nova-config dash --health`; either empty: none is written |
 
 **Check.** `HEALTH <machine> journal=persistent panic=10 ssh_oom=0 slice_max=<bytes> user_memlock=<bytes> | DISK <machine> root=<n>%
 swap=<n>% [i40e=in-tree|out-of-tree zc=yes|no ports=<iface>=<version>,...]`: the last part only on a machine with an Intel
@@ -2633,7 +2717,7 @@ version bump installs the new directory beside the old and moves the links.
 | Variable | Default | |
 |---|---|---|
 | `nova_sdk_dir` | `<home>/sdk` | the SDK directory, used by its real path |
-| `nova_sdk_shared` | on for a Linux runner whose runners are another login's (`github_runner_user`) | Linux: the SDK in `/opt/nova/sdk` (`nova_shared_dir`, made by `github-runners` with a runner login of its own), the login's and readable by every login, with `nova_sdk_dir` a link to it, so a runner login of its own runs the same tools. The shared SDK is installed fresh (its files name their own path) while `~/sdk` stays in use; at the end of the run `~/sdk` becomes a link to it (`SDK-TOOLCHAIN SHARE`) and the old one is deleted. Nothing in it is left writable by other logins, and a run fails on anything in it they cannot read (but `dotnet-home/.nuget`, NuGet's user config, mode 0600 by design, which the run removes and a runner whose `DOTNET_CLI_HOME` still names that directory writes again); an old `~/sdk` holding what the shared one lacks (an older version a link names, a directory put there by hand) stays in use and the run fails naming it (`SDK-TOOLCHAIN SHARE-HELD`; compared two levels down, and further into rustup's toolchains and cargo tools and each opam switch's packages and commands); and while any process runs from the old `~/sdk` (its executable, working directory, an open or mapped file) nothing is moved or deleted and the run fails naming the processes, which it never stops (`SDK-TOOLCHAIN SDK-IN-USE`) |
+| `nova_sdk_shared` | on for a Linux or macOS runner whose runners are another login's (`github_runner_user`) | Linux and macOS: the SDK in `/opt/nova/sdk` (`nova_shared_dir`, made by `github-runners` with a runner login of its own), the login's and readable by every login, with `nova_sdk_dir` a link to it, so a runner login of its own runs the same tools. The shared SDK is installed fresh (its files name their own path) while `~/sdk` stays in use; at the end of the run `~/sdk` becomes a link to it (`SDK-TOOLCHAIN SHARE`) and the old one is deleted. Nothing in it is left writable by other logins, and a run fails on anything in it they cannot read (but `dotnet-home/.nuget`, NuGet's user config, mode 0600 by design, which the run removes and a runner whose `DOTNET_CLI_HOME` still names that directory writes again); an old `~/sdk` holding what the shared one lacks (an older version a link names, a directory put there by hand) stays in use and the run fails naming it (`SDK-TOOLCHAIN SHARE-HELD`; compared two levels down, and further into rustup's toolchains and cargo tools and each opam switch's packages and commands); and while any process of the login runs from the old `~/sdk` (its executable, working directory, an open or mapped file; `/proc` on Linux, `lsof` on macOS) nothing is moved or deleted and the run fails naming the processes, which it never stops (`SDK-TOOLCHAIN SDK-IN-USE`) |
 | `nova_sdk_aside_dir` | empty | `nova_sdk_shared`: a top-level entry of the shared SDK that no pin names (a tool or link put there by hand) fails the run (`SDK-TOOLCHAIN UNPINNED`); with this set to an absolute directory outside the SDK (`-e nova_sdk_aside_dir=/home/nova/sdk-aside-<date>`), each such entry, the play's own leftovers (`env.sh` backups, `<dir>.broken-<time>`) and what `SHARE-HELD` names in the old `~/sdk` are moved there under their own paths once no process of any login runs from them (`SDK-TOOLCHAIN ASIDE`, `SHARE-ASIDE`), never over anything there; undo: move them back |
 | `nova_sdk_tools` | the toolchain above | one entry per tool: `name`, `version`, `dir`, `probe`, `links`, `kind`, `build`, `alias`, `wrapper`, `run`, and a `linux` and/or `darwin` pin (a pin's own `build` or `links` replaces the tool's on that platform); a list given with `-e` replaces it whole |
 | `nova_sdk_dotnet_more` | the .NET 8.0 SDK | more SDKs in the dotnet directory, each a `version` and a `url` and `sha512` per platform |
@@ -3116,14 +3200,33 @@ After the drop-in is written, `sshd -T -C user=<each>` must show `AllowAgentForw
 `sshd_config` does not include `/etc/ssh/sshd_config.d/` is refused (`AI-USERS-MACOS-SSHD-NO-INCLUDE`). macOS's sshd
 runs per connection from launchd, so nothing is restarted.
 
+The Nexus server runs as its person (`nexus_person`, the login) and starts each AI's harness as that AI's own user
+through sudo, one fixed command per AI. Right after the users and `nexus-ai` exist:
+
+| Made | What |
+|---|---|
+| `nexus_runtime_root` (`/Users/Shared/nexus-<person>`) and its `bin` | the person's, group `nexus-ai`, `0750`: the server publishes `bin/nexus` there; the AIs read and run it, never write it |
+| `/etc/sudoers.d/nexus-ai` | `templates/nexus-ai.sudoers.j2`, the fleet's copy of `nexus-server ai-user sudoers` byte for byte: for each AI of `nexus_ai_users` (default every AI user), `<person> ALL = (<ai>) NOPASSWD: <root>/bin/nexus server ai-launch <ai>`, under `env_reset, closefrom_override, !use_pty`; `root:wheel` `0440`, checked by `visudo -cf` before it is installed |
+
+The rule's run-as user is always an AI, never root or `ALL`, and no AI gets any rule or a place in `admin`: no AI can
+become root. The shape check refuses, before any write, a person that is root or an AI, an AI in `nexus_ai_users` that
+is not one of the play's users, or a runtime root that is not an absolute, normalised path (no spaces, no `.`, `..` or
+empty part). `/Users/Shared` is every user's to write, so the root is never followed: each of the root and its `bin`
+is read without following a link and must be absent or a real directory of the person's or root's, a root found there
+must hold nothing of anyone else's (else nothing is written, and the refusal names what to remove), the write follows
+no link, and the result is read again before the sudo rule is written. `-e
+nexus_ai_sudoers=false` leaves the file as it is; `-e nexus_ai_sudoers_state=absent` removes it (the rollback; the
+runtime root is left). The receipt's `nexus-ai-sudoers=` says `written`, `ok`, `removed`, `absent` or `off`.
+
 ```
-AI-USERS-MACOS host=studio users=stella,johnny,emma,alex,aurora created=none changes=0 nexus-ai=450 ssh-config=0 sshd-forwarding=ok authorized_keys=0 keys=copied:0 home-glenn=700
+AI-USERS-MACOS host=studio users=stella,johnny,emma,alex,aurora created=none changes=0 nexus-ai=450 ssh-config=0 sshd-forwarding=ok authorized_keys=0 keys=copied:0 nexus-ai-sudoers=ok home-glenn=700
 ```
 
 ```
 nova-fleet ai-users-macos --check --diff -- -e @ai-logins.vars.yml
 nova-fleet ai-users-macos -- -e @ai-logins.vars.yml -l mini-m5     # a canary first
 nova-fleet ai-users-macos -- -e @ai-logins.vars.yml
+nova-fleet ai-users-macos -- -e @ai-logins.vars.yml -e nexus_ai_sudoers_state=absent -l mini-m5   # the launch rule, removed
 ```
 
 ## Refusals

@@ -1,6 +1,6 @@
 # Nova-tools in nexus
 
-Reference: [nova-tools at 07c6fed583](https://github.com/mas-bandwidth/nova-tools/tree/07c6fed583b731a8b2c285d771136d761da68002); the fleet plays at [a1b1bf469a](https://github.com/mas-bandwidth/nova-tools/tree/a1b1bf469a404d275bd2c62509b495548a0d776c) (tools/fleet/stage.py, held by tools/fleet/check_pin.py).
+Reference: [nova-tools at 07c6fed583](https://github.com/mas-bandwidth/nova-tools/tree/07c6fed583b731a8b2c285d771136d761da68002); the fleet plays at [082ba5ca77](https://github.com/mas-bandwidth/nova-tools/tree/082ba5ca77892e7298dd001b6a1ca1bb1fccbfa5) (tools/fleet/stage.py, held by tools/fleet/check_pin.py).
 
 The MCP catalog and this page use the same manifest. Available means the operation is exposed. Adapted means nexus supplies its own session, storage or delivery semantics. Partial means only the described subset works. Pending verbs have no qualified nexus equivalent.
 
