@@ -157,6 +157,8 @@ public:
     virtual ~PqTlsTransport() = default;
     virtual bool check_pq_tls(const std::string& host, std::uint16_t port, PqTlsSessionInfo& out_tls, std::string& out_error) = 0;
     virtual HttpResponse http_request(const HttpRequest& req) = 0;
+    // For IMAP, out_responses must either keep exact wire line terminators (\r\n or \n) on literal lines
+    // or deliver each {N}/{N+} literal payload as one exact-length N-byte element.
     virtual bool mail_session(const std::string& protocol, const std::string& host, std::uint16_t port,
                               const std::vector<std::string>& commands, PqTlsSessionInfo& out_tls,
                               std::vector<std::string>& out_responses, std::string& out_error) = 0;

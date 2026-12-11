@@ -4,6 +4,7 @@
 #include "app/broker/json.h"
 #include "app/broker/mcp_server.h"
 #include "app/broker/policy.h"
+#include "app/broker/social_services.h"
 #include "app/broker/status_tools.h"
 #include "core/platform/platform.h"
 #include "tests/check.h"
@@ -100,12 +101,15 @@ public:
         out_tls = next_tls;
         if (proto == "IMAP") {
             if (!cmds.empty() && cmds[2].find("BODY.PEEK[HEADER]") != std::string::npos) {
-                out_resps = {"From: glenn@mas-bandwidth.com", "Subject: Kernel Review", "Message-ID: <orig-1@mas>"};
+                out_resps = {"A001 OK LOGIN", "A002 OK EXAMINE", "From: glenn@mas-bandwidth.com",
+                             "Subject: Kernel Review", "Message-ID: <orig-1@mas>", "A003 OK FETCH", "A004 OK LOGOUT"};
             } else {
-                out_resps = {"UID 101 Subject: Hello from mail-secret-pass"};
+                out_resps = {"A001 OK LOGIN", "A002 OK EXAMINE", "UID 101 Subject: Hello from mail-secret-pass",
+                             "A003 OK SEARCH", "A004 OK LOGOUT"};
             }
         } else {
-            out_resps = {"250 Ok queued"};
+            out_resps = {"220 mail ESMTP", "250 OK", "235 Auth ok", "250 OK", "250 OK", "354 End data",
+                         "250 Ok queued", "221 Bye"};
         }
         return true;
     }
@@ -383,6 +387,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.tls_transport = &tls;
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100000ULL; };
     cfg.inherited_env = {"PATH=/usr/bin", "GH_TOKEN=should-be-stripped", "GITHUB_TOKEN=strip2"};
     McpServer srv(std::move(cfg));
 
@@ -1031,6 +1036,7 @@ void test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing() {
     cfg.directory = sample_directory();
     cfg.directory.raw_secrets_for_tests["MOX_EMMA"] = "pw\"with\\special";
     cfg.tls_transport = &tls;
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100000ULL; };
     McpServer srv(std::move(cfg));
 
     int id = 10;
@@ -2466,6 +2472,574 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 }
 
 
+
+void test_nexus_mail_rfc_imap_smtp_and_threading() {
+    // 1. Pure RFC 5322 folded + case-insensitive header parsing
+    {
+        const std::vector<std::string> lines = {
+            "from: Alice Example <alice@example.org>\r\n",
+            "reply-to: \"Team List\"\r\n",
+            " <team@example.org>\r\n",
+            "SUBJECT: Weekly\r\n",
+            "\tStatus Update\r\n",
+            "Message-Id: <msg-2@example.org>\r\n",
+            "references: <msg-0@example.org>\r\n",
+            " <msg-1@example.org>\r\n",
+            "Date: Fri, 11 Dec 2026 18:00:00 +0000\r\n",
+        };
+        const MailHeaders h = parse_rfc5322_headers(lines);
+        CHECK(h.from == "Alice Example <alice@example.org>");
+        CHECK(h.reply_to == "\"Team List\" <team@example.org>");
+        CHECK(h.subject == "Weekly Status Update");
+        CHECK(h.message_id == "<msg-2@example.org>");
+        CHECK(h.references == "<msg-0@example.org> <msg-1@example.org>");
+        CHECK(h.date == "Fri, 11 Dec 2026 18:00:00 +0000");
+        CHECK(build_reply_references(h.references, h.message_id) ==
+              "<msg-0@example.org> <msg-1@example.org> <msg-2@example.org>");
+        // Already ending with orig_mid does not duplicate
+        CHECK(build_reply_references("<msg-1@example.org> <msg-2@example.org>", "<msg-2@example.org>") ==
+              "<msg-1@example.org> <msg-2@example.org>");
+        // RFC 2047 Base64, UTF-8 Q-encoding, and ISO-8859-1 -> UTF-8 Subject decoding
+        const MailHeaders h_b64 = parse_rfc5322_headers({
+            "Subject: =?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?=\r\n",
+        });
+        CHECK(h_b64.subject == "HelloWorld");
+        const MailHeaders h_q = parse_rfc5322_headers({
+            "Subject: =?utf-8?Q?Caf=C3=A9_Update?= 2026\r\n",
+        });
+        CHECK(h_q.subject == "Caf\xc3\xa9 Update 2026");
+        const MailHeaders h_latin1 = parse_rfc5322_headers({
+            "Subject: =?ISO-8859-1?Q?caf=E9?=\r\n",
+        });
+        CHECK(h_latin1.subject == "caf\xc3\xa9");
+        // Strict UTF-8 sanitization: reject surrogates, overlongs, and > U+10FFFF
+        CHECK(sanitize_utf8(std::string("\xED\xA0\x80", 3)) == "???");
+        CHECK(sanitize_utf8(std::string("\xE0\x80\x80", 3)) == "???");
+        CHECK(sanitize_utf8(std::string("\xF0\x80\x80\x80", 4)) == "????");
+        CHECK(sanitize_utf8(std::string("\xF4\x90\x80\x80", 4)) == "????");
+        // RFC 2047 outbound folding: 300+ byte UTF-8 subject -> every encoded-word line <= 75 chars & round-trips!
+        std::string long_utf8;
+        for (int k = 0; k < 60; ++k) long_utf8 += "Caf\xc3\xa9 ";
+        CHECK(long_utf8.size() > 300u);
+        const std::string encoded_long = encode_rfc2047_if_non_ascii(long_utf8);
+        CHECK(encoded_long.find("\r\n ") != std::string::npos);
+        std::size_t line_start = 0;
+        while (line_start < encoded_long.size()) {
+            const std::size_t crlf = encoded_long.find("\r\n", line_start);
+            const std::string_view seg = (crlf == std::string::npos)
+                                             ? std::string_view(encoded_long).substr(line_start)
+                                             : std::string_view(encoded_long).substr(line_start, crlf - line_start);
+            CHECK(((line_start == 0 ? std::size_t{9} : std::size_t{0}) + seg.size()) <= 75u);
+            if (crlf == std::string::npos) break;
+            line_start = crlf + 2;
+        }
+        // Unfold "\r\n " -> " " as RFC 5322 does, then decode back to exact original UTF-8
+        std::string unfolded = encoded_long;
+        for (std::size_t p = 0; (p = unfolded.find("\r\n ", p)) != std::string::npos; ) {
+            unfolded.replace(p, 3, " ");
+        }
+        CHECK(decode_rfc2047(unfolded) == long_utf8);
+    }
+
+    // 2. Pure RFC 3501 SEARCH UID parsing + limit cap + tagged error check + SMTP 4xx/5xx check
+    {
+        std::vector<std::string> uids;
+        CHECK(parse_imap_search_uids({"* SEARCH 10 20 30 40 50", "A003 OK SEARCH completed"}, 3, uids));
+        CHECK(uids.size() == 3 && uids[0] == "50" && uids[1] == "40" && uids[2] == "30");
+        CHECK(parse_imap_search_uids({"* SEARCH", "A003 OK SEARCH completed"}, 5, uids));
+        CHECK(uids.empty());
+        CHECK(!parse_imap_search_uids({"UID 101 Subject: Legacy"}, 5, uids));
+
+        std::string err;
+        CHECK(check_imap_tagged_responses({"* OK ready", "A001 OK LOGIN completed", "A002 OK EXAMINE"}, err));
+        CHECK(!check_imap_tagged_responses({"A001 NO authentication failed"}, err));
+        CHECK(err.find("A001 NO") != std::string::npos);
+        CHECK(!check_imap_tagged_responses({"A003 BAD unknown argument LIMIT"}, err));
+        // Fetched message bodies and headers with "no"/"bad" as 2nd word MUST NOT trip IMAP rejection!
+        // Under the settled transport contract, multi-line literals carry exact terminators (\n or \r\n).
+        CHECK(check_imap_tagged_responses({
+            "* 1 FETCH (UID 42 FLAGS () BODY[] {120}\n",
+            "From: No Reply <noreply@example.org>\n",
+            "Subject: no\n",
+            "X-Spam-Flag: NO\n",
+            "\n",
+            "Not bad at all\n",
+            "A001 NO body line that looks like a tag\n",
+            ")\n",
+            "A001 OK LOGIN completed\n",
+            "A003 OK FETCH completed\n",
+        }, err));
+        // Exact-length literal delivered as one N-byte unit: "A001 NO" inside is skipped.
+        CHECK(check_imap_tagged_responses({
+            "A001 OK LOGIN",
+            "A002 OK EXAMINE",
+            "* 1 FETCH (UID 42 BODY[] {22}",
+            "A001 NO inside literal",
+            ")",
+            "A003 OK FETCH completed",
+            "A004 OK LOGOUT",
+        }, err, 4));
+        // Fail closed when an expected sent tag never receives a tagged OK completion (cut-off fetch)
+        CHECK(!check_imap_tagged_responses({
+            "A001 OK LOGIN",
+            "A002 OK EXAMINE",
+            "* 1 FETCH (UID 42)",
+        }, err, 4));
+
+        // Regression (Fix 3): SMTP MUST require 354 and then 250 after DATA (truncated pre-DATA sequence fails!)
+        CHECK(check_smtp_responses({"220 mail.example.org ESMTP", "250 OK", "354 End data with <CR><LF>.<CR><LF>", "250 Queued"}, err));
+        CHECK(!check_smtp_responses({"220 mail", "535 5.7.8 Authentication credentials invalid"}, err));
+        CHECK(err.find("535") != std::string::npos);
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "550 5.1.1 User unknown"}, err));
+        CHECK(!check_smtp_responses({"421 4.7.0 Try again later"}, err));
+        CHECK(!check_smtp_responses({}, err));
+        CHECK(!check_smtp_responses({"220 mail", "221 Bye"}, err));
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "235 OK", "250 OK", "250 OK"}, err));
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "354 Go"}, err));
+        CHECK(!check_smtp_responses({"220 mail", "250 OK", "354 Go", "250 Queued", "354 Go"}, err));
+        CHECK(!check_smtp_responses({"220 mail", std::string("550 \xED\xA0\x80 bad", 11)}, err));
+        CHECK(err.find("???") != std::string::npos);
+
+        // Regression (Fix 2): exact bare-LF literal succeeds, while stripped-terminator uncertain lines REFUSE (never guess).
+        CHECK(check_imap_tagged_responses({
+            "A001 OK LOGIN\n",
+            "A002 OK EXAMINE\n",
+            "* 1 FETCH (UID 42 BODY[] {23}\n",
+            "A001 NO inside bare LF\n",
+            ")\n",
+            "A003 OK FETCH completed\n",
+            "A004 OK LOGOUT\n",
+        }, err, 4));
+        CHECK(!check_imap_tagged_responses({
+            "A001 OK LOGIN", "A002 OK EXAMINE",
+            "* 1 FETCH (UID 42 BODY[] {28}",
+            "a", "a", "a", "a", "a", "a", "a", "a", "a", "a",
+            "A001 NO",
+            ")",
+            "A003 OK FETCH completed", "A004 OK LOGOUT",
+        }, err, 4));
+        CHECK(err.find("uncertain") != std::string::npos);
+
+        // Regression (Fix 2a): normal 45-line message followed by " UID 1)" does NOT swallow real A003 OK.
+        for (const bool inline_uid_tail : {false, true}) {
+            std::vector<std::string> resps45 = {"A001 OK LOGIN\r\n", "A002 OK EXAMINE\r\n"};
+            std::vector<std::string> body_lines;
+            std::size_t lit_bytes = 0;
+            for (int ln = 0; ln < 45; ++ln) {
+                std::string l = (ln < 44 || !inline_uid_tail) ? ("line-" + std::to_string(ln) + "\r\n") : ("line-44");
+                lit_bytes += l.size();
+                body_lines.push_back(std::move(l));
+            }
+            resps45.push_back("* 1 FETCH (BODY[] {" + std::to_string(lit_bytes) + "}\r\n");
+            for (std::size_t k = 0; k < body_lines.size(); ++k) {
+                if (inline_uid_tail && k + 1 == body_lines.size()) {
+                    resps45.push_back(body_lines[k] + " UID 1)\r\n");
+                } else {
+                    resps45.push_back(body_lines[k]);
+                }
+            }
+            if (!inline_uid_tail) resps45.push_back(" UID 1)\r\n");
+            resps45.push_back("A003 OK FETCH completed\r\n");
+            resps45.push_back("A004 OK LOGOUT\r\n");
+            CHECK(check_imap_tagged_responses(resps45, err, 4));
+        }
+
+        // Regression (Fix 2b): hostile mail containing {999999} inside literal does NOT cause false failure for any offset.
+        for (std::size_t prefix_len = 0; prefix_len <= 40; ++prefix_len) {
+            const std::string l1 = std::string(prefix_len, 'x') + "\r\n";
+            const std::string l2 = "{999999}\r\n";
+            const std::string l3 = "trailing\r\n";
+            const std::size_t tot = l1.size() + l2.size() + l3.size();
+            CHECK(check_imap_tagged_responses({
+                "A001 OK LOGIN\r\n",
+                "A002 OK EXAMINE\r\n",
+                "* 1 FETCH (UID 42 BODY[] {" + std::to_string(tot) + "}\r\n",
+                l1,
+                l2,
+                l3,
+                " UID 42)\r\n",
+                "A003 OK FETCH completed\r\n",
+                "A004 OK LOGOUT\r\n",
+            }, err, 4));
+        }
+
+        // Regression (Fix 2c): hostile mail containing A003 OK, A004 OK, {999999} NEVER hides a real A003 NO!
+        {
+            const std::string h1 = "A003 OK\r\n";
+            const std::string h2 = "A004 OK\r\n";
+            const std::string h3 = "{999999}\r\n";
+            const std::size_t tot = h1.size() + h2.size() + h3.size();
+            CHECK(!check_imap_tagged_responses({
+                "A001 OK LOGIN\r\n",
+                "A002 OK EXAMINE\r\n",
+                "* 1 FETCH (UID 42 BODY[] {" + std::to_string(tot) + "}\r\n",
+                h1,
+                h2,
+                h3,
+                ")\r\n",
+                "A003 NO fetch failed\r\n",
+                "A004 OK LOGOUT\r\n",
+            }, err, 4));
+            CHECK(err.find("A003 NO") != std::string::npos);
+
+            // Truncated literal (server claimed {999999} outside or truncated body) must refuse too.
+            CHECK(!check_imap_tagged_responses({
+                "A001 OK LOGIN\r\n",
+                "A002 OK EXAMINE\r\n",
+                "* 1 FETCH (UID 42 BODY[] {999999}\r\n",
+                "A003 OK\r\n",
+                "A004 OK\r\n",
+            }, err, 4));
+            CHECK(err.find("truncated") != std::string::npos);
+        }
+    }
+
+    // 3. Deterministic end-to-end McpServer nexus_mail tests (zero sockets, zero real time)
+    class ScriptedMailTransport final : public PqTlsTransport {
+    public:
+        std::vector<std::vector<std::string>> imap_cmds;
+        std::vector<std::vector<std::string>> smtp_cmds;
+        std::vector<std::string> next_imap_search_resps;
+        std::vector<std::string> next_imap_fetch_resps;
+        std::vector<std::string> next_smtp_resps;
+
+        bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls, std::string&) override {
+            out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            return true;
+        }
+        HttpResponse http_request(const HttpRequest&) override { return {}; }
+        bool mail_session(const std::string& proto, const std::string&, std::uint16_t,
+                          const std::vector<std::string>& cmds, PqTlsSessionInfo& out_tls,
+                          std::vector<std::string>& out_resps, std::string&) override {
+            out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            if (proto == "IMAP") {
+                imap_cmds.push_back(cmds);
+                const auto& src = (cmds.size() >= 3 && cmds[2].find("UID SEARCH") != std::string::npos)
+                                      ? next_imap_search_resps
+                                      : next_imap_fetch_resps;
+                bool has_a001 = false, has_a002 = false, has_a004 = false;
+                for (const std::string& l : src) {
+                    if (l.rfind("A001 ", 0) == 0) has_a001 = true;
+                    if (l.rfind("A002 ", 0) == 0) has_a002 = true;
+                    if (l.rfind("A004 ", 0) == 0) has_a004 = true;
+                }
+                if (!has_a001) out_resps.push_back("A001 OK LOGIN");
+                if (!has_a002) out_resps.push_back("A002 OK EXAMINE");
+                out_resps.insert(out_resps.end(), src.begin(), src.end());
+                if (!has_a004) out_resps.push_back("A004 OK LOGOUT");
+            } else {
+                smtp_cmds.push_back(cmds);
+                out_resps = next_smtp_resps;
+            }
+            return true;
+        }
+    };
+
+    ScriptedMailTransport tls;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.tls_transport = &tls;
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100000ULL; };
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-mail", false, {}, {}, ""};
+    bool is_err = false;
+
+    // 3a. RFC 3501 list: UID SEARCH ALL (no invalid LIMIT) -> caps to newest 2 -> UID FETCH 40,30
+    tls.next_imap_search_resps = {"* SEARCH 10 20 30 40", "A003 OK SEARCH completed"};
+    tls.next_imap_fetch_resps = {
+        "* 4 FETCH (UID 40 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {57}\r\n",
+        "From: bob@example.org\r\n",
+        "Subject: Newest mail-secret-pass\r\n",
+        ")\r\n",
+        "A003 OK FETCH completed\r\n",
+    };
+    const std::string list_out = extract_text(
+        call_tool_json(srv, emma, 1, "nexus_mail", R"({"action":"list","limit":2})"), is_err);
+    CHECK(!is_err);
+    CHECK(tls.imap_cmds.size() == 2);
+    CHECK(tls.imap_cmds[0][2] == "A003 UID SEARCH ALL");
+    CHECK(tls.imap_cmds[0][2].find("LIMIT") == std::string::npos);
+    CHECK(tls.imap_cmds[1][2].find("A003 UID FETCH 40,30 ") == 0);
+    CHECK(list_out.find("uid=40 from=bob@example.org subject=Newest ") != std::string::npos);
+    CHECK(list_out.find("mail-secret-pass") == std::string::npos);  // redacted!
+
+    // 3b. Empty mailbox * SEARCH -> single IMAP session, clean empty notice
+    tls.imap_cmds.clear();
+    tls.next_imap_search_resps = {"* SEARCH", "A003 OK SEARCH completed"};
+    const std::string empty_out = extract_text(
+        call_tool_json(srv, emma, 2, "nexus_mail", R"({"action":"list","folder":"Archive"})"), is_err);
+    CHECK(!is_err && tls.imap_cmds.size() == 1);
+    CHECK(empty_out.find("(no messages in Archive)") != std::string::npos);
+
+    // 3c. IMAP NO auth failure -> fails closed!
+    tls.next_imap_search_resps = {"A001 NO invalid credentials"};
+    const std::string auth_err = extract_text(
+        call_tool_json(srv, emma, 3, "nexus_mail", R"({"action":"list"})"), is_err);
+    CHECK(is_err && auth_err.find("A001 NO") != std::string::npos);
+
+    // 3d. SMTP 550 rejection -> fails closed, never claims Sent!
+    tls.next_smtp_resps = {"220 mail.example.org", "250 OK", "550 5.1.1 No such user"};
+    const std::string smtp_err = extract_text(
+        call_tool_json(srv, emma, 4, "nexus_mail",
+                       R"({"action":"send","to":["nobody@example.org"],"subject":"Hi","body":"Hello"})"),
+        is_err);
+    CHECK(is_err && smtp_err.find("550") != std::string::npos && smtp_err.find("Sent email") == std::string::npos);
+
+    // 3e. Reply with mixed-case folded headers + Reply-To precedence + References chain + MIME headers
+    tls.next_imap_fetch_resps = {
+        "from: Original <orig@example.org>",
+        "reply-to: Reply Target",
+        " <reply-target@example.org>",
+        "subject: Thread",
+        "\tTopic",
+        "message-id: <m2@example.org>",
+        "references: <m1@example.org>",
+        "A003 OK FETCH completed",
+    };
+    tls.next_smtp_resps = {"220 mail", "250 OK", "235 Auth ok", "250 OK", "250 OK", "354 Go", "250 Queued"};
+    const std::string reply_out = extract_text(
+        call_tool_json(srv, emma, 5, "nexus_mail", R"({"action":"reply","uid":"40","body":"Got it!"})"), is_err);
+    CHECK(!is_err);
+    CHECK(reply_out.find("reply-target@example.org") != std::string::npos);
+    CHECK(!tls.smtp_cmds.empty());
+    const auto& sc = tls.smtp_cmds.back();
+    CHECK(sc[3] == "RCPT TO:<reply-target@example.org>");
+    const std::string& r_mime = sc[5];
+    CHECK(r_mime.find("Subject: Re: Thread Topic\r\n") != std::string::npos);
+    CHECK(r_mime.find("MIME-Version: 1.0\r\n") != std::string::npos);
+    CHECK(r_mime.find("Content-Type: text/plain; charset=utf-8\r\n") != std::string::npos);
+    CHECK(r_mime.find("In-Reply-To: <m2@example.org>\r\n") != std::string::npos);
+    CHECK(r_mime.find("References: <m1@example.org> <m2@example.org>\r\n") != std::string::npos);
+
+    // 3g. Regression: body/headers with "Not bad at all", "Subject: no", "X-Spam-Flag: NO", "From: No Reply"
+    // MUST succeed across list, read, and reply, and outbound mail MUST include Date: & Message-ID:!
+    tls.next_imap_search_resps = {"* SEARCH 77", "A003 OK SEARCH completed"};
+    tls.next_imap_fetch_resps = {
+        "* 1 FETCH (UID 77 FLAGS () BODY[] {155}\r\n",
+        "From: No Reply <noreply@example.org>\r\n",
+        "Subject: no\r\n",
+        "X-Spam-Flag: NO\r\n",
+        "Date: Fri, 11 Dec 2026 18:40:00 +0000\r\n",
+        "Message-ID: <m77@example.org>\r\n",
+        "\r\n",
+        "Not bad at all\r\n",
+        ")\r\n",
+        "A003 OK FETCH completed\r\n",
+    };
+    const std::string list_nb = extract_text(
+        call_tool_json(srv, emma, 50, "nexus_mail", R"({"action":"list","limit":5})"), is_err);
+    CHECK(!is_err);
+    CHECK(list_nb.find("uid=77 *unread* [Fri, 11 Dec 2026 18:40:00 +0000] from=No Reply <noreply@example.org> subject=no") != std::string::npos);
+
+    const std::string read_nb = extract_text(
+        call_tool_json(srv, emma, 51, "nexus_mail", R"({"action":"read","uid":"77"})"), is_err);
+    CHECK(!is_err);
+    CHECK(read_nb.find("Not bad at all") != std::string::npos);
+
+    tls.smtp_cmds.clear();
+    tls.next_smtp_resps = {"220 mail ESMTP", "250 OK", "235 OK", "250 OK", "250 OK", "354 Go", "250 Queued", "221 Bye"};
+    const std::string reply_nb = extract_text(
+        call_tool_json(srv, emma, 52, "nexus_mail", R"({"action":"reply","uid":"77","body":"Thanks!"})"), is_err);
+    CHECK(!is_err);
+    CHECK(reply_nb.find("(Message-ID: <nexus-") != std::string::npos);
+    CHECK(!tls.smtp_cmds.empty());
+    bool saw_date_and_mid = false;
+    for (const std::string& cmd : tls.smtp_cmds.back()) {
+        if (cmd.find("Date: ") != std::string::npos && cmd.find("Message-ID: <nexus-") != std::string::npos) {
+            saw_date_and_mid = true;
+        }
+    }
+    CHECK(saw_date_and_mid);
+
+    // 3h. Non-ASCII outbound Subject is RFC 2047 UTF-8 Base64 encoded (never raw 8-bit header bytes).
+    tls.smtp_cmds.clear();
+    const std::string send_utf8 = extract_text(
+        call_tool_json(srv, emma, 53, "nexus_mail",
+                       R"({"action":"send","to":["alice@example.org"],"subject":"Re: Caf\u00e9","body":"hi"})"),
+        is_err);
+    CHECK(!is_err);
+    bool saw_encoded_subj = false;
+    for (const std::string& cmd : tls.smtp_cmds.back()) {
+        if (cmd.find("Subject: =?UTF-8?B?") != std::string::npos) saw_encoded_subj = true;
+    }
+    CHECK(saw_encoded_subj);
+
+    // 3i. Long non-ASCII Subject folds so first "Subject: ..." line and continuations are each <= 75 chars.
+    tls.smtp_cmds.clear();
+    std::string long_mail_subj;
+    for (int k = 0; k < 20; ++k) long_mail_subj += "Caf\xc3\xa9 ";
+    const std::string send_long = extract_text(
+        call_tool_json(srv, emma, 54, "nexus_mail",
+                       "{\"action\":\"send\",\"to\":[\"alice@example.org\"],\"subject\":\"" +
+                           long_mail_subj + "\",\"body\":\"hi\"}"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(!tls.smtp_cmds.empty());
+    const std::string& long_mime = tls.smtp_cmds.back()[5];
+    const std::size_t s_pos = long_mime.find("Subject: ");
+    CHECK(s_pos != std::string::npos);
+    std::size_t line_p = s_pos;
+    bool checked_subj_lines = false;
+    while (line_p < long_mime.size()) {
+        const std::size_t crlf = long_mime.find("\r\n", line_p);
+        const std::string_view ln = (crlf == std::string::npos)
+                                        ? std::string_view(long_mime).substr(line_p)
+                                        : std::string_view(long_mime).substr(line_p, crlf - line_p);
+        if (line_p != s_pos && (ln.empty() || (ln.front() != ' ' && ln.front() != '\t'))) break;
+        CHECK(ln.size() <= 75u);
+        checked_subj_lines = true;
+        if (crlf == std::string::npos) break;
+        line_p = crlf + 2;
+    }
+    CHECK(checked_subj_lines);
+
+    // 3j. Mail list raw fallbacks sanitize invalid UTF-8 bytes.
+    tls.next_imap_search_resps = {"* SEARCH 90", "A003 OK SEARCH"};
+    tls.next_imap_fetch_resps = {std::string("RAW \xED\xA0\x80 DATA", 12), "A003 OK FETCH"};
+    const std::string fb1 = extract_text(call_tool_json(srv, emma, 55, "nexus_mail", R"({"action":"list"})"), is_err);
+    CHECK(!is_err && fb1.find("RAW ??? DATA") != std::string::npos);
+    tls.next_imap_search_resps = {"A001 OK", "A002 OK", std::string("LEGACY \xF4\x90\x80\x80 LINE", 16), "A003 OK", "A004 OK"};
+    const std::string fb2 = extract_text(call_tool_json(srv, emma, 56, "nexus_mail", R"({"action":"list"})"), is_err);
+    CHECK(!is_err && fb2.find("LEGACY ???? LINE") != std::string::npos);
+}
+
+void test_social_wall_clock_and_discord_429() {
+    struct SocialFollowupMockTransport final : public PqTlsTransport {
+        std::vector<HttpRequest> http_calls;
+        std::vector<std::vector<std::string>> smtp_cmds;
+        int rate_limit_me = 0;
+        int rate_limit_guilds = 0;
+        int rate_limit_channels = 0;
+        bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls, std::string&) override {
+            out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            return true;
+        }
+        HttpResponse http_request(const HttpRequest& req) override {
+            http_calls.push_back(req);
+            HttpResponse r;
+            r.tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            if (req.url.find("createSession") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"({"accessJwt":"jwt-1","refreshJwt":"ref-1","did":"did:plc:emma123","handle":"emma.mas.social"})";
+                return r;
+            }
+            if (req.url.find("resolveHandle") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"({"did":"did:plc:target42"})";
+                return r;
+            }
+            if (req.url.find("createRecord") != std::string::npos) {
+                r.status_code = 200;
+                r.body = R"({"uri":"at://did:plc:emma123/post/1","cid":"cid1"})";
+                return r;
+            }
+            if (req.url.find("/users/@me/guilds") != std::string::npos) {
+                if (rate_limit_guilds > 0) {
+                    --rate_limit_guilds;
+                    r.status_code = 429;
+                    r.body = R"({"message":"You are being rate limited.","retry_after":2})";
+                    return r;
+                }
+                r.status_code = 200;
+                r.body = R"([{"id":"100","name":"Studio"}])";
+                return r;
+            }
+            if (req.url.find("/users/@me") != std::string::npos) {
+                if (rate_limit_me > 0) {
+                    --rate_limit_me;
+                    r.status_code = 429;
+                    r.body = R"({"message":"You are being rate limited.","retry_after":1.234})";
+                    return r;
+                }
+                r.status_code = 200;
+                r.body = R"({"id":"1","username":"emma-bot","bot":true})";
+                return r;
+            }
+            if (req.url.find("/guilds/100/channels") != std::string::npos) {
+                if (rate_limit_channels > 0) {
+                    --rate_limit_channels;
+                    r.status_code = 429;
+                    r.body = R"({"message":"You are being rate limited.","retry_after":1.5})";
+                    return r;
+                }
+                r.status_code = 200;
+                r.body = R"([{"id":"555","type":0,"name":"general"}])";
+                return r;
+            }
+            r.status_code = 404;
+            r.body = "{}";
+            return r;
+        }
+        bool mail_session(const std::string& proto, const std::string&, std::uint16_t,
+                          const std::vector<std::string>& cmds, PqTlsSessionInfo& out_tls,
+                          std::vector<std::string>& out_resps, std::string&) override {
+            out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+            if (proto == "SMTP") {
+                smtp_cmds.push_back(cmds);
+                out_resps = {"220 mail", "250 OK", "235 OK", "250 OK", "250 OK", "354 Go", "250 Queued", "221 Bye"};
+                return true;
+            }
+            return false;
+        }
+    };
+
+    MemoryAuditSink audit;
+    SocialFollowupMockTransport tls;
+    std::uint64_t audit_clock = 0;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.tls_transport = &tls;
+    cfg.clock_ms = [&]() -> std::uint64_t { return (audit_clock += 100); };
+    cfg.wall_clock_ms = []() -> std::uint64_t { return 1797014100123ULL; };
+    McpServer srv(std::move(cfg));
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-wall", false, {}, {}, ""};
+    bool is_err = false;
+
+    // 1. Bluesky post & follow use wall_clock_ms (not monotonic audit clock_ms)
+    (void)extract_text(call_tool_json(srv, emma, 1, "nexus_bsky", R"({"action":"post","text":"hi"})"), is_err);
+    CHECK(!is_err);
+    CHECK(!tls.http_calls.empty());
+    CHECK(tls.http_calls.back().body.find("2026-12-11T18:35:00.123Z") != std::string::npos);
+    CHECK(tls.http_calls.back().body.find("1970-01-01") == std::string::npos);
+    (void)extract_text(call_tool_json(srv, emma, 2, "nexus_bsky", R"({"action":"follow","actor":"alice.bsky.social"})"), is_err);
+    CHECK(!is_err);
+    CHECK(tls.http_calls.back().body.find("2026-12-11T18:35:00.123Z") != std::string::npos);
+    CHECK(tls.http_calls.back().body.find("1970-01-01") == std::string::npos);
+
+    // 2. Mail Date & Message-ID use wall_clock_ms while audit duration_ms still uses clock_ms
+    (void)extract_text(
+        call_tool_json(srv, emma, 3, "nexus_mail", R"({"action":"send","to":["alice@example.org"],"subject":"Wall","body":"hi"})"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(!tls.smtp_cmds.empty() && tls.smtp_cmds.back().size() > 5);
+    CHECK(tls.smtp_cmds.back()[5].find("Date: Fri, 11 Dec 2026 18:35:00 +0000\r\n") != std::string::npos);
+    CHECK(tls.smtp_cmds.back()[5].find("Message-ID: <nexus-1797014100-") != std::string::npos);
+    const auto recs = audit.snapshot();
+    CHECK(!recs.empty() && recs.back().duration_ms == 100ULL);
+
+    // 3. Discord 429 on /users/@me, guilds, and channels
+    auto check_429 = [](const std::string& resp, bool err, std::string_view expected_retry) {
+        CHECK(err);
+        CHECK(resp.find("429") != std::string::npos);
+        if (resp.find("DISCORD RATE LIMITED") != std::string::npos) {
+            CHECK(resp.find(expected_retry) != std::string::npos);
+        } else {
+            CHECK(resp.find("DISCORD ERROR") != std::string::npos);
+        }
+    };
+    tls.rate_limit_me = 1;
+    const std::string r_me = extract_text(call_tool_json(srv, emma, 4, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    check_429(r_me, is_err, "retry_after=1.234s");
+    tls.rate_limit_guilds = 1;
+    const std::string r_guilds = extract_text(call_tool_json(srv, emma, 5, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    check_429(r_guilds, is_err, "retry_after=2s");
+    tls.rate_limit_channels = 1;
+    const std::string r_chans = extract_text(call_tool_json(srv, emma, 6, "nexus_discord", R"({"action":"channels","guild_id":"100"})"), is_err);
+    check_429(r_chans, is_err, "retry_after=1.5s");
+}
+
+
 }  // namespace
 
 int main() {
@@ -2489,5 +3063,7 @@ int main() {
     test_github_floor_h10_all_six_bypasses();
     test_h8_openssh_accepts_argv_and_blocks_server_user_keys();
     test_h9_no_tmp_defaults_for_github_and_ssh();
+    test_nexus_mail_rfc_imap_smtp_and_threading();
+    test_social_wall_clock_and_discord_429();
     return check::finish("app_broker_test");
 }
