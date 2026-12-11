@@ -239,7 +239,7 @@ void test_pq_verification_and_rotation() {
         // Malleability check: S = s + L (satisfies Rcheck == R mod L, must fail sc_is_canonical).
         auto sig_sL = ed_sig;
         unsigned carry = 0;
-        for (int i = 0; i < 32; ++i) {
+        for (std::size_t i = 0; i < 32; ++i) {
             const unsigned sum = static_cast<unsigned>(sig_sL[32 + i]) + static_cast<unsigned>(kEdL[i]) + carry;
             sig_sL[32 + i] = static_cast<std::uint8_t>(sum & 0xffu);
             carry = sum >> 8;
@@ -358,7 +358,7 @@ void test_ring_step_back_gc_and_stella_fixes() {
     sup.on_frame_tick();
 
     // Promote ids[1], ids[2], ids[3] -> ring=[3,2,1], ids[0] evicted and GC'd by place!
-    for (int i = 1; i <= 3; ++i) {
+    for (std::size_t i = 1; i <= 3; ++i) {
         CHECK_OK(sup.place(k.make_signed("r" + std::to_string(i)), ids[i]));
         CHECK_OK(sup.swap(ids[i]));
         const auto cid = sup.snapshot().candidate_pair;
@@ -760,13 +760,19 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
         public:
             std::int64_t now = (std::numeric_limits<std::int64_t>::max)() - 100;
             std::int64_t now_ms() override { return now; }
-            void sleep_ms(int ms) override { now += ms; }
+            void sleep_ms(int ms) override {
+                if (ms <= 0) return;
+                const auto maxv = (std::numeric_limits<std::int64_t>::max)();
+                now = (now > maxv - ms) ? maxv : (now + ms);
+            }
         };
         OverflowClock oc;
         platform::ExitStatus ended;
         boot::LaunchOptions bo;
         bo.deadline_ms = 500;
         CHECK_OK(boot::launch(broot, oc, bo, ended));
+        oc.sleep_ms(200);
+        CHECK(oc.now_ms() == (std::numeric_limits<std::int64_t>::max)());
         fs::permissions(broot + "/cores/0123456789abcdef", fs::perms::owner_all);
     }
 #endif

@@ -151,7 +151,7 @@ bool write_next_minor(const std::string& root, const record::CoreRecord& rec) {
     // Slot frame version 2's check: FNV-1a-64 over the generation, then the payload.
     std::uint64_t check = 14695981039346656037ull;
     for (int i = 0; i < 8; ++i) check = (check ^ h[8 + i]) * 1099511628211ull;
-    for (unsigned char c : buf) check = (check ^ c) * 1099511628211ull;
+    for (char ch : buf) check = (check ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
     for (int i = 0; i < 8; ++i) h[20 + i] = static_cast<std::uint8_t>((check >> (8 * i)) & 0xffu);
     next::TableFixedPut32(h + 28, next::schema_crc32c(h, 28));
     frame += buf;

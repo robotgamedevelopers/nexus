@@ -376,7 +376,7 @@ void bench_crypto_case(std::size_t pt_len, std::size_t iters) {
     for (std::size_t b = 0; b < n_batches; ++b) {
         for (std::size_t j = 0; j < batch; ++j) {
             std::uint64_t s = mo_seq_base++;
-            for (int k = 0; k < 8; ++k) open_pkts[j][k] = static_cast<std::uint8_t>((s >> ((7 - k) * 8)) & 0xFFu);
+            for (std::size_t k = 0; k < 8; ++k) open_pkts[j][k] = static_cast<std::uint8_t>((s >> ((7 - k) * 8)) & 0xFFu);
             crypto::make_mosh_nonce(s, nonce.data());
             (void)raw_helper.seal(nonce.data(), nullptr, 0, pt.data(), pt_len,
                                   open_pkts[j].data() + crypto::kMoshWireNonceSize,
