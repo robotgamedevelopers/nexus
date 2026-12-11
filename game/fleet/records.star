@@ -124,22 +124,44 @@ def ok_res(payload = None):
             out[k] = v
     return out
 
-def _is_lower_alnum_dash(s, max_len = 64):
-    if not s or len(s) > max_len:
-        return False
-    first = s[0]
-    if not (first.isdigit() or (first >= "a" and first <= "z")):
+def _is_ascii_digit(ch):
+    return ch >= "0" and ch <= "9"
+
+def _is_ascii_digits(s):
+    if type(s) != "string" or not s:
         return False
     for ch in s.elems():
-        if not (ch.isdigit() or (ch >= "a" and ch <= "z") or ch == "-"):
+        if not _is_ascii_digit(ch):
+            return False
+    return True
+
+def _is_ascii_alnum(ch):
+    return _is_ascii_digit(ch) or (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z")
+
+def _days_in_month_utc(yr, mo):
+    if mo in [1, 3, 5, 7, 8, 10, 12]:
+        return 31
+    if mo in [4, 6, 9, 11]:
+        return 30
+    leap = (yr % 4 == 0) and ((yr % 100 != 0) or (yr % 400 == 0))
+    return 29 if leap else 28
+
+def _is_lower_alnum_dash(s, max_len = 64):
+    if type(s) != "string" or not s or len(s) > max_len:
+        return False
+    first = s[0]
+    if not (_is_ascii_digit(first) or (first >= "a" and first <= "z")):
+        return False
+    for ch in s.elems():
+        if not (_is_ascii_digit(ch) or (ch >= "a" and ch <= "z") or ch == "-"):
             return False
     return True
 
 def _is_plain_word(s, max_len = 64):
-    if not s or len(s) > max_len:
+    if type(s) != "string" or not s or len(s) > max_len or ".." in s:
         return False
     for i, ch in enumerate(s.elems()):
-        ok = ch.isalnum() or ch in ["_", ".", "-"]
+        ok = _is_ascii_alnum(ch) or ch in ["_", ".", "-"]
         if i == 0 and ch in [".", "-"]:
             return False
         if not ok:
@@ -147,34 +169,38 @@ def _is_plain_word(s, max_len = 64):
     return True
 
 def _is_host_addr(s):
-    if not s or len(s) > 253:
+    if type(s) != "string" or not s or len(s) > 253 or ".." in s:
         return False
     if s[0] in ["-", "."]:
         return False
     for ch in s.elems():
-        if not (ch.isalnum() or ch in [".", ":", "%", "[", "]", "_", "-"]):
+        if not (_is_ascii_alnum(ch) or ch in [".", ":", "%", "[", "]", "_", "-"]):
             return False
     return True
 
 def _is_user(s):
-    if not s or len(s) > 64 or s[0] in [".", "-"]:
+    if type(s) != "string" or not s or len(s) > 64 or s[0] in [".", "-"] or ".." in s:
         return False
     for i, ch in enumerate(s.elems()):
         if i == len(s) - 1 and ch == "$":
             continue
-        if not (ch.isalnum() or ch in ["_", ".", "-"]):
+        if not (_is_ascii_alnum(ch) or ch in ["_", ".", "-"]):
             return False
     return True
 
 def _has_template_or_ctrl(s):
+    if type(s) != "string":
+        return True
     if "{{" in s or "{%" in s or "{#" in s:
         return True
     for ch in s.elems():
-        if ch in ["\r", "\n", "\t", "\x00"]:
+        if ch < " " or ch == "\x7f":
             return True
     return False
 
 def _is_http_url(s):
+    if type(s) != "string":
+        return False
     if not (s.startswith("http://") or s.startswith("https://")):
         return False
     if len(s) < 10 or " " in s or _has_template_or_ctrl(s):
@@ -182,40 +208,48 @@ def _is_http_url(s):
     return True
 
 def _is_model_name(name):
-    if "/" not in name:
+    if type(name) != "string" or "/" not in name:
         return False
     parts = name.split("/", 1)
-    if not _is_lower_alnum_dash(parts[0]) or not parts[1]:
+    sub = parts[1]
+    if not _is_lower_alnum_dash(parts[0]) or not sub:
         return False
-    for ch in parts[1].elems():
-        if not (ch.isalnum() or ch in ["_", ".", ":", "-", "/"]):
+    if sub.startswith(".") or sub.startswith("-") or sub.startswith("/") or ".." in sub or "//" in sub:
+        return False
+    for ch in sub.elems():
+        if not (_is_ascii_alnum(ch) or ch in ["_", ".", ":", "-", "/"]):
             return False
     return True
 
 def _is_price(s):
+    if type(s) != "string":
+        return False
     if not s:
         return True
     parts = s.split(".")
-    if len(parts) > 2 or not parts[0] or not parts[0].isdigit() or len(parts[0]) > 6:
+    if len(parts) > 2 or not _is_ascii_digits(parts[0]) or len(parts[0]) > 6:
         return False
-    if len(parts) == 2 and (not parts[1] or not parts[1].isdigit() or len(parts[1]) > 4):
+    if len(parts) == 2 and (not _is_ascii_digits(parts[1]) or len(parts[1]) > 4):
         return False
     return True
 
 def _is_rfc3339_utc(s):
-    if len(s) != 20:
+    if type(s) != "string" or len(s) != 20:
         return False
     if s[4] != "-" or s[7] != "-" or s[10] != "T" or s[13] != ":" or s[16] != ":" or s[19] != "Z":
         return False
     digits = s[0:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]
-    if not digits.isdigit():
+    if not _is_ascii_digits(digits):
         return False
+    yr = int(s[0:4])
     mo = int(s[5:7])
     dy = int(s[8:10])
     hr = int(s[11:13])
     mn = int(s[14:16])
     sc = int(s[17:19])
-    return mo >= 1 and mo <= 12 and dy >= 1 and dy <= 31 and hr <= 23 and mn <= 59 and sc <= 59
+    if yr < 1970 or mo < 1 or mo > 12 or hr > 23 or mn > 59 or sc > 59:
+        return False
+    return dy >= 1 and dy <= _days_in_month_utc(yr, mo)
 
 def _valid_record_name(kind, name):
     if kind == "model":
@@ -293,7 +327,9 @@ def _check_service(row, machines_by_name):
     for tok in argv:
         if _has_template_or_ctrl(str(tok)):
             return err("template_refused", "service " + row["name"] + ": argv contains disallowed template/control markers", "remove {{ {% {#")
-    every = int(row["every"])
+    if type(row["every"]) != "int" or row["every"] < 0:
+        return err("bad_schedule", "service " + row["name"] + ": every must be a non-negative integer", "set --every >= 0")
+    every = row["every"]
     keepalive = bool(row["keepalive"])
     if every > 0 and keepalive:
         return err("bad_schedule", "service " + row["name"] + ": cannot set both --every and --keepalive", "pick one")
@@ -308,8 +344,14 @@ def _check_service(row, machines_by_name):
 def _check_provider(row):
     if not _is_http_url(row["url"]):
         return err("bad_url", "provider " + row["name"] + ": url must be http/https", "set valid --url")
+    if row["models_url"] and not _is_http_url(row["models_url"]):
+        return err("bad_url", "provider " + row["name"] + ": models_url must be http/https", "set valid --models_url")
+    if row["balance_url"] and not _is_http_url(row["balance_url"]):
+        return err("bad_url", "provider " + row["name"] + ": balance_url must be http/https", "set valid --balance_url")
     if row["api"] not in APIS_VALID:
         return err("bad_api", "provider " + row["name"] + ": api must be openai or anthropic", "set --api")
+    if type(row["concurrency"]) != "int" or row["concurrency"] < 0:
+        return err("bad_concurrency", "provider " + row["name"] + ": concurrency must be >= 0", "set --concurrency >= 0")
     if row["key"] and not _is_plain_word(row["key"], 128):
         return err("bad_secret_name", "provider " + row["name"] + ": key must be a secret name, never secret bytes", "pass vault secret name")
     return ok_res()
@@ -545,4 +587,20 @@ def test_records():
 
     hist = api_history("machine", "b1", max_count = 1, after_rev = 0)
     _assert(hist["ok"] and len(hist["items"]) == 1 and hist["more"] and hist["items"][0]["actor"] == "emma", "history --max pagination works")
+    # Security & edge-case regressions: ANSI/C0 ctrl, model path traversal, negative every/concurrency,
+    # invalid calendar dates, Unicode digits/homoglyphs, and provider secondary URLs.
+    _assert(not _is_model_name("openai/../../etc/passwd") and not _is_model_name("openai//gpt"), "model subpath traversal refused")
+    _assert(_has_template_or_ctrl("hello\x1b[31mred") and _has_template_or_ctrl("bell\x07") and _has_template_or_ctrl("del\x7f"), "C0/ESC/DEL control chars refused")
+    _assert(not _is_rfc3339_utc("2026-02-31T00:00:00Z") and not _is_rfc3339_utc("2026-04-31T00:00:00Z"), "impossible calendar dates refused")
+    _assert(not _is_rfc3339_utc("\u00b2026-12-06T00:00:00Z") and not _is_price("\u00b2.50"), "Unicode superscript digits refused")
+    _assert(not _is_host_addr("b\u00b2.local") and not _is_host_addr("a..b.local"), "Unicode hostname and empty DNS label refused")
+    neg_svc = api_write({"actor": "admin", "kind": "service", "op": "add", "name": "neg-svc", "reason": "test",
+                         "fields": {"machine": "b1", "argv": ["/bin/true"], "every": -5, "keepalive": False}})
+    _assert(not neg_svc["ok"] and neg_svc["code"] == "bad_schedule", "negative service every refused")
+    neg_prov = api_write({"actor": "admin", "kind": "provider", "op": "add", "name": "neg-prov", "reason": "test",
+                          "fields": {"url": "https://api.example.test", "api": "openai", "concurrency": -1}})
+    _assert(not neg_prov["ok"] and neg_prov["code"] == "bad_concurrency", "negative provider concurrency refused")
+    bad_murl = api_write({"actor": "admin", "kind": "provider", "op": "add", "name": "bad-murl", "reason": "test",
+                          "fields": {"url": "https://api.example.test", "api": "openai", "models_url": "file:///etc/passwd"}})
+    _assert(not bad_murl["ok"] and bad_murl["code"] == "bad_url", "non-http models_url refused")
     return True
