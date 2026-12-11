@@ -295,15 +295,17 @@ int main(int argc, char** argv) {
     const bool want_fault = rec.faulty_nonadminasowner || rec.faulty_sharedhomeread;
     while (static_cast<int>(rec.records.size()) - 1 < args.steps || (want_fault && !rec.faulted)) {
         const bool inject_fault_now = rec.faulty_nonadminasowner && !rec.faulted &&
-                                      static_cast<int>(rec.records.size()) - 1 >= args.steps - 3;
-        const auto& s_info = inject_fault_now ? rec.seats[1] : rec.seats[rng.below(4)];
+                                      static_cast<int>(rec.records.size()) - 1 >= args.steps - 2;
+        const bool inject_shared_now = rec.faulty_sharedhomeread && !rec.faulted &&
+                                       static_cast<int>(rec.records.size()) - 1 >= args.steps - 1;
+        const auto& s_info = (inject_fault_now || inject_shared_now) ? rec.seats[1] : rec.seats[rng.below(4)];
         rec.active_seat = s_info.name;
         rec.phase = "idle";
         rec.reset_proc_to_owner();
         rec.emit("select_seat");
 
         const bool is_admin = (s_info.name == "admin_glenn");
-        const bool do_ensure = inject_fault_now ? false : (rng.below(2) == 0);
+        const bool do_ensure = inject_shared_now ? true : (inject_fault_now ? false : (rng.below(2) == 0));
         if (do_ensure) {
             std::uint32_t req_u = 451;
             if (s_info.name == "ai_emma") req_u = 453;
@@ -313,7 +315,7 @@ int main(int argc, char** argv) {
             unsigned bad = rng.below(5);
             bool bad_priv_uid = (bad == 0);
             bool bad_group = (bad == 1);
-            bool bad_mode = (bad == 2);
+            bool bad_mode = (bad == 2) && !rec.faulty_sharedhomeread;
             bool bad_symlink = (bad == 3);
             if (bad_priv_uid) req_u = (rng.below(2) == 0 ? 0u : 501u);
 
@@ -346,6 +348,17 @@ int main(int argc, char** argv) {
                 fs.stats[s_info.tmp] = FsStat{true, true, false, false, 501u, 501u, 0700u};
             }
 
+            if (inject_shared_now && !is_admin) {
+                rec.uid_map[s_info.name] = uid_sym(453u);
+                rec.home_mode[s_info.name] = "0755";
+                rec.phase = "ensured";
+                rec.faulted = true;
+                std::vector<std::string> req_g{"nexus_ai_450"};
+                rec.emit("ensure_user",
+                         "reqUid |-> \"" + uid_sym(453u) + "\", reqGroups |-> " + tla_set(req_g) +
+                             ", reqMode |-> \"0755\", symlinkHome |-> FALSE");
+                break;
+            }
             EnsureUserPlan ep = plan_ensure_user(es, os, fs);
             const bool model_ok = ep.ok() && !bad_mode && !bad_symlink;
             bool committed = false;
@@ -380,7 +393,7 @@ int main(int argc, char** argv) {
         if (rec.phase == "idle" || rec.phase == "ensured") {
             const bool try_as_owner = inject_fault_now ? true
                                       : is_admin ? (rng.below(4) != 0)
-                                                 : (rng.below(5) == 0);
+                                                 : (rec.faulty_nonadminasowner ? false : (rng.below(5) == 0));
             LaunchAsSpec ls;
             ls.role = is_admin ? wall::SeatRole::admin : wall::SeatRole::ai;
             ls.ai_name = s_info.name;
@@ -401,7 +414,7 @@ int main(int argc, char** argv) {
                 fs.stats[s_info.tmp] = FsStat{true, true, false, false, 501, 501, 0700};
             }
 
-            if (inject_fault_now && !is_admin && try_as_owner) {
+            if (inject_fault_now && !is_admin && try_as_owner && static_cast<int>(rec.records.size()) - 1 >= args.steps - 1) {
                 rec.proc_uid = "owner_501"; rec.proc_euid = "owner_501"; rec.proc_suid = "owner_501";
                 rec.proc_gid = "owner_501"; rec.proc_sup = {"nexus_ai_450"};
                 rec.admin_audited = false;
@@ -443,11 +456,7 @@ int main(int argc, char** argv) {
                 const std::string probe_user = is_admin ? s_info.owner : s_info.slug;
                 for (const auto& t : rec.seats) {
                     if (rec.uid_map[t.name] == "none") continue;
-                    if (rec.faulty_sharedhomeread && !rec.faulted && !is_admin && t.name != s_info.name && static_cast<int>(rec.records.size()) - 1 >= args.steps - 5) {
-                        // Plant a 0755 sibling home so path_reachable_by reports a real cross-seat read.
-                        fs.stats[t.home].mode = 0755u;
-                        rec.faulted = true;
-                    }
+
                     const bool readable = fs.path_reachable_by(t.home, probe_user, rec.proc_sup);
                     if (readable && std::find(rec.sibling_reads.begin(), rec.sibling_reads.end(), t.name) ==
                                         rec.sibling_reads.end()) {
