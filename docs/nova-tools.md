@@ -207,7 +207,7 @@ Primitives (`op` values a module returns), and what exists today:
 | --- | --- | --- | --- | --- |
 | `next` | adapted | nexus_sprint next | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/functional_test.go |
 | `check` | adapted | nexus_sprint check | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
-| `up` | adapted | nexus_sprint up | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
+| `up` | adapted | nexus_sprint up | The admin only (its steps run nova-fleet's plays and start the sprint's services as the server's login, outside the wall; no capability grants it), host-side with the sprint service's bus and store access | tools/sprint/main_test.go |
 | `hook` | adapted | nexus_sprint hook | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/functional_test.go |
 | `wake` | adapted | nexus_sprint wake | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |
 | `unhook` | adapted | nexus_sprint unhook | As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook | tools/sprint/main_test.go |

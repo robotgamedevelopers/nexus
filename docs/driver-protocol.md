@@ -73,7 +73,9 @@ verb nova-sprint adds needs no change in nexus. The driver adds to the helper's 
 (a driver started with `--no-sandbox`) and the AI's own directory (its `--cwd`): a host file an argument names (a
 brief, a policy file, a dump, a backup directory, a local stream repository, or any argument starting with `/`, `~` or
 `file:`) must be inside that directory, its links resolved and a relative path taken from it, unless the AI is the
-admin. It returns nova-sprint's output with its exit status. It runs only the verb the AI asked for and never acts as
+admin. For any AI but the admin it also refuses `up` (its steps run nova-fleet's plays on every bench and start the
+sprint's services as the server's login, outside the wall, which `nexus_fleet` gives no AI but the admin) and
+`--take-over` in any spelling (the coordinator's seat). It returns nova-sprint's output with its exit status. It runs only the verb the AI asked for and never acts as
 the AI without the AI asking: no sprint hook, no seat, no role (`models/SprintHook.tla`, `OnlyTheAIHooks`). The
 hook the AI made is kept across a new bus hook: nova-sprint binds a sprint hook to the bus session it was made on, and
 the server keeps the AI's bus hook, so each time a hook the server started claims the AI's name (nova-bus's `HOOK OK`:

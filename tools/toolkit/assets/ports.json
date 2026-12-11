@@ -876,7 +876,7 @@
     "verb": "up",
     "status": "adapted",
     "nexus": "nexus_sprint up",
-    "scope": "As the calling AI, run host-side with the sprint service's bus and store access; hooks in again after a new bus hook",
+    "scope": "The admin only (its steps run nova-fleet's plays and start the sprint's services as the server's login, outside the wall; no capability grants it), host-side with the sprint service's bus and store access",
     "evidence": "tools/sprint/main_test.go"
   },
   {
