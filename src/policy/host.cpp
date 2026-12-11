@@ -607,7 +607,7 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 std::string aiTemp(const std::string& tmpRoot, const std::string& cwd) {
     if (tmpRoot.empty() || tmpRoot[0] != '/' || cwd.empty() || cwd[0] != '/') return {};
     std::uint32_t h = 2166136261u;      // FNV-1a over the directory as given: one AI, one directory
-    for (const unsigned char c : cwd) h = (h ^ c) * 16777619u;
+    for (const char ch : cwd) h = (h ^ static_cast<unsigned char>(ch)) * 16777619u;
     std::string name;
     for (const char c : std::filesystem::path(cwd).filename().string())
         if (name.size() < 32) name += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.') ? c : '_';

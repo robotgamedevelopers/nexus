@@ -285,7 +285,7 @@ bool rosterFits(std::vector<ServerAI> ais) {
     if (bytes.size() > kRosterWireBytes) {
         return false;
     }
-    const auto need = wire::SessionsDiffLoadMeasure(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+    const auto need = wire::SessionsDiffLoadMeasure(reinterpret_cast<const std::uint8_t*>(bytes.data()), static_cast<int64_t>(bytes.size()));
     return need > 0 && static_cast<std::size_t>(need) <= kRosterReadBytes;
 }
 

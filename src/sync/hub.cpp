@@ -1599,8 +1599,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                     DriverState fresh;
                     fresh.nextTurn = session.driver.nextTurn;
                     fresh.summary = compact;
-                    auto changes = responder_ ? responder_->resetContext(action.session, session.driver, compact)
-                                              : std::vector<SessionChange>{{nullptr, {}, fresh}};
+                    std::vector<SessionChange> changes;
+                    if (responder_) changes = responder_->resetContext(action.session, session.driver, compact);
+                    else changes.push_back(SessionChange{nullptr, {}, fresh});
                     if (!compact) {
                         changes.insert(changes.end(), session.queue.size(), takeQueued());
                         SessionChange reset{};
@@ -2701,7 +2702,7 @@ std::string Hub::resetText(std::uint64_t resetAt) const {
     const std::uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     const std::uint64_t day = doy - (153 * mp + 2) / 5 + 1, month = mp < 10 ? mp + 3 : mp - 9;
     const std::uint64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-    char text[40];
+    char text[64];
     std::snprintf(text, sizeof text, "%04llu-%02llu-%02llu %02llu:%02llu UTC", static_cast<unsigned long long>(year),
         static_cast<unsigned long long>(month), static_cast<unsigned long long>(day),
         static_cast<unsigned long long>(minutes % 1440 / 60), static_cast<unsigned long long>(minutes % 60));

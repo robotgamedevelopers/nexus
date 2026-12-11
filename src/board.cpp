@@ -702,7 +702,7 @@ void PraxBoard::publish() {
                 long top = 0;
                 auto parsed = std::from_chars(stored.data(), stored.data() + stored.size(), top);
                 if (parsed.ec == std::errc{} && top > 0) {
-                    prCssElementSetScrollTop(scroll, top);
+                    prCssElementSetScrollTop(scroll, static_cast<double>(top));
                     dirty_ = true;
                     paint();
                 }

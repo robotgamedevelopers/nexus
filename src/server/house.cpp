@@ -74,7 +74,7 @@ bool validRound(const std::string& r) {
 }
 
 bool wholeText(const std::string& s) {
-    for (unsigned char c : s)
+    for (const char c : s)
         if (c == 0) return false;
     return true;
 }

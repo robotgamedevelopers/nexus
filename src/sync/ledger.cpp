@@ -30,7 +30,7 @@ std::string hex(std::string_view text) {
     static constexpr char digits[] = "0123456789abcdef";
     std::string out;
     out.reserve(text.size() * 2);
-    for (const unsigned char c : text) {
+    for (const char ch : text) { const auto c = static_cast<unsigned char>(ch);
         out += digits[c >> 4];
         out += digits[c & 15];
     }
@@ -77,7 +77,7 @@ std::int64_t daysFromCivil(std::int64_t y, unsigned m, unsigned d) {
     y -= m <= 2;
     const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
     const unsigned yoe = static_cast<unsigned>(y - era * 400);
-    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
     const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
 }
@@ -195,7 +195,7 @@ std::string utcOf(std::uint64_t ms) {
 bool oneLine(std::string_view text, std::size_t bytes) {
     if (text.empty() || text.size() > bytes) return false;
     bool blank = true;
-    for (const unsigned char c : text) {
+    for (const char ch : text) { const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) return false;
         if (c != ' ') blank = false;
     }

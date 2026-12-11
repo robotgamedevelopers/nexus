@@ -79,7 +79,7 @@ bool replyImagePathShape(const std::string& path, std::string* why) {
         *why = "the image's path is longer than 4096 bytes";
         return false;
     }
-    for (unsigned char c : path) {
+    for (const char ch : path) { const auto c = static_cast<unsigned char>(ch);
         if (c < 32 || c == 127) {
             *why = "the image's path holds a control character";
             return false;

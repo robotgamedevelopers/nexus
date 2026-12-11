@@ -35,7 +35,7 @@ struct Cursor {
         }
         std::uint64_t v = 0;
         for (int i = 0; i < bytes; ++i)
-            v |= static_cast<std::uint64_t>(static_cast<unsigned char>(body[at + i])) << (8 * i);
+            v |= static_cast<std::uint64_t>(static_cast<unsigned char>(body[at + static_cast<std::size_t>(i)])) << (8 * i);
         at += static_cast<std::size_t>(bytes);
         return v;
     }
@@ -93,7 +93,7 @@ bool FrameReader::next(Frame* out, std::string* why) {
     const auto kind = static_cast<unsigned char>(buffer_[at_]);
     std::uint32_t size = 0;
     for (int i = 0; i < 4; ++i)
-        size |= static_cast<std::uint32_t>(static_cast<unsigned char>(buffer_[at_ + 1 + i])) << (8 * i);
+        size |= static_cast<std::uint32_t>(static_cast<unsigned char>(buffer_[at_ + 1 + static_cast<std::size_t>(i)])) << (8 * i);
     if (kind < static_cast<unsigned char>(FrameKind::Hello) || kind > static_cast<unsigned char>(FrameKind::History)) {
         failure_ = "a frame of kind " + std::to_string(kind) + ", which the relay protocol has not";
         *why = failure_;

@@ -124,7 +124,7 @@ bool hasSpace(const std::string& s) {
 
 std::string jsonString(const std::string& s) {
     std::string out = "\"";
-    for (const unsigned char c : s) {
+    for (const char ch : s) { const auto c = static_cast<unsigned char>(ch);
         if (c == '"' || c == '\\') {
             out += '\\';
             out += static_cast<char>(c);

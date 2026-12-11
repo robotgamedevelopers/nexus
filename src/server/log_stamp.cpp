@@ -166,7 +166,7 @@ std::string stamp(std::int64_t unixMs) {
     const std::int64_t day = doy - (153 * mp + 2) / 5 + 1;
     const std::int64_t month = mp < 10 ? mp + 3 : mp - 9;
     const std::int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
-    char out[kStampSize + 1];
+    char out[64];
     std::snprintf(out, sizeof out, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ ", static_cast<long long>(year),
         static_cast<long long>(month), static_cast<long long>(day), static_cast<long long>(inDay / 3600000),
         static_cast<long long>(inDay / 60000 % 60), static_cast<long long>(inDay / 1000 % 60),

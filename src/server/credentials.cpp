@@ -74,8 +74,10 @@ std::string member(const PrJson* d, PrJsonValueIndex object, const char* key, bo
 }
 
 bool oneLine(std::string_view s) {
-    for (const unsigned char c : s)
+    for (const char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) return false;
+    }
     return true;
 }
 
