@@ -13,6 +13,8 @@
 #include "pr/kit_button.h"
 #include "pr/terminal.h"
 #include "pr/vterm.h"
+
+#include "prax_compat.h"
 #include "pr/vterm_input.h"
 
 #include "frame_host.h"
@@ -50,7 +52,7 @@ RemoteTerminals::RemoteTerminals(PrApp* app, PrFontSet* fonts, std::string token
 
 RemoteTerminals::~RemoteTerminals() {
     for (auto& [id, t] : tabs_) {
-        prTerminalDestroy(t.view);
+        praxTerminalDestroy(t.view);
     }
 }
 
@@ -195,7 +197,7 @@ void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
         desc.font = font();
         desc.launcher = nullptr;    // no program: the server's shell is the program, and its screen is painted here
         desc.scrollback = 0;
-        t->view = prTerminalCreate(&desc);
+        t->view = praxTerminalCreate(&desc);
         if (t->view == nullptr) return;
         scales_[id] = scale_;
     }
@@ -213,7 +215,7 @@ void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
         {.direction = PrKitDirection_Column, .place = {.minHeight = prKitPx(0), .flex = PrKitFlex_Fill}});
     PrLayoutNode screenBox = prKitBox(kit_, column, {.key = prHashString(sv("remote-terminal-screen"), id)},
         {.overflow = PrKitOverflow_Clip, .place = {.minHeight = prKitPx(0), .flex = PrKitFlex_Fill}});
-    prTerminalFrame(t->view, kit_, screenBox, PrTerminalBackground_Parent);
+    praxTerminalFrame(t->view, kit_, screenBox, PrTerminalBackground_Parent);
     if (!t->launched && prTerminalLaunched(t->view)) {
         // Its first frame wrote that no program starts: the whole screen is painted over it next.
         t->launched = true;
@@ -311,7 +313,7 @@ void RemoteTerminals::close(std::size_t id) {
     } else if (t.terminal == 0 && !t.opener.empty() && t.refused.empty()) {
         orphans_.insert(t.opener);
     }
-    prTerminalDestroy(t.view);
+    praxTerminalDestroy(t.view);
     scales_.erase(id);
     tabs_.erase(it);
 }
