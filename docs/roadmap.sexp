@@ -1050,7 +1050,7 @@
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\". A nexus command typed while the AI is mid-turn is run at once and never queued behind the turn or lost; /model takes a model alias and an effort in one command and answers with a confirmation of what is now set.")
   (:id "t-fn-schema-re2" :type :task :title "A tool-schema check against Go's RE2" :state :done
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\". Every tool schema nexus serves is checked in CI with Go's regexp (RE2), so a pattern a harness refuses is caught before it ships. Built 2026-12-01 after Emma could not run (a lookahead in nexus_sprint's pattern): the 2020-12 metaschema, the Go MCP SDK's schema package, RE2, ECMAScript and Python's re, and a keyword subset, on every pull request."
-   :evidence ("tools/schemacheck (check_test.go TestTheSprintPatternThatStoppedEmmaIsRefused)" ".github/tool-schemas.sh --selftest" "ci.yml tool-schemas" "docs/ci-tiers.md Tool schemas"))
+   :evidence ("tools/schemacheck (tests/check_test.cpp testEmma)" ".github/tool-schemas.sh --selftest" "ci.yml tool-schemas" "docs/ci-tiers.md Tool schemas"))
   (:id "t-fn-toolbox-loud" :type :task :title "A harness toolbox failure shown loudly, not a hang" :state :todo
    :note "Glenn, 2026-11-30: \"Please add all these to roadmap\". When a harness cannot load its toolbox the AI's tab says so with the cause, and the session fails fast; it never waits silently.")
   (:id "t-fn-no-privacy-prompt" :type :task :title "Never a macOS privacy prompt, Local Network included" :state :todo

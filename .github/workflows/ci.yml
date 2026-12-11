@@ -368,7 +368,7 @@ jobs:
   # SDK's schema package, every pattern under Go's regexp (RE2), ECMAScript and Python's re, and the keyword subset every
   # harness shown it accepts (docs/ci-tiers.md "Tool schemas"). One schema a harness refuses and that harness's AI cannot
   # run at all (Emma, 2026-12-01: a lookahead). First the checker's own tests and a plant per engine, which must be
-  # refused. Node, Go and Python from the runner's machine, as claude-driver and server-policy take them.
+  # refused. Node, a C++ toolchain and Python from the runner's machine, as claude-driver and server-policy take them.
   tool-schemas:
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
@@ -377,7 +377,12 @@ jobs:
         with:
           persist-credentials: false
       - name: The checker's unit tests
-        run: bash .github/go-tests.sh tools/schemacheck ./...
+        run: |
+          set -euo pipefail
+          cmake -S tools/schemacheck -B "$RUNNER_TEMP/schemacheck-build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/schemacheck-build" --target schemacheck_test schemacheck_re2_probe --parallel
+          "$RUNNER_TEMP/schemacheck-build/schemacheck_test"
+          bash tools/schemacheck/tests/re2_diff.sh "$RUNNER_TEMP/schemacheck-build/schemacheck_re2_probe"
       - name: The drivers' listings
         shell: bash
         run: |
