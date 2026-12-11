@@ -9,6 +9,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include <sstream>
 #include <string>
 #include <vector>
@@ -232,28 +235,68 @@ int main() {
         CHECK(!fs_std::exists(bad_out));
     }
 
-    // 4. rekey: rotate seat-a vault from key_a to key_b, refuse classical rekey without clobbering
+    // 4. rekey: rotate seat-a vault from key_a to key_b into a fresh --out file, refuse in-place/existing/classical
     {
+        const std::string vault_a_rekeyed = (work / "seat-a.rekeyed.nv2").string();
+
+        // Missing --out fails closed with usage error.
+        const auto no_out = run_cli(
+            {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--recipient", pub_b});
+        CHECK(no_out.rc == 2);
+
+        // In-place rekey (--in X --out X) is refused fail-closed.
+        const auto inplace_rk = run_cli(
+            {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--out", vault_a, "--recipient", pub_b});
+        CHECK(inplace_rk.rc == 1);
+        CHECK(inplace_rk.err.find("in-place") != std::string::npos);
+
         const auto bad_rk = run_cli(
-            {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--recipient", classic_pub});
+            {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--out", vault_a_rekeyed,
+             "--recipient", classic_pub});
         CHECK(bad_rk.rc == 1);
         CHECK(bad_rk.err.find("classical_recipient_refused") != std::string::npos);
+        CHECK(!fs_std::exists(vault_a_rekeyed));
 
         const auto rk = run_cli(
-            {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--recipient", pub_b});
+            {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--out", vault_a_rekeyed,
+             "--recipient", pub_b});
         CHECK(rk.rc == 0);
         CHECK(rk.out == "REKEY OK seat=seat-a generation=2 recipients=1\n");
+#if !defined(_WIN32)
+        struct stat out_st {};
+        CHECK(::stat(vault_a_rekeyed.c_str(), &out_st) == 0);
+        CHECK((out_st.st_mode & 0777) == 0600);
+#endif
 
-        const auto ins2 = run_cli({"inspect", "--in", vault_a});
+        // Rekey to an ALREADY-EXISTING --out file MUST fail closed without modifying existing bytes!
+        {
+            const std::string sentinel = "DO-NOT-CLOBBER-EXISTING-FILE";
+            const std::string existing_out = (work / "already-exists.nv2").string();
+            CHECK_OK(fs::durable_replace(existing_out, sentinel.data(), sentinel.size()));
+            const auto rk_exists = run_cli(
+                {"rekey", "--seat", "seat-a", "--key", key_a, "--in", vault_a, "--out", existing_out,
+                 "--recipient", pub_b});
+            CHECK(rk_exists.rc == 1);
+            CHECK(rk_exists.err.find("already exists") != std::string::npos);
+            std::string after_bytes;
+            {
+                std::ifstream ifs(existing_out, std::ios::binary);
+                after_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            }
+            CHECK(after_bytes == sentinel);
+        }
+
+        const auto ins2 = run_cli({"inspect", "--in", vault_a_rekeyed});
         CHECK(ins2.rc == 0);
         CHECK(ins2.out.find("generation=2\n") != std::string::npos);
         CHECK(ins2.out.find("recipient=" + pub_b + "\n") != std::string::npos);
 
-        const auto old_fail = run_cli({"unseal", "--seat", "seat-a", "--key", key_a, "--in", vault_a});
+        const auto old_fail = run_cli({"unseal", "--seat", "seat-a", "--key", key_a, "--in", vault_a_rekeyed});
         CHECK(old_fail.rc == 1);
 
         const auto new_ok = run_cli(
-            {"unseal", "--seat", "seat-a", "--key", key_b, "--in", vault_a, "--only", "BUS_PASS", "--format", "kv"});
+            {"unseal", "--seat", "seat-a", "--key", key_b, "--in", vault_a_rekeyed, "--only", "BUS_PASS",
+             "--format", "kv"});
         CHECK(new_ok.rc == 0);
         CHECK(new_ok.out == "BUS_PASS=bus_xyz_789\n");
     }
@@ -422,7 +465,8 @@ int main() {
         const std::string live_seat = (work / "seats" / "pem-seat.nv2").string();
         fs_std::copy_file(pem_nv2, live_seat, fs_std::copy_options::overwrite_existing, ec);
         const auto rk_seats = run_cli(
-            {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", live_seat, "--recipient", pub_p});
+            {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", live_seat,
+             "--out", (work / "seats" / "pem-seat-new.nv2").string(), "--recipient", pub_p});
         CHECK(rk_seats.rc == 1);
         CHECK(rk_seats.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
               std::string::npos);
@@ -430,12 +474,14 @@ int main() {
         // Real SlotLock busy refusal on standalone rekey: held sibling .lock must fail closed!
         {
             const std::string locked_nv2 = (work / "locked-seat.nv2").string();
+            const std::string locked_out = (work / "locked-seat-out.nv2").string();
             const std::string locked_lock = (work / "locked-seat.lock").string();
             fs_std::copy_file(pem_nv2, locked_nv2, fs_std::copy_options::overwrite_existing, ec);
             fs::SlotLock held_lock;
             CHECK_OK(fs::SlotLock::acquire(locked_lock, held_lock));
             const auto rk_lock = run_cli(
-                {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", locked_nv2, "--recipient", pub_p});
+                {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", locked_nv2, "--out", locked_out,
+                 "--recipient", pub_p});
             CHECK(rk_lock.rc == 1);
             CHECK(rk_lock.err.find("lock busy") != std::string::npos);
         }
@@ -460,7 +506,7 @@ int main() {
             CHECK(!ec);
             const auto rk_sym = run_cli(
                 {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", (sym_dir / "pem-seat.nv2").string(),
-                 "--recipient", pub_p});
+                 "--out", (sym_dir / "pem-seat-new.nv2").string(), "--recipient", pub_p});
             CHECK(rk_sym.rc == 1);
             CHECK(rk_sym.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
                   std::string::npos);
@@ -470,6 +516,21 @@ int main() {
                 after_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
             }
             CHECK(before_bytes == after_bytes);
+        }
+
+        // Symlinked parent directory for --out (pointing to a normal non-seats dir) MUST be refused by O_NOFOLLOW!
+        {
+            const fs_std::path real_out_dir = work / "real_out_dir";
+            fs_std::create_directories(real_out_dir, ec);
+            const fs_std::path sym_out_dir = work / "sym_out_dir";
+            fs_std::create_directory_symlink(real_out_dir, sym_out_dir, ec);
+            CHECK(!ec);
+            const auto rk_sym_parent = run_cli(
+                {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", pem_nv2,
+                 "--out", (sym_out_dir / "fresh.nv2").string(), "--recipient", pub_p});
+            CHECK(rk_sym_parent.rc == 1);
+            CHECK(rk_sym_parent.err.find("symlink") != std::string::npos);
+            CHECK(!fs_std::exists(real_out_dir / "fresh.nv2"));
         }
 #endif
 

@@ -4,11 +4,16 @@
 #include <cstdlib>
 #include <filesystem>
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #include <sys/stat.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -614,6 +619,147 @@ int cmd_inspect(const std::vector<std::string>& args, CliIo& io) {
     return 0;
 }
 
+Status write_rekey_output_exclusive(const std::string& out_path, const void* data, std::size_t size,
+                                    const std::string& seat) {
+    const std::filesystem::path p(out_path);
+    const std::filesystem::path fname_path = p.filename();
+    const std::string filename = fname_path.string();
+    if (filename.empty() || filename == "." || filename == "..") {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "refusing standalone rekey: invalid output filename '" + out_path + "'", seat);
+    }
+    const std::filesystem::path parent_path = p.parent_path().empty() ? std::filesystem::path(".") : p.parent_path();
+
+#if defined(_WIN32)
+    if (std::filesystem::exists(parent_path / "registry.nvmeta") ||
+        std::filesystem::exists(parent_path.parent_path() / "registry.nvmeta")) {
+        return Status::fail(ErrorCode::invalid_argument,
+                            "refusing standalone rekey inside vault store directory; use VaultStore::rekey_seat",
+                            seat, {}, {}, "rotate live seats via VaultStore::rekey_seat");
+    }
+    const std::wstring wpath = p.wstring();
+    HANDLE h = ::CreateFileW(wpath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) {
+            return Status::fail(ErrorCode::io_error,
+                                "refusing standalone rekey: output file already exists '" + out_path + "'",
+                                seat, {}, {}, "choose a new non-existing --out path");
+        }
+        return Status::fail(ErrorCode::io_error,
+                            "failed to create rekey output '" + out_path + "' (win32=" + std::to_string(err) + ")",
+                            seat);
+    }
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::size_t off = 0;
+    while (off < size) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - off, 1u << 20));
+        DWORD written = 0;
+        if (!::WriteFile(h, bytes + off, chunk, &written, nullptr) || written == 0) {
+            ::CloseHandle(h);
+            ::DeleteFileW(wpath.c_str());
+            return Status::fail(ErrorCode::io_error, "failed writing rekey output '" + out_path + "'", seat);
+        }
+        off += written;
+    }
+    if (!::FlushFileBuffers(h)) {
+        ::CloseHandle(h);
+        return Status::fail(ErrorCode::io_error, "failed flushing rekey output '" + out_path + "'", seat);
+    }
+    if (!::CloseHandle(h)) {
+        return Status::fail(ErrorCode::io_error, "failed closing rekey output '" + out_path + "'", seat);
+    }
+    return Status::success();
+#else
+    const int dir_fd = ::open(parent_path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) {
+        const int e = errno;
+        if (e == ELOOP || e == ENOTDIR) {
+            return Status::fail(ErrorCode::invalid_argument,
+                                "refusing standalone rekey: output parent directory is a symlink or not a directory '" +
+                                    parent_path.string() + "'",
+                                seat, {}, {}, "write to a real non-symlinked directory");
+        }
+        return Status::fail(ErrorCode::io_error,
+                            "refusing standalone rekey: cannot open output parent directory '" +
+                                parent_path.string() + "' (errno=" + std::to_string(e) + ")",
+                            seat);
+    }
+    struct stat dir_st {};
+    if (::fstat(dir_fd, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode)) {
+        ::close(dir_fd);
+        return Status::fail(ErrorCode::io_error,
+                            "refusing standalone rekey: output parent is not a directory", seat);
+    }
+    if (::faccessat(dir_fd, "registry.nvmeta", F_OK, AT_SYMLINK_NOFOLLOW) == 0 ||
+        ::faccessat(dir_fd, "../registry.nvmeta", F_OK, AT_SYMLINK_NOFOLLOW) == 0) {
+        ::close(dir_fd);
+        return Status::fail(ErrorCode::invalid_argument,
+                            "refusing standalone rekey inside vault store directory; use VaultStore::rekey_seat",
+                            seat, {}, {}, "rotate live seats via VaultStore::rekey_seat");
+    }
+
+    const int out_fd = ::openat(dir_fd, filename.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (out_fd < 0) {
+        const int e = errno;
+        ::close(dir_fd);
+        if (e == EEXIST) {
+            return Status::fail(ErrorCode::io_error,
+                                "refusing standalone rekey: output file already exists '" + out_path + "'",
+                                seat, {}, {}, "choose a new non-existing --out path");
+        }
+        if (e == ELOOP) {
+            return Status::fail(ErrorCode::invalid_argument,
+                                "refusing standalone rekey: output path is a symlink '" + out_path + "'", seat);
+        }
+        return Status::fail(ErrorCode::io_error,
+                            "failed to create rekey output '" + out_path + "' (errno=" + std::to_string(e) + ")",
+                            seat);
+    }
+
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    std::size_t off = 0;
+    while (off < size) {
+        const ssize_t n = ::write(out_fd, bytes + off, size - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int e = errno;
+            ::close(out_fd);
+            ::unlinkat(dir_fd, filename.c_str(), 0);
+            ::close(dir_fd);
+            return Status::fail(ErrorCode::io_error,
+                                "failed writing rekey output '" + out_path + "' (errno=" + std::to_string(e) + ")",
+                                seat);
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    if (::fsync(out_fd) != 0) {
+        const int e = errno;
+        ::close(out_fd);
+        ::close(dir_fd);
+        return Status::fail(ErrorCode::io_error,
+                            "failed fsyncing rekey output '" + out_path + "' (errno=" + std::to_string(e) + ")",
+                            seat);
+    }
+    if (::close(out_fd) != 0) {
+        const int e = errno;
+        ::close(dir_fd);
+        return Status::fail(ErrorCode::io_error,
+                            "failed closing rekey output '" + out_path + "' (errno=" + std::to_string(e) + ")",
+                            seat);
+    }
+    if (::fsync(dir_fd) != 0) {
+        const int e = errno;
+        ::close(dir_fd);
+        return Status::fail(ErrorCode::io_error,
+                            "failed fsyncing rekey output directory (errno=" + std::to_string(e) + ")", seat);
+    }
+    ::close(dir_fd);
+    return Status::success();
+#endif
+}
+
 int cmd_rekey(const std::vector<std::string>& args, CliIo& io) {
     std::string seat;
     std::string key_path;
@@ -659,11 +805,10 @@ int cmd_rekey(const std::vector<std::string>& args, CliIo& io) {
         }
     }
 
-    if (seat.empty() || key_path.empty() || in_path.empty() || recipients.empty()) {
-        *io.err << "nexus-vault rekey: --seat, --key, --in, and --recipient are required\n";
+    if (seat.empty() || key_path.empty() || in_path.empty() || out_path.empty() || recipients.empty()) {
+        *io.err << "nexus-vault rekey: --seat, --key, --in, --out, and --recipient are required\n";
         return 2;
     }
-    if (out_path.empty()) out_path = in_path;
     std::filesystem::path canon_in;
     std::filesystem::path canon_out;
     if (is_live_vault_seat_path(in_path, &canon_in) || is_live_vault_seat_path(out_path, &canon_out)) {
@@ -674,29 +819,25 @@ int cmd_rekey(const std::vector<std::string>& args, CliIo& io) {
                          seat, {}, {}, "rotate live seats via VaultStore::rekey_seat"),
             1);
     }
+    if (in_path == out_path || (!canon_in.empty() && canon_in == canon_out)) {
+        return fail_status(
+            *io.err,
+            Status::fail(ErrorCode::invalid_argument,
+                         "refusing in-place standalone rekey; write to a new non-existing --out path",
+                         seat, {}, {}, "pass a distinct non-existing --out path"),
+            1);
+    }
 
-    // Acquire real SlotLock on the resolved sibling .lock file(s) so concurrent holders are refused fail-closed.
-    const std::filesystem::path out_lock_path = canon_out.parent_path() / (canon_out.stem().string() + ".lock");
-    fs::SlotLock out_slot_lock;
-    if (const Status ls = fs::SlotLock::acquire(out_lock_path.string(), out_slot_lock); !ls.ok()) {
+    // Acquire real SlotLock on the resolved source sibling .lock so concurrent writers are refused fail-closed.
+    fs::SlotLock in_slot_lock;
+    const std::filesystem::path in_lock_path = canon_in.parent_path() / (canon_in.stem().string() + ".lock");
+    if (const Status ls = fs::SlotLock::acquire(in_lock_path.string(), in_slot_lock); !ls.ok()) {
         return fail_status(
             *io.err,
             Status::fail(ErrorCode::lock_busy,
-                         "refusing standalone rekey: target lock busy (" + out_lock_path.string() + ")",
+                         "refusing standalone rekey: source lock busy (" + in_lock_path.string() + ")",
                          seat, {}, {}, "wait for active writer or rotate live seats via VaultStore::rekey_seat"),
             1);
-    }
-    fs::SlotLock in_slot_lock;
-    const std::filesystem::path in_lock_path = canon_in.parent_path() / (canon_in.stem().string() + ".lock");
-    if (in_lock_path != out_lock_path) {
-        if (const Status ls = fs::SlotLock::acquire(in_lock_path.string(), in_slot_lock); !ls.ok()) {
-            return fail_status(
-                *io.err,
-                Status::fail(ErrorCode::lock_busy,
-                             "refusing standalone rekey: source lock busy (" + in_lock_path.string() + ")",
-                             seat, {}, {}, "wait for active writer or rotate live seats via VaultStore::rekey_seat"),
-                1);
-        }
     }
 
     std::vector<PqPublicKey> new_keys;
@@ -723,7 +864,7 @@ int cmd_rekey(const std::vector<std::string>& args, CliIo& io) {
     if (const Status ss = seal_vault_v2(seat, new_keys, payload, rekeyed, 256); !ss.ok()) {
         return fail_status(*io.err, ss, 1);
     }
-    if (const Status ws = fs::durable_replace(out_path, rekeyed.data(), rekeyed.size()); !ws.ok()) {
+    if (const Status ws = write_rekey_output_exclusive(out_path, rekeyed.data(), rekeyed.size(), seat); !ws.ok()) {
         return fail_status(*io.err, ws, 1);
     }
 

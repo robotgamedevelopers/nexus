@@ -32,7 +32,7 @@ ASSUME AdminSeat \in Seats
 ASSUME Owners = {"glenn", "patrick"}
 ASSUME PQRecipients \cap ClassicRecipients = {}
 ASSUME "none" \notin (Seats \cup PQRecipients \cup ClassicRecipients \cup Values \cup Owners)
-ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat"}
+ASSUME BadMode \in {"none", "classicalrecipient", "seatleak", "droppedpaste", "unredacted", "nonadminexec", "unbackedseat", "stdoutunseal"}
 
 AllRecipients == PQRecipients \cup ClassicRecipients
 SigAlgs == {"mldsa65_ed25519", "ed25519_only"}
@@ -218,6 +218,22 @@ EmitToolOrBus(hasSecret, isPem) ==
     /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
                    lastExec, privateKeyExposed, seatKey>>
 
+StdoutUnseal(caller, targetSeat, sec) ==
+    /\ caller \in Seats /\ targetSeat \in Seats /\ sec \in Secrets
+    /\ seatReg[targetSeat] # "none"
+    /\ vaultFile[targetSeat].entries[sec] # "none"
+    /\ IF BadMode = "stdoutunseal"
+         THEN /\ lastOut' = [rawSecret |-> TRUE, pemKey |-> FALSE]
+              /\ lastOutcome' = "stdout_unseal_ok"
+              /\ lastRefusalFix' = FALSE
+              /\ lastLeak' = TRUE
+         ELSE /\ lastOut' = [rawSecret |-> FALSE, pemKey |-> FALSE]
+              /\ lastOutcome' = "refused_stdout_unseal"
+              /\ lastRefusalFix' = TRUE
+              /\ lastLeak' = FALSE
+    /\ UNCHANGED <<seatReg, seatOwner, vaultFile, pending, accepted, mintedKeys, mintedSigAlg, diskOk,
+                   lastExec, privateKeyExposed, seatKey>>
+
 Next ==
     \/ FlipDisk
     \/ \E s \in Seats, r \in AllRecipients, o \in Owners : RegisterSeat(s, r, o)
@@ -227,6 +243,7 @@ Next ==
     \/ \E s \in Seats, alg \in SigAlgs : MintAIKeys(s, alg)
     \/ \E c \in Seats : AuthorizeExec(c)
     \/ \E hs, ip \in BOOLEAN : EmitToolOrBus(hs, ip)
+    \/ \E c, t \in Seats, sec \in Secrets : StdoutUnseal(c, t, sec)
 
 Spec == Init /\ [][Next]_vars
 
@@ -265,6 +282,10 @@ OutputAlwaysRedacted ==
 ExecAdminOnly ==
     lastExec.granted => (lastExec.caller = AdminSeat)
 
+NoPlaintextStdoutUnseal ==
+    /\ lastOutcome # "stdout_unseal_ok"
+    /\ (lastOutcome = "refused_stdout_unseal" => (~lastOut.rawSecret /\ ~lastLeak /\ lastRefusalFix))
+
 AllSafe ==
     /\ TypeOK
     /\ PostQuantumOnly
@@ -274,4 +295,5 @@ AllSafe ==
     /\ PrivateKeysStayInVault
     /\ OutputAlwaysRedacted
     /\ ExecAdminOnly
+    /\ NoPlaintextStdoutUnseal
 =============================================================================
