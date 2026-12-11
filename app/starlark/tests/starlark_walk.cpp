@@ -143,7 +143,9 @@ int main(int argc, char** argv) {
         return m;
     };
 
-    // Startup-broken check (L3c): broken script at startup keeps host alive with has_live=false, has_error=true.
+    // Startup-broken check (L3c): starlark_walk exercises StarlarkHost directly (server_alive reflects
+    // host usability across broken loads; full UnifiedServerEngine::open()/handle_rpc() non-bricking
+    // is tested in app/engine/engine_starlark_reload_test.cpp).
     auto broken_boot = host.load_modules(make_mods(1, false, true));
     if (broken_boot.ok || host.live_generation() != 0 || host.last_error().empty()) {
         std::cerr << "broken startup did not stay alive with surfaced error\n";

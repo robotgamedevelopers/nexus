@@ -1725,16 +1725,6 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                ",\"modules\":" + std::to_string(loaded_starlark_modules()) +
                ",\"tests\":" + std::to_string(passed_starlark_tests()) + "}";
     }
-    if (op == "starlark.status") {
-        const std::uint64_t gen = starlark_ ? starlark_->live_generation() : 0;
-        const bool has_live = starlark_ && (starlark_->live_bundle() != nullptr);
-        const bool healthy = starlark_last_error().empty();
-        return std::string("{\"ok\":true,\"has_live\":") + (has_live ? "true" : "false") +
-               ",\"healthy\":" + (healthy ? "true" : "false") +
-               ",\"generation\":" + std::to_string(gen) +
-               ",\"modules\":" + std::to_string(loaded_starlark_modules()) +
-               ",\"tests\":" + std::to_string(passed_starlark_tests()) + "}";
-    }
 
     if (op == "bus.send") {
         bus::SendRequest sreq;
@@ -1789,8 +1779,16 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             }
         }
         corrupt_arr += "]";
-        return "{\"ok\":true,\"starlark_modules\":" + std::to_string(starlark_modules_) +
-               ",\"starlark_tests\":" + std::to_string(starlark_tests_) +
+        const std::uint64_t sl_gen = starlark_ ? starlark_->live_generation() : 0;
+        const bool sl_has_live = starlark_ && (starlark_->live_bundle() != nullptr);
+        const bool sl_healthy = starlark_last_error().empty();
+        const std::string& sl_root = !cfg_.game_dir.empty() ? cfg_.game_dir : cfg_.repo_root;
+        return std::string("{\"ok\":true,\"has_live\":") + (sl_has_live ? "true" : "false") +
+               ",\"healthy\":" + (sl_healthy ? "true" : "false") +
+               ",\"generation\":" + std::to_string(sl_gen) +
+               ",\"game_dir\":" + jl::json_escape(scrub_str(sl_root)) +
+               ",\"starlark_modules\":" + std::to_string(loaded_starlark_modules()) +
+               ",\"starlark_tests\":" + std::to_string(passed_starlark_tests()) +
                ",\"starlark_retention\":" + format_starlark_retention() +
                ",\"corrupt_sessions_count\":" + std::to_string(corrupt_n) +
                ",\"corrupt_sessions\":" + corrupt_arr + "}";
