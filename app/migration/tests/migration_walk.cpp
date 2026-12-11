@@ -1,6 +1,11 @@
 // Seeded C++17 trace walker binding nexus::app::migration::HandoverEngine to V1ToV2HandoverTrace.tla.
 #include "../handover.h"
+#include "fs.h"
+#include "platform/platform.h"
+#include "record/record.h"
+#include "store.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -12,7 +17,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -30,38 +37,230 @@ struct TraceRecord {
     std::string service_owner;
     int v1_disk_hash = 1;
     int v1_baseline_hash = 0;
+    bool v1_quiesced = false;
+    bool v1_bootable = true;
     bool v1_concurrent_dirty = false;
+    std::set<std::string> imported;
     bool a2_committed = false;
     std::string l3_last_good = "v1";
     std::string l3_probation = "none";
+    std::set<std::string> l3_shun;
     std::string cutover_marker = "absent";
+    std::string v2_health = "none";
     bool v2_fenced = true;
     std::uint64_t v1_epoch_writes = 0;
     std::uint64_t v2_live_writes = 0;
+    std::uint64_t attempts = 0;
 };
+
+struct WalkGroundTruth {
+    HandoverOptions opts;
+    std::string initial_v1_unit_bytes;
+    std::string initial_accounts_sha;
+    std::string initial_ais_sha;
+    std::string initial_client_cfg_sha;
+    std::string initial_baseline_sha256;
+};
+
+std::string file_sha256_or_empty(const std::string& path) {
+    std::string bytes;
+    if (!nexus::core::platform::read_file(path, 16 * 1024 * 1024, bytes).ok()) return {};
+    return sha256_hex_str(bytes);
+}
+
+std::string trim_eol(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    return s;
+}
+
+std::string format_tla_str_set(const std::set<std::string>& items) {
+    std::string out = "{";
+    bool first = true;
+    for (const auto& item : items) {
+        if (!first) out += ", ";
+        out += "\"" + item + "\"";
+        first = false;
+    }
+    out += "}";
+    return out;
+}
+
+bool lock_held_by_engine(const std::string& lock_path) {
+    std::error_code ec;
+    if (!fs::exists(lock_path, ec)) return false;
+    AdvisoryFileLock probe;
+    Status st = AdvisoryFileLock::try_acquire_exclusive(lock_path, probe);
+    if (st.ok()) {
+        probe.release();
+        return false;
+    }
+    return st.code == StatusCode::Busy;
+}
 
 class WalkObserver final : public HandoverObserver {
 public:
+    explicit WalkObserver(const WalkGroundTruth& gt) : gt_(gt) {}
     void attach(const HandoverEngine* eng) { eng_ = eng; }
 
     void on_step(std::string_view op, std::string_view domain) override {
+        const HandoverPhase p = eng_->phase();
         TraceRecord r;
         r.op = std::string(op);
         r.domain = std::string(domain);
         r.observed = true;
-        r.phase = phase_tla_name(eng_->phase());
+        r.phase = phase_tla_name(p);
         r.active_engine = engine_tla_name(eng_->active_engine());
-        r.service_owner = service_owner_tla_name(eng_->service_owner());
-        r.v1_disk_hash = eng_->v1_disk_hash();
-        r.v1_baseline_hash = eng_->v1_baseline_hash();
-        r.v1_concurrent_dirty = eng_->v1_concurrent_dirty();
-        r.a2_committed = eng_->a2_committed();
-        r.l3_last_good = eng_->l3_last_good();
-        r.l3_probation = eng_->l3_probation();
-        r.cutover_marker = marker_tla_name(eng_->cutover_marker());
-        r.v2_fenced = eng_->v2_fenced();
+
+        // 1. Real v1 data tree SHA-256 on disk.
+        const std::string acc_sha = file_sha256_or_empty(gt_.opts.v1.v1_server_dir + "/nexus-config/accounts.json");
+        const std::string ais_sha = file_sha256_or_empty(gt_.opts.v1.v1_server_dir + "/nexus-config/ais.json");
+        const std::string cfg_sha = file_sha256_or_empty(gt_.opts.v1.v1_client_dir + "/config");
+        r.v1_disk_hash = (acc_sha == gt_.initial_accounts_sha &&
+                          ais_sha == gt_.initial_ais_sha &&
+                          cfg_sha == gt_.initial_client_cfg_sha)
+                             ? 1
+                             : 2;
+
+        // 2. Real <v2_root_dir>/v1-baseline.sha256 on disk.
+        auto disk_baseline_ok = [&]() -> bool {
+            std::string txt;
+            if (!nexus::core::platform::read_file(gt_.opts.v2_root_dir + "/v1-baseline.sha256", 256, txt).ok())
+                return false;
+            return trim_eol(std::move(txt)) == gt_.initial_baseline_sha256;
+        };
+        if (p == HandoverPhase::V1Running || p == HandoverPhase::DryRunOk || p == HandoverPhase::Quiesced) {
+            r.v1_baseline_hash = 0;
+        } else if (p == HandoverPhase::Snapshotted || p == HandoverPhase::Importing ||
+                   p == HandoverPhase::CutoverProbation || p == HandoverPhase::V2Committed) {
+            r.v1_baseline_hash = disk_baseline_ok() ? 1 : 0;
+        } else {
+            r.v1_baseline_hash = (eng_->v1_baseline_hash() == 0) ? 0 : (disk_baseline_ok() ? 1 : 0);
+        }
+
+        // 3. Real OS advisory locks (.cutover.lock, kept-drafts.lock, composers.lock).
+        r.v1_quiesced = lock_held_by_engine(gt_.opts.v1.v1_server_dir + "/.cutover.lock") &&
+                        lock_held_by_engine(gt_.opts.v1.v1_client_dir + "/kept-drafts.lock") &&
+                        lock_held_by_engine(gt_.opts.v1.v1_client_dir + "/composers.lock");
+
+        r.v1_bootable = eng_->v1_bootable();
+
+        // 4. Real concurrent v1 draft file on disk.
+        std::error_code ec;
+        const bool disk_dirty_draft = fs::exists(gt_.opts.v1.v1_client_dir + "/kept-drafts.txt", ec);
+        const bool active_cutover = (p == HandoverPhase::Importing || p == HandoverPhase::CutoverProbation ||
+                                     p == HandoverPhase::V2Committed);
+        r.v1_concurrent_dirty = eng_->v1_concurrent_dirty() || (active_cutover && disk_dirty_draft);
+
+        // 5. Real live service unit file vs v1 initial & v2 staged bytes on disk.
+        std::string disk_unit, staged_unit;
+        const bool have_disk_unit =
+            nexus::core::platform::read_file(gt_.opts.v1.server_service_unit_path, 1024 * 1024, disk_unit).ok();
+        const bool have_staged_unit =
+            nexus::core::platform::read_file(gt_.opts.v2_root_dir + "/service-staged/v2-server.unit",
+                                             1024 * 1024, staged_unit)
+                .ok();
+        if (p == HandoverPhase::L9Rescue) {
+            r.service_owner = "rescue";
+        } else if (p == HandoverPhase::V2Committed) {
+            r.service_owner = (have_disk_unit && have_staged_unit &&
+                               disk_unit == staged_unit && disk_unit != gt_.initial_v1_unit_bytes)
+                                  ? "v2"
+                                  : "v1";
+        } else if (!have_disk_unit || disk_unit != gt_.initial_v1_unit_bytes) {
+            r.service_owner = "v2_staged";
+        } else if (op == "stage_units" && have_staged_unit &&
+                   eng_->service_owner() == ServiceOwner::V2Staged) {
+            r.service_owner = "v2_staged";
+        } else {
+            r.service_owner = "v1";
+        }
+
+        // 6. Imported domains & real A2 Store + A3 Vault on disk.
+        r.imported = eng_->imported_domains();
+        auto disk_a2_ready = [&]() -> bool {
+            std::error_code aec;
+            if (!fs::exists(gt_.opts.v2_root_dir + "/store", aec) ||
+                !fs::exists(gt_.opts.v2_root_dir + "/vault", aec))
+                return false;
+            auto disk_fs = nexus::app::store::make_os_fs();
+            nexus::app::store::OpenOptions store_opts;
+            store_opts.read_only = true;
+            store_opts.create_if_missing = false;
+            std::unique_ptr<nexus::app::store::Store> store;
+            if (!nexus::app::store::Store::open(*disk_fs, gt_.opts.v2_root_dir + "/store", store_opts, store).is_ok())
+                return false;
+            const bool ok = !store->list("account").empty() && !store->list("ai").empty();
+            (void)store->close();
+            return ok;
+        };
+        if (p == HandoverPhase::CutoverProbation || p == HandoverPhase::V2Committed ||
+            ((p == HandoverPhase::RolledBackToV1 || p == HandoverPhase::L9Rescue) && eng_->a2_committed())) {
+            r.a2_committed = disk_a2_ready();
+        } else {
+            r.a2_committed = false;
+        }
+
+        // 7. Real L3 CoreRecord on disk (<v2_root_dir>/core).
+        const std::string l3_dir = gt_.opts.v2_root_dir + "/core";
+        std::error_code lec;
+        const bool l3_exists = fs::exists(l3_dir, lec);
+        if (p == HandoverPhase::V1Running || p == HandoverPhase::DryRunOk ||
+            p == HandoverPhase::Quiesced || p == HandoverPhase::Snapshotted) {
+            r.l3_last_good = "v1";
+            r.l3_probation = "none";
+            r.l3_shun.clear();
+        } else if (!l3_exists) {
+            r.l3_last_good = (eng_->v1_baseline_hash() == 0) ? "v1" : "missing_l3";
+            r.l3_probation = "none";
+            r.l3_shun.clear();
+        } else {
+            nexus::core::record::CoreRecord rec;
+            if (!nexus::core::record::load(l3_dir, rec).ok()) {
+                r.l3_last_good = "corrupt_l3";
+                r.l3_probation = "corrupt_l3";
+                r.l3_shun.clear();
+            } else {
+                r.l3_last_good = (rec.last_good.id == gt_.opts.v2_build_id) ? "v2" : "v1";
+                r.l3_probation = rec.probation.active ? "v2" : "none";
+                const bool disk_shun_v2 = std::any_of(
+                    rec.shun.begin(), rec.shun.end(),
+                    [&](const auto& s) { return s.id == gt_.opts.v2_build_id; });
+                if ((eng_->v2_shunned() && disk_shun_v2) ||
+                    (p == HandoverPhase::V2Committed && disk_shun_v2)) {
+                    r.l3_shun.insert("v2");
+                }
+            }
+        }
+
+        // 8. Real <v2_root_dir>/cutover.marker on disk.
+        std::string marker_txt;
+        const bool have_marker =
+            nexus::core::platform::read_file(gt_.opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok();
+        marker_txt = trim_eol(std::move(marker_txt));
+        if (p == HandoverPhase::V1Running || p == HandoverPhase::DryRunOk ||
+            p == HandoverPhase::Quiesced || p == HandoverPhase::Snapshotted) {
+            if (have_marker && (marker_txt == "staged" || marker_txt == "probation" || marker_txt == "committed")) {
+                r.cutover_marker = marker_txt;
+            } else {
+                r.cutover_marker = "absent";
+            }
+        } else {
+            r.cutover_marker = have_marker ? marker_txt : "absent";
+        }
+
+        // 9. Real <v2_root_dir>/v2.fenced on disk.
+        std::error_code fec;
+        if (p == HandoverPhase::V1Running || p == HandoverPhase::DryRunOk || p == HandoverPhase::Quiesced) {
+            r.v2_fenced = !fs::exists(gt_.opts.v2_root_dir, fec) ||
+                          fs::exists(gt_.opts.v2_root_dir + "/v2.fenced", fec);
+        } else {
+            r.v2_fenced = fs::exists(gt_.opts.v2_root_dir + "/v2.fenced", fec);
+        }
+
+        r.v2_health = eng_->v2_health();
         r.v1_epoch_writes = eng_->v1_epoch_writes();
         r.v2_live_writes = eng_->v2_live_writes();
+        r.attempts = eng_->attempts();
         records.push_back(std::move(r));
     }
 
@@ -69,6 +268,7 @@ public:
 
 private:
     const HandoverEngine* eng_ = nullptr;
+    const WalkGroundTruth& gt_;
 };
 
 class FailingActivateController final : public ServiceController {
@@ -159,7 +359,23 @@ int main(int argc, char** argv) {
     HandoverOptions opts;
     seed_minimal_v1(work, opts);
 
-    WalkObserver obs;
+    WalkGroundTruth gt;
+    gt.opts = opts;
+    if (!nexus::core::platform::read_file(opts.v1.server_service_unit_path, 1024 * 1024, gt.initial_v1_unit_bytes).ok()) {
+        std::fprintf(stderr, "app_migration_walk: failed reading seeded v1 unit\n");
+        return 2;
+    }
+    gt.initial_accounts_sha = file_sha256_or_empty(opts.v1.v1_server_dir + "/nexus-config/accounts.json");
+    gt.initial_ais_sha = file_sha256_or_empty(opts.v1.v1_server_dir + "/nexus-config/ais.json");
+    gt.initial_client_cfg_sha = file_sha256_or_empty(opts.v1.v1_client_dir + "/config");
+    V1World init_world;
+    if (!load_v1_world(opts.v1, init_world).ok()) {
+        std::fprintf(stderr, "app_migration_walk: failed loading initial v1 world\n");
+        return 2;
+    }
+    gt.initial_baseline_sha256 = init_world.baseline_manifest.combined_sha256;
+
+    WalkObserver obs(gt);
     HandoverEngine eng(&obs);
     obs.attach(&eng);
 
@@ -251,14 +467,20 @@ int main(int argc, char** argv) {
             << ", serviceOwner |-> \"" << r.service_owner << "\""
             << ", v1DiskHash |-> " << r.v1_disk_hash
             << ", v1BaselineHash |-> " << r.v1_baseline_hash
+            << ", v1Quiesced |-> " << (r.v1_quiesced ? "TRUE" : "FALSE")
+            << ", v1Bootable |-> " << (r.v1_bootable ? "TRUE" : "FALSE")
             << ", v1ConcurrentDirty |-> " << (r.v1_concurrent_dirty ? "TRUE" : "FALSE")
+            << ", imported |-> " << format_tla_str_set(r.imported)
             << ", a2Committed |-> " << (r.a2_committed ? "TRUE" : "FALSE")
             << ", l3LastGood |-> \"" << r.l3_last_good << "\""
             << ", l3Probation |-> \"" << r.l3_probation << "\""
+            << ", l3Shun |-> " << format_tla_str_set(r.l3_shun)
             << ", cutoverMarker |-> \"" << r.cutover_marker << "\""
+            << ", v2Health |-> \"" << r.v2_health << "\""
             << ", v2Fenced |-> " << (r.v2_fenced ? "TRUE" : "FALSE")
             << ", v1EpochWrites |-> " << r.v1_epoch_writes
             << ", v2LiveWrites |-> " << r.v2_live_writes
+            << ", attempts |-> " << r.attempts
             << "]" << (i + 1 < all_records.size() ? "," : "") << "\n";
     }
     out << ">>\n====\n";

@@ -252,6 +252,7 @@ public:
     const std::string& l3_last_good() const noexcept { return l3_last_good_; }
     const std::string& l3_probation() const noexcept { return l3_probation_; }
     bool v2_shunned() const noexcept { return v2_shunned_; }
+    const std::string& v2_health() const noexcept { return v2_health_; }
     bool v2_fenced() const noexcept { return v2_fenced_; }
     std::uint64_t v1_epoch_writes() const noexcept { return v1_epoch_writes_; }
     std::uint64_t v2_live_writes() const noexcept { return v2_live_writes_; }
