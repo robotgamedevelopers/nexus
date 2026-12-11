@@ -24,6 +24,9 @@ enum class MsgType : std::uint8_t {
     BlobRequest = 10,
     BlobChunk = 11,
     SyncError = 12,
+    // window -> server: client_id, client_epoch, acked watermark. Lets the server mark a dedup
+    // record drained without waiting for a reconnect.
+    CommandWatermark = 13,
 };
 
 struct FrameHeader {
@@ -43,12 +46,14 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
                                     std::uint64_t next_cmd_seq, const std::map<std::string, store::SchemaVersion>& kinds,
                                     const std::map<store::RecordKey, store::Record>& records,
                                     const std::vector<SyncCommand>& pending_cmds,
-                                    const std::map<std::string, store::Bytes>& blobs);
+                                    const std::map<std::string, store::Bytes>& blobs,
+                                    std::uint64_t client_epoch = 0);
 [[nodiscard]] Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_local, SyncVersion& out_ver,
                               std::string& out_client_id, std::uint64_t& out_applied_seq,
                               std::uint64_t& out_next_cmd_seq, std::map<std::string, store::SchemaVersion>& out_kinds,
                               std::map<store::RecordKey, store::Record>& out_records,
                               std::vector<SyncCommand>& out_pending_cmds,
-                              std::map<std::string, store::Bytes>& out_blobs);
+                              std::map<std::string, store::Bytes>& out_blobs,
+                              std::uint64_t* out_client_epoch = nullptr);
 
 }  // namespace nexus::app::sync::wire
