@@ -77,6 +77,7 @@ void Daemon::note(const char* where, const platform::Status& status) {
 }
 
 void Daemon::start() {
+    live_ = LiveSwap{};
     started_ms_ = clock_.now_ms();
     note("start", supervisor_.start());
     std::string queued;
@@ -92,6 +93,7 @@ void Daemon::start() {
 void Daemon::step() {
     interface::FrameTick tick{};
     note("frame", runtime_.step_frame(supervisor_, tick));
+    live_.observe(supervisor_);
     std::vector<std::uint8_t> typed;
     for (int i = 0; i < options_.max_inputs_per_frame; ++i) {
         bool had = false;
@@ -166,7 +168,7 @@ void Daemon::take_queued_swap() {
     }
     const std::string id = std::move(queued_swap_);
     queued_swap_.clear();
-    note("queued swap", supervisor_.swap(id));
+    note("queued swap", live_.begin(supervisor_, id));
 }
 
 std::string Daemon::control(const std::string& request) {
@@ -188,9 +190,14 @@ std::string Daemon::control(const std::string& request) {
                " shun_count=" + std::to_string(snap.shun_count);
     }
     if (verb == "swap" && words.size() == 2) {
-        return answer(supervisor_.swap(arg), "swapping to " + arg + ": its check, then probation");
+        return answer(live_.begin(supervisor_, arg), "swapping to " + arg + ": its check, then probation");
     }
     if (verb == "rollback" && words.size() <= 2) {
+        if (live_.in_progress() && (arg.empty() || arg == snap.last_good)) {
+            const std::string lkg = live_.last_known_good();
+            return answer(live_.abort(supervisor_),
+                          "rolling back to last-known-good " + (lkg.empty() ? std::string("(none)") : lkg));
+        }
         const Status s = supervisor_.rollback_to(arg);
         return answer(s, "rolling back to " + (arg.empty() ? std::string("the build before last_good") : arg));
     }
