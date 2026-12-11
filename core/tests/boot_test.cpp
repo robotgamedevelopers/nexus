@@ -157,6 +157,10 @@ void service_files() {
     CHECK_OK(boot::service_text(boot::Service::systemd, "/home/a b/boot", "/home/a b/core", out));
     CHECK(out.find("ExecStart=\"/home/a b/boot\" boot \"/home/a b/core\"\n") != std::string::npos);
     CHECK(out.find("Restart=always\n") != std::string::npos && out.find("StartLimitIntervalSec=0\n") != std::string::npos);
+    // High-bit UTF-8 bytes (>= 0x80) are accepted without sign-conversion bugs; DEL (0x7f) and controls (< 0x20) are refused.
+    CHECK_OK(boot::service_text(boot::Service::systemd, "/home/caf\xc3\xa9/boot", "/home/caf\xc3\xa9/core", out));
+    CHECK_REFUSED(boot::service_text(boot::Service::systemd, "/home/bad\x7f/boot", "/r", out), Code::invalid);
+    CHECK_REFUSED(boot::service_text(boot::Service::systemd, "/home/bad\x1f/boot", "/r", out), Code::invalid);
     CHECK_OK(boot::service_text(boot::Service::systemd, "/x/%h$HOME\\\"", "/r", out));
     CHECK(out.find("ExecStart=\"/x/%%h$$HOME\\\\\\\"\" boot \"/r\"") != std::string::npos);
 

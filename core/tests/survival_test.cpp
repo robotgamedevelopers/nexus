@@ -760,7 +760,11 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
         public:
             std::int64_t now = (std::numeric_limits<std::int64_t>::max)() - 100;
             std::int64_t now_ms() override { return now; }
-            void sleep_ms(int ms) override { now += ms; }
+            void sleep_ms(int ms) override {
+                const auto lim = (std::numeric_limits<std::int64_t>::max)();
+                if (ms > 0 && now > lim - ms) now = lim;
+                else now += ms;
+            }
         };
         OverflowClock oc;
         platform::ExitStatus ended;

@@ -75,7 +75,7 @@ endif()
 
 add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
 target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform nexus_core_crypto)
-target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
+target_compile_options(nexus_core_boot PRIVATE ${core_warnings} $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wconversion>)
 
 # ---- Layer 3: core record ----
 

@@ -109,7 +109,7 @@ Status stopped(Step step) { return refuse(Code::os, "stopped after step " + std:
 
 bool printable_absolute(const std::string& path) {
     if (path.empty() || path[0] != '/') return false;
-    for (unsigned char c : path) if (c < 0x20 || c == 0x7f) return false;
+    for (char ch : path) { const auto c = static_cast<unsigned char>(ch); if (c < 0x20 || c == 0x7f) return false; }
     return true;
 }
 
