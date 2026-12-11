@@ -35,7 +35,8 @@ const char* kReserveUsage =
 }  // namespace
 
 int run_reserve_cli(const std::vector<std::string>& args, const std::string& state_dir_arg,
-                    jobs::Clock& clock, std::string& out_stdout, std::string& out_stderr) {
+                    jobs::Clock& clock, std::string& out_stdout, std::string& out_stderr,
+                    jobs::CapabilityChecker* caps) {
     out_stdout.clear();
     out_stderr.clear();
 
@@ -134,7 +135,9 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
 
     auto fs = store::make_os_fs();
     std::unique_ptr<store::Store> st;
-    const store::Status st_open = store::Store::open(*fs, state_dir + "/store", store::OpenOptions{}, st);
+    store::OpenOptions store_opts;
+    store_opts.create_if_missing = true;
+    const store::Status st_open = store::Store::open(*fs, state_dir + "/store", store_opts, st);
     if (!st_open.is_ok()) {
         out_stderr = "nexus-engine reserve: A2 Store::open failed: " + st_open.message() + "\n";
         return 1;
@@ -143,7 +146,7 @@ int run_reserve_cli(const std::vector<std::string>& args, const std::string& sta
     A2ReserveStore rstore(*st);
     jobs::FileAuditSink audit_sink(state_dir + "/reserve-audit.jsonl");
     jobs::AuditLog audit(clock, &audit_sink);
-    jobs::ReservePool pool(clock, audit, &rstore);
+    jobs::ReservePool pool(clock, audit, &rstore, caps);
     if (const auto lst = pool.load(); !lst.ok()) {
         out_stderr = "nexus-engine reserve: load failed: " + lst.what + "\n";
         return 1;

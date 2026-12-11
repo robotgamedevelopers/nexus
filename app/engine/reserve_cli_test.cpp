@@ -62,8 +62,15 @@ int main() {
     CHECK(run_reserve_cli({"acquire"}, state_dir, clock, out, err) == 2);
     CHECK(run_reserve_cli({"set"}, state_dir, clock, out, err) == 2);
 
-    // 2. Configure capacity=4 and verify persistence across invocations.
-    CHECK(run_reserve_cli({"set", "--slots", "4", "--principal", "emma"}, state_dir, clock, out, err) == 0);
+    // 2. Fail closed on `set` without capability grant, then configure capacity=4 with grant.
+    struct AllowAdminSetCaps final : nexus::app::jobs::CapabilityChecker {
+        bool granted(const std::string& principal, const std::string& capability) const override {
+            return principal == "admin" && capability == "reserve.set";
+        }
+    } caps;
+    CHECK(run_reserve_cli({"set", "--slots", "4", "--principal", "admin"}, state_dir, clock, out, err) == 1);
+    CHECK(run_reserve_cli({"set", "--slots", "4", "--principal", "guest"}, state_dir, clock, out, err, &caps) == 1);
+    CHECK(run_reserve_cli({"set", "--slots", "4", "--principal", "admin"}, state_dir, clock, out, err, &caps) == 0);
     CHECK(out.find("capacity=4") != std::string::npos);
 
     CHECK(run_reserve_cli({"status"}, state_dir, clock, out, err) == 0);
