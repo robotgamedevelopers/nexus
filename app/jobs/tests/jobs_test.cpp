@@ -1163,6 +1163,50 @@ void own_release_ended_work_r25() {
         if (ae.kind == AuditKind::ended_notice && ae.outcome == "released") ++released_audits;
     }
     CHECK(released_audits == 4);
+
+    // 7. Partial-failure regression: 2 tabs for same owner, tab-b's persist write fails ->
+    //    release_or_ended_work returns error AND STILL carries tab-a's already-cleared lines
+    //    ("never zero times"), while tab-b's notice stays intact.
+    {
+        struct FailSessionStore final : EndedWorkStore {
+            MemoryEndedWorkStore inner;
+            std::string fail_session;
+            Status load_all(std::vector<EndedSessionState>& out) override { return inner.load_all(out); }
+            Status upsert(const EndedSessionState& state) override {
+                if (!fail_session.empty() && state.session_id == fail_session) {
+                    return Status{Code::os, 0, "injected write failure on " + state.session_id};
+                }
+                return inner.upsert(state);
+            }
+        } pf_store;
+        AuditLog pf_audit(clk);
+        MemoryOwnedStore pf_owned;
+        EndedWorkTracker pf_tracker(clk, pf_audit, &pf_store);
+        OwnedLedger pf_ledger(clk, pf_audit, &pf_owned, &pf_tracker);
+        CHECK_OK(pf_tracker.load());
+        CHECK_OK(pf_ledger.load());
+        CHECK_OK(pf_tracker.start_session("tab-a", "emma"));
+        CHECK_OK(pf_tracker.start_session("tab-b", "emma"));
+        EndedWorkLine la; la.label = "tab-a-job"; la.pid = 7001; la.outcome = EndedOutcome::ended; la.at_unix = 1700000100;
+        EndedWorkLine lb; lb.label = "tab-b-job"; lb.pid = 7002; lb.outcome = EndedOutcome::ended; lb.at_unix = 1700000101;
+        CHECK_OK(pf_tracker.note_session_ended("tab-a", {la}, "emma"));
+        CHECK_OK(pf_tracker.note_session_ended("tab-b", {lb}, "emma"));
+        std::uint64_t na = 0, nb = 0; std::string ba, bb; bool ha = false, hb = false;
+        CHECK_OK(pf_tracker.write_notice("tab-a", na, ba, ha));
+        CHECK_OK(pf_tracker.write_notice("tab-b", nb, bb, hb));
+        CHECK(ha && hb && na == 1 && nb == 1);
+
+        pf_store.fail_session = "tab-b";
+        std::vector<std::string> partial_lines;
+        Status pfs = pf_ledger.release_or_ended_work("emma", "tab-a", "ended-work-1", partial_lines);
+        CHECK(!pfs.ok());
+        CHECK(partial_lines.size() == 1);
+        CHECK(partial_lines[0].find("tab-a") != std::string::npos);
+        CHECK(partial_lines[0].find("tab-a-job") != std::string::npos);
+        EndedSessionState st_a_after{}, st_b_after{};
+        CHECK(pf_tracker.inspect("tab-a", st_a_after) && st_a_after.pending_lines.empty());
+        CHECK(pf_tracker.inspect("tab-b", st_b_after) && st_b_after.active_notice_id == 1 && st_b_after.pending_lines.size() == 1);
+    }
 }
 
 int main(int argc, char** argv) {

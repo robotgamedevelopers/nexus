@@ -180,13 +180,13 @@ Status OwnedLedger::release_or_ended_work(const std::string& owner, const std::s
         }
         std::vector<EndedWorkTracker::ReleasedEndedSession> released;
         Status s = ended_work_->release_notice_for_owner(owner, id, released, session_id);
-        if (!s.ok()) return s;
+        // Never drop lines from sessions that were already durably cleared if a later session fails.
         for (const EndedWorkTracker::ReleasedEndedSession& r : released) {
             for (const std::string& line : r.cleared_lines) {
                 out_cleared_lines.push_back("conversation " + r.session_id + ": " + line);
             }
         }
-        return Status{};
+        return s;
     }
     return release(owner, id);
 }

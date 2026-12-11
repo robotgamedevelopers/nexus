@@ -535,8 +535,10 @@ Status EndedWorkTracker::release_notice_for_owner(const std::string& owner, std:
     for (const std::string& sid : target_sessions) {
         std::vector<std::string> cleared;
         Status s = release_notice(sid, notice_id, cleared);
+        if (!cleared.empty()) {
+            out_released.push_back(ReleasedEndedSession{sid, std::move(cleared)});
+        }
         if (!s.ok()) return s;
-        out_released.push_back(ReleasedEndedSession{sid, std::move(cleared)});
     }
     return Status{};
 }
@@ -765,7 +767,7 @@ void JobManager::record_end_line(const Entry& e, EndedOutcome outcome) {
     line.outcome = outcome;
     line.at_unix = e.record.ended_unix > 0 ? e.record.ended_unix : clock_.now_seconds();
     line.verified_at_unix = line.outcome == EndedOutcome::ended ? line.at_unix : 0;
-    (void)ended_work_->note_session_ended(e.record.session_id, {line});
+    (void)ended_work_->note_session_ended(e.record.session_id, {line}, e.record.principal);
 }
 
 Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
@@ -889,7 +891,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return ss;
     }
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
-        (void)ended_work_->start_session(spec.session_id);
+        (void)ended_work_->start_session(spec.session_id, spec.principal);
     }
     out = entry.record;
     entries_.push_back(std::move(entry));
