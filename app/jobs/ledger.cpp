@@ -237,7 +237,7 @@ Status OwnedLedger::note_ssh_job_started(const std::string& owner, const std::st
     }
     entries_.push_back(entry);
     out = entry;
-    return audit_.record(AuditKind::owned_declare, owner, entry.id, "ok", what);
+    return audit_.record(AuditKind::own_declare, owner, entry.id, "ok", what);
 }
 
 Status OwnedLedger::note_ssh_job_finished(const std::string& owner, const std::string& host, const std::string& job_id) {
