@@ -273,11 +273,12 @@ int main(int argc, char** argv) {
         if (rng.coin(15)) priv.allow_regain_root = true;
 
         SimLaunchExec exec;
-        const wall::HostCapabilities probed_host = wall::probe_host_wall();
-        const bool host_has_wall =
-            (probed_host.os == wall::TargetOS::macos && probed_host.sandbox_exec_available) ||
-            (probed_host.os == wall::TargetOS::linux_os && probed_host.landlock_available &&
-             probed_host.seccomp_available);
+        wall::HostCapabilities host;
+        host.os = wall::TargetOS::linux_os;
+        host.arch = wall::CpuArch::x86_64;
+        host.landlock_available = true;
+        host.landlock_abi = 6;
+        host.seccomp_available = true;
 
         LaunchAsSpec lspec;
         lspec.role = wall::SeatRole::ai;
@@ -300,8 +301,8 @@ int main(int argc, char** argv) {
         }
         lspec.os = wall::TargetOS::linux_os;
 
-        const LaunchExecution lex = launch_as(lspec, os, fs, priv, exec);
-        const bool any_launch_fault = !host_has_wall || symlink_attack || wide_mode_attack || (priv.fail_at_step >= 0) ||
+        const LaunchExecution lex = test_only::launch_as_with_host(lspec, host, os, fs, priv, exec);
+        const bool any_launch_fault = symlink_attack || wide_mode_attack || (priv.fail_at_step >= 0) ||
                                       priv.allow_regain_root || lspec.launch_as_owner ||
                                       (lspec.env.front().find("gho_") != std::string::npos);
         if (any_launch_fault) {

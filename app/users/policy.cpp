@@ -747,6 +747,19 @@ LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabiliti
     return plan;
 }
 
+LaunchAsPlan plan_launch_as_live(const LaunchAsSpec& spec, const OsAccountBackend& os, const FsOps& fs,
+                                 const wall::SecretDetector& detector) {
+    const wall::HostCapabilities host = wall::probe_host_wall();
+    LaunchAsPlan plan = plan_launch_as(spec, host, os, fs, detector);
+    if (!plan.ok()) return plan;
+    // Rebuild WallPlan through build_plan_for_live_host so it carries the unforgeable live-host seal.
+    plan.wall_plan = wall::build_plan_for_live_host(plan.wall_spec, detector);
+    for (const wall::Refusal& r : plan.wall_plan.refusals) {
+        plan.refusals.push_back({"wall:" + r.code, r.detail});
+    }
+    return plan;
+}
+
 
 namespace {
 

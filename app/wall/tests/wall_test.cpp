@@ -1383,7 +1383,8 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    // Fail-closed: run_walled_plan must refuse unwalled=true for any non-admin role without executing.
+    // Unforgeable WallPlan seal: default-constructed / caller-crafted plans (including unwalled,
+    // forged macOS (allow default), and wrong OS) must be refused fail-closed with uncompiled_plan.
     {
         WallPlan bad_unwalled;
         bad_unwalled.role = SeatRole::ai;
@@ -1392,18 +1393,10 @@ int main(int argc, char** argv) {
         bad_unwalled.resolved_command = "/bin/sh";
         bad_unwalled.argv = {"/bin/sh", "-c", "echo UNWALLED_BYPASS"};
         const RunResult rr = run_walled_plan(bad_unwalled, {}, true);
-        CHECK(!rr.launched);
-        CHECK(!rr.plan.ok());
-        bool has_non_admin = false;
-        for (const auto& r : rr.plan.refusals) {
-            if (r.code == "non_admin_unwalled") has_non_admin = true;
-        }
-        CHECK(has_non_admin);
+        CHECK(!rr.launched && !rr.plan.ok());
+        CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "uncompiled_plan");
         CHECK(rr.stdout_text.find("UNWALLED_BYPASS") == std::string::npos);
-    }
 
-    // Fail-closed: run_walled_plan must refuse macOS walled plans with (allow default) or missing (deny default).
-    {
         WallPlan allow_def;
         allow_def.role = SeatRole::ai;
         allow_def.unwalled = false;
@@ -1411,54 +1404,63 @@ int main(int argc, char** argv) {
         allow_def.darwin.profile_text = "(version 1)\n(allow default)\n";
         allow_def.resolved_command = "/bin/sh";
         allow_def.argv = {"/bin/sh", "-c", "echo ALLOW_DEFAULT_BYPASS"};
-        const RunResult rr = run_walled_plan(allow_def, {}, true);
-        CHECK(!rr.launched);
-        CHECK(!rr.plan.ok());
-        bool has_unsafe = false;
-        for (const auto& r : rr.plan.refusals) {
-            if (r.code == "unsafe_macos_profile") has_unsafe = true;
-        }
-        CHECK(has_unsafe);
-        CHECK(rr.stdout_text.find("ALLOW_DEFAULT_BYPASS") == std::string::npos);
-
-        WallPlan missing_deny = allow_def;
-        missing_deny.darwin.profile_text = "(version 1)\n(allow file-read*)\n";
-        const RunResult rr2 = run_walled_plan(missing_deny, {}, true);
-        CHECK(!rr2.launched);
-        CHECK(!rr2.plan.ok());
-        bool has_unsafe2 = false;
-        for (const auto& r : rr2.plan.refusals) {
-            if (r.code == "unsafe_macos_profile") has_unsafe2 = true;
-        }
-        CHECK(has_unsafe2);
+        const RunResult rr2 = run_walled_plan(allow_def, {}, true);
+        CHECK(!rr2.launched && !rr2.plan.ok());
+        CHECK(!rr2.plan.refusals.empty() && rr2.plan.refusals.front().code == "uncompiled_plan");
         CHECK(rr2.stdout_text.find("ALLOW_DEFAULT_BYPASS") == std::string::npos);
     }
 
-#if defined(__APPLE__) || defined(__linux__)
-    // Fail-closed: run_walled_plan must refuse any WallPlan whose target OS mismatches the compiled host OS
-    // without executing the command.
+    // Caller-supplied HostCapabilities via build_plan() (planning-only) cannot execute via run_walled_plan.
     {
-        WallPlan mismatch;
-#if defined(__APPLE__)
-        mismatch.os = TargetOS::linux_os;
-#else
-        mismatch.os = TargetOS::macos;
-        mismatch.darwin.profile_text = "(version 1)\n(deny default (with no-report))\n";
-#endif
-        mismatch.unwalled = false;
-        mismatch.resolved_command = "/bin/sh";
-        mismatch.argv = {"/bin/sh", "-c", "echo EXECUTED_BYPASS"};
-        const RunResult rr = run_walled_plan(mismatch, {}, true);
-        CHECK(!rr.launched);
-        CHECK(!rr.plan.ok());
-        bool has_mismatch = false;
-        for (const auto& r : rr.plan.refusals) {
-            if (r.code == "plan_os_mismatch") has_mismatch = true;
-        }
-        CHECK(has_mismatch);
-        CHECK(rr.stdout_text.find("EXECUTED_BYPASS") == std::string::npos);
+        WallPolicySpec sp;
+        sp.role = SeatRole::admin;
+        sp.admin_unwalled = true;
+        sp.seat_name = "admin-test";
+        sp.login_home = "/tmp";
+        sp.ai_home = "/tmp";
+        sp.cwd = "/tmp";
+        sp.tmp_dir = "/tmp";
+        sp.argv = {"/bin/sh", "-c", "echo CALLER_HOST_BYPASS"};
+        HostCapabilities fake_host;
+        fake_host.os = TargetOS::linux_os;
+        fake_host.arch = CpuArch::x86_64;
+        fake_host.landlock_available = true;
+        fake_host.landlock_abi = 6;
+        fake_host.seccomp_available = true;
+        const WallPlan planning_only = build_plan(sp, fake_host);
+        CHECK(planning_only.ok());
+        CHECK(!planning_only.compiled_for_live_host());
+        const RunResult rr = run_walled_plan(planning_only, {}, true);
+        CHECK(!rr.launched && !rr.plan.ok());
+        CHECK(!rr.plan.refusals.empty() && rr.plan.refusals.front().code == "unprobed_host_plan");
+        CHECK(rr.stdout_text.find("CALLER_HOST_BYPASS") == std::string::npos);
     }
-#endif
+
+    // Live-host compiled plan succeeds when unmodified, and is refused fail-closed if mutated after compilation.
+    {
+        WallPolicySpec sp;
+        sp.role = SeatRole::admin;
+        sp.admin_unwalled = true;
+        sp.seat_name = "admin-test";
+        sp.login_home = "/tmp";
+        sp.ai_home = "/tmp";
+        sp.cwd = "/tmp";
+        sp.tmp_dir = "/tmp";
+        sp.argv = {"/bin/sh", "-c", "echo LIVE_COMPILED_OK"};
+        const WallPlan live = build_plan_for_live_host(sp);
+        CHECK(live.ok() && live.compiled_for_live_host());
+
+        WallPlan tampered = live;
+        tampered.darwin.profile_text = "(version 1)\n(allow default)\n";
+        const RunResult rr_bad = run_walled_plan(tampered, {}, true);
+        CHECK(!rr_bad.launched && !rr_bad.plan.ok());
+        CHECK(!rr_bad.plan.refusals.empty() && rr_bad.plan.refusals.front().code == "tampered_plan");
+        CHECK(rr_bad.stdout_text.find("LIVE_COMPILED_OK") == std::string::npos);
+
+        const RunResult rr_ok = run_walled_plan(live, {}, true);
+        CHECK(rr_ok.launched && rr_ok.exit_code == 0);
+        CHECK(rr_ok.stdout_text.find("LIVE_COMPILED_OK") != std::string::npos);
+    }
 
     return wall_check::finish("app_wall_test");
 }

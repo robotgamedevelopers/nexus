@@ -607,10 +607,21 @@ int main() {
             const wall::RunResult rr = wall::run_walled_plan(refused_plan);
             CHECK(!rr.launched && !rr.plan.ok());
 
-            wall::WallPlan empty_argv_plan;
-            empty_argv_plan.resolved_command = "/usr/bin/true";
-            const wall::RunResult rr2 = wall::run_walled_plan(empty_argv_plan);
+            wall::WallPlan forged_plan;
+            forged_plan.role = wall::SeatRole::admin;
+            forged_plan.unwalled = true;
+            forged_plan.resolved_command = "/bin/sh";
+            forged_plan.argv = {"/bin/sh", "-c", "echo FORGED_ENTER_WALL"};
+            const wall::RunResult rr2 = wall::run_walled_plan(forged_plan);
             CHECK(!rr2.launched && !rr2.plan.ok());
+            CHECK(!rr2.plan.refusals.empty() && rr2.plan.refusals.front().code == "uncompiled_plan");
+
+            auto wall_exec = make_wall_launch_executor();
+            wall::WallPolicySpec dummy_spec;
+            const LaunchExecution lex = wall_exec->enter_wall(dummy_spec, forged_plan, 1000, 1000, {1000}, {});
+            CHECK(!lex.ok && !lex.wall_entered);
+            CHECK(!lex.wall_plan.ok() && !lex.wall_plan.refusals.empty() &&
+                  lex.wall_plan.refusals.front().code == "uncompiled_plan");
         }
 
         std::string nul_bin("/usr/local/bin/nexus");

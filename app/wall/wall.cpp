@@ -133,46 +133,43 @@ void read_available(int fd, std::string& dst, bool& open_flag) {
 
 }  // namespace
 
+WallPlan build_plan_for_live_host(const WallPolicySpec& spec, const SecretDetector& detector, WallObserver* observer) {
+    const HostCapabilities host = probe_host_wall();
+    WallPlan plan = build_plan(spec, host, detector, observer);
+    if (plan.ok()) {
+        plan.compiled_token_.from_live_host_ = true;
+    }
+    return plan;
+}
+
 RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector, bool capture_output,
                      WallObserver* observer) {
-    const HostCapabilities host = probe_host_wall();
-    const WallPlan plan = build_plan(spec, host, detector, observer);
+    const WallPlan plan = build_plan_for_live_host(spec, detector, observer);
     return run_walled_plan(plan, spec.preserve_fds, capture_output, observer);
 }
-
-namespace {
-
-bool is_sbpl_ws(char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-// Returns true if profile contains an SBPL form matching "(<verb> default)" or "(<verb> default ...)".
-bool has_sbpl_default_rule(const std::string& profile, const char* verb) noexcept {
-    std::size_t vlen = 0;
-    while (verb[vlen] != '\0') ++vlen;
-    const std::size_t n = profile.size();
-    for (std::size_t i = 0; i < n; ++i) {
-        if (profile[i] != '(') continue;
-        std::size_t j = i + 1;
-        while (j < n && is_sbpl_ws(profile[j])) ++j;
-        if (j + vlen > n || profile.compare(j, vlen, verb) != 0) continue;
-        j += vlen;
-        if (j >= n || !is_sbpl_ws(profile[j])) continue;
-        while (j < n && is_sbpl_ws(profile[j])) ++j;
-        if (j + 7 > n || profile.compare(j, 7, "default") != 0) continue;
-        j += 7;
-        if (j < n && (profile[j] == ')' || is_sbpl_ws(profile[j]))) return true;
-    }
-    return false;
-}
-
-}  // namespace
 
 RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve_fds, bool capture_output,
                           WallObserver* observer) {
     RunResult res;
     res.plan = plan;
     if (!res.plan.ok()) return res;
+    const CompiledWallToken& tok = res.plan.compiled_token_;
+    if (!tok.compiled()) {
+        res.plan.refusals.push_back(
+            {"uncompiled_plan", "WallPlan must be built by build_plan_for_live_host (caller-crafted plans are refused)"});
+        return res;
+    }
+    if (!tok.from_live_host()) {
+        res.plan.refusals.push_back(
+            {"unprobed_host_plan",
+             "WallPlan must be compiled against the live host probe (caller-supplied HostCapabilities cannot execute)"});
+        return res;
+    }
+    if (res.plan.role != tok.role_ || res.plan.unwalled != tok.unwalled_ || res.plan.os != tok.os_ ||
+        res.plan.darwin.profile_text != tok.darwin_profile_ || res.plan.darwin.params != tok.darwin_params_) {
+        res.plan.refusals.push_back({"tampered_plan", "WallPlan enforcement fields were mutated after compilation"});
+        return res;
+    }
     if (res.plan.argv.empty()) {
         res.plan.refusals.push_back({"missing_argv", "argv must not be empty"});
         return res;
@@ -181,51 +178,43 @@ RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve
         res.plan.refusals.push_back({"missing_command", "resolved_command must not be empty"});
         return res;
     }
-
-    if (res.plan.unwalled && res.plan.role != SeatRole::admin) {
+    if (tok.unwalled_ && tok.role_ != SeatRole::admin) {
         res.plan.refusals.push_back({"non_admin_unwalled", "only admin seats may execute unwalled"});
         return res;
-    }
-    if (!res.plan.unwalled && res.plan.os == TargetOS::macos) {
-        if (res.plan.darwin.profile_text.empty()) {
-            res.plan.refusals.push_back(
-                {"empty_macos_profile", "macOS walled plan must carry a non-empty Seatbelt profile"});
-            return res;
-        }
-        if (!has_sbpl_default_rule(res.plan.darwin.profile_text, "deny") ||
-            has_sbpl_default_rule(res.plan.darwin.profile_text, "allow")) {
-            res.plan.refusals.push_back(
-                {"unsafe_macos_profile",
-                 "macOS walled Seatbelt profile must contain (deny default ...) and must not contain (allow default ...)"});
-            return res;
-        }
     }
 
 #if defined(_WIN32)
     res.plan.refusals.push_back({"unsupported_os", "Win32 wall execution not implemented yet"});
     return res;
-#elif !defined(__APPLE__) && !defined(__linux__)
-    res.plan.refusals.push_back({"unsupported_os", "wall execution is not implemented on this host OS"});
-    return res;
 #else
 #if defined(__APPLE__)
     constexpr TargetOS kCompiledHostOs = TargetOS::macos;
-#elif defined(__linux__)
-    constexpr TargetOS kCompiledHostOs = TargetOS::linux_os;
-#endif
-    if (res.plan.os != kCompiledHostOs) {
+    if (!tok.unwalled_ && tok.os_ != kCompiledHostOs) {
         res.plan.refusals.push_back({"plan_os_mismatch", "WallPlan target OS does not match compiled host OS"});
         return res;
     }
+#elif defined(__linux__)
+    constexpr TargetOS kCompiledHostOs = TargetOS::linux_os;
+    if (!tok.unwalled_ && tok.os_ != kCompiledHostOs) {
+        res.plan.refusals.push_back({"plan_os_mismatch", "WallPlan target OS does not match compiled host OS"});
+        return res;
+    }
+#else
+    // FreeBSD / other POSIX: allow admin unwalled plans; refuse walled plans as unsupported_os.
+    if (!tok.unwalled_) {
+        res.plan.refusals.push_back({"unsupported_os", "wall execution is not implemented on this host OS"});
+        return res;
+    }
+#endif
     // Pre-build argv and envp arrays BEFORE fork() so child executes zero heap allocations.
     std::string exec_binary = res.plan.resolved_command;
     std::vector<std::string> owned_args;
-    if (!res.plan.unwalled && res.plan.os == TargetOS::macos) {
+    if (!tok.unwalled_ && tok.os_ == TargetOS::macos) {
         exec_binary = "/usr/bin/sandbox-exec";
         owned_args.push_back("sandbox-exec");
         owned_args.push_back("-p");
-        owned_args.push_back(res.plan.darwin.profile_text);
-        for (const std::string& kv : res.plan.darwin.params) {
+        owned_args.push_back(tok.darwin_profile_);
+        for (const std::string& kv : tok.darwin_params_) {
             owned_args.push_back("-D");
             owned_args.push_back(kv);
         }

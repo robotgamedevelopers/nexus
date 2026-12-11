@@ -177,6 +177,31 @@ struct DarwinWallPlan {
     std::vector<std::string> params;
 };
 
+struct WallPlan;
+class WallObserver;
+struct RunResult;
+
+// Unforgeable compilation seal: only build_plan / build_plan_for_live_host can populate it,
+// and run_walled_plan reads kernel enforcement fields strictly from this private token.
+class CompiledWallToken {
+    bool compiled_ = false;
+    bool from_live_host_ = false;
+    SeatRole role_ = SeatRole::ai;
+    bool unwalled_ = false;
+    TargetOS os_ = TargetOS::linux_os;
+    std::string darwin_profile_;
+    std::vector<std::string> darwin_params_;
+    LinuxWallPlan linux_plan_;
+
+    friend WallPlan build_plan(const WallPolicySpec&, const HostCapabilities&, const SecretDetector&, WallObserver*);
+    friend WallPlan build_plan_for_live_host(const WallPolicySpec&, const SecretDetector&, WallObserver*);
+    friend RunResult run_walled_plan(const WallPlan&, const std::vector<int>&, bool, WallObserver*);
+
+public:
+    bool compiled() const noexcept { return compiled_; }
+    bool from_live_host() const noexcept { return from_live_host_; }
+};
+
 struct [[nodiscard]] WallPlan {
     SeatRole role = SeatRole::ai;
     bool unwalled = false;
@@ -205,6 +230,15 @@ struct [[nodiscard]] WallPlan {
     LinuxWallPlan linux_plan;
 
     bool ok() const { return refusals.empty(); }
+    bool compiled_for_live_host() const noexcept {
+        return compiled_token_.compiled() && compiled_token_.from_live_host();
+    }
+
+private:
+    CompiledWallToken compiled_token_;
+    friend WallPlan build_plan(const WallPolicySpec&, const HostCapabilities&, const SecretDetector&, WallObserver*);
+    friend WallPlan build_plan_for_live_host(const WallPolicySpec&, const SecretDetector&, WallObserver*);
+    friend RunResult run_walled_plan(const WallPlan&, const std::vector<int>&, bool, WallObserver*);
 };
 
 enum class WallStep {
@@ -226,6 +260,12 @@ public:
 [[nodiscard]] WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host,
                     const SecretDetector& detector = default_secret_detector(),
                     WallObserver* observer = nullptr);
+
+// Compiles a WallPlan against the real live host (probe_host_wall()); only plans produced by this
+// function carry the live-host compilation seal accepted by run_walled_plan.
+[[nodiscard]] WallPlan build_plan_for_live_host(const WallPolicySpec& spec,
+                                 const SecretDetector& detector = default_secret_detector(),
+                                 WallObserver* observer = nullptr);
 
 const std::vector<std::string>& darwin_system_roots();
 const std::vector<std::string>& linux_system_roots();

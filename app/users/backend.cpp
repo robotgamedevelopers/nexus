@@ -562,13 +562,15 @@ Status drop_privileges_forever(std::uint32_t target_uid, std::uint32_t target_gi
     return {true, {}, {}};
 }
 
-LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
-                          const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
-                          const wall::SecretDetector& detector, UserObserver* observer) {
+LaunchAsPlan plan_launch_as_live(const LaunchAsSpec& spec, const OsAccountBackend& os, const FsOps& fs,
+                                 const wall::SecretDetector& detector);
+
+namespace {
+
+LaunchExecution launch_as_planned(LaunchAsPlan plan, const std::string& slug, PrivilegeOps& priv, LaunchExecutor& exec,
+                                  UserObserver* observer) {
     LaunchExecution out;
-    const wall::HostCapabilities host = wall::probe_host_wall();
-    LaunchAsPlan plan = plan_launch_as(spec, host, os, fs, detector);
-    if (observer != nullptr) observer->on_step(UserStep::begin_launch, spec.slug);
+    if (observer != nullptr) observer->on_step(UserStep::begin_launch, slug);
     out.wall_plan = plan.wall_plan;
     out.argv = plan.wall_plan.argv;
     out.env = plan.wall_plan.env;
@@ -596,9 +598,28 @@ LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
         exec.enter_wall(plan.wall_spec, plan.wall_plan, plan.target_uid, plan.target_gid, plan.target_sup_gids,
                         plan.audit_events);
     entered.dropped = entered.dropped || out.dropped;
-    if (observer != nullptr) observer->on_step(UserStep::finish, spec.slug);
+    if (observer != nullptr) observer->on_step(UserStep::finish, slug);
     return entered;
 }
+
+}  // namespace
+
+LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
+                          const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
+                          const wall::SecretDetector& detector, UserObserver* observer) {
+    return launch_as_planned(plan_launch_as_live(spec, os, fs, detector), spec.slug, priv, exec, observer);
+}
+
+namespace test_only {
+
+LaunchExecution launch_as_with_host(const LaunchAsSpec& spec, const wall::HostCapabilities& host,
+                                    const OsAccountBackend& os, const FsOps& fs, PrivilegeOps& priv,
+                                    LaunchExecutor& exec, const wall::SecretDetector& detector,
+                                    UserObserver* observer) {
+    return launch_as_planned(plan_launch_as(spec, host, os, fs, detector), spec.slug, priv, exec, observer);
+}
+
+}  // namespace test_only
 
 std::unique_ptr<FsOps> make_posix_fs_ops() { return std::make_unique<PosixFsOps>(); }
 std::unique_ptr<PrivilegeOps> make_posix_privilege_ops() { return std::make_unique<PosixPrivilegeOps>(); }
