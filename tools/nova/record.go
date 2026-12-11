@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"nexus.local/capabilities"
 )
@@ -61,6 +62,30 @@ func withRegistry(server, ai, self, fleet string, args, env []string) (string, [
 	argv = append(append(argv, "--", "/bin/sh", "-c", reg.PasswordScript(), "sh", fleet), args...)
 	env = append(append([]string(nil), env...), "NOVA_PG_DSN="+reg.DSN, "NOVA_ACTOR="+ai)
 	return secrets, argv, env, nil
+}
+
+// registryExec is how a server service reaches the fleet's registry: `nexus-nova registry-exec <server directory> --
+// <command> [<args>...]` becomes the packaged nexus-secrets exec of command, with the registry's address in NOVA_PG_DSN
+// and its password, from the server login's store, as NOVA_PG_PASSWORD (withRegistry, as nexus_fleet and
+// nexus_registry reach it). It is the friend directory's way in (`nova-config friend watch`, docs/policy.md): a
+// connection that carries a password, so the registry's PostgreSQL needs no trust line, which would let any process
+// on the machine, a walled AI's among them, in as any role. The password is in no file and no environment an AI reads.
+// It returns the program to exec, its argv (argv[0] its name) and environment.
+func registryExec(args []string, self string, env []string) (string, []string, []string, error) {
+	if len(args) < 3 || !filepath.IsAbs(args[0]) || args[1] != "--" || !filepath.IsAbs(args[2]) {
+		return "", nil, nil, errors.New("usage: nexus-nova registry-exec <server directory> -- <absolute path of the command> [<args>...]")
+	}
+	var kept []string
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); name != "NOVA_PG_DSN" && name != "NOVA_PG_PASSWORD" {
+			kept = append(kept, kv)
+		}
+	}
+	path, argv, env, err := withRegistry(filepath.Clean(args[0]), "nexus-server", self, args[2], args[3:], kept)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return path, append([]string{filepath.Base(path)}, argv...), env, nil
 }
 
 func executableFile(p string) bool {

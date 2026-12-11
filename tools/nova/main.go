@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"nexus.local/capabilities"
 )
@@ -347,8 +348,20 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "registry-exec" {
+		// A server service's command with the registry's connection (record.go registryExec): this process becomes
+		// nexus-secrets exec, so the service's supervisor signals and reaps the command itself.
+		self, _ := os.Executable()
+		path, argv, env, err := registryExec(os.Args[2:], self, os.Environ())
+		if err == nil {
+			err = syscall.Exec(path, argv, env)
+		}
+		fmt.Fprintf(os.Stderr, "nexus-nova registry-exec: %v\n", err)
+		os.Exit(2)
+	}
 	if len(os.Args) < 3 || os.Args[1] != "mcp-call" {
 		fmt.Fprintln(os.Stderr, "usage: nexus-nova mcp-call <fleet|sandbox|go-cache-clean> [<nexus-sandbox> [<work dir>]] < arguments.json")
+		fmt.Fprintln(os.Stderr, "       nexus-nova registry-exec <server directory> -- <command> [<args>...]")
 		os.Exit(2)
 	}
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20+1))

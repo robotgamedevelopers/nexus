@@ -796,3 +796,50 @@ func TestHintsNameTheToolAndTimesAreUTC(t *testing.T) {
 		t.Errorf("fleet env %v: no TZ=UTC", got.env)
 	}
 }
+
+// The friend directory's service reaches the registry with a password from the server login's store, through the
+// packaged nexus-secrets, never as a passwordless role a trust line lets in (2026-12-11: such a line let any process
+// on the machine, a walled AI's among them, in as the database's superuser).
+func TestRegistryExecGivesAServiceThePasswordedConnection(t *testing.T) {
+	server := filepath.Dir(grants(t, ""))
+	selfDir := bin(t, "nexus-secrets")
+	self := filepath.Join(selfDir, "nexus-nova")
+	env := []string{"HOME=/h", "PATH=/usr/bin:/bin", "NOVA_PG_DSN=postgres://nova_read@127.0.0.1:5432/nova", "NOVA_PG_PASSWORD=planted"}
+	path, argv, got, err := registryExec([]string{server, "--", "/h/.local/bin/nova-config", "friend", "watch", "--output", "/h/f.json"}, self, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"nexus-secrets", "exec", "--only", "NOVA_PG_CONFIG_PASSWORD", "--", "/bin/sh", "-c",
+		`NOVA_PG_PASSWORD="$NOVA_PG_CONFIG_PASSWORD"; unset NOVA_PG_CONFIG_PASSWORD; export NOVA_PG_PASSWORD; exec "$@"`,
+		"sh", "/h/.local/bin/nova-config", "friend", "watch", "--output", "/h/f.json"}
+	if path != filepath.Join(selfDir, "nexus-secrets") || !reflect.DeepEqual(argv, want) {
+		t.Fatalf("exec %s %q", path, argv)
+	}
+	// The registry's own address, from the server; nothing the service's environment said of the store survives.
+	for _, e := range []string{"HOME=/h", "PATH=/usr/bin:/bin", "NOVA_PG_DSN=postgres://nova_config@127.0.0.1:5432/nova?sslmode=disable"} {
+		if !slices.Contains(got, e) {
+			t.Errorf("env lacks %s: %q", e, got)
+		}
+	}
+	for _, e := range got {
+		if strings.HasPrefix(e, "NOVA_PG_PASSWORD=") || e == "NOVA_PG_DSN=postgres://nova_read@127.0.0.1:5432/nova" {
+			t.Errorf("env keeps %s", e)
+		}
+	}
+	for _, bad := range [][]string{
+		nil,
+		{server},
+		{server, "--"},
+		{"relative", "--", "/bin/x"},
+		{server, "/bin/x"},
+		{server, "--", "nova-config"},
+	} {
+		if _, _, _, err := registryExec(bad, self, env); err == nil {
+			t.Errorf("%q: not refused", bad)
+		}
+	}
+	// No packaged nexus-secrets beside the helper: refused, with the cause.
+	if _, _, _, err := registryExec([]string{server, "--", "/bin/x"}, filepath.Join(t.TempDir(), "nexus-nova"), env); err == nil || !strings.Contains(err.Error(), "nexus-secrets") {
+		t.Errorf("no nexus-secrets: %v", err)
+	}
+}
