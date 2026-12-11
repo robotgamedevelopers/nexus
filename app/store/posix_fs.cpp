@@ -274,9 +274,33 @@ public:
         }
     }
 
+    static std::string parent_dir_of(const std::string& dir) {
+        std::string p = dir;
+        while (p.size() > 1 && p.back() == '/') {
+            p.pop_back();
+        }
+        const std::size_t slash = p.find_last_of('/');
+        if (slash == std::string::npos) {
+            return ".";
+        }
+        if (slash == 0) {
+            return "/";
+        }
+        return p.substr(0, slash);
+    }
+
     Status make_dir(const std::string& dir) override {
-        if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        if (::mkdir(dir.c_str(), 0700) != 0) {
+            if (errno == EEXIST) {
+                return Status::ok();
+            }
             return os_error("mkdir", dir);
+        }
+        // A newly created directory entry is only crash-durable once its parent directory
+        // is fsynced (fable-whole.md M29).
+        Status sp = sync_dir(parent_dir_of(dir));
+        if (!sp.is_ok()) {
+            return sp;
         }
         return Status::ok();
     }
