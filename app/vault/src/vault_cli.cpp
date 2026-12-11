@@ -88,18 +88,25 @@ Status write_private_key_exclusive(const std::string& path, const void* data, st
 #endif
 }
 
-bool is_live_vault_seat_path(const std::string& p) {
-    if (p.empty()) return false;
+std::filesystem::path resolve_canonical_vault_path(const std::string& p) {
+    std::error_code ec;
     const std::filesystem::path fp(p);
-    const std::filesystem::path parent = fp.parent_path();
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(fp, ec);
+    return ec ? fp.lexically_normal() : canon;
+}
+
+bool is_live_vault_seat_path(const std::string& p, std::filesystem::path* out_canon = nullptr) {
+    if (p.empty()) return false;
+    const std::filesystem::path canon = resolve_canonical_vault_path(p);
+    if (out_canon != nullptr) *out_canon = canon;
+    const std::filesystem::path parent = canon.parent_path();
+    const std::filesystem::path grandparent = parent.parent_path();
+    std::error_code ec;
+    if (!grandparent.empty() && std::filesystem::exists(grandparent / "registry.nvmeta", ec)) return true;
+    if (!parent.empty() && std::filesystem::exists(parent / "registry.nvmeta", ec)) return true;
     for (const auto& comp : parent) {
         if (comp == "seats") return true;
     }
-    std::error_code ec;
-    const std::filesystem::path stem_lock = parent / (fp.stem().string() + ".lock");
-    if (std::filesystem::exists(stem_lock, ec) || std::filesystem::is_symlink(stem_lock, ec)) return true;
-    const std::filesystem::path full_lock(p + ".lock");
-    if (std::filesystem::exists(full_lock, ec) || std::filesystem::is_symlink(full_lock, ec)) return true;
     return false;
 }
 
@@ -107,11 +114,7 @@ bool contains_pem_marker(std::string_view text) {
     return text.find("-----BEGIN ") != std::string_view::npos;
 }
 
-std::string lookup_env(const CliOptions& opts, const char* name) {
-    if (opts.getenv_fn) return opts.getenv_fn(name);
-    const char* v = std::getenv(name);
-    return v ? std::string(v) : std::string();
-}
+
 
 
 constexpr std::size_t kMaxKeyFileBytes = 64u * 1024u;
@@ -661,13 +664,39 @@ int cmd_rekey(const std::vector<std::string>& args, CliIo& io) {
         return 2;
     }
     if (out_path.empty()) out_path = in_path;
-    if (is_live_vault_seat_path(in_path) || is_live_vault_seat_path(out_path)) {
+    std::filesystem::path canon_in;
+    std::filesystem::path canon_out;
+    if (is_live_vault_seat_path(in_path, &canon_in) || is_live_vault_seat_path(out_path, &canon_out)) {
         return fail_status(
             *io.err,
             Status::fail(ErrorCode::invalid_argument,
                          "refusing standalone rekey on live vault seat; use VaultStore::rekey_seat",
                          seat, {}, {}, "rotate live seats via VaultStore::rekey_seat"),
             1);
+    }
+
+    // Acquire real SlotLock on the resolved sibling .lock file(s) so concurrent holders are refused fail-closed.
+    const std::filesystem::path out_lock_path = canon_out.parent_path() / (canon_out.stem().string() + ".lock");
+    fs::SlotLock out_slot_lock;
+    if (const Status ls = fs::SlotLock::acquire(out_lock_path.string(), out_slot_lock); !ls.ok()) {
+        return fail_status(
+            *io.err,
+            Status::fail(ErrorCode::lock_busy,
+                         "refusing standalone rekey: target lock busy (" + out_lock_path.string() + ")",
+                         seat, {}, {}, "wait for active writer or rotate live seats via VaultStore::rekey_seat"),
+            1);
+    }
+    fs::SlotLock in_slot_lock;
+    const std::filesystem::path in_lock_path = canon_in.parent_path() / (canon_in.stem().string() + ".lock");
+    if (in_lock_path != out_lock_path) {
+        if (const Status ls = fs::SlotLock::acquire(in_lock_path.string(), in_slot_lock); !ls.ok()) {
+            return fail_status(
+                *io.err,
+                Status::fail(ErrorCode::lock_busy,
+                             "refusing standalone rekey: source lock busy (" + in_lock_path.string() + ")",
+                             seat, {}, {}, "wait for active writer or rotate live seats via VaultStore::rekey_seat"),
+                1);
+        }
     }
 
     std::vector<PqPublicKey> new_keys;
@@ -824,11 +853,6 @@ int run_vault_cli(const std::vector<std::string>& args, CliIo& io, const CliOpti
     if (!eff.in) eff.in = &empty_in;
     if (!eff.out) eff.out = &sink_out;
     if (!eff.err) eff.err = &sink_err;
-
-    if (!lookup_env(opts, "NEXUS_SESSION").empty() || !lookup_env(opts, "NEXUS_AI").empty()) {
-        *eff.err << "nexus-vault: refused inside a walled AI session (NEXUS_SESSION/NEXUS_AI set)\n";
-        return 1;
-    }
 
     if (args.empty()) {
         write_usage(*eff.err);

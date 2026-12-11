@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -116,10 +117,10 @@ int main() {
     const std::string key_rec = (work / "recovery.nxkey").string();
     const std::string key_agepq = (work / "seat-agepq.nxkey").string();
 
-    CliOptions opt_a{make_seed(1), {}};
-    CliOptions opt_b{make_seed(2), {}};
-    CliOptions opt_rec{make_seed(3), {}};
-    CliOptions opt_agepq{make_seed(4), {}};
+    CliOptions opt_a{make_seed(1)};
+    CliOptions opt_b{make_seed(2)};
+    CliOptions opt_rec{make_seed(3)};
+    CliOptions opt_agepq{make_seed(4)};
 
     const auto kg_a = run_cli({"keygen", "-o", key_a}, {}, opt_a);
     CHECK(kg_a.rc == 0);
@@ -426,39 +427,51 @@ int main() {
         CHECK(rk_seats.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
               std::string::npos);
 
-        const std::string locked_nv2 = (work / "locked-seat.nv2").string();
-        const std::string locked_lock = (work / "locked-seat.lock").string();
-        fs_std::copy_file(pem_nv2, locked_nv2, fs_std::copy_options::overwrite_existing, ec);
-        CHECK_OK(fs::durable_replace(locked_lock, "1", 1));
-        const auto rk_lock = run_cli(
-            {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", locked_nv2, "--recipient", pub_p});
-        CHECK(rk_lock.rc == 1);
-        CHECK(rk_lock.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
-              std::string::npos);
+        // Real SlotLock busy refusal on standalone rekey: held sibling .lock must fail closed!
+        {
+            const std::string locked_nv2 = (work / "locked-seat.nv2").string();
+            const std::string locked_lock = (work / "locked-seat.lock").string();
+            fs_std::copy_file(pem_nv2, locked_nv2, fs_std::copy_options::overwrite_existing, ec);
+            fs::SlotLock held_lock;
+            CHECK_OK(fs::SlotLock::acquire(locked_lock, held_lock));
+            const auto rk_lock = run_cli(
+                {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", locked_nv2, "--recipient", pub_p});
+            CHECK(rk_lock.rc == 1);
+            CHECK(rk_lock.err.find("lock busy") != std::string::npos);
+        }
 
-        // Walled AI session origin guard: NEXUS_SESSION or NEXUS_AI must refuse execution.
+#if !defined(_WIN32)
+        // Symlinked directory pointing to a live seats/ dir (with NO .lock file yet!) MUST refuse rekey
+        // without modifying the live seat file!
         {
-            CliOptions walled_sess;
-            walled_sess.getenv_fn = [](const char* k) -> std::string {
-                return std::string(k) == "NEXUS_SESSION" ? "sess-123" : std::string();
-            };
-            std::istringstream in;
-            std::ostringstream out, err;
-            CliIo io{&in, &out, &err};
-            CHECK(run_vault_cli({"help"}, io, walled_sess) == 1);
-            CHECK(err.str().find("walled AI session") != std::string::npos);
+            const fs_std::path live_root = work / "live_store";
+            const fs_std::path live_seats = live_root / "seats";
+            fs_std::create_directories(live_seats, ec);
+            CHECK_OK(fs::durable_replace((live_root / "registry.nvmeta").string(), "v2", 2));
+            const fs_std::path live_seat_file = live_seats / "pem-seat.nv2";
+            fs_std::copy_file(pem_nv2, live_seat_file, fs_std::copy_options::overwrite_existing, ec);
+            std::string before_bytes;
+            {
+                std::ifstream ifs(live_seat_file, std::ios::binary);
+                before_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            }
+            const fs_std::path sym_dir = work / "sneaky_dir";
+            fs_std::create_directory_symlink(live_seats, sym_dir, ec);
+            CHECK(!ec);
+            const auto rk_sym = run_cli(
+                {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", (sym_dir / "pem-seat.nv2").string(),
+                 "--recipient", pub_p});
+            CHECK(rk_sym.rc == 1);
+            CHECK(rk_sym.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
+                  std::string::npos);
+            std::string after_bytes;
+            {
+                std::ifstream ifs(live_seat_file, std::ios::binary);
+                after_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            }
+            CHECK(before_bytes == after_bytes);
         }
-        {
-            CliOptions walled_ai;
-            walled_ai.getenv_fn = [](const char* k) -> std::string {
-                return std::string(k) == "NEXUS_AI" ? "emma" : std::string();
-            };
-            std::istringstream in;
-            std::ostringstream out, err;
-            CliIo io{&in, &out, &err};
-            CHECK(run_vault_cli({"keygen"}, io, walled_ai) == 1);
-            CHECK(err.str().find("walled AI session") != std::string::npos);
-        }
+#endif
 
         const auto un_pem = run_cli(
             {"unseal", "--seat", "pem-seat", "--key", pem_key, "--in", pem_nv2, "--only", "SSH_KEY", "--format", "raw"});

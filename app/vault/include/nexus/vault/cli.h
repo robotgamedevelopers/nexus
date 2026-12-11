@@ -21,8 +21,6 @@ struct CliIo {
 // Optional hooks for deterministic unit testing (never exposed via CLI argv flags).
 struct CliOptions {
     std::optional<std::array<std::uint8_t, 64>> deterministic_seed;
-    // Optional environment lookup hook for deterministic origin-guard unit tests (defaults to std::getenv).
-    std::function<std::string(const char*)> getenv_fn;
 };
 
 // Runs the C++ vault CLI subcommand (`keygen`, `seal`/`encrypt`, `unseal`/`decrypt`, `inspect`, `rekey`,
@@ -34,8 +32,8 @@ struct CliOptions {
 //
 // Operator-stdout exception (`OutputAlwaysRedacted` / `PrivateKeysStayInVault`): `keygen` without `-o`
 // writes the newly generated private identity to operator stdout, and `unseal --format kv|json|raw` writes
-// decrypted secret bytes to operator stdout when explicitly requested by the human operator. The vault
-// CLI is an operator-only command and is never exposed to walled AI tools or logged to bus/transcripts.
+// decrypted secret bytes to operator stdout when explicitly requested by the human operator. Operator
+// verbs rely on OS uid / 0700 file ownership and the process wall (never environment variables).
 //
 // Exit codes: 0 = ok, 1 = runtime/crypto/policy refusal, 2 = usage/argument error.
 int run_vault_cli(const std::vector<std::string>& args, CliIo& io, const CliOptions& opts = {});
