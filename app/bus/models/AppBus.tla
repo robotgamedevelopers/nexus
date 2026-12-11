@@ -115,7 +115,7 @@ SendSecret(s) ==
 DispatchSet(s, M) ==
     /\ M # {}
     /\ M \subseteq 1..msgCount
-    /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in {"queued", "wake_failed"}
+    /\ \A m \in M : msgTo[m] = s /\ msgState[m] \in (IF Mode = "deliverwhileoff" THEN {"queued", "wake_failed", "held"} ELSE {"queued", "wake_failed"})
     /\ LET a == Owner[s]
            isOff == duty[a] = "off"
            isMidAvail == (duty[a] = "available" /\ turn[s])

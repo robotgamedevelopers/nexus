@@ -199,12 +199,14 @@ int main(int argc, char** argv) {
         if (args.faulty == "midturnavailable" && !fault_fired && step >= 4) {
             std::vector<int> q1;
             for (const auto& m : st.messages) {
-                if (m.to_session == s1 && m.stage == MessageStage::Queued) {
+                if (m.to_session == s1 && (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
                     q1.push_back(static_cast<int>(m.seq));
                 }
             }
             if (!q1.empty()) {
-                if (engine->set_duty("a", Duty::Available).ok) {
+                const Duty cur_a = st.presences.count("a") ? st.presences.at("a").duty : Duty::On;
+                if (cur_a != Duty::Available) {
+                    if (!engine->set_duty("a", Duty::Available).ok) return 1;
                     snapshot_rec("set_duty", true, 0, {}, "a", "available");
                 }
                 if (!turn_open[s1]) {
@@ -213,31 +215,59 @@ int main(int argc, char** argv) {
                     snapshot_rec("human_prompt", true, static_cast<int>(s1));
                 }
                 sink.mode = WalkWakeSink::Mode::DispatchedPending;
-                if (engine->dispatch_session(s1).status.ok) {
-                    snapshot_rec("dispatch", true, static_cast<int>(s1), q1);
-                    fault_fired = true;
-                    continue;
+                const DispatchReport dr = engine->dispatch_session(s1);
+                if (!dr.status.ok) return 1;
+                if (dr.attempted_messages > 0) {
+                    const BusState after = engine->snapshot();
+                    std::vector<int> dispatched;
+                    for (const auto& m : after.messages) {
+                        if (m.to_session == s1 && m.stage == MessageStage::TakenPending &&
+                            std::find(q1.begin(), q1.end(), static_cast<int>(m.seq)) != q1.end()) {
+                            dispatched.push_back(static_cast<int>(m.seq));
+                        }
+                    }
+                    if (!dispatched.empty()) {
+                        snapshot_rec("dispatch", true, static_cast<int>(s1), dispatched);
+                    }
                 }
+                fault_fired = true;
+                continue;
             }
         }
 
         if (args.faulty == "deliverwhileoff" && !fault_fired && step >= 4) {
             std::vector<int> q2;
             for (const auto& m : st.messages) {
-                if (m.to_session == s2 && m.stage == MessageStage::Queued) {
+                if (m.to_session == s2 &&
+                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
+                     m.stage == MessageStage::Held)) {
                     q2.push_back(static_cast<int>(m.seq));
                 }
             }
             if (!q2.empty()) {
-                if (engine->set_duty("b", Duty::Off).ok) {
+                const Duty cur_b = st.presences.count("b") ? st.presences.at("b").duty : Duty::On;
+                if (cur_b != Duty::Off) {
+                    if (!engine->set_duty("b", Duty::Off).ok) return 1;
                     snapshot_rec("set_duty", true, 0, {}, "b", "off");
                 }
                 sink.mode = WalkWakeSink::Mode::DispatchedPending;
-                if (engine->dispatch_session(s2).status.ok) {
-                    snapshot_rec("dispatch", true, static_cast<int>(s2), q2);
-                    fault_fired = true;
-                    continue;
+                const DispatchReport dr = engine->dispatch_session(s2);
+                if (!dr.status.ok) return 1;
+                if (dr.attempted_messages > 0) {
+                    const BusState after = engine->snapshot();
+                    std::vector<int> dispatched;
+                    for (const auto& m : after.messages) {
+                        if (m.to_session == s2 && m.stage == MessageStage::TakenPending &&
+                            std::find(q2.begin(), q2.end(), static_cast<int>(m.seq)) != q2.end()) {
+                            dispatched.push_back(static_cast<int>(m.seq));
+                        }
+                    }
+                    if (!dispatched.empty()) {
+                        snapshot_rec("dispatch", true, static_cast<int>(s2), dispatched);
+                    }
                 }
+                fault_fired = true;
+                continue;
             }
         }
 
