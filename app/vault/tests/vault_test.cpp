@@ -1233,6 +1233,44 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+
+void test_concurrent_fault_hook_and_fs() {
+    phase("concurrent_fault_hook_and_fs");
+#if !defined(_WIN32)
+    const std::string pid_s = std::to_string(::getpid());
+#else
+    const std::string pid_s = "win";
+#endif
+    const fs_std::path root = fs_std::temp_directory_path() / ("nexus_vault_fault_hook_tsan_" + pid_s);
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+    CHECK_OK(fs::ensure_private_dir(root.string()));
+
+    std::atomic<bool> stop{false};
+    std::thread setter([&]() {
+        for (int i = 0; i < 400 && !stop.load(std::memory_order_acquire); ++i) {
+            if (i % 2 == 0) {
+                fs::set_fault_hook_for_test([](fs::FsOp, const std::string&) -> Status {
+                    return Status::fail(ErrorCode::io_error, "injected");
+                });
+            } else {
+                fs::set_fault_hook_for_test({});
+            }
+        }
+        fs::set_fault_hook_for_test({});
+    });
+    std::thread reader([&]() {
+        for (int i = 0; i < 400; ++i) {
+            (void)fs::ensure_private_dir((root / ("d" + std::to_string(i % 8))).string());
+        }
+        stop.store(true, std::memory_order_release);
+    });
+    setter.join();
+    reader.join();
+    fs::set_fault_hook_for_test({});
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1242,6 +1280,7 @@ int main() {
     test_compat_import_and_redactor();
     test_stream_redactor_long_tokens_h14();
     test_concurrent_redactor_and_lock();
+    test_concurrent_fault_hook_and_fs();
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
