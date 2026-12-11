@@ -150,6 +150,24 @@ struct Busy {
     std::vector<std::string> working;    // the AI's sessions with a turn open, a driver starting or work waiting
 };
 // What the plan asks of the machine: a seam for the tests.
+// The switch-over's folder walk (server/ai_tree.h), as the plans name it.
+// The program verb (`nexus-server ai-tree`), answered before anything looks for a home: root runs it.
+inline constexpr const char* kTreeVerb = "ai-tree";
+
+enum class TreeOp {
+    Give,     // the person's full-control ACL (inherited), then the owner the user's, then nothing for others
+    Take,     // the owner the person's again, every ACL taken off
+    Read,     // the user's read ACL (inherited): an old home it may read
+    Unread,   // the user's ACL taken off
+};
+
+// The command the switch runs for one folder: `sudo -n <program> ai-tree <op> <args...> <dir>`.
+//   give <user> <person> <dir> | take <user> <person> <group> <dir> | read <user> <person> <dir> |
+//   unread <user> <person> <dir>
+std::vector<std::string> treeArgv(const std::string& program, TreeOp op, const std::string& user,
+                                  const std::string& person, const std::string& group, const std::string& dir);
+const char* treeOpName(TreeOp op);
+
 struct SwitchLook {
     std::function<bool(const std::string&)> userExists;
     std::function<bool(const std::string&, const std::string&)> inGroup;   // user, group
@@ -160,6 +178,8 @@ struct SwitchLook {
     // The first regular file under dir (not following links, not leaving its file system) with more than one link,
     // or empty. May be empty (no check).
     std::function<std::string(const std::string&)> hardLinked{};
+    // The program the folder walk runs as (sudo -n <program> server ai-tree ...): this build's own.
+    std::string program = "nexus-server";
 };
 struct SwitchPlan {
     std::string ai, user, person;
@@ -168,13 +188,13 @@ struct SwitchPlan {
     std::vector<std::string> reads;      // old homes: read by the user, never written
     std::string copyMemoryFrom, copyMemoryTo;
     std::vector<std::vector<std::string>> commands;   // the commands of the stages, in order (sudo where it must be)
-    // What the command does, in order (models/AIUser.tla): a switch runs its commands (the person's ACL before the
-    // owner, folder by folder), then applies ais.json, then retires the AI's idle drivers; back applies ais.json and
-    // retires the drivers first, and takes the folders back only then (a driver still running as the user would
-    // otherwise lose them under a turn).
+    // What the command does, in order (models/AIUser.tla). A switch: Hold (the running server holds the AI: its idle
+    // drivers retired, their whole trees ended, none started until Release; refused while it is at work), the folder
+    // walks (Run: the person's ACL before the owner, object by object, by descriptor: server/ai_tree.h), Apply
+    // (ais.json), Release. Back: Hold, EndUser (every process of the user ended, until none is left), the walks back,
+    // Apply, Release. Nothing of the AI runs while its folders are walked, and the walk follows no link either way.
     struct Stage {
-        // EndUser: every process of the user ended (pkill; none to end is not a failure).
-        enum class Kind { Run, Apply, Retire, EndUser } kind = Kind::Run;
+        enum class Kind { Hold, EndUser, Run, Apply, Release } kind = Kind::Run;
         std::vector<std::string> argv{};
     };
     std::vector<Stage> stages;

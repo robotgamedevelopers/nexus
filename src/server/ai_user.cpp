@@ -62,11 +62,6 @@ std::vector<std::string> fields(const std::string& line) {
 }
 
 // The ACL entry the person keeps on an AI user's folders: full control, inherited by everything made inside.
-std::string personAce(const std::string& person) {
-    return "user:" + person + " allow list,add_file,search,delete,add_subdirectory,delete_child,readattr,writeattr,"
-           "readextattr,writeextattr,readsecurity,writesecurity,chown,read,write,append,execute,file_inherit,"
-           "directory_inherit";
-}
 
 } // namespace
 
@@ -370,25 +365,6 @@ void refuseBusy(const Busy& busy, const std::string& ai, std::vector<std::string
     }
 }
 
-// A command over a folder's tree, run as root through the person's sudo: find, never leaving its file system (-xdev)
-// and never following a link, applying tool to the directories and to the regular files with one link only. A file
-// with more than one link is also a name somewhere else (a cache's, or a system file a hostile AI linked in): root
-// changing its owner, mode or ACL would change that file too, so it is never touched.
-std::vector<std::string> overTree(const std::string& d, const std::string& which, std::vector<std::string> tool) {
-    std::vector<std::string> c = {kSudo, "/usr/bin/find", d, "-xdev"};
-    if (which == "dirs") {
-        c.insert(c.end(), {"-type", "d"});
-    } else if (which == "files") {
-        c.insert(c.end(), {"-type", "f", "-links", "1"});
-    } else {
-        c.insert(c.end(), {"(", "-type", "d", "-o", "(", "-type", "f", "-links", "1", ")", ")"});
-    }
-    c.push_back("-exec");
-    c.insert(c.end(), tool.begin(), tool.end());
-    c.insert(c.end(), {"{}", "+"});
-    return c;
-}
-
 } // namespace
 
 SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, const std::string& user,
@@ -406,6 +382,10 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
     }
     if (a->admin) {
         p.refusals.push_back(ai + " is the admin AI, which runs as the person who runs nexus (" + person + ")");
+    }
+    if (!macos) {
+        p.refusals.push_back("the switch-over is built for macOS only so far (its folder walk sets macOS ACLs by "
+                             "descriptor: docs/ai-users.md)");
     }
     if (!accounts::isUnixUser(user)) {
         p.refusals.push_back("\"" + user + "\" is not a Unix user name (1 to 31 lowercase letters, digits, '_' or '-', "
@@ -507,37 +487,25 @@ SwitchPlan planSwitch(const accounts::Registry& before, const std::string& ai, c
                           " (the old one stays as it is) and point ais.json's \"memory\" at it");
     }
     for (const std::string& d : p.folders) {
-        // The person's ACL first, then the owner: never a moment where the person has lost the folder.
-        if (macos) {
-            p.commands.push_back(overTree(d, "all", {"/bin/chmod", "+a", personAce(person)}));
-        } else {
-            p.commands.push_back(overTree(d, "dirs", {"/usr/bin/setfacl", "-m", "u:" + person + ":rwX,d:u:" + person +
-                                                      ":rwX"}));
-            p.commands.push_back(overTree(d, "files", {"/usr/bin/setfacl", "-m", "u:" + person + ":rwX"}));
-        }
-        p.commands.push_back(overTree(d, "all", {"/usr/sbin/chown", user + ":" + group}));
-        // Nothing for others: the other AI users are others, and a folder left 0755 would stay theirs to read.
-        p.commands.push_back(overTree(d, "all", {"/bin/chmod", "o-rwx"}));
+        // Object by object: the person's ACL first, then the owner, then nothing for others (the other AI users are
+        // others, and a folder left 0755 would stay theirs to read).
+        p.commands.push_back(treeArgv(look.program, TreeOp::Give, user, person, group, d));
         p.steps.push_back("make " + d + " " + user + "'s, with " + person + " keeping full control (an ACL), and "
-                          "nothing for others");
+                          "nothing for others (by descriptor, never through a link; a file with more than one name, "
+                          "or not " + person + "'s, is left as it is)");
     }
     for (const std::string& d : p.reads) {
-        if (macos) {
-            p.commands.push_back(overTree(d, "all", {"/bin/chmod", "+a", "user:" + user + " allow list,search,read,"
-                                                     "readattr,readextattr,readsecurity,execute,file_inherit,"
-                                                     "directory_inherit"}));
-        } else {
-            p.commands.push_back(overTree(d, "dirs", {"/usr/bin/setfacl", "-m", "u:" + user + ":rX,d:u:" + user +
-                                                      ":rX"}));
-            p.commands.push_back(overTree(d, "files", {"/usr/bin/setfacl", "-m", "u:" + user + ":rX"}));
-        }
+        p.commands.push_back(treeArgv(look.program, TreeOp::Read, user, person, group, d));
         p.steps.push_back("let " + user + " read the old home " + d + " (never write it)");
     }
+    p.steps.insert(p.steps.begin(), "hold " + ai + " in the running server: its idle drivers retired and every process "
+                   "they started ended, none started again until this ends (refused while it is at work)");
     p.steps.push_back("set " + ai + "'s \"unix_user\" to \"" + user + "\" in ais.json and apply it");
-    p.steps.push_back("retire " + ai + "'s idle drivers, so its next turn starts as " + user);
+    p.steps.push_back("let " + ai + " go: its next turn starts as " + user);
+    p.stages.push_back({SwitchPlan::Stage::Kind::Hold, {}});
     for (const auto& c : p.commands) p.stages.push_back({SwitchPlan::Stage::Kind::Run, c});
     p.stages.push_back({SwitchPlan::Stage::Kind::Apply, {}});
-    p.stages.push_back({SwitchPlan::Stage::Kind::Retire, {}});
+    p.stages.push_back({SwitchPlan::Stage::Kind::Release, {}});
     return p;
 }
 
@@ -559,6 +527,10 @@ SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, con
         return p;
     }
     p.user = a->unixUser;
+    if (!macos) {
+        p.refusals.push_back("the switch-over is built for macOS only so far (its folder walk sets macOS ACLs by "
+                             "descriptor: docs/ai-users.md)");
+    }
     refuseBusy(busy, ai, &p.refusals);
     for (const std::string& d : aiFolders(before, ai, home, machine))
         if (look.isDirectory(d)) p.folders.push_back(d);
@@ -566,35 +538,47 @@ SwitchPlan planBack(const accounts::Registry& before, const std::string& ai, con
         if (!under(old, home) && look.isDirectory(old)) p.reads.push_back(old);
     if (!p.refusals.empty()) return p;
     p.after.aiNamed(ai)->unixUser.clear();
-    p.steps.push_back("take \"unix_user\" out of " + ai + "'s entry in ais.json and apply it");
-    p.steps.push_back("retire " + ai + "'s idle drivers, so its next turn starts as " + person + " (the folders are "
-                      "taken back only once none runs as " + p.user + ")");
-    // Every process of the user ended before its folders are taken: none can plant a link while they are.
-    const std::vector<std::string> end = {kSudo, "/usr/bin/pkill", "-KILL", "-u", p.user};
-    p.steps.push_back("end every process still running as " + p.user);
+    p.steps.push_back("hold " + ai + " in the running server: its idle drivers retired and every process they started "
+                      "ended, none started again until this ends (refused while it is at work)");
+    // Every process of the user ended before its folders are taken, again until none is left: none can plant a link
+    // while the walk runs (and the walk follows none if one could).
+    const std::vector<std::string> end = {kSudo, "-n", "/usr/bin/pkill", "-KILL", "-u", p.user};
+    p.steps.push_back("end every process running as " + p.user + ", until none is left");
     for (const std::string& d : p.folders) {
-        p.commands.push_back(overTree(d, "all", {"/usr/sbin/chown", person + ":" + personGroup}));
-        if (macos) p.commands.push_back(overTree(d, "all", {"/bin/chmod", "-N"}));
-        else p.commands.push_back(overTree(d, "all", {"/usr/bin/setfacl", "-b"}));
-        p.steps.push_back("make " + d + " " + person + "'s again, its ACLs taken off (a file with more than one "
-                          "link is left as it is)");
+        p.commands.push_back(treeArgv(look.program, TreeOp::Take, p.user, person, personGroup, d));
+        p.steps.push_back("make " + d + " " + person + "'s again, its ACLs taken off (by descriptor, never through a "
+                          "link; a file with more than one name is left as it is)");
     }
     for (const std::string& d : p.reads) {
-        if (macos) {
-            p.commands.push_back(overTree(d, "all", {"/bin/chmod", "-a", "user:" + p.user + " allow list,search,read,"
-                                                     "readattr,readextattr,readsecurity,execute,file_inherit,"
-                                                     "directory_inherit"}));
-        } else {
-            p.commands.push_back(overTree(d, "dirs", {"/usr/bin/setfacl", "-x", "u:" + p.user + ",d:u:" + p.user}));
-            p.commands.push_back(overTree(d, "files", {"/usr/bin/setfacl", "-x", "u:" + p.user}));
-        }
+        p.commands.push_back(treeArgv(look.program, TreeOp::Unread, p.user, person, personGroup, d));
         p.steps.push_back("take back " + p.user + "'s reading of the old home " + d);
     }
-    p.stages.push_back({SwitchPlan::Stage::Kind::Apply, {}});
-    p.stages.push_back({SwitchPlan::Stage::Kind::Retire, {}});
+    p.steps.push_back("take \"unix_user\" out of " + ai + "'s entry in ais.json and apply it");
+    p.steps.push_back("let " + ai + " go: its next turn starts as " + person);
+    p.stages.push_back({SwitchPlan::Stage::Kind::Hold, {}});
     p.stages.push_back({SwitchPlan::Stage::Kind::EndUser, end});
     for (const auto& c : p.commands) p.stages.push_back({SwitchPlan::Stage::Kind::Run, c});
+    p.stages.push_back({SwitchPlan::Stage::Kind::Apply, {}});
+    p.stages.push_back({SwitchPlan::Stage::Kind::Release, {}});
     return p;
+}
+
+const char* treeOpName(TreeOp op) {
+    switch (op) {
+        case TreeOp::Give: return "give";
+        case TreeOp::Take: return "take";
+        case TreeOp::Read: return "read";
+        case TreeOp::Unread: return "unread";
+    }
+    return "";
+}
+
+std::vector<std::string> treeArgv(const std::string& program, TreeOp op, const std::string& user,
+                                  const std::string& person, const std::string& group, const std::string& dir) {
+    std::vector<std::string> c = {kSudo, "-n", program, "server", kTreeVerb, treeOpName(op), user, person};
+    if (op == TreeOp::Take) c.push_back(group);
+    c.push_back(dir);
+    return c;
 }
 
 std::string sudoersText(const std::string& person, const std::string& root, const std::vector<std::string>& users) {

@@ -1550,16 +1550,32 @@ void Server::control(int fd) {
         writeAll(fd, reply + "END\n");
         return;
     }
-    if (request.starts_with("ai-user retire ")) {
-        const std::string ai = request.substr(15);
-        const std::string why = drivers_ ? drivers_->retireAI(ai) : std::string();
+    // The switch-over's hold (Drivers::holdAI): the AI held, its idle drivers retired; `left` says what of it still
+    // runs; `release` lets it start again.
+    if (request.starts_with("ai-user hold ")) {
+        const std::string ai = request.substr(13);
+        const std::string why = drivers_ ? drivers_->holdAI(ai, nowMs()) : std::string();
         if (why.empty()) {
-            std::fprintf(stderr, "nexus-server: %s's idle drivers retired: its Unix user changed (nexus-server ai-user)\n",
-                ai.c_str());
+            std::fprintf(stderr, "nexus-server: %s is held, its idle drivers retired: its Unix user is changing "
+                "(nexus-server ai-user)\n", ai.c_str());
             writeAll(fd, "OK\n");
         } else {
             writeAll(fd, "ERROR " + why + "\n");
         }
+        return;
+    }
+    if (request.starts_with("ai-user left ")) {
+        std::string reply;
+        if (drivers_)
+            for (const std::string& l : drivers_->aiLeft(request.substr(13))) reply += "running " + l + "\n";
+        writeAll(fd, reply + "END\n");
+        return;
+    }
+    if (request.starts_with("ai-user release ")) {
+        const std::string ai = request.substr(16);
+        if (drivers_) drivers_->releaseAI(ai);
+        std::fprintf(stderr, "nexus-server: %s is let go: its drivers start again (nexus-server ai-user)\n", ai.c_str());
+        writeAll(fd, "OK\n");
         return;
     }
     if (request == "stop") {

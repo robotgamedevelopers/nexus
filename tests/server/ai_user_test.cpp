@@ -270,12 +270,12 @@ SwitchLook look(std::set<std::string> users = {"stella", "johnny", "p"}, std::se
                       [linked](const std::string& d) { return d == "/Volumes/ai/stella" ? linked : std::string(); }};
 }
 
-// sudo find <d> -xdev <filter> -exec <tool...> {} +
-std::vector<std::string> tree(const std::string& d, std::vector<std::string> tool) {
-    std::vector<std::string> c = {"/usr/bin/sudo", "/usr/bin/find", d, "-xdev", "(", "-type", "d", "-o", "(", "-type",
-                                  "f", "-links", "1", ")", ")", "-exec"};
-    c.insert(c.end(), tool.begin(), tool.end());
-    c.insert(c.end(), {"{}", "+"});
+// sudo -n nexus-server server ai-tree <op> <user> <person> [<group>] <d>: the walk by descriptor (server/ai_tree.h).
+std::vector<std::string> tree(const std::string& op, const std::string& user, const std::string& d,
+                              const std::string& group = {}) {
+    std::vector<std::string> c = {"/usr/bin/sudo", "-n", "nexus-server", "server", "ai-tree", op, user, "p"};
+    if (!group.empty()) c.push_back(group);
+    c.push_back(d);
     return c;
 }
 
@@ -286,25 +286,18 @@ void testSwitch() {
     CHECK((p.folders == std::vector<std::string>{"/Volumes/ai/stella", "/Volumes/ai/stella-memory"}));
     CHECK((p.reads == std::vector<std::string>{"/Volumes/ai/old-stella"}));
     CHECK(p.after.aiNamed("stella")->unixUser == "stella");
-    // Per folder: the person's ACL, then the owner, then nothing for others; reads after; then ais.json, the retire.
-    CHECK(p.commands.size() == 7);
-    // Each over the folder's tree, never leaving its file system, never following a link, never touching a file
-    // with more than one link.
-    CHECK(p.commands[0].size() == 21 && p.commands[0][16] == "/bin/chmod" && p.commands[0][17] == "+a" &&
-          p.commands[0][18].rfind("user:p allow ", 0) == 0 && p.commands[0][2] == "/Volumes/ai/stella");
-    CHECK(p.commands[1] == tree("/Volumes/ai/stella", {"/usr/sbin/chown", "stella:stella"}));
-    CHECK(p.commands[2] == tree("/Volumes/ai/stella", {"/bin/chmod", "o-rwx"}));
-    CHECK(p.commands[6][18].rfind("user:stella allow list,search,read", 0) == 0);
-    CHECK(p.stages.size() == 9 && p.stages[7].kind == SwitchPlan::Stage::Kind::Apply &&
-          p.stages[8].kind == SwitchPlan::Stage::Kind::Retire);
-    // Linux: setfacl in place of chmod +a.
-    const SwitchPlan lin = planSwitch(r, "stella", "stella", "p", kHome, "studio", "", {}, look(), false);
-    CHECK((lin.commands[0] == std::vector<std::string>{"/usr/bin/sudo", "/usr/bin/find", "/Volumes/ai/stella", "-xdev",
-                                                        "-type", "d", "-exec", "/usr/bin/setfacl", "-m",
-                                                        "u:p:rwX,d:u:p:rwX", "{}", "+"}));
-    CHECK((lin.commands[1] == std::vector<std::string>{"/usr/bin/sudo", "/usr/bin/find", "/Volumes/ai/stella", "-xdev",
-                                                        "-type", "f", "-links", "1", "-exec", "/usr/bin/setfacl", "-m",
-                                                        "u:p:rwX", "{}", "+"}));
+    // Held first (nothing of the AI runs while its folders are walked); per folder one walk (the person's ACL, then
+    // the owner, then nothing for others, object by object); the reads after; then ais.json, then let go.
+    CHECK(p.commands.size() == 3);
+    CHECK(p.commands[0] == tree("give", "stella", "/Volumes/ai/stella"));
+    CHECK(p.commands[1] == tree("give", "stella", "/Volumes/ai/stella-memory"));
+    CHECK(p.commands[2] == tree("read", "stella", "/Volumes/ai/old-stella"));
+    using K = SwitchPlan::Stage::Kind;
+    CHECK(p.stages.size() == 6 && p.stages[0].kind == K::Hold && p.stages[1].kind == K::Run &&
+          p.stages[1].argv == p.commands[0] && p.stages[3].kind == K::Run && p.stages[4].kind == K::Apply &&
+          p.stages[5].kind == K::Release);
+    // Linux: not built yet (its ACLs), refused, saying so.
+    CHECK(has(planSwitch(r, "stella", "stella", "p", kHome, "studio", "", {}, look(), false).refusals, "macOS only"));
 
     auto refused = [&](const SwitchPlan& x, const std::string& part) { return has(x.refusals, part); };
     CHECK(refused(planSwitch(r, "nobody", "stella", "p", kHome, "studio", "", {}, look(), true), "no AI named"));
@@ -374,13 +367,15 @@ void testBack() {
     const SwitchPlan p = planBack(r, "stella", "p", "staff", kHome, "studio", {}, look(), true);
     CHECK(p.refusals.empty() && p.user == "stella");
     CHECK(p.after.aiNamed("stella")->unixUser.empty());
-    // ais.json and the retire first, the folders after.
-    // ais.json and the retire first, every process of the user ended, the folders after.
-    CHECK(p.stages[0].kind == SwitchPlan::Stage::Kind::Apply && p.stages[1].kind == SwitchPlan::Stage::Kind::Retire);
-    CHECK(p.stages[2].kind == SwitchPlan::Stage::Kind::EndUser &&
-          (p.stages[2].argv == std::vector<std::string>{"/usr/bin/sudo", "/usr/bin/pkill", "-KILL", "-u", "stella"}));
-    CHECK(p.stages[3].argv == tree("/Volumes/ai/stella", {"/usr/sbin/chown", "p:staff"}));
-    CHECK(p.stages[4].argv == tree("/Volumes/ai/stella", {"/bin/chmod", "-N"}));
+    // Held, every process of the user ended (until none), the folders taken back, then ais.json, then let go.
+    using K = SwitchPlan::Stage::Kind;
+    CHECK(p.stages.size() == 7 && p.stages[0].kind == K::Hold);
+    CHECK(p.stages[1].kind == K::EndUser &&
+          (p.stages[1].argv == std::vector<std::string>{"/usr/bin/sudo", "-n", "/usr/bin/pkill", "-KILL", "-u", "stella"}));
+    CHECK(p.stages[2].argv == tree("take", "stella", "/Volumes/ai/stella", "staff"));
+    CHECK(p.stages[4].argv == tree("unread", "stella", "/Volumes/ai/old-stella"));
+    CHECK(p.stages[5].kind == K::Apply && p.stages[6].kind == K::Release);
+    CHECK(has(planBack(r, "stella", "p", "staff", kHome, "studio", {}, look(), false).refusals, "macOS only"));
     CHECK(has(planBack(registry(), "stella", "p", "staff", kHome, "studio", {}, look(), true).refusals, "already"));
     Busy b;
     b.working = {"session 2"};

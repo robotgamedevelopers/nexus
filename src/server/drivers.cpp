@@ -1704,16 +1704,40 @@ std::vector<std::string> Drivers::aiAtWork(const std::string& ai) const {
     return out;
 }
 
-std::string Drivers::retireAI(const std::string& ai) {
+std::string Drivers::holdAI(const std::string& ai, Millis now) {
     if (const auto busy = aiAtWork(ai); !busy.empty()) {
         return ai + " is at work (" + busy.front() + "): wait for the turn to end, or stop it, then run this again";
     }
-    const auto now = options_.clock();
+    aiHolds_[ai] = now + kAIHoldMs;
     for (auto& [id, slot] : slots_)
         if (aiOf(id) == ai && slot.sup.alive() && slot.sup.phase() == Phase::Idle &&
-                !run(id, slot.sup.retireIdleLogin(now, "retired at idle: its AI's Unix user changed"), now, false))
+                !run(id, slot.sup.retireIdleLogin(now, "retired at idle: its AI's Unix user is changing"), now, false)) {
+            aiHolds_.erase(ai);
             return "nexus could not retire " + ai + "'s driver of session " + std::to_string(id);
+        }
     return {};
+}
+
+std::vector<std::string> Drivers::aiLeft(const std::string& ai) const {
+    std::vector<std::string> out;
+    for (const auto& [id, slot] : slots_) {
+        if (aiOf(id) != ai) continue;
+        if (slot.proc != nullptr) out.push_back("driver " + std::to_string(slot.proc->pid));
+        else if (slot.sup.alive()) out.push_back("driver of session " + std::to_string(id) + " (ending)");
+    }
+    for (const Sweep& sw : sweeps_) {
+        if (aiOf(sw.id) != ai) continue;
+        for (const ProcRow& r : stillRunning(sw.plan.targets, host_->processes()))
+            out.push_back("process " + std::to_string(r.pid) + " " + r.name);
+    }
+    return out;
+}
+
+void Drivers::releaseAI(const std::string& ai) { aiHolds_.erase(ai); }
+
+bool Drivers::aiHeld(const std::string& ai, Millis now) const {
+    const auto it = aiHolds_.find(ai);
+    return it != aiHolds_.end() && now < it->second;
 }
 
 Drivers::AccountUse Drivers::accountUse(const std::string& account) const {
@@ -2491,6 +2515,13 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
                 home.defaultDir = !options_.home.empty() && home.cwd == health::defaultHome(options_.home, aiOf(id));
                 home.here = true;   // a driver this server starts works on this machine
                 if (health::makeDefaultHome(home)) log(id, "made " + home.cwd + ", " + aiOf(id) + "'s home as added");
+            }
+            if (aiHeld(aiOf(id), now)) {
+                const std::string why = aiOf(id) + " is held while `nexus-server ai-user` changes the Unix user it runs "
+                                        "as; it starts again when that ends (docs/ai-users.md)";
+                log(id, "the driver was not started: " + why);
+                more.push_back(t.sup.exited("could not be started: " + why, now));
+                return;
             }
             auto proc = std::make_unique<Process>();
             std::string why;

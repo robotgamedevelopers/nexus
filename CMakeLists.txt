@@ -438,7 +438,7 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_drivers PRIVATE ${NEXUS_WARNINGS})
     find_package(Threads REQUIRED)
     target_link_libraries(nexus_drivers PUBLIC nexus_supervisor nexus_reply_images nexus_one_home nexus_ai_health
-        nexus_ai_user Threads::Threads)
+        nexus_ai_user nexus_ai_tree Threads::Threads)
 
     # Each AI as its own Unix user (src/server/ai_user.h, docs/ai-users.md, models/AIUser.tla): the launch's argv,
     # environment, spec and login seeding, the runtime's rewrite, the switch-over's plan and the sudo rule. Pure.
@@ -446,6 +446,11 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_ai_user PUBLIC src)
     target_compile_options(nexus_ai_user PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ai_user PUBLIC nexus_supervisor nexus_accounts)
+    # The switch-over's folder walk (src/server/ai_tree.h): run as root, by descriptor, never following a link.
+    add_library(nexus_ai_tree STATIC src/server/ai_tree.cpp)
+    target_include_directories(nexus_ai_tree PUBLIC src)
+    target_compile_options(nexus_ai_tree PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ai_tree PUBLIC nexus_ai_user)
 
     # One home (src/server/one_home.h, docs/one-home.md): each AI's home, its old homes and the plan that makes a home.
     # Reads the file system; the command that makes one is nexus_server's (one_home_command.cpp).

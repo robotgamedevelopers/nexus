@@ -50,6 +50,7 @@
 //                                         an AI's harness run as its own Unix user, or as the person again
 //                                         (server/ai_user.h, docs/ai-users.md)
 //        nexus-server ai-launch <user>    run by sudo as that user only: the launcher of one AI's driver
+//        nexus-server ai-tree <op> ...    run as root by ai-user switch and back: the folder walk (server/ai_tree.h)
 //        nexus-server housekeep [--dry-run] [--dir DIR]
 //                                         asks the running server for a housekeeping run now (docs/housekeeping.md),
 //                                         waits for it and prints what it did; --dry-run removes nothing and says
@@ -100,6 +101,7 @@
 #include "no_core.h"
 #include "program_modes.h"
 #include "server/ai_launch.h"
+#include "server/ai_tree.h"
 #include "server/builds.h"
 #include "server/bus_listener.h"
 #include "server/handover.h"
@@ -219,6 +221,9 @@ int nexusServerMain(int argc, char** argv) {
     // The launcher of an AI's driver as the AI's own Unix user (server/ai_launch.h): sudo starts it, as that user,
     // with no home of nexus's to read, so it is answered before anything looks for one.
     if (command == nexus::server::aiuser::kLaunchVerb) return nexus::server::aiuser::launchMain(argc - 2, argv + 2);
+    // The switch-over's folder walk (server/ai_tree.h): root runs it through the person's sudo, so it too is answered
+    // before anything looks for a home (and writes nothing there).
+    if (command == nexus::server::aiuser::kTreeVerb) return nexus::server::aiuser::treeMain(argc - 2, argv + 2);
     // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in helper, each with
     // argv[0] the verb.
     if (command == "mock-driver") return nexus::driver::mockDriverMain(argc - 1, argv + 1);

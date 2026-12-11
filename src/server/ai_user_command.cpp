@@ -235,9 +235,11 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
         return fail("the server on " + p.socket + " does not answer, so whether " + args[1] + " is at work is not "
                     "known: start it (`nexus-server status`), then run this again");
     }
+    aiuser::SwitchLook look = realLook();
+    look.program = aiuser::thisProgram();
     const aiuser::SwitchPlan plan = back
-        ? aiuser::planBack(registry, args[1], person, aiuser::personGroup(), p.home, machine, busy, realLook(), kMacos)
-        : aiuser::planSwitch(registry, args[1], user, person, p.home, machine, memoryTo, busy, realLook(), kMacos);
+        ? aiuser::planBack(registry, args[1], person, aiuser::personGroup(), p.home, machine, busy, look, kMacos)
+        : aiuser::planSwitch(registry, args[1], user, person, p.home, machine, memoryTo, busy, look, kMacos);
     for (const std::string& r : plan.refusals) std::fprintf(stderr, "nexus-server: ai-user: refused: %s\n", r.c_str());
     if (!plan.refusals.empty()) return 1;
     for (const std::string& s : plan.steps) std::printf("%s %s\n", dry ? "would" : "will", s.c_str());
@@ -252,49 +254,86 @@ int aiUserCommand(const Paths& p, const std::vector<std::string>& args, const st
         std::string why;
         if (!aiuser::publish(root, aiuser::thisProgram(), {}, false, &why)) return fail(why);
     }
-    // The stages in the plan's order (models/AIUser.tla): a switch's folders first, then ais.json, then the retire;
-    // back's ais.json and retire first, then the folders.
+    // The stages in the plan's order (models/AIUser.tla): Hold, (back: EndUser), the folder walks, Apply, Release.
+    // Once held, the AI is let go however this ends (the server lets it go by itself after Drivers::kAIHoldMs too).
     const std::string target = back ? person : user;
-    bool applied = false;
+    bool held = false;
+    auto release = [&] {
+        if (!held) return;
+        std::string reply, why;
+        if (!askControl(p, "ai-user release " + args[1], &reply, &why)) {
+            std::fprintf(stderr, "nexus-server: ai-user: %s could not be let go (%s): the server lets it go by itself "
+                         "within 10 minutes\n", args[1].c_str(), why.c_str());
+        }
+        held = false;
+    };
+    auto stop = [&](const std::string& why) {
+        release();
+        return fail(why);
+    };
+    const std::string unchanged = "ais.json is not changed, so " + args[1] + " still runs as " +
+                                  (back ? plan.user : person) + "; the steps are safe to run again: run this again "
+                                  "once the cause is fixed";
     std::size_t ran = 0;
     for (const aiuser::SwitchPlan::Stage& stage : plan.stages) {
         std::string why, reply;
-        if (stage.kind == aiuser::SwitchPlan::Stage::Kind::Run) {
+        using Kind = aiuser::SwitchPlan::Stage::Kind;
+        if (stage.kind == Kind::Hold) {
+            if (!serving) continue;   // no server runs: no driver of the AI runs, and none starts while this runs
+            if (!askControl(p, "ai-user hold " + args[1], &reply, &why) || reply.rfind("OK", 0) != 0) {
+                const std::string cause = why.empty() ? reply.substr(reply.rfind("ERROR ", 0) == 0 ? 6 : 0) : why;
+                return fail(args[1] + " could not be held (" + cause + "): nothing was changed");
+            }
+            held = true;
+            // Its drivers' ends end their trees; wait until nothing of it is left running.
+            std::vector<std::string> left;
+            for (int tries = 0; tries < 120; ++tries) {
+                left.clear();
+                if (!askControl(p, "ai-user left " + args[1], &reply, &why)) return stop(why + ": nothing was changed");
+                std::size_t at = 0;
+                while (at < reply.size()) {
+                    const auto nl = reply.find('\n', at);
+                    const std::string line = reply.substr(at, nl - at);
+                    at = nl == std::string::npos ? reply.size() : nl + 1;
+                    if (line.rfind("running ", 0) == 0) left.push_back(line.substr(8));
+                }
+                if (left.empty()) break;
+                ::usleep(250 * 1000);
+            }
+            if (!left.empty()) {
+                std::string all;
+                for (const std::string& l : left) all += (all.empty() ? "" : ", ") + l;
+                return stop(args[1] + "'s processes did not end within 30 s (" + all + "): nothing was changed");
+            }
+        } else if (stage.kind == Kind::EndUser) {
+            bool none = false;
+            for (int tries = 0; tries < 40 && !none; ++tries) {
+                const int code = run(stage.argv);
+                if (code != 0 && code != 1) {   // pkill: 1 is none to end
+                    return stop("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + "): " + unchanged);
+                }
+                none = run({"/usr/bin/pgrep", "-u", plan.user}) == 1;
+                if (!none) ::usleep(250 * 1000);
+            }
+            if (!none) return stop("processes of " + plan.user + " kept running after 10 s of ending them: " + unchanged);
+        } else if (stage.kind == Kind::Run) {
             const int code = run(stage.argv);
             if (code != 0) {
-                return fail("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + ") after " +
-                            std::to_string(ran) + " of " + std::to_string(plan.commands.size()) + " folder steps; " +
-                            (applied ? "ais.json already says " + args[1] + " runs as " + target + ": run the steps "
-                                       "above that did not run by hand"
-                                     : "ais.json is not changed, so " + args[1] + " still runs as before: run this again "
-                                       "once the cause is fixed"));
+                return stop("`" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + ") after " +
+                            std::to_string(ran) + " of " + std::to_string(plan.commands.size()) + " folder steps: " +
+                            unchanged);
             }
             ++ran;
-        } else if (stage.kind == aiuser::SwitchPlan::Stage::Kind::EndUser) {
-            const int code = run(stage.argv);
-            if (code != 0 && code != 1) {   // pkill: 1 is none to end
-                return fail("applied; `" + shown(stage.argv) + "` failed (exit " + std::to_string(code) + "), so " +
-                            plan.user + "'s folders stay its for now: end its processes, then run the folder steps "
-                            "above by hand");
-            }
-        } else if (stage.kind == aiuser::SwitchPlan::Stage::Kind::Apply) {
-            if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return fail(why);
-            applied = true;
+        } else if (stage.kind == Kind::Apply) {
+            if (!writeWorking(repo.aisPath(), accounts::aisText(plan.after), &why)) return stop(why);
             if (serving && (!askControl(p, "config reload", &reply, &why) || reply.size() < 3 ||
                             reply.compare(reply.size() - 3, 3, "OK\n") != 0)) {
                 std::fputs(reply.c_str(), stderr);
-                return fail("ais.json is written, and the server did not apply it (above): `nexus-server config "
-                            "reload`, then run this again");
+                return stop("ais.json is written, and the server did not apply it (above): `nexus-server config "
+                            "reload`, then start a turn of " + args[1]);
             }
-        } else if (serving && (!askControl(p, "ai-user retire " + args[1], &reply, &why) || reply.rfind("OK", 0) != 0)) {
-            const std::string cause = why.empty() ? reply.substr(reply.rfind("ERROR ", 0) == 0 ? 6 : 0) : why;
-            if (!back) {
-                return fail("applied; " + args[1] + "'s driver was not retired (" + cause + "): its next start runs as " +
-                            user);
-            }
-            // Back: a driver may still run as the user; its folders stay its until it is gone.
-            return fail("applied, but " + args[1] + "'s driver was not retired (" + cause + "), so its folders stay " +
-                        plan.user + "'s for now: once it is idle, run the folder steps above by hand");
+        } else {
+            release();
         }
     }
     if (!serving) {

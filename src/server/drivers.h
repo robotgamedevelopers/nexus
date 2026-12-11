@@ -329,9 +329,17 @@ public:
     // The AI's sessions at work (a turn open, a driver starting, a prompt waiting, a sign-in its driver waits on),
     // each said as "session <id>": the switch of the AI's Unix user waits for none (docs/ai-users.md).
     std::vector<std::string> aiAtWork(const std::string& ai) const;
-    // The AI's idle drivers retired, so each next turn starts afresh (as the Unix user ais.json now names); refused,
-    // with why, while one of its sessions is at work.
-    std::string retireAI(const std::string& ai);
+    // The switch-over's hold (`nexus-server ai-user`, docs/ai-users.md; models/AIUser.tla Hold): refused, with why,
+    // while one of the AI's sessions is at work; else the AI is held until releaseAI or kAIHoldMs from now, whichever
+    // comes first, its idle drivers retired (each driver's end ends its whole tree, server/driver_jobs.h), and no
+    // driver of its is started while it is held (a start is refused, saying so).
+    static constexpr Millis kAIHoldMs = 10 * 60 * 1000;
+    std::string holdAI(const std::string& ai, Millis now);
+    // What of the held AI still runs: its drivers, and what their ends signalled and is not yet gone, one line each
+    // ("driver <pid>", "process <pid> <name>"). Empty: nothing of the AI runs that nexus started.
+    std::vector<std::string> aiLeft(const std::string& ai) const;
+    void releaseAI(const std::string& ai);
+    bool aiHeld(const std::string& ai, Millis now) const;
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;
     // models/Renewal.tla).
@@ -576,6 +584,7 @@ private:
         int sig = 0;
     };
     std::vector<Held> held_;
+    std::map<std::string, Millis> aiHolds_;   // the AIs held by the switch-over, until when (holdAI)
     // An ended driver's processes, sent SIGTERM at its exit and SIGKILLed at `deadline` (Timing::termGrace) if
     // still running (models/DriverEnd.tla Sweep). alive() stays true while one waits, so a stopping server ends them
     // before it exits.
