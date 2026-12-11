@@ -2641,9 +2641,10 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     // 3a. RFC 3501 list: UID SEARCH ALL (no invalid LIMIT) -> caps to newest 2 -> UID FETCH 40,30
     tls.next_imap_search_resps = {"* SEARCH 10 20 30 40", "A003 OK SEARCH completed"};
     tls.next_imap_fetch_resps = {
-        "* 4 FETCH (UID 40 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {64}",
+        "* 4 FETCH (UID 40 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {57}",
         "From: bob@example.org",
         "Subject: Newest mail-secret-pass",
+        ")",
         "A003 OK FETCH completed",
     };
     const std::string list_out = extract_text(
@@ -2708,7 +2709,7 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
     // MUST succeed across list, read, and reply, and outbound mail MUST include Date: & Message-ID:!
     tls.next_imap_search_resps = {"* SEARCH 77", "A003 OK SEARCH completed"};
     tls.next_imap_fetch_resps = {
-        "* 1 FETCH (UID 77 FLAGS () BODY[] {140}",
+        "* 1 FETCH (UID 77 FLAGS () BODY[] {155}",
         "From: No Reply <noreply@example.org>",
         "Subject: no",
         "X-Spam-Flag: NO",
