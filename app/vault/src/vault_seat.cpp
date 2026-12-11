@@ -365,6 +365,34 @@ Status VaultStore::register_seat(std::string_view seat, std::string_view ai_name
     return Status::success();
 }
 
+Status VaultStore::remove_seat(std::string_view seat) {
+    if (!is_valid_seat_name(seat)) {
+        return Status::fail(ErrorCode::invalid_argument, "invalid seat name", std::string(seat));
+    }
+    const auto it = seats_.find(seat);
+    if (it == seats_.end()) {
+        return Status::fail(ErrorCode::unknown_seat, "seat not registered: " + std::string(seat), std::string(seat));
+    }
+    const SeatRecord removed = it->second;
+    seats_.erase(it);
+    Status ws = save_registry();
+    if (!ws.ok()) {
+        seats_.emplace(removed.seat, removed);
+        return ws;
+    }
+    std::error_code ec;
+    std::filesystem::remove(seat_file_path(seat), ec);
+    ec.clear();
+    std::filesystem::remove(root_dir_ + "/seats/" + std::string(seat) + ".grants.nv2", ec);
+    ec.clear();
+    std::filesystem::remove(key_file_path(seat), ec);
+    ec.clear();
+    std::filesystem::remove(intent_file_path(seat), ec);
+    unusable_seats_.erase(std::string(seat));
+    record_audit({"remove_seat", removed.ai_name, removed.seat, owner_name(removed.owner), {removed.pq_recipient}, "ok", ""});
+    return Status::success();
+}
+
 Status VaultStore::create_seat_identity(std::string_view seat, std::string_view ai_name, Owner owner,
                                         PqIdentity& identity_out, bool is_admin, bool is_server) {
     if (!is_valid_seat_name(seat) || ai_name.empty() || contains_ctrl_or_tab(ai_name)) {
