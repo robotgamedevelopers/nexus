@@ -52,6 +52,15 @@ public:
     }
     std::vector<AuditRecord> all() const override { return records_; }
 
+    // The outcome of the last record written under the subject prefix.
+    std::string last_outcome(const std::string& subject_prefix) const {
+        std::string out;
+        for (const AuditRecord& r : records_) {
+            if (r.subject.rfind(subject_prefix, 0) == 0) out = r.outcome;
+        }
+        return out;
+    }
+
     bool has(const std::string& subject_prefix, const std::string& outcome) const {
         for (const AuditRecord& r : records_) {
             if (r.subject.rfind(subject_prefix, 0) == 0 && r.outcome == outcome) return true;
@@ -244,6 +253,19 @@ void forge_writes_fail_closed() {
     for (const AuditRecord& r : sink.all()) intents_after += r.outcome == "intent" ? 1 : 0;
     CHECK(intents_after == intents_before);
     CHECK(http.seen.size() == seen_now);
+
+    // A create_pr refused at the PQ handshake, after its intent: the refusal is written under the intent's subject.
+    http.tls.kex_group = "X25519";
+    s = forge.create_pr(emma, cpr, pr);
+    CHECK_REFUSED(s, Code::invalid);
+    const std::vector<AuditRecord> recs = sink.all();
+    CHECK(recs.size() >= 2);
+    if (recs.size() >= 2) {
+        CHECK(recs[recs.size() - 2].subject == "forge:pr#new" && recs[recs.size() - 2].outcome == "intent");
+        CHECK(recs.back().subject == "forge:pr#new" && recs.back().outcome == "refused");
+        CHECK(contains(recs.back().detail, "forge:pq-tls: "));
+    }
+    CHECK(http.seen.size() == seen_now);
 }
 
 #if !defined(_WIN32)
@@ -379,6 +401,26 @@ void git_clone_fetch_push_fail_closed(const std::string& git_bin) {
     CHECK_OK(git.clone(emma, CloneRequest{bare, repo, ws_b, "main", "", ""}, cres));
     CHECK(sink.has("edge:git:clone:mas-bandwidth/nexus", "ok"));
 
+    // Only the job layer's "exited" records refused (git outlives its lend, so poll sees its exit): a clone that lands
+    // is recorded ok, filled in, and told unrecorded; a clone that fails (git exits 128: the destination is not empty)
+    // is recorded failed and told as a failure, never as landed. Landed is the exit itself, never the answer's text.
+    const auto exited_only = [](const AuditRecord& r) { return r.kind == AuditKind::job_exit && r.outcome == "exited"; };
+    sink.fail_when = exited_only;
+    const std::string ws_c = base + "/ws-c";
+    int refused_before = sink.refused;
+    s = git.clone(emma, CloneRequest{bare, repo, ws_c, "main", "", ""}, cres);
+    CHECK(audit_gate::is_done_unrecorded(s));
+    CHECK(fs::exists(ws_c + "/README.md") && cres.head_sha.size() == 40);
+    CHECK(sink.last_outcome("edge:git:clone:mas-bandwidth/nexus") == "ok");
+    CHECK(sink.refused > refused_before);
+    refused_before = sink.refused;
+    s = git.clone(emma, CloneRequest{bare, repo, ws_c, "main", "", ""}, cres);
+    CHECK(!s.ok() && !audit_gate::is_done_unrecorded(s));
+    CHECK(s.os_error == 128);
+    CHECK(sink.last_outcome("edge:git:clone:mas-bandwidth/nexus") == "failed");
+    CHECK(sink.refused > refused_before);  // the failing git's exit went through poll, and its record was refused
+    sink.fail_when = [](const AuditRecord&) { return false; };
+
     // 2. fetch: the remote moves on; intent refused: no network fetch runs and the workspace's tracking ref stays.
     commit_file(git_bin, seed, "README.md", "second");
     CHECK(run_git(git_bin, {"-C", seed, "push", "-q", "origin", "HEAD:main"}) == 0);
@@ -428,6 +470,32 @@ void git_clone_fetch_push_fail_closed(const std::string& git_bin) {
     CHECK(wall.ran({"push", bare}) == 1);
     CHECK(read_ref(git_bin, bare, "refs/heads/feat/audit") == read_ref(git_bin, ws_b_git, "HEAD"));
     CHECK(sink.has("edge:git:push:mas-bandwidth/nexus", "intent"));
+
+    // "exited" records refused: a push the remote rejects (a pre-receive hook exits 1) is recorded failed and told as a
+    // failure; once the hook is gone the same kind of push lands, is recorded ok, and is told unrecorded.
+    const std::string hook = bare + "/hooks/pre-receive";
+    {
+        std::ofstream h(hook);
+        h << "#!/bin/sh\necho rejected-by-hook >&2\nexit 1\n";
+    }
+    fs::permissions(hook, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec);
+    CHECK(run_git(git_bin, {"-C", ws_b, "checkout", "-q", "-B", "feat/exitrec", "origin/main"}) == 0);
+    commit_file(git_bin, ws_b, "exitrec.txt", "exit record");
+    PushRequest pr2{ws_b, repo, "origin", bare, "feat/exitrec", false, false};
+    sink.fail_when = exited_only;
+    refused_before = sink.refused;
+    s = git.push(emma, pr2, pres);
+    CHECK(!s.ok() && !audit_gate::is_done_unrecorded(s));
+    CHECK(sink.last_outcome("edge:git:push:mas-bandwidth/nexus") == "failed");
+    CHECK(read_ref(git_bin, bare, "refs/heads/feat/exitrec").empty());
+    CHECK(sink.refused > refused_before);
+    fs::remove(hook);
+    s = git.push(emma, pr2, pres);
+    CHECK(audit_gate::is_done_unrecorded(s));
+    CHECK(sink.last_outcome("edge:git:push:mas-bandwidth/nexus") == "ok");
+    CHECK(read_ref(git_bin, bare, "refs/heads/feat/exitrec") == read_ref(git_bin, ws_b_git, "HEAD"));
+    CHECK(pres.head_sha == read_ref(git_bin, ws_b_git, "HEAD"));
+    sink.fail_when = [](const AuditRecord&) { return false; };
 
     // A push refusal (protected branch) whose record is refused still refuses, and git push never runs.
     pol.push_guard.enabled = true;

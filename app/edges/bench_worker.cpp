@@ -215,7 +215,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     out.exit_code = cr.exit_code;
     out.log_tail = cr.output;
     // A command that ran and whose job record was not written is judged by its exit as it is (audit_gate.h).
-    const bool ran = exec_s.ok() || audit_gate::is_done_unrecorded(exec_s);
+    const bool ran = (exec_s.ok() || audit_gate::is_done_unrecorded(exec_s)) && cr.job_id != 0;
     if (!ran) {
         (void)remove_deal_worktree(git_, req, worktree);
         out.verdict = Verdict::refused;

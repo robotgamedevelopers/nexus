@@ -503,6 +503,15 @@ Status GitEngine::prepare_env(const CallerIdentity& caller, const DomainDecision
     return Status{};
 }
 
+namespace {
+// Whether a git run landed, decided from the run itself: it ran (its answer is ok, or says only that its job's record
+// was not written, by flag) and exited 0, not timed out and not signalled (audit_gate.h).
+bool exited_clean(const Status& rs, const CommandResult& cr) {
+    return (rs.ok() || audit_gate::is_done_unrecorded(rs)) && cr.job_id != 0 && !cr.timed_out && !cr.signaled &&
+           cr.exit_code == 0;
+}
+}  // namespace
+
 Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
                           const std::vector<std::string>& git_args, const std::vector<std::string>& extra_rw,
                           const std::vector<std::string>& extra_ro, const DomainDecision* decision,
@@ -599,9 +608,9 @@ Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, C
     if (!intent.ok()) return audit_gate::not_done("git clone", intent);
     CommandResult cr;
     Status rs = run_git(caller, "clone", {}, args, {req.dest_dir}, ro, &dec, req.remote_url, false, cr);
-    const bool landed = rs.ok() || audit_gate::is_done_unrecorded(rs);
+    const bool landed = exited_clean(rs, cr);
     const Status au = audit_.record(AuditKind::job_spawn, caller.principal, subject, landed ? "ok" : "failed", detail);
-    if (!landed) return audit_gate::refused(rs, au);
+    if (!landed) return audit_gate::refused(rs.ok() ? Status{Code::os, cr.exit_code, "git clone failed"} : rs, au);
 
     // The clone landed: its result is filled in whatever the records did, and a record that failed is the answer.
     out.domain = std::move(dec);
@@ -669,10 +678,10 @@ Status GitEngine::fetch(const CallerIdentity& caller, const FetchRequest& req) {
     CommandResult net_cr;
     Status ns = run_git(caller, "fetch", scratch.path(), net_args, {scratch.path()}, {req.repo_dir}, &dec,
                         req.remote_url, false, net_cr);
-    const bool fetched = ns.ok() || audit_gate::is_done_unrecorded(ns);
+    const bool fetched = exited_clean(ns, net_cr);
     const Status au =
         audit_.record(AuditKind::job_spawn, caller.principal, subject, fetched ? "ok" : "failed", detail);
-    if (!fetched) return audit_gate::refused(ns, au);
+    if (!fetched) return audit_gate::refused(ns.ok() ? Status{Code::os, net_cr.exit_code, "git fetch failed"} : ns, au);
     // The objects are in the scratch: the workspace takes them below whatever the records did, and a record that
     // failed is the answer.
     const Status unrecorded = au.ok() ? ns : audit_gate::done_unrecorded("git fetch", au);
@@ -1067,9 +1076,9 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
     if (!intent.ok()) return audit_gate::not_done("git push", intent);
     CommandResult cr;
     Status rs = run_git(caller, "push", scratch.path(), args, {}, push_ro, &dec, req.remote_url, true, cr);
-    const bool landed = rs.ok() || audit_gate::is_done_unrecorded(rs);
+    const bool landed = exited_clean(rs, cr);
     const Status au = audit_.record(AuditKind::job_spawn, caller.principal, subject, landed ? "ok" : "failed", detail);
-    if (!landed) return audit_gate::refused(rs, au);
+    if (!landed) return audit_gate::refused(rs.ok() ? Status{Code::os, cr.exit_code, "git push failed"} : rs, au);
 
     // The push landed: its result is filled in whatever the records did, and a record that failed is the answer.
     out.domain = std::move(dec);

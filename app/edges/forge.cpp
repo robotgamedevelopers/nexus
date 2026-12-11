@@ -321,6 +321,15 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
         return audit_gate::refused(Status{Code::invalid, 0, "forge tls: " + why}, au);
     }
 
+    // create_pr writes its intent under "forge:pr#new" before connecting; the refusals that can follow that intent (a
+    // credential, the PQ handshake, the transport, the HTTP answer) are written under the same subject, so they pair
+    // with it, with the check they were named by first in their detail.
+    const bool paired = audit_op == "create_pr";
+    const auto subject_for = [&](const std::string& own) { return paired ? std::string("forge:pr#new") : own; };
+    const auto detail_for = [&](const std::string& own, const std::string& detail) {
+        return paired ? own + ": " + detail : detail;
+    };
+
     const std::string full_url = cfg_.api_base_url + path;
     Redactor red;
     if (redactor_ != nullptr) {
@@ -334,8 +343,9 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
             Status cs = creds_.token_for(caller, repo, token);
             if (!cs.ok() || token.empty()) {
                 cred_failed = true;
-                const Status au = audit_.record(AuditKind::capability_refused, caller.principal, "forge:cred",
-                                                "refused", cs.ok() ? "empty token" : cs.what);
+                const Status au =
+                    audit_.record(AuditKind::capability_refused, caller.principal, subject_for("forge:cred"), "refused",
+                                  detail_for("forge:cred", cs.ok() ? "empty token" : cs.what));
                 return audit_gate::refused(cs.ok() ? Status{Code::invalid, 0, "forge: missing credential token"} : cs,
                                            au);
             }
@@ -353,23 +363,26 @@ Status ForgeClient::call_json(const CallerIdentity& caller, const RepoRef& repo,
     if (!hs.ok()) {
         if (cred_failed) return hs;
         const bool is_tls_refusal = (hs.code == Code::invalid && hs.what.find("pq-tls") != std::string::npos);
+        const std::string own = is_tls_refusal ? "forge:pq-tls" : ("forge:" + audit_op);
         const Status au = audit_.record(is_tls_refusal ? AuditKind::capability_refused : AuditKind::job_exit,
-                                        caller.principal, is_tls_refusal ? "forge:pq-tls" : ("forge:" + audit_op),
-                                        is_tls_refusal ? "refused" : "transport_error", red.redact(hs.what));
+                                        caller.principal, subject_for(own),
+                                        is_tls_refusal ? "refused" : "transport_error",
+                                        detail_for(own, red.redact(hs.what)));
         return audit_gate::refused(Status{hs.code, hs.os_error, red.redact(hs.what)}, au);
     }
 
     if (!validate_pq_tls_handshake(out.tls, cfg_.tls_policy, why)) {
-        const Status au =
-            audit_.record(AuditKind::capability_refused, caller.principal, "forge:pq-tls", "refused", why);
+        const Status au = audit_.record(AuditKind::capability_refused, caller.principal, subject_for("forge:pq-tls"),
+                                        "refused", detail_for("forge:pq-tls", why));
         return audit_gate::refused(
             Status{Code::invalid, 0, "forge pq-tls: classical or non-PQ TLS refused (" + why + ")"}, au);
     }
 
     if (out.status_code < 200 || out.status_code >= 300) {
         const std::string cleaned = red.redact(out.body);
-        const Status au = audit_.record(AuditKind::job_exit, caller.principal, "forge:" + audit_op,
-                                        "http_" + std::to_string(out.status_code), cleaned.substr(0, 120));
+        const Status au = audit_.record(AuditKind::job_exit, caller.principal, subject_for("forge:" + audit_op),
+                                        "http_" + std::to_string(out.status_code),
+                                        detail_for("forge:" + audit_op, cleaned.substr(0, 120)));
         return audit_gate::refused(
             Status{Code::os, out.status_code,
                    "forge " + audit_op + " http " + std::to_string(out.status_code) + ": " + cleaned},

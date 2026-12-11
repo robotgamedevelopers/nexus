@@ -10,7 +10,9 @@
 //    naming the cause.
 //  - An action that happened and whose outcome record was not written (done_unrecorded) keeps its outcome: a caller
 //    that ran a job reads the job's exit and output as they are, and passes the audit failure on beside them
-//    (is_done_unrecorded), never in their place.
+//    (is_done_unrecorded), never in their place. Whether an action landed is decided from the action itself (a job's
+//    exit code, never this answer); the answers below are told apart by a flag in os_error, never by their text,
+//    which an outside program's output could contain.
 // Errors carry the audit log's cause without its file path: they are read by AIs (audit_cause).
 #pragma once
 
@@ -24,6 +26,10 @@ using core::platform::Code;
 using core::platform::Status;
 
 inline constexpr const char* kDoneUnrecorded = ": done, but its outcome audit record was not written (";
+
+// The flags in os_error (negative: never an errno or an exit code, which are not below zero).
+inline constexpr int kAuditNotDone = -1001;         // not_done, rolled_back: the action did not happen (or was undone)
+inline constexpr int kAuditDoneUnrecorded = -1002;  // done_unrecorded: the action happened, its record failed
 
 // The audit log's answer, without the server path FileAuditSink names in it.
 inline std::string audit_cause(const Status& audit) {
@@ -43,13 +49,13 @@ inline Status refused(Status refusal, const Status& audit) {
 
 // The answer when an intent record was not written: the action was not done.
 inline Status not_done(const std::string& op, const Status& audit) {
-    return Status{audit.ok() ? Code::os : audit.code, audit.os_error,
+    return Status{audit.ok() ? Code::os : audit.code, kAuditNotDone,
                   op + ": audit not written (" + audit_cause(audit) + "); not done"};
 }
 
 // The answer when a reversible action's record was not written and the action was undone.
 inline Status rolled_back(const std::string& op, const Status& audit) {
-    return Status{audit.ok() ? Code::os : audit.code, audit.os_error,
+    return Status{audit.ok() ? Code::os : audit.code, kAuditNotDone,
                   op + ": audit not written (" + audit_cause(audit) + "); rolled back"};
 }
 
@@ -67,17 +73,16 @@ inline Status undone(const std::string& op, const Status& audit, const Status& u
 
 // The answer when an action happened and its outcome record was not written.
 inline Status done_unrecorded(const std::string& op, const Status& audit) {
-    return Status{audit.ok() ? Code::os : audit.code, audit.os_error, op + kDoneUnrecorded + audit_cause(audit) + ")"};
+    return Status{audit.ok() ? Code::os : audit.code, kAuditDoneUnrecorded,
+                  op + kDoneUnrecorded + audit_cause(audit) + ")"};
 }
 
 // True when `s` says an action happened and only its record failed: its outcome stands.
-inline bool is_done_unrecorded(const Status& s) {
-    return !s.ok() && s.what.find(kDoneUnrecorded) != std::string::npos;
-}
+inline bool is_done_unrecorded(const Status& s) { return !s.ok() && s.os_error == kAuditDoneUnrecorded; }
 
 // True when `s` failed because an audit record was not written (an intent not written, or an outcome).
 inline bool is_audit_failure(const Status& s) {
-    return !s.ok() && (s.what.find("audit not written") != std::string::npos || is_done_unrecorded(s));
+    return !s.ok() && (s.os_error == kAuditNotDone || s.os_error == kAuditDoneUnrecorded);
 }
 
 // The first of `a`, `b` that is not ok (a stands before b).

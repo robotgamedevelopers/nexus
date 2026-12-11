@@ -181,6 +181,57 @@ void spawn_rolled_back_when_outcome_unrecorded() {
     CHECK_OK(held.shutdown());
 }
 
+// A job store that, when the spawned job's pid is first saved, waits (polling held, no sleep) until the job has
+// exited: the job is then already exited when it is lent, as a fast job may be.
+class ExitBeforeLendStore final : public JobStore {
+public:
+    MemoryJobStore inner;
+    nexus::core::held::Manager* held = nullptr;
+    Status load(std::uint64_t& next_id, std::vector<JobRecord>& records) override { return inner.load(next_id, records); }
+    Status save_next_id(std::uint64_t next_id) override { return inner.save_next_id(next_id); }
+    Status upsert(const JobRecord& record) override {
+        if (held != nullptr && record.state == JobState::starting && record.held_id != 0) {
+            nexus::core::held::HeldInfo hi;
+            while (held->poll(record.held_id, hi).ok() && hi.record.state != nexus::core::held::State::exited) {
+            }
+        }
+        return inner.upsert(record);
+    }
+};
+
+void fast_job_stays_exited_when_spawn_unrecorded() {
+    phase("fast_job_stays_exited_when_spawn_unrecorded");
+    ManualClock clock{1700000000};
+    GateSink sink;
+    sink.refuse = refuse_kind(AuditKind::job_spawn, "ok");
+    AuditLog audit(clock, &sink);
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep = 0;
+    CHECK_OK(held.begin_app(ep));
+    AllCaps caps;
+    ExitBeforeLendStore store;
+    store.held = &held;
+    {
+        JobManager mgr(held, clock, audit, &store, &caps);
+        JobSpec spec = admin_sleeper();
+        spec.argv = {self, "child", "exit", "5"};
+        JobRecord out;
+        const Status s = mgr.submit(spec, out);
+        // It ran and finished: it stays exited with its code (not lost), and the failed record is told beside it.
+        CHECK(!s.ok() && contains(s.what, "job submit: done, but its outcome audit record was not written"));
+        CHECK(out.state == JobState::exited && out.has_exit_status && out.exit_status.code == 5);
+        JobRecord now;
+        CHECK_OK(mgr.get(out.id, now));
+        CHECK(now.state == JobState::exited);
+        std::uint64_t next = 0;
+        std::vector<JobRecord> rows;
+        CHECK_OK(store.inner.load(next, rows));
+        CHECK(rows.size() == 1 && rows[0].state == JobState::exited);
+    }
+    CHECK_OK(held.shutdown());
+}
+
 void cancel_is_never_held_back() {
     phase("cancel_is_never_held_back");
     ManualClock clock{1700000000};
@@ -523,6 +574,7 @@ int main(int argc, char** argv) {
     refusal_stands_and_says_its_record_failed();
     spawn_not_done_when_intent_unrecorded();
     spawn_rolled_back_when_outcome_unrecorded();
+    fast_job_stays_exited_when_spawn_unrecorded();
     cancel_is_never_held_back();
     timer_post_rolled_back();
     timer_fire_waits_for_its_record();
