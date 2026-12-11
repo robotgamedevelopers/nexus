@@ -25,7 +25,7 @@ if(MSVC)
         set(ui_kit_warnings /W4 /WX /permissive- /utf-8 /w44062)
     endif()
 else()
-    set(ui_kit_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
+    set(ui_kit_warnings -Wall -Wextra -Wpedantic -Wconversion -Wswitch-enum -Werror)
 endif()
 
 if(NOT TARGET nexus_app_starlark)

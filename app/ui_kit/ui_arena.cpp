@@ -8,7 +8,7 @@ namespace nexus::ui_kit {
 namespace {
 
 [[nodiscard]] inline uint16_t read_u16_le(const uint8_t* p) noexcept {
-    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+    return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
 }
 
 [[nodiscard]] inline uint32_t read_u32_le(const uint8_t* p) noexcept {
