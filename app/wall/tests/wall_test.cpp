@@ -1394,6 +1394,7 @@ int main(int argc, char** argv) {
         fs::create_directories(mroot / "home");
         fs::create_directories(mroot / "tmp");
         fs::create_directories(mroot / ".nexus/server/harness/claude/acct1/other");
+        fs::create_directories(mroot / ".nexus/server/harness/claude/other");
         fs::create_directories(mroot / ".nexus/server/HARNESS/claude/acct1");
         fs::create_directories(mroot / ".nexus/server/builds/v2");
         fs::create_directories(mroot / ".nexus/server/keys");
@@ -1417,6 +1418,7 @@ int main(int argc, char** argv) {
             s.ai_home = (mroot / "home").string();
             s.tmp_dir = (mroot / "tmp").string();
             s.cwd = (mroot / "home").string();
+            s.own_harness_home = (mroot / ".nexus/server/harness/claude/acct1").string();
             s.net_deny = true;
             s.preflight_command = false;
             s.argv = {"/bin/sh"};
@@ -1493,6 +1495,31 @@ int main(int argc, char** argv) {
             const WallPlan pm = build_plan(s, mac);
             CHECK(!pm.ok());
             CHECK(contains_code(pm.refusals, "grant_inside_deny"));
+        }
+
+        // 6) Cross-seat harness read (another account under harness/claude/other) is REFUSED on both macOS and Linux.
+        {
+            WallPolicySpec s = make_base_spec();
+            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/other").string()};
+            const WallPlan pm = build_plan(s, mac);
+            CHECK(!pm.ok());
+            CHECK(contains_code(pm.refusals, "grant_inside_deny"));
+            const WallPlan pl = build_plan(s, lin);
+            CHECK(!pl.ok());
+            CHECK(contains_code(pl.refusals, "grant_inside_deny"));
+        }
+
+        // 7) Empty own_harness_home refuses ALL harness/<driver>/<account> grants on both macOS and Linux.
+        {
+            WallPolicySpec s = make_base_spec();
+            s.own_harness_home.clear();
+            s.extra_read_dirs = {(mroot / ".nexus/server/harness/claude/acct1").string()};
+            const WallPlan pm = build_plan(s, mac);
+            CHECK(!pm.ok());
+            CHECK(contains_code(pm.refusals, "grant_inside_deny"));
+            const WallPlan pl = build_plan(s, lin);
+            CHECK(!pl.ok());
+            CHECK(contains_code(pl.refusals, "grant_inside_deny"));
         }
 
         fs::remove_all(mroot);

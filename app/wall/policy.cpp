@@ -1549,30 +1549,58 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         return false;
     };
+    auto under_os_path = [&](const std::string& p, const std::string& base) -> bool {
+        return (host.os == TargetOS::macos) ? under_path_casefolded(p, base) : under_path(p, base);
+    };
+    auto eq_os_path = [&](const std::string& a, const std::string& b) -> bool {
+        return (host.os == TargetOS::macos) ? eq_casefolded(a, b) : (a == b);
+    };
+    auto is_valid_harness_account_shape = [&](const std::string& cand) -> bool {
+        for (const std::string& lh : login_home_forms) {
+            if (lh.empty()) continue;
+            const std::string harness = lh + "/.nexus/server/harness";
+            if (under_os_path(cand, harness) && cand.size() > harness.size() + 1) {
+                const std::string rel = cand.substr(harness.size() + 1);
+                const std::size_t slash = rel.find('/');
+                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size() &&
+                    rel.find('/', slash + 1) == std::string::npos) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    std::vector<std::string> own_harness_forms;
+    if (!spec.own_harness_home.empty() && is_abs(spec.own_harness_home) &&
+        bad_path_chars(host.os, spec.own_harness_home).empty()) {
+        const std::string clean_oh_raw = trim_trailing_slashes(lexically_clean_posix(spec.own_harness_home));
+        const std::string real_oh_raw = real_if_exists(clean_oh_raw);
+        const std::string clean_oh = (host.os == TargetOS::macos) ? fold_firmlink(clean_oh_raw) : clean_oh_raw;
+        const std::string real_oh =
+            real_oh_raw.empty() ? std::string{} : ((host.os == TargetOS::macos) ? fold_firmlink(real_oh_raw) : real_oh_raw);
+        // Require BOTH lexical clean and canonical real paths to lie at ~/.nexus/server/harness/<driver>/<account>.
+        if (is_valid_harness_account_shape(clean_oh) &&
+            (real_oh.empty() || is_valid_harness_account_shape(real_oh))) {
+            push_unique(own_harness_forms, clean_oh);
+            if (!real_oh.empty()) push_unique(own_harness_forms, real_oh);
+        }
+    }
     auto is_nexus_server_carveout = [&](const std::string& path) -> bool {
         if (path.empty() || implicit_nexus_server_denies.empty()) return false;
         const std::string cand = (host.os == TargetOS::macos)
                                      ? fold_firmlink(trim_trailing_slashes(path))
                                      : trim_trailing_slashes(path);
-        auto under_os = [&](const std::string& p, const std::string& base) -> bool {
-            return (host.os == TargetOS::macos) ? under_path_casefolded(p, base) : under_path(p, base);
-        };
-        auto eq_os = [&](const std::string& a, const std::string& b) -> bool {
-            return (host.os == TargetOS::macos) ? eq_casefolded(a, b) : (a == b);
-        };
         for (const std::string& lh : login_home_forms) {
             if (lh.empty()) continue;
             const std::string builds = lh + "/.nexus/server/builds";
-            const std::string harness = lh + "/.nexus/server/harness";
-            if (under_os(cand, builds) && !eq_os(cand, builds)) {
+            if (under_os_path(cand, builds) && !eq_os_path(cand, builds)) {
                 return true;
             }
-            if (under_os(cand, harness) && cand.size() > harness.size() + 1) {
-                const std::string rel = cand.substr(harness.size() + 1);
-                const std::size_t slash = rel.find('/');
-                if (slash != std::string::npos && slash > 0 && slash + 1 < rel.size()) {
-                    return true;
-                }
+        }
+        // Harness carve-out is strictly bound to this seat's own_harness_home (never another seat's account).
+        for (const std::string& oh : own_harness_forms) {
+            if (under_os_path(cand, oh)) {
+                return true;
             }
         }
         return false;
