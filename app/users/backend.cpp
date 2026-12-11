@@ -131,11 +131,16 @@ public:
                 return {false, "fdopendir_failed", "fdopendir failed at " + rel_ctx + ": " + std::strerror(err)};
             }
             std::vector<std::string> names;
+            errno = 0;
             while (struct dirent* de = ::readdir(dp)) {
                 if (std::strcmp(de->d_name, ".") == 0 || std::strcmp(de->d_name, "..") == 0) continue;
                 names.emplace_back(de->d_name);
             }
+            const int rerr = errno;
             ::closedir(dp);
+            if (rerr != 0) {
+                return {false, "readdir_failed", "readdir failed at " + rel_ctx + ": " + std::strerror(rerr)};
+            }
 
             for (const std::string& name : names) {
                 const std::string child_ctx = rel_ctx + "/" + name;

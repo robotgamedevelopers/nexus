@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -788,6 +789,17 @@ void test_os_real_flock_and_persistence() {
         auto nfs_fs = make_os_fs(nfs_opts);
         std::unique_ptr<Store> bad;
         CHECK(Store::open(*nfs_fs, store_dir, OpenOptions{}, bad).code() == Status::Code::Failed);
+    }
+
+    // 1b. PosixFs::list enumerates entries sorted and fails cleanly on missing directory.
+    {
+        const fs::path list_dir = base / "list_probe";
+        fs::create_directories(list_dir / "z_sub");
+        { std::ofstream f(list_dir / "a_file"); f << "1"; }
+        std::vector<std::string> listed;
+        CHECK(os->list(list_dir.string(), listed).is_ok());
+        CHECK(listed.size() == 2 && listed[0] == "a_file" && listed[1] == "z_sub");
+        CHECK(os->list((base / "missing_dir").string(), listed).code() == Status::Code::NotFound);
     }
 
     // 2. Exclusive OS lock holds across commits and blocks competing opener with Busy.

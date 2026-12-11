@@ -428,7 +428,13 @@ bool erase_dir_at(int parent_fd, const char* name, dev_t expected_dev, uid_t uid
     if (!d) return fail(errno, display);
     const int d_fd = ::dirfd(d);
     std::vector<std::string> dirs, files;
-    while (dirent* e = ::readdir(d)) {
+    for (;;) {
+        errno = 0;
+        dirent* e = ::readdir(d);
+        if (e == nullptr) {
+            if (errno != 0) fail(errno, display);
+            break;
+        }
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
         struct stat cst{};
         const std::string child_path = display + "/" + e->d_name;
