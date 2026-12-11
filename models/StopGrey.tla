@@ -521,8 +521,11 @@ HarnessFires(s) ==
 \* nothing here distinguishes from the old (its harness's own timers end with the old process, as the blank slate's
 \* do). Only the stop's mark differs: the person's own restart ends a stop and leaves the AI ready, as their prompt
 \* would; a restart the person did not ask for leaves a stop the person made, and else the AI ready too (the
-\* coordinator, 2026-12-11). What the stop holds (another AI's message, mail) is held as by the stop, and goes once
-\* the AI is ready. The faults: "restartKeepsQueue" keeps the queue, as the restart of the earlier rounds of 2026-12-11
+\* coordinator, 2026-12-11). Another AI's message waiting for the AI, and mail nexus held for it, is dropped as the stop
+\* drops it, its sender told (DroppedTold); what arrives after it is given as to any AI ready, or held while a stop the
+\* person made stands. It is one step: the code takes the stop and the restart in one call, before anything else is
+\* applied (Hub::applyMessage then Drivers::restartAsk, review of d61e2697), so nothing the person or another AI sends
+\* lands between the two to be dropped by the second. The faults: "restartKeepsQueue" keeps the queue, as the restart of the earlier rounds of 2026-12-11
 \* did; "adminRestartReleases" ends the person's stop on another's restart. RestartsOn says whether an instance takes
 \* it: StopGrey.cfg and StopGreyLive.cfg leave it out (NoRestartsOn) to keep their 60 s per commit; StopGreyRestart.cfg
 \* and StopGreyRestartLive.cfg check it, nightly. No trace binds this module to the code (it has none), so the restart

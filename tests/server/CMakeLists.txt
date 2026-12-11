@@ -465,6 +465,13 @@ tlc_test(tlc_supervisor_witness_restart_never_starts MCSupervisor witnesses/WSup
          PROPERTY RestartRelaunches)
 tlc_test(tlc_supervisor_witness_restart_exit_crash WSupRestartExitCrash WSupRestartExitCrash.cfg action
          PROPERTY RestartExitNoCrash)
+# The credits' hold with the restart (review of d61e2697): a hold for a sign-in held with the credits' hold always wins.
+# Its instance (MCSupervisorRestartAICredits.cfg: going out of credits, a restart by the person or by `restart-ai`, and
+# one change more) nightly, and its reversed witness per commit: a restart's owed start given past the credits' hold
+# whatever holds with it, as Supervisor::startDriver did, so `restart-ai` starts a driver past a sign-in's hold.
+tlc_test(tlc_supervisor_restart_ai_credits MCSupervisor MCSupervisorRestartAICredits.cfg pass WORKERS 8 NIGHTLY CAP 1800)
+tlc_test(tlc_supervisor_witness_restart_past_signin MCSupervisor witnesses/WSupRestartPastSignIn.cfg action
+         PROPERTY AdminNeverPastSignIn)
 # The limit's per-commit instance runs in the supervisor-rest shard on two workers, like the witnesses beside it:
 # 4,497 states, 4 s on an idle machine, so the 60 s cap leaves fifteen times that for a loaded runner. Its two-prompt
 # instance (69 s on two workers) and the wide one run nightly.

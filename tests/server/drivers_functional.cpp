@@ -1085,6 +1085,16 @@ void restartAI(Server& s, const std::string& dir, const std::string& fake) {
     s.send("/restart");
     CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == before + 1 && idle(s); }, 10));
     CHECK(!has(s.transcript().back(), "failed") && has(s.transcript().back(), "N Restarting ada's driver: it starts now"));
+    // Review of d61e2697, the two-step gap: a prompt the person sends right after /restart, before any serve, is never
+    // dropped. The restart is taken in the same call as the blank slate (Drivers::restartAsk), so the prompt waits for
+    // the new driver and opens its first turn. Plant: take the restart at the next serve again and "later" is dropped
+    // by the restart's own blank step, never answered.
+    const auto restarts = count(dir + "/starts2.log");
+    s.send("/restart");
+    s.send("later");
+    CHECK(s.serveUntil([&] { return count(dir + "/starts2.log") == restarts + 1 && idle(s) &&
+                                    has(s.transcript().back(), "Later."); }, 10));
+    CHECK(s.driver().waiting.empty() && s.store.find(kAda)->queue.empty());
 }
 
 // The session's account changed: its driver is ended once the turn open has ended (never counted as a failed start),

@@ -127,7 +127,9 @@ stopped."); of one not stopped, it leaves it ready too.
   driver starts.
 - **mid-turn**: the turn is stopped as `/stop` stops it, and once its done comes the driver is ended and started
   again. A driver that does not end the turn by the stop's deadline, or exits first, is ended for the restart, never
-  shown as a crash and owed no recovery: the turn is cut with the restart named, its text kept.
+  shown as a crash and owed no recovery: the turn is cut with the restart named, its text kept. Another AI's message
+  written into that turn and never taken in is dropped with it, however the turn ends, and its sender is told
+  DROPPED.
 - **down, or held**: failed starts held back, a failed driver, a turn that ended in an error, a hold for a sign-in or a
   missing login: every hold on starting lifts and the driver starts. A start that then fails (a login still missing,
   say) fails as any start does, and says so. Only the person's own `/restart` lifts a hold for a sign-in: nothing but
@@ -136,16 +138,21 @@ stopped."); of one not stopped, it leaves it ready too.
   its exemption for the person's restart alone).
 - **out of credits** with a reset ahead: the driver starts, and the credits' hold stays on everything outbound: the new
   driver is sent nothing before the reset (`OutOfCredits.tla` `RestartAIWith`, witness `WCreditsRestartSends`). The
-  person's own prompt lifts the hold, as ever.
+  person's own prompt lifts the hold, as ever. A hold for a sign-in held with it always wins: `nexus-server
+  restart-ai` starts no driver past the two (`Supervisor.tla` `ch`, `PastCredits`, `AdminNeverPastSignIn`, witness
+  `WSupRestartPastSignIn`), and the credits coming back lift only the credits' hold.
 - **a model-limit choice pending**: the driver starts, and what waits for the choice stays held until the person
   chooses.
 - **no driver can start**: the AI is not in ais.json, the drivers file gives it no driver, its place is on another
   machine (nexus has no path to start a driver on that machine from here), or the server is stopping. What runs still
   ends, and the line says the start failed, with the cause. This is a failed start, never a refusal.
 
-A restart is carried out once its answer is in the session, at each session's next serve, whatever runs then, so one
-accepted always happens; its driver line is read again from the drivers file first, and the answer reads the files as
-they are now. A start it owes that can no longer be given once the old driver has gone (the AI taken out of ais.json,
+A restart is carried out once its answer is in the session, in the same call as the blank slate before it and before
+anything else is applied, whatever runs then, so one accepted always happens, and a prompt or message sent right after
+it waits for the new driver rather than being dropped by the restart's own stop (review of d61e2697: it was taken at the
+session's next serve, and what landed between the two was dropped). Its driver line is read again from the drivers
+file first, and the answer reads the files as they are now. `nexus-server restart-ai` of an AI with no session here
+still clears what it left (its self-wakes, its declarations, messages held for it), and says the start failed. A start it owes that can no longer be given once the old driver has gone (the AI taken out of ais.json,
 its place moved, the driver that ended said it has no login) is dropped and said in the session as a failed start,
 never left waiting. If the server stops mid-restart, the next server sends no "Please continue" for the turn the
 restart stopped, nor for child agents the restart was ending. The log says who asked; `who <name>`'s last driver end
@@ -154,7 +161,9 @@ says `ended by the person's restart`. A swap waits while a restart's stop or sta
 The model is `models/Supervisor.tla` (`PersonRestart`, `BlankStop`, `RelaunchedBy`, `CanStart`, `rl`, `re`, `rf`, `rp`;
 `RestartLeavesBlankSlate`, `RestartStartsUnlessItCannot`, `RestartOwedOnlyByStart`, `RestartRelaunches`,
 `RestartExitNoCrash`), checked on `MCSupervisorRestartAI.cfg` (with fairness), `MCSupervisorRestartAILimits.cfg` and
-`MCSupervisorRestartAILimitsLive.cfg` (among usage and model limits), nightly, with the reversed witnesses
+`MCSupervisorRestartAILimitsLive.cfg` (among usage and model limits) and `MCSupervisorRestartAICredits.cfg` (with
+the credits' hold and a sign-in's together), nightly, with the reversed witnesses
+`WSupRestartPastSignIn` (a restart's start past a sign-in's hold held with the credits'),
 `WSupRestartKeepsQueue` (a restart that keeps a queued prompt), `WSupRestartNeverStarts` (the owed driver is never
 started) and `WSupRestartExitCrash` (an exit during the restart's stop shown as a crash), and bound to the code by the
 supervisor's trace walk with `--restarts` (`restart-ai` steps, the person's or an admin's, in every state). The stop's

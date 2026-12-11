@@ -3041,6 +3041,34 @@ void stopStaysStopped(bool restartAi = false) {
     fs::remove_all(root);
 }
 
+// Review of d61e2697: `nexus-server restart-ai` of an AI with no live session still runs the blank slate, so what the AI
+// left outside any session (here a declaration on its ledger, the session that made it gone) is cleared, as /stop and
+// /restart clear it; the answer says the start failed, there being no driver to start, and the AI is not left stopped.
+// Plant: run the blank slate only when a live session exists (the code before) and the declaration stays.
+void restartAiWithNoSessionClears() {
+    const fs::path root = fs::current_path() / "restart-ai-no-session";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    // dee is in ais.json and has no session: the rig makes sessions for ada, bo and cy only.
+    Rig g(shared, root, num, [](accounts::Registry& reg) { reg.ais.push_back(accounts::AI{"dee", {}, std::string()}); });
+    sync::Ownership own;
+    own.id = "own-1";
+    own.what = "bench on vision";
+    own.howToStop = "ssh vision pkill bench";
+    own.since = kT0;
+    own.session = 99;   // a session no longer here
+    std::string why;
+    CHECK(g.store.commit(0, {}, sync::ownKey("dee", own), 1, &why));
+    CHECK(!g.hub->ownedBy("dee").empty());
+    bool restarted = true;
+    CHECK(has(g.drivers->restartAI("dee", "nexus-server restart-ai", &restarted), "has no session on this server") &&
+          !restarted);
+    CHECK(g.hub->ownedBy("dee").empty());
+    CHECK(!g.hub->stopped("dee"));
+    fs::remove_all(root);
+}
+
 // The refinement (Glenn, 2026-12-10, re-d52e8105: "if an AI is waiting on a process or some job actively, they should
 // stay blue for the duration of that wait."): after a stop, what still runs (a sub-agent or background program its
 // harness reports) keeps the pip at work, and the pip goes grey when it ends. The stop drops the declaration (the blank
@@ -3469,6 +3497,7 @@ int main() {
     closingEveryTabCarriesFriendsMail();
     stopStaysStopped();
     stopStaysStopped(true);
+    restartAiWithNoSessionClears();
     restartMakesABlankSlate();
     restartEndsThePersonsStop();
     friendsMailDroppedAndTold(false);

@@ -368,15 +368,19 @@ Stop ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
-\* The person's restart of the AI's driver (/restart; Supervisor::restart; the owner, 2026-12-11: "Just. Restart."):
-\* the turn that runs is stopped and the driver started again, never refused, out of credits too. Every hold stays
-\* (docs/continuity.md, "Restarting an AI's driver"): the new driver is sent nothing the person did not ask for before
-\* the reset (the server's "Please continue" among it), and what was kept stays kept. "restartsends": the restart that
-\* lifted the credits' hold with the other holds, so the new driver was sent the server's prompt to go on at once (the
-\* code of 2026-12-11, found by review). Unbound: credits_walk takes no restart step (its draws are one random choice
-\* per step for every seed, so a new step would move every seed's trace); the code is held to it by
-\* supervisor_unit_person_restart's out-of-credits cases, and by Supervisor.tla's trace walk with --restarts, which has
-\* no credits.
+\* The person's restart of the AI's driver (/restart, or `nexus-server restart-ai`; Supervisor::restart; the owner,
+\* 2026-12-11: "Just. Restart.", "both should clear everything"): the person's stop first (the blank slate: the turn
+\* that runs stopped, what waits and what is queued dropped), then the driver started again, never refused, out of
+\* credits too. The credits' hold stays (docs/continuity.md, "Restarting an AI's driver"): the new driver is sent
+\* nothing before the reset, and the server's "Please continue", which the stop dropped, is not sent at all. Other
+\* holds are Supervisor.tla's: the person's restart lifts a sign-in's, another's keeps it, and the start is given past
+\* the credits' hold alone, never past a sign-in's held with it (ch, PastCredits, AdminNeverPastSignIn;
+\* MCSupervisorRestartAICredits.cfg and the witness WSupRestartPastSignIn.cfg). "restartsends": the restart that lifted
+\* the credits' hold with the other holds, so the new driver was sent the server's prompt to go on at once (the code of
+\* 2026-12-11, found by review). Unbound: credits_walk takes no restart step (its draws are one random choice per step
+\* for every seed, so a new step would move every seed's trace), and Supervisor.tla's trace walk with --restarts keeps
+\* no wall clock, so no reset is ahead and its ch stays FALSE; the code is held to it by supervisor_unit_person_restart's
+\* out-of-credits cases.
 RestartAIWith(mode) ==
     /\ open' = (mode = "restartsends" /\ (held \/ waits))
     /\ sent' = IF mode = "restartsends" /\ (held \/ waits) THEN sent + 1 ELSE sent
