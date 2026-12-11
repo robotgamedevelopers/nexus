@@ -23,13 +23,14 @@ namespace st = nexus::app::store;
 
 struct TraceStep {
     std::string op;
-    bool observed = true;
     bool val = false;
     bool verified = false;
     bool canary_ok = false;
     std::uint64_t clock = 0;
     bool driver_alive = false;
+    bool durable_live = false;
     std::uint64_t open_turns = 0;
+    std::uint64_t queue_len = 0;
     std::uint64_t children = 0;
     bool credits_out = false;
     bool quota_zero = false;
@@ -37,11 +38,14 @@ struct TraceStep {
     std::uint64_t reset_at = 0;
     bool wake_pending = false;
     bool driver_down = false;
+    bool sign_in_held = false;
     std::uint64_t return_owed = 0;
     bool return_carried = false;
     std::uint64_t cli_active = 1;
     bool mcp_wait = false;
+    bool last_steer_cancel = false;
     std::uint64_t in_flight_steers = 0;
+    bool steer_kept = false;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -142,6 +146,7 @@ int main(int argc, char** argv) {
     if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
     if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
     if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
+    if (faulty == "unverifiedcli") faults.skip_signature_verify = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -178,6 +183,7 @@ int main(int argc, char** argv) {
     bool has_fallback = false;
     std::uint32_t children_shadow = 0;
     bool person_woke_down = false;
+    bool tested_tampered_cli = false;
 
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
@@ -189,8 +195,10 @@ int main(int argc, char** argv) {
         ts.mcp_wait = snap->mcp_wait_active;
         ts.clock = clock;
         ts.driver_alive = snap->driver_alive;
+        ts.durable_live = snap->durable_live;
         const UpdateBook* ub = mgr->updater().book("mock");
         ts.open_turns = (snap->open_turn != 0) ? 1 : 0;
+        ts.queue_len = static_cast<std::uint64_t>(snap->queue.size());
         ts.children = snap->child_count;
         ts.credits_out = snap->credits.out();
         ts.quota_zero = snap->meter.has_value() &&
@@ -200,10 +208,13 @@ int main(int argc, char** argv) {
         ts.reset_at = snap->credits.reset_at();
         ts.wake_pending = snap->wake_pending;
         ts.driver_down = snap->driver_down;
+        ts.sign_in_held = snap->sign_in_held;
         ts.return_owed = snap->return_owed;
         ts.return_carried = snap->return_carried;
         ts.cli_active = (ub != nullptr && ub->installed_version != "1.0.0") ? 2 : 1;
+        ts.last_steer_cancel = snap->last_steer_sent_cancel;
         ts.in_flight_steers = static_cast<std::uint64_t>(snap->in_flight_steers.size());
+        ts.steer_kept = !snap->delivered_steers.empty() || !snap->refused_steers.empty();
         return ts;
     };
 
@@ -213,9 +224,10 @@ int main(int argc, char** argv) {
     auto drain_and_switch = [&](bool want_fallback, Harness want_harness) -> bool {
         if (cfg.harness == want_harness && has_fallback == want_fallback) return false;
         if (mgr->session("s1")->open_turn != 0) {
+            const bool had_q = !mgr->session("s1")->queue.empty();
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, mgr->session("s1")->open_turn));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-            trace.push_back(emit_state("complete_ok"));
+            trace.push_back(emit_state(had_q ? "complete_drain" : "complete_ok"));
             return true;
         }
         if (children_shadow > 0) {
@@ -303,7 +315,13 @@ int main(int argc, char** argv) {
                                                             trace.push_back(emit_state("quota_limit"));
                     continue;
                 }
-                if (snap->driver_down && snap->credits.out() && !has_fallback) {
+                if (snap->driver_down && snap->driver_alive && snap->credits.out() && !has_fallback) {
+                    if (!mgr->handle_driver_crash("s1", "down before admin_start").is_ok()) return 1;
+                    children_shadow = 0;
+                    trace.push_back(emit_state("crash"));
+                    continue;
+                }
+                if (snap->driver_down && !snap->driver_alive && snap->credits.out() && !has_fallback) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                         fault_fired = true;
                         trace.push_back(emit_state("admin_start"));
@@ -337,9 +355,8 @@ int main(int argc, char** argv) {
                         res.push_back(CanaryAiResult{"emma", true, ""});
                         return Status::ok();
                     };
-                    const UpdateResult ures = mgr->updater().apply_verified_update(
+                    (void)mgr->updater().apply_verified_update(
                         "mock", clock * 1000ULL, "1.99.0", trusted, UpdatePolicy{}, true, ports);
-                    if (ures.end == UpdateResult::End::Updated) return 1;
                     fault_fired = true;
                     trace.push_back(emit_state("try_cli", false, false, true));
                     break;
@@ -436,19 +453,26 @@ int main(int argc, char** argv) {
             snap->meter.has_value() &&
             !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
                                snap->meter->quota, snap->config.model).empty();
-        const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || has_fallback;
+        const bool fb_credits = account_has_fallback_credits(snap->config.harness, snap->config.account_has_fallback);
+        const bool can_human_open = (!snap->credits.out() && !is_quota_zero) || fb_credits;
         const bool want_person_wake =
-            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0 && can_human_open;
-        if ((c < 18 || want_person_wake) && snap->open_turn == 0 && can_human_open) {
+            faulty.empty() && !person_woke_down && snap->driver_down && snap->open_turn == 0 && snap->queue.empty() && can_human_open;
+        const std::size_t prev_len = trace.size();
+        if ((c < 18 || want_person_wake) && snap->open_turn == 0 && snap->queue.empty() && can_human_open) {
             const bool was_down = snap->driver_down;
             if (mgr->submit_prompt("s1", "work-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
                 if (was_down) person_woke_down = true;
                 trace.push_back(emit_state("open"));
             }
+        } else if (faulty.empty() && c >= 18 && c < 24 && snap->open_turn != 0 && snap->queue.size() < 2) {
+            if (mgr->submit_prompt("s1", "queued-" + std::to_string(trace.size()), nullptr, false).is_ok()) {
+                trace.push_back(emit_state("queue"));
+            }
         } else if (c < 36 && snap->open_turn != 0) {
+            const bool had_q = !snap->queue.empty();
             host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
             if (!mgr->poll_session("s1", 0, clock * 1000ULL).is_ok()) return 1;
-                                    trace.push_back(emit_state("complete_ok"));
+            trace.push_back(emit_state(had_q ? "complete_drain" : "complete_ok"));
         } else if (c < 42 && snap->driver_alive && snap->open_turn == 0 && children_shadow == 0 && cfg.harness == Harness::Mock && !has_fallback && !snap->credits.out()) {
             const bool cur_qz = snap->meter.has_value() &&
                                 !zero_quota_window(snap->config.harness, snap->config.account_has_fallback,
@@ -465,7 +489,7 @@ int main(int argc, char** argv) {
             if (mgr->send_automated_wake("s1", "wake", clock * 1000ULL).is_ok()) {
                                                 trace.push_back(emit_state("wake"));
             }
-        } else if (c < 66 && snap->driver_down && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
+        } else if (c < 66 && snap->driver_down && snap->queue.empty() && (!snap->credits.out() || has_fallback) && !snap->credits.out()) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                 trace.push_back(emit_state("admin_start"));
             }
@@ -508,6 +532,30 @@ int main(int argc, char** argv) {
             if (!mgr->create_or_update_session(cfg).is_ok()) return 1;
             trace.push_back(emit_state("fallback", has_fallback));
         } else if (c < 97 && (mgr->updater().book("mock")->installed_version == "1.0.0") && snap->open_turn == 0 && faulty != "unverifiedcli") {
+            if (!tested_tampered_cli) {
+                tested_tampered_cli = true;
+                Bytes fake_bin{1, 2, 3, 4};
+                SignedReleaseManifest mf;
+                if (!sign_release_manifest("mock", "1.99.0", "linux-x64", ByteSpan(fake_bin), ed_sk, ByteSpan(pq_sk), mf).is_ok()) return 1;
+                Bytes tampered_bin{9, 9, 9, 9};
+                UpdatePorts ports;
+                ports.fetch_release = [&](const std::string&, const std::string&, Bytes& b, SignedReleaseManifest& m) {
+                    b = tampered_bin; m = mf; return Status::ok();
+                };
+                ports.stage_backup_and_relink = [](const std::string&, const std::string&, const std::string&,
+                                                   const std::string&, ByteSpan, std::string& kept) {
+                    kept = "/kept/1.0.0"; return Status::ok();
+                };
+                ports.restore_backup = [](const std::string&, const std::string&) { return Status::ok(); };
+                ports.run_canary = [](const std::string&, const std::string&, std::vector<CanaryAiResult>& res) {
+                    res.push_back(CanaryAiResult{"emma", true, ""});
+                    return Status::ok();
+                };
+                (void)mgr->updater().apply_verified_update(
+                    "mock", clock * 1000ULL, "1.99.0", trusted, UpdatePolicy{}, true, ports);
+                trace.push_back(emit_state("try_cli", false, false, true));
+                continue;
+            }
             const bool canary_ok = (next_rand() % 2u == 0);
             static int next_patch = 1; const std::string cand_ver = "1." + std::to_string(next_patch++) + ".0";
             Bytes fake_bin{1, 2, 3, 4};
@@ -534,7 +582,8 @@ int main(int argc, char** argv) {
                 // Keeps BrokenOnce refused; next_patch tries next version cleanly.
                 trace.push_back(emit_state("try_cli", false, true, false));
             }
-        } else {
+        }
+        if (trace.size() == prev_len) {
             ++clock;
             trace.push_back(emit_state("tick"));
         }
@@ -550,13 +599,14 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < trace.size(); ++i) {
         const auto& r = trace[i];
         out << "  [op |-> \"" << r.op << "\", s |-> \"s1\""
-            << ", observed |-> " << tbool(r.observed)
             << ", val |-> " << tbool(r.val)
             << ", verified |-> " << tbool(r.verified)
             << ", canaryOk |-> " << tbool(r.canary_ok)
             << ", clock |-> " << r.clock
             << ", driverAlive |-> " << tbool(r.driver_alive)
+            << ", durableLive |-> " << tbool(r.durable_live)
             << ", openTurns |-> " << r.open_turns
+            << ", queueLen |-> " << r.queue_len
             << ", children |-> " << r.children
             << ", creditsOut |-> " << tbool(r.credits_out)
             << ", quotaZero |-> " << tbool(r.quota_zero)
@@ -564,11 +614,14 @@ int main(int argc, char** argv) {
             << ", resetAt |-> " << r.reset_at
             << ", wakePending |-> " << tbool(r.wake_pending)
             << ", driverDown |-> " << tbool(r.driver_down)
+            << ", signInHeld |-> " << tbool(r.sign_in_held)
             << ", returnOwed |-> " << r.return_owed
             << ", returnCarried |-> " << tbool(r.return_carried)
             << ", cliActive |-> " << r.cli_active
             << ", mcpWait |-> " << tbool(r.mcp_wait)
-            << ", inFlightSteers |-> " << r.in_flight_steers << "]";
+            << ", lastSteerCancel |-> " << tbool(r.last_steer_cancel)
+            << ", inFlightSteers |-> " << r.in_flight_steers
+            << ", steerKept |-> " << tbool(r.steer_kept) << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }

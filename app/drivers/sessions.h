@@ -32,6 +32,7 @@ struct DriverFaultToggles {
     bool allow_unsealed_notice_order = false;
     bool ignore_manage_subagents_kill = false;
     bool unbounded_queue_steers = false;
+    bool skip_signature_verify = false;
 };
 
 struct SessionConfig {

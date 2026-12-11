@@ -352,7 +352,9 @@ DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& hos
       host_(host),
       server_guid_(std::move(server_guid)),
       server_home_(std::move(server_home)),
-      faults_(faults) {}
+      faults_(faults) {
+    updater_.set_skip_signature_verify(faults_.skip_signature_verify);
+}
 
 Status DriverSessionManager::open(store::Store& store, ProcessHost& host, std::string server_guid,
                                   std::string server_home, std::unique_ptr<DriverSessionManager>& out,
@@ -1241,10 +1243,6 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
                 rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
             Status ws = rt.proc->write_line(stop_line);
             if (!ws.is_ok()) return ws;
-            rt.snap.child_count = 0;
-            rt.snap.child_labels.clear();
-            rt.snap.child_models.clear();
-            rt.snap.child_efforts.clear();
         }
     }
 
@@ -1295,9 +1293,6 @@ Status DriverSessionManager::send_automated_wake(const std::string& session_id, 
         return persist_session(rt.snap);
     }
     if (!faults_.wake_while_throttled || rt.snap.credits.can_auto_send(now_ms, rt.snap.config.harness, rt.snap.config.account_has_fallback)) {
-        rt.snap.credits.answered();
-    } else {
-        // Faulty wake test mode: still clear credits_out on open so TLA trace matches LiftCreditHold.
         rt.snap.credits.answered();
     }
     rt.snap.driver_down = false;
