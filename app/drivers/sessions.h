@@ -233,6 +233,9 @@ public:
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
     // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
     std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0);
+    // Clears sign_in_held after the person signs in (and resumes queued prompts / pending wakes if not credit-held).
+    Status resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms = 0);
+    std::vector<std::string> clear_account_sign_in_hold(std::string_view account, std::uint64_t now_ms = 0);
 
     // Formats 4-line nexus_health readout for a session.
     std::string health_report(const std::string& session_id,

@@ -587,8 +587,17 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     // Stop the old driver first, under its old config (reset_dead_driver rebuilds the adapter from it).
     if (restart) stop_for_wall_change(live);
-    if (it->second.snap.config.account != cfg.account) {
-        it->second.snap.credits.account_changed();
+    if (it->second.snap.config.account != cfg.account ||
+        it->second.snap.config.account_home != cfg.account_home) {
+        if (it->second.snap.config.account != cfg.account) {
+            it->second.snap.credits.account_changed();
+        }
+        if (it->second.snap.sign_in_held) {
+            it->second.snap.sign_in_held = false;
+            if (!it->second.snap.credits.out()) {
+                it->second.snap.driver_down = false;
+            }
+        }
     }
     if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
@@ -1337,11 +1346,69 @@ std::vector<std::string> DriverSessionManager::clear_account_credits(std::string
     return woke;
 }
 
+Status DriverSessionManager::resume_after_sign_in(const std::string& session_id, std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (!rt.snap.sign_in_held) {
+        return Status::refused("session is not held for sign-in");
+    }
+
+    rt.snap.sign_in_held = false;
+    rt.snap.turn_errored = false;
+    const bool credit_held =
+        rt.snap.credits.holds(now_ms, account_has_fallback_credits(rt.snap.config.harness,
+                                                                   rt.snap.config.account_has_fallback)) ||
+        rt.snap.credits.out();
+    if (!credit_held) {
+        rt.snap.driver_down = false;
+    }
+    Status ps = persist_session(rt.snap);
+    if (!ps.is_ok()) return ps;
+
+    if (!rt.snap.driver_down && rt.snap.open_turn == 0) {
+        if (!rt.snap.queue.empty()) {
+            SessionSnapshot::QueuedPrompt next_p = std::move(rt.snap.queue.front());
+            rt.snap.queue.pop_front();
+            Status os = open_turn_internal(rt, next_p.text, next_p.is_wake, now_ms, nullptr, next_p.is_peer);
+            if (!os.is_ok()) {
+                rt.snap.queue.push_front(std::move(next_p));
+                (void)persist_session(rt.snap);
+                return os;
+            }
+            return Status::ok();
+        }
+        if (rt.snap.wake_pending) {
+            return open_turn_internal(rt, "Sign-in restored; resuming pending work.", true, now_ms, nullptr);
+        }
+    }
+    return Status::ok();
+}
+
+std::vector<std::string> DriverSessionManager::clear_account_sign_in_hold(std::string_view account,
+                                                                          std::uint64_t now_ms) {
+    std::vector<std::string> resumed;
+    if (account.empty()) return resumed;
+    std::vector<std::string> matching;
+    for (const auto& [sid, rt] : sessions_) {
+        if (rt.snap.config.account == account && rt.snap.sign_in_held) {
+            matching.push_back(sid);
+        }
+    }
+    for (const auto& sid : matching) {
+        if (resume_after_sign_in(sid, now_ms).is_ok()) {
+            resumed.push_back(sid);
+        }
+    }
+    return resumed;
+}
+
 void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms, bool force) {
     if (!force && rt.snap.turn_answered && !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
         return;
     }
     rt.snap.turn_answered = true;
+    rt.snap.sign_in_held = false;
     rt.snap.credits.answered();
     if (!rt.snap.config.account.empty()) {
         (void)clear_account_credits(rt.snap.config.account, now_ms);
@@ -1924,6 +1991,10 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
                      (rt.snap.config.model.empty() ? std::string("default") : rt.snap.config.model) +
                      "` **(current)**";
         }
+    } else if (command_text == "/signin" || command_text == "/resume-sign-in") {
+        Status rs = resume_after_sign_in(session_id);
+        if (!rs.is_ok()) return rs;
+        notice = "Sign-in hold cleared; session ready.";
     } else if (command_text == "/info" || command_text.rfind("/info ", 0) == 0) {
         notice = "**Session info**\n- **AI:** " + rt.snap.config.ai_name + "\n- **Harness:** " +
                  std::string(harness_name(rt.snap.config.harness));

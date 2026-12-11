@@ -1768,6 +1768,12 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
                ",\"corrupt_sessions\":" + corrupt_arr + "}";
     }
 
+    if (op == "driver.sign_in_complete") {
+        // Fail closed until authenticated person caller identity lands (drivers.md C1);
+        // local authorized recovery uses /signin (/resume-sign-in) and account-change config updates.
+        return R"json({"ok":false,"error":"forbidden: driver.sign_in_complete requires authenticated person caller identity (see drivers.md C1)"})json";
+    }
+
     if (op == "bus.status") {
         const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
         const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
