@@ -140,6 +140,9 @@ def _directory(home, directories, *, create=True):
     """Pin each directory while replacing driver-owned configuration, including on retries."""
     fd = os.open(home, DIRECTORY)
     try:
+        home_info = os.fstat(fd)
+        if home_info.st_uid != os.getuid() or home_info.st_mode & 0o022:
+            raise ValueError("Antigravity account directory has unsafe ownership or permissions.")
         for part in directories:
             if create:
                 try:
@@ -187,8 +190,10 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None):
              "TMP": home / "tmp"}
     profile = _PROFILE
     if project_socket:
-        paths["ROOM"] = Path(cwd)
-        paths["SOCKET"] = project_socket
+        if not cwd:
+            raise ValueError("Antigravity project room requires an explicit cwd.")
+        paths["ROOM"] = Path(cwd).resolve(strict=True)
+        paths["SOCKET"] = Path(project_socket).resolve(strict=False)
         profile += '\n(allow process-exec file-read* file-map-executable (literal "/usr/bin/nc"))\n'
         profile += '(allow network-outbound (literal (param "SOCKET")))\n'
     command = ["/usr/bin/sandbox-exec"]

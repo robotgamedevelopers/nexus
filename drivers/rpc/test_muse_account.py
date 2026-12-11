@@ -25,6 +25,60 @@ class AccountTests(unittest.TestCase):
             with self.assertRaises(Failure):
                 chat_command("muse", home, d)
 
+    def test_rejects_symlinked_or_shared_home(self):
+        with tempfile.TemporaryDirectory() as d:
+            real_home = Path(d) / "real"
+            real_home.mkdir(mode=0o700)
+            link_home = Path(d) / "link"
+            link_home.symlink_to(real_home)
+            with self.assertRaises(Failure):
+                chat_command("muse", link_home, d)
+            real_home.chmod(0o755)
+            with self.assertRaises(Failure):
+                chat_command("muse", real_home, d)
+
+    def test_check_grant_does_not_hang_on_leaked_stdout_pipe(self):
+        import errno
+        import sys
+        import time
+        from nexus_rpc.muse_account import check_grant
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home"
+            home.mkdir(mode=0o700)
+            cfg = home / ".config" / "muse"
+            cfg.mkdir(parents=True, mode=0o700)
+            auth = cfg / "auth.json"
+            auth.write_text('{"providers":{"meta":{"mechanism":"oauth","access_token":"tok"}}}')
+            auth.chmod(0o600)
+            # Fake muse binary: spawns a background sleeper inheriting stdout, then exits immediately.
+            # Unbounded proc.communicate() would block until the sleeper finishes (10s); fixed finally returns < 2s.
+            pid_file = Path(d) / "sleeper.pid"
+            fake = Path(d) / "fake_muse.py"
+            fake.write_text(
+                f"#!{sys.executable}\n"
+                "import json, subprocess, sys\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'], close_fds=False)\n"
+                f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+                "line = sys.stdin.readline()\n"
+                "req = json.loads(line) if line else {'id': 1}\n"
+                "sys.stdout.write(json.dumps({'id': req.get('id', 1), 'error': {'code': -1, 'message': 'fail'}}) + '\\n')\n"
+                "sys.stdout.flush()\n"
+                "sys.exit(1)\n"
+            )
+            fake.chmod(0o700)
+            t0 = time.monotonic()
+            try:
+                with self.assertRaises(OSError) as ctx:
+                    check_grant(fake, home)
+                self.assertEqual(ctx.exception.errno, errno.EAGAIN)
+                self.assertLess(time.monotonic() - t0, 4.0)
+            finally:
+                if pid_file.exists():
+                    try:
+                        os.kill(int(pid_file.read_text().strip()), 9)
+                    except OSError:
+                        pass
+
     def test_muse_is_told_project_shell_writes_while_its_own_writes_are_off(self):
         # Muse runs with its own shell and writes off and tells the model so; on Studio, 2026-11-29, Aurora took her
         # session for read-only and ran no git, though project_shell writes in her home.
