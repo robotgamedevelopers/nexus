@@ -762,6 +762,35 @@ bool copyTree(const std::string& from, const std::string& to, bool file, std::st
     return true;
 }
 
+// The .app bundle `program` runs inside (".../X.app" for ".../X.app/Contents/MacOS/X"), or empty for a lone program.
+std::string bundleOf(const std::string& program) {
+    const std::string marker = ".app/Contents/MacOS/";
+    const std::size_t at = program.rfind(marker);
+    if (at == std::string::npos || program.find('/', at + marker.size()) != std::string::npos) return {};
+    return program.substr(0, at + 4);
+}
+
+std::string baseName(const std::string& path) {
+    const std::size_t slash = path.rfind('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// `link` made a symbolic link to `target`, replaced in one rename (a launch never finds it missing); kept when it is
+// already that link.
+bool linkProgram(const std::string& target, const std::string& link, std::string* why) {
+    char was[PATH_MAX] = {};
+    const ssize_t n = ::readlink(link.c_str(), was, sizeof was - 1);
+    if (n > 0 && std::string(was, static_cast<std::size_t>(n)) == target) return true;
+    const std::string next = link + ".nexus-new-" + std::to_string(::getpid());
+    ::unlink(next.c_str());
+    if (::symlink(target.c_str(), next.c_str()) != 0 || ::rename(next.c_str(), link.c_str()) != 0) {
+        *why = "cannot link " + link + " to " + target + ": " + std::strerror(errno);
+        ::unlink(next.c_str());
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool publish(const std::string& root, const std::string& self, const std::vector<std::string>& units, bool force,
@@ -785,8 +814,9 @@ bool publish(const std::string& root, const std::string& self, const std::vector
         ::close(lock);
         return ok;
     };
-    auto fresh = [&](const std::string& source, const std::string& dest, bool file) {
-        const std::string st = unitStamp(source);
+    // `stamped`: the file whose stamp says the copy is current (the source itself, or a bundle's executable).
+    auto fresh = [&](const std::string& source, const std::string& dest, bool file, const std::string& stamped) {
+        const std::string st = unitStamp(stamped);
         if (st.empty()) {
             *why = "cannot read " + source + ": " + std::strerror(errno);
             return false;
@@ -811,11 +841,22 @@ bool publish(const std::string& root, const std::string& self, const std::vector
         if (did != nullptr) did->push_back(dest);
         return true;
     };
-    if (!fresh(self, runtimeProgram(root), true)) return done(false);
-    ::chmod(runtimeProgram(root).c_str(), 0750);
+    // A program inside a signed macOS bundle (Nexus.app/Contents/MacOS/Nexus) is killed by the kernel when copied out
+    // alone: its signature seals the bundle's Info.plist and resources (measured 2026-12-11, exit 137, "invalid
+    // Info.plist"). The whole bundle is published beside bin/, and bin/nexus, the path the sudo rule names, is a link
+    // to its program; a lone program is copied as before.
+    const std::string bundle = bundleOf(self);
+    if (bundle.empty()) {
+        if (!fresh(self, runtimeProgram(root), true, self)) return done(false);
+        ::chmod(runtimeProgram(root).c_str(), 0750);
+    } else {
+        const std::string dest = root + "/" + baseName(bundle);
+        if (!fresh(bundle, dest, false, self)) return done(false);
+        if (!linkProgram(dest + self.substr(bundle.size()), runtimeProgram(root), why)) return done(false);
+    }
     for (const std::string& unit : units) {
         if (!groupPath(root + "/mirror", parentOf(unit), gid, why)) return done(false);
-        if (!fresh(unit, mirrorOf(root, unit), false)) return done(false);
+        if (!fresh(unit, mirrorOf(root, unit), false, unit)) return done(false);
     }
     return done(true);
 }

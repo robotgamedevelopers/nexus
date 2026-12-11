@@ -91,7 +91,9 @@ outside `~/.nexus` (`docs/one-home.md`):
   `/var/lib/nexus-<person>` on Linux (a reflink where the file system has them);
 - owned by the person, group `nexus-ai`, 0750: the AI users read and run it, nobody writes it but the person, others
   see nothing;
-- `bin/nexus` (the server's own binary, which is the launcher), and `mirror/<path>` for each program directory a
+- `bin/nexus` (the server's own binary, which is the launcher; on macOS, where the binary is the program of the signed
+  `Nexus.app`, the whole bundle is published as `<root>/Nexus.app` and `bin/nexus` is a link to its program, because
+  the kernel kills a bundle's program copied out alone: its signature seals the bundle), and `mirror/<path>` for each program directory a
   driver's argv names under the home: a venv (the folder with `pyvenv.cfg`), a driver package (`package.json`), a
   harness binary's folder; copied again only when its folder changed (real path, inode, size, time);
 - a login, key or the person's configuration is never published: `.nexus/server/accounts`, `harness`, `harness-keep`,
