@@ -1214,7 +1214,7 @@ void test_history_byte_cap_and_non_poisoning_compaction_h5() {
 void test_watch_commit_order_and_unwatch_barrier_m1() {
     MemFs fs;
     std::unique_ptr<Store> s;
-    CHECK(Store::open(fs, "/watch_m1", make_opts(), s).is_ok());
+    CHECK(Store::open(fs, "/watch_m1", OpenOptions{}, s).is_ok());
 
     // 1. Concurrent commits MUST deliver watch batches in strict commit (tx_seq) order.
     {
@@ -1242,7 +1242,7 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
         std::thread t1([&]() {
             std::uint64_t seq = 0;
             CHECK(s->transact([&](Transaction& tx) {
-                return tx.put("session", "k1", SchemaVersion{1, 0, 1}, bytes_of("v1"));
+                return tx.put("session", "k1", bytes_of("v1"), SchemaVersion{1, 0, 1});
             }, &seq).is_ok());
             CHECK(seq == 1);
         });
@@ -1255,12 +1255,12 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
         // While t1 is paused inside cb(seq=1), t2 and t3 commit seq=2 and seq=3.
         std::thread t2([&]() {
             CHECK(s->transact([&](Transaction& tx) {
-                return tx.put("session", "k2", SchemaVersion{1, 0, 1}, bytes_of("v2"));
+                return tx.put("session", "k2", bytes_of("v2"), SchemaVersion{1, 0, 1});
             }).is_ok());
         });
         std::thread t3([&]() {
             CHECK(s->transact([&](Transaction& tx) {
-                return tx.put("session", "k3", SchemaVersion{1, 0, 1}, bytes_of("v3"));
+                return tx.put("session", "k3", bytes_of("v3"), SchemaVersion{1, 0, 1});
             }).is_ok());
         });
 
@@ -1309,7 +1309,7 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
 
         std::thread writer([&]() {
             CHECK(s->transact([&](Transaction& tx) {
-                return tx.put("session", "k4", SchemaVersion{1, 0, 1}, bytes_of("v4"));
+                return tx.put("session", "k4", bytes_of("v4"), SchemaVersion{1, 0, 1});
             }).is_ok());
         });
 
@@ -1326,7 +1326,7 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
         // Queue another commit while the watcher is being unwatched; the unwatched callback must NOT see it.
         std::thread writer2([&]() {
             CHECK(s->transact([&](Transaction& tx) {
-                return tx.put("session", "k5", SchemaVersion{1, 0, 1}, bytes_of("v5"));
+                return tx.put("session", "k5", bytes_of("v5"), SchemaVersion{1, 0, 1});
             }).is_ok());
         });
 
@@ -1350,7 +1350,7 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
 
         // Any commit after unwatch() returns never invokes the unwatched callback.
         CHECK(s->transact([&](Transaction& tx) {
-            return tx.put("session", "k6", SchemaVersion{1, 0, 1}, bytes_of("v6"));
+            return tx.put("session", "k6", bytes_of("v6"), SchemaVersion{1, 0, 1});
         }).is_ok());
         CHECK(cb_calls.load() == 1);
     }
@@ -1368,12 +1368,12 @@ void test_watch_commit_order_and_unwatch_barrier_m1() {
             ++self_calls;
             s->unwatch(self_id);
             CHECK(s->transact([&](Transaction& tx) {
-                return tx.put("session", "k8", SchemaVersion{1, 0, 1}, bytes_of("v8"));
+                return tx.put("session", "k8", bytes_of("v8"), SchemaVersion{1, 0, 1});
             }).is_ok());
         });
 
         CHECK(s->transact([&](Transaction& tx) {
-            return tx.put("session", "k7", SchemaVersion{1, 0, 1}, bytes_of("v7"));
+            return tx.put("session", "k7", bytes_of("v7"), SchemaVersion{1, 0, 1});
         }).is_ok());
 
         CHECK(self_calls == 1);
