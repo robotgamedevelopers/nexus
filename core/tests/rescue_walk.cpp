@@ -78,8 +78,10 @@ int main(int argc, char** argv) {
         std::uint8_t pty_buf[64]{};
         InputResult ires{};
         (void)session.on_input(chord_in, chord, pty_buf, sizeof(pty_buf), ires);
-        const char nl[] = "\n\n\n\n\n\n";
-        session.feed_pty(reinterpret_cast<const std::uint8_t*>(nl), sizeof(nl) - 1);
+        for (int i = 0; i < 6; ++i) {
+            const std::uint8_t nl = static_cast<std::uint8_t>('\n');
+            session.feed_pty(&nl, 1);
+        }
         if (!rec.records.empty()) {
             const std::string key = "scrollback |-> ";
             const std::size_t pos = rec.records.back().find(key);
