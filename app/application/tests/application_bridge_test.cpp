@@ -8,6 +8,9 @@
 #include "core/window/window.h"
 
 #include <chrono>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -347,9 +350,24 @@ void test_bridge_window_session_live_bindings_reload() {
     std::memcpy(&run_win, &sym_run_win, sizeof(run_win));
 
     namespace fs = std::filesystem;
-    const fs::path tmp_root = fs::temp_directory_path() / "nexus_bridge_live_bindings_reload_test";
+    const auto stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+    const unsigned long pid = 0ul;
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+    const fs::path tmp_root = fs::temp_directory_path() /
+        ("nexus_bridge_live_bindings_reload_test_" + std::to_string(pid) + "_" + std::to_string(stamp));
+    struct TempDirEnvGuard {
+        fs::path path;
+        ~TempDirEnvGuard() {
+            (void)::unsetenv("NEXUS_APPLICATION_REPO_ROOT");
+            std::error_code rm_ec;
+            fs::remove_all(path, rm_ec);
+        }
+    } tmp_guard{tmp_root};
     std::error_code ec;
-    fs::remove_all(tmp_root, ec);
     fs::create_directories(tmp_root / "game", ec);
     CHECK(!ec);
     fs::copy(fs::path(NEXUS_BRIDGE_REPO_ROOT) / "game", tmp_root / "game", fs::copy_options::recursive, ec);

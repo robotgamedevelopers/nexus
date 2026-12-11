@@ -2018,14 +2018,15 @@ int main() {
         CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharF), 3.0).kind == UiActionKind::ShortcutFind);
         CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharH), 4.0).kind == UiActionKind::ShortcutToggleHideMode);
 
-        // Verify config.json window_keys + ui_keys loader applies unlocked bindings and refuses locked/colliding ones.
+        // Verify config.json window_keys + ui_keys loader is atomic: any refused/colliding entry fails closed
+        // and leaves the entire previous binding table completely untouched.
         CHECK(!sh2.key_bindings().apply_config_json(
             R"({"window_keys":{"Command+H":"quick_switcher","Command+K":"open_terminal"},"ui_keys":{"dismiss":"Command+K"}})"));
         KeyEvent ev_k{};
         ev_k.key = KeyCode::CharK;
         ev_k.super_or_cmd = true;
         ev_k.mac_mode = true;
-        CHECK(sh2.key_press(ev_k, 5.0).kind == UiActionKind::ShortcutNewTerminal);
+        CHECK(sh2.key_press(ev_k, 5.0).kind == UiActionKind::ShortcutQuickSwitcher);
         CHECK(sh2.key_press(make_cmd_shift(KeyCode::CharH), 6.0).kind == UiActionKind::ShortcutToggleHideMode);
 
         // Locking Command+Escape (owner's stop key): find -> Command+Escape must be refused!
@@ -2055,6 +2056,32 @@ int main() {
         CHECK(sh3.key_press(ev_none, 6.0).kind == UiActionKind::None);
         CHECK(!sh3.reload_key_bindings_config(R"({"other":{}})"));
         CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 7.0).kind == UiActionKind::ShortcutCloseTab);
+
+        // Atomic reload negative regressions:
+        // (a) A partially-valid reload containing a locked collision (Command+H -> find) must return false
+        //     AND leave the entire previous table completely untouched.
+        CHECK(sh3.reload_key_bindings_config(
+            R"({"window_keys":{"Command+K":"quick_switcher","Command+F":"find","Command+T":"open_terminal","Command+Escape":"stop"},"ui_keys":{"dismiss":"Escape"}})"));
+        CHECK(!sh3.reload_key_bindings_config(
+            R"({"window_keys":{"Command+W":"close_tab","Command+H":"find"}})"));
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharK), 8.0).kind == UiActionKind::ShortcutQuickSwitcher);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharF), 9.0).kind == UiActionKind::ShortcutFind);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 10.0).kind == UiActionKind::None);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharH), 11.0).kind == UiActionKind::ShortcutToggleHideMode);
+        CHECK(sh3.key_bindings().matches_dismiss(KeyEvent{KeyCode::Escape, false, false, false, false, true}));
+
+        // (b) An unparseable chord in window_keys or ui_keys must fail closed (return false)
+        //     AND leave the entire previous table completely untouched.
+        CHECK(!sh3.reload_key_bindings_config(
+            R"({"window_keys":{"Command+W":"close_tab","Command+BogusKey":"find"}})"));
+        CHECK(!sh3.key_bindings().apply_config_json(
+            R"({"window_keys":{"Command+W":"close_tab","Command+BogusKey":"find"}})"));
+        CHECK(!sh3.reload_key_bindings_config(
+            R"({"ui_keys":{"find":"Command+BogusKey"}})"));
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharK), 12.0).kind == UiActionKind::ShortcutQuickSwitcher);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharF), 13.0).kind == UiActionKind::ShortcutFind);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharW), 14.0).kind == UiActionKind::None);
+        CHECK(sh3.key_press(make_cmd_shift(KeyCode::CharH), 15.0).kind == UiActionKind::ShortcutToggleHideMode);
     }
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;

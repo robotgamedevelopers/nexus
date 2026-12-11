@@ -571,8 +571,13 @@ public:
 private:
     void apply_bindings_from_starlark() {
         const auto kb = starlark_host_.call("game/views/bindings.star", "export_config_json", "[]");
-        if (kb.ok && !kb.result_json.empty()) {
-            (void)shell_.reload_key_bindings_config(kb.result_json);
+        if (!kb.ok || kb.result_json.empty()) {
+            std::fprintf(stderr, "nexus application: bindings export_config_json failed (keeping previous bindings): %s\n",
+                         kb.error.empty() ? "empty result" : kb.error.c_str());
+            return;
+        }
+        if (!shell_.reload_key_bindings_config(kb.result_json)) {
+            std::fprintf(stderr, "nexus application: reload_key_bindings_config rejected bindings JSON (keeping previous bindings)\n");
         }
     }
 
@@ -581,7 +586,14 @@ private:
         panel_.reserve_steady_state();
     }
 
-    void reload_starlark_if_changed(bool force_initial) {
+    void reload_starlark_if_changed(bool force_initial, bool respect_throttle = false) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!force_initial && respect_throttle &&
+            last_starlark_stat_check_.time_since_epoch().count() != 0 &&
+            (now - last_starlark_stat_check_) < std::chrono::milliseconds(250)) {
+            return;
+        }
+        last_starlark_stat_check_ = now;
         if (cfg_.repo_root.empty()) {
             if (!force_initial) return;
             std::vector<starlark::ModuleSource> mods;
@@ -625,13 +637,15 @@ private:
 
         std::string stamp = has_real_prelude_dir ? "P1:" : "P0:";
         for (const auto& item : disk_files) {
-            const auto sz = std::filesystem::file_size(item.second, ec);
-            const auto mt = std::filesystem::last_write_time(item.second, ec);
+            std::error_code sz_ec;
+            const auto sz = std::filesystem::file_size(item.second, sz_ec);
+            std::error_code mt_ec;
+            const auto mt = std::filesystem::last_write_time(item.second, mt_ec);
             stamp += item.first;
             stamp.push_back('=');
-            stamp += std::to_string(static_cast<unsigned long long>(ec ? 0 : sz));
+            stamp += std::to_string(static_cast<unsigned long long>(sz_ec ? 0 : sz));
             stamp.push_back(':');
-            stamp += std::to_string(static_cast<long long>(ec ? 0 : mt.time_since_epoch().count()));
+            stamp += std::to_string(static_cast<long long>(mt_ec ? 0 : mt.time_since_epoch().count()));
             stamp.push_back('\n');
         }
         if (!force_initial && stamp == last_starlark_stamp_) {
@@ -701,7 +715,7 @@ private:
 
     core::platform::Status render_and_submit(std::uint64_t seq) {
         overlay_.step_curve(1.0 / 60.0);
-        reload_starlark_if_changed(false);
+        reload_starlark_if_changed(false, true);
         std::string view_badge = cfg_.build_tag;
         if (starlark_ready_) {
             std::ostringstream ctx;
@@ -764,6 +778,7 @@ private:
     std::unique_ptr<SurfaceBridge> surface_;
     AppWindowBridgeHandover handover_state_;
     std::uint64_t frame_seq_ = 0;
+    std::chrono::steady_clock::time_point last_starlark_stat_check_{};
     std::string last_starlark_stamp_;
     std::string last_attempted_starlark_digest_;
     bool starlark_ready_ = false;

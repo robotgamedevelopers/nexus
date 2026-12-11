@@ -878,6 +878,7 @@ bool KeyBindingTable::override_binding(std::string_view action_id, KeyCode key, 
 }
 
 bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
+    KeyBindingTable staged = *this;
     bool all_ok = true;
     std::string_view body;
     if (extract_json_object_body(config_json, "hide_mode_keys", body)) {
@@ -898,12 +899,15 @@ bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
             KeyCode kc = KeyCode::None;
             bool prim = false;
             ShiftMatch sm = ShiftMatch::Ignore;
-            if (!parse_chord_spec(chord, kc, prim, sm)) continue;
+            if (!parse_chord_spec(chord, kc, prim, sm)) {
+                all_ok = false;
+                continue;
+            }
             if (canon == "stop") {
                 if (!(kc == KeyCode::Escape && prim)) all_ok = false;
                 continue;
             }
-            if (!override_binding(canon, kc, prim, sm)) all_ok = false;
+            if (!staged.override_binding(canon, kc, prim, sm)) all_ok = false;
         }
     }
     if (extract_json_object_body(config_json, "ui_keys", body)) {
@@ -922,11 +926,18 @@ bool KeyBindingTable::apply_config_json(std::string_view config_json) noexcept {
             KeyCode kc = KeyCode::None;
             bool prim = false;
             ShiftMatch sm = ShiftMatch::Ignore;
-            if (!parse_chord_spec(chord, kc, prim, sm)) continue;
-            if (!override_binding(canon, kc, prim, sm)) all_ok = false;
+            if (!parse_chord_spec(chord, kc, prim, sm)) {
+                all_ok = false;
+                continue;
+            }
+            if (!staged.override_binding(canon, kc, prim, sm)) all_ok = false;
         }
     }
-    return all_ok;
+    if (!all_ok) {
+        return false;
+    }
+    *this = staged;
+    return true;
 }
 
 bool KeyBindingTable::reload_config_json(std::string_view config_json) noexcept {
@@ -936,8 +947,13 @@ bool KeyBindingTable::reload_config_json(std::string_view config_json) noexcept 
     if (!has_win && !has_ui) {
         return false;
     }
-    clear_unlocked();
-    return apply_config_json(config_json);
+    KeyBindingTable staged = *this;
+    staged.clear_unlocked();
+    if (!staged.apply_config_json(config_json)) {
+        return false;
+    }
+    *this = staged;
+    return true;
 }
 
 bool KeyBindingTable::match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept {

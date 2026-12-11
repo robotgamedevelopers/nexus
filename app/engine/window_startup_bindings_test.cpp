@@ -2,7 +2,11 @@
 #include "generated_bindings_fallback.h"
 #include "starlark/json_lite.h"
 
+#include <chrono>
 #include <cstdio>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -108,9 +112,23 @@ int main() {
     //    (instead of leaving the stale binding active), while locked Command+H / Escape remain active.
     {
         namespace fs = std::filesystem;
-        const fs::path tmp_root = fs::temp_directory_path() / "nexus_window_startup_bindings_reload_test";
+        const auto stamp = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+#if defined(_WIN32)
+        const unsigned long pid = 0ul;
+#else
+        const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+        const fs::path tmp_root = fs::temp_directory_path() /
+            ("nexus_window_startup_bindings_reload_test_" + std::to_string(pid) + "_" + std::to_string(stamp));
+        struct TempDirGuard {
+            fs::path path;
+            ~TempDirGuard() {
+                std::error_code rm_ec;
+                fs::remove_all(path, rm_ec);
+            }
+        } tmp_guard{tmp_root};
         std::error_code ec;
-        fs::remove_all(tmp_root, ec);
         fs::create_directories(tmp_root / "game", ec);
         CHECK(!ec);
         fs::copy(fs::path(NEXUS_REPO_ROOT) / "game", tmp_root / "game", fs::copy_options::recursive, ec);
@@ -151,7 +169,6 @@ int main() {
         CHECK(win.shell().key_press(make_cmd(KeyCode::CharH, false), 14.0).kind == UiActionKind::ShortcutToggleHideMode);
         CHECK(win.shell().key_bindings().matches_dismiss(KeyEvent{KeyCode::Escape, false, false, false, false, true}));
 
-        fs::remove_all(tmp_root, ec);
     }
 
     std::printf("PASS app_window_startup_bindings_test\n");

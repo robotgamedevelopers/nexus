@@ -1910,8 +1910,11 @@ Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
                 starlark_last_error_.clear();
             }
             const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
-            if (kb.ok && !kb.result_json.empty()) {
-                (void)shell_.reload_key_bindings_config(kb.result_json);
+            if (!kb.ok || kb.result_json.empty()) {
+                std::fprintf(stderr, "nexus window: bindings export_config_json failed (keeping previous bindings): %s\n",
+                             kb.error.empty() ? "empty result" : kb.error.c_str());
+            } else if (!shell_.reload_key_bindings_config(kb.result_json)) {
+                std::fprintf(stderr, "nexus window: reload_key_bindings_config rejected bindings JSON (keeping previous bindings)\n");
             }
         }
     }
@@ -2011,8 +2014,11 @@ starlark::ReloadResult UnifiedWindowEngine::reload_starlark_if_changed(bool* out
     }
     if (rep.ok && changed) {
         const auto kb = starlark_->call("game/views/bindings.star", "export_config_json", "[]");
-        if (kb.ok && !kb.result_json.empty()) {
-            (void)shell_.reload_key_bindings_config(kb.result_json);
+        if (!kb.ok || kb.result_json.empty()) {
+            std::fprintf(stderr, "nexus window: bindings export_config_json failed (keeping previous bindings): %s\n",
+                         kb.error.empty() ? "empty result" : kb.error.c_str());
+        } else if (!shell_.reload_key_bindings_config(kb.result_json)) {
+            std::fprintf(stderr, "nexus window: reload_key_bindings_config rejected bindings JSON (keeping previous bindings)\n");
         }
     }
     if (out_changed) *out_changed = changed;
