@@ -571,6 +571,9 @@ public:
     // A wake kept through a provider's stated wait or 5h limit hold, to go once it passes (OutOfCredits.tla due).
     bool wakeHeld() const { return heldWake_.has_value(); }
     bool creditsHold() const { return creditsHold_; }
+    // Held by the credits' hold alone: no hold for a sign-in (or a missing login) with it. Only then may the start a
+    // restart owes pass the hold (startDriver, advance's DropOwed): a sign-in's hold always wins (Supervisor.tla ch, sh).
+    bool creditsHeldOnly() const { return held_ && creditsHold_ && !signInHeld_ && !noCredential_; }
     bool limitWake() const { return limitWake_; }
     // Off duty: other AIs' messages that wait are not written (Config::presence).
     bool mailHeld() const;
@@ -794,14 +797,18 @@ public:
     // Why no driver can start for it, in a few words after "the start failed: ", or empty when one can (CanStart): the
     // server stopping, its AI not in ais.json, no driver in the drivers file, or its place on another machine.
     std::string restartCannotStart() const;
-    // Ends what runs and owes a start: an open turn gets a stop, as the person's stop writes one, and the driver is ended
-    // once that turn has ended (restartEnd_, by retire); a driver starting, or idle with child agents or its harness's
-    // own work about, is ended quietly at once, and they end with it. It is no blank slate: what waits and what is
-    // queued are kept for the new driver, and a stopped AI stays stopped (its new driver opens no turn). Where a driver
-    // can start (restartCannotStart() empty), every hold on starting lifts (failed starts, a sign-in's, a missing login,
-    // the credits'), the failure shown clears, and a start is owed (relaunchOwed) that is given once no driver is
-    // alive, with nothing to send, even past a model limit's hold; a start that then fails fails as any start does.
-    // Where none can, what runs is still ended, and no start is owed.
+    // The person's stop first, its own step (blankStep, as blankSlate runs it): what waits and what is queued are
+    // dropped (another AI's message among them, in peerDropped so the hub tells its sender DROPPED) and the work is
+    // stopped. Then it ends what runs and owes a start: an open turn's driver is ended once that turn has ended
+    // (restartEnd_, by retire; a turn cut instead, past the stop's deadline or by an exit first, is ended for the
+    // restart, never as a crash: restartCut); a driver starting, or idle with child agents or its harness's own work
+    // about, is ended quietly at once, and they end with it. Where a driver can start (restartCannotStart() empty),
+    // every hold on starting lifts (failed starts, a sign-in's, a missing login) but the credits' (kept, so nothing goes
+    // to the account before its reset) and, for a restart not the person's, a sign-in's; the failure shown clears, and
+    // a start is owed (relaunchOwed) that is given once no driver is alive, with nothing to send, even past a model
+    // limit's or the credits' hold, never past a sign-in's; a start that then fails fails as any start does. Where none
+    // can, what runs is still ended, and no start is owed. Whether the AI is stopped after it is the hub's
+    // (Hub::applyMessage, Drivers::restartAI).
     // `person`: the person asked (/restart in the AI's tab); false for `nexus-server restart-ai` (an admin AI's or a
     // shell's), which never lifts a hold for a sign-in.
     Output restart(Millis now, bool person = true);

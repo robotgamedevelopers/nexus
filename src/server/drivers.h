@@ -485,9 +485,6 @@ private:
         mutable int recoveries = 0;   // the supervisor's recoveries the hub was told of (showOpen, Hub::noteRestart)
         // An admin AI asked to start this session's driver again (adminStart): who, run at the slot's next serve.
         std::string startAskedBy;
-        // The person asked to restart this session's driver (restartAI): who, run at the slot's next serve.
-        std::string restartAskedBy;
-        bool restartByPerson = true;    // the person's own /restart, not `restart-ai` (Supervisor::restart)
         // The restart taken last: watched until its driver is up or its start failed (watchRestart, restartStatus).
         RestartResult restartResult;
         mutable std::string booked;   // the account this session put in the credits book as out (keepBook), or ""
@@ -671,8 +668,8 @@ public:
     // <ai>`): every live session of that AI, never another AI's, ends what runs and starts its driver again on the
     // files as they are now: the drivers file, the launcher's profile and the grants in its config.json
     // (docs/continuity.md, "Restarting an AI's driver"; Supervisor.tla PersonRestart). Never refused: each session's
-    // restart is asked of its slot (restartAskedBy) and taken at its next serve, whatever runs then
-    // (Supervisor::restart). The answer is one plain paragraph for the person (or the verb's caller): what is ended and
+    // restart is taken at once, whatever runs, in the same call as the hub's blank slate before it (restartAsk,
+    // Supervisor::restart), so nothing lands between the two. The answer is one plain paragraph for the person (or the verb's caller): what is ended and
     // that it starts again, or, where no driver can start (Supervisor::restartCannotStart), that the start failed and
     // why. `by` says who asked, for the log; `restarted` (when given) is set when a start is owed in every session.
     std::string restartAI(const std::string& name, const std::string& by, bool* restarted = nullptr);

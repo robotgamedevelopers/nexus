@@ -1003,6 +1003,9 @@ private:
           << ", sh |-> " << (s.signInHeld() ? "TRUE" : "FALSE")
           << ", rl |-> " << (s.relaunchOwed() ? "TRUE" : "FALSE")
           << ", re |-> " << (s.restartEnds() ? "TRUE" : "FALSE")
+          // The credits' hold (Supervisor.tla ch): the walk keeps no wall clock, so no reset is ever ahead and it stays
+          // FALSE; bound at every step all the same, so the code never holds for credits where the model does not.
+          << ", ch |-> " << (s.creditsHold() ? "TRUE" : "FALSE")
           << ", switches |-> " << switches_;
         const Supervisor::Snapshot snap = s.snapshot();
         o << ", agents |-> " << (snap.childAgents != 0 ? "TRUE" : "FALSE") << ", busy |-> "

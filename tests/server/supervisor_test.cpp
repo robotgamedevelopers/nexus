@@ -836,8 +836,8 @@ void testPersonRestart() {
     }
     {
         // A driver that ignores the restart's stop: at the stop's deadline the turn is cut for the restart, with no
-        // crash shown, no failure notice and no recovery owed, the person's words written into it given back; the
-        // driver started again after its exit.
+        // crash shown, no failure notice and no recovery owed, what was written into it dropped; the driver started
+        // again after its exit.
         Supervisor s = working("go");
         s.restart(kStart + 2);
         Output o = s.tick(kStart + 2 + 200);
@@ -939,6 +939,99 @@ void testPersonRestart() {
         stopped = false;
         o = s.prompt("hi", kStart + 7);
         CHECK(s.state().openTurn != 0);
+    }
+    // Review of d61e2697: another AI's message written into the turn the restart stopped, never taken in, is dropped
+    // with that turn however it ends: at its done (giveBack), and also when it is cut, its driver missing the stop's
+    // deadline (restartCut) or exiting first (exited, restartCutTurn). Each path hands it to the hub in peerDropped, so
+    // its sender is told DROPPED, never left reading DELIVERED (models/StopGrey.tla DroppedTold). Plant: drop the
+    // peerDropped push from cutWritten and the two cut cases go red.
+    const std::string bo = "Nexus message from bo (id nx-9-00000000000000000000000000000001)\nbo's note";
+    const auto peerInTurn = [&](Output& o) {
+        Supervisor s = make();
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.bus(bo, kStart + 2);
+        s.message(driver::Queue{1, {1}, {}}, kStart + 2);     // answered: queued, not taken in
+        o = s.restart(kStart + 3);
+        return s;
+    };
+    {
+        // The harness misses the stop's deadline.
+        Output o;
+        Supervisor s = peerInTurn(o);
+        CHECK(s.restartEnds() && s.phase() == Phase::Stopping && o.peerDropped.empty());
+        o = s.tick(kStart + 3 + 200);
+        CHECK(o.peerDropped == std::vector<std::string>{bo} && s.state().openTurn == 0 && !s.crashed());
+        o = s.exited("killed by signal 9", kStart + 400);
+        CHECK(o.peerDropped.empty() && kinds(o) == std::vector<Kind>{Kind::Start});
+    }
+    {
+        // The harness exits before the stopped turn's done.
+        Output o;
+        Supervisor s = peerInTurn(o);
+        o = s.exited("exited with status 1", kStart + 4);
+        CHECK(o.peerDropped == std::vector<std::string>{bo} && s.state().openTurn == 0 && !s.crashed());
+        CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+    }
+    {
+        // The person's /stop (the blank slate, no restart): its stopped turn's driver misses the deadline, ended as a
+        // failure as ever, and the message written into it is dropped and told all the same.
+        Supervisor s = make();
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h", {"steer", "settled"}}, kStart + 1);
+        s.bus(bo, kStart + 2);
+        s.blankSlate(kStart + 3);
+        Output o = s.tick(kStart + 3 + 200);
+        CHECK(o.peerDropped == std::vector<std::string>{bo} && s.state().openTurn == 0);
+    }
+    {
+        // Review of d61e2697: held for a sign-in and by the credits' hold at once. `nexus-server restart-ai` (not the
+        // person's) starts no driver past them: the sign-in's hold wins (Supervisor.tla AdminNeverPastSignIn, with ch).
+        // The credits coming back lift the credits' hold alone. The person's own /restart lifts the sign-in's hold, and
+        // its start goes past the credits' hold that is left. Plant: startDriver's creditsHeldOnly() back to
+        // creditsHold_ and the first CHECK goes red.
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        std::uint64_t wall = 1796090000ull * 1000;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        s.message(Credential{Billing::None, ""}, kStart + 1);
+        s.exited("exited with status 0", kStart + 2);
+        s.rotationExhausted();
+        CHECK(s.signInHeld() && s.creditsHold() && s.held() && s.phase() == Phase::None);
+        o = s.restart(kStart + 3, false);
+        CHECK(kinds(o).empty() && !s.relaunchOwed() && s.signInHeld() && s.held());
+        CHECK(s.takeRestartFailed().find("no login") != std::string::npos);
+        o = s.tick(kStart + 4);
+        CHECK(kinds(o).empty());
+        o = s.restart(kStart + 5, true);
+        CHECK(!s.signInHeld() && s.creditsHold() && kinds(o) == std::vector<Kind>{Kind::Start});
+    }
+    {
+        // The credits coming back while a sign-in's hold stands: the credits' hold goes, the sign-in's stays.
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        std::uint64_t wall = 1796090000ull * 1000;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        s.message(Credential{Billing::None, ""}, kStart + 1);
+        s.exited("exited with status 0", kStart + 2);
+        s.rotationExhausted();
+        CHECK(s.signInHeld() && s.creditsHold());
+        o = s.creditsAvailable("first", kStart + 3);
+        CHECK(!s.creditsHold() && s.signInHeld() && s.held() && kinds(o).empty());
     }
 }
 

@@ -64,7 +64,7 @@ Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "sess
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
            "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale", "reports", "hold",
-           "sh", "rl", "re"}
+           "sh", "rl", "re", "ch"}
 
 Matches(k) ==
     LET r == Trace[k] IN

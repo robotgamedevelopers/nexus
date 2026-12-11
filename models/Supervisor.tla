@@ -240,7 +240,7 @@ Init ==
             lerr |-> FALSE, thr |-> FALSE, lc |-> 0, lims |-> [p \in (1 .. Prompts) \cup ServerPrompts |-> 0],
             stale |-> FALSE, ad |-> 0, sr |-> FALSE, reports |-> TRUE, hold |-> FALSE, hidden |-> FALSE,
             sh |-> FALSE, adm |-> FALSE, rl |-> FALSE, rq |-> FALSE, re |-> FALSE, rf |-> FALSE,
-            rs |-> FALSE, rp |-> FALSE]
+            rs |-> FALSE, rp |-> FALSE, ch |-> FALSE]
 
 ----------------------------------------------------------------------------
 \* The parts of a step, each from one supervisor record to the next.
@@ -342,8 +342,10 @@ Close(x) ==
 \* Write the oldest waiting prompt to an idle driver as the next turn. V(x) is what the driver runs it with: what it
 \* was told, with each non-empty field of the settings line written first (none when nothing differs).
 \* A continuation (cont) goes first, and leaves nothing waiting: it is the turn a limit interrupted, written again.
+\* Nothing is written while the credits' hold stands (ch: Supervisor::writeNext), to a driver the person's restart started
+\* past it.
 WriteNextWith(V(_), x) ==
-    IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>)
+    IF x.phase = "idle" /\ (x.cont # 0 \/ x.waiting # <<>>) /\ ~x.ch
     THEN LET c == x.cont # 0
              p == IF c THEN x.cont ELSE Head(x.waiting) IN
          ClearThr(ClearLerr([x EXCEPT !.open = x.next, !.prompt = p, !.next = x.next + 1, !.waiting = IF c THEN @ ELSE Tail(@),
@@ -368,8 +370,14 @@ Drop(x) ==
 \* Whether a start gives the driver the person's restart owes (PersonRestart): TRUE; the witness WSupRestartNeverStarts
 \* replaces it with FALSE.
 RelaunchStarts == TRUE
+\* Held by the credits' hold alone (ch, with no hold for a sign-in, sh, nor a missing login, nocred): only then is the
+\* start the person's restart owes given past the hold (Supervisor::creditsHeldOnly). A sign-in's hold always wins
+\* (AdminNeverPastSignIn; review of d61e2697: the code gave it past both). The witness WSupRestartPastSignIn replaces it
+\* with one that reads the credits' hold alone, as the code before did.
+PastCredits(x) == x.ch /\ ~x.sh /\ ~x.nocred
 StartDriverWith(D(_), x) ==
-    IF x.phase = "none" /\ (x.waiting # <<>> \/ x.cont # 0 \/ (x.rl /\ RelaunchStarts)) /\ ~x.blocked /\ ~x.down /\ x.here /\
+    IF x.phase = "none" /\ (x.waiting # <<>> \/ x.cont # 0 \/ (x.rl /\ RelaunchStarts)) /\
+       (~x.blocked \/ (x.rl /\ PastCredits(x))) /\ ~x.down /\ x.here /\
        ~x.absent
     THEN LET y == D(x) IN
          ClearAgents([y EXCEPT !.phase = "starting", !.procs = @ + 1, !.finished = FALSE, !.nocred = FALSE,
@@ -418,7 +426,7 @@ CanStart(x) == ~x.down /\ x.here /\ ~x.absent /\ ~x.unconf
 \* said it has no login) is dropped, said in the session as a failed start (a notice), and never waits on: it would
 \* hold every swap (review of 06cebecc). rf marks it.
 DropOwed(x) ==
-    IF x.rl /\ x.phase = "none" /\ (x.blocked \/ ~CanStart(x))
+    IF x.rl /\ x.phase = "none" /\ ((x.blocked /\ ~PastCredits(x)) \/ ~CanStart(x))
     THEN [Fx(x, E("N", 0, 0)) EXCEPT !.rl = FALSE, !.rf = TRUE]
     ELSE x
 \* Held, the start the person's restart owes (rl) is still given: it opens no turn, and what is held stays held.
@@ -458,7 +466,7 @@ ExitedWith(x) == ExitedVia(RestartOrAbandon, x)
 \* never nocred; the walk (tests/server/supervisor_walk.cpp) emits it so, and the trace check holds the code to that.
 NoCredential(m, x) ==
     IF m.v # "no-credential" THEN x
-    ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE, !.sh = TRUE] IN
+    ELSE LET y == [x EXCEPT !.blocked = TRUE, !.nocred = TRUE, !.sh = TRUE, !.ch = FALSE] IN
          IF y.phase = "idle" THEN QuietEnd(y) ELSE y
 
 \* A usage or model limit (m.v), for the open turn or for none (m.t = 0: the open turn's all the same). It is shown
@@ -504,7 +512,7 @@ ReceiveWith(x, m, Txt(_, _)) ==
                                  ELSE End(x)
       [] m.kind = "hello"      -> End(x)
       [] m.kind = "credential" -> IF m.v = "subscription" THEN x
-                                  ELSE [End(x) EXCEPT !.blocked = TRUE, !.sh = @ \/ m.v = "none"]
+                                  ELSE [End(x) EXCEPT !.blocked = TRUE, !.sh = @ \/ m.v = "none", !.ch = FALSE]
       [] m.kind = "session"    -> [x EXCEPT !.session = m.v, !.sdir = x.ddir, !.owner = x.drv]
       [] m.kind = "error"      -> NoCredential(m, IF m.t = 0 THEN Fx(x, E("N", 0, 0))
                                                  ELSE IF m.t = x.open THEN (IF m.v = "rate-limit" THEN ThrottleErred(Fx(x, E("E", m.t, 0)))
@@ -568,7 +576,7 @@ PromptWith(Adv(_)) ==
     /\ LET p == sent + 1
            x == Fresh
        IN s' = Adv([Fx(x, E("P", 0, p)) EXCEPT !.waiting = Append(@, p), !.fate[p] = "waiting",
-                                                !.blocked = FALSE, !.sh = FALSE,
+                                                !.blocked = FALSE, !.sh = FALSE, !.ch = FALSE,
                                                 !.failed = IF x.blocked THEN 0 ELSE @])
 Prompt == PromptWith(Advance)
 
@@ -582,7 +590,7 @@ QueuePromptWith(Adv(_)) ==
     /\ UNCHANGED <<restarts, switches>>
     /\ LET p == sent + 1
            x == Fresh
-       IN s' = Adv([x EXCEPT !.queue = Append(@, p), !.fate[p] = "queued", !.blocked = FALSE, !.sh = FALSE,
+       IN s' = Adv([x EXCEPT !.queue = Append(@, p), !.fate[p] = "queued", !.blocked = FALSE, !.sh = FALSE, !.ch = FALSE,
                              !.failed = IF x.blocked THEN 0 ELSE @])
 QueuePrompt == QueuePromptWith(Advance)
 
@@ -709,7 +717,7 @@ Tells(x) == LET y == Settled(x) IN Interrupted(x) /\ y.cont = 0 /\ ~FirstIsServe
 Restarted(x) ==
     LET y == Resumed(Settled(x), Interrupted(x), ResumeOf(restarts + 1)) IN
     ClearThr(ClearLerr(ClearAgents([y EXCEPT !.mark = FALSE, !.phase = "none", !.stage = "none", !.gathered = FALSE,
-              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.sh = FALSE, !.nocred = FALSE, !.down = FALSE,
+              !.finished = FALSE, !.failed = 0, !.blocked = FALSE, !.sh = FALSE, !.ch = FALSE, !.nocred = FALSE, !.down = FALSE,
               !.procs = 0, !.drv = "",
               !.told = Default, !.retiring = FALSE, !.crashed = FALSE, !.ddir = "", !.dlim = FALSE, !.refusing = FALSE,
               !.errored = FALSE, !.owe = FALSE, !.owework = FALSE, !.rec = 0, !.stale = FALSE, !.hidden = FALSE,
@@ -803,7 +811,7 @@ SignIn ==
     /\ switches < MaxSwitches
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
-    /\ s' = Advance([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.failed = 0, !.signin = TRUE])
+    /\ s' = Advance([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.ch = FALSE, !.failed = 0, !.signin = TRUE])
 
 \* What the AI is doing, as the window's state cursor shows it (Supervisor::activity; sync/sessions.h Activity):
 \* "down" while starting is held back; else "busy" while a turn is open or about to begin (a prompt waits with the
@@ -843,7 +851,7 @@ AdminStartWith(Ok(_)) ==
     /\ switches < MaxSwitches
     /\ switches' = switches + 1
     /\ UNCHANGED <<sent, restarts>>
-    /\ s' = Advance(ClearThr(ClearLerr([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.failed = 0, !.crashed = FALSE,
+    /\ s' = Advance(ClearThr(ClearLerr([Fresh EXCEPT !.blocked = FALSE, !.sh = FALSE, !.ch = FALSE, !.failed = 0, !.crashed = FALSE,
                                                      !.errored = FALSE, !.adm = TRUE])))
 AdminStart == AdminStartWith(AdminMends)
 
@@ -880,13 +888,16 @@ EndsWhatRuns(x) ==
 \* p: the person asked (/restart in the AI's tab), or not (`nexus-server restart-ai`, an admin AI's or a shell's). Only
 \* the person's own restart lifts a hold for a sign-in (sh) and a missing credential with it: "nothing but the person
 \* brings a sign-in card" (rough edge re-8ef092a8; AdminNeverPastSignIn). Another's keeps that hold, so the start it
-\* owes is dropped as a failed start (DropOwed) unless the hold is gone by then. rp is the ghost of p.
+\* owes is dropped as a failed start (DropOwed) unless the hold is gone by then. rp is the ghost of p. The credits'
+\* hold (ch) is kept, and with it the hold and a turn's error (Supervisor::restart: nothing goes to the account before
+\* its reset); the start owed is given past it alone (PastCredits), never past a sign-in's kept with it.
 RelaunchedBy(p, x) ==
     LET keep == ~p /\ x.sh
+        z == ClearThr([x EXCEPT !.rq = TRUE, !.rp = p, !.rl = TRUE, !.blocked = keep \/ x.ch, !.failed = 0,
+                                !.crashed = FALSE, !.errored = x.ch /\ x.errored, !.sh = keep,
+                                !.nocred = keep /\ x.nocred])
         y == IF CanStart(x)
-             THEN ClearThr(ClearLerr([x EXCEPT !.rq = TRUE, !.rp = p, !.rl = TRUE, !.blocked = keep, !.failed = 0,
-                                               !.crashed = FALSE, !.errored = FALSE, !.sh = keep,
-                                               !.nocred = keep /\ x.nocred]))
+             THEN IF x.ch THEN z ELSE ClearLerr(z)
              ELSE [x EXCEPT !.rq = TRUE, !.rp = p, !.rf = TRUE, !.rl = FALSE]   \* and a start owed before goes with it
     IN EndsWhatRuns(y)
 Relaunched(x) == RelaunchedBy(TRUE, x)
@@ -918,6 +929,29 @@ PersonRestartVia(B(_), R(_, _), p) ==
 PersonRestartWith(R(_, _), p) == PersonRestartVia(BlankStop, R, p)
 PersonRestartBy(p) == PersonRestartWith(RelaunchedBy, p)
 PersonRestart == \E p \in BOOLEAN : PersonRestartBy(p)
+
+\* The credits' hold (ch; Supervisor::rotationExhausted, Config::outAtStart): the account is out of credits with a
+\* reset ahead, so starting is held and nothing goes to it before the reset; the person's prompt, a sign-in, an admin's
+\* start or a server's restart lifts it, as each lifts any hold, and the credits coming back (CreditsBack;
+\* Supervisor::creditsAvailable) lift it, but never a hold for a sign-in (sh) or a missing login (nocred) held with it.
+\* A hold for a sign-in that comes after it replaces it (NoCredential, the credential's "none"). The person's restart
+\* keeps it and gives its owed start past it alone (RelaunchedBy, PastCredits). CreditsHolds says whether an instance
+\* takes it: FALSE here, so that the instances before it keep their state spaces, and the code's trace, whose walk has
+\* no wall clock and so no reset ahead, binds ch FALSE at every step; MCSupervisorRestartAICredits.cfg and the witness
+\* WSupRestartPastSignIn.cfg turn it on. Going out counts as a change (switches).
+CreditsHolds == FALSE
+CreditsOut ==
+    /\ CreditsHolds
+    /\ ~s.ch
+    /\ switches < MaxSwitches
+    /\ switches' = switches + 1
+    /\ UNCHANGED <<sent, restarts>>
+    /\ s' = Advance([Fresh EXCEPT !.blocked = TRUE, !.ch = TRUE])
+CreditsBack ==
+    /\ CreditsHolds
+    /\ s.ch
+    /\ UNCHANGED <<sent, restarts, switches>>
+    /\ s' = Advance([Fresh EXCEPT !.ch = FALSE, !.blocked = s.sh \/ s.nocred])
 
 \* The session's limit changed (lim: its AI is limited to its directory, from the files; Supervisor::setLimited).
 \* Tightened while a turn runs on a driver started without the limit (dlim, the ghost of `--limit cwd`), that turn is
@@ -1094,6 +1128,8 @@ NextAI(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _), Rf, Ab) ==
     \/ SetHold
     \/ AdminStart
     \/ PersonRestart
+    \/ CreditsOut
+    \/ CreditsBack
 
 \* Every step but the change of limit, for the limit's witnesses to give their own.
 NextCore(P, Q, St, M(_), Ex, T, R, Se(_), Ac(_), Pl(_, _)) ==
@@ -1192,6 +1228,7 @@ TypeOK ==
     /\ s.rl \in BOOLEAN /\ s.rq \in BOOLEAN /\ s.re \in BOOLEAN /\ s.rf \in BOOLEAN /\ s.rs \in BOOLEAN /\ s.rp \in BOOLEAN
     /\ s.rs => s.procs = 1
     /\ s.re => s.procs = 1
+    /\ s.ch \in BOOLEAN /\ (s.ch => s.blocked)
 
 \* Starting is held for a sign-in only while it is held (sh: Supervisor::signInHeld).
 SignInHeldIsHeld == s.sh => s.blocked
@@ -1330,9 +1367,10 @@ TextKept ==
 \* No prompt is written to a driver that said it has no credential: it exits next.
 NoSendWithoutCredential == [][Len(s'.written) > Len(s.written) => ~s.nocred]_vars
 
-\* A driver is started only when not held back, and with --resume the last session id (a start with no driver
+\* A driver is started only when not held back (but by the credits' hold alone, for the start a restart owes:
+\* PastCredits), and with --resume the last session id (a start with no driver
 \* configured names no program, and resumes nothing).
-StartsSound == [][s'.procs > s.procs => ~s'.blocked /\ s'.resumed = IF s'.unconf THEN "" ELSE s'.session]_vars
+StartsSound == [][s'.procs > s.procs => (~s'.blocked \/ PastCredits(s')) /\ s'.resumed = IF s'.unconf THEN "" ELSE s'.session]_vars
 
 \* A driver starts on the session's setting as it is then (--model and --effort), so that one started again (a
 \* handover, a resume) is told no model after its start: the harness shows a change after its start in the conversation
