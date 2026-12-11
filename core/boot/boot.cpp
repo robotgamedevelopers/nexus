@@ -165,15 +165,6 @@ Status install(const std::string& root, const std::string& executable, std::stri
         if (!(s = durable_make_directory(root + "/cores")).ok() || !(s = durable_make_directory(build(root, id))).ok()) return s;
         if (!(s = durable_replace(exe_path, bytes.data(), bytes.size(), true)).ok()) return s;
     }
-    bool is_good = false;
-    Status ps;
-    if (probe_good(root, id, is_good).ok() && !is_good && probe_or(mark(root, id, "tried"), ps)) {
-        // core.md L10: do not clear `tried` while a launcher holds boot.lock (mid-first-start).
-        Lock boot_probe;
-        if (Lock::try_acquire(root + "/boot.lock", boot_probe).ok()) {
-            (void)remove_file(mark(root, id, "tried"));
-        }
-    }
     Reporter report{observer};
     if (report(Step::place, id)) return stopped(Step::place);
     if (!(s = write_text(root + "/current", id + "\n")).ok()) return s;
@@ -299,6 +290,11 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             if (js.code != Code::busy) break;
             clock.sleep_ms(1);
         }
+        if (js.code == Code::busy) {
+            std::fprintf(stderr, "nexus core boot: judge.lock busy for %s; booting good fallback without writing refused\n", current.c_str());
+            if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
+            return start_fallback("judge.lock busy for current " + current);
+        }
         if (!js.ok()) return js;
         bool current_good_now = false;
         if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
@@ -364,6 +360,11 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
             if (js.code != Code::busy) break;
             clock.sleep_ms(1);
+        }
+        if (js.code == Code::busy) {
+            std::fprintf(stderr, "nexus core boot: judge.lock busy for %s; booting good fallback without writing refused\n", current.c_str());
+            if (report(Step::judge, current, "spawn")) return stopped(Step::judge);
+            return start_fallback("judge.lock busy for current " + current + " (" + why + ")");
         }
         if (!js.ok()) return js;
         bool current_good_now = false;
