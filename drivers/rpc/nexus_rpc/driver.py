@@ -1404,10 +1404,11 @@ class Turn:
                 if self.harness == "codex":
                     grant_kwargs["base"] = codex_socket_root()
                 if getattr(self, "git_host", None):
-                    # The AI's home on a second git host of the server's closed list (--git-host, the launcher's):
-                    # the grant takes over that host's URLs too, on the AI's own alias for it.
-                    from .git_grant import parse_route
-                    grant_kwargs["route"] = parse_route(self.git_host)
+                    # Routes to second git hosts of the server's closed list (--git-host, the launcher's, once each:
+                    # the home's and any extra routes): the grant takes over those hosts' URLs too, on the AI's own
+                    # alias for each, and reaches only the repositories the routes name.
+                    from .git_grant import parse_routes
+                    grant_kwargs["route"] = parse_routes(self.git_host)
                 grant = await resources.enter_async_context(
                     GitGrant(getattr(self, "git_alias", None) or "github.com", **grant_kwargs))
                 if self.harness == "codex":
@@ -2245,8 +2246,10 @@ def main():
     parser.add_argument("--no-sandbox", action="store_true")
     parser.add_argument("--bus-sender")
     parser.add_argument("--git-alias", help="The AI's own GitHub ssh alias; the person's github.com login without it")
-    parser.add_argument("--git-host", help="The AI's home on a second git host of the server's closed list, as the "
-                        "launcher read it: a JSON object of host, user, port, host_key, alias and repository")
+    parser.add_argument("--git-host", action="append", default=[],
+                        help="A route to a second git host of the server's closed list, as the launcher read it: a "
+                        "JSON object of host, user, port, host_key, alias and repository (the AI's home) or "
+                        "repositories (an extra route's list); given once per route")
     # The AI's own memory directory (src/server/home.h addMemoryDir; memory.py): its shell writes it.
     parser.add_argument("--memory-dir")
     parser.add_argument("--resume")
@@ -2283,8 +2286,8 @@ def main():
             from .git_grant import parse_alias
             parse_alias(args.git_alias)
         if args.git_host:
-            from .git_grant import parse_route
-            parse_route(args.git_host)
+            from .git_grant import parse_routes
+            parse_routes(args.git_host)
         if args.keep_out and not args.limit:
             raise ValueError("Additional kept-out directories require a workspace limit.")
         if args.memory_dir and args.no_memory:

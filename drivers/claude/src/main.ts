@@ -35,7 +35,7 @@ import { hardenedGitEnv, kDriverDir, rootHooks, wallOptions, spawnWithToken } fr
 import { sendName } from './bus-sender.js';
 import { busListener } from './bus-listener.js';
 import { workRoutes } from './work-routes.js';
-import { gitGrant, gitHostGrant, gitRoute } from './git-grant.js';
+import { gitExtraGrant, gitGrant, gitHostGrant, gitRoutes } from './git-grant.js';
 import { Egress } from './egress.js';
 import { runCheck } from './check.js';
 import { withMemory } from './memory.js';
@@ -89,6 +89,8 @@ if (!('noSandbox' in startupArgs && startupArgs.noSandbox)) {
 }
 
 let grant: ReturnType<typeof gitGrant> | undefined;
+// The extra routes' grant (--git-host with repositories), beside the home's: its own two sockets.
+let extraGrant: ReturnType<typeof gitExtraGrant> | undefined;
 const configuredRoutes = env['NEXUS_WORK_ROUTES'];
 delete env['NEXUS_WORK_ROUTES'];
 let work: ReturnType<typeof workRoutes> | undefined;
@@ -104,17 +106,19 @@ function aiTmp(): string {
     return ownTmp;
 }
 function startHarness(start: HarnessStart, account: Account): Harness {
-    if (start.gitHost) grant ??= gitHostGrant(gitRoute(start.gitHost), env);
+    const routes = gitRoutes(start.gitHosts ?? []);
+    if (routes.home) grant ??= gitHostGrant(routes.home, env);
     if (start.gitRemote) grant ??= gitGrant(start.gitRemote, env);
+    if (routes.extras.length > 0) extraGrant ??= gitExtraGrant(routes, grant?.env ?? env);
     // Claude's own temporary directory, made private before the wall names it (env.ts claudeTmpOf).
     if (!start.noSandbox) makeClaudeTmp(claudeTmpOf(env['TMPDIR'] ?? tmpdir()));
     const wall = start.noSandbox ? undefined : wallOptions(account, process.env['HOME'] ?? '', start.cwd, (data) => process.stderr.write(data),
         egressPort, env, {hook: true}, start.limited, start.keepsOut, start.writeDirs, start.readDirs, start.memoryDir, start.claudePath);
-    if (grant && wall?.sandbox.network) {
-        Object.assign(wall.sandbox.network, {allowUnixSockets: grant.sockets});
+    if ((grant || extraGrant) && wall?.sandbox.network) {
+        Object.assign(wall.sandbox.network, {allowUnixSockets: [...(grant?.sockets ?? []), ...(extraGrant?.sockets ?? [])]});
         wall.sandbox.filesystem?.allowRead?.push(join(kDriverDir, 'bin/git-remote-nexusgit'));
     }
-    let childEnv = {...(grant?.env ?? env)};
+    let childEnv = {...(extraGrant?.env ?? grant?.env ?? env)};
     if (configuredRoutes && start.limited && wall?.sandbox.network) {
         work ??= workRoutes(configuredRoutes, childEnv, start.busSender, kDriverDir);
         childEnv = {...work.env};

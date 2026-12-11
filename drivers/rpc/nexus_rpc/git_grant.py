@@ -13,12 +13,14 @@ GitGrant._helper), which no turn removes, and the helper takes the turn's socket
 (in a remote, a script) works in every later turn, also one from a turn that served from a fresh directory (Johnny,
 2026-12-02: "The first fetch died with 'No such file or directory' on git-connect").
 
-A second git host (docs/policy.md, "Git hosts"). The launcher may give the driver one route (--git-host, GitRoute): a
-host of the server's closed list, with its address, user, port and the name its key is pinned under, and the AI's own
-ssh alias for it. The grant then also takes over that host's ssh URLs. The AI's git names the host with the
-repository ("@<host>/<owner>/<repo>", written by the insteadOf rewrite, never by the helper); the driver matches it
-against the one route it was given and refuses any other, so what the walled side says can only pick a host the server
-already chose. Without a route nothing here changes: github.com alone, argv for argv and setting for setting."""
+A second git host (docs/policy.md, "Git hosts"). The launcher may give the driver routes (--git-host, GitRoute, once
+each): a host of the server's closed list, with its address, user, port and the name its key is pinned under, and the
+AI's own ssh alias for it; the home's route reaches its one `repository`, an extra route the `repositories` it lists
+("owner/name", or "owner/*": every repository of that owner and no other). The grant then also takes over those
+hosts' ssh URLs. The AI's git names the host with the repository ("@<host>/<owner>/<repo>", written by the insteadOf
+rewrite, never by the helper); the driver matches it against the routes it was given and refuses any other host and
+any repository no route there lists, so what the walled side says can only pick among what the server already chose.
+Without a route nothing here changes: github.com alone, argv for argv and setting for setting."""
 import asyncio
 import fcntl
 import json
@@ -70,23 +72,68 @@ def parse_repository(name):
 GIT_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
 GIT_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 ROUTE_FIELDS = ("alias", "host", "host_key", "port", "repository", "user")
+# An extra route (the launcher's git_extra_routes): the same, with the list of repositories in place of the home's one.
+EXTRA_ROUTE_FIELDS = ("alias", "host", "host_key", "port", "repositories", "user")
+REPOS_MAX = 256
+OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def is_repo_pattern(text):
+    """One entry of an extra route's list, as the launcher reads it (policy/nexus_policy.py is_git_repo_pattern):
+    "owner/name" or "owner/*"; no "..", no "%", one "/", no ".git" at the end."""
+    if not isinstance(text, str) or len(text) > 512:
+        return False
+    owner, slash, name = text.partition("/")
+    if slash != "/" or not OWNER.fullmatch(owner):
+        return False
+    return name == "*" or (bool(NAME.fullmatch(name)) and name != "." and ".." not in name and not name.endswith(".git"))
+
+
+def repo_matches(pattern, repository):
+    """Whether a list's entry takes `repository` (owner/name, from parse_repository): the same text, or for "owner/*"
+    the same owner; compared exactly, case and all (nexus_policy git_repo_matches)."""
+    owner, _, name = pattern.partition("/")
+    if name == "*":
+        return repository.count("/") == 1 and repository.partition("/")[0] == owner
+    return repository == pattern
 
 
 class GitRoute:
     """A second git host for this AI, as the launcher read it from the server's closed list (policy/nexus_policy.py
-    git_route): `host` (what ssh connects to), `user`, `port`, `host_key` (the name its key is pinned under in
-    known_hosts), `alias` (the AI's own ssh alias for the host: its key and no other) and `repository` (its home
-    there). Never github.com, whose grant is the driver's own."""
+    git_route and git_extra_routes): `host` (what ssh connects to), `user`, `port`, `host_key` (the name its key is
+    pinned under in known_hosts), `alias` (the AI's own ssh alias for the host: its key and no other), and either
+    `repository` (its home there; `repositories` None) or `repositories` (an extra route's list of "owner/name" and
+    "owner/*"; `repository` None). Never github.com, whose grant is the driver's own."""
 
-    def __init__(self, host, user, port, host_key, alias, repository):
+    def __init__(self, host, user, port, host_key, alias, repository=None, repositories=None):
         for name in (host, host_key, alias):
             if not isinstance(name, str) or not GIT_HOST.fullmatch(name) or ".." in name:
                 raise ValueError("Invalid git host route.")
         if (host == "github.com" or not isinstance(user, str) or not GIT_USER.fullmatch(user)
-                or type(port) is not int or not 1 <= port <= 65535 or not isinstance(repository, str)):
+                or type(port) is not int or not 1 <= port <= 65535 or (repository is None) == (repositories is None)):
             raise ValueError("Invalid git host route.")
         self.host, self.user, self.port, self.host_key, self.alias = host, user, port, host_key, alias
-        self.repository = parse_repository(repository)
+        self.repository = self.repositories = None
+        if repository is not None:
+            if not isinstance(repository, str):
+                raise ValueError("Invalid git host route.")
+            self.repository = parse_repository(repository)
+        else:
+            if (not isinstance(repositories, list) or not 1 <= len(repositories) <= REPOS_MAX
+                    or not all(is_repo_pattern(each) for each in repositories)
+                    or len(set(repositories)) != len(repositories)):
+                raise ValueError("Invalid git host route.")
+            self.repositories = tuple(repositories)
+
+    def takes(self, repository):
+        """Whether this route reaches `repository` (owner/name): the home's one, or one its list takes."""
+        if self.repository is not None:
+            return repository == self.repository
+        return any(repo_matches(pattern, repository) for pattern in self.repositories)
+
+    def connection(self):
+        return (self.host, self.user, self.port, self.host_key, self.alias)
 
     def urls(self):
         """Every way git spells an ssh URL on this host, each taken over by the grant: one left out sends git to ssh
@@ -97,30 +144,59 @@ class GitRoute:
 
 
 def parse_route(text):
-    """The launcher's --git-host value, a JSON object of exactly ROUTE_FIELDS, as a GitRoute; or ValueError."""
+    """The launcher's --git-host value, a JSON object of exactly ROUTE_FIELDS (the home's route) or EXTRA_ROUTE_FIELDS
+    (an extra route), as a GitRoute; or ValueError."""
     try:
         fields = json.loads(text)
     except (TypeError, ValueError):
         raise ValueError("Invalid git host route.") from None
-    if not isinstance(fields, dict) or sorted(fields) != list(ROUTE_FIELDS):
+    if not isinstance(fields, dict) or sorted(fields) not in (list(ROUTE_FIELDS), list(EXTRA_ROUTE_FIELDS)):
         raise ValueError("Invalid git host route.")
     return GitRoute(**fields)
 
 
+def parse_routes(texts):
+    """Every --git-host the launcher gave, as a tuple of GitRoutes; or ValueError. At most one is the home's, and the
+    routes to one host agree on how it is reached (its address, user, port, pinned key name and the AI's alias), as
+    the launcher reads them from one entry of the list: two that differ are refused whole, never one chosen."""
+    routes = tuple(parse_route(text) for text in (texts or ()))
+    if sum(route.repository is not None for route in routes) > 1:
+        raise ValueError("Invalid git host route.")
+    by_host = {}
+    for route in routes:
+        if by_host.setdefault(route.host, route.connection()) != route.connection():
+            raise ValueError("Invalid git host route.")
+    return routes
+
+
+def _routes(route):
+    """A GitRoute, a sequence of them, or None, as a tuple."""
+    if route is None:
+        return ()
+    return (route,) if isinstance(route, GitRoute) else tuple(route)
+
+
 def split_request(line, route=None):
     """What the AI's git asked for, as (route or None, "owner/repo"): a bare repository is github.com's; "@<host>/..."
-    names a second git host, which must be the one route this driver was given, and on it the route's one repository,
-    the AI's home: the alias's key may read others there, and the grant reaches none of them (Johnny, 2026-12-10, on
-    #1338), as the Claude driver's grant reaches the home alone (drivers/claude/src/git-grant.ts gitRouteSshArgs).
-    Anything else is a ValueError: the walled side picks among what the server chose, and never adds to it."""
+    names a second git host, which must be the host of a route this driver was given (`route`: a GitRoute, a sequence
+    of them, or None), and on it a repository one of those routes takes: the home's one, or one an extra route lists.
+    The alias's key may read others there, and the grant reaches none of them (Johnny, 2026-12-10, on #1338), as the
+    Claude driver's grant does (drivers/claude/src/git-grant.ts gitRouteRequest). Anything else is a ValueError: the
+    walled side picks among what the server chose, and never adds to it."""
     if not line.startswith("@"):
         return None, parse_repository(line)
+    routes = _routes(route)
     host, slash, repository = line[1:].partition("/")
-    if route is None or slash != "/" or host != route.host:
+    there = [each for each in routes if each.host == host]
+    if slash != "/" or not there:
         raise ValueError("Unknown git host.")
-    if parse_repository(repository) != route.repository:
+    repository = parse_repository(repository)
+    for each in there:
+        if each.takes(repository):
+            return each, repository
+    if all(each.repository is not None for each in there):
         raise ValueError("Not this AI's home on that git host.")
-    return route, route.repository
+    raise ValueError("Not a repository this AI's routes reach on that git host.")
 
 
 def git_error(why):
@@ -151,12 +227,15 @@ def git_env(directory, helper=None, route=None):
     """The environment the AI's commands get: every GitHub URL taken over by the grant's sockets in `directory`,
     through the copy of git-connect in `helper` (the login's own, GitGrant._helper; else the grant directory's). The
     helper reaches the sockets NEXUS_GIT_GRANT names, so a URL kept from an earlier turn reaches this turn's. With
-    `route`, that host's ssh URLs too, each rewritten to name the host before the repository (split_request)."""
+    `route` (a GitRoute or a sequence of them), their hosts' ssh URLs too, each rewritten to name the host before the
+    repository (split_request)."""
     helper = helper or directory
     base = f"ext::/bin/sh {helper}/git-connect {directory} %S "
     pairs = [("protocol.ext.allow", "user")] + [(f"url.{base}.insteadOf", url) for url in GITHUB_URLS]
-    if route is not None:
-        pairs += [(f"url.{base}@{route.host}/.insteadOf", url) for url in route.urls()]
+    for each in _routes(route):
+        for pair in ((f"url.{base}@{each.host}/.insteadOf", url) for url in each.urls()):
+            if pair not in pairs:   # two routes to one host (the home's and an extra) rewrite its URLs once
+                pairs.append(pair)
     env = {"GIT_CONFIG_COUNT": str(len(pairs)), "NEXUS_GIT_GRANT": str(directory)}
     for i, (key, value) in enumerate(pairs):
         env[f"GIT_CONFIG_KEY_{i}"] = key
@@ -329,7 +408,7 @@ class GitGrant:
 
     def __init__(self, alias="github.com", *, ai="", spawn=None, base=SOCKET_ROOT, route=None):
         self.alias = parse_alias(alias)
-        self.route = route      # a second git host (GitRoute), or None: github.com alone
+        self.route = _routes(route)     # the routes to second git hosts (GitRoute each), or none: github.com alone
         self.ai = ai
         self._spawn = spawn or self._ssh
         self._base = base

@@ -4,16 +4,18 @@ github.com is always on it, as it was when it was the only one: user git, port 2
 cannot be redefined. Every other host is one the person names in the server profile's config.json:
 
   "git_hosts": {"git.example.net": {"user": "git", "port": 22, "host_key": "git.example.net",
-                                    "aliases": {"<ai>": "<that AI's own ssh alias for this host>"}}}
+                                    "aliases": {"<ai>": "<that AI's own ssh alias for this host>"},
+                                    "repos": {"<ai>": ["<owner>/<name>", "<owner>/*"]}}}
 
 `user` is the login git's ssh uses there, `port` its ssh port, `host_key` the name its key is pinned under in the
 known_hosts file (never learned at a call: StrictHostKeyChecking is yes). `aliases` is for the drivers' grant
 (policy/nexus_policy.py git_route), which runs ssh on the server login's ssh setup: the alias whose key is that AI's
-own; no two AIs of a host share one. A host that is not on the list is refused, whoever asks and whatever asks for it:
-nothing the walled side says adds one.
+own; no two AIs of a host share one. `repos` is for the drivers' grant too: the repositories beyond its home an AI's
+extra route there reaches (policy/nexus_policy.py git_extra_routes), each "owner/name" or "owner/*". A host that is
+not on the list is refused, whoever asks and whatever asks for it: nothing the walled side says adds one.
 
-The list is read strictly: an unknown field, a malformed name or port, github.com named, or an alias given to two AIs
-refuses every call to a configured host, naming the place; github.com still answers as it always did.
+The list is read strictly: an unknown field, a malformed name, port or repos entry, github.com named, or an alias given
+to two AIs refuses every call to a configured host, naming the place; github.com still answers as it always did.
 
 No time, no files, no network: pure functions of the configuration and the remote's text.
 """
@@ -43,6 +45,24 @@ def _is_user(s):
 def _is_ai(s):
     return type(s) == "string" and len(s) >= 1 and len(s) <= 64 and s[0] in ALNUM and _only(s, ALNUM + "._-")
 
+# The most repositories one AI's extra route on one host lists (nexus_policy GIT_REPOS_MAX).
+REPOS_MAX = 256
+
+def is_repo_pattern(s):
+    # One entry of an extra route's list: "owner/name" or "owner/*" (nexus_policy is_git_repo_pattern): the owner and
+    # name as a remote spells them, no "..", no "%", one "/", no ".git" at the end; case kept, matched exactly.
+    if type(s) != "string" or len(s) > 512:
+        return False
+    parts = s.split("/")
+    if len(parts) != 2:
+        return False
+    owner, name = parts[0], parts[1]
+    if not owner or owner[0] not in ALNUM or not _only(owner, ALNUM + "_-"):
+        return False
+    if name == "*":
+        return True
+    return bool(name) and _only(name, ALNUM + "._-") and name != "." and ".." not in name and not name.endswith(".git")
+
 def github_target():
     return {"host": GITHUB, "address": GITHUB, "user": "git", "port": 22, "host_key": GITHUB}
 
@@ -63,8 +83,8 @@ def git_hosts(config):
         if type(entry) != "dict":
             return None, place + " must be an object of user, port, host_key and aliases"
         for key in entry:
-            if key not in ("user", "port", "host_key", "aliases"):
-                return None, place + ": unknown field " + repr(key) + " (it may hold user, port, host_key, aliases)"
+            if key not in ("user", "port", "host_key", "aliases", "repos"):
+                return None, place + ": unknown field " + repr(key) + " (it may hold user, port, host_key, aliases, repos)"
         if not _is_user(entry.get("user")):
             return None, place + ".user must be the login git's ssh uses there (as \"git\")"
         port = entry.get("port")
@@ -84,8 +104,27 @@ def git_hosts(config):
                 return None, (place + ".aliases gives " + repr(alias) + " to " + owner[alias] + " and " + ai +
                               ": an AI's identity for a git host is its own, never shared")
             owner[alias] = ai
+        repos = entry.get("repos", {})
+        if type(repos) != "dict":
+            return None, place + ".repos must be an object of AI name: a list of \"owner/name\" or \"owner/*\""
+        for ai in repos:
+            patterns = repos[ai]
+            if not _is_ai(ai):
+                return None, place + ".repos: " + repr(ai) + " is not an AI's name"
+            if type(patterns) != "list" or len(patterns) < 1 or len(patterns) > REPOS_MAX:
+                return None, (place + ".repos." + ai + " must be a list of 1 to " + str(REPOS_MAX) +
+                              " repositories, each \"owner/name\" or \"owner/*\"")
+            seen = {}
+            for pattern in patterns:
+                if not is_repo_pattern(pattern):
+                    return None, (place + ".repos." + ai + ": " + repr(pattern) + " is not \"owner/name\" or " +
+                                  "\"owner/*\" (letters, digits, '.', '_' and '-'; no '..', no .git at the end)")
+                if pattern in seen:
+                    return None, place + ".repos." + ai + " names one repository twice"
+                seen[pattern] = True
         out[host] = {"host": host, "address": host, "user": entry["user"], "port": port,
-                     "host_key": entry["host_key"], "aliases": dict(aliases)}
+                     "host_key": entry["host_key"], "aliases": dict(aliases),
+                     "repos": {ai: list(repos[ai]) for ai in repos}}
     return out, None
 
 def git_target(config, host):

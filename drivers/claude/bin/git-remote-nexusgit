@@ -1,8 +1,18 @@
 #!/bin/sh
-# Git's remote-helper handshake, followed by an opaque Git pack protocol stream.
+# Git's remote-helper handshake, followed by an opaque Git pack protocol stream. An extra route's address,
+# "@<host>/<owner>/<name>" (git-grant.ts gitExtraRewrites), is sent first on its own line: the driver decides it
+# (gitRouteRequest) before any ssh, and this script decides nothing.
+asked=
 case "$2" in
     home) directory=$NEXUS_GIT_SOCKET_DIR ;;
     project) directory=$NEXUS_PROJECT_GIT_SOCKET_DIR ;;
+    @*)
+        directory=$NEXUS_EXTRA_GIT_SOCKET_DIR
+        asked=$2
+        case "$asked" in
+            *'
+'*) exit 1 ;;
+        esac ;;
     *) exit 1 ;;
 esac
 [ -n "$directory" ] || exit 1
@@ -11,6 +21,10 @@ while IFS= read -r request; do
         capabilities) printf 'connect\n\n' ;;
         'connect git-upload-pack'|'connect git-receive-pack')
             printf '\n'
+            if [ -n "$asked" ]; then
+                { printf '%s\n' "$asked"; exec cat; } | /usr/bin/nc -U "$directory/${request#connect }"
+                exit $?
+            fi
             exec /usr/bin/nc -U "$directory/${request#connect }" ;;
         '') exit 0 ;;
         *) exit 1 ;;
