@@ -14,6 +14,7 @@
 #include "pr/process_select.h"
 #include "pr/text_select.h"
 #endif
+#include "prax_compat.h"
 
 #include "foreground.h"
 #include "command.h"
@@ -56,7 +57,7 @@ PraxTerminals::~PraxTerminals() {
     thread_.join();
     // Shells started after the frame thread last took them: no tab waits for them.
     for (const Started& s : started_) {
-        prTerminalDestroy(s.terminal);
+        praxTerminalDestroy(s.terminal);
     }
     prProcessLauncherDestroy(launcher_);
 }
@@ -104,7 +105,7 @@ void PraxTerminals::run() {
         const bool ending = ending_;
         lock.unlock();
         for (PrTerminal* terminal : ends) {
-            prTerminalDestroy(terminal);
+            praxTerminalDestroy(terminal);
         }
         for (const Start& s : starts) {
             Started done = ending ? Started{s.id, nullptr, s.scale, s.dir, {}} : start(s);
@@ -214,7 +215,7 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
     desc.directory = launch.directory.empty() ? prRawStringView(&home) : view(launch.directory);
     desc.scrollback = kPrTerminalScrollbackDefault;
     desc.notificationTag = ++notificationTag_;
-    done.terminal = prTerminalCreate(&desc);
+    done.terminal = praxTerminalCreate(&desc);
     if (done.terminal) {
         // Prax launches the PTY on its first measured frame. Give it the real tab size
         // here on the worker, then transfer the terminal to the visible kit.
@@ -233,14 +234,14 @@ PraxTerminals::Started PraxTerminals::start(const Start& s) {
             auto& f = *static_cast<LaunchFrame*>(data);
             const auto root = prKitBox(f.kit, kPrLayoutNodeNone, {}, {.place = {
                 .width = prKitPercent(100), .height = prKitPercent(100)}});
-            prTerminalFrame(f.terminal, f.kit, root, PrTerminalBackground_Parent);
+            praxTerminalFrame(f.terminal, f.kit, root, PrTerminalBackground_Parent);
         }, &frame);
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         if (!prTerminalLaunched(done.terminal)) {
-            prTerminalDestroy(done.terminal);
+            praxTerminalDestroy(done.terminal);
             done.terminal = nullptr;
             done.problem = "Could not measure the terminal to start its shell. Close the tab and open it again.";
         }
@@ -569,7 +570,7 @@ void PraxTerminals::show(std::size_t id, PrLayoutNode parent) {
     applyBackground(terminal);
     PrLayoutTree* tree = kit_->tree;
     const PrLayoutStyleIndex before = prLayoutTreeFrameStyle(tree, parent);
-    prTerminalFrame(terminal, kit_, parent, PrTerminalBackground_Parent);
+    praxTerminalFrame(terminal, kit_, parent, PrTerminalBackground_Parent);
     // A frame in which Prax reset the colour drew with the theme's opaque one: the window keeps its own background
     // this frame, and the next frame draws with the window's colour.
     if (applyBackground(terminal)) {
