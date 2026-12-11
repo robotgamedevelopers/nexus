@@ -28,16 +28,20 @@ function(game_fleet_tlc name module cfg expect)
 endfunction()
 
 game_fleet_tlc(game_fleet_tlc GameFleet GameFleet.cfg pass)
-game_fleet_tlc(game_fleet_tlc_unauthwrite GameFleet witnesses/WGameFleetUnauthWrite.cfg invariant PROPERTY AuthWriteOnly)
-game_fleet_tlc(game_fleet_tlc_unhistoredmutation GameFleet witnesses/WGameFleetUnhistoredMutation.cfg invariant PROPERTY HistoryExact)
-game_fleet_tlc(game_fleet_tlc_duplicaterunid GameFleet witnesses/WGameFleetDuplicateRunId.cfg invariant PROPERTY IdempotentRunId)
-game_fleet_tlc(game_fleet_tlc_unapprovedapply GameFleet witnesses/WGameFleetUnapprovedApply.cfg invariant PROPERTY ApprovedAndGuardedApply)
-game_fleet_tlc(game_fleet_tlc_overdueignored GameFleet witnesses/WGameFleetOverdueIgnored.cfg invariant PROPERTY OverdueAlerted)
-game_fleet_tlc(game_fleet_tlc_nonadminplay GameFleet witnesses/WGameFleetNonAdminPlay.cfg invariant PROPERTY AuthorizedPlayOnly)
+game_fleet_tlc(game_fleet_tlc_unauthwrite GameFleet witnesses/WGameFleetUnauthWrite.cfg invariant NODEADLOCK PROPERTY AuthWriteOnly)
+game_fleet_tlc(game_fleet_tlc_unhistoredmutation GameFleet witnesses/WGameFleetUnhistoredMutation.cfg invariant NODEADLOCK PROPERTY HistoryExact)
+game_fleet_tlc(game_fleet_tlc_duplicaterunid GameFleet witnesses/WGameFleetDuplicateRunId.cfg invariant NODEADLOCK PROPERTY IdempotentRunId)
+game_fleet_tlc(game_fleet_tlc_unapprovedapply GameFleet witnesses/WGameFleetUnapprovedApply.cfg invariant NODEADLOCK PROPERTY ApprovedAndGuardedApply)
+game_fleet_tlc(game_fleet_tlc_overdueignored GameFleet witnesses/WGameFleetOverdueIgnored.cfg invariant NODEADLOCK PROPERTY OverdueAlerted)
+game_fleet_tlc(game_fleet_tlc_nonadminplay GameFleet witnesses/WGameFleetNonAdminPlay.cfg invariant NODEADLOCK PROPERTY AuthorizedPlayOnly)
 
 foreach(seed 1 2 3)
     game_fleet_tlc(game_fleet_tlc_trace_${seed} GameFleetTrace GameFleetTrace.cfg pass
                    WALK nexus_game_fleet DATA GameFleetTraceData SEED ${seed} STEPS 300)
 endforeach()
-game_fleet_tlc(game_fleet_tlc_trace_faulty GameFleetTrace GameFleetTrace.cfg invariant PROPERTY Matches
+game_fleet_tlc(game_fleet_tlc_trace_faulty GameFleetTrace witnesses/WGameFleetTraceUnhistoredMutation.cfg invariant
+               NODEADLOCK PROPERTY HistoryExact
                WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY unhistoredmutation)
+game_fleet_tlc(game_fleet_tlc_trace_faulty_unauthwrite GameFleetTrace witnesses/WGameFleetTraceUnauthWrite.cfg invariant
+               NODEADLOCK PROPERTY AuthWriteOnly
+               WALK nexus_game_fleet DATA GameFleetTraceData SEED 1 STEPS 300 FAULTY unauthwrite)
