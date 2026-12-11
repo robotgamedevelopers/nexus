@@ -59,7 +59,8 @@ bool is_valid_utf8(std::string_view s) noexcept {
 bool is_v1_name(std::string_view name) noexcept {
     if (name.empty() || name.size() > 64) return false;
     if (name.front() == '.' || name.front() == '-') return false;
-    for (unsigned char c : name) {
+    for (char ch : name) {
+        const auto c = static_cast<unsigned char>(ch);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                         (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
         if (!ok) return false;
@@ -81,7 +82,8 @@ bool is_v1_ai_name(std::string_view name, std::string* why) {
 
 bool is_v1_provider(std::string_view provider) noexcept {
     if (provider.empty() || provider.size() > 32) return false;
-    for (unsigned char c : provider) {
+    for (char ch : provider) {
+        const auto c = static_cast<unsigned char>(ch);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
         if (!ok) return false;
     }
@@ -91,7 +93,8 @@ bool is_v1_provider(std::string_view provider) noexcept {
 bool is_v1_machine(std::string_view machine) noexcept {
     if (machine.empty() || machine.size() > 253) return false;
     if (machine.front() == '-' || machine.front() == '.') return false;
-    for (unsigned char c : machine) {
+    for (char ch : machine) {
+        const auto c = static_cast<unsigned char>(ch);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                         (c >= '0' && c <= '9') || c == '-' || c == '.';
         if (!ok) return false;
@@ -101,7 +104,8 @@ bool is_v1_machine(std::string_view machine) noexcept {
 
 bool is_v1_abs_dir(std::string_view dir) noexcept {
     if (dir.empty() || dir.size() > 4096 || dir.front() != '/') return false;
-    for (unsigned char c : dir) {
+    for (char ch : dir) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return is_valid_utf8(dir);
@@ -406,7 +410,8 @@ private:
 
 void escape_json_str(std::string& out, std::string_view s) {
     out.push_back('"');
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
@@ -478,7 +483,8 @@ void encode_json_into(std::string& out, const JsonValue& v) {
 
 bool one_line_254(std::string_view s) noexcept {
     if (s.size() > 254) return false;
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20u || c == 0x7fu) return false;
     }
     return true;

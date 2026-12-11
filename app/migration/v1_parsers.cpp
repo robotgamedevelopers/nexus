@@ -511,7 +511,8 @@ std::string hex_encode(std::string_view s) {
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(s.size() * 2);
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         out.push_back(kHex[c >> 4]);
         out.push_back(kHex[c & 0x0Fu]);
     }
@@ -1568,7 +1569,8 @@ Status parse_v1_house(std::string_view text, std::vector<V1HouseRecord>& out) {
 namespace {
 bool valid_kept_server(std::string_view s) noexcept {
     if (s.empty() || s.size() > 255) return false;
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c <= 0x20u || c == 0x7fu) return false;
     }
     return true;

@@ -228,7 +228,8 @@ Status write_durable_bytes(const std::string& path, const std::vector<std::uint8
 std::string to_unix_ai_slug(std::string_view raw) {
     std::string out;
     out.reserve(raw.size());
-    for (unsigned char c : raw) {
+    for (char ch : raw) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c >= 'A' && c <= 'Z') out.push_back(static_cast<char>(c - 'A' + 'a'));
         else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
             out.push_back(static_cast<char>(c));
@@ -718,7 +719,8 @@ Status stage_all_into_a2_store(const V1World& world,
 std::string canonical_vault_secret_name(std::string_view account, std::string_view what) {
     std::string out = "ACCT_";
     auto append_norm = [&](std::string_view s) {
-        for (unsigned char c : s) {
+        for (char ch : s) {
+            const auto c = static_cast<unsigned char>(ch);
             if (c >= 'a' && c <= 'z') out.push_back(static_cast<char>(c - 'a' + 'A'));
             else if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) out.push_back(static_cast<char>(c));
             else out.push_back('_');
