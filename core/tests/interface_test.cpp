@@ -107,6 +107,22 @@ void unit_manifest() {
 
     CHECK_REFUSED(decode_manifest(bytes.data(), bytes.size() / 2, out), platform::Code::invalid);
     CHECK_REFUSED(decode_manifest(nullptr, 0, out), platform::Code::invalid);
+
+    // core.md H9: raising core's interface minor version must remain compatible with already-installed apps.
+    const Hello app_1_0{Side::server, 1, 0, 0, schema_build(), 1, 1};
+    CHECK_OK(check_hello_reply(app_1_0, HelloReply{true, 1, 0, "ok"}, 1));
+    CHECK_OK(check_hello_reply(app_1_0, HelloReply{true, 1, 1, "ok"}, 1));
+    CHECK_OK(check_hello_reply(app_1_0, HelloReply{true, 1, 5, "ok"}, 1));
+
+    const Hello app_req_2{Side::window, 1, 2, 3, schema_build(), 1, 1};
+    CHECK_OK(check_hello_reply(app_req_2, HelloReply{true, 1, 2, "ok"}, 1));
+    CHECK_OK(check_hello_reply(app_req_2, HelloReply{true, 1, 4, "ok"}, 1));
+    // Core older than the app's min_minor is still refused even if accepted=true.
+    CHECK_REFUSED(check_hello_reply(app_req_2, HelloReply{true, 1, 1, "ok"}, 1), platform::Code::invalid);
+    // Major mismatch, zero major, or accepted=false are refused.
+    CHECK_REFUSED(check_hello_reply(app_1_0, HelloReply{true, 2, 0, "ok"}, 1), platform::Code::invalid);
+    CHECK_REFUSED(check_hello_reply(app_1_0, HelloReply{true, 0, 0, "ok"}, 1), platform::Code::invalid);
+    CHECK_REFUSED(check_hello_reply(app_1_0, HelloReply{false, 1, 1, "nope"}, 1), platform::Code::invalid);
 }
 
 void unit_codec_roundtrip() {
@@ -808,6 +824,29 @@ void func_slice1_aurora_hardening() {
         CHECK_REFUSED(core.accept_hello(c, acc), platform::Code::invalid);
         t.join();
         CHECK(!ts.ok() && !rep.accepted);
+    }
+
+    // 9e) core.md H9: upgraded core (1.2) accepts and completes handshake with installed app built for 1.0.
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Limits core_lim;
+        core_lim.major = 1;
+        core_lim.minor = 2;
+        Limits app_lim;
+        app_lim.major = 1;
+        app_lim.minor = 0;
+        Session core(Role::core, core_lim), app(Role::application, app_lim);
+        Hello installed_app{Side::server, 1, 0, 0, schema_build(), 1, 1};
+        HelloReply rep;
+        platform::Status ts;
+        std::thread t([&] { ts = app.client_handshake(a, installed_app, &rep); });
+        Hello acc;
+        CHECK_OK(core.accept_hello(c, acc));
+        t.join();
+        CHECK_OK(ts);
+        CHECK(rep.accepted && rep.major == 1 && rep.minor == 2);
+        CHECK(core.phase() == Phase::accepted && app.phase() == Phase::accepted);
     }
 }
 

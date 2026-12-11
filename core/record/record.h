@@ -73,6 +73,7 @@ struct Config {
 
 // Pure validation, state transitions, and versioned envelope + schema wire codec.
 Status validate(const CoreRecord& rec);
+Status validate_for_slot(const CoreRecord& rec, std::uint64_t slot_bytes = default_slot_bytes);
 bool is_shunned(const CoreRecord& rec, const std::string& id);
 Status set_last_good(CoreRecord& rec, const BuildInfo& build);
 Status begin_probation(CoreRecord& rec, const BuildInfo& candidate, std::int64_t started_at_ms, std::int64_t deadline_ms);

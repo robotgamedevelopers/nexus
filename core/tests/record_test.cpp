@@ -411,6 +411,24 @@ void transitions_and_refusals(const std::string& root) {
     std::vector<std::uint8_t> huge(record::max_handover_bytes + 1, 0xaa);
     CHECK_REFUSED(record::set_handover(r, huge), Code::too_long);
     CHECK_REFUSED(record::set_last_good(r, {std::string("a\0b", 3), "", 1, 0, 1, 1}), Code::invalid);
+    // core.md M3: validate() and mutators must refuse records whose aggregate encoded slot frame exceeds slot capacity
+    // even when each individual field is under max_handover_bytes (2 MiB).
+    record::CoreRecord big;
+    std::vector<std::uint8_t> chunk(std::size_t(1600) << 10, 0x55);
+    CHECK_OK(record::upsert_held(big, {"h1", "ai", "w1", 10, 11, 1, chunk}));
+    // Second 1.6 MiB held metadata would push total past default_slot_bytes (3 MiB): refused atomically.
+    CHECK_REFUSED(record::upsert_held(big, {"h2", "ai", "w2", 12, 13, 1, chunk}), Code::too_long);
+    CHECK(big.held_processes.size() == 1);
+    // Handover of 1.6 MiB on top of 1.6 MiB held metadata is also refused atomically.
+    CHECK_REFUSED(record::set_handover(big, chunk), Code::too_long);
+    CHECK(!big.has_handover);
+    // Direct construction exceeding default_slot_bytes fails validate().
+    big.held_processes.push_back({"h2", "ai", "w2", 12, 13, 1, chunk});
+    CHECK_REFUSED(record::validate(big), Code::too_long);
+    big.held_processes.pop_back();
+    // Custom smaller slot capacity enforced by validate_for_slot().
+    CHECK_OK(record::validate_for_slot(big, record::default_slot_bytes));
+    CHECK_REFUSED(record::validate_for_slot(big, 8192), Code::too_long);
 }
 
 void config_reader(const std::string& root) {

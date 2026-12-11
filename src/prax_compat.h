@@ -79,6 +79,7 @@ inline constexpr PrIconKind PrIconKind_Stop = PrStudioIconKind_Stop;
 #define NEXUS_PRAX_HAS_TERMINAL 0
 #endif
 
+
 namespace nexus {
 
 inline constexpr bool kPraxUpstream = NEXUS_PRAX_IS_UPSTREAM != 0;
@@ -90,6 +91,8 @@ inline PrStatus praxPresenterFollowWindow(PrDrawPresenter* presenter, const PrAp
 #endif
 
 #if NEXUS_PRAX_HAS_APP_WINDOW
+// prAppWindowSurface: the fork returned PrStatus and wrote `out`; upstream returns PrSurface directly
+// (surface.handle == nullptr when the window has no surface).
 inline PrStatus praxAppWindowSurface(const PrAppWindow* window, PrSurface* out) {
 #if NEXUS_PRAX_IS_UPSTREAM
     const PrSurface surface = prAppWindowSurface(window);
@@ -103,6 +106,7 @@ inline PrStatus praxAppWindowSurface(const PrAppWindow* window, PrSurface* out) 
 #endif
 
 #if NEXUS_PRAX_HAS_APP_DISPLAY
+// PrAppDisplay's headroom moved into PrAppDisplay::color (PrColorDisplay, upstream #151).
 inline float praxDisplayHeadroom(const PrAppDisplay& display) {
 #if NEXUS_PRAX_IS_UPSTREAM
     return display.color.headroom;
@@ -121,6 +125,7 @@ inline void praxDisplaySetHeadroom(PrAppDisplay& display, float headroom) {
 #endif
 
 #if NEXUS_PRAX_HAS_LAYOUT_COMPOSITOR
+// prLayoutCompositorPlay: upstream added a PrAffine2 transform parameter before `list`.
 inline PrColor16 praxLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrDrawList* list) {
 #if NEXUS_PRAX_IS_UPSTREAM
     return prLayoutCompositorPlay(compositor, embed, prAffine2Identity(), list);
@@ -131,6 +136,7 @@ inline PrColor16 praxLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64
 #endif
 
 #if NEXUS_PRAX_HAS_LAYOUT_STYLE
+// PrLayoutBackgroundBox split into PrLayoutVisualBox (origin) and PrLayoutBackgroundClip (clip) upstream (#126).
 inline void praxSetBackgroundBorderBox(PrLayoutBackgroundLayer& layer) {
 #if NEXUS_PRAX_IS_UPSTREAM
     layer.origin = PrLayoutVisualBox_BorderBox;
@@ -142,6 +148,7 @@ inline void praxSetBackgroundBorderBox(PrLayoutBackgroundLayer& layer) {
 #endif
 
 #if NEXUS_PRAX_HAS_UI
+// PrUiFrameDesc::maxRounds moved to prUiSetRoundLimit / PrUiDesc::roundLimit upstream (#131).
 inline void praxUiSetMaxRounds(PrUi* ui, PrUiFrameDesc& desc, uint32_t maxRounds) {
 #if NEXUS_PRAX_IS_UPSTREAM
     (void)desc;

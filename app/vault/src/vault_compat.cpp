@@ -322,17 +322,34 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
         }
     }
 
-    if (!mac_spec.empty() && !lastmodified.empty()) {
+    auto wipe_mac_input = [&]() {
+        if (!mac_input.empty()) {
+            wipe_memory(mac_input.data(), mac_input.size());
+            mac_input.clear();
+        }
+    };
+
+    // Refuse SOPS files with stripped mac or lastmodified fields (security.md L9: never silently bypass MAC).
+    if (mac_spec.empty() || lastmodified.empty()) {
+        wipe_mac_input();
+        entries_out.clear();
+        return Status::fail(ErrorCode::tampered_or_corrupt,
+                            "SOPS file missing required mac or lastmodified field");
+    }
+
+    {
         std::vector<std::uint8_t> ct, iv;
         std::array<std::uint8_t, 16> tag{};
         std::string type;
         if (!parse_sops_enc_field(mac_spec, ct, iv, tag, type)) {
+            wipe_mac_input();
             entries_out.clear();
             return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt SOPS mac field");
         }
         SecretBytes mac_pt;
         if (!crypto::aes256_gcm_open(data_key.data(), iv.data(), iv.size(), lastmodified.data(), lastmodified.size(),
                                      ct.data(), ct.size(), tag.data(), mac_pt)) {
+            wipe_mac_input();
             entries_out.clear();
             return Status::fail(ErrorCode::tampered_or_corrupt, "SOPS mac AES-256-GCM check failed");
         }
@@ -342,13 +359,16 @@ Status import_sops_classic(std::string_view sops_doc, std::string_view age_secre
         for (char& ch : upper_hex) {
             if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
         }
-        if (mac_pt.view_utf8() != upper_hex) {
-            wipe_memory(mac_input.data(), mac_input.size());
+        const bool mac_ok = mac_pt.size() == upper_hex.size() &&
+                            crypto::ct_equal(mac_pt.data(), upper_hex.data(), upper_hex.size());
+        wipe_memory(upper_hex.data(), upper_hex.size());
+        wipe_memory(digest.data(), digest.size());
+        wipe_mac_input();
+        if (!mac_ok) {
             entries_out.clear();
             return Status::fail(ErrorCode::tampered_or_corrupt, "SOPS MAC digest mismatch (file modified)");
         }
     }
-    if (!mac_input.empty()) wipe_memory(mac_input.data(), mac_input.size());
     return Status::success();
 }
 
