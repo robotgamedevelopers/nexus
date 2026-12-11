@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <chrono>
 #include <string>
 #include <thread>
 #include <vector>
@@ -772,9 +773,33 @@ void test_single_writer_memfs_and_dir_removed() {
     std::printf("  PASS test_single_writer_memfs_and_dir_removed\n");
 }
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_os_real_flock_and_persistence() {
     namespace fs = std::filesystem;
-    const fs::path base = fs::current_path() / "a2_os_test";
+    const fs::path base = fs::current_path() / ("a2_os_test" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     fs::remove_all(base);
     fs::create_directories(base);
 

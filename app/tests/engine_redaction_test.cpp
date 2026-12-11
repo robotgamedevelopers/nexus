@@ -10,6 +10,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -99,8 +104,32 @@ std::string run_echo_job(const vault::Redactor* redactor, const fs::path& work_d
     return out;
 }
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_all_seats_and_live_observer() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_1";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_1" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base / "work", ec);
@@ -163,7 +192,8 @@ void test_all_seats_and_live_observer() {
 }
 
 void test_corrupt_seat_marks_unusable_without_bricking_open() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_2" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
@@ -309,7 +339,8 @@ void test_stream_redactor_concurrent_snapshot_and_json_escaped_needles() {
 
 
 void test_rpc_and_mcp_exit_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_3";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_3" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
@@ -443,7 +474,8 @@ void test_rpc_and_mcp_exit_redaction() {
 
 
 void test_bus_engine_exit_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_bus";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_bus" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
@@ -523,7 +555,8 @@ void test_bus_engine_exit_redaction() {
 }
 
 void test_driver_turn_stream_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_drivers";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_drivers" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
@@ -645,7 +678,8 @@ void test_driver_turn_stream_redaction() {
 
 
 void test_driver_prompts_metadata_notices_and_cut_seal() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_1266_all";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_1266_all" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);
@@ -742,7 +776,8 @@ void test_driver_prompts_metadata_notices_and_cut_seal() {
 }
 
 void test_audit_starlark_and_forge_redaction() {
-    const fs::path base = fs::temp_directory_path() / "nexus_engine_redaction_test_2e";
+    const fs::path base = fs::temp_directory_path() / ("nexus_engine_redaction_test_2e" + unique_test_suffix());
+    ScopedDirCleanup base_guard{base};
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base, ec);

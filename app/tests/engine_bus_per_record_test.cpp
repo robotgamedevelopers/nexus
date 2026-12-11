@@ -6,6 +6,13 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <atomic>
+#include <chrono>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -184,6 +191,29 @@ void test_legacy_single_blob_atomic_migration() {
 }
 
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_unified_engine_open_migrates_writable_and_readonly_legacy_stores() {
     using namespace nexus::app;
     const std::string orig_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
@@ -230,7 +260,8 @@ void test_unified_engine_open_migrates_writable_and_readonly_legacy_stores() {
 
     // Case A: Writable legacy bus_state/primary -> UnifiedServerEngine::open() migrates & deletes legacy blob.
     {
-        const auto dir = std::filesystem::temp_directory_path() / "nexus_bus_per_rec_unified_rw";
+        const auto dir = std::filesystem::temp_directory_path() / ("nexus_bus_per_rec_unified_rw" + unique_test_suffix());
+        ScopedDirCleanup dir_guard{dir};
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir / "store", ec);
@@ -283,7 +314,8 @@ void test_unified_engine_open_migrates_writable_and_readonly_legacy_stores() {
     // Case B: read_only / retired legacy bus_state/primary -> UnifiedServerEngine::open() MUST preserve
     // original server_guid, read_only=true, retired=true, delete legacy blob, and still refuse writes!
     {
-        const auto dir = std::filesystem::temp_directory_path() / "nexus_bus_per_rec_unified_ro";
+        const auto dir = std::filesystem::temp_directory_path() / ("nexus_bus_per_rec_unified_ro" + unique_test_suffix());
+        ScopedDirCleanup dir_guard{dir};
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir / "store", ec);

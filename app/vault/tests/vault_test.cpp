@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <filesystem>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <atomic>
@@ -285,9 +286,33 @@ void test_pq_envelope_and_refusals() {
     }
 }
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_seats_durability_minting_broker_and_exec() {
     phase("seats_durability_minting_broker_exec");
-    const fs_std::path root = fs_std::current_path() / "vault-real-dir";
+    const fs_std::path root = fs_std::current_path() / ("vault-real-dir" + unique_test_suffix());
+    ScopedDirCleanup root_guard{root};
     std::error_code ec;
     fs_std::remove_all(root, ec);
 
@@ -431,7 +456,8 @@ void test_seats_durability_minting_broker_and_exec() {
 
 void test_compat_import_and_redactor() {
     phase("compat_import_and_redactor");
-    const fs_std::path root = fs_std::current_path() / "vault-compat-dir";
+    const fs_std::path root = fs_std::current_path() / ("vault-compat-dir" + unique_test_suffix());
+    ScopedDirCleanup root_guard{root};
     std::error_code ec;
     fs_std::remove_all(root, ec);
 
@@ -885,7 +911,8 @@ void test_stream_redactor_long_tokens_h14() {
 
 void test_concurrent_redactor_and_lock() {
     phase("concurrent_redactor_and_lock");
-    const fs_std::path lock_file = fs_std::current_path() / "concurrent.lock";
+    const fs_std::path lock_file = fs_std::current_path() / ("concurrent" + unique_test_suffix() + ".lock");
+    ScopedDirCleanup lock_guard{lock_file};
     std::error_code ec;
     fs_std::remove(lock_file, ec);
 
@@ -937,7 +964,8 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
         CHECK_REFUSED(decode_private_identity(spoof_comment, decoded_tampered), ErrorCode::tampered_or_corrupt);
     }
 
-    const fs_std::path root = fs_std::current_path() / "vault-a3-hardening-test";
+    const fs_std::path root = fs_std::current_path() / ("vault-a3-hardening-test" + unique_test_suffix());
+    ScopedDirCleanup root_guard{root};
     std::error_code ec;
     fs_std::remove_all(root, ec);
 
@@ -1062,7 +1090,8 @@ void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
 void test_c13_first_boot_seat_crash_recovery() {
     namespace fs_std = std::filesystem;
     std::error_code ec;
-    const fs_std::path root = fs_std::temp_directory_path() / "nexus-vault-c13-first-boot-crash";
+    const fs_std::path root = fs_std::temp_directory_path() / ("nexus-vault-c13-first-boot-crash" + unique_test_suffix());
+    ScopedDirCleanup root_guard{root};
     fs_std::remove_all(root, ec);
 
     // (a) Crash before keys/server.nxkey is written: registry.nvmeta MUST NOT exist yet on disk!
@@ -1121,7 +1150,8 @@ void test_c13_first_boot_seat_crash_recovery() {
 void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     phase("security.md H15: failed rekey/mint intent never loses later secrets on restart");
     std::error_code ec;
-    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_h15_intent";
+    const fs_std::path root = fs_std::temp_directory_path() / ("nexus_vault_test_h15_intent" + unique_test_suffix());
+    ScopedDirCleanup root_guard{root};
     fs_std::remove_all(root, ec);
 
     PqIdentity id, new_id;
