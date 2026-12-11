@@ -440,6 +440,26 @@ void test_input_translation_and_rescue_chord() {
     CHECK(rescue_toggle && !p.snapshot().rescue_active && p.snapshot().presented_owner == 1);
     CHECK(!p.pop_input(msg, target, rescue_toggle));
     CHECK(!p.snapshot().rescue_leaked && p.snapshot().rescue_intercept_count == 2);
+    // core.md M12: is_platform_rescue_chord must match interface::is_rescue_chord on extra modifiers
+    // and fail-closed on invalid custom RescueChord (so presenter never forwards a chord that Session::send refuses).
+    {
+        iface::RescueChord custom{};
+        win::WindowEvent extra_mod{};
+        extra_mod.kind = iface::InputKind::key_down;
+        extra_mod.modifiers = custom.modifiers | iface::mod::super;
+        extra_mod.key_code = custom.key_code;
+        extra_mod.key_sym = custom.key_sym;
+        CHECK(win::is_platform_rescue_chord(extra_mod, custom, false));
+
+        iface::RescueChord invalid_chord{};
+        invalid_chord.modifiers = 0;
+        invalid_chord.key_code = 0;
+        invalid_chord.key_sym = 0;
+        win::WindowEvent any_key{};
+        any_key.kind = iface::InputKind::key_down;
+        any_key.key_sym = 'a';
+        CHECK(win::is_platform_rescue_chord(any_key, invalid_chord, false));
+    }
 }
 
 void test_zero_alloc_10000_frames_240hz() {
