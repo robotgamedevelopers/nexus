@@ -1,5 +1,12 @@
 # app layers A1+A7 tests: unit, real dlopen, MCP broker security/PQ/audit tests, model walks, and planted checks.
-set(test_warnings ${app_warnings})
+if(DEFINED app_test_warnings)
+    set(test_warnings ${app_test_warnings})
+else()
+    set(test_warnings ${app_warnings})
+    if(NOT MSVC)
+        list(APPEND test_warnings -Wconversion)
+    endif()
+endif()
 if(MSVC)
     set(test_definitions _CRT_SECURE_NO_WARNINGS)
 endif()

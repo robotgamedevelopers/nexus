@@ -199,7 +199,7 @@ void run_bench(const char* name, std::size_t iters, bool require_zero_alloc, Fn&
 class BenchMemAppendFile final : public store::AppendFile {
 public:
     store::Status append(store::ByteSpan data) override {
-        sink_ ^= data.empty() ? 0 : data[0];
+        if (!data.empty()) sink_ = static_cast<std::uint8_t>(sink_ ^ data[0]);
         return store::Status::ok();
     }
     store::Status sync() override { return store::Status::ok(); }
