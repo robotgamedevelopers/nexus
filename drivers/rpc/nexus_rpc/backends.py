@@ -866,8 +866,22 @@ async def acp(rpc, turn):
             raise Failure("This Grok version cannot accept AI context.")
     # ACP load replays the conversation's whole history as notifications before its answer: drop each as it comes
     # rather than buffer it (a long conversation passed the buffer's 4096 and broke every turn, Johnny 2026-12-01).
+    # A goal is the exception. Grok 1.0.92 replays goal_updated on `_x.ai/session/update` and then one live
+    # `_x.ai/session_notification` before session/load answers (fixtures/grok-1.0.92-goal-reload.json). Each is
+    # applied as it arrives, so the last state after the load wins, and nothing of the transcript is buffered.
+    def replayed(method, params):
+        if turn.harness != "grok" or not isinstance(params, dict):
+            return
+        sid = params.get("sessionId")
+        resume = getattr(turn, "resume", None)
+        if resume and sid and sid != resume:
+            return
+        report = grok_goal(method, params)
+        if report:
+            turn.goal(report["state"], report.get("text", ""))
+
     async def replaying(method, params):
-        return await rpc.call(method, params, handle=lambda *_: None)
+        return await rpc.call(method, params, handle=replayed)
 
     result = await session(
         replaying,
@@ -962,15 +976,44 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
     turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
 
 
+# Status, pause, resume and clear are Grok's own /goal words. Anything else after /goal is an objective.
+_GROK_GOAL_WORDS = frozenset({"status", "pause", "resume", "clear"})
+
+
+def grok_goal_command(text):
+    """True when `text` is a whole /goal command.
+
+    Grok 1.0.92 reads a /goal sent as `_x.ai/interject` as plain text and sets nothing
+    (fixtures/grok-1.0.92-goal-interject.json). The driver leaves it queued, and the server sends it
+    as the next turn's own session/prompt once this turn ends (docs/driver-protocol.md, steering).
+    """
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    return stripped == "/goal" or stripped.startswith("/goal ")
+
+
+def grok_objective_prompt(prompt):
+    """True when `prompt` is `/goal <objective>`, not status, pause, resume or clear."""
+    if not grok_goal_command(prompt):
+        return False
+    rest = prompt.strip()[len("/goal"):].strip()
+    word = rest.split(None, 1)[0] if rest else ""
+    return bool(rest) and word not in _GROK_GOAL_WORDS
+
+
 def grok_goal(method, params):
     """A Grok goal_updated notification as a protocol goal line, or None.
 
-    Grok 1.0.92 (fixtures/grok-1.0.92-goal.json, grok-1.0.92-goal-pause.json): the overlay is set
-    only from `_x.ai/session_notification` `goal_updated` whose status is `active` or `user_paused`
-    (the objective), and cleared on `cleared` or `complete`. `budget_limited`, a status answer and
-    the typed `/goal` prompt do not set or clear it (docs/goals.md).
+    Grok 1.0.92 (fixtures/grok-1.0.92-goal.json, grok-1.0.92-goal-pause.json,
+    grok-1.0.92-goal-reload.json): the overlay is set only from `goal_updated` whose status is
+    `active` or `user_paused` (the objective), and cleared on `cleared` or `complete`. The live
+    notification is `_x.ai/session_notification`. A session/load replays the same update on
+    `_x.ai/session/update` before it answers, and that counts the same way; the last one wins.
+    `budget_limited`, a status answer and the typed `/goal` prompt do not set or clear it
+    (docs/goals.md).
     """
-    if method != "_x.ai/session_notification" or not isinstance(params, dict):
+    if method not in ("_x.ai/session_notification", "_x.ai/session/update") or not isinstance(params, dict):
         return None
     update = params.get("update")
     if not isinstance(update, dict) or update.get("sessionUpdate") != "goal_updated":
@@ -996,8 +1039,10 @@ def acp_update(turn):
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid and grok_quota_kind(params)):
             raise usage_limit()
-        report = grok_goal(method, params) if turn.harness == "grok" and params.get("sessionId") == sid else None
+        report = grok_goal(method, params) if turn.harness == "grok" and isinstance(params, dict) and params.get("sessionId") == sid else None
         if report:
+            # This turn's /goal <objective> was taken. A load replay does not come through here.
+            turn.goal_pending = False
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
         if (

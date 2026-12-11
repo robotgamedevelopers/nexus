@@ -872,6 +872,8 @@ std::vector<sync::SessionChange> Drivers::remind(sync::SessionId id, const std::
 // Read from each harness itself (docs/goals.md, "Per harness", with the build and the evidence): Claude Code 2.1.322
 // (claude-agent-sdk 0.3.322) runs /goal <condition> and /goal clear in a non-interactive session and says "Goal set: ...";
 // Codex performs thread-scoped goal RPCs and reports the resulting state. Grok 1.0.92 reports its native goal through ACP goal_updated.
+// A session/load replays goal_updated on `_x.ai/session/update` as well as the live notification. A `/goal <objective>`
+// turn with no goal_updated is refused. A `/goal` written into a running turn stays queued for the next turn's own prompt.
 std::string Drivers::nativeGoal(sync::SessionId id, const sync::SessionInfo&) const {
     const auto harness = sessionHarness(id);
     return harness == "claude" || harness == "codex" || harness == "grok" ? "/goal" : std::string();

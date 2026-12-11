@@ -1332,6 +1332,55 @@ class Protocol(unittest.TestCase):
                     self.assertEqual(seen["images"], [f"image/png;{b64}"])
 
 
+    def test_grok_goal_steer_stays_queued_for_the_next_prompt(self):
+        # A /goal typed into a running turn must not go out as _x.ai/interject. It stays in the queue the driver
+        # settles with, and the server sends it as the next turn's own prompt. An ordinary steer still goes in.
+        with self.driver("grok") as (p, account):
+            (account / "steers").write_text("1")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text="look here")
+            self.send(p, "steer", turn=1, id=2, text="/goal Reply done.")
+            events = self.until(p, "done")
+            queues = [e["steer"] for e in events if e["kind"] == "queue"]
+            self.assertEqual(queues[-1], [2])
+            self.assertEqual(events[-2], {"kind": "settled", "turn": 1, "aborted": False})
+            self.assertEqual(events[-1]["outcome"], "ok")
+            self.assertEqual([e for e in events if e["kind"] == "goal"], [])
+            steered = [json.loads(line) for line in (account / "steered.jsonl").read_text().splitlines()]
+            self.assertEqual([s if isinstance(s, list) else [s] for s in steered], [["look here"]])
+
+    def test_grok_goal_objective_without_an_update_is_refused(self):
+        with self.driver("grok") as (p, account):
+            (account / "any-prompt").touch()
+            self.send(p, "send", turn=1, prompt="/goal Reply done.")
+            events = self.until(p, "done")
+            goals = [e for e in events if e["kind"] == "goal"]
+            self.assertEqual(goals, [{"kind": "goal", "state": "refused",
+                                      "cause": "Grok ended the turn without updating its goal, so no goal is set"}])
+            kinds = [e["kind"] for e in events]
+            self.assertLess(kinds.index("goal"), kinds.index("settled"))
+            self.assertEqual(events[-1]["outcome"], "ok")
+            # status and clear are not an objective: no goal_updated is normal, and nothing is refused.
+            self.send(p, "send", turn=2, prompt="/goal status")
+            self.assertEqual([e for e in self.until(p, "done") if e["kind"] == "goal"], [])
+            self.send(p, "send", turn=3, prompt="/goal clear")
+            self.assertEqual([e for e in self.until(p, "done") if e["kind"] == "goal"], [])
+
+    def test_grok_goal_update_during_the_objective_turn_is_set(self):
+        with self.driver("grok") as (p, account):
+            (account / "any-prompt").touch()
+            (account / "acp-events.json").write_text(json.dumps([{
+                "method": "_x.ai/session_notification",
+                "params": {"sessionId": "provider-session", "update": {
+                    "sessionUpdate": "goal_updated", "status": "active", "objective": "Reply done."}},
+            }]))
+            self.send(p, "send", turn=1, prompt="/goal Reply done.")
+            events = self.until(p, "done")
+            self.assertEqual([e for e in events if e["kind"] == "goal"],
+                             [{"kind": "goal", "state": "set", "text": "Reply done."}])
+            self.assertEqual(events[-1]["outcome"], "ok")
+
+
 class PastedImages(unittest.TestCase):
     """backends.pasted_images over a workspace the AI changes while it is read."""
 
@@ -1770,6 +1819,18 @@ class RecordedGrokGoals(unittest.TestCase):
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Goal token budget reached"}}}))
         self.assertIsNone(backends.grok_goal("_x.ai/session_notification", {"update": "text"}))
         self.assertIsNone(backends.grok_goal("_x.ai/session_notification", None))
+        # A session/load replays the same goal_updated on _x.ai/session/update. The ordinary ACP session/update does not.
+        self.assertEqual(backends.grok_goal("_x.ai/session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "user_paused", "objective": self.OBJECTIVE}}),
+            {"state": "set", "text": self.OBJECTIVE})
+        self.assertIsNone(backends.grok_goal("_x.ai/session/update", {"update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old"}}}))
+        self.assertFalse(backends.grok_objective_prompt("/goal status"))
+        self.assertFalse(backends.grok_objective_prompt("/goal clear"))
+        self.assertFalse(backends.grok_objective_prompt("/goal pause"))
+        self.assertTrue(backends.grok_objective_prompt("/goal " + self.OBJECTIVE))
+        self.assertTrue(backends.grok_goal_command("/goal clear"))
+        self.assertFalse(backends.grok_goal_command("please /goal clear"))
 
     def test_the_turn_handler_reports_only_its_sessions_goal(self):
         class Turn:
@@ -1789,11 +1850,63 @@ class RecordedGrokGoals(unittest.TestCase):
             "sessionUpdate": "goal_updated", "status": "budget_limited", "objective": self.OBJECTIVE}})
         update("_x.ai/session_notification", {"sessionId": "s", "update": {
             "sessionUpdate": "goal_updated", "status": "complete", "objective": self.OBJECTIVE}})
-        self.assertEqual(turn.lines, [("set", self.OBJECTIVE), ("cleared", "")])
+        update("_x.ai/session/update", {"sessionId": "s", "update": {
+            "sessionUpdate": "goal_updated", "status": "active", "objective": self.OBJECTIVE}})
+        self.assertEqual(turn.lines, [("set", self.OBJECTIVE), ("cleared", ""), ("set", self.OBJECTIVE)])
+        self.assertFalse(turn.goal_pending)
         other = Turn("antigravity")
         backends.acp_update(other)("_x.ai/session_notification", {"sessionId": "s", "update": {
             "sessionUpdate": "goal_updated", "status": "active", "objective": self.OBJECTIVE}})
         self.assertEqual(other.lines, [])
+
+
+    def test_a_reloaded_session_keeps_the_paused_goal(self):
+        # fixtures/grok-1.0.92-goal-reload.json: session/load replays goal_updated on _x.ai/session/update
+        # (active, then user_paused) and one live session_notification user_paused before the load answers.
+        # The last state wins. The later /goal clear still clears.
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.92-goal-reload.json").read_text())
+        load_id = None
+        shown = None
+        methods = []
+        for item in recorded["wire"]:
+            if not isinstance(item, list) or len(item) < 3 or not isinstance(item[2], dict):
+                continue
+            obj = item[2]
+            if load_id is None:
+                if obj.get("method") == "session/load" and item[1] == "out":
+                    load_id = obj.get("id")
+                continue
+            if obj.get("id") == load_id and "result" in obj:
+                break
+            params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
+            report = backends.grok_goal(obj.get("method"), params)
+            if report is None:
+                continue
+            methods.append(obj.get("method"))
+            shown = (report, (params.get("update") or {}).get("status"))
+        self.assertIn("_x.ai/session/update", methods)
+        self.assertIn("_x.ai/session_notification", methods)
+        self.assertEqual(shown, ({"state": "set", "text": self.OBJECTIVE}, "user_paused"))
+        self.assertEqual(self.walk("grok-1.0.92-goal-reload.json")["changes"],
+                         [("set", self.OBJECTIVE), ("cleared",)])
+
+    def test_a_mid_turn_interject_sets_no_goal(self):
+        # fixtures/grok-1.0.92-goal-interject.json: /goal sent as _x.ai/interject is plain text. No goal_updated
+        # sets it. The only later goal_updated is the clear, which clears an overlay that was never shown.
+        walked = self.walk("grok-1.0.92-goal-interject.json")
+        self.assertEqual(walked["changes"], [])
+        self.assertEqual([status for _, _, status in walked["lines"]], ["cleared"])
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.92-goal-interject.json").read_text())
+        texts = []
+        for item in recorded["wire"]:
+            if not isinstance(item, list) or len(item) < 3 or not isinstance(item[2], dict):
+                continue
+            obj = item[2]
+            if obj.get("method") != "_x.ai/interject":
+                continue
+            texts.append(obj["params"]["text"])
+            self.assertIsNone(backends.grok_goal(obj["method"], obj["params"]))
+        self.assertEqual(texts, ["/goal Reply done."])
 
 
 class AntigravityAgentCount(unittest.TestCase):

@@ -17,7 +17,9 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 
 from .account_runtime import enrolled, home_for, process_env, remove_receipt_if_current
-from .backends import BACKENDS, IDLE, PROMPTS, Failure, own_work, turn_quota, usage_limit
+from .backends import (
+    BACKENDS, IDLE, PROMPTS, Failure, grok_goal_command, grok_objective_prompt, own_work, turn_quota, usage_limit,
+)
 from .tool_link import RECONNECT, ToolLink
 from .codex_goal import goal_request
 
@@ -29,7 +31,9 @@ RPC_LINE_LIMIT = 64 << 20
 # message goes to the harness at once, by the harness's own method (Turn.steering, as backends names it), and nothing
 # is stopped, so sub-agents run on. Codex and Muse take it with turn/steer naming the running turn
 # (fixtures/codex-0.167.2-steer-*.json, fixtures/muse-1.4.25-steer-*.json); Grok with _x.ai/interject, which needs
-# no feature flag (fixtures/grok-1.0.88-interject-*.json); Antigravity as a session/prompt sent while one runs, which
+# no feature flag (fixtures/grok-1.0.88-interject-*.json), except a /goal command, which Grok would read as plain text
+# (fixtures/grok-1.0.92-goal-interject.json) and which stays queued for the next turn's own prompt; Antigravity as a
+# session/prompt sent while one runs, which
 # it answers in the running turn, its sub-agent's tool call running on
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json).
 STEERS = {"antigravity", "codex", "grok", "muse"}
@@ -335,6 +339,9 @@ class Turn:
         # server has chosen since (renew, backends).
         self.session_model = self.session_effort = None
         self.configs = []
+        # A /goal <objective> this turn asked for, until goal_updated answers it (backends.grok_goal). Still set at
+        # the turn's end, the driver reports refused: the command was not taken (docs/goals.md).
+        self.goal_pending = self.harness == "grok" and grok_objective_prompt(prompt)
 
     def renew(self, prompt, number, wake):
         """The next Nexus turn on the host this one kept, at the model and effort the server last set: the harness's
@@ -349,6 +356,7 @@ class Turn:
         self.target = None
         self.flight, self.refused = set(), set()
         self.sent, self.ahead = [], True
+        self.goal_pending = self.harness == "grok" and not wake and grok_objective_prompt(prompt)
 
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
@@ -444,6 +452,10 @@ class Turn:
             return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
+                # A /goal command is not an interject. It stays in the queue, and at this turn's done the server
+                # sends it as the next turn's prompt (docs/driver-protocol.md). Grok then runs it as session/prompt.
+                if self.harness == "grok" and grok_goal_command(text):
+                    continue
                 self.flight.add(ident)
                 self.sent.append(ident)
                 request = goal_request(text, self.sid) if ident in self.goal_steers else None
@@ -587,12 +599,14 @@ class Turn:
         self.programs.clear()
         self.child_agents(0)
 
-    def goal(self, state, text=""):
-        """What the harness said of its own goal (docs/goals.md): set with the text it holds, or cleared."""
+    def goal(self, state, text="", cause=""):
+        """What the harness said of its own goal (docs/goals.md): set with the text it holds, cleared, or refused."""
         if state == "set" and isinstance(text, str) and text:
             emit("goal", state="set", text=text)
         elif state == "cleared":
             emit("goal", state="cleared")
+        elif state == "refused":
+            emit("goal", state="refused", **({"cause": cause} if cause else {}))
 
     def delta(self, value):
         if not isinstance(value, str):
@@ -817,6 +831,14 @@ class Turn:
                 # the AI stopped while the host runs (models/RpcWake.tla TurnEndWith).
                 self.say_busy(keep)
                 self.end()
+                if getattr(self, "goal_pending", False):
+                    # Before settled: a goal line after settled is not this turn's done, and the server ends a driver
+                    # that writes one there. The command was this turn's prompt and no goal_updated arrived.
+                    self.goal_pending = False
+                    self.goal("refused", cause=(
+                        "Grok ended the turn without updating its goal, so no goal is set"
+                        if outcome == "ok"
+                        else "the turn that carried the /goal command ended before Grok updated its goal, so no goal is set"))
                 if self.harness in STEERS:
                     # The queue is final: what it still holds was never given the AI, and the server keeps it for
                     # the next turn. Nothing of the turn but its done follows.
