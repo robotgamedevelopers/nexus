@@ -213,6 +213,14 @@ void refusals() {
     CHECK_REFUSED(Listener::listen("work/read-only/socket", m), Code::os);
     fs::permissions("work/read-only", fs::perms::owner_all);
 #endif
+    Handle p1, p2;
+    CHECK_OK(local_pair(p1, p2));
+    std::size_t got = 1;
+    char ch = 0;
+    CHECK_REFUSED(read_some(Handle(), &ch, 0, got), Code::closed);
+    CHECK_REFUSED(read_some(p1, nullptr, 1, got), Code::invalid);
+    CHECK_REFUSED(read_some(p1, &ch, 0, got), Code::invalid);
+    CHECK_REFUSED(send_handle(Handle(), p2.get()), Code::closed);
 }
 
 // A handle passed across one pair carries the other pair's end: what is written into the received handle arrives.
