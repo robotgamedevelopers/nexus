@@ -65,6 +65,16 @@ set_tests_properties(app_host_check_bad_major PROPERTIES WILL_FAIL TRUE)
 add_test(NAME app_broker_host_check
     COMMAND $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --org mas-bandwidth --session check-1)
 
+# The broker host's HMAC key and session token must not stay readable in its /proc/<pid>/environ after start.
+add_executable(app_broker_environ_test broker_environ_test.cpp)
+target_compile_definitions(app_broker_environ_test PRIVATE ${test_definitions})
+target_link_libraries(app_broker_environ_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_environ_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_environ_test PRIVATE ${test_warnings})
+add_dependencies(app_broker_environ_test nexus_broker_host)
+add_test(NAME app_broker_environ_test COMMAND app_broker_environ_test $<TARGET_FILE:nexus_broker_host>)
+set_tests_properties(app_broker_environ_test PROPERTIES LABELS unit TIMEOUT 60)
+
 add_executable(app_runtime_walk runtime_walk.cpp)
 target_compile_definitions(app_runtime_walk PRIVATE ${test_definitions})
 target_link_libraries(app_runtime_walk PRIVATE nexus_app_runtime)
