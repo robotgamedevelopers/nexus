@@ -174,8 +174,9 @@ struct Window {
     void frame() {
         time += kFrame;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
-        PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = preferences};
+        praxUiSetMaxRounds(ui, desc, 4);
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Window& w = *static_cast<Window*>(context);
             const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{

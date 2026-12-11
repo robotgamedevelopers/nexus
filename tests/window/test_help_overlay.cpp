@@ -187,8 +187,9 @@ struct Window {
         time += kFrame;
         view.extent = extent;   // as main.cpp gives the view the window's size each frame
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
-        PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = kFrame, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Window& w = *static_cast<Window*>(context);
             const PrLayoutNode root = prKitPanel(w.kit, kPrLayoutNodeNone, {}, PrKitPanelStyle{

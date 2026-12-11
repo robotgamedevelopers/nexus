@@ -297,10 +297,10 @@ struct Harness {
             .time = time,
             .delta = 1.0 / 60,
             .extent = extent,
-            .maxRounds = rounds,
             .display = display,
             .preferences = preferences,
         };
+        praxUiSetMaxRounds(ui, desc, rounds);
         // Under a surface that fills the viewport, as Prax's studio window builds the app's round (studio_window.cpp
         // build), so that the window is not the tree's root, as in the app.
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
@@ -1550,7 +1550,7 @@ PrColor fillOf(const Harness& h, PrLayoutNode node) {
 }
 void promptSegmentTracksInsertionAndUsesHeadroom() {
     Harness h({AIInfo{"alex", "m1"}}, true);
-    h.display.headroom = h.display.potentialHeadroom = 4;
+    praxDisplaySetHeadroom(h.display, 4);
     auto cell = [&] { return prLayoutNodeNextSibling(h.tree, h.view.prompt); };
     const auto start = h.bounds(cell());
     h.type("abc");
@@ -1578,7 +1578,7 @@ void promptSegmentTracksInsertionAndUsesHeadroom() {
 
 void newGlyphsFadeWithoutRelightingOldText() {
     Harness h({AIInfo{"alex", "m1"}}, true);
-    h.display.headroom = h.display.potentialHeadroom = 4;
+    praxDisplaySetHeadroom(h.display, 4);
     auto settings = [&] {
         h.view.windowApp.transcriptStyle.glyphPeak = 3;
         h.view.windowApp.surface.prompt.bold = true;
@@ -2283,7 +2283,7 @@ int promptMarkdownShot(const char* path, int caret = -1) {
 // `nexus_input_tests --draft-shot FILE TEXT`: the prompt holding TEXT with the caret at its end, at 2x as the window draws it.
 int draftShot(const char* path, const char* text, float headroom = 0) {
     Harness h;
-    if (headroom > 0) h.display.headroom = h.display.potentialHeadroom = headroom;
+    if (headroom > 0) praxDisplaySetHeadroom(h.display, headroom);
     h.extent = h.view.extent = {1200, 300};
     h.model.set_draft(0, text);
     h.frame();
@@ -3538,7 +3538,7 @@ PrColor16 leafInk(const Harness& h, PrLayoutNode leaf) {
 void promptEmphasisLeavesTheRestInTheNormalInk() {
     Harness h;
     // A display with headroom: the prompt's text is drawn past SDR white (prompt_style.text_peak) on it.
-    h.display.headroom = h.display.potentialHeadroom = 4;
+    praxDisplaySetHeadroom(h.display, 4);
     CHECK(h.look.prompt.textPeak > 1);
     h.frame();
     h.frame();
@@ -8798,7 +8798,7 @@ void cursorsGlow() {
     // its floor, the same at the same time.
     {
         Harness h({AIInfo{"alex", "m1"}}, true);
-        h.display.headroom = h.display.potentialHeadroom = 4;
+        praxDisplaySetHeadroom(h.display, 4);
         const auto at = [&](double time) {
             h.time = time - 1.0 / 60;
             h.frame();
@@ -8836,7 +8836,7 @@ void cursorsGlow() {
 // glow (promptPulse); the caret in the scanner's blue.
 void caretIsTheBluePipOutOfPhase() {
     const auto sameInk = [](Harness& h) {
-        h.display.headroom = h.display.potentialHeadroom = 4;
+        praxDisplaySetHeadroom(h.display, 4);
         h.view.windowApp.transcriptStyle.scannerInk = h.view.windowApp.surface.prompt.caretInk;
     };
     const auto same = [](PrColor a, PrColor b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
@@ -8855,7 +8855,7 @@ void caretIsTheBluePipOutOfPhase() {
         CHECK(caretGlow.alpha == pipGlow.alpha && caretGlow.blur == pipGlow.blur && caretGlow.rim == pipGlow.rim);
     }
     // Their own inks: the caret orange, the pip blue; opposite on one clock.
-    const auto hdr = [](Harness& h) { h.display.headroom = h.display.potentialHeadroom = 4; };
+    const auto hdr = [](Harness& h) { praxDisplaySetHeadroom(h.display, 4); };
     GlowWindow bright(1, 0.5, hdr), dim(1, 0.0, hdr);
     CHECK(bright.lamps().size() == 1 && dim.lamps().size() == 1);
     if (bright.lamps().size() != 1 || dim.lamps().size() != 1) return;
@@ -11939,7 +11939,7 @@ void connectingUsesWhiteCursorPulse() {
     h.board.page = false;
     h.view.connecting = true;
     h.view.status = "Connecting to test-host";
-    h.display.headroom = h.display.potentialHeadroom = 4;
+    praxDisplaySetHeadroom(h.display, 4);
     auto colorAt = [&](double time) {
         h.time = time;
         h.frame(); h.frame();
@@ -12408,7 +12408,7 @@ void cleanNoticePresentation() {
 // footer, the outline round a wider box, or the box in the transcript's flow, and this goes red.
 void activeGoalOverlay() {
     Harness h({AIInfo{"test", "m1"}, AIInfo{"other", "m2"}}, true);
-    h.display.headroom = h.display.potentialHeadroom = 4;
+    praxDisplaySetHeadroom(h.display, 4);
     h.view.savingPower = true; // The laptop is idle on battery for every pulse check below.
     std::string goal = "Keep improving the client.";
     int cancels = 0;

@@ -320,8 +320,9 @@ struct Harness {
         board->frame(time, prAppDisplayDefault());
         board->wait();
         view.extent = extent;
-        PrUiFrameDesc desc{.time = time, .delta = seconds, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = seconds, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Harness& h = *static_cast<Harness*>(context);
             buildWindow(h.view, h.kit, kPrLayoutNodeNone);

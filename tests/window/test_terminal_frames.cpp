@@ -131,8 +131,9 @@ struct Window {
         time += 1.0 / 120;
         host.beginFrame(kit, fonts, time, prAppDisplayDefault());
         const float cover = keyboard ? kKeyboard : 0;
-        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent, .maxRounds = 4,
+        PrUiFrameDesc desc{.time = time, .delta = 1.0 / 120, .extent = extent,
             .display = prAppDisplayDefault(), .preferences = {}};
+        praxUiSetMaxRounds(ui, desc, 4);
         struct Round { Window* w; float cover; } round{this, cover};
         prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             Round& r = *static_cast<Round*>(context);
