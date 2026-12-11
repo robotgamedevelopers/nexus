@@ -240,18 +240,113 @@ Status list_directory(const std::string& path, std::vector<std::string>& entries
     return Status{};
 }
 
+namespace {
+
+int openat_eintr(int dir_fd, const char* name, int flags) {
+    int fd;
+    while ((fd = ::openat(dir_fd, name, flags)) < 0 && errno == EINTR) {}
+    return fd;
+}
+
+// core.md M8: recursively empty a pinned directory fd using openat(O_NOFOLLOW | O_DIRECTORY) + unlinkat()
+// so a concurrent symlink swap can never escape the tree (eliminates lstat -> opendir TOCTOU).
+// Takes ownership of `dir_fd` and always closes it.
+Status remove_dir_fd(int dir_fd, const std::string& call) {
+    DIR* dir = ::fdopendir(dir_fd);
+    if (dir == nullptr) {
+        Status err = from_errno(call + ": fdopendir");
+        ::close(dir_fd);
+        return err;
+    }
+    std::vector<std::string> children;
+    errno = 0;
+    while (struct dirent* ent = ::readdir(dir)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        children.emplace_back(ent->d_name);
+    }
+    if (errno != 0) {
+        Status err = from_errno(call + ": readdir");
+        ::closedir(dir);
+        return err;
+    }
+    for (const std::string& name : children) {
+        if (::unlinkat(dir_fd, name.c_str(), 0) == 0 || errno == ENOENT) continue;
+        const int uerr = errno;
+        if (uerr != EISDIR && uerr != EPERM) {
+            errno = uerr;
+            Status err = from_errno(call + ": unlinkat");
+            ::closedir(dir);
+            return err;
+        }
+        const int child_fd = openat_eintr(dir_fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (child_fd < 0) {
+            const int oerr = errno;
+            if (oerr == ENOENT) continue;
+            if (oerr == ELOOP || oerr == EMLINK || oerr == ENOTDIR) {
+                if (::unlinkat(dir_fd, name.c_str(), 0) != 0 && errno != ENOENT) {
+                    Status err = from_errno(call + ": unlinkat");
+                    ::closedir(dir);
+                    return err;
+                }
+                continue;
+            }
+            errno = oerr;
+            Status err = from_errno(call + ": openat");
+            ::closedir(dir);
+            return err;
+        }
+        if (Status rs = remove_dir_fd(child_fd, call); !rs.ok()) {
+            ::closedir(dir);
+            return rs;
+        }
+        if (::unlinkat(dir_fd, name.c_str(), AT_REMOVEDIR) != 0 && errno != ENOENT) {
+            Status err = from_errno(call + ": unlinkat(dir)");
+            ::closedir(dir);
+            return err;
+        }
+    }
+    ::closedir(dir);
+    return Status{};
+}
+
+}  // namespace
+
 Status remove_tree(const std::string& path) {
-    const std::string call = "remove_tree " + path; if (path.empty() || has_nul(path) || path == "/") return refuse(Code::invalid, 0, call + ": invalid path");
+    const std::string call = "remove_tree " + path;
+    if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": invalid path");
     const std::string trimmed = trim_slashes(path);
-    struct stat st{};
-    if (::lstat(trimmed.c_str(), &st) != 0) return errno == ENOENT ? Status{} : from_errno(call);
-    if (S_ISDIR(st.st_mode)) {
-        std::vector<std::string> children;
-        if (Status s = list_directory(trimmed, children); !s.ok()) return s;
-        for (const std::string& name : children) if (Status s = remove_tree(trimmed + "/" + name); !s.ok()) return s;
-        if (::rmdir(trimmed.c_str()) != 0 && errno != ENOENT) return from_errno(call + ": rmdir");
-    } else if (::unlink(trimmed.c_str()) != 0 && errno != ENOENT) return from_errno(call + ": unlink");
-    return sync_parent_dir(trimmed, call, false);
+    const std::size_t slash = trimmed.find_last_of('/');
+    const std::string base = slash == std::string::npos ? trimmed : trimmed.substr(slash + 1);
+    if (trimmed == "/" || base.empty() || base == "." || base == "..") {
+        return refuse(Code::invalid, 0, call + ": invalid path");
+    }
+    const std::string parent = directory_of(trimmed);
+    const int parent_fd = open_eintr(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (parent_fd < 0) {
+        if (errno == ENOENT) return Status{};
+        return from_errno(call);
+    }
+    Handle parent_guard(parent_fd);
+    const int dir_fd = openat_eintr(parent_fd, base.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd >= 0) {
+        if (Status s = remove_dir_fd(dir_fd, call); !s.ok()) return s;
+        if (::unlinkat(parent_fd, base.c_str(), AT_REMOVEDIR) != 0 && errno != ENOENT) {
+            return from_errno(call + ": rmdir");
+        }
+    } else {
+        const int oerr = errno;
+        if (oerr == ENOENT) return Status{};
+        if (oerr == ELOOP || oerr == EMLINK || oerr == ENOTDIR) {
+            if (::unlinkat(parent_fd, base.c_str(), 0) != 0 && errno != ENOENT) {
+                return from_errno(call + ": unlink");
+            }
+        } else {
+            errno = oerr;
+            return from_errno(call);
+        }
+    }
+    (void)sync_fd(parent_fd);
+    return Status{};
 }
 
 Status file_size(const std::string& path, std::uint64_t& size_out) {
