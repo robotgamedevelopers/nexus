@@ -816,19 +816,21 @@ constexpr std::uint32_t kIpprotoTcp = 6;
 constexpr std::uint32_t kSockDgram = 2;
 constexpr std::uint32_t kIpprotoUdp = 17;
 constexpr std::uint32_t kIpprotoMptcp = 262;
+constexpr std::uint32_t kIoctlTiocsti = 0x5412u;
+constexpr std::uint32_t kIoctlTioclinux = 0x541Cu;
 
 struct ArchNums {
     std::uint32_t audit;
-    std::uint32_t socket, socketpair, ptrace;
+    std::uint32_t socket, socketpair, ptrace, process_vm_readv, process_vm_writev, pidfd_getfd, ioctl;
     std::uint32_t uring_setup, uring_enter, uring_register;
     std::uint32_t sendto, sendmsg, sendmmsg, listen, accept, accept4;
 };
 
 ArchNums arch_nums_for(CpuArch arch) {
     if (arch == CpuArch::arm64) {
-        return {0xc00000b7u, 198, 199, 117, 425, 426, 427, 206, 211, 269, 201, 202, 242};
+        return {0xc00000b7u, 198, 199, 117, 270, 271, 438, 29, 425, 426, 427, 206, 211, 269, 201, 202, 242};
     }
-    return {0xc000003eu, 41, 53, 101, 425, 426, 427, 44, 46, 307, 50, 43, 288};
+    return {0xc000003eu, 41, 53, 101, 310, 311, 438, 16, 425, 426, 427, 44, 46, 307, 50, 43, 288};
 }
 
 struct SymInsn {
@@ -882,10 +884,13 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
 
     p.push_back({"", kBpfJeqK, a.socket, "socket", ""});
     p.push_back({"", kBpfJeqK, a.socketpair, "pair", ""});
-    for (std::uint32_t nr : {a.ptrace, a.uring_setup, a.uring_enter, a.uring_register}) {
+    for (std::uint32_t nr : {a.ptrace, a.process_vm_readv, a.process_vm_writev, a.pidfd_getfd,
+                             a.uring_setup, a.uring_enter, a.uring_register}) {
         p.push_back({"", kBpfJeqK, nr, "eperm", ""});
     }
+    p.push_back({"", kBpfJeqK, a.ioctl, "ioctl_cmd", ""});
     dst.seccomp_descriptions.push_back("eperm: ptrace and io_uring");
+    dst.seccomp_descriptions.push_back("eperm: process_vm_readv, process_vm_writev, pidfd_getfd, and TIOCSTI/TIOCLINUX");
 
     if (mode == NetSecMode::open && tfo_no_ssh) {
         p.push_back({"", kBpfJeqK, a.sendto, "flags3", ""});
@@ -964,6 +969,10 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     p.push_back({"", kBpfLdWAbs, kOffArg1, "", ""});
     p.push_back({"", kBpfAndK, kSockTypeMask, "", ""});
     p.push_back({"", kBpfJeqK, kSockStream, "allow", "eperm"});
+
+    p.push_back({"ioctl_cmd", kBpfLdWAbs, kOffArg1, "", ""});
+    p.push_back({"", kBpfJeqK, kIoctlTiocsti, "eperm", ""});
+    p.push_back({"", kBpfJeqK, kIoctlTioclinux, "eperm", "allow"});
 
     p.push_back({"allow", kBpfRetK, kSecRetAllow, "", ""});
     p.push_back({"eperm", kBpfRetK, kSecRetErrnoEperm, "", ""});
@@ -1892,6 +1901,9 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         }
         if (!host.seccomp_available) {
             plan.refusals.push_back({"no_seccomp", "kernel has no seccomp filter mode; cannot close unix/ptrace escapes"});
+        }
+        if (host.arch == CpuArch::unknown) {
+            plan.refusals.push_back({"unsupported_arch", "unsupported Linux CPU architecture for seccomp filter"});
         }
         const int abi = std::min(host.landlock_abi, 8);
         if (plan.no_ssh && !plan.net_deny && abi < 4) {

@@ -22,6 +22,11 @@
 #include <limits.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#if defined(__linux__)
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -190,6 +195,40 @@ int probe_child_main(int argc, char** argv) {
         }
         std::printf("UDP_ERRNO=%d\n", e);
         return 23;
+    }
+    if (mode == "seccomp-redteam") {
+#if defined(__linux__)
+        int src = 0x12345678, dst = 0;
+        struct iovec loc{&dst, sizeof(dst)}, rem{&src, sizeof(src)};
+        errno = 0;
+        ssize_t r_read = ::syscall(SYS_process_vm_readv, ::getpid(), &loc, 1, &rem, 1, 0);
+        int e_read = errno;
+        errno = 0;
+        ssize_t r_write = ::syscall(SYS_process_vm_writev, ::getpid(), &loc, 1, &rem, 1, 0);
+        int e_write = errno;
+        errno = 0;
+        long r_getfd = ::syscall(SYS_pidfd_getfd, -1, 0, 0);
+        int e_getfd = errno;
+        char ch = 'x';
+        errno = 0;
+        long r_tiocsti = ::syscall(SYS_ioctl, 0, 0x5412UL, &ch);
+        int e_tiocsti = errno;
+        char sub = 0;
+        errno = 0;
+        long r_tioclinux = ::syscall(SYS_ioctl, 0, 0x541CUL, &sub);
+        int e_tioclinux = errno;
+        std::printf("READ=%zd:%d WRITE=%zd:%d GETFD=%ld:%d TIOCSTI=%ld:%d TIOCLINUX=%ld:%d\n",
+                    r_read, e_read, r_write, e_write, r_getfd, e_getfd,
+                    r_tiocsti, e_tiocsti, r_tioclinux, e_tioclinux);
+        return 0;
+#endif
+    }
+    if (mode == "x32-syscall") {
+#if defined(__linux__) && defined(__x86_64__)
+        (void)::syscall(SYS_getpid | 0x40000000L);
+        std::printf("X32_SURVIVED\n");
+        return 0;
+#endif
     }
     if (mode == "mptcp-socket") {
         int s = ::socket(AF_INET, SOCK_STREAM, 262 /* IPPROTO_MPTCP */);
@@ -890,6 +929,23 @@ void test_live_kernel_wall_probes(const std::string& base) {
                      r_udp.stdout_text);
 
 #if defined(__linux__)
+        // Verify seccomp blocks process_vm_readv/writev, pidfd_getfd, TIOCSTI/TIOCLINUX, and x32 syscalls!
+        {
+            WallPolicySpec s_rt = base_spec();
+            s_rt.argv = {self_exe, "--probe", "seccomp-redteam"};
+            RunResult r_rt = run_walled(s_rt);
+            CHECK_DETAIL(r_rt.launched && r_rt.exit_code == 0, r_rt.stdout_text + r_rt.stderr_text);
+            CHECK_DETAIL(r_rt.stdout_text.find("READ=-1:" + std::to_string(EPERM)) != std::string::npos, r_rt.stdout_text);
+            CHECK_DETAIL(r_rt.stdout_text.find("WRITE=-1:" + std::to_string(EPERM)) != std::string::npos, r_rt.stdout_text);
+            CHECK_DETAIL(r_rt.stdout_text.find("GETFD=-1:" + std::to_string(EPERM)) != std::string::npos, r_rt.stdout_text);
+            CHECK_DETAIL(r_rt.stdout_text.find("TIOCSTI=-1:" + std::to_string(EPERM)) != std::string::npos, r_rt.stdout_text);
+            CHECK_DETAIL(r_rt.stdout_text.find("TIOCLINUX=-1:" + std::to_string(EPERM)) != std::string::npos, r_rt.stdout_text);
+#if defined(__x86_64__)
+            s_rt.argv = {self_exe, "--probe", "x32-syscall"};
+            RunResult r_x32 = run_walled(s_rt);
+            CHECK(r_x32.launched && r_x32.exit_code != 0 && r_x32.stdout_text.find("X32_SURVIVED") == std::string::npos);
+#endif
+        }
         // Verify --no-ssh with open network STILL closes port 22 TCP & MPTCP!
         WallPolicySpec s_open_nossh = base_spec();
         s_open_nossh.net_deny = false;
@@ -1382,6 +1438,79 @@ int main(int argc, char** argv) {
         fs::remove_all(wroot);
     }
 #endif
+
+    // Red-team edge checks: unsupported Linux CPU arch refused; Landlock non-canonical paths cleaned or refused;
+    // Seatbelt treats ';' and regex metachars in paths as literals while refusing quotes/parens/backslashes/newlines.
+    {
+        const fs::path rt_root = fs::temp_directory_path() / ("nexus_wall_rt_" + std::to_string(
+#if !defined(_WIN32)
+            static_cast<long>(::getpid())
+#else
+            0L
+#endif
+        ));
+        fs::remove_all(rt_root);
+        fs::create_directories(rt_root / "home");
+        fs::create_directories(rt_root / "tmp");
+        fs::create_directories(rt_root / "weird;dir[a-z].*");
+
+        WallPolicySpec sp;
+        sp.role = SeatRole::ai;
+        sp.seat_name = "emma";
+        sp.login_home = rt_root.string();
+        sp.ai_home = (rt_root / "home").string();
+        sp.tmp_dir = (rt_root / "tmp").string();
+        sp.cwd = sp.ai_home;
+        sp.preflight_command = false;
+        sp.argv = {"/bin/sh", "-c", "true"};
+
+        HostCapabilities unk_lin;
+        unk_lin.os = TargetOS::linux_os;
+        unk_lin.arch = CpuArch::unknown;
+        unk_lin.landlock_available = true;
+        unk_lin.landlock_abi = 6;
+        unk_lin.seccomp_available = true;
+        const WallPlan p_unk = build_plan(sp, unk_lin);
+        CHECK(!p_unk.ok() && contains_code(p_unk.refusals, "unsupported_arch"));
+
+        // Relative, non-existent, and trailing-slash/'//'/'/./' Landlock path handling
+        HostCapabilities lin_ok = unk_lin;
+        lin_ok.arch = CpuArch::x86_64;
+        WallPolicySpec sp_rel = sp;
+        sp_rel.extra_read_dirs = {"relative/dir"};
+        CHECK(contains_code(build_plan(sp_rel, lin_ok).refusals, "wall_floor_read"));
+
+        WallPolicySpec sp_missing = sp;
+        sp_missing.extra_read_dirs = {(rt_root / "no_such_parent" / "child").string()};
+        CHECK(contains_code(build_plan(sp_missing, lin_ok).refusals, "bad_read"));
+
+        WallPolicySpec sp_messy = sp;
+        sp_messy.extra_read_dirs = {(rt_root / "weird;dir[a-z].*").string() + "//./"};
+        const WallPlan p_lin_messy = build_plan(sp_messy, lin_ok);
+        CHECK(p_lin_messy.ok());
+        const std::string expected_clean = fs::weakly_canonical(rt_root / "weird;dir[a-z].*").generic_string();
+        bool found_clean_rule = false;
+        for (const LandlockRule& ru : p_lin_messy.linux_plan.rules) {
+            if (ru.path == expected_clean) found_clean_rule = true;
+            CHECK(ru.path.find("//") == std::string::npos);
+            CHECK(ru.path.find("/./") == std::string::npos);
+            CHECK(ru.path.size() == 1 || ru.path.back() != '/');
+        }
+        CHECK(found_clean_rule);
+
+        // macOS Seatbelt: ';' and regex metachars stay parameterized/literal; quotes/parens/newlines refused.
+        HostCapabilities mac_ok;
+        mac_ok.os = TargetOS::macos;
+        mac_ok.arch = CpuArch::arm64;
+        mac_ok.sandbox_exec_available = true;
+        const WallPlan p_mac_weird = build_plan(sp_messy, mac_ok);
+        CHECK(p_mac_weird.ok());
+        CHECK(p_mac_weird.darwin.profile_text.find("(subpath (param \"READ") != std::string::npos);
+        CHECK(p_mac_weird.darwin.profile_text.find("[a-z].*") == std::string::npos);
+        CHECK(p_mac_weird.darwin.profile_text.find("weird;") == std::string::npos);
+
+        fs::remove_all(rt_root);
+    }
 
     return wall_check::finish("app_wall_test");
 }
