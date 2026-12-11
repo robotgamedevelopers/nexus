@@ -48,3 +48,5 @@ app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg i
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY watchbefore)
 app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
+app_store_tlc(app_store_tlc_trace_faulty_partialtx AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
+              WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY partialtx)
