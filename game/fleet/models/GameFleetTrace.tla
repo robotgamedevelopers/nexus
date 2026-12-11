@@ -6,10 +6,12 @@ allVars == <<cursor, vars>>
 
 Step(r) ==
     CASE r.op = "write"         -> WriteRecord(r.actor, r.kind, "m1")
+      [] r.op = "refuse_write"  -> (~HasWriteGrant(r.actor, r.kind) /\ UNCHANGED vars)
       [] r.op = "approve"       -> ApproveDigest
       [] r.op = "toggle_guard"  -> ToggleGuard(r.guard_flag)
       [] r.op = "apply"         -> ApplyPlay(r.actor, r.run)
-      [] r.op = "retry"         -> RetryPlay(r.run)
+      [] r.op = "refuse_apply"  -> ((~HasPlayGrant(r.actor) \/ approvedDigest # invDigest \/ ~guardOk) /\ UNCHANGED vars)
+      [] r.op = "retry"         -> (HasPlayGrant(r.actor) /\ approvedDigest = invDigest /\ guardOk /\ RetryPlay(r.run))
       [] r.op = "finish"        -> FinishPlay(r.run)
       [] r.op = "cancel"        -> CancelPlay(r.run)
       [] r.op = "set_overdue"   -> SetRentedOverdue
