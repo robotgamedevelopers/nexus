@@ -371,8 +371,18 @@ Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) 
         if (!oa.is_ok()) {
             return oa;
         }
+        // Flush any un-synced log bytes that open() replayed and trusted so a power loss
+        // right after open() cannot drop already-served data (fable-whole.md M29).
+        if (fault_ != Fault::NoSync) {
+            Status sl = log_->sync();
+            if (!sl.is_ok()) {
+                log_.reset();
+                return sl;
+            }
+        }
         Status sd = fs_.sync_dir(dir_);
         if (!sd.is_ok()) {
+            log_.reset();
             return sd;
         }
         log_bytes_ = opened_size;
