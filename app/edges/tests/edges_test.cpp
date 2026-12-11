@@ -138,7 +138,7 @@ int run_builtin_helper(int argc, char** argv) {
         if (!proc.wait(es).ok()) return 126;
         return es.signaled ? 125 : es.code;
     }
-    if (mode == "bench-card-good" || mode == "bench-card-escape") {
+    if (mode == "bench-card-good" || mode == "bench-card-escape" || mode == "bench-card-move-base") {
         // argv[2] = git binary
         const std::string git_bin = argc > 2 ? argv[2] : "";
         if (git_bin.empty()) return 2;
@@ -151,6 +151,10 @@ int run_builtin_helper(int argc, char** argv) {
         if (run_sync_git(git_bin, {"config", "user.email", "worker@example.com"}) != 0) return 4;
         if (run_sync_git(git_bin, {"add", target}) != 0) return 5;
         if (run_sync_git(git_bin, {"commit", "-q", "-m", "card work"}) != 0) return 6;
+        if (mode == "bench-card-move-base") {
+            // Attempt to defeat PATHS diff by fast-forwarding mutable base_ref `main` to HEAD
+            (void)run_sync_git(git_bin, {"update-ref", "refs/heads/main", "HEAD"});
+        }
         std::printf("helper committed %s\n", target);
         return 0;
     }
@@ -2081,6 +2085,42 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     CHECK_OK(worker.run_deal(cmd_fail, res));
     CHECK(res.verdict == Verdict::fail && res.exit_code == 2);
     CHECK(reserve.active_leases().empty());
+
+    // 7. security.md H11: moving mutable base_ref `main` to HEAD inside the deal command MUST NOT bypass PATHS!
+    {
+        WorkDealRequest move_base = good;
+        move_base.deal_id = "d-move-base";
+        move_base.branch = "deal/move-base";
+        move_base.command_argv = {self_exe, "bench-card-move-base", git_bin};
+        CHECK_OK(worker.run_deal(move_base, res));
+        CHECK(res.verdict == Verdict::fail);
+        CHECK(std::find(res.violated_paths.begin(), res.violated_paths.end(), "core/held/hack.cpp") !=
+              res.violated_paths.end());
+        CHECK(reserve.active_leases().empty());
+    }
+
+    // 8. security.md H11: deal_id with '/' and cross-domain source_repo_dir spoofing MUST fail closed!
+    {
+        WorkDealRequest bad_id = good;
+        bad_id.deal_id = "nested/escape";
+        CHECK_REFUSED(worker.run_deal(bad_id, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+
+        BenchConfig bound_cfg = bcfg;
+        bound_cfg.allowed_repo_roots[AccessDomain::mas] = {repo_dir};
+        bound_cfg.allowed_repo_roots[AccessDomain::robot] = {base + "/robot_repos"};
+        bound_cfg.require_repo_root_binding = true;
+        BenchWorker bound_worker(git, jobs, reserve, clock, audit, bound_cfg);
+
+        WorkDealRequest cross_repo = good;
+        cross_repo.deal_id = "d-cross-repo";
+        cross_repo.caller = patrick;
+        cross_repo.repo = robot_repo;
+        cross_repo.mirror_path = base + "/mirrors/robot";
+        cross_repo.source_repo_dir = repo_dir;  // mas repo dir under robot repo authorization -> refused!
+        CHECK_REFUSED(bound_worker.run_deal(cross_repo, res), Code::invalid);
+        CHECK(res.verdict == Verdict::refused);
+    }
 
     CHECK_OK(held.shutdown());
 }

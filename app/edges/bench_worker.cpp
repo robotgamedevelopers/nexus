@@ -33,6 +33,30 @@ struct ReserveGuard {
     }
 };
 
+
+bool has_ctrl_char(std::string_view s) noexcept {
+    for (unsigned char c : s) {
+        if (c < 0x20u || c == 0x7Fu) return true;
+    }
+    return false;
+}
+
+std::string strip_trailing_slashes(std::string_view p) {
+    while (p.size() > 1 && (p.back() == '/' || p.back() == '\\')) p.remove_suffix(1);
+    return std::string(p);
+}
+
+bool path_under_root(std::string_view candidate, std::string_view root) {
+    const std::string c = strip_trailing_slashes(candidate);
+    const std::string r = strip_trailing_slashes(root);
+    if (c.empty() || r.empty()) return false;
+    if (c == r) return true;
+    if (c.size() > r.size() && c.compare(0, r.size(), r) == 0 && (c[r.size()] == '/' || c[r.size()] == '\\')) {
+        return true;
+    }
+    return false;
+}
+
 void append_unique(std::vector<std::string>& dst, const std::vector<std::string>& src) {
     for (const std::string& s : src) {
         if (std::find(dst.begin(), dst.end(), s) == dst.end()) dst.push_back(s);
@@ -51,6 +75,9 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     out.deal_id = req.deal_id;
 
     if (req.deal_id.empty() || !is_safe_rel_path(req.deal_id) ||
+        !is_safe_git_ref(req.deal_id) ||
+        req.deal_id.find('/') != std::string::npos || req.deal_id.find('\\') != std::string::npos ||
+        has_ctrl_char(req.card_id) ||
         !is_absolute_executable_path(req.source_repo_dir) ||
         !is_absolute_executable_path(req.work_root) ||
         req.command_argv.empty() || !is_absolute_executable_path(req.command_argv[0]) ||
@@ -94,6 +121,27 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         out.verdict = Verdict::refused;
         out.reason = ds.what;
         return ds;
+    }
+
+    // security.md H11: bind source_repo_dir to the authorized target domain when repo roots are configured.
+    if (!cfg_.allowed_repo_roots.empty() || cfg_.require_repo_root_binding) {
+        bool root_ok = false;
+        const auto it = cfg_.allowed_repo_roots.find(dom.target_domain);
+        if (it != cfg_.allowed_repo_roots.end()) {
+            for (const std::string& root : it->second) {
+                if (is_absolute_executable_path(root) && path_under_root(req.source_repo_dir, root)) {
+                    root_ok = true;
+                    break;
+                }
+            }
+        }
+        if (!root_ok) {
+            out.verdict = Verdict::refused;
+            out.reason = "bench: source_repo_dir is outside allowed roots for target domain";
+            (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:repo-root:" + req.deal_id,
+                          "refused", req.source_repo_dir);
+            return Status{Code::invalid, 0, out.reason};
+        }
     }
 
     // 3. Enforce non-admin wall profile.
@@ -152,6 +200,17 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         return ws;
     }
 
+    // security.md H11: pin the immutable 40-hex base commit SHA BEFORE running the untrusted deal command
+    // so moving a mutable branch ref (e.g. `git branch -f main HEAD`) cannot hide out-of-PATHS edits.
+    std::string base_sha;
+    Status base_hs = git_.head_sha(req.caller, worktree, base_sha);
+    if (!base_hs.ok() || !is_hex40(base_sha)) {
+        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        out.verdict = Verdict::refused;
+        out.reason = "bench: could not resolve immutable 40-hex base_sha before spawn";
+        return Status{Code::invalid, 0, out.reason};
+    }
+
     // 6. Execute deal command inside A5/A6 wall (zero ambient env/SSH keys, zero ungranted network).
     WallSpec wall = cfg_.worker_wall;
     wall.admin_unwalled = false;
@@ -186,7 +245,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
 
     std::vector<std::string> diff_list;
     std::vector<std::string> dirty_list;
-    Status ds_diff = git_.diff_names(req.caller, worktree, req.base_ref, "HEAD", diff_list);
+    Status ds_diff = git_.diff_names(req.caller, worktree, base_sha, "HEAD", diff_list);
     Status ds_dirty = git_.dirty_files(req.caller, worktree, dirty_list);
     append_unique(out.touched_files, diff_list);
     append_unique(out.touched_files, dirty_list);
