@@ -205,6 +205,30 @@ Status Supervisor::swap(const std::string& build_id) { if (Status vs = validate_
     phase_ = Phase::checking; emit(Step::start_swap, build_id, true); return Status{}; }
 
 Status Supervisor::rollback_to(const std::string& build_id) { sync_external_shuns();
+    // An in-flight swap must come back to last_good. swap() refuses unless the phase is running
+    // or rescue, so a rollback asked during the check or probation used to stay busy until a
+    // heartbeat timeout. Abort reuses the crash steps; it does not start another swap.
+    const bool inflight = phase_ == Phase::checking || phase_ == Phase::ready_to_switch ||
+                          phase_ == Phase::probation || phase_ == Phase::rollback_pending;
+    if (inflight) {
+        if (!build_id.empty() && build_id != record_.last_good) {
+            return refuse(Code::busy, "rollback_to " + build_id + ": a swap is in progress; roll back to last_good first");
+        }
+        const std::int64_t now = monotonic_now_ms();
+        if (phase_ == Phase::rollback_pending) {
+            if (options_.headless) perform_frame_rollback(now);
+        } else if (phase_ == Phase::probation) {
+            begin_probation_rollback("operator rollback to last-known-good", Step::cand_crash_probation, now);
+        } else {
+            const Step step = phase_ == Phase::ready_to_switch ? Step::cand_crash_before_switch : Step::cand_crash_check;
+            fail_checking_candidate("operator rollback to last-known-good", step, now);
+        }
+        if (phase_ == Phase::running || phase_ == Phase::rescue || phase_ == Phase::restarting_last_good ||
+            phase_ == Phase::rollback_pending) {
+            return Status{};
+        }
+        return refuse(Code::os, "rollback_to: in-flight swap did not return to last-known-good");
+    }
     std::string target = build_id.empty() ? (record_.good_ring.size() >= 2 ? record_.good_ring[1] : record_.last_good) : build_id;
     if (!valid_build_id(target)) return refuse(Code::invalid, "rollback_to " + target + ": invalid build id");
     bool in_ring = (target == record_.last_good);

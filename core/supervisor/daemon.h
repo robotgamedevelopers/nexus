@@ -13,6 +13,7 @@
 #include "boot/boot.h"
 #include "rescue/rescue.h"
 #include "supervisor/supervisor.h"
+#include "supervisor/live_swap.h"
 
 namespace nexus::core::supervisor {
 
@@ -80,8 +81,9 @@ public:
 
     // One request from the control channel (or a test), and its one-line answer, "ok ..." or "error ...":
     //   status                    phase=... last_good=... candidate=... shun_count=...
-    //   swap ID                   a candidate, through its check and probation (Supervisor::swap)
-    //   rollback [ID]             back to ID, or the build before last_good (Supervisor::rollback_to)
+    //   swap ID                   a candidate, through its check and probation (LiveSwap::begin)
+    //   rollback [ID]             an in-flight swap back to its last-known-good; otherwise
+    //                             Supervisor::rollback_to (ID, or the build before last_good)
     //   last-good                 out of rescue onto last_good again
     //   shun ID [REASON] | unshun ID
     //   reload                    the record read again (after `core reset-record`)
@@ -115,6 +117,8 @@ private:
     std::string last_note_;
     // A swap `core swap` queued in <root>/swap.next while no daemon ran: asked for once the supervisor is idle.
     std::string queued_swap_;
+    // The swap this daemon started. Abort rolls it back to the last-known-good captured at begin.
+    LiveSwap live_;
 };
 
 // The daemon's control channel (supervisor.h, control_endpoint): `core swap`, `core rollback` and the other verbs
