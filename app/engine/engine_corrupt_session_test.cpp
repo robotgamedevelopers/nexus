@@ -1,4 +1,6 @@
 #include "engine/engine.h"
+#include "engine/jobs_store.h"
+#include <limits>
 
 #include <cstdio>
 #include <filesystem>
@@ -232,6 +234,43 @@ int main() {
             }
         }
         eng3.close();
+    }
+    // Hardening regression test: A2ReserveStore / A2JobStore extreme JSON inputs must not UB or wrap.
+    {
+        nexus::app::engine::EngineConfig hcfg;
+        hcfg.state_dir = (tmp / "hardening_state").string();
+        nexus::app::engine::UnifiedServerEngine heng(hcfg);
+        if (!heng.open(false).ok()) {
+            std::fprintf(stderr, "HARDENING FAIL: heng.open failed\n");
+            return 30;
+        }
+        const auto put_raw = heng.store().transact([&](nexus::app::store::Transaction& tx) {
+            const std::string rjson = R"({"capacity":4294967296,"leases":[{"owner":"emma","slots":4294967296}]})";
+            auto s1 = tx.put("jobs_reserve", "state", nexus::app::store::Bytes(rjson.begin(), rjson.end()));
+            if (!s1.is_ok()) return s1;
+            const std::string jjson = R"({"id":18446744073709551615,"pid":1e30,"state":1})";
+            return tx.put("jobs_record", "j/max", nexus::app::store::Bytes(jjson.begin(), jjson.end()));
+        });
+        if (!put_raw.is_ok()) {
+            std::fprintf(stderr, "HARDENING FAIL: seed store failed\n");
+            return 31;
+        }
+        nexus::app::engine::A2ReserveStore rstore(heng.store());
+        int cap = 0;
+        std::vector<nexus::app::jobs::ReserveLease> leases;
+        if (!rstore.load(cap, leases).ok() || cap != std::numeric_limits<int>::max() ||
+            leases.size() != 1u || leases[0].slots != std::numeric_limits<int>::max()) {
+            std::fprintf(stderr, "HARDENING FAIL: capacity/slots clamping mismatch (cap=%d)\n", cap);
+            return 32;
+        }
+        nexus::app::engine::A2JobStore jstore(heng.store());
+        std::uint64_t next_id = 0;
+        std::vector<nexus::app::jobs::JobRecord> jrecs;
+        if (!jstore.load(next_id, jrecs).ok() || next_id == 0) {
+            std::fprintf(stderr, "HARDENING FAIL: A2JobStore next_id wrapped to 0\n");
+            return 33;
+        }
+        heng.close();
     }
     fs::remove_all(tmp, ec);
     std::printf("PASS app_engine_corrupt_session_test\n");

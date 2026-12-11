@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace nexus::app::application {
@@ -32,13 +33,39 @@ std::uint8_t clamp_u8(int v) noexcept {
     return static_cast<std::uint8_t>(v);
 }
 
+int32_t clamp_i64_to_i32(std::int64_t v) noexcept {
+    constexpr std::int64_t kLo = std::numeric_limits<int32_t>::min();
+    constexpr std::int64_t kHi = std::numeric_limits<int32_t>::max();
+    if (v <= kLo) return std::numeric_limits<int32_t>::min();
+    if (v >= kHi) return std::numeric_limits<int32_t>::max();
+    return static_cast<int32_t>(v);
+}
+
+int32_t finite_floor_i32(float v, int32_t lo, int32_t hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    const double d = std::floor(static_cast<double>(v));
+    if (d <= static_cast<double>(lo)) return lo;
+    if (d >= static_cast<double>(hi)) return hi;
+    return static_cast<int32_t>(d);
+}
+
+int32_t finite_ceil_i32(float v, int32_t lo, int32_t hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    const double d = std::ceil(static_cast<double>(v));
+    if (d <= static_cast<double>(lo)) return lo;
+    if (d >= static_cast<double>(hi)) return hi;
+    return static_cast<int32_t>(d);
+}
+
 void blend_px(std::uint8_t* bgra, std::uint32_t rgba, float alpha_mul) noexcept {
+    if (!std::isfinite(alpha_mul) || alpha_mul <= 0.0f) return;
+    const float safe_mul = (std::min)(1.0f, alpha_mul);
     const std::uint8_t sr = static_cast<std::uint8_t>((rgba >> 24) & 0xFFu);
     const std::uint8_t sg = static_cast<std::uint8_t>((rgba >> 16) & 0xFFu);
     const std::uint8_t sb = static_cast<std::uint8_t>((rgba >> 8) & 0xFFu);
     const std::uint8_t raw_a = static_cast<std::uint8_t>(rgba & 0xFFu);
-    const float a = (static_cast<float>(raw_a) / 255.0f) * alpha_mul;
-    if (a <= 0.001f) return;
+    const float a = (static_cast<float>(raw_a) / 255.0f) * safe_mul;
+    if (!(a > 0.001f)) return;
     if (a >= 0.999f) {
         bgra[0] = sb;
         bgra[1] = sg;
@@ -78,10 +105,15 @@ void stroke_rect_clipped(
     std::uint32_t rgba,
     float alpha_mul) noexcept {
     if (bounds.x1 <= bounds.x0 || bounds.y1 <= bounds.y0 || thick <= 0) return;
-    fill_rect_clipped(dst, stride, {bounds.x0, bounds.y0, bounds.x1, (std::min)(bounds.y1, bounds.y0 + thick)}, clip, rgba, alpha_mul);
-    fill_rect_clipped(dst, stride, {bounds.x0, (std::max)(bounds.y0, bounds.y1 - thick), bounds.x1, bounds.y1}, clip, rgba, alpha_mul);
-    fill_rect_clipped(dst, stride, {bounds.x0, bounds.y0, (std::min)(bounds.x1, bounds.x0 + thick), bounds.y1}, clip, rgba, alpha_mul);
-    fill_rect_clipped(dst, stride, {(std::max)(bounds.x0, bounds.x1 - thick), bounds.y0, bounds.x1, bounds.y1}, clip, rgba, alpha_mul);
+    const std::int64_t t64 = thick;
+    const int32_t top_y1 = clamp_i64_to_i32((std::min)(static_cast<std::int64_t>(bounds.y1), static_cast<std::int64_t>(bounds.y0) + t64));
+    const int32_t bot_y0 = clamp_i64_to_i32((std::max)(static_cast<std::int64_t>(bounds.y0), static_cast<std::int64_t>(bounds.y1) - t64));
+    const int32_t left_x1 = clamp_i64_to_i32((std::min)(static_cast<std::int64_t>(bounds.x1), static_cast<std::int64_t>(bounds.x0) + t64));
+    const int32_t right_x0 = clamp_i64_to_i32((std::max)(static_cast<std::int64_t>(bounds.x0), static_cast<std::int64_t>(bounds.x1) - t64));
+    fill_rect_clipped(dst, stride, {bounds.x0, bounds.y0, bounds.x1, top_y1}, clip, rgba, alpha_mul);
+    fill_rect_clipped(dst, stride, {bounds.x0, bot_y0, bounds.x1, bounds.y1}, clip, rgba, alpha_mul);
+    fill_rect_clipped(dst, stride, {bounds.x0, bounds.y0, left_x1, bounds.y1}, clip, rgba, alpha_mul);
+    fill_rect_clipped(dst, stride, {right_x0, bounds.y0, bounds.x1, bounds.y1}, clip, rgba, alpha_mul);
 }
 
 // Compact 3x5 bitmap glyph rows (3 bits per row, 5 rows = 15 bits) for clear visual text markers.
@@ -142,19 +174,19 @@ void draw_text_clipped(
     std::uint32_t rgba,
     float alpha_mul) noexcept {
     if (text.empty()) return;
-    int32_t cx = rect.x0 + 2;
-    const int32_t cy = rect.y0 + 2;
-    const int32_t max_chars = (std::min)(static_cast<int32_t>(text.size()), 64);
-    for (int32_t i = 0; i < max_chars; ++i) {
-        if (cx + 3 > rect.x1) break;
-        const std::uint16_t bits = glyph_3x5(text[static_cast<std::size_t>(i)]);
+    std::int64_t cx = static_cast<std::int64_t>(rect.x0) + 2;
+    const std::int64_t cy = static_cast<std::int64_t>(rect.y0) + 2;
+    const std::size_t max_chars = (std::min)(text.size(), std::size_t{64});
+    for (std::size_t i = 0; i < max_chars; ++i) {
+        if (cx + 3 > static_cast<std::int64_t>(rect.x1)) break;
+        const std::uint16_t bits = glyph_3x5(text[i]);
         for (int row = 0; row < 5; ++row) {
             for (int col = 0; col < 3; ++col) {
                 const int bit = (4 - row) * 3 + (2 - col);
                 if (((bits >> bit) & 1u) != 0u) {
-                    const int32_t px = cx + col;
-                    const int32_t py = cy + row;
-                    if (px >= clip.x0 && px < clip.x1 && py >= clip.y0 && py < clip.y1) {
+                    const std::int64_t px = cx + col;
+                    const std::int64_t py = cy + row;
+                    if (px >= clip.x0 && px < clip.x1 && py >= clip.y0 && py < clip.y1 && px >= 0 && py >= 0) {
                         blend_px(dst + static_cast<std::size_t>(py) * stride + static_cast<std::size_t>(px) * 4u, rgba, alpha_mul);
                     }
                 }
@@ -181,10 +213,10 @@ PixelRect transform_rect(
     const float zx1 = cx + ((sx + sw) - cx) * zoom;
     const float zy1 = cy + ((sy + sh) - cy) * zoom;
     PixelRect out{};
-    out.x0 = (std::max)(int32_t{0}, (std::min)(max_w, static_cast<int32_t>(std::floor(zx0))));
-    out.y0 = (std::max)(int32_t{0}, (std::min)(max_h, static_cast<int32_t>(std::floor(zy0))));
-    out.x1 = (std::max)(out.x0, (std::min)(max_w, static_cast<int32_t>(std::ceil(zx1))));
-    out.y1 = (std::max)(out.y0, (std::min)(max_h, static_cast<int32_t>(std::ceil(zy1))));
+    out.x0 = finite_floor_i32(zx0, 0, max_w);
+    out.y0 = finite_floor_i32(zy0, 0, max_h);
+    out.x1 = finite_ceil_i32(zx1, out.x0, max_w);
+    out.y1 = finite_ceil_i32(zy1, out.y0, max_h);
     return out;
 }
 
@@ -198,11 +230,20 @@ void rasterize_frame_bgra8(
     const RasterOverlayParams& overlay,
     std::uint8_t* dst_bgra,
     std::uint32_t dst_stride_bytes) noexcept {
-    if (!dst_bgra || width_px == 0 || height_px == 0 || dst_stride_bytes < width_px * 4u) return;
+    if (!dst_bgra || width_px == 0 || height_px == 0 ||
+        width_px > static_cast<std::uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        height_px > static_cast<std::uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        static_cast<std::uint64_t>(dst_stride_bytes) < static_cast<std::uint64_t>(width_px) * 4u) {
+        return;
+    }
 
-    const float eff_scale = scale > 0.0f ? scale : 1.0f;
-    const float alpha = (!overlay.visible) ? 0.0f : (std::max)(0.0f, (std::min)(1.0f, overlay.alpha));
-    const float zoom = (std::max)(0.5f, (std::min)(1.5f, overlay.zoom));
+    const float eff_scale = (std::isfinite(scale) && scale > 0.0f) ? (std::min)(scale, 16.0f) : 1.0f;
+    const float alpha = (!overlay.visible || !std::isfinite(overlay.alpha))
+                            ? 0.0f
+                            : (std::max)(0.0f, (std::min)(1.0f, overlay.alpha));
+    const float zoom = std::isfinite(overlay.zoom)
+                           ? (std::max)(0.5f, (std::min)(1.5f, overlay.zoom))
+                           : 1.0f;
     const int32_t iw = static_cast<int32_t>(width_px);
     const int32_t ih = static_cast<int32_t>(height_px);
     const PixelRect full{0, 0, iw, ih};
@@ -255,7 +296,10 @@ void rasterize_frame_bgra8(
                 fill_rect_clipped(
                     dst_bgra,
                     dst_stride_bytes,
-                    {pr.x0, pr.y0, (std::max)(pr.x0 + 2, pr.x1), (std::max)(pr.y0 + 2, pr.y1)},
+                    {pr.x0,
+                     pr.y0,
+                     clamp_i64_to_i32((std::max)(static_cast<std::int64_t>(pr.x0) + 2, static_cast<std::int64_t>(pr.x1))),
+                     clamp_i64_to_i32((std::max)(static_cast<std::int64_t>(pr.y0) + 2, static_cast<std::int64_t>(pr.y1)))},
                     clip,
                     cmd.rgba,
                     alpha);
@@ -264,26 +308,29 @@ void rasterize_frame_bgra8(
             case window::DrawCmdKind::DiagnosticOverlay:
                 fill_rect_clipped(dst_bgra, dst_stride_bytes, pr, clip, cmd.rgba, alpha);
                 if (cmd.secondary_rgba != 0) {
-                    const int32_t thick = (std::max)(int32_t{1}, static_cast<int32_t>(std::ceil(cmd.stroke_w * eff_scale)));
+                    const float sw = std::isfinite(cmd.stroke_w) ? (cmd.stroke_w * eff_scale) : 1.0f;
+                    const int32_t thick = finite_ceil_i32(sw, 1, (std::max)(iw, ih));
                     stroke_rect_clipped(dst_bgra, dst_stride_bytes, pr, clip, thick, cmd.secondary_rgba, alpha);
                 }
                 break;
-            case window::DrawCmdKind::StrokeRect:
+            case window::DrawCmdKind::StrokeRect: {
+                const float sw = std::isfinite(cmd.stroke_w) ? (cmd.stroke_w * eff_scale) : 1.0f;
                 stroke_rect_clipped(
                     dst_bgra,
                     dst_stride_bytes,
                     pr,
                     clip,
-                    (std::max)(int32_t{1}, static_cast<int32_t>(std::ceil(cmd.stroke_w * eff_scale))),
+                    finite_ceil_i32(sw, 1, (std::max)(iw, ih)),
                     cmd.rgba,
                     alpha);
                 break;
+            }
             case window::DrawCmdKind::SparklineSegment: {
                 const PixelRect seg{
                     (std::min)(pr.x0, pr.x1),
                     (std::min)(pr.y0, pr.y1),
-                    (std::max)(pr.x0 + 2, pr.x1),
-                    (std::max)(pr.y0 + 2, pr.y1)};
+                    clamp_i64_to_i32((std::max)(static_cast<std::int64_t>(pr.x0) + 2, static_cast<std::int64_t>(pr.x1))),
+                    clamp_i64_to_i32((std::max)(static_cast<std::int64_t>(pr.y0) + 2, static_cast<std::int64_t>(pr.y1)))};
                 fill_rect_clipped(dst_bgra, dst_stride_bytes, seg, clip, cmd.rgba, alpha);
                 break;
             }

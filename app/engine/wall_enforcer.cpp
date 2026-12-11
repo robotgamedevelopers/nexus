@@ -48,7 +48,8 @@ bool overlaps_forbidden(const std::string& path, const std::string& forbidden) {
 
 bool is_valid_single_segment(const std::string& s) {
     if (s.empty() || s == "." || s == "..") return false;
-    for (unsigned char c : s) {
+    for (char raw_c : s) {
+        const unsigned char c = static_cast<unsigned char>(raw_c);
         if (c == '/' || c == '\\' || c == '\0' || c < 0x20u || c == 0x7Fu) return false;
     }
     return true;

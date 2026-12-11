@@ -571,7 +571,7 @@ void test_walled_job_and_driver_enforcement() {
             ::close(out_pipe[1]);
             std::vector<std::pair<int, int>> dup_plan;
             for (const auto& ch : req.channels) {
-                const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                const int safe_src = ::fcntl(static_cast<int>(ch.child_handle.get()), F_DUPFD, 128);
                 for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
             }
             for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);
@@ -649,7 +649,7 @@ void test_walled_job_and_driver_enforcement() {
             ::close(out_pipe[1]);
             std::vector<std::pair<int, int>> dup_plan;
             for (const auto& ch : req.channels) {
-                const int safe_src = ::fcntl(ch.child_handle.get(), F_DUPFD, 128);
+                const int safe_src = ::fcntl(static_cast<int>(ch.child_handle.get()), F_DUPFD, 128);
                 for (int tfd : ch.target_fds) dup_plan.push_back({safe_src, tfd});
             }
             for (const auto& kv : dup_plan) ::dup2(kv.first, kv.second);

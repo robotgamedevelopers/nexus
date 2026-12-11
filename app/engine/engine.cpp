@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <thread>
 
 #if !defined(_WIN32)
@@ -173,7 +174,11 @@ std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
 
 std::optional<int64_t> jv_int(const nexus::starlark::detail::JsonValue& v) {
     if (const int64_t* i = std::get_if<int64_t>(&v.data)) return *i;
-    if (const double* d = std::get_if<double>(&v.data)) return static_cast<int64_t>(*d);
+    if (const double* d = std::get_if<double>(&v.data)) {
+        if (std::isfinite(*d) && *d >= -9223372036854775808.0 && *d < 9223372036854775808.0) {
+            return static_cast<int64_t>(*d);
+        }
+    }
     return std::nullopt;
 }
 
@@ -237,7 +242,7 @@ std::string run_day1_nova_cli_bridge(
     }
     const std::int64_t pgid = proc.pid();
 
-    const std::int64_t effective_ms = deadline_ms > 0 ? deadline_ms : 5000;
+    const std::int64_t effective_ms = (deadline_ms > 0) ? std::min<std::int64_t>(deadline_ms, 86400000LL) : 5000;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(effective_ms);
     constexpr std::size_t kMaxBridgeOutput = 262144u;
     std::string captured;
@@ -341,14 +346,15 @@ void fill_rect_clamped(
     int rh,
     std::uint32_t rgba) noexcept {
     if (rw <= 0 || rh <= 0 || w == 0 || h == 0) return;
-    const int cx0 = std::max(0, x0);
-    const int cy0 = std::max(0, y0);
-    const int cx1 = std::min(static_cast<int>(w), x0 + rw);
-    const int cy1 = std::min(static_cast<int>(h), y0 + rh);
+    const std::int64_t cx0 = std::max<std::int64_t>(0, x0);
+    const std::int64_t cy0 = std::max<std::int64_t>(0, y0);
+    const std::int64_t cx1 = std::min<std::int64_t>(static_cast<std::int64_t>(w), static_cast<std::int64_t>(x0) + rw);
+    const std::int64_t cy1 = std::min<std::int64_t>(static_cast<std::int64_t>(h), static_cast<std::int64_t>(y0) + rh);
     if (cx0 >= cx1 || cy0 >= cy1) return;
-    for (int y = cy0; y < cy1; ++y) {
-        std::uint8_t* row = rgba_buf.data() + (static_cast<std::size_t>(y) * w + cx0) * 4u;
-        for (int x = cx0; x < cx1; ++x) {
+    const std::size_t ux0 = static_cast<std::size_t>(cx0);
+    for (std::int64_t y = cy0; y < cy1; ++y) {
+        std::uint8_t* row = rgba_buf.data() + (static_cast<std::size_t>(y) * w + ux0) * 4u;
+        for (std::int64_t x = cx0; x < cx1; ++x) {
             blend_pixel(row, rgba);
             row += 4u;
         }
@@ -364,21 +370,25 @@ void draw_text_8x16(
     int clip_x1,
     std::string_view text,
     std::uint32_t rgba) noexcept {
-    int pen_x = x;
-    for (unsigned char ch : text) {
-        if (pen_x + NEXUS_RESCUE_FONT_WIDTH > clip_x1 || pen_x >= static_cast<int>(w)) break;
+    std::int64_t pen_x = x;
+    for (char raw_ch : text) {
+        const unsigned char ch = static_cast<unsigned char>(raw_ch);
+        if (pen_x + NEXUS_RESCUE_FONT_WIDTH > static_cast<std::int64_t>(clip_x1) ||
+            pen_x >= static_cast<std::int64_t>(w)) {
+            break;
+        }
         const std::uint8_t* glyph = nexus_rescue_glyph_8x16(static_cast<std::uint32_t>(ch));
         if (glyph != nullptr) {
             for (int gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
-                const int py = y + gy;
-                if (py < 0 || py >= static_cast<int>(h)) continue;
+                const std::int64_t py = static_cast<std::int64_t>(y) + gy;
+                if (py < 0 || py >= static_cast<std::int64_t>(h)) continue;
                 const std::uint8_t bits = glyph[gy];
                 for (int gx = 0; gx < NEXUS_RESCUE_FONT_WIDTH; ++gx) {
-                    const int px = pen_x + gx;
-                    if (px < 0 || px >= static_cast<int>(w) || px >= clip_x1) continue;
+                    const std::int64_t px = pen_x + gx;
+                    if (px < 0 || px >= static_cast<std::int64_t>(w) || px >= static_cast<std::int64_t>(clip_x1)) continue;
                     if ((bits & (0x80u >> gx)) != 0u) {
                         blend_pixel(
-                            rgba_buf.data() + (static_cast<std::size_t>(py) * w + px) * 4u,
+                            rgba_buf.data() + (static_cast<std::size_t>(py) * w + static_cast<std::size_t>(px)) * 4u,
                             rgba);
                     }
                 }
@@ -470,10 +480,12 @@ void build_tree_recursive(
             if (auto iv = p->as_i64()) {
                 wn.meter_value = std::clamp(static_cast<float>(*iv) / 100.0f, 0.0f, 1.0f);
             } else if (auto fv = p->as_f64()) {
-                wn.meter_value = std::clamp(static_cast<float>(*fv) / 100.0f, 0.0f, 1.0f);
+                wn.meter_value = std::isfinite(*fv)
+                                     ? static_cast<float>(std::clamp(*fv / 100.0, 0.0, 1.0))
+                                     : 0.0f;
             }
         } else {
-            wn.meter_value = std::clamp(un.metric_a, 0.0f, 1.0f);
+            wn.meter_value = std::isfinite(un.metric_a) ? std::clamp(un.metric_a, 0.0f, 1.0f) : 0.0f;
         }
     }
     if (wn.kind == window::WidgetKind::KnightRider || wn.kind == window::WidgetKind::CursorPip) {
@@ -482,7 +494,8 @@ void build_tree_recursive(
                              : sync::CursorLook::Grey;
         if (const auto* p = arena.find_prop(src_idx, "active_agents")) {
             if (auto iv = p->as_i64(); iv && *iv > 0) {
-                wn.cursor_agents = static_cast<std::uint32_t>(*iv);
+                const std::int64_t capped = std::min<std::int64_t>(*iv, std::numeric_limits<std::uint32_t>::max());
+                wn.cursor_agents = static_cast<std::uint32_t>(capped);
             }
         }
     }
@@ -492,9 +505,11 @@ void build_tree_recursive(
     }
 
     const std::uint32_t my_idx = out_tree.add_node(std::move(wn), dst_parent);
-    for (std::uint32_t c = 0; c < un.child_count; ++c) {
-        const std::uint32_t ci_pos = un.child_start + c;
-        if (ci_pos < arena.child_indices().size()) {
+    if (un.child_start < arena.child_indices().size()) {
+        const std::size_t avail = arena.child_indices().size() - un.child_start;
+        const std::size_t count = std::min<std::size_t>(un.child_count, avail);
+        for (std::size_t c = 0; c < count; ++c) {
+            const std::size_t ci_pos = static_cast<std::size_t>(un.child_start) + c;
             build_tree_recursive(arena, rec_by_idx, arena.child_indices()[ci_pos], my_idx, out_tree);
         }
     }
@@ -617,12 +632,35 @@ window::WidgetTree arena_to_widget_tree(
     return tree;
 }
 
+int safe_round_i32(float v) noexcept {
+    if (!std::isfinite(v)) return 0;
+    const double d = std::round(static_cast<double>(v));
+    if (d <= static_cast<double>(std::numeric_limits<int>::min())) return std::numeric_limits<int>::min();
+    if (d >= static_cast<double>(std::numeric_limits<int>::max())) return std::numeric_limits<int>::max();
+    return static_cast<int>(d);
+}
+
+int clamp_i64_to_int(std::int64_t v) noexcept {
+    if (v <= std::numeric_limits<int>::min()) return std::numeric_limits<int>::min();
+    if (v >= std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
+    return static_cast<int>(v);
+}
+
 void rasterize_rendered_frame(
     const window::RenderedFrame& frame,
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba) {
-    const std::size_t total = static_cast<std::size_t>(width_px) * height_px * 4u;
+    if (width_px == 0 || height_px == 0) {
+        out_rgba.clear();
+        return;
+    }
+    const std::uint64_t pixels = static_cast<std::uint64_t>(width_px) * height_px;
+    if (pixels > std::numeric_limits<std::size_t>::max() / 4u) {
+        out_rgba.clear();
+        return;
+    }
+    const std::size_t total = static_cast<std::size_t>(pixels) * 4u;
     out_rgba.assign(total, 0);
     // Base dark canvas (#13161B)
     for (std::size_t i = 0; i < total; i += 4u) {
@@ -631,13 +669,18 @@ void rasterize_rendered_frame(
         out_rgba[i + 2] = 0x1B;
         out_rgba[i + 3] = 0xFF;
     }
+    if (frame.cmds == nullptr) return;
 
     for (std::size_t i = 0; i < frame.cmd_count; ++i) {
         const window::DrawCmd& cmd = frame.cmds[i];
-        const int rx = static_cast<int>(std::lround(cmd.rect.x));
-        const int ry = static_cast<int>(std::lround(cmd.rect.y));
-        const int rw = static_cast<int>(std::lround(cmd.rect.w));
-        const int rh = static_cast<int>(std::lround(cmd.rect.h));
+        const int rx = safe_round_i32(cmd.rect.x);
+        const int ry = safe_round_i32(cmd.rect.y);
+        const int rw = safe_round_i32(cmd.rect.w);
+        const int rh = safe_round_i32(cmd.rect.h);
+        const std::int64_t rx64 = rx;
+        const std::int64_t ry64 = ry;
+        const std::int64_t rw64 = rw;
+        const std::int64_t rh64 = rh;
         switch (cmd.kind) {
             case window::DrawCmdKind::FillRect:
             case window::DrawCmdKind::RoundedRect:
@@ -652,16 +695,18 @@ void rasterize_rendered_frame(
                 break;
             case window::DrawCmdKind::StrokeRect:
                 fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, 1, cmd.rgba);
-                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry + std::max(0, rh - 1), rw, 1, cmd.rgba);
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, clamp_i64_to_int(ry64 + std::max<std::int64_t>(0, rh64 - 1)), rw, 1, cmd.rgba);
                 fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, 1, rh, cmd.rgba);
-                fill_rect_clamped(out_rgba, width_px, height_px, rx + std::max(0, rw - 1), ry, 1, rh, cmd.rgba);
+                fill_rect_clamped(out_rgba, width_px, height_px, clamp_i64_to_int(rx64 + std::max<std::int64_t>(0, rw64 - 1)), ry, 1, rh, cmd.rgba);
                 break;
             case window::DrawCmdKind::BadgePill:
                 fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba);
                 if (!cmd.text.empty()) {
                     draw_text_8x16(
                         out_rgba, width_px, height_px,
-                        rx + 6, ry + std::max(0, (rh - 16) / 2), rx + rw,
+                        clamp_i64_to_int(rx64 + 6),
+                        clamp_i64_to_int(ry64 + std::max<std::int64_t>(0, (rh64 - 16) / 2)),
+                        clamp_i64_to_int(rx64 + rw64),
                         cmd.text, cmd.secondary_rgba != 0 ? cmd.secondary_rgba : 0xFFFFFFFFu);
                 }
                 break;
@@ -669,17 +714,23 @@ void rasterize_rendered_frame(
                 if (!cmd.text.empty()) {
                     draw_text_8x16(
                         out_rgba, width_px, height_px,
-                        rx, ry + std::max(0, (rh - 16) / 2), rx + std::max(rw, 512),
+                        rx,
+                        clamp_i64_to_int(ry64 + std::max<std::int64_t>(0, (rh64 - 16) / 2)),
+                        clamp_i64_to_int(rx64 + std::max<std::int64_t>(rw64, 512)),
                         cmd.text, cmd.rgba != 0 ? cmd.rgba : 0xF3F3F3FFu);
                 }
                 break;
             case window::DrawCmdKind::SparklineSegment: {
-                const int x2 = static_cast<int>(std::lround(cmd.x2));
-                const int y2 = static_cast<int>(std::lround(cmd.y2));
-                const int steps = std::max(1, std::max(std::abs(x2 - rx), std::abs(y2 - ry)));
-                for (int s = 0; s <= steps; ++s) {
-                    const int px = rx + ((x2 - rx) * s) / steps;
-                    const int py = ry + ((y2 - ry) * s) / steps;
+                const std::int64_t x2 = safe_round_i32(cmd.x2);
+                const std::int64_t y2 = safe_round_i32(cmd.y2);
+                const std::int64_t dx = x2 - rx64;
+                const std::int64_t dy = y2 - ry64;
+                const std::int64_t adx = dx >= 0 ? dx : -dx;
+                const std::int64_t ady = dy >= 0 ? dy : -dy;
+                const std::int64_t steps = std::clamp<std::int64_t>(std::max(adx, ady), 1, 16384);
+                for (std::int64_t s = 0; s <= steps; ++s) {
+                    const int px = clamp_i64_to_int(rx64 + (dx * s) / steps);
+                    const int py = clamp_i64_to_int(ry64 + (dy * s) / steps);
                     fill_rect_clamped(out_rgba, width_px, height_px, px, py, 2, 2, cmd.rgba);
                 }
                 break;
@@ -1289,6 +1340,10 @@ bool UnifiedServerEngine::dispatch_starlark_capability(
         const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
             for (const auto& kv : *exp_map) {
                 const auto want_opt = jv_int(kv.second);
+                if (want_opt && *want_opt < 0) {
+                    conflict_key = kv.first;
+                    return store::Status::conflict("cas conflict on " + kv.first);
+                }
                 const std::uint64_t want = want_opt ? static_cast<std::uint64_t>(*want_opt) : 0ULL;
                 const auto cur = tx.get("sprint", kv.first);
                 const std::uint64_t cur_v = cur ? cur->version : 0ULL;
@@ -1808,10 +1863,13 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
 
     if (op == "cursor.set_working") {
         sync::SessionActivityInputs in;
-        in.session_id = static_cast<std::uint64_t>(obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(1) : 1);
+        const std::int64_t raw_sid = obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(1) : 1;
+        const std::int64_t raw_agents = obj.count("agents") ? jv_int(obj.at("agents")).value_or(3) : 3;
+        in.session_id = static_cast<std::uint64_t>(std::max<std::int64_t>(0, raw_sid));
         in.ai = caller_ai.empty() ? "emma" : caller_ai;
-                in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
-        in.child_agents = static_cast<std::uint32_t>(obj.count("agents") ? jv_int(obj.at("agents")).value_or(3) : 3);
+        in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
+        in.child_agents = static_cast<std::uint32_t>(
+            std::clamp<std::int64_t>(raw_agents, 0, std::numeric_limits<std::uint32_t>::max()));
         const auto cs = cursor_->set_session_state(in);
         pump_sync();
         return cs.is_ok() ? "{\"ok\":true}" : "{\"ok\":false}";
@@ -1856,10 +1914,11 @@ UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
     : cfg_(std::move(cfg)),
       shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
     shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
+    const float safe_scale = (std::isfinite(cfg_.scale) && cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
     shell_.set_viewport(
         window::FormFactor::Desktop,
-        static_cast<float>(cfg_.viewport_w) / cfg_.scale,
-        static_cast<float>(cfg_.viewport_h) / cfg_.scale);
+        static_cast<float>(cfg_.viewport_w) / safe_scale,
+        static_cast<float>(cfg_.viewport_h) / safe_scale);
 }
 
 UnifiedWindowEngine::~UnifiedWindowEngine() = default;
@@ -2015,10 +2074,11 @@ Status UnifiedWindowEngine::render_surface_rgba(
     std::uint32_t width_px,
     std::uint32_t height_px,
     std::vector<std::uint8_t>& out_rgba) {
+    const float safe_scale = (std::isfinite(cfg_.scale) && cfg_.scale > 0.0f) ? cfg_.scale : 1.0f;
     shell_.set_viewport(
         window::FormFactor::Desktop,
-        static_cast<float>(width_px) / cfg_.scale,
-        static_cast<float>(height_px) / cfg_.scale);
+        static_cast<float>(width_px) / safe_scale,
+        static_cast<float>(height_px) / safe_scale);
 
     if (win_sync_) {
         (void)win_sync_->tick();

@@ -2,7 +2,10 @@
 
 #include "app/starlark/json_lite.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -70,7 +73,11 @@ std::int64_t get_i64(const jl::JsonObject& o, const char* k, std::int64_t def = 
     const auto it = o.find(k);
     if (it == o.end()) return def;
     if (const auto* i = std::get_if<std::int64_t>(&it->second.data)) return *i;
-    if (const auto* d = std::get_if<double>(&it->second.data)) return static_cast<std::int64_t>(*d);
+    if (const auto* d = std::get_if<double>(&it->second.data)) {
+        if (std::isfinite(*d) && *d >= -9223372036854775808.0 && *d < 9223372036854775808.0) {
+            return static_cast<std::int64_t>(*d);
+        }
+    }
     return def;
 }
 
@@ -228,7 +235,7 @@ Status A2JobStore::load(std::uint64_t& next_id, std::vector<jobs::JobRecord>& re
         jr.exit_status.signaled = get_bool(o, "exit_signaled");
         jr.exit_status.code = static_cast<int>(get_i64(o, "exit_code", 0));
         jr.log_file_path = get_str(o, "log_file_path");
-        if (jr.id >= next_id) next_id = jr.id + 1;
+        if (jr.id >= next_id && jr.id < std::numeric_limits<std::uint64_t>::max()) next_id = jr.id + 1;
         records.push_back(std::move(jr));
     }
     return Status{};
@@ -285,7 +292,7 @@ Status A2TimerStore::load(std::uint64_t& next_id, std::vector<jobs::TimerEntry>&
         t.next_due_unix = get_i64(o, "next_due_unix", 0);
         t.cancelled = get_bool(o, "cancelled");
         t.replaced = get_bool(o, "replaced");
-        if (t.id >= next_id) next_id = t.id + 1;
+        if (t.id >= next_id && t.id < std::numeric_limits<std::uint64_t>::max()) next_id = t.id + 1;
         timers.push_back(std::move(t));
     }
     for (const auto& rec : store_.list(kKindTimer, "r/")) {
@@ -380,8 +387,8 @@ Status A2ReserveStore::load(int& capacity, std::vector<jobs::ReserveLease>& leas
     if (!rec.has_value()) return Status{};
     jl::JsonObject o;
     if (!parse_record_obj(*rec, o)) return Status{};
-    capacity = static_cast<int>(get_i64(o, "capacity", 1));
-    if (capacity < 1) capacity = 1;
+    const std::int64_t cap64 = std::clamp<std::int64_t>(get_i64(o, "capacity", 1), 1, std::numeric_limits<int>::max());
+    capacity = static_cast<int>(cap64);
     const auto it = o.find("leases");
     if (it != o.end() && it->second.as_array()) {
         for (const auto& item : *it->second.as_array()) {
@@ -391,7 +398,7 @@ Status A2ReserveStore::load(int& capacity, std::vector<jobs::ReserveLease>& leas
             l.owner = get_str(*lo, "owner");
             l.token = get_str(*lo, "token");
             l.expires_unix = get_i64(*lo, "expires_unix", 0);
-            l.slots = static_cast<int>(get_i64(*lo, "slots", 1));
+            l.slots = static_cast<int>(std::clamp<std::int64_t>(get_i64(*lo, "slots", 1), 0, std::numeric_limits<int>::max()));
             l.exclusive = get_bool(*lo, "exclusive");
             l.job = get_bool(*lo, "job");
             leases.push_back(std::move(l));

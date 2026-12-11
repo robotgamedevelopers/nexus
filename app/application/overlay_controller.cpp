@@ -87,8 +87,8 @@ void OverlayController::restore_state(bool visible, bool keyed, float alpha, flo
     visible_ = visible;
     active_ = visible;
     keyed_ = keyed;
-    alpha_ = std::clamp(alpha, 0.0f, 1.0f);
-    zoom_ = std::clamp(zoom, kMinZoomScale, 1.0f);
+    alpha_ = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
+    zoom_ = std::isfinite(zoom) ? std::clamp(zoom, kMinZoomScale, 1.0f) : 1.0f;
     animating_ = false;
     anim_progress_ = 1.0f;
     if (!listed.empty()) hide_when_apps_open_ = std::move(listed);
@@ -169,7 +169,7 @@ bool OverlayController::on_focus_change(bool focused) {
 
 void OverlayController::step_curve(double dt_sec) noexcept {
     if (!animating_) return;
-    const double step = (dt_sec > 0.0) ? (dt_sec / kCurveDurationSec) : 0.25;
+    const double step = (std::isfinite(dt_sec) && dt_sec > 0.0) ? (dt_sec / kCurveDurationSec) : 0.25;
     anim_progress_ = static_cast<float>(std::min(1.0, static_cast<double>(anim_progress_) + step));
     const float inv = 1.0f - anim_progress_;
     const float cubic_out = 1.0f - (inv * inv * inv);
