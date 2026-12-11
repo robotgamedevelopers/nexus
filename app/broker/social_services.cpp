@@ -2,6 +2,7 @@
 #include "app/broker/social_services.h"
 
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <atomic>
 #include <random>
@@ -279,10 +280,37 @@ std::string trim_cr_lf(std::string_view s) {
     return std::string(s);
 }
 
+std::string iso8601_utc_now_ms(const ClockMsFn& wall_clock_ms) {
+    std::uint64_t ms = 0;
+    if (wall_clock_ms) {
+        ms = wall_clock_ms();
+    } else {
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        ms = millis > 0 ? static_cast<std::uint64_t>(millis) : 0ULL;
+    }
+    const std::time_t secs = static_cast<std::time_t>(ms / 1000ULL);
+    const unsigned msec = static_cast<unsigned>(ms % 1000ULL);
+    std::tm utc{};
+#if defined(_WIN32)
+    gmtime_s(&utc, &secs);
+#else
+    gmtime_r(&secs, &utc);
+#endif
+    char base[32];
+    if (std::strftime(base, sizeof(base), "%Y-%m-%dT%H:%M:%S", &utc) == 0) {
+        return "1970-01-01T00:00:00.000Z";
+    }
+    char out[40];
+    std::snprintf(out, sizeof(out), "%s.%03uZ", base, msec);
+    return std::string(out);
+}
+
 }  // namespace
 
 BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor) {
+                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor,
+                              ClockMsFn wall_clock_ms) {
     static const std::set<std::string_view> allowed = {"action", "text", "uri", "cid", "actor", "limit"};
     static const std::set<std::string_view> cross = {"ai", "account", "credential", "secret", "handle",
                                                      "password", "as", "from"};
@@ -424,7 +452,7 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     }
 
     if (action == "post" || action == "reply") {
-        JsonValue rec = make_str_obj({{"$type", "app.bsky.feed.post"}, {"text", text}, {"createdAt", "2026-12-06T00:00:00Z"}});
+        JsonValue rec = make_str_obj({{"$type", "app.bsky.feed.post"}, {"text", text}, {"createdAt", iso8601_utc_now_ms(wall_clock_ms)}});
         if (action == "reply") {
             std::string parent_cid = cid, root_uri = uri, root_cid = cid;
             JsonValue posts_json;
@@ -479,7 +507,7 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     if (target_did.rfind("did:", 0) != 0) {
         return svc_fail(false, action, clean_actor, dec.capability, dec.domain, dec.key_names, "BSKY ERROR: could not resolve actor DID");
     }
-    JsonValue frec = make_str_obj({{"$type", "app.bsky.graph.follow"}, {"subject", target_did}, {"createdAt", "2026-12-06T00:00:00Z"}});
+    JsonValue frec = make_str_obj({{"$type", "app.bsky.graph.follow"}, {"subject", target_did}, {"createdAt", iso8601_utc_now_ms(wall_clock_ms)}});
     JsonValue fbody = make_str_obj({{"repo", did}, {"collection", "app.bsky.graph.follow"}});
     fbody.set("record", std::move(frec));
     JsonValue created;
@@ -652,19 +680,23 @@ std::string sanitize_utf8(std::string_view s) {
     return out;
 }
 
-std::string encode_rfc2047_if_non_ascii(std::string_view s) {
+std::string encode_rfc2047_if_non_ascii(std::string_view s, std::size_t first_line_prefix_len) {
     bool has_non_ascii = false;
     for (unsigned char c : s) {
         if (c >= 0x80u) { has_non_ascii = true; break; }
     }
     if (!has_non_ascii) return std::string(s);
     const std::string clean = sanitize_utf8(s);
-    // RFC 2047 section 2: each encoded-word MUST be <= 75 chars.
-    // "=?UTF-8?B?" (10) + base64(<=45 raw bytes = <=60 chars) + "?=" (2) = <= 72 chars <= 75.
-    constexpr std::size_t kMaxRawChunk = 45u;
+    // RFC 2047 section 2 & RFC 5322 section 2.1.1: keep every folded line <= 75 chars INCLUDING
+    // the leading header prefix (e.g. "Subject: " = 9 chars -> first chunk <= 39 raw bytes -> 9 + 64 = 73 <= 75;
+    // continuation lines <= 45 raw bytes -> " " + 72 = 73 <= 75).
+    const std::size_t first_b64 = (first_line_prefix_len + 16u <= 75u) ? (75u - first_line_prefix_len - 12u) : 4u;
+    const std::size_t first_max_raw = std::max<std::size_t>(3u, (first_b64 / 4u) * 3u);
+    constexpr std::size_t kContMaxRaw = 45u;
     std::string out;
     std::size_t pos = 0;
     while (pos < clean.size()) {
+        const std::size_t max_raw = out.empty() ? std::min(first_max_raw, kContMaxRaw) : kContMaxRaw;
         std::size_t end = pos;
         while (end < clean.size()) {
             const unsigned char b0 = static_cast<unsigned char>(clean[end]);
@@ -673,7 +705,7 @@ std::string encode_rfc2047_if_non_ascii(std::string_view s) {
                                        : ((b0 & 0xF0u) == 0xE0u) ? 3u
                                        : ((b0 & 0xF8u) == 0xF0u) ? 4u : 1u;
             const std::size_t next_end = std::min(clean.size(), end + char_len);
-            if (next_end - pos > kMaxRawChunk && end > pos) break;
+            if (next_end - pos > max_raw && end > pos) break;
             end = next_end;
         }
         if (!out.empty()) out += "\r\n ";
@@ -759,13 +791,13 @@ std::string decode_rfc2047(std::string_view input) {
     return clean_one_line(sanitize_utf8(out));
 }
 
-std::time_t current_utc_seconds(const ClockMsFn& clock_ms) {
-    if (clock_ms) return static_cast<std::time_t>(clock_ms() / 1000ULL);
+std::time_t current_utc_seconds(const ClockMsFn& wall_clock_ms) {
+    if (wall_clock_ms) return static_cast<std::time_t>(wall_clock_ms() / 1000ULL);
     return std::time(nullptr);
 }
 
-std::string rfc5322_utc_date_now(const ClockMsFn& clock_ms) {
-    const std::time_t now = current_utc_seconds(clock_ms);
+std::string rfc5322_utc_date_now(const ClockMsFn& wall_clock_ms) {
+    const std::time_t now = current_utc_seconds(wall_clock_ms);
     std::tm utc{};
 #if defined(_WIN32)
     gmtime_s(&utc, &now);
@@ -779,14 +811,14 @@ std::string rfc5322_utc_date_now(const ClockMsFn& clock_ms) {
     return std::string(buf);
 }
 
-std::string make_outbound_message_id(std::string_view address, const ClockMsFn& clock_ms) {
+std::string make_outbound_message_id(std::string_view address, const ClockMsFn& wall_clock_ms) {
     static std::atomic<std::uint64_t> seq{0};
     static const std::uint64_t boot_rand = []() {
         std::random_device rd;
         return (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
     }();
     const std::uint64_t n = ++seq;
-    const std::time_t now = current_utc_seconds(clock_ms);
+    const std::time_t now = current_utc_seconds(wall_clock_ms);
     std::string domain = "nexus.local";
     const auto at = address.find('@');
     if (at != std::string_view::npos && at + 1 < address.size()) {
@@ -923,17 +955,34 @@ bool parse_imap_trailing_literal_len(std::string_view line, std::size_t& out_len
 
 bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::string& out_error, int expected_tags) {
     std::array<std::string, 4> last_status{};
-    std::size_t literal_skip = 0;
+    std::size_t literal_skip_min = 0;
+    std::size_t literal_skip_max = 0;
     for (const std::string& raw : resps) {
-        if (literal_skip > 0) {
-            const std::size_t line_bytes = (!raw.empty() && raw.back() == '\n') ? raw.size() : (raw.size() + 2u);
-            literal_skip = (line_bytes >= literal_skip) ? 0u : (literal_skip - line_bytes);
-            continue;
+        if (literal_skip_max > 0) {
+            const bool has_lf = (!raw.empty() && raw.back() == '\n');
+            const std::size_t min_bytes = has_lf ? raw.size() : (raw.size() + 1u);
+            const std::size_t max_bytes = has_lf ? raw.size() : (raw.size() + 2u);
+            const bool definitely_in = (literal_skip_min > 0);
+            literal_skip_min = (max_bytes >= literal_skip_min) ? 0u : (literal_skip_min - max_bytes);
+            if (definitely_in) {
+                literal_skip_max = (min_bytes >= literal_skip_max) ? 0u : (literal_skip_max - min_bytes);
+                continue;
+            }
+            if (trim_cr_lf(raw) == ")") {
+                literal_skip_max = 0;
+                continue;
+            }
+            if (min_bytes <= literal_skip_max) {
+                literal_skip_max -= min_bytes;
+                continue;
+            }
+            literal_skip_max = 0;
         }
         const std::string line = trim_cr_lf(raw);
         std::size_t lit_len = 0;
         if (parse_imap_trailing_literal_len(line, lit_len)) {
-            literal_skip = lit_len;
+            literal_skip_min = lit_len;
+            literal_skip_max = lit_len;
             continue;
         }
         // Match ONLY our exact sent command tags (A001..A004) at column 0 outside literals.
@@ -968,6 +1017,10 @@ bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::str
 }
 
 bool check_smtp_responses(const std::vector<std::string>& resps, std::string& out_error) {
+    bool saw_any_code = false;
+    bool saw_any_250 = false;
+    bool saw_354 = false;
+    bool saw_250_after_data = false;
     for (const std::string& raw : resps) {
         const std::string line = trim_ws(raw);
         if (line.size() < 3) continue;
@@ -975,10 +1028,32 @@ bool check_smtp_responses(const std::vector<std::string>& resps, std::string& ou
                                   (line[1] >= '0' && line[1] <= '9') &&
                                   (line[2] >= '0' && line[2] <= '9');
         const bool sep_ok = (line.size() == 3 || line[3] == ' ' || line[3] == '-');
-        if (three_digits && sep_ok && (line[0] == '4' || line[0] == '5')) {
-            out_error = "SMTP server rejected command: " + clean_one_line(line);
+        if (!three_digits || !sep_ok) continue;
+        saw_any_code = true;
+        if (line[0] == '4' || line[0] == '5') {
+            out_error = "SMTP server rejected command: " + clean_one_line(sanitize_utf8(line));
             return false;
         }
+        const std::string_view code(line.data(), 3);
+        if (code == "354") {
+            saw_354 = true;
+            saw_250_after_data = false;
+        } else if (code == "250") {
+            saw_any_250 = true;
+            if (saw_354) saw_250_after_data = true;
+        }
+    }
+    if (!saw_any_code) {
+        out_error = "SMTP server returned no response";
+        return false;
+    }
+    if (saw_354 && !saw_250_after_data) {
+        out_error = "SMTP server did not confirm 250 completion after DATA";
+        return false;
+    }
+    if (!saw_any_250) {
+        out_error = "SMTP server did not confirm 250 completion";
+        return false;
     }
     return true;
 }
@@ -1052,7 +1127,7 @@ std::string build_reply_references(std::string_view orig_references, std::string
 
 BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                               const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor,
-                              ClockMsFn clock_ms) {
+                              ClockMsFn wall_clock_ms) {
     static const std::set<std::string_view> allowed = {"action", "folder", "uid", "to", "subject", "body", "limit"};
     static const std::set<std::string_view> cross = {"ai", "account", "credential", "secret", "mailbox",
                                                      "from", "password", "user", "as"};
@@ -1194,12 +1269,12 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
                 } else if (fetch_resps.empty()) {
                     for (const std::string& id_str : uids) out += "uid=" + id_str + "\n";
                 } else {
-                    for (const std::string& line : fetch_resps) out += clean_one_line(trim_cr_lf(line)) + "\n";
+                    for (const std::string& line : fetch_resps) out += clean_one_line(sanitize_utf8(trim_cr_lf(line))) + "\n";
                 }
             }
         } else {
             if (resps.empty()) out += "(no messages in " + folder + ")";
-            for (const std::string& line : resps) out += clean_one_line(trim_cr_lf(line)) + "\n";
+            for (const std::string& line : resps) out += clean_one_line(sanitize_utf8(trim_cr_lf(line))) + "\n";
         }
         ok.text = out;
         return ok;
@@ -1268,8 +1343,8 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
         rcpt_joined += to_list[i];
     }
 
-    const std::string out_date = rfc5322_utc_date_now(clock_ms);
-    const std::string out_msg_id = make_outbound_message_id(acct.address, clock_ms);
+    const std::string out_date = rfc5322_utc_date_now(wall_clock_ms);
+    const std::string out_msg_id = make_outbound_message_id(acct.address, wall_clock_ms);
     std::string mime = "From: \"" + quote_display_name(caller.ai_name) + " (AI)\" <" + acct.address + ">\r\n"
                        "To: " + rcpt_joined + "\r\n"
                        "Date: " + out_date + "\r\n"
