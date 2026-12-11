@@ -129,6 +129,7 @@ public:
     }
     [[nodiscard]] const jobs::AuditSink* jobs_audit_sink() const noexcept { return jobs_audit_sink_.get(); }
     bus::BusEngine& bus() noexcept { return *bus_; }
+    bus::Clock& bus_clock() noexcept { return *bus_clock_; }
     sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
@@ -150,6 +151,7 @@ public:
     void stop_sync_channel();
     void pump_sync();
     sync::ServerSync* server_sync() noexcept { return server_sync_.get(); }
+    std::size_t tick_bus();
 
     // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
     // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
