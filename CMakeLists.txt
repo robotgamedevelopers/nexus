@@ -818,10 +818,15 @@ if(NEXUS_WINDOW)
     target_compile_definitions(nexus_board PRIVATE NEXUS_DISPLAY_VERSION="v${PROJECT_VERSION}")
     target_include_directories(nexus_board PUBLIC src)
     target_compile_options(nexus_board PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_board PUBLIC nexus_view prax::html prax::html_quickjs prax::svg_quickjs prax::url_quickjs
+    target_link_libraries(nexus_board PUBLIC nexus_view prax::html
         prax::dom prax::fetch prax::fetch_select prax::net prax::net_select prax::tls prax::tls_select prax::http prax::http_select prax::task_select
         prax::image_select prax::compress_select prax::text prax::text_select prax::font prax::font_select prax::draw
         prax::layout prax::ui prax::studio_kit prax::app prax::core_cpp)
+    if(NEXUS_PRAX_PIN STREQUAL "main")
+        target_link_libraries(nexus_board PUBLIC prax::html_js)
+    else()
+        target_link_libraries(nexus_board PUBLIC prax::html_quickjs prax::svg_quickjs prax::url_quickjs)
+    endif()
 
     # What the window does around the view each frame (src/frame_host.h), and its links opened in the system's browser
     # off the frame thread (src/url_opener.h): built by the app, and driven by the frame-budget test.

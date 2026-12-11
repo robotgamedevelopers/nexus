@@ -28,19 +28,20 @@
 #include "pr/time.h"
 #include "pr/tls.h"
 #include "pr/ui.h"
-#if !NEXUS_PRAX_IS_UPSTREAM
-#include "pr/svg_quickjs.h"
-#include "pr/url_quickjs.h"
-<<<<<<< HEAD
-=======
-#if defined(NEXUS_PRAX_UPSTREAM) && NEXUS_PRAX_UPSTREAM
+#if NEXUS_PRAX_IS_UPSTREAM
 #include "pr/fetch_select.h"
 #include "pr/http_select.h"
+#include "pr/locale_id.h"
 #include "pr/net_select.h"
 #include "pr/task_select.h"
+#include "pr/text_buffer.h"
 #include "pr/text_select.h"
+#include "pr/time_zone.h"
+#include "pr/time_zones.h"
 #include "pr/tls_select.h"
->>>>>>> origin/v2
+#else
+#include "pr/svg_quickjs.h"
+#include "pr/url_quickjs.h"
 #endif
 
 #include "build_parts.h"
@@ -815,6 +816,22 @@ void PraxBoard::openPage() {
     PrHtmlJsEngineDesc engine{.context = this, .realmOpened = realmOpened, .report = nullptr,
         .console = nullptr, .wait = nullptr};
     engine_ = prHtmlJsEngineCreate(&engine);
+    if (engine_ != nullptr && app_ != nullptr) {
+        PrTextBuffer platform = {};
+        prAppLanguages(app_, &platform);
+        PrTextBuffer languages = {};
+        prLocaleIdListCanonicalize(prTextBufferView(&platform), &languages);
+        if (languages.size > 0)
+            prHtmlJsEngineSetLanguages(engine_, prTextBufferView(&languages));
+        prTextBufferReset(&languages);
+        prTextBufferReset(&platform);
+
+        PrTextBuffer zoneName = {};
+        prAppTimeZone(app_, &zoneName);
+        const PrTimeZone zone = prTimeZoneFromName(prTextBufferView(&zoneName), nullptr);
+        prTextBufferReset(&zoneName);
+        prHtmlJsEngineSetTimeZone(engine_, zone != kPrTimeZoneMissing ? zone : PrTimeZone(PrTimeZone_UTC));
+    }
 #else
     // The board draws its charts with SVG made by createElementNS, and reads URLs.
     static PrJsHtmlBind* const kBinds[] = {prJsSvgBind, prJsUrlBind};
