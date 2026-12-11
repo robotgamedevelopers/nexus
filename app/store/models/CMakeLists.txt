@@ -46,5 +46,7 @@ endforeach()
 
 app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg invariant PROPERTY WatchDurable NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY watchbefore)
-app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
+app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY MidCorruptRefused NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
+app_store_tlc(app_store_tlc_trace_faulty_nolock AppStoreTrace AppStoreTrace.cfg invariant PROPERTY LockMutex NODEADLOCK
+              WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 20 FAULTY nolock)
