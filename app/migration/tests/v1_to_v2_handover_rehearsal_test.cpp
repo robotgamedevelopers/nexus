@@ -967,14 +967,12 @@ void run_functional_rehearsal_for_host(HostKind host) {
             bool fired_ = false;
         };
 
-        auto mid_fx = build_realistic_v1039_tree(root + "_concurrent_import", host);
-        MidImportMutator mut(mid_fx.opts.v1.v1_client_dir + "/kept-drafts.txt");
-        HandoverEngine mid_eng(&mut);
         // t-v2-cutover-h3: pre-activation abort MUST restart v1 via restore_v1() before reporting
-        // RolledBackToV1, and MUST enter L9Rescue (never RolledBackToV1) if restore_v1() fails.
+        // RolledBackToV1 (including when v2_root_dir is empty), and MUST enter L9Rescue if restore_v1() fails.
         {
+            auto h3_fx = build_realistic_v1039_tree(root + "_h3_abort", host);
             DryRunServiceController h3_ctrl;
-            HandoverOptions h3_opts = mid_fx.opts;
+            HandoverOptions h3_opts = h3_fx.opts;
             h3_opts.crash_at = CrashPoint::AfterSnapshot;
             h3_opts.service_controller = &h3_ctrl;
             h3_opts.allow_dry_run_controller = true;
@@ -983,8 +981,22 @@ void run_functional_rehearsal_for_host(HostKind host) {
                 h3_opts, [](const std::string&, std::string&) { return true; });
             CHECK(!h3_rep.status.ok());
             CHECK(h3_rep.phase == HandoverPhase::RolledBackToV1);
+            CHECK(h3_rep.active_engine == ActiveEngine::V1);
+            CHECK(h3_rep.service_owner == ServiceOwner::V1);
+            CHECK(h3_rep.v2_fenced);
             CHECK(h3_ctrl.restore_calls() == 1);
             CHECK(!h3_rep.service_actions.empty());
+
+            // Empty v2_root_dir pre-flight abort must still restore v1 before reporting RolledBackToV1.
+            HandoverOptions empty_v2_opts = h3_opts;
+            empty_v2_opts.crash_at = CrashPoint::None;
+            empty_v2_opts.v2_root_dir.clear();
+            HandoverEngine h3_empty_eng;
+            const HandoverReport h3_empty_rep = h3_empty_eng.execute_cutover(
+                empty_v2_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!h3_empty_rep.status.ok() && h3_empty_rep.status.code == StatusCode::Refused);
+            CHECK(h3_empty_rep.phase == HandoverPhase::RolledBackToV1);
+            CHECK(h3_ctrl.restore_calls() == 2);
 
             struct FailingRestoreCtrl final : ServiceController {
                 Status activate_v2(const HandoverOptions&, std::vector<std::string>&) override { return Status::Ok(); }
@@ -998,9 +1010,15 @@ void run_functional_rehearsal_for_host(HostKind host) {
                 h3_opts, [](const std::string&, std::string&) { return true; });
             CHECK(!h3_fail_rep.status.ok());
             CHECK(h3_fail_rep.phase == HandoverPhase::L9Rescue);
+            CHECK(h3_fail_rep.active_engine == ActiveEngine::Rescue);
             CHECK(h3_fail_rep.service_owner == ServiceOwner::Rescue);
+            CHECK(h3_fail_rep.v2_fenced);
+            CHECK(!h3_fail_rep.rescue_banner.empty());
         }
 
+        auto mid_fx = build_realistic_v1039_tree(root + "_concurrent_import", host);
+        MidImportMutator mut(mid_fx.opts.v1.v1_client_dir + "/kept-drafts.txt");
+        HandoverEngine mid_eng(&mut);
         const HandoverReport mid_rep = mid_eng.execute_cutover(
             mid_fx.opts, [](const std::string&, std::string&) { return true; });
         CHECK(!mid_rep.status.ok());
