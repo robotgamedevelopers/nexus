@@ -2,6 +2,7 @@
 
 load("game/views/ui_dsl.star", "ui")
 load("game/views/theme.star", "resolve_theme")
+load("game/views/commands.star", "resolve_slash_command", "list_help_rows")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -206,6 +207,10 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
         theme_overrides = {"tab_style.height": theme["tab_style"]["height"], "tab_style.tab_height": theme["tab_style"]["tab_height"]},
         root = ui.column(children, gap = 0, key = "ws.root"),
     )
+
+def dispatch_slash_command(line, config_overrides = {}):
+    """Route a composer slash command through the single canonical S3 command table."""
+    return resolve_slash_command(line, config_overrides)
 
 def test_workspace_routing_r142_and_responsive():
     s_sprint = ui.surface("sprint.dashboard", "Dashboard", commands = [ui.command("sprint.land", "Land Ready Card", "Command+Shift+L", "sprint")])
