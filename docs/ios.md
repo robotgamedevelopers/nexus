@@ -60,7 +60,7 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
   it never leaves the device. Its public line is in the app's Documents (`nexus-ssh-key.pub`, shown by the Files app and
   a Mac's Finder), and in the window's message when the server does not take it.
 - **On the server's machine** the line goes into `~/.ssh/authorized_keys` behind `tools/nexus-ios-gate`, installed in
-  `~/.local/bin`, so that the key runs `nexus-server new` and `nexus-server history-page` and nothing else:
+  `~/.local/bin`. Use the forced command together with `restrict` to disable SSH forwarding.
 
   ```
   restrict,command="$HOME/.local/bin/nexus-ios-gate" ecdsa-sha2-nistp256 AAAA... nexus-ios
@@ -77,8 +77,12 @@ code. The macOS window uses the system's `/usr/bin/ssh` and the person's own ssh
 - **What it runs there.** `nexus-server new`, unless the client config's `server-command <words>` (or
   `--server-command <words>` at launch) names another command, as on the desktop: words split at spaces and tabs, with no
   quoting (`src/link/bootstrap.h` serverCommandWords), such as the mock's `/usr/bin/env HOME=<home> <nexus-server> new
-  --dir <dir>`. A key behind `nexus-ios-gate` runs only `nexus-server new` and `history-page`, so the gate refuses any
-  other command: a server command reaches only a server whose key is not behind the gate.
+  --dir <dir>`. The gate allows five `nexus-server` commands with specific argument forms for the mobile link.
+  `new` starts the link, `history-page` and `archived-page` fetch history, `reply-image` fetches a reply image,
+  and `vault-window` accepts the `names`, `show`, and `set` operations. The gate also checks the names and
+  values of any environment assignments sent with the command. For reply images, the gate checks the path syntax
+  and the server checks file type and whether the session may access the file. The mock's custom bootstrap command
+  requires a key without this forced command.
 
 Until the server has sent a tab, the window shows the link's line: connecting, or why it failed.
 

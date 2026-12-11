@@ -1,7 +1,6 @@
 #!/bin/sh
-# The forced command for an iPhone's or iPad's ssh key on the server's machine (docs/ios.md): the key may run the two
-# commands the app's link runs (src/link/bootstrap.h, src/link/client_port.h), `nexus-server new` and
-# `nexus-server history-page`, and nothing else: no shell, no other program, no forwarding (with `restrict`).
+# The forced command for an iPhone's or iPad's ssh key on the server's machine (docs/ios.md). It permits the
+# app's link commands (src/link/bootstrap.h, src/link/client_port.h) and relies on `restrict` to disable forwarding.
 #
 #   restrict,command="$HOME/.local/bin/nexus-ios-gate" ecdsa-sha2-nistp256 AAAA... nexus-ios
 #
@@ -12,7 +11,7 @@
 set -eu
 
 refuse() {
-    echo "nexus-ios-gate: $1; this key runs only nexus-server new and nexus-server history-page" >&2
+    echo "nexus-ios-gate: $1; this key permits nexus-server new, history-page, reply-image, archived-page and vault-window" >&2
     exit 126
 }
 
@@ -50,6 +49,30 @@ is_client_id() {
         "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*) return 1 ;;
     esac
     [ "${#1}" -le 64 ]
+}
+
+# Account and AI names use the registry grammar (src/accounts/registry.cpp).
+is_registry_name() {
+    case $1 in
+        "" | .* | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 64 ]
+}
+
+is_vault_name() {
+    case $1 in
+        "" | [0123456789]* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
+    esac
+    [ "${#1}" -le 128 ]
+}
+
+# Match the server's lexical path checks. The server verifies the file, type and session's path scope.
+is_image_path() {
+    case $1 in
+        */ | *//* | */./* | */../* | */. | */..) return 1 ;;
+        /*) [ "${#1}" -le 4096 ] ;;
+        *) return 1 ;;
+    esac
 }
 
 line=${SSH_ORIGINAL_COMMAND:-}
@@ -92,7 +115,7 @@ while [ -n "$rest" ]; do
     esac
 done
 
-# [env NEXUS_<NAME>=<value>...] nexus-server new [--client <id> --next <n>] | history-page <session> <epoch> <offset>
+# [env NEXUS_<NAME>=<value>...] nexus-server <verb> <arguments>
 set -f
 IFS=' '
 set -- $words
@@ -149,7 +172,31 @@ case ${2:-} in
             refuse "invalid arguments for nexus-server history-page"
         fi
         ;;
-    *) refuse "not new or history-page" ;;
+    reply-image)
+        if [ $# -ne 4 ] || ! is_uint "$3" || ! is_image_path "$4"; then
+            refuse "invalid arguments for nexus-server reply-image"
+        fi
+        ;;
+    archived-page)
+        if [ $# -ne 4 ] || ! is_registry_name "$3" || ! is_uint "$4"; then
+            refuse "invalid arguments for nexus-server archived-page"
+        fi
+        ;;
+    vault-window)
+        if [ $# -lt 6 ] || ! is_uint "$3" || ! is_registry_name "$4" || ! is_registry_name "$5"; then
+            refuse "invalid arguments for nexus-server vault-window"
+        fi
+        case "$6" in
+            names) [ $# -eq 6 ] || refuse "vault-window names takes no name" ;;
+            show | set)
+                if [ $# -ne 7 ] || ! is_vault_name "$7"; then
+                    refuse "vault-window show or set requires one vault name"
+                fi
+                ;;
+            *) refuse "invalid vault-window operation" ;;
+        esac
+        ;;
+    *) refuse "invalid nexus-server verb" ;;
 esac
 [ -n "${SHELL:-}" ] || refuse "SHELL is not set"
 exec "$SHELL" -l -c "exec$words"
