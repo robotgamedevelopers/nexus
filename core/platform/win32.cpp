@@ -1392,9 +1392,9 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
         out = Handle(as_native(wire)); return Status{};
     }
     // core.md H13: require the sender's unsignaled per-(pid, handle) staging ACK event before calling
-    // DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE). If the sender exited and its PID was recycled by an
-    // unrelated process, or if the peer sent an unstaged/already-consumed handle value, OpenEventW fails
-    // (or the event is already signaled) and we refuse without touching any handle in `source`.
+    // DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE). This prevents a peer from forging an unstaged or
+    // already-consumed handle value, and blocks closing a handle in an unrelated process that reused
+    // an exited sender's PID (unless it created the matching staging event).
     HANDLE ack = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE, ack_name(peer, as_native(wire)).c_str());
     if (ack == nullptr) {
         return refuse(Code::invalid, 0, "recv_handle: the message carried no staged handle");

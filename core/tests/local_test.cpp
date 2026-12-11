@@ -277,21 +277,24 @@ void pass_refusals() {
     CHECK_REFUSED(recv_handle(b, received), Code::invalid);
     CHECK(!received.valid());
 
-    // core.md H13: a forged 'H' frame carrying an unstaged open handle must be refused without closing it.
-    Handle c, d;
-    CHECK_OK(local_pair(c, d));
-    unsigned char forged[9] = {'H'};
-    const std::uint64_t raw = static_cast<std::uint64_t>(static_cast<std::uintptr_t>(c.get()));
-    std::memcpy(forged + 1, &raw, sizeof raw);
-    CHECK_OK(write_all(a, forged, sizeof forged));
-    CHECK_REFUSED(recv_handle(b, received), Code::invalid);
+    // core.md H13: across processes (taking the OpenEventW + DuplicateHandle path, not same-PID take_staged),
+    // a forged 'H' frame carrying an unstaged open handle in the child must be refused with Code::invalid
+    // without closing the child's handle.
+    const std::string name = endpoint("forge");
+    Listener listener;
+    CHECK_OK(Listener::listen(name, listener));
+    Process child;
+    SpawnOptions options;
+    options.argv = {self, "child", "forge-handle", name};
+    CHECK_OK(Process::spawn(options, child));
+    Handle connection;
+    CHECK_OK(listener.accept(connection));
+    CHECK_REFUSED(recv_handle(connection, received), Code::invalid);
     CHECK(!received.valid());
-    // Verify `c` was not closed by recv_handle.
-    CHECK_OK(write_all(c, "ok", 2));
-    char buf[2] = {};
-    std::size_t got = 0;
-    CHECK_OK(read_some(d, buf, sizeof buf, got));
-    CHECK(got == 2 && buf[0] == 'o' && buf[1] == 'k');
+    CHECK_OK(write_all(connection, "G", 1));
+    ExitStatus status;
+    CHECK_OK(child.wait(status));
+    CHECK(!status.signaled && status.code == 0);
 }
 #endif
 

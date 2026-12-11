@@ -136,6 +136,26 @@ inline int run(int argc, char** argv) {
         if (!write_all(received, "hello", 5).ok()) return 9;
         return 0;
     }
+#if defined(_WIN32)
+    if (mode == "forge-handle") {
+        // core.md H13 cross-process test: send a forged 'H' frame naming an unstaged open handle `c`,
+        // wait for the parent's go-byte after recv_handle refuses, then prove `c` is still open.
+        Handle connection, c, d;
+        if (!connect_local(arg, connection).ok()) return 7;
+        if (!local_pair(c, d).ok()) return 8;
+        unsigned char forged[9] = {'H'};
+        const std::uint64_t raw = static_cast<std::uint64_t>(static_cast<std::uintptr_t>(c.get()));
+        std::memcpy(forged + 1, &raw, sizeof raw);
+        if (!write_all(connection, forged, sizeof forged).ok()) return 9;
+        char go = 0;
+        std::size_t got = 0;
+        if (!read_some(connection, &go, 1, got).ok() || got != 1 || go != 'G') return 10;
+        if (!write_all(c, "ok", 2).ok()) return 11;
+        char buf[2] = {};
+        if (!read_some(d, buf, sizeof buf, got).ok() || got != 2 || buf[0] != 'o' || buf[1] != 'k') return 12;
+        return 0;
+    }
+#endif
     std::fprintf(stderr, "no child mode %s\n", mode.c_str());
     return 100;
 }
