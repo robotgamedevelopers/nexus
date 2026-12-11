@@ -103,7 +103,16 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # #141). Each is an empty stand-in here, so the configure goes through and each target that still needs one fails
     # in its own compile (its headers are gone) rather than the whole configure failing: the prax-upstream job's
     # per-target table then says which targets compile. The fork pin has the real libraries.
-    foreach(gone studio_app studio_kit studio_terminal html_quickjs svg_quickjs url_quickjs)
+    # nexus's own window host (src/studio_host/studio_host.cpp, V2-PORT-PLAN N1b) replaces Prax's deleted
+    # prax::studio_app on upstream primitives and needs prax::task_select and prax::text_select.
+    if(NOT TARGET prax::studio_app)
+        add_library(nexus_prax_moved_studio_app INTERFACE)
+        target_link_libraries(nexus_prax_moved_studio_app INTERFACE
+            prax::components_kit prax::ui prax::layout prax::texture prax::task_select prax::text_select)
+        add_library(prax::studio_app ALIAS nexus_prax_moved_studio_app)
+    endif()
+
+    foreach(gone studio_kit studio_terminal html_quickjs svg_quickjs url_quickjs)
         if(NOT TARGET prax::${gone})
             add_library(nexus_prax_gone_${gone} INTERFACE)
             add_library(prax::${gone} ALIAS nexus_prax_gone_${gone})
