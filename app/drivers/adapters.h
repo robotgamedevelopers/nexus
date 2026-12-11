@@ -155,6 +155,7 @@ public:
     bool concurrent_steer_sent() const { return concurrent_steer_sent_; }
 
     // R243: Seals any active streamed text block before appending a mid-turn user notice.
+    bool flush_agy_notice_buf(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     bool seal_text_block(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
     bool in_text_block() const { return in_text_block_; }
 
@@ -237,6 +238,10 @@ private:
     std::map<std::string, std::string> active_mcp_calls_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
+    std::string agy_notice_buf_;
+    std::uint64_t agy_notice_now_ms_ = 0;
+    bool agy_turn_usage_limit_ = false;
+    bool agy_step_flushed_text_ = false;
 
     // R249 / R250 Antigravity turn & steer FIFO state:
     std::uint64_t p0_req_id_ = 0;
@@ -292,6 +297,10 @@ struct HarnessAdapter::TurnContextSnapshot {
     std::set<std::uint64_t> refused_steers;
     std::set<std::uint64_t> person_steers;
     bool concurrent_steer_sent = false;
+    std::string agy_notice_buf;
+    std::uint64_t agy_notice_now_ms = 0;
+    bool agy_turn_usage_limit = false;
+    bool agy_step_flushed_text = false;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

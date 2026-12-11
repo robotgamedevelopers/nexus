@@ -1612,6 +1612,225 @@ void HarnessAdapter::clear_antigravity_turn_children(std::vector<proto::DriverMe
     }
 }
 
+namespace {
+
+std::string ascii_lower_copy(std::string_view sv) {
+    std::string out;
+    out.reserve(sv.size());
+    for (char ch : sv) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    }
+    return out;
+}
+
+bool is_ascii_ws(char ch) noexcept {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+std::string_view trim_ascii_ws(std::string_view sv) noexcept {
+    while (!sv.empty() && is_ascii_ws(sv.front())) sv.remove_prefix(1);
+    while (!sv.empty() && is_ascii_ws(sv.back())) sv.remove_suffix(1);
+    return sv;
+}
+
+constexpr std::size_t kAgyNoticeMaxLeaderBytes = 16;
+constexpr std::size_t kAgyNoticeMaxTailBytes = 64;
+constexpr std::uint64_t kMaxResetWaitSeconds = 32ULL * 24ULL * 3600ULL;
+
+bool is_horizontal_ws(char ch) noexcept {
+    return ch == ' ' || ch == '\t';
+}
+
+// Strips leading horizontal whitespace (never newlines) and optional UTF-8 warning sign U+26A0 (+ U+FE0F),
+// bounded to kAgyNoticeMaxLeaderBytes so hostile leaders cannot cause unbounded buffering.
+std::string_view strip_notice_leader(std::string_view sv, bool& saw_warning_prefix, bool& too_long) noexcept {
+    saw_warning_prefix = false;
+    too_long = false;
+    const char* const start = sv.data();
+    while (!sv.empty() && is_horizontal_ws(sv.front())) {
+        sv.remove_prefix(1);
+        if (static_cast<std::size_t>(sv.data() - start) > kAgyNoticeMaxLeaderBytes) {
+            too_long = true;
+            return {};
+        }
+    }
+    // Partial UTF-8 prefix of U+26A0 (E2 9A A0) split across chunks:
+    if (sv == "\xE2" || sv == "\xE2\x9A") {
+        if (static_cast<std::size_t>(sv.data() - start) + 3u > kAgyNoticeMaxLeaderBytes) {
+            too_long = true;
+            return {};
+        }
+        saw_warning_prefix = true;
+        return {};
+    }
+    while (sv.size() >= 3 && static_cast<unsigned char>(sv[0]) == 0xE2 &&
+           static_cast<unsigned char>(sv[1]) == 0x9A && static_cast<unsigned char>(sv[2]) == 0xA0) {
+        if (static_cast<std::size_t>(sv.data() - start) + 3u > kAgyNoticeMaxLeaderBytes) {
+            too_long = true;
+            return {};
+        }
+        saw_warning_prefix = true;
+        sv.remove_prefix(3);
+        // Partial or full UTF-8 U+FE0F (EF B8 8F) variation selector:
+        if (sv == "\xEF" || sv == "\xEF\xB8") {
+            if (static_cast<std::size_t>(sv.data() - start) + 3u > kAgyNoticeMaxLeaderBytes) {
+                too_long = true;
+            }
+            return {};
+        }
+        if (sv.size() >= 3 && static_cast<unsigned char>(sv[0]) == 0xEF &&
+            static_cast<unsigned char>(sv[1]) == 0xB8 && static_cast<unsigned char>(sv[2]) == 0x8F) {
+            if (static_cast<std::size_t>(sv.data() - start) + 3u > kAgyNoticeMaxLeaderBytes) {
+                too_long = true;
+                return {};
+            }
+            sv.remove_prefix(3);
+        }
+        while (!sv.empty() && is_horizontal_ws(sv.front())) {
+            sv.remove_prefix(1);
+            if (static_cast<std::size_t>(sv.data() - start) > kAgyNoticeMaxLeaderBytes) {
+                too_long = true;
+                return {};
+            }
+        }
+    }
+    return sv;
+}
+
+// Parses optional " Resets in <1..4 components of d/h/m/s>[.]" tail (lowercase input, <= kAgyNoticeMaxTailBytes).
+// Returns true on full match; sets is_prefix = true when `tail` could still complete to a full match.
+bool parse_resets_in_tail(std::string_view tail, std::uint64_t now_ms,
+                          std::optional<std::uint64_t>& resets_at_out, bool& is_prefix) noexcept {
+    resets_at_out.reset();
+    is_prefix = false;
+    if (tail.size() > kAgyNoticeMaxTailBytes) return false;
+    if (tail.empty()) {
+        is_prefix = true;
+        return true;
+    }
+    if (!is_horizontal_ws(tail.front())) return false;
+    std::size_t i = 0;
+    while (i < tail.size() && is_horizontal_ws(tail[i])) ++i;
+    if (i == tail.size()) {
+        is_prefix = true;
+        return true;
+    }
+
+    constexpr std::string_view kResetsIn = "resets in";
+    const std::string_view rem = tail.substr(i);
+    if (rem.size() < kResetsIn.size()) {
+        if (kResetsIn.substr(0, rem.size()) == rem) {
+            is_prefix = true;
+        }
+        return false;
+    }
+    if (rem.substr(0, kResetsIn.size()) != kResetsIn) return false;
+    i += kResetsIn.size();
+    if (i == tail.size()) {
+        is_prefix = true;
+        return false;
+    }
+    if (!is_horizontal_ws(tail[i])) return false;
+    while (i < tail.size() && is_horizontal_ws(tail[i])) ++i;
+    if (i == tail.size()) {
+        is_prefix = true;
+        return false;
+    }
+
+    std::uint64_t total_sec = 0;
+    int parts = 0;
+    while (i < tail.size() && parts < 4) {
+        if (tail[i] == '.') break;
+        if (!std::isdigit(static_cast<unsigned char>(tail[i]))) return false;
+        std::uint64_t val = 0;
+        int digits = 0;
+        while (i < tail.size() && std::isdigit(static_cast<unsigned char>(tail[i]))) {
+            if (digits >= 5) return false;
+            val = val * 10ULL + static_cast<std::uint64_t>(tail[i] - '0');
+            ++digits;
+            ++i;
+        }
+        while (i < tail.size() && is_horizontal_ws(tail[i])) ++i;
+        if (i == tail.size()) {
+            is_prefix = true;
+            return false;
+        }
+        const char unit = tail[i++];
+        std::uint64_t mult = 0;
+        if (unit == 'd') mult = 86400ULL;
+        else if (unit == 'h') mult = 3600ULL;
+        else if (unit == 'm') mult = 60ULL;
+        else if (unit == 's') mult = 1ULL;
+        else return false;
+        total_sec += val * mult;
+        ++parts;
+        while (i < tail.size() && is_horizontal_ws(tail[i])) ++i;
+    }
+    if (parts == 0) return false;
+    if (i < tail.size() && tail[i] == '.') {
+        ++i;
+        while (i < tail.size() && is_horizontal_ws(tail[i])) ++i;
+    }
+    if (i != tail.size()) return false;
+    if (total_sec > 0 && total_sec <= kMaxResetWaitSeconds && now_ms > 0) {
+        resets_at_out = (now_ms / 1000ULL) + total_sec;
+    }
+    is_prefix = true;
+    return true;
+}
+
+enum class AgyNoticeMatch { None, Prefix, Full };
+
+AgyNoticeMatch classify_antigravity_notice(std::string_view raw, std::uint64_t now_ms,
+                                           std::optional<std::uint64_t>& resets_at_out) {
+    resets_at_out.reset();
+    bool saw_warn = false;
+    bool leader_too_long = false;
+    const std::string_view body = strip_notice_leader(raw, saw_warn, leader_too_long);
+    if (leader_too_long) return AgyNoticeMatch::None;
+    if (body.empty()) {
+        return (!raw.empty()) ? AgyNoticeMatch::Prefix : AgyNoticeMatch::None;
+    }
+    const std::string low = ascii_lower_copy(body);
+    static constexpr std::string_view kBases[2] = {
+        "individual quota reached. please upgrade your subscription to increase your limits.",
+        "your ai credits balance is too low to continue.",
+    };
+    for (std::string_view base : kBases) {
+        if (low.size() < base.size()) {
+            if (base.substr(0, low.size()) == low) return AgyNoticeMatch::Prefix;
+        } else if (low.substr(0, base.size()) == base) {
+            const std::string_view tail = std::string_view(low).substr(base.size());
+            if (tail.size() > kAgyNoticeMaxTailBytes) return AgyNoticeMatch::None;
+            bool is_prefix = false;
+            if (parse_resets_in_tail(tail, now_ms, resets_at_out, is_prefix)) {
+                return AgyNoticeMatch::Full;
+            }
+            if (is_prefix) return AgyNoticeMatch::Prefix;
+        }
+    }
+    return AgyNoticeMatch::None;
+}
+
+std::optional<std::uint64_t> extract_resets_in_from_text(std::string_view msg, std::uint64_t now_ms) {
+    const std::string low = ascii_lower_copy(msg);
+    const std::size_t pos = low.find("resets in");
+    if (pos == std::string::npos) return std::nullopt;
+    std::string tail = " ";
+    tail.append(low.substr(pos));
+    std::optional<std::uint64_t> out;
+    bool is_prefix = false;
+    if (parse_resets_in_tail(tail, now_ms, out, is_prefix)) return out;
+    return std::nullopt;
+}
+
+bool is_codex_network_permission_revoked(std::string_view msg) {
+    const std::string low = ascii_lower_copy(msg);
+    return low.find("application network permission was revoked") != std::string::npos;
+}
+
+} // namespace
+
 void HarnessAdapter::park_antigravity_turn(std::vector<proto::DriverMessage>* events_out) {
     clear_antigravity_turn_children(events_out);
 }
@@ -1622,6 +1841,7 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         had_person_steer_, has_pending_steers_, prompt_generating_, saw_prompt_reply_, last_reply_ms_,
         claude_steers_, claude_awaiting_steer_ack_, claude_boundary_result_ms_, claude_untaken_steers_,
         in_flight_steers_, delivered_steers_, refused_steers_, person_steers_, concurrent_steer_sent_,
+        agy_notice_buf_, agy_notice_now_ms_, agy_turn_usage_limit_, agy_step_flushed_text_,
     };
 }
 
@@ -1645,6 +1865,10 @@ void HarnessAdapter::restore_turn_context(const TurnContextSnapshot& snap) {
     refused_steers_ = snap.refused_steers;
     person_steers_ = snap.person_steers;
     concurrent_steer_sent_ = snap.concurrent_steer_sent;
+    agy_notice_buf_ = snap.agy_notice_buf;
+    agy_notice_now_ms_ = snap.agy_notice_now_ms;
+    agy_turn_usage_limit_ = snap.agy_turn_usage_limit;
+    agy_step_flushed_text_ = snap.agy_step_flushed_text;
     parent_tools_.clear();
     agy_invoked_.clear();
     agy_managing_.clear();
@@ -1674,6 +1898,10 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     refused_steers_.clear();
     person_steers_.clear();
     concurrent_steer_sent_ = false;
+    agy_notice_buf_.clear();
+    agy_notice_now_ms_ = now_ms;
+    agy_turn_usage_limit_ = false;
+    agy_step_flushed_text_ = false;
     agy_invoked_.clear();
     agy_managing_.clear();
     agy_messaged_.clear();
@@ -1689,6 +1917,9 @@ void HarnessAdapter::set_turn_active(bool v) {
         parent_tools_.clear();
         in_flight_steers_.clear();
         has_pending_steers_ = false;
+        agy_notice_buf_.clear();
+        agy_turn_usage_limit_ = false;
+        agy_step_flushed_text_ = false;
     }
 }
 
@@ -1800,7 +2031,46 @@ std::vector<std::pair<std::string, std::string>> HarnessAdapter::active_child_ru
     return out;
 }
 
+bool HarnessAdapter::flush_agy_notice_buf(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
+    if (agy_notice_buf_.empty()) return false;
+    std::string buf = std::move(agy_notice_buf_);
+    agy_notice_buf_.clear();
+    std::optional<std::uint64_t> resets_at;
+    if (classify_antigravity_notice(buf, agy_notice_now_ms_, resets_at) == AgyNoticeMatch::Full) {
+        bool sealed = false;
+        if (in_text_block_) {
+            in_text_block_ = false;
+            events_out.push_back(proto::TextEnd{active_turn});
+            sealed = true;
+        }
+        agy_turn_usage_limit_ = true;
+        agy_step_flushed_text_ = false;
+        proto::Error err;
+        err.code = proto::ErrorCode::UsageLimit;
+        if (active_turn > 0) err.turn = active_turn;
+        bool unused_warn = false;
+        bool unused_too_long = false;
+        err.cause = std::string(trim_ascii_ws(strip_notice_leader(buf, unused_warn, unused_too_long)));
+        err.resets_at = resets_at;
+        events_out.push_back(std::move(err));
+        return sealed;
+    }
+    in_text_block_ = true;
+    agy_step_flushed_text_ = true;
+    if (harness_ == Harness::Antigravity && !handoff_pending()) {
+        prompt_generating_ = true;
+        parent_tools_.clear();
+        saw_prompt_reply_ = true;
+        last_reply_ms_ = agy_notice_now_ms_;
+    }
+    events_out.push_back(proto::Text{active_turn, std::move(buf)});
+    return false;
+}
+
 bool HarnessAdapter::seal_text_block(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
+    const bool sealed_notice = flush_agy_notice_buf(active_turn, events_out);
+    agy_step_flushed_text_ = false;
+    if (agy_turn_usage_limit_ && !in_text_block_) return sealed_notice;
     if (!in_text_block_) return false;
     in_text_block_ = false;
     events_out.push_back(proto::TextEnd{active_turn});
@@ -2537,17 +2807,31 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
 
+        (void)seal_text_block(active_turn, events_out);
         proto::Error err;
-        err.cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
+        err.cause = error_obj->get_str("message").value_or("");
         if (active_turn > 0) err.turn = active_turn;
         const auto code_num = error_obj->get_i64("code").value_or(0);
+        std::string data_reason;
         if (const JsonValue* data = error_obj->get("data")) {
             err.resets_at = data->get_u64("resetsAt");
+            data_reason = data->get_str("reason").value_or("");
+            if (err.cause.empty()) {
+                err.cause = data->get_str("message").value_or("");
+            }
         }
-        if (err.cause.find("quota") != std::string::npos || err.cause.find("credits") != std::string::npos ||
-            code_num == -32029) {
+        if (err.cause.empty()) err.cause = "harness JSON-RPC error";
+        const std::string low_cause = ascii_lower_copy(err.cause);
+        if (harness_ == Harness::Codex && is_codex_network_permission_revoked(err.cause)) {
+            err.code = proto::ErrorCode::ProviderAccessDenied;
+            err.fix = "Check the provider's access for this account before continuing.";
+        } else if (low_cause.find("quota") != std::string::npos || low_cause.find("credits") != std::string::npos ||
+                   data_reason == "QUOTA_EXHAUSTED" || code_num == -32029) {
             err.code = proto::ErrorCode::UsageLimit;
-        } else if (err.cause.find("rate limit") != std::string::npos) {
+            if (!err.resets_at && harness_ == Harness::Antigravity) {
+                err.resets_at = extract_resets_in_from_text(err.cause, now_ms);
+            }
+        } else if (low_cause.find("rate limit") != std::string::npos) {
             err.code = proto::ErrorCode::RateLimit;
         } else {
             err.code = proto::ErrorCode::Harness;
@@ -2685,11 +2969,15 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 }
             }
             (void)seal_text_block(active_turn, events_out);
+            const bool agy_limit = agy_turn_usage_limit_;
+            agy_turn_usage_limit_ = false;
             turn_active_ = false;
             active_mcp_calls_.clear();
             proto::Done dn;
             dn.turn = active_turn;
-            dn.outcome = (*stop_reason == "cancelled") ? proto::Outcome::Stopped : proto::Outcome::Ok;
+            dn.outcome = agy_limit ? proto::Outcome::Error
+                         : (*stop_reason == "cancelled") ? proto::Outcome::Stopped
+                                                         : proto::Outcome::Ok;
             dn.session_cost_usd = result_cost;
             if (has_usage) dn.usage = parsed_usage;
             events_out.push_back(std::move(dn));
@@ -3011,14 +3299,57 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (kind == "agent_message_chunk") {
             if (const JsonValue* c = upd->get("content")) {
                 if (auto txt = c->get_str("text"); txt && !txt->empty()) {
-                    in_text_block_ = true;
-                    if (harness_ == Harness::Antigravity && !handoff_pending()) {
-                        prompt_generating_ = true;
-                        parent_tools_.clear();
-                        saw_prompt_reply_ = true;
-                        last_reply_ms_ = now_ms;
+                    if (harness_ == Harness::Antigravity) {
+                        auto emit_agy_text = [&](std::string text) {
+                            in_text_block_ = true;
+                            agy_step_flushed_text_ = true;
+                            if (!handoff_pending()) {
+                                prompt_generating_ = true;
+                                parent_tools_.clear();
+                                saw_prompt_reply_ = true;
+                                last_reply_ms_ = now_ms;
+                            }
+                            events_out.push_back(proto::Text{active_turn, std::move(text)});
+                        };
+                        auto starts_with_warning = [](std::string_view sv) noexcept {
+                            return sv.size() >= 3 &&
+                                   static_cast<unsigned char>(sv[0]) == 0xE2 &&
+                                   static_cast<unsigned char>(sv[1]) == 0x9A &&
+                                   static_cast<unsigned char>(sv[2]) == 0xA0;
+                        };
+                        if (!agy_notice_buf_.empty()) {
+                            agy_notice_buf_.append(*txt);
+                            agy_notice_now_ms_ = now_ms;
+                            std::optional<std::uint64_t> unused_resets;
+                            if (classify_antigravity_notice(agy_notice_buf_, now_ms, unused_resets) ==
+                                AgyNoticeMatch::None) {
+                                const std::size_t old_len = agy_notice_buf_.size() - txt->size();
+                                if (starts_with_warning(*txt) &&
+                                    classify_antigravity_notice(*txt, now_ms, unused_resets) != AgyNoticeMatch::None) {
+                                    std::string old_buf = agy_notice_buf_.substr(0, old_len);
+                                    agy_notice_buf_.assign(*txt);
+                                    emit_agy_text(std::move(old_buf));
+                                } else {
+                                    std::string out_txt = std::move(agy_notice_buf_);
+                                    agy_notice_buf_.clear();
+                                    emit_agy_text(std::move(out_txt));
+                                }
+                            }
+                        } else if (!agy_step_flushed_text_ || starts_with_warning(*txt)) {
+                            std::optional<std::uint64_t> unused_resets;
+                            if (classify_antigravity_notice(*txt, now_ms, unused_resets) != AgyNoticeMatch::None) {
+                                agy_notice_buf_.assign(*txt);
+                                agy_notice_now_ms_ = now_ms;
+                            } else {
+                                emit_agy_text(*txt);
+                            }
+                        } else {
+                            emit_agy_text(*txt);
+                        }
+                    } else {
+                        in_text_block_ = true;
+                        events_out.push_back(proto::Text{active_turn, *txt});
                     }
-                    events_out.push_back(proto::Text{active_turn, *txt});
                 }
             }
         } else if (kind == "tool_call") {
@@ -3026,7 +3357,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const auto tid = upd->get_str("toolCallId").value_or("");
             const bool subagent_tool = (harness_ == Harness::Antigravity && !tid.empty() &&
                                         tid.find(':') != std::string::npos);
-            if (!subagent_tool) (void)seal_text_block(active_turn, events_out);
+            if (!subagent_tool) {
+                (void)seal_text_block(active_turn, events_out);
+            } else {
+                (void)flush_agy_notice_buf(active_turn, events_out);
+            }
             const auto call_kind = upd->get_str("kind").value_or("");
             const auto title = upd->get_str("title").value_or(call_kind.empty() ? std::string("tool") : call_kind);
             events_out.push_back(proto::Tool{active_turn, title, ""});
@@ -3043,7 +3378,11 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             const auto tid = upd->get_str("toolCallId").value_or("");
             const bool subagent_tool = (harness_ == Harness::Antigravity && !tid.empty() &&
                                         tid.find(':') != std::string::npos);
-            if (!subagent_tool) (void)seal_text_block(active_turn, events_out);
+            if (!subagent_tool) {
+                (void)seal_text_block(active_turn, events_out);
+            } else {
+                (void)flush_agy_notice_buf(active_turn, events_out);
+            }
             const auto st = upd->get_str("status").value_or("");
             if ((st == "completed" || st == "failed") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
@@ -3184,11 +3523,32 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
         turn_active_ = false;
         codex_images_.reset();
-        proto::Done dn;
-        dn.turn = active_turn;
         const auto st = (turn_obj && turn_obj->is_object() && turn_obj->get_str("status"))
                             ? *turn_obj->get_str("status")
                             : params->get_str("status").value_or("completed");
+        if (harness_ == Harness::Codex && st == "failed") {
+            std::string err_msg;
+            const JsonValue* err_v = (turn_obj && turn_obj->is_object() && turn_obj->get("error"))
+                                         ? turn_obj->get("error")
+                                         : params->get("error");
+            if (err_v) {
+                if (err_v->is_object()) {
+                    err_msg = err_v->get_str("message").value_or("");
+                } else if (auto sv = err_v->as_string()) {
+                    err_msg = *sv;
+                }
+            }
+            if (is_codex_network_permission_revoked(err_msg)) {
+                proto::Error err;
+                err.code = proto::ErrorCode::ProviderAccessDenied;
+                err.cause = err_msg;
+                err.fix = "Check the provider's access for this account before continuing.";
+                if (active_turn > 0) err.turn = active_turn;
+                events_out.push_back(std::move(err));
+            }
+        }
+        proto::Done dn;
+        dn.turn = active_turn;
         dn.outcome = (st == "interrupted") ? proto::Outcome::Stopped
                      : (st == "failed")    ? proto::Outcome::Error
                                            : proto::Outcome::Ok;
