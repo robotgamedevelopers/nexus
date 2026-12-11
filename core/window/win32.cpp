@@ -190,7 +190,9 @@ public: ~Win32Host() override { close(); }
         }
         const std::size_t take = (std::min)(cap, staged_count_);
         for (std::size_t i = 0; i < take; ++i) out[i] = staged_[i];
-        staged_count_ = 0; out_count = take;
+        const std::size_t rem = staged_count_ - take;
+        for (std::size_t i = 0; i < rem; ++i) staged_[i] = staged_[take + i];
+        staged_count_ = rem; out_count = take;
         return Status{};
     }
 
@@ -219,12 +221,58 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (self && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)) {
         WindowEvent we{};
         we.kind = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? interface::InputKind::key_down : interface::InputKind::key_up;
-        we.modifiers = current_win32_mods(); we.key_code = static_cast<std::uint32_t>(wp); we.key_sym = static_cast<std::uint32_t>(wp);
+        we.modifiers = current_win32_mods();
+        we.key_code = static_cast<std::uint32_t>(wp);
+        // core.md M11: map Win32 virtual-key codes to X11 keysyms (VK_LEFT=0x25..VK_DOWN=0x28 would otherwise
+        // collide with ASCII '%','&','\'','(' in rescue) and normalize unshifted A..Z to lowercase.
+        std::uint32_t sym = 0;
+        switch (wp) {
+            case VK_RETURN: sym = 0xFF0Du; break;
+            case VK_TAB: sym = 0xFF09u; break;
+            case VK_BACK: sym = 0xFF08u; break;
+            case VK_ESCAPE: sym = 0xFF1Bu; break;
+            case VK_LEFT: sym = 0xFF51u; break;
+            case VK_UP: sym = 0xFF52u; break;
+            case VK_RIGHT: sym = 0xFF53u; break;
+            case VK_DOWN: sym = 0xFF54u; break;
+            case VK_HOME: sym = 0xFF50u; break;
+            case VK_END: sym = 0xFF57u; break;
+            case VK_PRIOR: sym = 0xFF55u; break;
+            case VK_NEXT: sym = 0xFF56u; break;
+            case VK_INSERT: sym = 0xFF63u; break;
+            case VK_DELETE: sym = 0xFFFFu; break;
+            default:
+                if (wp >= VK_F1 && wp <= VK_F12) {
+                    sym = 0xFFBEu + static_cast<std::uint32_t>(wp - VK_F1);
+                } else if (wp >= 'A' && wp <= 'Z') {
+                    sym = ((we.modifiers & interface::mod::shift) != 0)
+                              ? static_cast<std::uint32_t>(wp)
+                              : static_cast<std::uint32_t>(wp + ('a' - 'A'));
+                } else {
+                    sym = static_cast<std::uint32_t>(wp);
+                }
+                break;
+        }
+        we.key_sym = sym;
         if (we.kind == interface::InputKind::key_down) we.repeated = (lp & (static_cast<LPARAM>(1) << 30)) != 0;
         self->queue_from_wndproc(we);
-    } else if (self && msg == WM_CHAR && wp >= 0x20u && wp < 0x80u) {
+    } else if (self && msg == WM_CHAR && wp >= 0x20u && wp != 0x7Fu && (wp < 0xD800u || wp > 0xDFFFu) && wp <= 0xFFFFu) {
         WindowEvent we{}; we.kind = interface::InputKind::text; we.modifiers = current_win32_mods();
-        we.text[0] = static_cast<char>(wp); we.text_len = 1; self->queue_from_wndproc(we);
+        const std::uint32_t cp = static_cast<std::uint32_t>(wp);
+        if (cp < 0x80u) {
+            we.text[0] = static_cast<char>(cp);
+            we.text_len = 1;
+        } else if (cp < 0x800u) {
+            we.text[0] = static_cast<char>(0xC0u | (cp >> 6));
+            we.text[1] = static_cast<char>(0x80u | (cp & 0x3Fu));
+            we.text_len = 2;
+        } else {
+            we.text[0] = static_cast<char>(0xE0u | (cp >> 12));
+            we.text[1] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            we.text[2] = static_cast<char>(0x80u | (cp & 0x3Fu));
+            we.text_len = 3;
+        }
+        self->queue_from_wndproc(we);
     } else if (self && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS)) {
         WindowEvent we{}; we.kind = interface::InputKind::focus; we.focused = (msg == WM_SETFOCUS); self->queue_from_wndproc(we);
     }
