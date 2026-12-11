@@ -140,6 +140,34 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     return run_walled_plan(plan, spec.preserve_fds, capture_output, observer);
 }
 
+namespace {
+
+bool is_sbpl_ws(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// Returns true if profile contains an SBPL form matching "(<verb> default)" or "(<verb> default ...)".
+bool has_sbpl_default_rule(const std::string& profile, const char* verb) noexcept {
+    std::size_t vlen = 0;
+    while (verb[vlen] != '\0') ++vlen;
+    const std::size_t n = profile.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (profile[i] != '(') continue;
+        std::size_t j = i + 1;
+        while (j < n && is_sbpl_ws(profile[j])) ++j;
+        if (j + vlen > n || profile.compare(j, vlen, verb) != 0) continue;
+        j += vlen;
+        if (j >= n || !is_sbpl_ws(profile[j])) continue;
+        while (j < n && is_sbpl_ws(profile[j])) ++j;
+        if (j + 7 > n || profile.compare(j, 7, "default") != 0) continue;
+        j += 7;
+        if (j < n && (profile[j] == ')' || is_sbpl_ws(profile[j]))) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve_fds, bool capture_output,
                           WallObserver* observer) {
     RunResult res;
@@ -154,8 +182,30 @@ RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve
         return res;
     }
 
+    if (res.plan.unwalled && res.plan.role != SeatRole::admin) {
+        res.plan.refusals.push_back({"non_admin_unwalled", "only admin seats may execute unwalled"});
+        return res;
+    }
+    if (!res.plan.unwalled && res.plan.os == TargetOS::macos) {
+        if (res.plan.darwin.profile_text.empty()) {
+            res.plan.refusals.push_back(
+                {"empty_macos_profile", "macOS walled plan must carry a non-empty Seatbelt profile"});
+            return res;
+        }
+        if (!has_sbpl_default_rule(res.plan.darwin.profile_text, "deny") ||
+            has_sbpl_default_rule(res.plan.darwin.profile_text, "allow")) {
+            res.plan.refusals.push_back(
+                {"unsafe_macos_profile",
+                 "macOS walled Seatbelt profile must contain (deny default ...) and must not contain (allow default ...)"});
+            return res;
+        }
+    }
+
 #if defined(_WIN32)
     res.plan.refusals.push_back({"unsupported_os", "Win32 wall execution not implemented yet"});
+    return res;
+#elif !defined(__APPLE__) && !defined(__linux__)
+    res.plan.refusals.push_back({"unsupported_os", "wall execution is not implemented on this host OS"});
     return res;
 #else
 #if defined(__APPLE__)
@@ -167,12 +217,6 @@ RunResult run_walled_plan(const WallPlan& plan, const std::vector<int>& preserve
         res.plan.refusals.push_back({"plan_os_mismatch", "WallPlan target OS does not match compiled host OS"});
         return res;
     }
-#if defined(__APPLE__)
-    if (!res.plan.unwalled && res.plan.darwin.profile_text.empty()) {
-        res.plan.refusals.push_back({"empty_macos_profile", "macOS walled plan must carry a non-empty Seatbelt profile"});
-        return res;
-    }
-#endif
     // Pre-build argv and envp arrays BEFORE fork() so child executes zero heap allocations.
     std::string exec_binary = res.plan.resolved_command;
     std::vector<std::string> owned_args;

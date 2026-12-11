@@ -1383,7 +1383,58 @@ int main(int argc, char** argv) {
     }
 #endif
 
-#if !defined(_WIN32)
+    // Fail-closed: run_walled_plan must refuse unwalled=true for any non-admin role without executing.
+    {
+        WallPlan bad_unwalled;
+        bad_unwalled.role = SeatRole::ai;
+        bad_unwalled.unwalled = true;
+        bad_unwalled.os = TargetOS::linux_os;
+        bad_unwalled.resolved_command = "/bin/sh";
+        bad_unwalled.argv = {"/bin/sh", "-c", "echo UNWALLED_BYPASS"};
+        const RunResult rr = run_walled_plan(bad_unwalled, {}, true);
+        CHECK(!rr.launched);
+        CHECK(!rr.plan.ok());
+        bool has_non_admin = false;
+        for (const auto& r : rr.plan.refusals) {
+            if (r.code == "non_admin_unwalled") has_non_admin = true;
+        }
+        CHECK(has_non_admin);
+        CHECK(rr.stdout_text.find("UNWALLED_BYPASS") == std::string::npos);
+    }
+
+    // Fail-closed: run_walled_plan must refuse macOS walled plans with (allow default) or missing (deny default).
+    {
+        WallPlan allow_def;
+        allow_def.role = SeatRole::ai;
+        allow_def.unwalled = false;
+        allow_def.os = TargetOS::macos;
+        allow_def.darwin.profile_text = "(version 1)\n(allow default)\n";
+        allow_def.resolved_command = "/bin/sh";
+        allow_def.argv = {"/bin/sh", "-c", "echo ALLOW_DEFAULT_BYPASS"};
+        const RunResult rr = run_walled_plan(allow_def, {}, true);
+        CHECK(!rr.launched);
+        CHECK(!rr.plan.ok());
+        bool has_unsafe = false;
+        for (const auto& r : rr.plan.refusals) {
+            if (r.code == "unsafe_macos_profile") has_unsafe = true;
+        }
+        CHECK(has_unsafe);
+        CHECK(rr.stdout_text.find("ALLOW_DEFAULT_BYPASS") == std::string::npos);
+
+        WallPlan missing_deny = allow_def;
+        missing_deny.darwin.profile_text = "(version 1)\n(allow file-read*)\n";
+        const RunResult rr2 = run_walled_plan(missing_deny, {}, true);
+        CHECK(!rr2.launched);
+        CHECK(!rr2.plan.ok());
+        bool has_unsafe2 = false;
+        for (const auto& r : rr2.plan.refusals) {
+            if (r.code == "unsafe_macos_profile") has_unsafe2 = true;
+        }
+        CHECK(has_unsafe2);
+        CHECK(rr2.stdout_text.find("ALLOW_DEFAULT_BYPASS") == std::string::npos);
+    }
+
+#if defined(__APPLE__) || defined(__linux__)
     // Fail-closed: run_walled_plan must refuse any WallPlan whose target OS mismatches the compiled host OS
     // without executing the command.
     {
@@ -1392,6 +1443,7 @@ int main(int argc, char** argv) {
         mismatch.os = TargetOS::linux_os;
 #else
         mismatch.os = TargetOS::macos;
+        mismatch.darwin.profile_text = "(version 1)\n(deny default (with no-report))\n";
 #endif
         mismatch.unwalled = false;
         mismatch.resolved_command = "/bin/sh";

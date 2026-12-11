@@ -562,10 +562,11 @@ Status drop_privileges_forever(std::uint32_t target_uid, std::uint32_t target_gi
     return {true, {}, {}};
 }
 
-LaunchExecution launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
                           const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
                           const wall::SecretDetector& detector, UserObserver* observer) {
     LaunchExecution out;
+    const wall::HostCapabilities host = wall::probe_host_wall();
     LaunchAsPlan plan = plan_launch_as(spec, host, os, fs, detector);
     if (observer != nullptr) observer->on_step(UserStep::begin_launch, spec.slug);
     out.wall_plan = plan.wall_plan;

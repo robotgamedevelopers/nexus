@@ -351,7 +351,7 @@ struct [[nodiscard]] LaunchAsPlan {
 [[nodiscard]] LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
                             const FsOps& fs, const wall::SecretDetector& detector = wall::default_secret_detector());
 
-[[nodiscard]] LaunchExecution launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+[[nodiscard]] LaunchExecution launch_as(const LaunchAsSpec& spec, const OsAccountBackend& os,
                           const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
                           const wall::SecretDetector& detector = wall::default_secret_detector(),
                           UserObserver* observer = nullptr);
