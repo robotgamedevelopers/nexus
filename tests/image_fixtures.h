@@ -20,7 +20,7 @@ inline std::string onePixelPng() {
 // A PNG header of `w` x `h`: enough for its extent, not to decode.
 inline std::string pngHeader(std::uint32_t w, std::uint32_t h) {
     std::string b = onePixelPng().substr(0, 33);
-    for (int i = 0; i < 4; ++i) {
+    for (std::size_t i = 0; i < 4; ++i) {
         b[16 + i] = char((w >> (24 - 8 * i)) & 0xff);
         b[20 + i] = char((h >> (24 - 8 * i)) & 0xff);
     }

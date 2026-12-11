@@ -52,8 +52,9 @@ int failures = 0;
     } while (0)
 
 Millis nowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
+    return static_cast<Millis>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
 }
 
 // Ended: no such process, or a zombie no one has reaped yet (init reaps it; a container's may not).
