@@ -279,9 +279,12 @@ jobs:
         run: bash .github/go-tests.sh --selftest
       - name: The toolkit's unit tests
         run: bash .github/go-tests.sh tools/toolkit ./...
-      - name: The capability grants' unit tests
+      - name: The capability grants' unit tests (Go, C++17, and Go-vs-C++ differential)
         if: ${{ !cancelled() }}
-        run: bash .github/go-tests.sh tools/capabilities ./...
+        run: |
+          bash .github/go-tests.sh tools/capabilities ./...
+          sh tools/capabilities/build.sh check
+          sh tools/capabilities/build.sh diff-check
       - name: The nova-tools runner's functional tests
         if: ${{ !cancelled() }}
         run: bash .github/go-tests.sh tools/nova -tags functional ./...
