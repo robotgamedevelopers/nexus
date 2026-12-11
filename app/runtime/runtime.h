@@ -134,6 +134,10 @@ public:
     core::platform::Status recv_once(const core::platform::Handle& connection,
                                      AppHandler& handler,
                                      std::uint64_t now_ms = 0);
+    core::platform::Status poll_recv_once(const core::platform::Handle& connection,
+                                          AppHandler& handler,
+                                          bool& received,
+                                          std::uint64_t now_ms = 0);
 
     // Exposes inbound dispatch cleanly for bounded harness checks (never bypasses rescue-chord stripping).
     core::platform::Status dispatch_message(core::interface::Message& msg,

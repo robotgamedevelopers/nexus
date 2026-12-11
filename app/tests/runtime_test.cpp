@@ -7,7 +7,10 @@
 #include "core/platform/platform.h"
 #include "tests/check.h"
 
+#include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -580,11 +583,141 @@ void test_a1_hardening_lent_dedup_manifest_and_adopt_deadline() {
     Session stall_sess(Role::core);
     Hello stall_hello;
     CHECK_OK(stall_sess.accept_hello(stall_core, stall_hello));
-    // Intentionally never send handover or lent descriptor; srv must time out promptly.
+    // Intentionally never send handover or lent descriptor; srv must time out promptly (not block 5s on io_timeout_ms).
+    const auto stall_t0 = std::chrono::steady_clock::now();
     srv.join();
+    const auto stall_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stall_t0).count();
     CHECK(!stall_st.ok());
     CHECK(stall_st.what.find("deadline") != std::string::npos);
+    CHECK(stall_ms < 1500);
+
+    // 4. Huge heartbeat_timeout_ms (UINT64_MAX) must not trigger signed overflow UB in adoption deadline calculation.
+    Handle max_core, max_app;
+    CHECK_OK(local_pair(max_core, max_app));
+    Status max_st;
+    std::thread max_srv([&]() {
+        max_st = mod.run(Side::server, max_app, /*expect_handover=*/true, /*expected_held=*/0u,
+                         std::numeric_limits<std::uint64_t>::max());
+    });
+    Session max_sess(Role::core);
+    Hello max_hello;
+    CHECK_OK(max_sess.accept_hello(max_core, max_hello));
+    max_core.reset();
+    max_srv.join();
+    CHECK_REFUSED(max_st, Code::closed);
 #endif
+}
+
+void test_w43_hardening_edges() {
+    // 1. In-place AppModule::load(mod.path(), mod) aliasing out.path() succeeds.
+    AppModule mod;
+    CHECK_OK(AppModule::load(NEXUS_TEST_REAL_MODULE, mod));
+    CHECK_OK(AppModule::load(mod.path(), mod));
+    CHECK(mod.valid());
+
+    // 2. AppModule::run rejects invalid Side enum values.
+    Handle side_a, side_b;
+    CHECK_OK(local_pair(side_a, side_b));
+    CHECK_REFUSED(mod.run(static_cast<Side>(99), side_b), Code::invalid);
+
+    // 3. dispatch_message(heartbeat) checks peer deadline BEFORE updating last_peer_beat_ms_.
+    HostConfig hcfg;
+    hcfg.side = Side::window;
+    hcfg.manifest = default_manifest();
+    hcfg.heartbeat_timeout_ms = 500;
+    hcfg.initial_now_ms = 1000;
+    AppHost hb_host(hcfg);
+    Session hb_core(Role::core);
+    Handle hc, ha;
+    Hello hh;
+    CHECK_OK(connect_host(hb_host, hb_core, hc, ha, hh, 1000));
+    CHECK_OK(hb_host.mark_ready(ha, "hb", 1000));
+    Message wire;
+    CHECK_OK(hb_core.recv(hc, wire));
+    CHECK_OK(hb_host.send_heartbeat(ha, 1, 1400));
+    CHECK_OK(hb_core.recv(hc, wire));
+
+    TestHandler handler;
+    bool received = true;
+    CHECK_OK(hb_host.poll_recv_once(ha, handler, received, 1400));
+    CHECK(!received);
+    CHECK(hb_host.phase() == AppPhase::ready);
+
+    Message stale_beat;
+    stale_beat.kind = MessageKind::heartbeat;
+    stale_beat.heartbeat.side = Side::window;
+    stale_beat.heartbeat.round = 2;
+    CHECK_REFUSED(hb_host.dispatch_message(stale_beat, handler, 1600), Code::closed);
+    CHECK(hb_host.phase() == AppPhase::refused);
+    CHECK(handler.beats.empty());
+
+    // 4. dispatch_message strips InputKind::text carrying rescue chord modifiers.
+    HostConfig tcfg;
+    tcfg.side = Side::window;
+    tcfg.manifest = default_manifest();
+    AppHost txt_host(tcfg);
+    Session txt_core(Role::core);
+    Handle tc, ta;
+    Hello th;
+    CHECK_OK(connect_host(txt_host, txt_core, tc, ta, th));
+    CHECK_OK(txt_host.mark_ready(ta));
+    CHECK_OK(txt_core.recv(tc, wire));
+
+    Message blocked_txt;
+    blocked_txt.kind = MessageKind::input;
+    blocked_txt.input.kind = InputKind::text;
+    blocked_txt.input.modifiers = tcfg.limits.rescue.modifiers;
+    blocked_txt.input.text = "x";
+    CHECK_REFUSED(txt_host.dispatch_message(blocked_txt, handler), Code::invalid);
+    CHECK(txt_host.phase() == AppPhase::refused);
+    CHECK(handler.inputs.empty());
+
+    // 5. dispatch_message(process_notice lent without handle) refuses without inserting phantom HeldProcess.
+    HostConfig scfg;
+    scfg.side = Side::server;
+    scfg.manifest = default_manifest();
+    AppHost pn_host(scfg);
+    Session pn_core(Role::core);
+    Handle pc, pa;
+    Hello ph;
+    CHECK_OK(connect_host(pn_host, pn_core, pc, pa, ph));
+    CHECK_OK(pn_host.mark_ready(pa));
+    CHECK_OK(pn_core.recv(pc, wire));
+
+    Message bad_lent;
+    bad_lent.kind = MessageKind::process_notice;
+    bad_lent.process_notice.op = ProcessNoticeOp::lent;
+    bad_lent.process_notice.process_id = 999;
+    CHECK_REFUSED(pn_host.dispatch_message(bad_lent, handler), Code::invalid);
+    CHECK(pn_host.phase() == AppPhase::refused);
+    CHECK(pn_host.held_processes().find(999) == pn_host.held_processes().end());
+
+    // 6. poll_recv_once delivers a queued inbound message when ready.
+    AppHost p_host(scfg);
+    Session p_core(Role::core);
+    Handle ppc, ppa;
+    Hello pph;
+    CHECK_OK(connect_host(p_host, p_core, ppc, ppa, pph));
+    CHECK_OK(p_host.mark_ready(ppa));
+    CHECK_OK(p_core.recv(ppc, wire));
+
+    TestHandler p_handler;
+    CHECK_OK(p_host.poll_recv_once(ppa, p_handler, received));
+    CHECK(!received);
+    Message ch_msg;
+    ch_msg.kind = MessageKind::channel;
+    ch_msg.channel.op = ChannelOp::open;
+    ch_msg.channel.id = 44;
+    ch_msg.channel.name = "poll";
+    CHECK_OK(p_core.send(ppc, ch_msg));
+    // Wait briefly via recv-ready poll loop in case of scheduling delay.
+    for (int i = 0; i < 50 && !received; ++i) {
+        CHECK_OK(p_host.poll_recv_once(ppa, p_handler, received));
+        if (!received) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(received);
+    CHECK(p_handler.received_channels.size() == 1 && p_handler.received_channels[0].id == 44);
 }
 
 }  // namespace
@@ -597,5 +730,6 @@ int main() {
     test_channels_processes_surfaces_and_swap_drain();
     test_rescue_chord_double_guard_and_zero_sleep_deadlines();
     test_a1_hardening_lent_dedup_manifest_and_adopt_deadline();
+    test_w43_hardening_edges();
     return check::finish("app_runtime_test");
 }

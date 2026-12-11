@@ -277,9 +277,18 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
         return err_status(Code::invalid, std::string("app dispatch: terminal phase ") + app_phase_name(phase_));
     }
 
-    // Structural defense-in-depth guard: rescue chord must never reach any application handler.
-    if (msg.kind == MessageKind::input && core::interface::is_rescue_chord(msg.input, config_.limits.rescue)) {
-        return refuse(Code::invalid, "app dispatch: rescue chord stripped before handler delivery");
+    // Structural defense-in-depth guard: rescue chord (including chord-modified text) must never reach any handler.
+    if (msg.kind == MessageKind::input) {
+        constexpr std::uint32_t chord_mask =
+            core::interface::mod::shift | core::interface::mod::control |
+            core::interface::mod::alt | core::interface::mod::super;
+        const std::uint32_t req = config_.limits.rescue.modifiers & chord_mask;
+        const bool blocked_text = (msg.input.kind == core::interface::InputKind::text &&
+                                   !msg.input.text.empty() && req != 0 &&
+                                   (msg.input.modifiers & req) == req);
+        if (core::interface::is_rescue_chord(msg.input, config_.limits.rescue) || blocked_text) {
+            return refuse(Code::invalid, "app dispatch: rescue chord stripped before handler delivery");
+        }
     }
 
     switch (msg.kind) {
@@ -299,32 +308,43 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
                 return refuse(Code::invalid, "app dispatch: process_notice received in invalid phase");
             }
             const auto& n = msg.process_notice;
+            if (n.op == ProcessNoticeOp::lent && !msg.handle.valid()) {
+                return refuse(Code::invalid, "app dispatch: lent process_notice missing handle");
+            }
+            if (n.op != ProcessNoticeOp::lent && n.op != ProcessNoticeOp::held &&
+                n.op != ProcessNoticeOp::spawned && n.op != ProcessNoticeOp::stopped &&
+                n.op != ProcessNoticeOp::exited && n.op != ProcessNoticeOp::failed) {
+                return refuse(Code::invalid, "app dispatch: invalid process_notice op");
+            }
             HeldProcess& hp = held_processes_[n.process_id];
             hp.process_id = n.process_id;
             if (n.os_pid != 0) hp.os_pid = n.os_pid;
             hp.descriptor_slot = n.descriptor_slot;
-            if (n.op == ProcessNoticeOp::lent) {
-                if (!msg.handle.valid()) {
-                    return refuse(Code::invalid, "app dispatch: lent process_notice missing handle");
-                }
-                hp.held = true;
-                hp.exited = false;
-                hp.handle = std::move(msg.handle);
-                if (adopted_lent_ids_.insert(n.process_id).second) {
-                    ++held_adopted_;
-                }
-            } else if (n.op == ProcessNoticeOp::held) {
-                hp.held = true;
-                if (msg.handle.valid()) hp.handle = std::move(msg.handle);
-            } else if (n.op == ProcessNoticeOp::spawned) {
-                hp.exited = false;
-                if (msg.handle.valid()) hp.handle = std::move(msg.handle);
-            } else if (n.op == ProcessNoticeOp::stopped || n.op == ProcessNoticeOp::exited ||
-                       n.op == ProcessNoticeOp::failed) {
-                hp.exited = true;
-                hp.signaled = n.signaled;
-                hp.exit_code = n.exit_code;
-                hp.handle.reset();
+            switch (n.op) {
+                case ProcessNoticeOp::lent:
+                    hp.held = true;
+                    hp.exited = false;
+                    hp.handle = std::move(msg.handle);
+                    if (adopted_lent_ids_.insert(n.process_id).second) {
+                        ++held_adopted_;
+                    }
+                    break;
+                case ProcessNoticeOp::held:
+                    hp.held = true;
+                    if (msg.handle.valid()) hp.handle = std::move(msg.handle);
+                    break;
+                case ProcessNoticeOp::spawned:
+                    hp.exited = false;
+                    if (msg.handle.valid()) hp.handle = std::move(msg.handle);
+                    break;
+                case ProcessNoticeOp::stopped:
+                case ProcessNoticeOp::exited:
+                case ProcessNoticeOp::failed:
+                    hp.exited = true;
+                    hp.signaled = n.signaled;
+                    hp.exit_code = n.exit_code;
+                    hp.handle.reset();
+                    break;
             }
             return handler.on_process_notice(n, &hp);
         }
@@ -332,8 +352,8 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
             if (phase_ != AppPhase::ready && phase_ != AppPhase::draining) {
                 return refuse(Code::invalid, "app dispatch: heartbeat received before ready");
             }
-            last_peer_beat_ms_ = std::max(last_peer_beat_ms_, now_ms);
             if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+            last_peer_beat_ms_ = std::max(last_peer_beat_ms_, now_ms);
             return handler.on_heartbeat(msg.heartbeat);
         }
         case MessageKind::channel: {
@@ -385,6 +405,19 @@ Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::ui
         const bool eof = (rs.code == Code::closed && session_.phase() == core::interface::Phase::closed);
         return refuse(rs.code, rs.what, eof);
     }
+    return dispatch_message(msg, handler, now_ms);
+}
+
+Status AppHost::poll_recv_once(const Handle& connection, AppHandler& handler, bool& received, std::uint64_t now_ms) {
+    received = false;
+    if (Status ds = check_deadline(now_ms); !ds.ok()) return ds;
+    Message msg;
+    Status rs = session_.poll_recv(connection, msg, received);
+    if (!rs.ok()) {
+        const bool eof = (rs.code == Code::closed && session_.phase() == core::interface::Phase::closed);
+        return refuse(rs.code, rs.what, eof);
+    }
+    if (!received) return Status{};
     return dispatch_message(msg, handler, now_ms);
 }
 

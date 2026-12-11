@@ -3,9 +3,11 @@
 #include "core/interface/interface.h"
 #include "core/platform/platform.h"
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 
 #ifndef NEXUS_DEFAULT_APP_MODULE
@@ -27,18 +29,29 @@ using nexus::core::platform::Status;
 
 bool parse_u64(const char* text, std::uint64_t& out) {
     if (text == nullptr || text[0] == '\0') return false;
+    for (const char* p = text; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return false;
+    }
+    errno = 0;
     char* end = nullptr;
-    unsigned long long val = std::strtoull(text, &end, 10);
-    if (end == text || *end != '\0') return false;
+    const unsigned long long val = std::strtoull(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0') return false;
     out = static_cast<std::uint64_t>(val);
     return true;
 }
 
 bool parse_i64(const char* text, std::int64_t& out) {
     if (text == nullptr || text[0] == '\0') return false;
+    const char* p = text;
+    if (*p == '-') ++p;
+    if (*p == '\0') return false;
+    for (; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return false;
+    }
+    errno = 0;
     char* end = nullptr;
-    long long val = std::strtoll(text, &end, 10);
-    if (end == text || *end != '\0') return false;
+    const long long val = std::strtoll(text, &end, 10);
+    if (errno == ERANGE || end == text || *end != '\0') return false;
     out = static_cast<std::int64_t>(val);
     return true;
 }
@@ -96,7 +109,9 @@ int main(int argc, char** argv) {
         } else if (arg == "--expected-held") {
             const char* v = nullptr;
             std::uint64_t parsed = 0;
-            if (!need_val(v) || !parse_u64(v, parsed)) return usage();
+            if (!need_val(v) || !parse_u64(v, parsed) || parsed > std::numeric_limits<std::uint32_t>::max()) {
+                return usage();
+            }
             expected_held = static_cast<std::uint32_t>(parsed);
         } else if (arg == "--heartbeat-timeout-ms") {
             const char* v = nullptr;
