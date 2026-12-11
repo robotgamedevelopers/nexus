@@ -118,7 +118,7 @@ int open_beneath(int root_fd, const std::string& rel, const std::vector<std::str
 #if defined(NEXUS_HAVE_OPENAT2)
     if (!g_confined_io_force_walk.load()) {
         struct open_how how {};
-        how.flags = static_cast<std::uint64_t>(flags | O_NOFOLLOW | O_CLOEXEC);
+        how.flags = static_cast<decltype(how.flags)>(static_cast<unsigned>(flags | O_NOFOLLOW | O_CLOEXEC));
         how.mode = (flags & O_CREAT) != 0 ? static_cast<std::uint64_t>(mode) : 0u;
         how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
         const long r = ::syscall(SYS_openat2, root_fd, rel.c_str(), &how, sizeof(how));

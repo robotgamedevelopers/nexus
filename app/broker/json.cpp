@@ -213,7 +213,8 @@ private:
 
 void append_escaped(std::string& dst, std::string_view s) {
     dst.push_back('"');
-    for (const unsigned char uc : s) {
+    for (const char ch : s) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
         switch (uc) {
             case '"': dst += "\\\""; break;
             case '\\': dst += "\\\\"; break;

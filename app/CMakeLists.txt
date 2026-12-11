@@ -37,8 +37,10 @@ if(MSVC)
     else()
         set(app_warnings /W4 /WX /permissive- /utf-8 /external:anglebrackets /external:W0 /w44061 /w44062)
     endif()
+    set(broker_warnings ${app_warnings})
 else()
     set(app_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+    set(broker_warnings ${app_warnings} -Wconversion)
 endif()
 option(NEXUS_APP_FUZZ "Build libFuzzer JSON-RPC/redaction fuzz target (Clang only)" OFF)
 
@@ -70,7 +72,7 @@ add_library(nexus_app_broker STATIC
     broker/mcp_server.cpp)
 target_include_directories(nexus_app_broker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(nexus_app_broker PUBLIC nexus_app_runtime nexus_core_platform)
-target_compile_options(nexus_app_broker PRIVATE ${app_warnings})
+target_compile_options(nexus_app_broker PRIVATE ${broker_warnings})
 
 add_library(nexus_application SHARED runtime/application_entry.cpp)
 target_compile_definitions(nexus_application PRIVATE
@@ -91,7 +93,7 @@ set_target_properties(nexus_app_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAK
 
 add_executable(nexus_broker_host broker/broker_main.cpp)
 target_link_libraries(nexus_broker_host PRIVATE nexus_app_broker)
-target_compile_options(nexus_broker_host PRIVATE ${app_warnings})
+target_compile_options(nexus_broker_host PRIVATE ${broker_warnings})
 set_target_properties(nexus_broker_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 
 # ---- Standing app runtime hygiene checks ----
