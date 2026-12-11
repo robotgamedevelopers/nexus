@@ -553,6 +553,12 @@ private:
 };
 
 void check_rollback_staged_and_retry_h4(const std::string& root) {
+    auto read_all = [](const std::string& path, std::string& out) -> bool {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return true;
+    };
     // 1. Staged marker is accepted by rollback_to_v1 and transitions to rolled_back.
     {
         auto fx = build_realistic_v1039_tree(root + "_staged", HostKind::MacOs);
@@ -569,7 +575,7 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
         CHECK(ctrl.restore_calls() == 1);
         CHECK(eng.phase() == HandoverPhase::RolledBackToV1);
         std::string marker;
-        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/cutover.marker", 64, marker).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker", marker));
         CHECK(marker == "rolled_back\n");
         // Second rollback after rolled_back is refused.
         CHECK(eng.rollback_to_v1(fx.opts, "duplicate rollback").code == StatusCode::Refused);
@@ -591,7 +597,7 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
         CHECK(ctrl.restore_calls() == 1);
         CHECK(eng.phase() == HandoverPhase::L9Rescue);
         std::string marker_after_fail;
-        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/cutover.marker", 64, marker_after_fail).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker", marker_after_fail));
         CHECK(marker_after_fail == "committed\n");
 
         // Retry succeeds now that service manager recovers.
@@ -600,7 +606,7 @@ void check_rollback_staged_and_retry_h4(const std::string& root) {
         CHECK(ctrl.restore_calls() == 2);
         CHECK(eng.phase() == HandoverPhase::RolledBackToV1);
         std::string marker_after_ok;
-        CHECK(nexus::core::platform::read_file(fx.opts.v2_root_dir + "/cutover.marker", 64, marker_after_ok).ok());
+        CHECK(read_all(fx.opts.v2_root_dir + "/cutover.marker", marker_after_ok));
         CHECK(marker_after_ok == "rolled_back\n");
     }
 }
