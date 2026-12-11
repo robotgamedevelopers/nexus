@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -39,6 +40,20 @@ std::string mas_key_name(std::string_view seat_or_ai) {
 
 bool is_mas_key_name(std::string_view key_name) {
     return key_name.size() > 4 && key_name.substr(key_name.size() - 4) == "_MAS";
+}
+
+bool parse_positive_u64(std::string_view s, std::uint64_t& out) noexcept {
+    if (s.empty()) return false;
+    std::uint64_t val = 0;
+    for (unsigned char c : s) {
+        if (c < '0' || c > '9') return false;
+        const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+        if (val > (std::numeric_limits<std::uint64_t>::max() - digit) / 10u) return false;
+        val = val * 10u + digit;
+    }
+    if (val == 0) return false;
+    out = val;
+    return true;
 }
 
 } // namespace
@@ -87,12 +102,21 @@ Status VaultStore::load() {
     std::string loaded_rec;
     std::set<std::string> seen_ai;
     std::set<std::string> seen_recipients;
+    std::set<std::string> seats_with_v_marker;
+    int registry_version = 0;
 
     std::istringstream iss(raw);
     std::string line;
     while (std::getline(iss, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line[0] == '#') continue;
+        if (line.empty()) continue;
+        if (line[0] == '#') {
+            if (registry_version == 0) {
+                if (line == "# nexus-vault-registry-v3") registry_version = 3;
+                else if (line == "# nexus-vault-registry-v2") registry_version = 2;
+            }
+            continue;
+        }
         std::vector<std::string> f;
         std::size_t start = 0;
         while (start <= line.size()) {
@@ -158,8 +182,37 @@ Status VaultStore::load() {
                 return Status::fail(ErrorCode::tampered_or_corrupt, "vault marker references unknown seat " + f[1]);
             }
             it->second.has_vault_file = true;
+            seats_with_v_marker.insert(f[1]);
+        } else if (f[0] == "G" && f.size() == 3) {
+            auto it = loaded_seats.find(f[1]);
+            if (it == loaded_seats.end()) {
+                return Status::fail(ErrorCode::tampered_or_corrupt,
+                                    "generation marker references unknown seat " + f[1]);
+            }
+            std::uint64_t gen = 0;
+            if (!parse_positive_u64(f[2], gen)) {
+                return Status::fail(ErrorCode::tampered_or_corrupt,
+                                    "corrupt generation high-water mark in vault registry for seat " + f[1]);
+            }
+            it->second.min_generation = std::max(it->second.min_generation, gen);
+            it->second.has_vault_file = true;
         } else {
             return Status::fail(ErrorCode::tampered_or_corrupt, "unrecognized line in vault registry");
+        }
+    }
+    // Item 2 (M8): In nexus-vault-registry-v3 (or any registry lacking the legacy v2 header),
+    // a durable vault marker (V) without a generation high-water mark (G) fails closed so
+    // deleting a G line cannot silently disarm rollback protection.
+    if (registry_version != 2) {
+        for (const auto& sname : seats_with_v_marker) {
+            auto it = loaded_seats.find(sname);
+            if (it != loaded_seats.end() && it->second.min_generation == 0) {
+                return Status::fail(ErrorCode::tampered_or_corrupt,
+                                    "vault registry v3 missing generation high-water mark (G) for durable seat '" +
+                                        sname + "'",
+                                    sname, it->second.pq_recipient, {},
+                                    "restore registry.nvmeta from backup; refusing unpinned durable vault");
+            }
         }
     }
     // Also detect existing .nv2 files on disk for registries saved before V markers were recorded.
@@ -174,17 +227,45 @@ Status VaultStore::load() {
     return recover_intents();
 }
 
-Status VaultStore::save_registry_unlocked() {
+Status VaultStore::save_registry_unlocked() const {
     Status ds = fs::ensure_private_dir(root_dir_);
     if (!ds.ok()) return ds;
+
+    // Item 6 (M8): Under the registry lock, merge any higher on-disk G lines into seats_
+    // taking max(on_disk_min_gen, in_mem_min_gen) so a stale second VaultStore instance
+    // can never lower a seat's generation high-water mark.
+    std::string existing_raw;
+    Status ers = fs::secure_read_public_file(registry_path(), 1024u * 1024u, existing_raw);
+    if (ers.ok()) {
+        std::istringstream eiss(existing_raw);
+        std::string eline;
+        while (std::getline(eiss, eline)) {
+            if (!eline.empty() && eline.back() == '\r') eline.pop_back();
+            if (eline.size() < 4 || eline[0] != 'G' || eline[1] != '\t') continue;
+            const std::size_t tab2 = eline.find('\t', 2);
+            if (tab2 == std::string::npos || eline.find('\t', tab2 + 1) != std::string::npos) continue;
+            const std::string seat_key = eline.substr(2, tab2 - 2);
+            std::uint64_t on_disk_gen = 0;
+            if (!parse_positive_u64(eline.substr(tab2 + 1), on_disk_gen)) continue;
+            if (auto it = seats_.find(seat_key); it != seats_.end()) {
+                it->second.min_generation = std::max(it->second.min_generation, on_disk_gen);
+                it->second.has_vault_file = true;
+            }
+        }
+    }
+
     std::ostringstream oss;
-    oss << "# nexus-vault-registry-v2\n";
+    oss << "# nexus-vault-registry-v3\n";
     if (!recovery_recipient_.empty()) oss << "R\t" << recovery_recipient_ << "\n";
     for (const auto& [seat_name, rec] : seats_) {
         oss << "S\t" << rec.seat << "\t" << rec.ai_name << "\t" << owner_name(rec.owner) << "\t"
             << (rec.is_admin ? "1" : "0") << "\t" << (rec.is_server ? "1" : "0") << "\t" << rec.pq_recipient << "\n";
         if (rec.has_vault_file) {
             oss << "V\t" << rec.seat << "\t1\n";
+            const std::uint64_t hwm = (rec.min_generation > 0) ? rec.min_generation : 1u;
+            oss << "G\t" << rec.seat << "\t" << hwm << "\n";
+        } else if (rec.min_generation > 0) {
+            oss << "G\t" << rec.seat << "\t" << rec.min_generation << "\n";
         }
         for (const auto& mk : rec.minted_keys) {
             oss << "K\t" << rec.seat << "\t" << mk.key_name << "\t"
@@ -196,7 +277,7 @@ Status VaultStore::save_registry_unlocked() {
     return fs::durable_replace(registry_path(), body.data(), body.size());
 }
 
-Status VaultStore::save_registry() {
+Status VaultStore::save_registry() const {
     Status ds = fs::ensure_private_dir(root_dir_);
     if (!ds.ok()) return ds;
     fs::SlotLock reg_lock;
@@ -253,9 +334,17 @@ Status VaultStore::recover_intents() {
             const std::string staged_key = key_file_path(seat) + ".staged";
 
             SecretBytes nv2_bytes, key_bytes;
-            const bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
-                                nv2_bytes.size() >= 40 &&
-                                std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
+            std::string staged_seat;
+            std::uint64_t staged_gen = 0;
+            std::vector<std::string> staged_recs;
+            bool nv2_ok = fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok() &&
+                          nv2_bytes.size() >= 40 &&
+                          std::string_view(reinterpret_cast<const char*>(nv2_bytes.data()), 8) == "NXVAULT2";
+            if (nv2_ok) {
+                std::vector<std::uint8_t> nv2_vec(nv2_bytes.data(), nv2_bytes.data() + nv2_bytes.size());
+                nv2_ok = inspect_vault_v2_header(nv2_vec, staged_seat, staged_gen, staged_recs).ok() &&
+                         staged_seat == seat && staged_gen >= sit->second.min_generation;
+            }
             const bool key_ok = !(op == "rekey" && has_key) ||
                                 (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok() && !key_bytes.empty());
             auto clear_intent_files = [&]() {
@@ -269,6 +358,7 @@ Status VaultStore::recover_intents() {
             }
             if (Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size()); !sws.ok()) return sws;
             sit->second.has_vault_file = true;
+            sit->second.min_generation = std::max(sit->second.min_generation, staged_gen);
             if (op == "rekey" && !new_rec.empty()) sit->second.pq_recipient = new_rec;
             else if (op == "mint") sit->second.minted_keys = std::move(minted);
             if (Status rws = save_registry(); !rws.ok()) return rws;
@@ -419,6 +509,7 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     rec.is_server = is_server;
     rec.pq_recipient = id.pub.bech32;
     rec.has_vault_file = true;
+    rec.min_generation = empty.generation;
     seats_.emplace(rec.seat, rec);
     Status rs = save_registry();
     if (!rs.ok()) {
@@ -536,7 +627,7 @@ Status VaultStore::load_seat_payload(std::string_view caller_ai, std::string_vie
     SecretBytes raw_blob;
     Status rs = fs::secure_read_file(seat_file_path(target_seat), 16u * 1024u * 1024u, raw_blob, true);
     if (rs.code == ErrorCode::missing_key) {
-        if (rec.has_vault_file || !rec.minted_keys.empty()) {
+        if (rec.has_vault_file || !rec.minted_keys.empty() || rec.min_generation > 0) {
             return Status::fail(ErrorCode::tampered_or_corrupt,
                                 "encrypted seat vault file missing for initialized seat '" + std::string(target_seat) + "'",
                                 std::string(target_seat), rec.pq_recipient, identity.pub.bech32,
@@ -555,7 +646,7 @@ Status VaultStore::load_seat_payload(std::string_view caller_ai, std::string_vie
 
     std::vector<std::uint8_t> blob(raw_blob.data(), raw_blob.data() + raw_blob.size());
     std::vector<std::string> hdr_recs;
-    Status os = open_vault_v2(blob, target_seat, identity, out, &hdr_recs);
+    Status os = open_vault_v2(blob, target_seat, identity, out, &hdr_recs, rec.min_generation);
     if (!os.ok()) return os;
     if (std::find(hdr_recs.begin(), hdr_recs.end(), rec.pq_recipient) == hdr_recs.end()) {
         return Status::fail(ErrorCode::registry_drift,
@@ -564,6 +655,19 @@ Status VaultStore::load_seat_payload(std::string_view caller_ai, std::string_vie
                             std::string(target_seat), rec.pq_recipient, identity.pub.bech32,
                             "rekey seat '" + std::string(target_seat) + "' to match registry recipient " +
                                 rec.pq_recipient);
+    }
+    // Item 3 (M8): If an authenticated blob has generation > rec.min_generation (for instance,
+    // after a crash between durable blob replace and registry HWM persist), raise and persist
+    // min_generation immediately on open to close the 1-generation crash window.
+    if (out.generation > rec.min_generation || !rec.has_vault_file) {
+        if (auto it = seats_.find(target_seat); it != seats_.end()) {
+            const std::uint64_t next_min_gen = std::max(it->second.min_generation, out.generation);
+            if (!it->second.has_vault_file || next_min_gen > it->second.min_generation) {
+                it->second.has_vault_file = true;
+                it->second.min_generation = next_min_gen;
+                (void)save_registry();
+            }
+        }
     }
     return Status::success();
 }
@@ -615,9 +719,25 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
 
     Status drs = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!drs.ok()) return drs;
-    if (auto it = seats_.find(seat); it != seats_.end() && !it->second.has_vault_file) {
-        it->second.has_vault_file = true;
-        (void)save_registry();
+    // Blob is now durably committed on disk at payload.generation. Advance the HWM
+    // strictly AFTER blob durability (blob-then-HWM) so a crash never locks out the vault.
+    // If the subsequent registry HWM persist fails, do NOT roll back the in-memory HWM
+    // and do NOT return io_error (which would misreport an already-committed blob as
+    // held_pending_durability); record an audit event and rely on open-time HWM catch-up
+    // or the next registry write to persist the raised G line.
+    if (auto it = seats_.find(seat); it != seats_.end()) {
+        const bool prev_has = it->second.has_vault_file;
+        const std::uint64_t prev_min_gen = it->second.min_generation;
+        const std::uint64_t next_min_gen = std::max(prev_min_gen, payload.generation);
+        if (!prev_has || next_min_gen != prev_min_gen) {
+            it->second.has_vault_file = true;
+            it->second.min_generation = next_min_gen;
+            Status rws = save_registry();
+            if (!rws.ok()) {
+                record_audit({"hwm_update", rec.ai_name, rec.seat, owner_name(rec.owner), {std::string(name)},
+                              "deferred", rws.message});
+            }
+        }
     }
     return Status::success();
 }
@@ -802,10 +922,10 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     Status rs = fs::secure_read_file(seat_file_path(seat), 16u * 1024u * 1024u, raw_blob, true);
     if (rs.ok()) {
         std::vector<std::uint8_t> old_blob(raw_blob.data(), raw_blob.data() + raw_blob.size());
-        Status os = open_vault_v2(old_blob, seat, old_or_recovery_identity, payload);
+        Status os = open_vault_v2(old_blob, seat, old_or_recovery_identity, payload, nullptr, rec->min_generation);
         if (!os.ok()) return os;
     } else if (rs.code == ErrorCode::missing_key) {
-        if (rec->has_vault_file || !rec->minted_keys.empty()) {
+        if (rec->has_vault_file || !rec->minted_keys.empty() || rec->min_generation > 0) {
             return Status::fail(ErrorCode::tampered_or_corrupt,
                                 "cannot rekey seat '" + std::string(seat) + "': encrypted vault file is missing",
                                 std::string(seat), rec->pq_recipient, old_or_recovery_identity.pub.bech32,
@@ -870,13 +990,16 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     auto it = seats_.find(seat);
     const std::string prev_rec = it->second.pq_recipient;
     const bool prev_has = it->second.has_vault_file;
+    const std::uint64_t prev_min_gen = it->second.min_generation;
     it->second.pq_recipient = new_pk.bech32;
     it->second.has_vault_file = true;
+    it->second.min_generation = std::max(prev_min_gen, payload.generation);
     Status rws = save_registry();
     if (!rws.ok()) {
         if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
         it->second.pq_recipient = prev_rec;
         it->second.has_vault_file = prev_has;
+        it->second.min_generation = prev_min_gen;
         return rws;
     }
     if (update_local_key) {
@@ -994,12 +1117,15 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     auto it = seats_.find(seat);
     auto prev_keys = it->second.minted_keys;
     const bool prev_has = it->second.has_vault_file;
+    const std::uint64_t prev_min_gen = it->second.min_generation;
     it->second.minted_keys = minted;
     it->second.has_vault_file = true;
+    it->second.min_generation = std::max(prev_min_gen, payload.generation);
     Status rws = save_registry();
     if (!rws.ok()) {
         it->second.minted_keys = std::move(prev_keys);
         it->second.has_vault_file = prev_has;
+        it->second.min_generation = prev_min_gen;
         return rws;
     }
     std::filesystem::remove(staged_nv2, ec);

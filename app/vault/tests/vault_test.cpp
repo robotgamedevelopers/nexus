@@ -47,6 +47,17 @@ void test_crypto_kats() {
         CHECK(crypto::hex_encode(h512.data(), h512.size()) ==
               "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
               "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+        // Verify Sha512State streaming matches one-shot SHA-512 across block boundaries.
+        std::string big(400, '\0');
+        for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>((i * 37u + 11u) & 0xFFu);
+        auto oneshot = crypto::sha512(big.data(), big.size());
+        crypto::Sha512State st;
+        st.update(big.data(), 0);
+        st.update(big.data(), 1);
+        st.update(big.data() + 1, 127);
+        st.update(big.data() + 128, 129);
+        st.update(big.data() + 257, big.size() - 257);
+        CHECK(st.finish() == oneshot);
     }
 
     // 2. FIPS 202 SHA3-256(""), SHA3-256("abc"), SHAKE128("abc", 16), SHAKE256("abc", 32)
@@ -274,6 +285,20 @@ void test_pq_envelope_and_refusals() {
     CHECK_REFUSED(wrong_key, ErrorCode::seat_mismatch);
     CHECK(contains(wrong_key.format(), "seat=emma") && contains(wrong_key.format(), id_a.pub.bech32) &&
           contains(wrong_key.format(), "fix:"));
+
+    // Monotonic generation rollback pin (security.md M8): accepts >= pin, refuses older envelopes loudly.
+    {
+        VaultPayload pinned_ok;
+        CHECK_OK(open_vault_v2(blob, "emma", id_a, pinned_ok, nullptr, 42));
+        CHECK(pinned_ok.generation == 42);
+        CHECK_OK(open_vault_v2(blob, "emma", id_a, pinned_ok, nullptr, 41));
+
+        VaultPayload rb_out;
+        Status rb = open_vault_v2(blob, "emma", id_a, rb_out, nullptr, 43);
+        CHECK_REFUSED(rb, ErrorCode::tampered_or_corrupt);
+        CHECK(rb_out.secrets.empty());
+        CHECK(contains(rb.format(), "rollback") && contains(rb.format(), "43") && contains(rb.format(), "42"));
+    }
 
     // Tampering with header, recipient, wrap nonce, ciphertext, or AEAD tag fails authentication
     for (std::size_t off : {std::size_t{0}, std::size_t{10}, std::size_t{200}, blob.size() - 20, blob.size() - 1}) {
@@ -564,6 +589,59 @@ void test_compat_import_and_redactor() {
         CHECK(bad_entries.empty());
         CHECK_REFUSED(compat::import_sops_classic(no_both, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
         CHECK(bad_entries.empty());
+    }
+
+    // Multi-entry SOPS: valid streaming MAC succeeds; early failure on second key clears & wipes earlier values.
+    {
+        const std::string val1 = "secret_alpha_multi_entry_01";
+        const std::string val2 = "secret_beta_multi_entry_02_longer_value_for_stream";
+        std::uint8_t iv1[32]{}, iv2[32]{}, iv_m[32]{};
+        CHECK(crypto::random_bytes(iv1, 32) && crypto::random_bytes(iv2, 32) && crypto::random_bytes(iv_m, 32));
+        std::vector<std::uint8_t> ct1, ct2, ctm;
+        std::array<std::uint8_t, 16> t1{}, t2{}, tm{};
+        CHECK(crypto::aes256_gcm_seal(data_key, iv1, 32, "FIRST_KEY:", 10, val1.data(), val1.size(), ct1, t1));
+        CHECK(crypto::aes256_gcm_seal(data_key, iv2, 32, "SECOND_KEY:", 11, val2.data(), val2.size(), ct2, t2));
+        const std::string concat = val1 + val2;
+        auto mhash = crypto::sha512(concat.data(), concat.size());
+        std::string mhex = crypto::hex_encode(mhash.data(), mhash.size());
+        for (char& ch : mhex) {
+            if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        CHECK(crypto::aes256_gcm_seal(data_key, iv_m, 32, lm.data(), lm.size(), mhex.data(), mhex.size(), ctm, tm));
+        const std::string enc_k1 =
+            "FIRST_KEY: ENC[AES256_GCM,data:" + crypto::base64_encode(ct1.data(), ct1.size()) +
+            ",iv:" + crypto::base64_encode(iv1, 32) + ",tag:" + crypto::base64_encode(t1.data(), 16) + ",type:str]\n";
+        const std::string enc_k2 =
+            "SECOND_KEY: ENC[AES256_GCM,data:" + crypto::base64_encode(ct2.data(), ct2.size()) +
+            ",iv:" + crypto::base64_encode(iv2, 32) + ",tag:" + crypto::base64_encode(t2.data(), 16) + ",type:str]\n";
+        const std::string sops_tail =
+            "sops:\n    age:\n        - enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            " +
+            armored_age +
+            "\n            -----END AGE ENCRYPTED FILE-----\n    lastmodified: \"" + lm +
+            "\"\n    mac: ENC[AES256_GCM,data:" + crypto::base64_encode(ctm.data(), ctm.size()) +
+            ",iv:" + crypto::base64_encode(iv_m, 32) + ",tag:" + crypto::base64_encode(tm.data(), 16) +
+            ",type:str]\n";
+
+        std::map<std::string, SecretBytes> multi_out;
+        CHECK_OK(compat::import_sops_classic(enc_k1 + enc_k2 + sops_tail, age_sk_str, multi_out));
+        CHECK(multi_out.size() == 2);
+        CHECK(multi_out.at("FIRST_KEY").view_utf8() == val1);
+        CHECK(multi_out.at("SECOND_KEY").view_utf8() == val2);
+
+        // Corrupt SECOND_KEY GCM tag after FIRST_KEY has already decrypted: must refuse & clear FIRST_KEY.
+        t2[0] ^= 0xFFu;
+        const std::string bad_k2_tag =
+            "SECOND_KEY: ENC[AES256_GCM,data:" + crypto::base64_encode(ct2.data(), ct2.size()) +
+            ",iv:" + crypto::base64_encode(iv2, 32) + ",tag:" + crypto::base64_encode(t2.data(), 16) + ",type:str]\n";
+        CHECK_REFUSED(compat::import_sops_classic(enc_k1 + bad_k2_tag + sops_tail, age_sk_str, multi_out),
+                      ErrorCode::tampered_or_corrupt);
+        CHECK(multi_out.empty());
+
+        // Malformed SECOND_KEY ENC[...] after FIRST_KEY decrypted: must also refuse & clear FIRST_KEY.
+        const std::string bad_k2_fmt = "SECOND_KEY: ENC[AES256_GCM,broken]\n";
+        CHECK_REFUSED(compat::import_sops_classic(enc_k1 + bad_k2_fmt + sops_tail, age_sk_str, multi_out),
+                      ErrorCode::tampered_or_corrupt);
+        CHECK(multi_out.empty());
     }
 
     // Migrate both entries into PQ vault
@@ -1233,6 +1311,252 @@ void test_h15_rekey_mint_intent_crash_preserves_secrets() {
     fs_std::remove_all(root, ec);
 }
 
+void test_m8_persistent_min_generation_rollback_refused() {
+    phase("security.md M8: persistent min_generation high-water mark refuses replayed older vault blobs");
+    std::error_code ec;
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_m8_hwm";
+    fs_std::remove_all(root, ec);
+
+    PqIdentity id, id_rekey;
+    CHECK_OK(generate_pq_identity(id_rekey));
+    SecretBytes gen2_snapshot;
+    SecretBytes gen3_snapshot;
+
+    {
+        VaultStore vs(root.string());
+        CHECK_OK(vs.load());
+        CHECK_OK(vs.create_seat_identity("emma", "emma", Owner::glenn, id, true, true));
+        CHECK(vs.find_seat("emma") != nullptr && vs.find_seat("emma")->min_generation == 1);
+
+        CHECK_OK(vs.accept_secret("emma", "TOKEN_A", SecretBytes("secret-gen-2"), id, 256));
+        CHECK(vs.find_seat("emma")->min_generation == 2);
+        CHECK_OK(fs::secure_read_file((root / "seats" / "emma.nv2").string(), 16u * 1024u * 1024u, gen2_snapshot, true));
+
+        CHECK_OK(vs.accept_secret("emma", "TOKEN_B", SecretBytes("secret-gen-3"), id, 256));
+        CHECK(vs.find_seat("emma")->min_generation == 3);
+        CHECK_OK(fs::secure_read_file((root / "seats" / "emma.nv2").string(), 16u * 1024u * 1024u, gen3_snapshot, true));
+    }
+
+    // Verify high-water mark survives VaultStore reload and refuses replayed gen-2 blob on disk.
+    CHECK_OK(fs::durable_replace((root / "seats" / "emma.nv2").string(), gen2_snapshot.data(), gen2_snapshot.size()));
+    {
+        VaultStore reloaded(root.string());
+        CHECK_OK(reloaded.load());
+        const SeatRecord* rec = reloaded.find_seat("emma");
+        CHECK(rec != nullptr && rec->min_generation == 3);
+
+        VaultPayload out_pl;
+        CHECK_REFUSED(reloaded.load_seat_payload("emma", "emma", id, out_pl), ErrorCode::tampered_or_corrupt);
+        CHECK(out_pl.secrets.empty());
+
+        SecretBytes sec_out;
+        CHECK_REFUSED(reloaded.unwrap_secret("emma", "emma", "TOKEN_A", id, sec_out), ErrorCode::tampered_or_corrupt);
+        CHECK(sec_out.empty());
+
+        std::vector<std::string> names;
+        CHECK_REFUSED(reloaded.list_secret_names("emma", "emma", id, names), ErrorCode::tampered_or_corrupt);
+        CHECK(names.empty());
+
+        CHECK_REFUSED(reloaded.accept_secret("emma", "TOKEN_C", SecretBytes("secret-overwrite"), id, 256),
+                      ErrorCode::tampered_or_corrupt);
+        CHECK_REFUSED(reloaded.rekey_seat("emma", id, id_rekey.pub.bech32), ErrorCode::tampered_or_corrupt);
+    }
+
+    // Restore gen-3 blob and verify mint_identity_keys + rekey_seat also ratchet min_generation.
+    CHECK_OK(fs::durable_replace((root / "seats" / "emma.nv2").string(), gen3_snapshot.data(), gen3_snapshot.size()));
+    {
+        VaultStore restored(root.string());
+        CHECK_OK(restored.load());
+        SecretBytes sec_b;
+        CHECK_OK(restored.unwrap_secret("emma", "emma", "TOKEN_B", id, sec_b));
+        CHECK(sec_b.view_utf8() == "secret-gen-3");
+
+        CHECK_OK(restored.mint_identity_keys("emma", id));
+        CHECK(restored.find_seat("emma")->min_generation == 4);
+        CHECK_OK(restored.rekey_seat("emma", id, id_rekey.pub.bech32, true, &id_rekey));
+        CHECK(restored.find_seat("emma")->min_generation == 5);
+    }
+
+    // Replay an older gen-4 blob sealed for the current recipient id_rekey when min_generation is 5:
+    // must be refused explicitly by the persistent M8 rollback pin with ErrorCode::tampered_or_corrupt.
+    {
+        VaultPayload stale_pl;
+        stale_pl.generation = 4;
+        stale_pl.secrets.emplace("TOKEN_STALE", SecretBytes("stale-gen-4"));
+        std::vector<std::uint8_t> stale_blob;
+        CHECK_OK(seal_vault_v2("emma", {id_rekey.pub}, stale_pl, stale_blob, 256));
+        CHECK_OK(fs::durable_replace((root / "seats" / "emma.nv2").string(), stale_blob.data(), stale_blob.size()));
+
+        VaultStore after_rekey(root.string());
+        CHECK_OK(after_rekey.load());
+        CHECK(after_rekey.find_seat("emma")->min_generation == 5);
+        VaultPayload out_pl;
+        CHECK_REFUSED(after_rekey.load_seat_payload("emma", "emma", id_rekey, out_pl), ErrorCode::tampered_or_corrupt);
+        CHECK(out_pl.secrets.empty());
+    }
+
+    // Corrupt G line in registry.nvmeta must be refused loudly on load().
+    {
+        std::string reg_raw;
+        CHECK_OK(fs::secure_read_public_file((root / "registry.nvmeta").string(), 1024u * 1024u, reg_raw));
+        const std::string bad_zero = reg_raw + "G\temma\t0\n";
+        CHECK_OK(fs::durable_replace((root / "registry.nvmeta").string(), bad_zero.data(), bad_zero.size()));
+        VaultStore bad1(root.string());
+        CHECK_REFUSED(bad1.load(), ErrorCode::tampered_or_corrupt);
+
+        const std::string bad_unknown = reg_raw + "G\tnobody\t9\n";
+        CHECK_OK(fs::durable_replace((root / "registry.nvmeta").string(), bad_unknown.data(), bad_unknown.size()));
+        VaultStore bad2(root.string());
+        CHECK_REFUSED(bad2.load(), ErrorCode::tampered_or_corrupt);
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
+
+void test_m8_v3_registry_open_catchup_deferred_hwm_and_stale_store() {
+    const fs_std::path root = fs_std::temp_directory_path() / "nexus_vault_test_m8_v3_followups";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    PqIdentity id_a, id_b;
+    CHECK_OK(generate_pq_identity(id_b));
+
+    // 1. Registry header is nexus-vault-registry-v3; deleting G line on a seat with V fails closed.
+    {
+        VaultStore store(root.string());
+        CHECK_OK(store.load());
+        CHECK_OK(store.create_seat_identity("alice", "alice", Owner::glenn, id_a));
+        CHECK_OK(store.accept_secret("alice", "K1", SecretBytes("val-1"), id_a, 256));
+        CHECK(store.find_seat("alice")->min_generation == 2);
+
+        std::string reg_raw;
+        CHECK_OK(fs::secure_read_public_file((root / "registry.nvmeta").string(), 1024u * 1024u, reg_raw));
+        CHECK(reg_raw.find("# nexus-vault-registry-v3\n") == 0);
+        CHECK(reg_raw.find("V\talice\t1\n") != std::string::npos);
+        CHECK(reg_raw.find("G\talice\t2\n") != std::string::npos);
+
+        // Strip the G line from the v3 registry -> load() MUST fail closed loudly.
+        std::string stripped;
+        std::istringstream iss(reg_raw);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind("G\talice\t", 0) == 0) continue;
+            stripped += line + "\n";
+        }
+        CHECK_OK(fs::durable_replace((root / "registry.nvmeta").string(), stripped.data(), stripped.size()));
+        VaultStore refused_v3(root.string());
+        CHECK_REFUSED(refused_v3.load(), ErrorCode::tampered_or_corrupt);
+
+        // Legacy v2 registry without G line still loads and upgrades to v3 on open (Item 3).
+        std::string legacy_v2 = stripped;
+        const auto pos = legacy_v2.find("# nexus-vault-registry-v3");
+        CHECK(pos == 0);
+        legacy_v2.replace(pos, std::string("# nexus-vault-registry-v3").size(), "# nexus-vault-registry-v2");
+        CHECK_OK(fs::durable_replace((root / "registry.nvmeta").string(), legacy_v2.data(), legacy_v2.size()));
+        VaultStore upgraded(root.string());
+        CHECK_OK(upgraded.load());
+        CHECK(upgraded.find_seat("alice")->min_generation == 0);
+        VaultPayload pl;
+        CHECK_OK(upgraded.load_seat_payload("alice", "alice", id_a, pl));
+        CHECK(pl.generation == 2);
+        CHECK(upgraded.find_seat("alice")->min_generation == 2);
+
+        std::string reg_after_upgrade;
+        CHECK_OK(fs::secure_read_public_file((root / "registry.nvmeta").string(), 1024u * 1024u, reg_after_upgrade));
+        CHECK(reg_after_upgrade.find("# nexus-vault-registry-v3\n") == 0);
+        CHECK(reg_after_upgrade.find("G\talice\t2\n") != std::string::npos);
+    }
+
+    // 2. Item 4 + Item 3: Fault registry.nvmeta during accept_secret AFTER blob commit.
+    // Must NOT misreport held_pending_durability; secret is durably committed on disk,
+    // pending_count() == 0, audit log records deferred hwm_update, and reopening on a
+    // fresh VaultStore persists the raised HWM (closing the 1-generation crash window).
+    SecretBytes gen2_snapshot;
+    CHECK_OK(fs::secure_read_file((root / "seats" / "alice.nv2").string(), 16u * 1024u * 1024u, gen2_snapshot, false));
+    {
+        VaultStore store(root.string());
+        CHECK_OK(store.load());
+        CHECK(store.find_seat("alice")->min_generation == 2);
+
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+                return Status::fail(ErrorCode::io_error, "simulated registry fault after blob commit");
+            }
+            return Status::success();
+        });
+        Status as = store.accept_secret("alice", "K2", SecretBytes("val-2"), id_a, 256);
+        fs::set_fault_hook_for_test(nullptr);
+
+        CHECK_OK(as);
+        CHECK(store.pending_count() == 0);
+        CHECK(store.find_seat("alice")->min_generation == 3);
+        bool saw_deferred = false;
+        for (const auto& ev : store.audit_log()) {
+            if (ev.action == "hwm_update" && ev.outcome == "deferred") saw_deferred = true;
+        }
+        CHECK(saw_deferred);
+
+        // On disk, registry.nvmeta still has G=2 (before open catch-up), while blob is gen=3.
+        VaultStore fresh(root.string());
+        CHECK_OK(fresh.load());
+        CHECK(fresh.find_seat("alice")->min_generation == 2);
+        SecretBytes out_k2;
+        CHECK_OK(fresh.unwrap_secret("alice", "alice", "K2", id_a, out_k2));
+        CHECK(out_k2.view_utf8() == "val-2");
+        // Item 3: open persisted the raised HWM=3 to registry.nvmeta!
+        CHECK(fresh.find_seat("alice")->min_generation == 3);
+
+        // Verify persistence by replaying gen2_snapshot on a brand new VaultStore: MUST be refused!
+        CHECK_OK(fs::durable_replace((root / "seats" / "alice.nv2").string(), gen2_snapshot.data(), gen2_snapshot.size()));
+        VaultStore after_catchup(root.string());
+        CHECK_OK(after_catchup.load());
+        CHECK(after_catchup.find_seat("alice")->min_generation == 3);
+        VaultPayload pl;
+        CHECK_REFUSED(after_catchup.load_seat_payload("alice", "alice", id_a, pl), ErrorCode::tampered_or_corrupt);
+
+        // Restore gen-3 blob by writing K2 again? Better: re-create a clean gen-3 store for step 3.
+    }
+
+    // 3. Item 6: Two VaultStore instances — stale second VaultStore saving registry NEVER lowers G.
+    {
+        const fs_std::path root2 = fs_std::temp_directory_path() / "nexus_vault_test_m8_stale_store";
+        fs_std::remove_all(root2, ec);
+        PqIdentity id1, id2;
+        CHECK_OK(generate_pq_identity(id2));
+
+        VaultStore store_a(root2.string());
+        CHECK_OK(store_a.load());
+        CHECK_OK(store_a.create_seat_identity("alice", "alice", Owner::glenn, id1));
+        CHECK(store_a.find_seat("alice")->min_generation == 1);
+
+        // Second VaultStore loads while alice is at gen=1.
+        VaultStore store_b(root2.string());
+        CHECK_OK(store_b.load());
+        CHECK(store_b.find_seat("alice")->min_generation == 1);
+
+        // store_a advances alice to gen=3 on disk.
+        CHECK_OK(store_a.accept_secret("alice", "S1", SecretBytes("one"), id1, 256));
+        CHECK_OK(store_a.accept_secret("alice", "S2", SecretBytes("two"), id1, 256));
+        CHECK(store_a.find_seat("alice")->min_generation == 3);
+
+        // Stale store_b (still holding in-mem min_generation == 1 for alice) saves registry
+        // by registering a second seat "bob". Under the registry lock, save_registry MUST merge
+        // max(on_disk=3, in_mem=1) = 3 and NEVER lower alice's G!
+        CHECK_OK(store_b.register_seat("bob", "bob", Owner::glenn, id2.pub.bech32));
+        CHECK(store_b.find_seat("alice")->min_generation == 3);
+
+        VaultStore verifier(root2.string());
+        CHECK_OK(verifier.load());
+        CHECK(verifier.find_seat("alice")->min_generation == 3);
+        CHECK(verifier.find_seat("bob") != nullptr);
+
+        fs_std::remove_all(root2, ec);
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1245,5 +1569,7 @@ int main() {
     test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     test_c13_first_boot_seat_crash_recovery();
     test_h15_rekey_mint_intent_crash_preserves_secrets();
+    test_m8_persistent_min_generation_rollback_refused();
+    test_m8_v3_registry_open_catchup_deferred_hwm_and_stale_store();
     return check::finish("vault_unit_test");
 }

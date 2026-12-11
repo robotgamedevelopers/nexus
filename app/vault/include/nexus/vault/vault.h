@@ -154,8 +154,8 @@ private:
     std::string lock_path(std::string_view seat) const;
     std::string registry_lock_path() const;
     std::string intent_file_path(std::string_view seat) const;
-    Status save_registry();
-    Status save_registry_unlocked();
+    Status save_registry() const;
+    Status save_registry_unlocked() const;
     Status recover_intents();
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
@@ -163,7 +163,7 @@ private:
 
     std::string root_dir_;
     std::string recovery_recipient_;
-    std::map<std::string, SeatRecord, std::less<>> seats_;
+    mutable std::map<std::string, SeatRecord, std::less<>> seats_;
     SecretObserver secret_observer_;
     Status check_seat_usable(std::string_view seat) const;
     std::map<std::string, std::string, std::less<>> unusable_seats_;

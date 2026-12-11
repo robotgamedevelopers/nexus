@@ -540,79 +540,33 @@ constexpr std::uint64_t kSha512K[80] = {
     0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL,
 };
 
-struct Sha512Ctx {
-    std::uint64_t h[8] = {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL,
-                          0xa54ff53a5f1d36f1ULL, 0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
-                          0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
-    std::uint8_t buf[128]{};
-    std::size_t used = 0;
-    std::uint64_t total_lo = 0;
-    std::uint64_t total_hi = 0;
-
-    void block(const std::uint8_t* p) {
-        std::uint64_t w[80];
-        for (int i = 0; i < 16; ++i) {
-            std::uint64_t v = 0;
-            for (int b = 0; b < 8; ++b) v = (v << 8) | p[8 * i + b];
-            w[i] = v;
-        }
-        for (int i = 16; i < 80; ++i) {
-            const std::uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
-            const std::uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 80; ++i) {
-            const std::uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
-            const std::uint64_t ch = (e & f) ^ ((~e) & g);
-            const std::uint64_t t1 = hh + S1 + ch + kSha512K[i] + w[i];
-            const std::uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
-            const std::uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
-            const std::uint64_t t2 = S0 + maj;
-            hh = g; g = f; f = e; e = d + t1;
-            d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+void sha512_block(std::array<std::uint64_t, 8>& h, const std::uint8_t* p) {
+    std::uint64_t w[80];
+    for (int i = 0; i < 16; ++i) {
+        std::uint64_t v = 0;
+        for (int b = 0; b < 8; ++b) v = (v << 8) | p[8 * i + b];
+        w[i] = v;
     }
-
-    void update(const void* data, std::size_t len) {
-        if (!data || len == 0) return;
-        const auto* p = static_cast<const std::uint8_t*>(data);
-        const std::uint64_t prev = total_lo;
-        total_lo += len;
-        if (total_lo < prev) ++total_hi;
-        if (used > 0) {
-            const std::size_t take = std::min(len, 128 - used);
-            std::memcpy(buf + used, p, take);
-            used += take; p += take; len -= take;
-            if (used == 128) { block(buf); used = 0; }
-        }
-        while (len >= 128) { block(p); p += 128; len -= 128; }
-        if (len > 0) { std::memcpy(buf, p, len); used = len; }
+    for (int i = 16; i < 80; ++i) {
+        const std::uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+        const std::uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
     }
-
-    std::array<std::uint8_t, 64> finish() {
-        const std::uint64_t bits_hi = (total_hi << 3) | (total_lo >> 61);
-        const std::uint64_t bits_lo = total_lo << 3;
-        buf[used++] = 0x80;
-        if (used > 112) {
-            while (used < 128) buf[used++] = 0;
-            block(buf);
-            used = 0;
-        }
-        while (used < 112) buf[used++] = 0;
-        for (int i = 0; i < 8; ++i) buf[112 + i] = static_cast<std::uint8_t>(bits_hi >> (56 - 8 * i));
-        for (int i = 0; i < 8; ++i) buf[120 + i] = static_cast<std::uint8_t>(bits_lo >> (56 - 8 * i));
-        block(buf);
-        std::array<std::uint8_t, 64> out{};
-        for (int i = 0; i < 8; ++i) {
-            for (int b = 0; b < 8; ++b) out[8 * i + b] = static_cast<std::uint8_t>(h[i] >> (56 - 8 * b));
-        }
-        wipe_memory(this, sizeof(*this));
-        return out;
+    std::uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 80; ++i) {
+        const std::uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+        const std::uint64_t ch = (e & f) ^ ((~e) & g);
+        const std::uint64_t t1 = hh + S1 + ch + kSha512K[i] + w[i];
+        const std::uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+        const std::uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        const std::uint64_t t2 = S0 + maj;
+        hh = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
     }
-};
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    wipe_memory(w, sizeof(w));
+}
 
 constexpr std::uint64_t kKeccakRc[24] = {
     0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
@@ -669,8 +623,61 @@ std::array<std::uint8_t, 32> sha256(const void* data, std::size_t len) {
     return ctx.finish();
 }
 
+Sha512State::Sha512State() noexcept
+    : h_{0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL, 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+         0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL, 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL} {}
+
+Sha512State::~Sha512State() { wipe(); }
+
+void Sha512State::wipe() noexcept {
+    wipe_memory(h_.data(), h_.size() * sizeof(std::uint64_t));
+    wipe_memory(buf_.data(), buf_.size());
+    used_ = 0;
+    total_lo_ = 0;
+    total_hi_ = 0;
+    finished_ = true;
+}
+
+void Sha512State::update(const void* data, std::size_t len) {
+    if (finished_ || !data || len == 0) return;
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    const std::uint64_t prev = total_lo_;
+    total_lo_ += len;
+    if (total_lo_ < prev) ++total_hi_;
+    if (used_ > 0) {
+        const std::size_t take = std::min(len, 128 - used_);
+        std::memcpy(buf_.data() + used_, p, take);
+        used_ += take; p += take; len -= take;
+        if (used_ == 128) { sha512_block(h_, buf_.data()); used_ = 0; }
+    }
+    while (len >= 128) { sha512_block(h_, p); p += 128; len -= 128; }
+    if (len > 0) { std::memcpy(buf_.data(), p, len); used_ = len; }
+}
+
+std::array<std::uint8_t, 64> Sha512State::finish() {
+    if (finished_) return {};
+    const std::uint64_t bits_hi = (total_hi_ << 3) | (total_lo_ >> 61);
+    const std::uint64_t bits_lo = total_lo_ << 3;
+    buf_[used_++] = 0x80;
+    if (used_ > 112) {
+        while (used_ < 128) buf_[used_++] = 0;
+        sha512_block(h_, buf_.data());
+        used_ = 0;
+    }
+    while (used_ < 112) buf_[used_++] = 0;
+    for (int i = 0; i < 8; ++i) buf_[112 + i] = static_cast<std::uint8_t>(bits_hi >> (56 - 8 * i));
+    for (int i = 0; i < 8; ++i) buf_[120 + i] = static_cast<std::uint8_t>(bits_lo >> (56 - 8 * i));
+    sha512_block(h_, buf_.data());
+    std::array<std::uint8_t, 64> out{};
+    for (int i = 0; i < 8; ++i) {
+        for (int b = 0; b < 8; ++b) out[8 * i + b] = static_cast<std::uint8_t>(h_[i] >> (56 - 8 * b));
+    }
+    wipe();
+    return out;
+}
+
 std::array<std::uint8_t, 64> sha512(const void* data, std::size_t len) {
-    Sha512Ctx ctx;
+    Sha512State ctx;
     ctx.update(data, len);
     return ctx.finish();
 }
