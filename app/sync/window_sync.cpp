@@ -494,7 +494,7 @@ Status WindowSync::handle_sync_error(store::ByteSpan body) {
     store::Reader r(body);
     const std::uint32_t raw_code = r.u32();
     std::string msg = r.str();
-    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::GapCompacted)) {
+    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::AckEvicted)) {
         return Status::make(Code::Failed, "malformed SyncError");
     }
     Code code = static_cast<Code>(raw_code);
@@ -637,10 +637,12 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     server_major_ = 0;
     refused_ = false;
     next_cmd_seq_ = ncmd;
+    reported_watermark_ = 0;
     kinds_ = std::move(kmap);
     records_ = std::move(rmap);
     blobs_ = std::move(bmap);
     pending_cmds_.clear();
+    completed_cmds_.clear();
     for (auto& cmd : cmds) {
         pending_cmds_.push_back(PendingCmd{cmd.cmd_seq, std::move(cmd.name), std::move(cmd.payload), false});
     }

@@ -689,7 +689,8 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
     }
     ledger_.eager_notes_loaded = true;
 
-    if ((reset_ephemeral || !ledger_.credits_book.empty()) && !sessions_.empty()) {
+    if ((reset_ephemeral && (!sessions_.empty() || !agents_.empty())) ||
+        (!ledger_.credits_book.empty() && !sessions_.empty())) {
         auto st = store_.transact([&](store::Transaction& tx) {
             for (const auto& [sid, sess] : sessions_) {
                 auto ps = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
@@ -1243,9 +1244,11 @@ KnightRiderCapMetadata compute_knight_rider_cap(std::uint32_t active_agents,
     }
     std::uint32_t max_lamps = 1;
     if (out.max_bar_width_pt >= safe_cell) {
-        const float extra = (out.max_bar_width_pt - safe_cell) / (safe_cell + safe_gap);
-        const auto add = extra > 0.0f ? static_cast<std::uint32_t>(std::floor(extra)) : 0u;
-        max_lamps = 1u + std::min<std::uint32_t>(add, 4096u);
+        const float denom = safe_cell + safe_gap;
+        const float extra = (std::isfinite(denom) && denom > 0.0f) ? (out.max_bar_width_pt - safe_cell) / denom : 0.0f;
+        const std::uint32_t add =
+            (extra >= 4096.0f) ? 4096u : (extra > 0.0f ? static_cast<std::uint32_t>(std::floor(extra)) : 0u);
+        max_lamps = 1u + add;
     }
     out.rendered_lamps = std::min<std::uint32_t>(active_agents, max_lamps);
     out.overflow_agents = active_agents - out.rendered_lamps;
@@ -1326,11 +1329,13 @@ namespace {
 
 struct R243ScanCtx {
     std::uint32_t count = 0;
+    bool found = false;
     bool valid = false;
 };
 
 bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
     auto* ctx = static_cast<R243ScanCtx*>(raw_ctx);
+    ctx->found = true;
     if (data.size() < 21u) return false;
     const std::uint8_t* p = data.data();
     std::size_t rem = data.size();
@@ -1343,6 +1348,7 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
     if (count > rem / 22u) return false;
 
     std::uint64_t prev_seq = 0;
+    std::uint64_t active_ai_turn = 0;
     std::uint64_t sealed_before_cmd_turn = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
         if (rem < 22u) return false;
@@ -1372,11 +1378,16 @@ bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
 
         if (kind == SyncedTranscriptKind::CommandNotice) {
             if (!sealed) return false;
-            if (i > 0) sealed_before_cmd_turn = turn_id;
-        } else if (kind == SyncedTranscriptKind::Ai && sealed_before_cmd_turn != 0 &&
-                   turn_id == sealed_before_cmd_turn) {
-            // R243 invariant 2: Streaming resumed in the same turn after a CommandNotice must mark continues=true.
-            if (!continues) return false;
+            if (active_ai_turn != 0 && active_ai_turn == turn_id) sealed_before_cmd_turn = turn_id;
+        } else if (kind == SyncedTranscriptKind::Ai) {
+            if (sealed_before_cmd_turn != 0 && turn_id == sealed_before_cmd_turn) {
+                // R243 invariant 2: Streaming resumed in the same turn after a CommandNotice must mark continues=true.
+                if (!continues) return false;
+                sealed_before_cmd_turn = 0;
+            }
+            active_ai_turn = turn_id;
+        } else {
+            active_ai_turn = 0;
             sealed_before_cmd_turn = 0;
         }
     }
@@ -1394,7 +1405,8 @@ bool verify_replicated_r243_sealed(const WindowSync& win,
     char sid_buf[24];
     const std::string_view sid_sv = format_u64_stack(session_id, sid_buf);
     R243ScanCtx ctx;
-    if (!win.read_record_span(kKindSessionTranscript, sid_sv, &verify_r243_fast_cb, &ctx)) {
+    (void)win.read_record_span(kKindSessionTranscript, sid_sv, &verify_r243_fast_cb, &ctx);
+    if (!ctx.found) {
         if (out_entry_count) *out_entry_count = 0;
         return true;
     }

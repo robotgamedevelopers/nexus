@@ -1,6 +1,7 @@
 #include "wire.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -2831,6 +2832,116 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+void test_harden_edge_cases_ubsan_sync_error_r243_and_outbox() {
+    // 1. compute_knight_rider_cap: huge finite row_width_pt must not trigger UBSan float-cast-overflow.
+    const auto cap_huge = sync_ns::compute_knight_rider_cap(10, 1e20f);
+    CHECK(cap_huge.requested_agents == 10u);
+    CHECK(cap_huge.rendered_lamps == 10u && cap_huge.overflow_agents == 0u && !cap_huge.clipped);
+    CHECK(std::isfinite(cap_huge.bar_width_pt) && cap_huge.bar_width_pt <= cap_huge.max_bar_width_pt);
+
+    // 2. WindowSync::handle_sync_error accepts Code::AckEvicted without failing as malformed SyncError.
+    {
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::WindowSync win(ch.window_side());
+        store_ns::Writer w;
+        w.u32(static_cast<std::uint32_t>(sync_ns::Code::AckEvicted));
+        w.str("ack evicted");
+        ch.inject_server_to_window(
+            sync_ns::kChannelState,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::SyncError, w.out()));
+        const sync_ns::Status st = win.tick();
+        CHECK(st.code == sync_ns::Code::AckEvicted && st.message == "ack evicted");
+        CHECK(win.last_error().code == sync_ns::Code::AckEvicted);
+    }
+
+    // 3. WindowSync::restore_handover clears prior completed_cmds_ on a reused WindowSync.
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "harden-ho", store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerSync srv(*store, ch.server_side());
+        srv.set_command_handler([](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+            (void)tx;
+            r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, {}};
+            return store_ns::Status::ok();
+        });
+        CHECK(srv.start().is_ok());
+        sync_ns::WindowSync win(ch.window_side());
+        store_ns::Bytes empty_ho;
+        CHECK(win.save_handover(empty_ho).is_ok());
+        CHECK(win.send_command("op", bytes_of("1"), nullptr).is_ok());
+        pump(srv, win);
+        CHECK(win.restore_handover(empty_ho).is_ok());
+        CHECK(win.take_command_results().empty());
+        srv.stop();
+    }
+
+    // 4. R243 verify_replicated_r243_sealed allows a new turn that runs a command after an empty delta
+    // (no preceding AI text in that turn) while still catching real missing continues=true.
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "harden-r243", store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerSync srv(*store, ch.server_side());
+        CHECK(srv.start().is_ok());
+        sync_ns::SessionTranscriptSequencer seq(*store);
+        CHECK(seq.append_streaming_ai(9, 1, "turn-1").is_ok());
+        CHECK(seq.finish_turn(9, 1).is_ok());
+        CHECK(seq.append_streaming_ai(9, 2, "").is_ok());
+        CHECK(seq.seal_growing_text_before_command(9, "/status").is_ok());
+        CHECK(seq.append_streaming_ai(9, 2, "turn-2-first-text").is_ok());
+        sync_ns::WindowSync win(ch.window_side());
+        pump(srv, win);
+        std::uint32_t cnt = 0;
+        CHECK(sync_ns::verify_replicated_r243_sealed(win, 9, &cnt) && cnt == 3u);
+
+        // Negative witness: same-turn AI before command followed by AI with continues=false is still rejected.
+        const std::vector<sync_ns::SyncedTranscriptEntry> bad_entries = {
+            {1, 2, sync_ns::SyncedTranscriptKind::Ai, true, false, "before"},
+            {2, 2, sync_ns::SyncedTranscriptKind::CommandNotice, true, false, "/cmd"},
+            {3, 2, sync_ns::SyncedTranscriptKind::Ai, true, false, "after-missing-continues"},
+        };
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put(sync_ns::kKindSessionTranscript, "10",
+                          sync_ns::encode_synced_transcript(10, 0, bad_entries));
+        }).is_ok());
+        pump(srv, win);
+        CHECK(!sync_ns::verify_replicated_r243_sealed(win, 10));
+        srv.stop();
+    }
+
+    // 5. ServerSync::pump_channel stops reading queued commands in the same batch once sync.cmd outbox holds a deferred ack.
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "harden-cmd-outbox", store_ns::OpenOptions{}, store).is_ok());
+        sync_ns::MemoryChannelPair ch;
+        FlakyTransport sside(ch.server_side());
+        sync_ns::ServerSync srv(*store, sside);
+        srv.set_command_handler([](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& r) {
+            (void)tx;
+            r = sync_ns::CommandResult{cmd.cmd_seq, true, 0, {}};
+            return store_ns::Status::ok();
+        });
+        CHECK(srv.start().is_ok());
+        sync_ns::WindowSync win(ch.window_side());
+        pump(srv, win);
+        sside.refuse_all[sync_ns::kChannelCmd] = true;
+        CHECK(win.send_command("c1", bytes_of("a"), nullptr).is_ok());
+        CHECK(win.send_command("c2", bytes_of("b"), nullptr).is_ok());
+        CHECK(srv.tick().is_ok());
+        CHECK(srv.executed_cmds() == 1u);
+        CHECK(srv.outbox_bytes() > 0u);
+        sside.refuse_all[sync_ns::kChannelCmd] = false;
+        pump(srv, win);
+        CHECK(srv.executed_cmds() == 2u);
+        CHECK(srv.outbox_bytes() == 0u);
+        srv.stop();
+    }
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2880,6 +2991,7 @@ int main(int argc, char** argv) {
         review_r4_wire1_window_steps_through_dedup_only_txs();
         review_r5_refused_state_hellos_keep_outbox_bounded();
         review_r5_outbox_past_cap_drops_link();
+        test_harden_edge_cases_ubsan_sync_error_r243_and_outbox();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

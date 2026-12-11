@@ -407,7 +407,9 @@ Status ServerSync::send_snapshot(ClientSession& client) {
     std::map<std::string, store::SchemaVersion> snap_kinds;
     std::vector<store::Record> records;
 
+    bool captured = false;
     for (int attempt = 0; attempt < 4; ++attempt) {
+        snap_kinds.clear();
         snap_seq = store_.seq();
         std::set<std::string> kinds_to_scan;
         {
@@ -445,7 +447,11 @@ Status ServerSync::send_snapshot(ClientSession& client) {
             (void)rk;
             records.push_back(std::move(rec));
         }
+        captured = true;
         break;
+    }
+    if (!captured) {
+        return Status::make(Code::Busy, "snapshot interrupted by concurrent history compaction");
     }
 
     std::size_t chunk_cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
@@ -960,7 +966,8 @@ Status ServerSync::pump_channel(const std::string& ch) {
     }
 
     for (;;) {
-        // A hello just read may have queued a snapshot: the rest of sync.state waits behind it.
+        // A hello or ack just read may have filled the channel outbox: the rest waits behind it.
+        if (is_cmd && outbox_holds_unlocked(kChannelCmd)) break;
         if (ch == kChannelState && outbox_holds_unlocked(kChannelState)) break;
         wire::FrameHeader hdr;
         store::Bytes body;
