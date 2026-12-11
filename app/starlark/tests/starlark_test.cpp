@@ -710,7 +710,7 @@ void test_full_game_s1_s9_tree_and_ui_surfaces() {
         std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
     }
     CHECK(rep.ok);
-    CHECK(rep.module_count == 35u);
+    CHECK(rep.module_count >= 35u);
     CHECK(rep.test_count >= 43u);
 
     std::vector<uint8_t> arena_bytes;

@@ -633,6 +633,7 @@ std::vector<std::string> ViewsHost::default_module_paths(
         "game/views/ui_dsl.star",
         "game/views/theme.star",
         "game/views/workspace.star",
+        "game/views/surfaces.star",
         "game/views/fleet_app.star",
         "game/views/mail_app.star",
     };

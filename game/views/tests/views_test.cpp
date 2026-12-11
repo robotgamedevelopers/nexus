@@ -740,6 +740,46 @@ static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
               "unexpected Muse /agents table output: " + muse_tbl.result_json);
 }
 
+void test_v2_one_surfaces_named_styles() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_sources(read_default_sources(g_repo_root));
+    check_str(rep.ok, "load failed: " + rep.error);
+
+    // 1. All five named surfaces resolve cleanly in canonical order
+    CallOutcome all_s = host.call("game/views/surfaces.star", "list_surfaces", R"([])");
+    check_str(all_s.ok, "list_surfaces failed: " + all_s.error);
+    for (const char* name : {"card", "bubble", "menu", "pill", "chip"}) {
+        check_str(all_s.result_json.find(std::string("\"surface\":\"") + name + "\"") != std::string::npos,
+              std::string("missing canonical surface: ") + name);
+    }
+
+    // 2. Components map onto named surfaces rather than per-feature radii
+    CallOutcome modal = host.call("game/views/surfaces.star", "resolve_component_surface", R"(["archive_modal"])");
+    check_str(modal.ok, "resolve_component_surface archive_modal failed: " + modal.error);
+    check(modal.result_json.find("\"surface\":\"card\"") != std::string::npos &&
+              modal.result_json.find("\"radius\":12") != std::string::npos,
+          "archive_modal must resolve to card surface");
+
+    CallOutcome pill = host.call("game/views/surfaces.star", "resolve_component_surface", R"(["overflow_pill"])");
+    check_str(pill.ok, "resolve_component_surface overflow_pill failed: " + pill.error);
+    check(pill.result_json.find("\"surface\":\"pill\"") != std::string::npos &&
+              pill.result_json.find("\"radius\":999") != std::string::npos,
+          "overflow_pill must resolve to pill surface");
+
+    // 3. Theme override applies once to the named surface and clamps negatives; unknown fails closed
+    CallOutcome ov = host.call(
+        "game/views/surfaces.star", "resolve_component_surface",
+        R"(["secret_modal", {"card": {"radius": 10, "padding": -4}}])");
+    check_str(ov.ok, "resolve_component_surface override failed: " + ov.error);
+    check(ov.result_json.find("\"radius\":10") != std::string::npos &&
+              ov.result_json.find("\"padding\":0") != std::string::npos,
+          "override must apply and clamp negative padding to 0");
+
+    CallOutcome bad = host.call("game/views/surfaces.star", "resolve_surface", R"(["per_feature_radius"])");
+    check_str(bad.ok, "resolve_surface unknown failed: " + bad.error);
+    check(bad.result_json.find("\"ok\":false") != std::string::npos, "unknown surface must fail closed");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -759,6 +799,7 @@ int main(int argc, char** argv) {
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_v1044_passive_waits_credits_return_1024_and_agents_table();
+    test_v2_one_surfaces_named_styles();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
