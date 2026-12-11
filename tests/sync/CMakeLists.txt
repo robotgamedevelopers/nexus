@@ -467,6 +467,8 @@ tlc_test(tlc_stop_grey_harness StopGrey StopGreyHarness.cfg pass)
 # Its liveness apart (FinishedReleased, BlankSlateGoesGrey): with the safety in one cfg it outruns the 60 s cap.
 tlc_test(tlc_stop_grey_live StopGrey StopGreyLive.cfg pass)
 # The person's restart (StopGrey.tla Restart): it leaves a stopped AI stopped and opens no turn, and keeps what waits.
+tlc_test(tlc_stop_grey_restart StopGrey StopGreyRestart.cfg pass NIGHTLY CAP 900)
+tlc_test(tlc_stop_grey_restart_live StopGrey StopGreyRestartLive.cfg pass NIGHTLY CAP 900)
 tlc_test(tlc_stop_grey_witness_restart_wakes StopGrey witnesses/WStopGreyRestartWakes.cfg action PROPERTY RestartStaysStopped)
 tlc_test(tlc_stop_grey_witness_restart_drops_queue StopGrey witnesses/WStopGreyRestartDropsQueue.cfg action
          PROPERTY RestartKeepsWork)

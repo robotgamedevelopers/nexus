@@ -133,7 +133,9 @@ The model is `models/Supervisor.tla` (`PersonRestart`, `CanStart`, `EndsWhatRuns
 nightly, with the reversed witnesses `WSupRestartLosesPrompt` (a restart that drops what waits) and
 `WSupRestartNeverStarts` (the owed driver is never started), and bound to the code by the supervisor's trace walk with
 `--restarts` (`restart-ai` steps, in every state). That a stopped AI stays stopped is `models/StopGrey.tla`'s
-(`Restart`, `RestartStaysStopped`, `RestartKeepsWork`, with the witness `WStopGreyRestartWakes`).
+(`Restart`, `RestartStaysStopped`, `RestartKeepsWork`; `StopGreyRestart.cfg` and `StopGreyRestartLive.cfg`, nightly),
+with the witnesses `WStopGreyRestartWakes` (a restart that ends the person's stop) and `WStopGreyRestartDropsQueue` (a
+restart that drops the queue).
 
 ## Why a driver is down, and starting it again
 

@@ -505,7 +505,12 @@ HarnessFires(s) ==
 \* declarations all stay, for the new driver. It is no stop: the AI stopped stays stopped, one not stopped is not
 \* stopped by it, and no turn opens of it. The faults: "restartWakes" ends the person's stop, as a restart that
 \* told the AI to go on would; "restartDropsQueue" drops the queue, as a restart made of the blank slate would.
+\* RestartsOn says whether an instance takes it: StopGreyLive.cfg leaves it out (NoRestartsOn), to keep its 60 s per
+\* commit; StopGreyRestartLive.cfg checks the same liveness with it, nightly.
+RestartsOn == TRUE
+NoRestartsOn == FALSE
 Restart ==
+    /\ RestartsOn
     /\ turn' = [s \in S |-> IF turn[s] = "open" THEN "stopping" ELSE turn[s]]
     /\ agents' = [s \in S |-> IF turn[s] = "none" THEN FALSE ELSE agents[s]]
     /\ htimer' = [s \in S |-> FALSE]
