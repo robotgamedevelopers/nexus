@@ -33,9 +33,9 @@ struct ReserveGuard {
     }
 };
 
-
 bool has_ctrl_char(std::string_view s) noexcept {
-    for (unsigned char c : s) {
+    for (const char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20u || c == 0x7Fu) return true;
     }
     return false;
