@@ -10,11 +10,23 @@ import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { Duplex, PassThrough } from 'node:stream';
 
-import { gitError, gitGrantEnv, gitHubRemote, gitHubSshArgs, gitRoute, gitRouteSources, gitRouteSshArgs, pipeGit } from '../../src/git-grant.js';
+import { readFileSync } from 'node:fs';
+
+import { gitError, gitExtraEnv, gitExtraRewrites, gitGrantEnv, gitHubRemote, gitHubSshArgs, gitRoute, gitRouteRequest, gitRoutes,
+    gitRouteSources, gitRouteSshArgs, isRepoPattern, pipeGit, repoMatches, serveRouteRequest } from '../../src/git-grant.js';
 import { parseArguments } from '../../src/driver.js';
+
+// The shared cases of git hosts and their routes (tests/policy/git_host_cases.json), from dist/test/unit to the
+// repository's root: the launcher, the server rules and the rpc driver answer them too.
+const kCases = JSON.parse(readFileSync(new URL('../../../../../tests/policy/git_host_cases.json', import.meta.url), 'utf8')) as {
+    route_requests: {routes: string[]; asks: {asked: string; host?: string; repository?: string; refused?: string}[]};
+    bad_routes: string[][];
+};
 
 const kMas = 'git-mas.tailbd3740.ts.net';
 const kRoute = {host: kMas, user: 'git', port: 22, host_key: kMas, alias: 'git-mas-rowan', repository: 'mas-bandwidth/rowan'};
+const kExtra = {host: kMas, user: 'git', port: 22, host_key: kMas, alias: 'git-mas-rowan',
+    repositories: ['mas-bandwidth/ideas', 'robotgamedevelopers/*']};
 
 void test('github.com\'s remote is git@<alias>:<owner>/<repo>.git and nothing else', () => {
     assert.deepEqual(gitHubRemote('git@github-rowan:robotgamedevelopers/nexus.git'), {alias: 'github-rowan', repo: 'robotgamedevelopers/nexus.git'});
@@ -101,7 +113,16 @@ void test('only the home\'s own URLs on the second host are rewritten, each spel
 void test('--git-host is a workspace grant: with the wall, never without it', () => {
     const base = ['--account', 'a', '--cwd', '/w'];
     const walled = parseArguments([...base, '--limit', 'cwd', '--git-host', JSON.stringify(kRoute)]);
-    assert.ok(!('error' in walled) && walled.gitHost === JSON.stringify(kRoute));
+    assert.ok(!('error' in walled));
+    assert.deepEqual(walled.gitHosts, [JSON.stringify(kRoute)]);
+    // Once per route: the home's and the extra routes, in the launcher's order.
+    const both = parseArguments([...base, '--limit', 'cwd', '--git-host', JSON.stringify(kRoute), '--git-host', JSON.stringify(kExtra)]);
+    assert.ok(!('error' in both));
+    assert.deepEqual(both.gitHosts, [JSON.stringify(kRoute), JSON.stringify(kExtra)]);
+    // A set that does not read stops the driver, never a grant broader than the launcher gave.
+    assert.ok('error' in parseArguments([...base, '--limit', 'cwd', '--git-host', JSON.stringify({...kExtra, repositories: ['*/*']})]));
+    assert.ok('error' in parseArguments([...base, '--limit', 'cwd', '--git-host', JSON.stringify(kRoute), '--git-host', JSON.stringify(kRoute)]));
+    assert.ok('error' in parseArguments([...base, '--git-host', JSON.stringify(kExtra)]));
     assert.ok('error' in parseArguments([...base, '--git-host', JSON.stringify(kRoute)]));
     assert.ok('error' in parseArguments([...base, '--no-sandbox', '--git-host', JSON.stringify(kRoute)]));
 });
@@ -151,6 +172,114 @@ void test('an ssh that answered is passed through untouched, then the end', asyn
     ssh.stdout.end(Buffer.from('0000'));
     await new Promise(resolve => ssh.stdout.once('end', resolve));
     ssh.emit('close', 128, null);
+    await ended;
+    assert.deepEqual(written(), Buffer.from('0000'));
+});
+
+void test('extra routes reach exactly what the shared cases say, and refuse the rest by name', () => {
+    const routes = gitRoutes(kCases.route_requests.routes);
+    assert.ok(routes.home && routes.extras.length === 2);
+    let reached = 0;
+    let refused = 0;
+    for (const ask of kCases.route_requests.asks) {
+        if (ask.refused !== undefined) {
+            refused++;
+            assert.throws(() => gitRouteRequest(ask.asked, routes), (error: Error) => error.message.includes(ask.refused ?? '?'), ask.asked);
+        } else {
+            reached++;
+            const {route, repository} = gitRouteRequest(ask.asked, routes);
+            assert.equal(route.host, ask.host, ask.asked);
+            assert.equal(repository, ask.repository, ask.asked);
+            // ssh to that route's host on its alias, for exactly the repository decided.
+            const args = gitRouteSshArgs(route, 'git-upload-pack', repository);
+            assert.equal(args[args.length - 1], 'git-upload-pack ' + repository + '.git');
+            assert.ok(args.includes('-oHostname=' + route.host));
+        }
+    }
+    assert.ok(reached >= 8 && refused >= 30);
+    // A line that names no host is not this socket's: github.com's grant is its own.
+    assert.throws(() => gitRouteRequest('robotgamedevelopers/nexus', routes), /Unknown git host/u);
+});
+
+void test('a set of routes that does not read is refused whole', () => {
+    for (const texts of kCases.bad_routes)
+        assert.throws(() => gitRoutes(texts), /Invalid git host route/u, JSON.stringify(texts));
+    // The home's route alone reads exactly as it did, and gitRoute takes no extra route.
+    assert.deepEqual(gitRoutes([JSON.stringify(kRoute)]), {home: gitRoute(JSON.stringify(kRoute)), extras: []});
+    assert.deepEqual(gitRoutes([]), {extras: []});
+    assert.throws(() => gitRoute(JSON.stringify(kExtra)), /Invalid git host route/u);
+});
+
+void test('owner/* matches only within that owner, and a name only itself', () => {
+    assert.ok(repoMatches('robotgamedevelopers/*', 'robotgamedevelopers/nexus'));
+    assert.ok(repoMatches('mas-bandwidth/ideas', 'mas-bandwidth/ideas'));
+    for (const [pattern, repository] of [['robotgamedevelopers/*', 'robotgamedevelopers-evil/nexus'],
+        ['robotgamedevelopers/*', 'Robotgamedevelopers/nexus'], ['robotgamedevelopers/*', 'robotgamedeveloper/nexus'],
+        ['robotgamedevelopers/*', 'robotgamedevelopers/a/b'], ['mas-bandwidth/ideas', 'mas-bandwidth/Ideas'],
+        ['mas-bandwidth/ideas', 'mas-bandwidth/ideas-x']] as const)
+        assert.ok(!repoMatches(pattern, repository), pattern + ' ' + repository);
+    for (const good of ['o/r', 'o/*', 'Owner_1/r.e-p_o', 'o/r.gitx']) assert.ok(isRepoPattern(good), good);
+    for (const bad of ['*/*', '*', 'o/*x', 'o/x*', 'o', 'o/', '/r', 'o/r.git', 'o/..', 'o/.', 'o/a..b', '../r', 'o/%2e', 'o%2fr',
+        'o/a/b', 'o/r ', '-o/r', 'o/\u0131', '', 'o/' + 'r'.repeat(600)]) assert.ok(!isRepoPattern(bad), bad);
+    for (const bad of [null, 7, ['o/r']]) assert.ok(!isRepoPattern(bad), String(bad));
+});
+
+void test('the extra routes rewrite each host\'s ssh URLs once, to name the host before the repository', () => {
+    const alt = {host: 'git.alt.example', user: 'forge', port: 2222, host_key: 'git-alt', alias: 'alt-rowan', repositories: ['team/*']};
+    const routes = gitRoutes([JSON.stringify(kRoute), JSON.stringify(kExtra), JSON.stringify(alt)]);
+    const rewrites = gitExtraRewrites(routes.extras);
+    assert.equal(rewrites.length, 12);
+    for (const base of ['git@' + kMas + ':', 'ssh://git@' + kMas + '/', kMas + ':', 'ssh://' + kMas + '/',
+        'ssh://git@' + kMas + ':22/', 'ssh://' + kMas + ':22/'])
+        assert.ok(rewrites.some(([key, value]) => key === 'url.nexusgit::@' + kMas + '/.insteadOf' && value === base), base);
+    assert.ok(rewrites.some(([key, value]) => key === 'url.nexusgit::@git.alt.example/.insteadOf' && value === 'ssh://forge@git.alt.example:2222/'));
+    // Two extra routes to one host rewrite it once; the home's own URLs are the home grant's (gitRouteSources).
+    assert.equal(gitExtraRewrites([...routes.extras, ...routes.extras]).length, 12);
+    for (const [, value] of rewrites) assert.ok(!value.includes('github') && !value.startsWith('http'), value);
+    const env = gitExtraEnv({GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/hooks'}, rewrites, '/e');
+    assert.equal(env['GIT_CONFIG_COUNT'], '13');
+    assert.equal(env['GIT_CONFIG_KEY_0'], 'core.hooksPath');
+    assert.equal(env['GIT_CONFIG_KEY_1'], rewrites[0]?.[0]);
+    assert.equal(env['NEXUS_EXTRA_GIT_SOCKET_DIR'], '/e');
+    assert.throws(() => gitExtraEnv({GIT_CONFIG_COUNT: 'x'}, rewrites, '/e'));
+});
+
+void test('an extra route\'s connection is decided before any ssh: refused by one Git error packet', async () => {
+    const routes = gitRoutes([JSON.stringify(kRoute), JSON.stringify(kExtra)]);
+    for (const [asked, why] of [['@' + kMas + '/mas-bandwidth/other', 'Not a repository this AI\'s routes reach on that git host.'],
+        ['@' + kMas + '/robotgamedevelopers-evil/nexus', 'Not a repository this AI\'s routes reach on that git host.'],
+        ['@github.com/robotgamedevelopers/nexus', 'Unknown git host.'],
+        ['@' + kMas + '/robotgamedevelopers/%2e%2e', 'Invalid GitHub repository.']] as const) {
+        const {socket, written, ended} = fakeSocket();
+        serveRouteRequest(socket, 'git-upload-pack', routes, () => { throw new Error('no ssh for a refused name'); });
+        socket.push(Buffer.from(asked + '\n0000'));
+        await ended;
+        assert.deepEqual(written(), gitError('refused: ' + why), asked);
+    }
+    // A line with no end, past the longest a request may be, is refused too.
+    const {socket, written, ended} = fakeSocket();
+    serveRouteRequest(socket, 'git-upload-pack', routes, () => { throw new Error('no ssh'); });
+    socket.push(Buffer.from('@' + kMas + '/' + 'x'.repeat(2000)));
+    await ended;
+    assert.deepEqual(written(), gitError('refused: Invalid GitHub repository.'));
+});
+
+void test('an extra route\'s allowed connection runs ssh for that repository and passes the rest through', async () => {
+    const routes = gitRoutes([JSON.stringify(kExtra)]);
+    const {socket, written, ended} = fakeSocket();
+    const ssh = fakeSsh();
+    let started: string[] = [];
+    const sent: Buffer[] = [];
+    ssh.stdin.on('data', (chunk: Buffer) => sent.push(chunk));
+    serveRouteRequest(socket, 'git-receive-pack', routes, args => { started = args; return ssh; });
+    socket.push(Buffer.from('@' + kMas + '/robotgamedevelopers/nexus.git\n0009want'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started.slice(5), ['-oHostname=' + kMas, '-oHostKeyAlias=' + kMas, '-p', '22', 'git@git-mas-rowan',
+        'git-receive-pack robotgamedevelopers/nexus.git']);
+    assert.deepEqual(Buffer.concat(sent), Buffer.from('0009want'));
+    ssh.stdout.end(Buffer.from('0000'));
+    await new Promise(resolve => ssh.stdout.once('end', resolve));
+    ssh.emit('close', 0, null);
     await ended;
     assert.deepEqual(written(), Buffer.from('0000'));
 });

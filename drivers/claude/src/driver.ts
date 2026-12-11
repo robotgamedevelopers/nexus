@@ -30,6 +30,7 @@ import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
 import { resetFromText } from './reset_text.js';
 import { networkSign } from './reach.js';
+import { gitRoutes } from './git-grant.js';
 
 import type {
     AccountInfo,
@@ -107,8 +108,9 @@ export interface HarnessStart {
     writeDirs?: string[];
     readDirs?: string[];
     gitRemote?: string;
-    /** The AI's home on a second git host of the server's closed list, as the launcher gave it (git-grant.ts gitRoute). */
-    gitHost?: string;
+    /** Routes to second git hosts of the server's closed list, as the launcher gave them, once each: the home's and any
+     * extra routes (git-grant.ts gitRoutes). */
+    gitHosts?: string[];
     busListener?: string;
     busSender?: string;
     noSandbox?: boolean;
@@ -222,8 +224,9 @@ export interface Arguments {
     writeDirs?: string[];
     readDirs?: string[];
     gitRemote?: string;
-    /** The AI's home on a second git host of the server's closed list, as the launcher gave it (git-grant.ts gitRoute). */
-    gitHost?: string;
+    /** Routes to second git hosts of the server's closed list, as the launcher gave them, once each: the home's and any
+     * extra routes (git-grant.ts gitRoutes). */
+    gitHosts?: string[];
     busListener?: string;
     busSender?: string;
     noSandbox?: boolean;
@@ -311,7 +314,7 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
             case '--bus-sender': a.busSender = value; break;
             case '--bus-listener': a.busListener = value; break;
             case '--git-remote': a.gitRemote = value; break;
-            case '--git-host': a.gitHost = value; break;
+            case '--git-host': (a.gitHosts ??= []).push(value); break;
             case '--read-dir':
             case '--write-dir':
                 if (!isAbsolute(value) || value === '/' || Array.from(value).some(c => c.charCodeAt(0) < 32 || '*?[]'.includes(c))) {
@@ -354,9 +357,14 @@ export function parseArguments(argv: readonly string[]): Arguments | { error: st
     if (a.account === undefined || a.account === '') {
         return { error: `--account <name> is required: the account's login is ~/.nexus/server/accounts/<name>; ${kUsage}` };
     }
-    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHost || a.writeDirs?.length || a.readDirs?.length))
+    if (a.noSandbox && (a.limit || a.keepsOut.length || a.gitRemote || a.gitHosts?.length || a.writeDirs?.length || a.readDirs?.length))
         return {error: '--no-sandbox conflicts with workspace restrictions'};
-    if ((a.gitRemote || a.gitHost || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
+    if ((a.gitRemote || a.gitHosts?.length || a.busListener || (a.busSender && !a.noSandbox) || a.readDirs?.length) && a.limit !== 'cwd') return {error: 'workspace grants require --limit cwd'};
+    if (a.gitHosts?.length) {
+        // Read whole here, as the harness's start reads them again: a route that does not read stops the driver with
+        // the cause, never a grant broader than the launcher gave (git-grant.ts gitRoutes).
+        try { gitRoutes(a.gitHosts); } catch { return {error: '--git-host is not a route the launcher gives (git-grant.ts gitRoutes)'}; }
+    }
     if (a.writeDirs?.length && a.limit !== 'cwd') return { error: '--write-dir requires --limit cwd' };
     if (a.keepsOut.length > 0 && a.limit !== 'cwd') {
         return { error: `--keep-out is for a limited AI, and comes with --limit cwd; ${kUsage}` };
@@ -1242,7 +1250,7 @@ export class Driver {
         if (this.args.busSender) start.busSender = this.args.busSender;
         if (this.args.busListener) start.busListener = this.args.busListener;
         if (this.args.gitRemote) start.gitRemote = this.args.gitRemote;
-        if (this.args.gitHost) start.gitHost = this.args.gitHost;
+        if (this.args.gitHosts) start.gitHosts = this.args.gitHosts;
         if (this.args.readDirs) start.readDirs = this.args.readDirs;
         if (this.args.memoryDir) start.memoryDir = this.args.memoryDir;
         if (this.args.noMemory) start.noMemory = true;

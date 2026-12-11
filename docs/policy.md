@@ -647,13 +647,18 @@ before there was a list.
 
 ```json
 {"git_hosts": {"git-mas.tailbd3740.ts.net": {"user": "git", "port": 22, "host_key": "git-mas.tailbd3740.ts.net",
-                                              "aliases": {"rowan": "git-mas-rowan"}}}}
+                                              "aliases": {"rowan": "git-mas-rowan"},
+                                              "repos": {"rowan": ["mas-bandwidth/ideas", "robotgamedevelopers/*"]}}}}
 ```
 
 `user` is the login git's ssh uses on the host, `port` its ssh port, and `host_key` the name its key is pinned under
 in the known_hosts file: the key is never learned at a call (`StrictHostKeyChecking=yes`), and a host whose key is not
 there is not reached. `aliases` gives each AI its own ssh alias for the host, an entry of the server login's ssh
-configuration whose key is that AI's alone; no two AIs of a host may hold the same one.
+configuration whose key is that AI's alone; no two AIs of a host may hold the same one. `repos` (optional) gives an AI
+repositories on the host beyond its home: a list of 1 to 256 entries, each `"owner/name"` (exactly that repository) or
+`"owner/*"` (every repository of that owner and no other). Owners and names are as a remote spells them (letters,
+digits, `.`, `_` and `-`; no `..`, no `%`, one `/`, no `.git` at the end, no entry twice), and matching is exact, case
+and all: `owner/*` never takes `owner-x/...` or `Owner/...`.
 
 The rules, each with a test and a model behind it (`models/Credentials.tla`):
 
@@ -669,32 +674,47 @@ The rules, each with a test and a model behind it (`models/Credentials.tla`):
   (`GitIdentForHost`). The AI's session never sees a key.
 - **The same gate per repository.** `github_git` decides clone, fetch and push per repository on every host the same
   way (a push writes), and the credential's `repos` grant is the one a GitHub call needs.
+- **An extra route reaches exactly its list.** An AI with an alias of its own and a `repos` list on a host gets one
+  more route there, beside its home's, whatever host its home is on; each connection's repository is decided by the
+  driver against the AI's routes before any ssh (`RouteListed` in `models/GitRoutes.tla`), on that AI's own alias
+  (`RouteOwnAlias`). A list for an AI with no alias of its own gives nothing (never another AI's alias), and a `repos`
+  that does not read refuses the whole list, the home's route with it (`RouteNeedsReadableList`). The home's route
+  is what it was: its one repository (`HomeUnchanged`).
 
 Two readers take the list, in the same form, and answer the same cases (`tests/policy/git_host_cases.json`):
 
 - **The drivers' grant, which carries every AI's git today.** The launcher (`policy/nexus_policy.py` `git_route`)
   reads `git_hosts` from its profile's `config.json` (the directory the `drivers` file names after `ai-driver`, beside
   `identities.json`). For an AI whose home is on a listed host and who has an alias of its own there, it gives the
-  driver one route (`--git-host`: the host's address, user, port and pinned key name, the alias, the repository). The
-  driver runs `ssh -oHostname=<host> -oHostKeyAlias=<host_key> -p <port> <user>@<alias>` outside the wall for Git's
-  two services. An RPC driver's grant then takes over that host's ssh URLs beside GitHub's, and refuses by name any
-  repository there but the home; the Claude driver's takes over the home's own URLs. Either way a connection reaches
-  the home and no other repository the alias's key could read. A refusal, or an ssh that ends before the host said
+  driver one route (`--git-host`: the host's address, user, port and pinned key name, the alias, the repository);
+  then, for each listed host where the AI has an alias of its own and a `repos` list, one more `--git-host` with
+  `repositories` (the list) in place of `repository` (`git_host_flags`: the home's first, then the extra routes in
+  the order of the hosts' names). The driver runs `ssh -oHostname=<host> -oHostKeyAlias=<host_key> -p <port>
+  <user>@<alias>` outside the wall for Git's two services. An RPC driver's grant then takes over those hosts' ssh URLs
+  beside GitHub's, and refuses by name any repository there that no route takes; the Claude driver's takes over the
+  home's own URLs on its home socket and, for the extra routes, every ssh URL of their hosts on a third pair of
+  sockets, where the helper names the host and repository first (`@<host>/<owner>/<name>`) and the driver decides it
+  (`gitRouteRequest`). Either way a connection reaches the home or a listed repository and no other repository the
+  alias's key could read; the line the AI's side sends is only matched against the routes, never trusted. A home's
+  route on the same host keeps its own URLs, which are longer than the host's and so win git's longest match. Each
+  driver takes the routes whole or refuses to start: at most one home route, and the routes to one host agree on its
+  address, user, port, key name and alias. A refusal, or an ssh that ends before the host said
   anything, is answered with one Git error packet (`ERR nexus: <why>`), so the AI's git says "remote error" and ends
   rather than waiting. No alias, an unknown host or a list that does not read: no grant, one line in the server
-  log saying why (`nexus_policy: no git grant for <ai>'s home: ...`), and the AI's driver still starts. A home on
-  github.com is granted as before (`github_ssh_alias`), flag for flag.
+  log saying why (`nexus_policy: no git grant for <ai>'s home: ...`, `nexus_policy: no extra git route for <ai>:
+  ...`), and the AI's driver still starts. A home on github.com is granted as before (`github_ssh_alias`), flag for
+  flag, with any extra routes after it.
 - **The server rules, for git-connect inside nexus-server** (`src/server/ssh_call.h`; roadmap `t-fn-ssh-gh-mcp`). They
-  read `git_hosts` from the server policy's `config.json` (`policy/rules/server/git_hosts.star`; `aliases` is not
-  theirs). `github_git` asked by `host` or by `remote` answers the target; `credentials` with op `git` resolves the
+  read `git_hosts` from the server policy's `config.json` (`policy/rules/server/git_hosts.star`; `aliases` and `repos`
+  are not theirs, and they read `repos` as strictly as the launcher, so one list is refused by both or by neither). `github_git` asked by `host` or by `remote` answers the target; `credentials` with op `git` resolves the
   identity from `nexus-config/credentials.json`: toward github.com the first of the AI's own that is for it, else the
   default's; toward any other host the AI's own alone, and one the default or another AI's entry also names is
   refused. An identity is for a git host when its `hosts` match and its `user` is the host's. The plan
   (`gitConnectPlan`) runs ssh with no ssh configuration, the one key loaded by name from nova-secrets into the call's
   own agent, and `HostKeyAlias` the pinned name.
 
-The list is read strictly: an unknown field, a malformed name or port, `github.com` named, or one alias given to two
-AIs refuses every configured host, naming the place; github.com still answers.
+The list is read strictly: an unknown field, a malformed name, port or `repos` entry, `github.com` named, or one alias
+given to two AIs refuses every configured host, naming the place; github.com still answers.
 
 ## Events available in the native hosts
 

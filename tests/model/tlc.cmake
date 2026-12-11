@@ -341,7 +341,13 @@ elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
         list(APPEND walk_args "--faulty-${FAULTY}")
     endif()
     get_filename_component(pywalk_dir "${PYWALK}" DIRECTORY)
-    execute_process(COMMAND "${PYTHON}" ${walk_args} WORKING_DIRECTORY "${pywalk_dir}"
+    # NEXUS_NODE: the node this build was configured with, for a walk that asks the Claude driver too; empty when none.
+    set(pywalk_node "")
+    if(DEFINED NODE AND NOT NODE MATCHES "NOTFOUND$")
+        set(pywalk_node "${NODE}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "NEXUS_NODE=${pywalk_node}" "${PYTHON}" ${walk_args}
+        WORKING_DIRECTORY "${pywalk_dir}"
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)

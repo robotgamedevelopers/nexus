@@ -122,13 +122,17 @@ PUSH_GUARD = ".nexus/server/push-guard"
 # other host is one the person names in this profile's config.json:
 #
 #   "git_hosts": {"git.example.net": {"user": "git", "port": 22, "host_key": "git.example.net",
-#                                     "aliases": {"<ai>": "<that AI's own ssh alias for this host>"}}}
+#                                     "aliases": {"<ai>": "<that AI's own ssh alias for this host>"},
+#                                     "repos": {"<ai>": ["<owner>/<name>", "<owner>/*"]}}}
 #
 # The launcher reads the host from the AI's own registry row (startup.repository, the remote the server holds for its
 # home), never from anything the walled side says, and gives the driver one route: the host's address, user, port and
 # the name its key is pinned under, the AI's own ssh alias for it, and the repository. An AI with no alias of its own
 # for the host gets no grant: nothing falls back to the person's login or to another AI's alias, and no two AIs share
-# one. The same list, in the same form, is read by the server rules (policy/rules/server/git_hosts.star); the cases
+# one. `repos` gives an AI extra routes beside its home (git_extra_routes): on each host where it has an alias of its own
+# and a list of repositories, one more route that reaches exactly the repositories listed, an "<owner>/*" every
+# repository of that owner and no other; a `repos` that does not read refuses the whole list, as any other field does.
+# The same list, in the same form, is read by the server rules (policy/rules/server/git_hosts.star); the cases
 # both answer are tests/policy/git_host_cases.json. Pure functions: no files, no time, no network. A refusal is a
 # value, (None, why), never an exception: it costs the AI its git grant and is logged, and never stops its driver.
 
@@ -141,6 +145,30 @@ _GIT_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 _GIT_AI = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _GIT_OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _GIT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+# The most repositories one AI's extra route on one host lists: each is a word of the driver's argument.
+GIT_REPOS_MAX = 256
+
+
+def is_git_repo_pattern(text):
+    """One entry of an extra route's list: "owner/name", exactly that repository, or "owner/*", every repository of
+    that owner and no other. The owner and the name as a remote spells them (no "..", no "%", no "/" but the one, no
+    ".git" at the end: the drivers take that off what is asked before matching); case is kept, and matching is exact."""
+    if not isinstance(text, str) or len(text) > 512:
+        return False
+    owner, slash, name = text.partition("/")
+    if slash != "/" or not _GIT_OWNER.fullmatch(owner):
+        return False
+    return name == "*" or (bool(_GIT_NAME.fullmatch(name)) and name != "." and ".." not in name
+                           and not name.endswith(".git"))
+
+
+def git_repo_matches(pattern, repository):
+    """Whether an extra route's entry takes `repository` (owner/name, as parse_repository gives it): the same text, or
+    for "owner/*" the same owner, compared exactly. Every reader matches this way (both drivers' grants)."""
+    owner, _, name = pattern.partition("/")
+    if name == "*":
+        return repository.partition("/")[0] == owner and repository.count("/") == 1
+    return repository == pattern
 
 
 def is_git_host(text):
@@ -168,8 +196,8 @@ def git_hosts(config):
         if not isinstance(entry, dict):
             return None, (f"{place} must be an object of user, port, host_key and aliases")
         for key in entry:
-            if key not in ("user", "port", "host_key", "aliases"):
-                return None, (f"{place}: unknown field {key!r} (it may hold user, port, host_key, aliases)")
+            if key not in ("user", "port", "host_key", "aliases", "repos"):
+                return None, (f"{place}: unknown field {key!r} (it may hold user, port, host_key, aliases, repos)")
         if not _is_git_user(entry.get("user")):
             return None, (f"{place}.user must be the login git's ssh uses there (as \"git\")")
         port = entry.get("port")
@@ -188,8 +216,24 @@ def git_hosts(config):
                 return None, (f"{place}.aliases gives {alias!r} to {owner[alias]} and {ai}: an AI's identity for a "
                                  "git host is its own, never shared")
             owner[alias] = ai
+        repos = entry.get("repos", {})
+        if not isinstance(repos, dict):
+            return None, (f"{place}.repos must be an object of AI name: a list of \"owner/name\" or \"owner/*\"")
+        for ai, patterns in repos.items():
+            if not _GIT_AI.fullmatch(ai):
+                return None, (f"{place}.repos: {ai!r} is not an AI's name")
+            if not isinstance(patterns, list) or not 1 <= len(patterns) <= GIT_REPOS_MAX:
+                return None, (f"{place}.repos.{ai} must be a list of 1 to {GIT_REPOS_MAX} repositories, each "
+                                 "\"owner/name\" or \"owner/*\"")
+            for pattern in patterns:
+                if not is_git_repo_pattern(pattern):
+                    return None, (f"{place}.repos.{ai}: {pattern!r} is not \"owner/name\" or \"owner/*\" (letters, "
+                                     "digits, '.', '_' and '-'; no '..', no .git at the end)")
+            if len(set(patterns)) != len(patterns):
+                return None, (f"{place}.repos.{ai} names one repository twice")
         out[host] = {"host": host, "address": host, "user": entry["user"], "port": port,
-                     "host_key": entry["host_key"], "aliases": dict(aliases)}
+                     "host_key": entry["host_key"], "aliases": dict(aliases),
+                     "repos": {ai: list(patterns) for ai, patterns in repos.items()}}
     return out, None
 
 
@@ -290,6 +334,49 @@ def git_route(config, ai, remote):
     target = where["target"]
     return {"host": host, "user": target["user"], "port": target["port"], "host_key": target["host_key"],
             "alias": alias, "repository": where["repository"]}, None
+
+
+def git_extra_routes(config, ai):
+    """The extra routes the launcher gives `ai`'s driver beside its home's, as (routes, refusals): one route on each
+    listed host where `repos` names a list for `ai` and `aliases` an ssh alias of its own, {host, user, port, host_key,
+    alias, repositories}, in the order of the hosts' names; for each host where it has a list and no alias of its own,
+    a refusal saying what to add (never another AI's alias, never the person's login). A list that does not read gives
+    no route at all and that one refusal: nothing falls back to a broader route. The home's route is git_route's alone."""
+    listed, why = git_hosts(config)
+    if why:
+        return [], [why]
+    routes, refusals = [], []
+    for host in sorted(listed):
+        patterns = listed[host]["repos"].get(ai)
+        if not patterns:
+            continue
+        alias = listed[host]["aliases"].get(ai)
+        if not alias:
+            refusals.append(f"{ai} has no ssh alias of its own for {host}: add \"{ai}\": \"<alias>\" to "
+                            f"{GIT_HOSTS_KEY}.{host}.aliases in the server profile's config.json, or take {ai} out of "
+                            f"{GIT_HOSTS_KEY}.{host}.repos")
+            continue
+        entry = listed[host]
+        routes.append({"host": host, "user": entry["user"], "port": entry["port"], "host_key": entry["host_key"],
+                       "alias": alias, "repositories": list(patterns)})
+    return routes, refusals
+
+
+def git_host_flags(config, ai, remote):
+    """Every --git-host value the launcher gives a walled AI's driver, in order, and the lines it writes to the server
+    log for what it does not give: the home's route (git_route; none for a home on github.com, whose grant is its own)
+    and then the extra routes (git_extra_routes). Each value is the route as JSON, keys sorted, no spaces. The trace
+    walk of models/GitRoutes.tla (tests/policy/git_routes_walk.py) calls this, as the launcher does."""
+    values, said = [], []
+    route, refusal = git_route(config, ai, remote)
+    if refusal:
+        said.append(f"no git grant for {ai}'s home: {refusal}")
+    if route:
+        values.append(json.dumps(route, sort_keys=True, separators=(",", ":")))
+    routes, refusals = git_extra_routes(config, ai)
+    said += [f"no extra git route for {ai}: {why}" for why in refusals]
+    values += [json.dumps(each, sort_keys=True, separators=(",", ":")) for each in routes]
+    return values, said
 
 
 def push_guard(environ, home=None):
@@ -654,8 +741,8 @@ def cli():
             # one, the person's own GitHub login as ssh has it for github.com (Glenn, 2026-11-29: "Until I create it,
             # the github they can use is my own"; docs/security.md, "GitHub for an AI").
             repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity.get("repository") or "")
-            if not admin and repo and (args.harness != "claude" or option("--limit") == "cwd"
-                                                        or "--limit" in extra):
+            walled = not admin and (args.harness != "claude" or option("--limit") == "cwd" or "--limit" in extra)
+            if walled and repo:
                 alias = identity["github_ssh_alias"] or "github.com"
                 if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
                     raise ValueError("invalid GitHub SSH grant")
@@ -663,17 +750,20 @@ def cli():
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
                 elif identity["github_ssh_alias"]:
                     extra.extend(["--git-alias", alias])
-            elif not admin and (args.harness != "claude" or option("--limit") == "cwd" or "--limit" in extra):
-                # A home on a second git host (git_hosts.py, docs/policy.md "Git hosts"): the host is read here from
-                # the AI's own registry row and must be on the closed list; the driver is given the list's address,
-                # user, port and pinned key name and the AI's own ssh alias for that host. With no alias of its own
-                # the AI gets no grant, and the server's log says why: nothing falls back to the person's login or
-                # another AI's alias. A remote on github.com is never taken here: its grant is the one above.
-                route, refusal = git_route(git_config, args.ai, identity.get("repository") or "")
-                if refusal:
-                    print(f"nexus_policy: no git grant for {args.ai}'s home: {refusal}", file=sys.stderr)
-                if route:
-                    extra.extend(["--git-host", json.dumps(route, sort_keys=True, separators=(",", ":"))])
+            if walled:
+                # A home on a second git host (docs/policy.md "Git hosts"): the host is read here from the AI's own
+                # registry row and must be on the closed list; the driver is given the list's address, user, port and
+                # pinned key name and the AI's own ssh alias for that host. With no alias of its own the AI gets no
+                # grant, and the server's log says why: nothing falls back to the person's login or another AI's alias.
+                # A remote on github.com is never taken here: its grant is the one above. Then the extra routes,
+                # wherever the home is: one more --git-host per listed host where the AI has its own alias and a list
+                # of repositories, each reaching exactly the repositories listed; the home's route is unchanged by
+                # them (git_host_flags).
+                values, said = git_host_flags(git_config, args.ai, identity.get("repository") or "")
+                for line in said:
+                    print(f"nexus_policy: {line}", file=sys.stderr)
+                for value in values:
+                    extra.extend(["--git-host", value])
             # Every AI's git gets the push guard, whatever its harness (push_guard).
             push_guard(os.environ)
             if not checking:

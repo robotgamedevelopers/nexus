@@ -456,7 +456,8 @@ function(tlc_test name module cfg expect)
         else()
             set(pywalk ${PROJECT_SOURCE_DIR}/drivers/rpc/${T_PYSCRIPT})
         endif()
-        list(APPEND defs -DPYTHON=${NEXUS_PYTHON3} -DPYWALK=${pywalk}
+        # NODE too, for a walk that asks the Claude driver beside the rpc one (tests/policy/git_routes_walk.py).
+        list(APPEND defs -DPYTHON=${NEXUS_PYTHON3} -DPYWALK=${pywalk} -DNODE=${NEXUS_NODE}
              -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
         if(T_DATA)
             list(APPEND defs -DDATA=${T_DATA})

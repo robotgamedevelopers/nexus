@@ -81,7 +81,11 @@ is pinned under (`docs/policy.md`, "Git hosts"). The launcher reads the host fro
 the walled side, and a host that is not on the list gets no grant. Toward a second host there is no person's login to
 fall back on: the driver runs ssh on the AI's own alias for that host (`git_hosts.<host>.aliases.<ai>`), whose key is
 that AI's alone, and an AI with no alias of its own has no git there. The driver pins the host's key by name
-(`-oHostKeyAlias`, `StrictHostKeyChecking=yes`), and the AI still reads neither key nor token.
+(`-oHostKeyAlias`, `StrictHostKeyChecking=yes`), and the AI still reads neither key nor token. Repositories beyond
+the home are granted per AI by name (`git_hosts.<host>.repos.<ai>`: `"owner/name"` or `"owner/*"`), on the same alias:
+the driver decides each connection's repository against the list before any ssh, matching exactly (an owner's `*`
+never reaches another owner, a look-alike or another case), and a list that does not read refuses the whole of
+`git_hosts`; nothing falls back to a broader route (`models/GitRoutes.tla`, bound by its trace walk).
 
 ### The push guard
 
