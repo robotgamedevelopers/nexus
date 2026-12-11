@@ -139,7 +139,13 @@ int main(int argc, char** argv) {
                 if (bn.id == rid && !bn.taken_by.empty()) takers = 1;
             }
         }
-        const std::string rep_stage = msgs.empty() ? "unused" : find_msg_stage(msgs.front());
+        std::string rep_stage = msgs.empty() ? "unused" : find_msg_stage(msgs.front());
+        for (std::size_t mi = 1; mi < msgs.size(); ++mi) {
+            if (find_msg_stage(msgs[mi]) != rep_stage) {
+                rep_stage = "mismatch";
+                break;
+            }
+        }
         char buf[768];
         std::snprintf(buf, sizeof(buf),
                       "[op |-> \"%s\", observed |-> %s, sess |-> %d, msgs |-> %s, ai |-> \"%s\", "
@@ -169,6 +175,100 @@ int main(int argc, char** argv) {
             if (!engine->migrate_legacy().ok) return 1;
             snapshot_rec("migrate_legacy", true);
             continue;
+        }
+
+        if (args.faulty == "stackscheduled" && !fault_fired && step >= 4) {
+            ScheduleRequest sreq;
+            sreq.author_ai = "a";
+            sreq.to = "a";
+            sreq.subject = "stack-1";
+            sreq.body = "check";
+            sreq.every = "10m";
+            sreq.key = "k1";
+            if (engine->schedule(sreq).status.ok) {
+                snapshot_rec("schedule", true, 0, {}, "a", "on", "k1");
+                sreq.subject = "stack-2";
+                if (engine->schedule(sreq).status.ok) {
+                    snapshot_rec("schedule", true, 0, {}, "a", "on", "k1");
+                    fault_fired = true;
+                    continue;
+                }
+            }
+        }
+
+        if (args.faulty == "midturnavailable" && !fault_fired && step >= 4) {
+            std::vector<int> q1;
+            for (const auto& m : st.messages) {
+                if (m.to_session == s1 && (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
+                    q1.push_back(static_cast<int>(m.seq));
+                }
+            }
+            if (!q1.empty()) {
+                const Duty cur_a = st.presences.count("a") ? st.presences.at("a").duty : Duty::On;
+                if (cur_a != Duty::Available) {
+                    if (!engine->set_duty("a", Duty::Available).ok) return 1;
+                    snapshot_rec("set_duty", true, 0, {}, "a", "available");
+                }
+                if (!turn_open[s1]) {
+                    turn_open[s1] = true;
+                    engine->on_driver_state(s1, DriverSessionState{true, true, 0, clock.now_ms(), false, true});
+                    snapshot_rec("human_prompt", true, static_cast<int>(s1));
+                }
+                sink.mode = WalkWakeSink::Mode::DispatchedPending;
+                const DispatchReport dr = engine->dispatch_session(s1);
+                if (!dr.status.ok) return 1;
+                if (dr.attempted_messages > 0) {
+                    const BusState after = engine->snapshot();
+                    std::vector<int> dispatched;
+                    for (const auto& m : after.messages) {
+                        if (m.to_session == s1 && m.stage == MessageStage::TakenPending &&
+                            std::find(q1.begin(), q1.end(), static_cast<int>(m.seq)) != q1.end()) {
+                            dispatched.push_back(static_cast<int>(m.seq));
+                        }
+                    }
+                    if (!dispatched.empty()) {
+                        snapshot_rec("dispatch", true, static_cast<int>(s1), dispatched);
+                    }
+                }
+                fault_fired = true;
+                continue;
+            }
+        }
+
+        if (args.faulty == "deliverwhileoff" && !fault_fired && step >= 4) {
+            std::vector<int> q2;
+            for (const auto& m : st.messages) {
+                if (m.to_session == s2 &&
+                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed ||
+                     m.stage == MessageStage::Held)) {
+                    q2.push_back(static_cast<int>(m.seq));
+                }
+            }
+            if (!q2.empty()) {
+                const Duty cur_b = st.presences.count("b") ? st.presences.at("b").duty : Duty::On;
+                if (cur_b != Duty::Off) {
+                    if (!engine->set_duty("b", Duty::Off).ok) return 1;
+                    snapshot_rec("set_duty", true, 0, {}, "b", "off");
+                }
+                sink.mode = WalkWakeSink::Mode::DispatchedPending;
+                const DispatchReport dr = engine->dispatch_session(s2);
+                if (!dr.status.ok) return 1;
+                if (dr.attempted_messages > 0) {
+                    const BusState after = engine->snapshot();
+                    std::vector<int> dispatched;
+                    for (const auto& m : after.messages) {
+                        if (m.to_session == s2 && m.stage == MessageStage::TakenPending &&
+                            std::find(q2.begin(), q2.end(), static_cast<int>(m.seq)) != q2.end()) {
+                            dispatched.push_back(static_cast<int>(m.seq));
+                        }
+                    }
+                    if (!dispatched.empty()) {
+                        snapshot_rec("dispatch", true, static_cast<int>(s2), dispatched);
+                    }
+                }
+                fault_fired = true;
+                continue;
+            }
         }
 
         if (args.faulty == "silentlylost" && !fault_fired && step >= 4) {
