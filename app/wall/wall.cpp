@@ -62,7 +62,7 @@ void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) 
                     break;
                 }
             }
-            cur = uk + 1u;
+            if (uk >= cur) cur = uk + 1u;
         }
         if (ok && cur <= ~0u) {
             if (::syscall(SYS_close_range, cur, ~0u, 0u) == 0) {
@@ -323,10 +323,14 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
     if (open_err) ::close(err_pipe[0]);
 
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    pid_t wrc = -1;
+    while ((wrc = ::waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
     }
     if (!exec_err.empty()) {
         res.plan.refusals.push_back({"sandbox_failed", exec_err});
+        res.launched = false;
+    } else if (wrc < 0) {
+        res.plan.refusals.push_back({"os_waitpid", "waitpid failed"});
         res.launched = false;
     } else {
         res.launched = true;
@@ -357,6 +361,7 @@ bool serialize_linux_plan(const LinuxWallPlan& plan, std::string& out, std::stri
         }
     }
     if (plan.seccomp_required && plan.seccomp_program.empty()) return fail("plan requires seccomp but has no program");
+    if (plan.seccomp_program.size() > 4096u) return fail("seccomp program exceeds BPF_MAXINSNS (4096)");
     std::size_t kept = 0;
     for (int kfd : plan.keep_fds) {
         if (kfd >= 3) ++kept;
@@ -443,6 +448,7 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
                 !parse_u64(v.substr(c3 + 1), want_f)) {
                 return fail("invalid section counts");
             }
+            if (want_b > 4096u) return fail("seccomp program count exceeds BPF_MAXINSNS (4096)");
             saw_counts = true;
             continue;
         }
@@ -488,6 +494,7 @@ bool deserialize_linux_plan(std::string_view encoded, LinuxWallPlan& out, std::s
             if (!parse_u64(line.substr(2), p) || p == 0 || p > 65535) return fail("invalid P port");
             out.connect_ports.push_back(static_cast<std::uint16_t>(p));
         } else if (line.rfind("B\t", 0) == 0) {
+            if (out.seccomp_program.size() >= 4096u) return fail("seccomp program exceeds BPF_MAXINSNS (4096)");
             const std::size_t t1 = line.find('\t', 2);
             const std::size_t t2 = (t1 != std::string::npos) ? line.find('\t', t1 + 1) : std::string::npos;
             const std::size_t t3 = (t2 != std::string::npos) ? line.find('\t', t2 + 1) : std::string::npos;

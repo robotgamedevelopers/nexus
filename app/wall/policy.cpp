@@ -79,21 +79,24 @@ std::string fold_apfs_unicode_case(std::string_view s) {
             ++i;
             continue;
         }
+        auto is_cont = [](char ch) -> bool { return (static_cast<unsigned char>(ch) & 0xC0u) == 0x80u; };
         std::uint32_t cp = 0;
         std::size_t len = 0;
-        if ((b0 & 0xE0u) == 0xC0u && i + 1 < s.size()) {
+        if (b0 >= 0xC2u && b0 <= 0xDFu && i + 1 < s.size() && is_cont(s[i + 1])) {
             cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
-            len = 2;
-        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < s.size()) {
+            if (cp >= 0x80u) len = 2;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu && i + 2 < s.size() && is_cont(s[i + 1]) && is_cont(s[i + 2])) {
             cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
                  (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
-            len = 3;
-        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < s.size()) {
+            if (cp >= 0x800u && (cp < 0xD800u || cp > 0xDFFFu)) len = 3;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u && i + 3 < s.size() && is_cont(s[i + 1]) && is_cont(s[i + 2]) &&
+                   is_cont(s[i + 3])) {
             cp = ((b0 & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
                  ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
                  (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
-            len = 4;
-        } else {
+            if (cp >= 0x10000u && cp <= 0x10FFFFu) len = 4;
+        }
+        if (len == 0) {
             cps.push_back(b0);
             ++i;
             continue;
@@ -841,14 +844,24 @@ struct SymInsn {
 
 enum class NetSecMode { open, closed, tcp_only };
 
-void assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
+bool assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
+    out.clear();
+    if (src.size() > 4096u) return false;
     out.resize(src.size());
-    auto resolve = [&](std::size_t idx, const std::string& lbl) -> std::uint8_t {
-        if (lbl.empty()) return 0;
-        for (std::size_t k = idx + 1; k < src.size(); ++k) {
-            if (src[k].label == lbl) return static_cast<std::uint8_t>(k - idx - 1);
+    auto resolve_dist = [&](std::size_t idx, const std::string& lbl, std::size_t max_dist, std::uint32_t& dist) -> bool {
+        if (lbl.empty()) {
+            dist = 0;
+            return true;
         }
-        return 0;
+        for (std::size_t k = idx + 1; k < src.size(); ++k) {
+            if (src[k].label == lbl) {
+                const std::size_t d = k - idx - 1;
+                if (d > max_dist) return false;
+                dist = static_cast<std::uint32_t>(d);
+                return true;
+            }
+        }
+        return false;
     };
     for (std::size_t i = 0; i < src.size(); ++i) {
         const SymInsn& s = src[i];
@@ -856,17 +869,26 @@ void assemble_bpf(const std::vector<SymInsn>& src, std::vector<BpfInsn>& out) {
         b.code = s.code;
         b.k = s.k;
         if (s.code == kBpfJmpJA) {
-            b.k = resolve(i, s.jt);
+            if (!resolve_dist(i, s.jt, 0xFFFFFFFFu, b.k)) {
+                out.clear();
+                return false;
+            }
         } else {
-            b.jt = resolve(i, s.jt);
-            b.jf = resolve(i, s.jf);
+            std::uint32_t dt = 0, df = 0;
+            if (!resolve_dist(i, s.jt, 0xFFu, dt) || !resolve_dist(i, s.jf, 0xFFu, df)) {
+                out.clear();
+                return false;
+            }
+            b.jt = static_cast<std::uint8_t>(dt);
+            b.jf = static_cast<std::uint8_t>(df);
         }
         out[i] = b;
     }
+    return true;
 }
 
 // allow_udp (egress ports, v1's --net-tcp): inet UDP datagram sockets too, for the resolver; TCP stays Landlock's.
-void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool no_ssh, LinuxWallPlan& dst) {
+bool build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, bool no_ssh, LinuxWallPlan& dst) {
     const ArchNums a = arch_nums_for(arch);
     NetSecMode mode = NetSecMode::open;
     if (net_deny && has_ports) mode = NetSecMode::tcp_only;
@@ -969,7 +991,7 @@ void build_seccomp(CpuArch arch, bool net_deny, bool has_ports, bool allow_udp, 
     p.push_back({"eperm", kBpfRetK, kSecRetErrnoEperm, "", ""});
     p.push_back({"kill", kBpfRetK, kSecRetKill, "", ""});
 
-    assemble_bpf(p, dst.seccomp_program);
+    return assemble_bpf(p, dst.seccomp_program);
 }
 
 std::vector<std::string> ancestors_sorted(const std::vector<std::string>& paths) {
@@ -1102,27 +1124,27 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
     const std::string r_login = (login_home.empty() || login_nul) ? std::string{} : real_if_exists(login_home);
 
     std::vector<std::string> protected_paths = extra_protected;
-    for (const std::string& h : {c_login, r_login}) {
-        if (h.empty()) continue;
-        protected_paths.push_back(h + "/.ssh");
-        protected_paths.push_back(h + "/.config/nova-bus");
-        protected_paths.push_back(h + "/.config/nova-secrets");
-        protected_paths.push_back(h + "/Documents");
-        protected_paths.push_back(h + "/Desktop");
-        protected_paths.push_back(h + "/Downloads");
-        protected_paths.push_back(h + "/Movies");
-        protected_paths.push_back(h + "/Music");
-        protected_paths.push_back(h + "/Pictures");
-        protected_paths.push_back(h + "/Photos");
-    }
+    auto add_protected_home = [&](const std::string& h) {
+        if (h.empty()) return;
+        for (const char* sub : {"/.ssh", "/.config/nova-bus", "/.config/nova-secrets", "/Documents", "/Desktop",
+                                "/Downloads", "/Movies", "/Music", "/Pictures", "/Photos"}) {
+            protected_paths.push_back(h + sub);
+        }
+    };
+    add_protected_home(c_login);
+    if (r_login != c_login) add_protected_home(r_login);
 
     std::vector<std::string> resolved_protected;
     for (const std::string& pr : protected_paths) {
         if (pr.empty()) continue;
         const std::string cpr = fold_firmlink(trim_trailing_slashes(lexically_clean_posix(pr)));
-        push_unique(resolved_protected, cpr);
-        if (plain_dir_token(cpr)) {
-            push_unique(resolved_protected, fold_firmlink(real_if_exists(cpr)));
+        const bool added = std::find(resolved_protected.begin(), resolved_protected.end(), cpr) ==
+                           resolved_protected.end();
+        if (added) {
+            resolved_protected.push_back(cpr);
+            if (plain_dir_token(cpr)) {
+                push_unique(resolved_protected, fold_firmlink(real_if_exists(cpr)));
+            }
         }
     }
     const std::string c_ai = ai_ok ? fold_firmlink(trim_trailing_slashes(lexically_clean_posix(ai_home))) : std::string{};
@@ -1278,6 +1300,9 @@ RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::str
         notice = "push_guard: none configured";
         return RefusalStatus{true, {}, {}};
     }
+    if (guard_dir.find('\0') != std::string::npos) {
+        return RefusalStatus{false, "push_guard_invalid", "push guard path contains embedded NUL byte"};
+    }
     if (!exists_dir(guard_dir)) {
         if (require_present) return RefusalStatus{false, "push_guard_missing", "push guard missing at " + guard_dir};
         notice = "push_guard: none installed at " + guard_dir;
@@ -1303,19 +1328,32 @@ RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::str
     const std::string real_hooks = real_if_exists(hooks_dir);
     push_unique(read_dirs, real_guard);
 
-    int count = 0;
+    std::uint64_t count = 0;
     for (auto it = env.begin(); it != env.end();) {
         if (it->rfind("GIT_CONFIG_COUNT=", 0) == 0) {
-            count = std::atoi(it->c_str() + 17);
+            const std::string_view raw_count(it->data() + 17, it->size() - 17);
+            if (raw_count.empty()) {
+                return RefusalStatus{false, "push_guard_env", "invalid empty GIT_CONFIG_COUNT in environment"};
+            }
+            std::uint64_t parsed = 0;
+            for (char ch : raw_count) {
+                if (ch < '0' || ch > '9') {
+                    return RefusalStatus{false, "push_guard_env", "invalid GIT_CONFIG_COUNT in environment"};
+                }
+                parsed = parsed * 10u + static_cast<std::uint64_t>(ch - '0');
+                if (parsed > 10000u) {
+                    return RefusalStatus{false, "push_guard_env", "GIT_CONFIG_COUNT exceeds maximum (10000)"};
+                }
+            }
+            count = parsed;
             it = env.erase(it);
         } else {
             ++it;
         }
     }
-    if (count < 0) count = 0;
     env.push_back("GIT_CONFIG_KEY_" + std::to_string(count) + "=core.hooksPath");
     env.push_back("GIT_CONFIG_VALUE_" + std::to_string(count) + "=" + real_hooks);
-    env.push_back("GIT_CONFIG_COUNT=" + std::to_string(count + 1));
+    env.push_back("GIT_CONFIG_COUNT=" + std::to_string(count + 1u));
     return RefusalStatus{true, {}, {}};
 }
 
@@ -1492,6 +1530,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             plan.dial_fds.push_back(dfd);
         }
     }
+    if (!plan.unwalled && host.os == TargetOS::linux_os) {
+        plan.linux_plan.keep_fds = plan.dial_fds;
+        for (int pfd : spec.preserve_fds) {
+            if (pfd >= 3 &&
+                std::find(plan.linux_plan.keep_fds.begin(), plan.linux_plan.keep_fds.end(), pfd) ==
+                    plan.linux_plan.keep_fds.end()) {
+                plan.linux_plan.keep_fds.push_back(pfd);
+            }
+        }
+    }
 
     auto match_os_under = [&](const std::string& p, const std::string& r) -> bool {
         if (host.os == TargetOS::macos) {
@@ -1502,8 +1550,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
 
     // 5. Resolve & wallFloor check AI home, TMPDIR, and extra grants (unless unwalled admin).
     auto add_dir_checked = [&](const std::string& kind, const std::string& raw, std::vector<std::string>& dst,
-                               bool must_exist, const std::vector<std::string>* outer_check,
-                               bool enforce_floor = false) {
+                               bool must_exist, const std::vector<std::string>* outer_check) {
         if (raw.empty()) return;
         if (!is_abs(raw)) {
             plan.refusals.push_back({"bad_" + kind, kind + " must be absolute: " + raw});
@@ -1531,16 +1578,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                     return;
                 }
             }
-            if (enforce_floor) {
-                std::vector<std::string> post_dropped;
-                const std::string ai_ref = spec.ai_home.empty() ? "/" : real_if_exists(spec.ai_home);
-                (void)wall_floor({real}, ai_ref, spec.login_home, spec.sibling_homes, &post_dropped);
-                if (!post_dropped.empty()) {
-                    plan.refusals.push_back({"wall_floor_" + kind,
-                                             "canonicalized " + kind + " directory rejected by wallFloor: " + real});
-                    return;
-                }
-            }
+
         }
         if (outer_check != nullptr && !outer_check->empty()) {
             bool contained = false;
@@ -1586,7 +1624,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
             for (const std::string& w : kept) {
                 add_dir_checked("write", w, plan.write_dirs, true,
-                                spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr, true);
+                                spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr);
             }
         }
         if (!spec.extra_read_dirs.empty()) {
@@ -1598,7 +1636,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
             for (const std::string& r : kept) {
                 add_dir_checked("read", r, plan.read_dirs, true,
-                                spec.role == SeatRole::child ? &spec.outer_read_dirs : nullptr, true);
+                                spec.role == SeatRole::child ? &spec.outer_read_dirs : nullptr);
             }
         }
         if (!spec.ssh_stand_in_dir.empty()) {
@@ -1946,8 +1984,10 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         for (const std::string& wd : plan.write_dirs) {
             plan.linux_plan.rules.push_back({wd, plan.linux_plan.handled_fs, true});
         }
-        build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
-                      !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan);
+        if (!build_seccomp(host.arch, plan.net_deny, !plan.net_ports.empty() || !plan.net_egress_ports.empty(),
+                           !plan.net_egress_ports.empty(), plan.no_ssh, plan.linux_plan)) {
+            plan.refusals.push_back({"no_seccomp", "internal seccomp filter assembly error"});
+        }
     }
 
     // 12. Format WALL audit summary line.

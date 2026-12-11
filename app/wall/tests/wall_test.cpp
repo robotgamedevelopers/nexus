@@ -464,6 +464,29 @@ void test_secret_guard_and_policy_refusals(const std::string& base) {
         CHECK(!bad_pg.ok && bad_pg.code == "push_guard_tamper");
         ::chmod(pg_dir.c_str(), 0700);
 #endif
+        // Overflowing, non-numeric, negative GIT_CONFIG_COUNT, and NUL in guard_dir must be refused cleanly (no atoi UB).
+        for (const char* bad_cnt : {"GIT_CONFIG_COUNT=2147483647", "GIT_CONFIG_COUNT=99999999999999999999",
+                                    "GIT_CONFIG_COUNT=-1", "GIT_CONFIG_COUNT=abc", "GIT_CONFIG_COUNT="}) {
+            std::vector<std::string> env_bad = {bad_cnt};
+            std::vector<std::string> rds_bad;
+            RefusalStatus bad_env_st = wire_push_guard(pg_dir, env_bad, rds_bad, notice, true);
+            CHECK(!bad_env_st.ok && bad_env_st.code == "push_guard_env");
+        }
+        std::string nul_pg = pg_dir;
+        nul_pg.push_back('\0');
+        nul_pg += "/extra";
+        std::vector<std::string> env_nul;
+        std::vector<std::string> rds_nul;
+        RefusalStatus nul_pg_st = wire_push_guard(nul_pg, env_nul, rds_nul, notice, true);
+        CHECK(!nul_pg_st.ok && nul_pg_st.code == "push_guard_invalid");
+
+        // Malformed UTF-8 before '/' must never swallow the '/' separator in wall_floor (bypass guard).
+        std::vector<std::string> utf8_dropped;
+        const std::vector<std::string> utf8_kept = wall_floor(
+            {ai_home + "/sub\xC2/child", ai_home + "/e\xCC\x81"}, ai_home, login_home,
+            {ai_home + "/sub\xC2", ai_home + "/\xC3\xA9"}, &utf8_dropped);
+        CHECK(utf8_kept.empty());
+        CHECK(utf8_dropped.size() == 2);
     }
 
     // 5) Missing Landlock / Seccomp / ABI < 4 without net_deny checks.
@@ -1351,6 +1374,46 @@ int main(int argc, char** argv) {
             lin.landlock_abi = 6;
             lin.seccomp_available = true;
             CHECK(!build_plan(s, lin).ok());
+        }
+        // (e2) Seccomp program > BPF_MAXINSNS (4096) is refused by both serializer and deserializer (no u16 wrap).
+        {
+            LinuxWallPlan huge = lp;
+            huge.seccomp_program.assign(4097, BpfInsn{0x06, 0, 0, 0x7fff0000u});
+            std::string huge_enc;
+            CHECK(!serialize_linux_plan(huge, huge_enc, &perr) && huge_enc.empty());
+            LinuxWallPlan huge_dec;
+            CHECK(!deserialize_linux_plan("NXWALL1\nabi=5\nhfs=8191\nhnet=2\nscp=1\nsec=1\nn=0,0,4097,0\nEND\n",
+                                          huge_dec, &perr));
+        }
+        // (f) build_plan propagates dial_fds & preserve_fds (>= 3) into linux_plan.keep_fds for nexus-wall-exec.
+        {
+            const fs::path kroot = fs::temp_directory_path() / "nexus_wall_keepfd_test";
+            fs::create_directories(kroot / "ai");
+            fs::create_directories(kroot / "tmp");
+            WallPolicySpec ks;
+            ks.role = SeatRole::ai;
+            ks.login_home = kroot.string();
+            ks.ai_home = (kroot / "ai").string();
+            ks.tmp_dir = (kroot / "tmp").string();
+            ks.cwd = ks.ai_home;
+            ks.dial_fds = {9};
+            ks.preserve_fds = {1, 11};
+            ks.argv = {"/bin/sh", "-c", "true"};
+            HostCapabilities lin;
+            lin.os = TargetOS::linux_os;
+            lin.arch = CpuArch::x86_64;
+            lin.landlock_available = true;
+            lin.landlock_abi = 6;
+            lin.seccomp_available = true;
+            const WallPlan kp = build_plan(ks, lin);
+            CHECK(kp.ok());
+            CHECK(kp.linux_plan.keep_fds == (std::vector<int>{9, 11}));
+            std::string kenc;
+            CHECK(serialize_linux_plan(kp.linux_plan, kenc, &perr));
+            LinuxWallPlan kdec;
+            CHECK(deserialize_linux_plan(kenc, kdec, &perr));
+            CHECK(kdec.keep_fds == (std::vector<int>{9, 11}));
+            fs::remove_all(kroot);
         }
     }
 #if !defined(_WIN32)

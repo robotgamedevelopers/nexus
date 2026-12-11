@@ -37,8 +37,8 @@ std::vector<std::string> detect_xcode_opt_roots() {
     return {};
 #else
     char buf[PATH_MAX];
-    ssize_t n = ::readlink("/var/db/xcode_select_link", buf, sizeof(buf) - 1);
-    if (n <= 0) return {};
+    ssize_t n = ::readlink("/var/db/xcode_select_link", buf, sizeof(buf));
+    if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(buf)) return {};
     buf[n] = '\0';
     std::string target(buf);
     if (target.empty() || target[0] != '/') target = "/var/db/" + target;
