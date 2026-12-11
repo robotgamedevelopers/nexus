@@ -69,10 +69,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # The directory, cargo target and configure of v2-unified.yml's macOS leg, which this job replaced: the same
+      # top-level build, so each runner's kept objects and the machine's ccache entries still hit (the runners are
+      # ARM64, so the build is arm64 without naming it: CMAKE_OSX_ARCHITECTURES would change every compile's flags).
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
-          name: v2-macos
+          name: v2-unified-macos-arm64
           rust: "true"
       - name: Configure and build every layer (arm64)
         shell: bash
@@ -84,11 +87,9 @@ jobs:
           export PATH="$cargo_bin:$PATH"
           cmake -S . -B "$NEXUS_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
-            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
           configured=$(date +%s)
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
           # Core's bundle, as core-build.sh macos checks it when core builds alone.
@@ -129,10 +130,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # app-cutover.yml's macOS leg's directory and configure, which this job replaced (as above).
       - name: Build directory and Rust/Cargo cache
         uses: ./.github/actions/fleet-build
         with:
-          name: v2-macos-cutover
+          name: app-cutover-macos
           rust: "true"
       - name: Build and run Nexus.app + IOSurface bridge + cutover packaging & swap E2E
         shell: bash
@@ -144,7 +146,6 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/cutover-tmp"
           cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DNEXUS_CUTOVER_TESTS=ON \
