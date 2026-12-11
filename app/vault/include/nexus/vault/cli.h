@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <istream>
 #include <optional>
 #include <ostream>
@@ -20,6 +21,8 @@ struct CliIo {
 // Optional hooks for deterministic unit testing (never exposed via CLI argv flags).
 struct CliOptions {
     std::optional<std::array<std::uint8_t, 64>> deterministic_seed;
+    // Optional environment lookup hook for deterministic origin-guard unit tests (defaults to std::getenv).
+    std::function<std::string(const char*)> getenv_fn;
 };
 
 // Runs the C++ vault CLI subcommand (`keygen`, `seal`/`encrypt`, `unseal`/`decrypt`, `inspect`, `rekey`,

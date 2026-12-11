@@ -1,6 +1,16 @@
 #include "nexus/vault/cli.h"
 
+#include <cerrno>
+#include <cstdlib>
 #include <filesystem>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include "nexus/vault/compat.h"
 #include "nexus/vault/format.h"
@@ -19,6 +29,90 @@
 
 namespace nexus::app::vault {
 namespace {
+
+Status write_private_key_exclusive(const std::string& path, const void* data, std::size_t size) {
+#if defined(_WIN32)
+    const int fd = ::_open(path.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0) {
+        if (errno == EEXIST) {
+            return Status::fail(ErrorCode::io_error,
+                                "refusing to overwrite existing key file '" + path + "'",
+                                {}, {}, {}, "remove the existing file or choose a new -o path");
+        }
+        return Status::fail(ErrorCode::io_error, "failed to create key file '" + path + "'");
+    }
+    const auto* p = static_cast<const unsigned char*>(data);
+    std::size_t off = 0;
+    while (off < size) {
+        const unsigned int chunk = static_cast<unsigned int>(std::min<std::size_t>(size - off, 1u << 20));
+        const int n = ::_write(fd, p + off, chunk);
+        if (n <= 0) {
+            ::_close(fd);
+            ::_unlink(path.c_str());
+            return Status::fail(ErrorCode::io_error, "failed writing key file '" + path + "'");
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    ::_commit(fd);
+    ::_close(fd);
+    return Status{};
+#else
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        if (errno == EEXIST) {
+            return Status::fail(ErrorCode::io_error,
+                                "refusing to overwrite existing key file '" + path + "'",
+                                {}, {}, {}, "remove the existing file or choose a new -o path");
+        }
+        return Status::fail(ErrorCode::io_error, "failed to create key file '" + path + "'");
+    }
+    const auto* p = static_cast<const unsigned char*>(data);
+    std::size_t off = 0;
+    while (off < size) {
+        const ssize_t n = ::write(fd, p + off, size - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ::close(fd);
+            ::unlink(path.c_str());
+            return Status::fail(ErrorCode::io_error, "failed writing key file '" + path + "'");
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        ::close(fd);
+        ::unlink(path.c_str());
+        return Status::fail(ErrorCode::io_error, "failed syncing key file '" + path + "'");
+    }
+    ::close(fd);
+    return Status{};
+#endif
+}
+
+bool is_live_vault_seat_path(const std::string& p) {
+    if (p.empty()) return false;
+    const std::filesystem::path fp(p);
+    const std::filesystem::path parent = fp.parent_path();
+    for (const auto& comp : parent) {
+        if (comp == "seats") return true;
+    }
+    std::error_code ec;
+    const std::filesystem::path stem_lock = parent / (fp.stem().string() + ".lock");
+    if (std::filesystem::exists(stem_lock, ec) || std::filesystem::is_symlink(stem_lock, ec)) return true;
+    const std::filesystem::path full_lock(p + ".lock");
+    if (std::filesystem::exists(full_lock, ec) || std::filesystem::is_symlink(full_lock, ec)) return true;
+    return false;
+}
+
+bool contains_pem_marker(std::string_view text) {
+    return text.find("-----BEGIN ") != std::string_view::npos;
+}
+
+std::string lookup_env(const CliOptions& opts, const char* name) {
+    if (opts.getenv_fn) return opts.getenv_fn(name);
+    const char* v = std::getenv(name);
+    return v ? std::string(v) : std::string();
+}
+
 
 constexpr std::size_t kMaxKeyFileBytes = 64u * 1024u;
 constexpr std::size_t kMaxVaultFileBytes = 16u * 1024u * 1024u;
@@ -209,17 +303,7 @@ int cmd_keygen(const std::vector<std::string>& args, CliIo& io, const CliOptions
 
     std::string encoded = encode_private_identity(id);
     if (!out_path.empty()) {
-        std::error_code ec;
-        if (std::filesystem::exists(out_path, ec) || std::filesystem::is_symlink(out_path, ec)) {
-            wipe_memory(encoded.data(), encoded.size());
-            return fail_status(
-                *io.err,
-                Status::fail(ErrorCode::io_error,
-                             "refusing to overwrite existing key file '" + out_path + "'",
-                             {}, {}, {}, "remove the existing file or choose a new -o path"),
-                1);
-        }
-        const Status ws = fs::durable_replace(out_path, encoded.data(), encoded.size());
+        const Status ws = write_private_key_exclusive(out_path, encoded.data(), encoded.size());
         wipe_memory(encoded.data(), encoded.size());
         if (!ws.ok()) {
             return fail_status(*io.err, ws, 1);
@@ -238,7 +322,6 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
     std::string in_path;
     std::string out_path;
     std::vector<std::string> recipients;
-    std::vector<std::pair<std::string, std::string>> set_pairs;
     std::vector<std::pair<std::string, std::string>> value_files;
     std::string pending_name;
 
@@ -269,17 +352,9 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
             }
             out_path = args[++i];
         } else if (a == "--set") {
-            if (i + 1 >= args.size()) {
-                *io.err << "nexus-vault seal: missing NAME=VALUE after --set\n";
-                return 2;
-            }
-            const std::string& kv = args[++i];
-            const std::size_t eq = kv.find('=');
-            if (eq == std::string::npos || eq == 0) {
-                *io.err << "nexus-vault seal: --set expects NAME=VALUE\n";
-                return 2;
-            }
-            set_pairs.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+            *io.err << "nexus-vault seal: --set NAME=VALUE is removed (secrets on argv leak via ps/shell history); "
+                       "use --name NAME --value-file PATH or --name NAME (stdin)\n";
+            return 2;
         } else if (a == "--name") {
             if (i + 1 >= args.size()) {
                 *io.err << "nexus-vault seal: missing value after --name\n";
@@ -311,9 +386,9 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
         *io.err << "nexus-vault seal: --seat, --recipient, and --out are required\n";
         return 2;
     }
-    const bool has_explicit = !set_pairs.empty() || !value_files.empty() || !pending_name.empty();
+    const bool has_explicit = !value_files.empty() || !pending_name.empty();
     if (has_explicit && !in_path.empty()) {
-        *io.err << "nexus-vault seal: cannot combine --in with --set/--name/--value-file\n";
+        *io.err << "nexus-vault seal: cannot combine --in with --name/--value-file\n";
         return 2;
     }
     if (!is_valid_seat_name(seat)) {
@@ -328,9 +403,6 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
     VaultPayload payload;
     payload.generation = 1;
     if (has_explicit) {
-        for (const auto& kv : set_pairs) {
-            payload.secrets[kv.first] = SecretBytes(kv.second);
-        }
         for (const auto& vf : value_files) {
             SecretBytes raw_val;
             if (const Status rs = fs::secure_read_file(vf.second, kMaxVaultFileBytes, raw_val, false); !rs.ok()) {
@@ -353,6 +425,14 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
         if (!rs.ok()) {
             return fail_status(*io.err, rs, 1);
         }
+        if (contains_pem_marker(input_raw.view_utf8())) {
+            return fail_status(
+                *io.err,
+                Status::fail(ErrorCode::invalid_argument,
+                             "multi-line PEM values are not supported in legacy KV bundles", seat, {}, {},
+                             "use --name NAME --value-file PATH or --name NAME (stdin)"),
+                1);
+        }
         if (const Status ps = compat::parse_legacy_kv_bundle(input_raw.view_utf8(), payload.secrets);
             !ps.ok() || payload.secrets.empty()) {
             // Never echo raw secret bytes from invalid KV lines to stderr.
@@ -360,7 +440,7 @@ int cmd_seal(const std::vector<std::string>& args, CliIo& io) {
             return fail_status(
                 *io.err,
                 Status::fail(ec, "invalid KV bundle syntax (secret contents omitted)", seat, {}, {},
-                             "use --name NAME --value-file PATH or --set NAME=VALUE for multi-line or raw values"),
+                             "use --name NAME --value-file PATH or --name NAME (stdin) for multi-line or raw values"),
                 1);
         }
     }
@@ -581,6 +661,14 @@ int cmd_rekey(const std::vector<std::string>& args, CliIo& io) {
         return 2;
     }
     if (out_path.empty()) out_path = in_path;
+    if (is_live_vault_seat_path(in_path) || is_live_vault_seat_path(out_path)) {
+        return fail_status(
+            *io.err,
+            Status::fail(ErrorCode::invalid_argument,
+                         "refusing standalone rekey on live vault seat; use VaultStore::rekey_seat",
+                         seat, {}, {}, "rotate live seats via VaultStore::rekey_seat"),
+            1);
+    }
 
     std::vector<PqPublicKey> new_keys;
     if (const Status vs = validate_pq_recipients(recipients, &new_keys, seat); !vs.ok()) {
@@ -697,6 +785,14 @@ int cmd_import_legacy(const std::vector<std::string>& args, CliIo& io, bool is_s
             !as.ok()) {
             return fail_status(*io.err, as, 1);
         }
+        if (contains_pem_marker(plaintext.view_utf8())) {
+            return fail_status(
+                *io.err,
+                Status::fail(ErrorCode::invalid_argument,
+                             "multi-line PEM values are not supported in legacy KV bundles", seat, {}, {},
+                             "use --name NAME --value-file PATH or --name NAME (stdin)"),
+                1);
+        }
         if (const Status ps = compat::parse_legacy_kv_bundle(plaintext.view_utf8(), payload.secrets); !ps.ok()) {
             return fail_status(*io.err, ps, 1);
         }
@@ -728,6 +824,11 @@ int run_vault_cli(const std::vector<std::string>& args, CliIo& io, const CliOpti
     if (!eff.in) eff.in = &empty_in;
     if (!eff.out) eff.out = &sink_out;
     if (!eff.err) eff.err = &sink_err;
+
+    if (!lookup_env(opts, "NEXUS_SESSION").empty() || !lookup_env(opts, "NEXUS_AI").empty()) {
+        *eff.err << "nexus-vault: refused inside a walled AI session (NEXUS_SESSION/NEXUS_AI set)\n";
+        return 1;
+    }
 
     if (args.empty()) {
         write_usage(*eff.err);

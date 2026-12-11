@@ -116,10 +116,10 @@ int main() {
     const std::string key_rec = (work / "recovery.nxkey").string();
     const std::string key_agepq = (work / "seat-agepq.nxkey").string();
 
-    CliOptions opt_a{make_seed(1)};
-    CliOptions opt_b{make_seed(2)};
-    CliOptions opt_rec{make_seed(3)};
-    CliOptions opt_agepq{make_seed(4)};
+    CliOptions opt_a{make_seed(1), {}};
+    CliOptions opt_b{make_seed(2), {}};
+    CliOptions opt_rec{make_seed(3), {}};
+    CliOptions opt_agepq{make_seed(4), {}};
 
     const auto kg_a = run_cli({"keygen", "-o", key_a}, {}, opt_a);
     CHECK(kg_a.rc == 0);
@@ -391,14 +391,74 @@ int main() {
             "line2=with:colons==\n"
             "-----END OPENSSH PRIVATE KEY-----\n";
         const std::string pem_in = (work / "input.pem").string();
+        const std::string extra_in = (work / "extra.val").string();
         const std::string pem_nv2 = (work / "pem-vault.nv2").string();
         CHECK_OK(fs::durable_replace(pem_in, pem_body.data(), pem_body.size()));
+        const std::string extra_val = "alpha=beta:gamma";
+        CHECK_OK(fs::durable_replace(extra_in, extra_val.data(), extra_val.size()));
 
         const auto sl_pem = run_cli(
             {"seal", "--seat", "pem-seat", "--recipient", pub_p, "--name", "SSH_KEY", "--value-file", pem_in,
-             "--set", "EXTRA_KV=alpha=beta:gamma", "--out", pem_nv2});
+             "--name", "EXTRA_KV", "--value-file", extra_in, "--out", pem_nv2});
         CHECK(sl_pem.rc == 0);
         CHECK(sl_pem.out == "SEAL OK seat=pem-seat entries=2 recipients=1\n");
+
+        // --set NAME=VALUE is removed (secrets on argv leak via ps/shell history).
+        const auto no_set = run_cli(
+            {"seal", "--seat", "pem-seat", "--recipient", pub_p, "--set", "EXTRA_KV=secret", "--out", pem_nv2});
+        CHECK(no_set.rc == 2);
+        CHECK(no_set.err.find("--value-file") != std::string::npos);
+
+        // Legacy KV input containing a multi-line PEM marker must be refused cleanly pointing to --name/--value-file.
+        const auto pem_kv = run_cli(
+            {"seal", "--seat", "pem-seat", "--recipient", pub_p, "--out", (work / "pem-kv.nv2").string()},
+            "SSH_KEY=" + pem_body);
+        CHECK(pem_kv.rc == 1);
+        CHECK(pem_kv.err.find("--value-file") != std::string::npos);
+
+        // Standalone rekey must refuse live vault seat paths (inside seats/ OR sibling .lock).
+        fs_std::create_directories(work / "seats", ec);
+        const std::string live_seat = (work / "seats" / "pem-seat.nv2").string();
+        fs_std::copy_file(pem_nv2, live_seat, fs_std::copy_options::overwrite_existing, ec);
+        const auto rk_seats = run_cli(
+            {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", live_seat, "--recipient", pub_p});
+        CHECK(rk_seats.rc == 1);
+        CHECK(rk_seats.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
+              std::string::npos);
+
+        const std::string locked_nv2 = (work / "locked-seat.nv2").string();
+        const std::string locked_lock = (work / "locked-seat.lock").string();
+        fs_std::copy_file(pem_nv2, locked_nv2, fs_std::copy_options::overwrite_existing, ec);
+        CHECK_OK(fs::durable_replace(locked_lock, "1", 1));
+        const auto rk_lock = run_cli(
+            {"rekey", "--seat", "pem-seat", "--key", pem_key, "--in", locked_nv2, "--recipient", pub_p});
+        CHECK(rk_lock.rc == 1);
+        CHECK(rk_lock.err.find("refusing standalone rekey on live vault seat; use VaultStore::rekey_seat") !=
+              std::string::npos);
+
+        // Walled AI session origin guard: NEXUS_SESSION or NEXUS_AI must refuse execution.
+        {
+            CliOptions walled_sess;
+            walled_sess.getenv_fn = [](const char* k) -> std::string {
+                return std::string(k) == "NEXUS_SESSION" ? "sess-123" : std::string();
+            };
+            std::istringstream in;
+            std::ostringstream out, err;
+            CliIo io{&in, &out, &err};
+            CHECK(run_vault_cli({"help"}, io, walled_sess) == 1);
+            CHECK(err.str().find("walled AI session") != std::string::npos);
+        }
+        {
+            CliOptions walled_ai;
+            walled_ai.getenv_fn = [](const char* k) -> std::string {
+                return std::string(k) == "NEXUS_AI" ? "emma" : std::string();
+            };
+            std::istringstream in;
+            std::ostringstream out, err;
+            CliIo io{&in, &out, &err};
+            CHECK(run_vault_cli({"keygen"}, io, walled_ai) == 1);
+            CHECK(err.str().find("walled AI session") != std::string::npos);
+        }
 
         const auto un_pem = run_cli(
             {"unseal", "--seat", "pem-seat", "--key", pem_key, "--in", pem_nv2, "--only", "SSH_KEY", "--format", "raw"});
