@@ -125,3 +125,19 @@ void test('output with no line end streams in pieces, never held whole', async (
     assert.ok(streamed.length >= 2 && streamed.every(s => s.length <= kNovaKeep), `${streamed.length} pieces`);
     assert.equal(streamed.join('').length, 64 * 16384);
 });
+
+void test('runNovaOn does not kill process group 0 without a pid, keeps stdout/stderr lines separate, and decodes split UTF-8', async () => {
+    const {child, start} = fakeChild();
+    (child as {pid: number | undefined}).pid = undefined;
+    const streamed: string[] = [];
+    const run = runNovaOn(start, 10)(['/bin/nexus-nova'], '{}', (text) => { streamed.push(text); return Promise.resolve(); });
+    await new Promise(resolve => { setTimeout(resolve, 25); });
+    const rocket = Buffer.from('🚀');
+    child.stdout.emit('data', Buffer.concat([Buffer.from('out-'), rocket.subarray(0, 2)]));
+    child.stderr.emit('data', Buffer.from('err-warn\n'));
+    child.stdout.emit('data', Buffer.concat([rocket.subarray(2), Buffer.from('!\n')]));
+    child.emit('close', 0, null);
+    const result = await run;
+    assert.equal(result.code, 0);
+    assert.deepEqual(streamed, ['err-warn', 'out-🚀!']);
+});

@@ -104,3 +104,12 @@ void test('the sandbox\'s system reads are the model\'s allow-list, entry for en
         assert.ok(!['/', '/System', '/Library', '/Users', '/Volumes', '/Applications', '/System/Volumes/Data'].includes(r), r);
     }
 });
+
+void test('escaped quotes inside double quotes do not hide trailing root commands', () => {
+    const escapedQuote = String.raw`echo "hello \" world" && find /`;
+    const escapedBackslash = String.raw`echo "a\\" && ls /`;
+    assert.deepEqual(simpleCommands(escapedQuote).map((s) => s.words),
+        [['echo', 'hello " world'], ['find', '/']]);
+    assert.notEqual(rootRefusal(escapedQuote, kAI, kAI, kHome, noDisk), undefined);
+    assert.notEqual(rootRefusal(escapedBackslash, kAI, kAI, kHome, noDisk), undefined);
+});

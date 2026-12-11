@@ -227,8 +227,15 @@ export function httpRequest(buf: Buffer):
         return buf.length > kMaxHead ? { tooLong: true } : { need: true };
     }
     const head = buf.subarray(0, end).toString('latin1').split('\r\n');
+    if (head.some((line) => line.includes('\n') || line.includes('\r'))) {
+        return { refuse: 'malformed HTTP header' };
+    }
     const rest = buf.subarray(end + 4);
-    const [method = '', target = '', version = 'HTTP/1.1'] = (head[0] ?? '').split(' ');
+    const parts = (head[0] ?? '').split(' ');
+    if (parts.length < 2 || parts.length > 3 || parts[0] === '') {
+        return { refuse: `not a proxy request: ${head[0] ?? ''}` };
+    }
+    const [method = '', target = '', version = 'HTTP/1.1'] = parts;
     if (method === 'CONNECT') {
         const m = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(target);
         if (m?.[1] === undefined || m[2] === undefined) {
@@ -307,7 +314,27 @@ export class Egress {
         client.on('error', () => { client.destroy(); });
         const cancel = this.after(this.handshakeMs, () => { client.destroy(); });
         let closed = false;
-        client.on('close', () => { closed = true; cancel(); });
+        const onClosed = new Set<() => void>();
+        const watchClose = (fn: () => void): () => void => {
+            onClosed.add(fn);
+            return () => { onClosed.delete(fn); };
+        };
+        let buf = Buffer.alloc(0);
+        let waiting: (() => void) | undefined;
+        let ended = false;
+        const wake = (): void => {
+            const w = waiting;
+            waiting = undefined;
+            w?.();
+        };
+        client.on('close', () => {
+            closed = true;
+            ended = true;
+            cancel();
+            wake();
+            for (const fn of [...onClosed]) fn();
+            onClosed.clear();
+        });
         // The client went away while its connection was being opened: the connection is closed too, never left open.
         const keep = (s: Socket): boolean => {
             if (closed) {
@@ -315,29 +342,22 @@ export class Egress {
             }
             return !closed;
         };
-        let buf = Buffer.alloc(0);
-        let waiting: (() => void) | undefined;
-        let ended = false;
         const onData = (d: Buffer): void => {
             buf = Buffer.concat([buf, d]);
-            const w = waiting;
-            waiting = undefined;
-            w?.();
+            wake();
         };
         client.on('data', onData);
         client.on('end', () => {
             ended = true;
-            const w = waiting;
-            waiting = undefined;
-            w?.();
+            wake();
         });
-        // The bytes so far, after the next arrive; false when the client ended first.
+        // The bytes so far, after the next arrive; false when the client ended or closed first.
         const more = (): Promise<boolean> => new Promise<boolean>((done) => {
-            if (ended) {
+            if (ended || closed) {
                 done(false);
                 return;
             }
-            waiting = () => { done(!ended || buf.length > 0); };
+            waiting = () => { done(!closed && (!ended || buf.length > 0)); };
         });
         const take = (n: number): Buffer => {
             const out = buf.subarray(0, n);
@@ -353,6 +373,8 @@ export class Egress {
             buf = Buffer.alloc(0);
             return rest;
         };
+        const openFor = (host: string, port: number): Promise<Socket | string> =>
+            this.open(host, port, watchClose, () => closed);
         void (async () => {
             while (buf.length === 0) {
                 if (!await more()) {
@@ -361,33 +383,100 @@ export class Egress {
                 }
             }
             if (buf[0] === 5) {
-                await this.socks(client, more, take, handOver, () => buf, keep);
+                await this.socks(client, more, take, handOver, () => buf, keep, openFor, () => closed);
             } else {
-                await this.http(client, more, handOver, () => buf, keep);
+                await this.http(client, more, handOver, () => buf, keep, openFor, () => closed);
             }
         })();
     }
 
-    private async open(host: string, port: number): Promise<Socket | string> {
+    private async open(host: string, port: number, watchClose: (fn: () => void) => () => void,
+        isClosed: () => boolean): Promise<Socket | string> {
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
             return `bad port ${String(port)}`;
         }
-        const d = await decide(host, this.resolve, this.own);
-        if ('refused' in d) {
-            return d.refused;
-        }
-        return await new Promise<Socket | string>((done) => {
-            const s = this.connect(d.address, port);
-            s.once('connect', () => {
-                if (reachedThisMachine(s.localAddress, s.remoteAddress)) {
-                    s.destroy();
-                    done(`${host} is this machine: the AI's commands may reach other machines, never this one`);
+        let timedOut = false;
+        let socket: Socket | undefined;
+        let abortPending: (() => void) | undefined;
+        const aborted = (): string | undefined =>
+            (timedOut ? `${host}:${String(port)}: timed out` : isClosed() ? 'client closed' : undefined);
+        const stopTimer = this.after(this.handshakeMs, () => {
+            timedOut = true;
+            socket?.destroy();
+            abortPending?.();
+        });
+        try {
+            const d = await new Promise<Awaited<ReturnType<typeof decide>> | undefined>((done) => {
+                let resolved = false;
+                const finish = (v: Awaited<ReturnType<typeof decide>> | undefined): void => {
+                    if (resolved) return;
+                    resolved = true;
+                    unwatch();
+                    abortPending = undefined;
+                    done(v);
+                };
+                const unwatch = watchClose(() => { finish(undefined); });
+                abortPending = () => { finish(undefined); };
+                if (aborted() !== undefined) {
+                    finish(undefined);
                     return;
                 }
-                done(s);
+                void decide(host, this.resolve, this.own).then(
+                    (res) => { finish(res); },
+                    () => { finish({ refused: `${host} does not resolve` }); },
+                );
             });
-            s.once('error', (e) => { done(`${host}:${String(port)}: ${e.message}`); });
-        });
+            const why = aborted();
+            if (why !== undefined) return why;
+            if (d === undefined) return 'client closed';
+            if ('refused' in d) {
+                return d.refused;
+            }
+            return await new Promise<Socket | string>((done) => {
+                let settled = false;
+                const s = this.connect(d.address, port);
+                socket = s;
+                const settle = (value: Socket | string): void => {
+                    if (settled) return;
+                    settled = true;
+                    unwatch();
+                    abortPending = undefined;
+                    done(value);
+                };
+                abortPending = () => {
+                    s.destroy();
+                    settle(`${host}:${String(port)}: timed out`);
+                };
+                const unwatch = watchClose(() => {
+                    s.destroy();
+                    settle('client closed');
+                });
+                const whyNow = aborted();
+                if (whyNow !== undefined) {
+                    s.destroy();
+                    settle(whyNow);
+                    return;
+                }
+                s.once('connect', () => {
+                    const whyConnect = aborted();
+                    if (whyConnect !== undefined) {
+                        s.destroy();
+                        settle(whyConnect);
+                        return;
+                    }
+                    if (reachedThisMachine(s.localAddress, s.remoteAddress)) {
+                        s.destroy();
+                        settle(`${host} is this machine: the AI's commands may reach other machines, never this one`);
+                        return;
+                    }
+                    settle(s);
+                });
+                s.once('error', (e) => { settle(`${host}:${String(port)}: ${e.message}`); });
+                s.once('close', () => { settle(`${host}:${String(port)}: closed`); });
+            });
+        } finally {
+            stopTimer();
+        }
     }
 
     private static join(a: Client, b: Socket, rest: Buffer): void {
@@ -405,7 +494,8 @@ export class Egress {
 
     // SOCKS5 (RFC 1928): no authentication, CONNECT only.
     private async socks(client: Client, more: () => Promise<boolean>, take: (n: number) => Buffer, handOver: () => Buffer,
-        now: () => Buffer, keep: (s: Socket) => boolean): Promise<void> {
+        now: () => Buffer, keep: (s: Socket) => boolean,
+        openFor: (host: string, port: number) => Promise<Socket | string>, isClosed: () => boolean): Promise<void> {
         for (let g = socksGreeting(now()); 'need' in g; g = socksGreeting(now())) {
             if (!await more()) {
                 client.destroy();
@@ -423,14 +513,16 @@ export class Egress {
             }
             r = socksRequest(now());
         }
-        const reply = (code: number): void => { client.end(Buffer.from([5, code, 0, 1, 0, 0, 0, 0, 0, 0])); };
+        const reply = (code: number): void => {
+            if (!isClosed()) client.end(Buffer.from([5, code, 0, 1, 0, 0, 0, 0, 0, 0]));
+        };
         if ('reply' in r) {
             reply(r.reply);
             return;
         }
         take(now().length - r.rest.length);
         const rest = handOver();
-        const target = await this.open(r.host, r.port);
+        const target = await openFor(r.host, r.port);
         if (typeof target === 'string') {
             reply(kNotAllowed.test(target) ? 2 : 5);    // not allowed by the ruleset; refused
             return;
@@ -444,7 +536,8 @@ export class Egress {
 
     // HTTP: CONNECT host:port, or one request with an absolute http URL.
     private async http(client: Client, more: () => Promise<boolean>, handOver: () => Buffer, now: () => Buffer,
-        keep: (s: Socket) => boolean): Promise<void> {
+        keep: (s: Socket) => boolean,
+        openFor: (host: string, port: number) => Promise<Socket | string>, isClosed: () => boolean): Promise<void> {
         let r = httpRequest(now());
         while ('need' in r) {
             if (!await more()) {
@@ -454,6 +547,7 @@ export class Egress {
             r = httpRequest(now());
         }
         const refuse = (why: string): void => {
+            if (isClosed()) return;
             const body = `nexus: ${why}\n`;
             client.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: ${String(Buffer.byteLength(body))}\r\nconnection: close\r\n\r\n${body}`);
         };
@@ -467,7 +561,7 @@ export class Egress {
         }
         handOver();
         const to = 'connect' in r ? r.connect : r.forward;
-        const s = await this.open(to.host, to.port);
+        const s = await openFor(to.host, to.port);
         if (typeof s === 'string') {
             refuse(s);
             return;

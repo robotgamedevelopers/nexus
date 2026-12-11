@@ -5,6 +5,7 @@
 // copied into dist/src by the build).
 
 import {spawn} from 'node:child_process';
+import {StringDecoder} from 'node:string_decoder';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
@@ -39,18 +40,35 @@ interface Result {[key: string]: unknown; isError: boolean; content: {type: 'tex
 /** Runs one call: the request on its stdin, the result read from its stdout. A seam for the unit tests. */
 export type BrokerRun = (body: string) => Promise<{code: number | string; stdout: string; stderr: string}>;
 
-export const runBroker: BrokerRun = body => new Promise(done => {
-    const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.broker_tools', 'mcp-call'],
+export const runBrokerOn = (start: typeof spawn = spawn, timeoutMs = kBrokerTimeoutMs): BrokerRun => body => new Promise(done => {
+    const child = start(kBrokerPython, ['-I', '-m', 'nexus_rpc.broker_tools', 'mcp-call'],
         {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
-    let stdout = '', stderr = '';
-    child.stdout.on('data', (c: Buffer) => { if (stdout.length < kResultLimit) stdout += c.toString('utf8'); });
-    child.stderr.on('data', (c: Buffer) => { if (stderr.length < 65536) stderr += c.toString('utf8'); });
-    const timer = setTimeout(() => { try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* gone */ } }, kBrokerTimeoutMs);
-    child.on('error', e => { clearTimeout(timer); done({code: 'error', stdout: '', stderr: e.message}); });
-    child.on('close', (code, signal) => { clearTimeout(timer); done({code: code ?? signal ?? 'error', stdout, stderr}); });
+    let stdout = '', stderr = '', settled = false;
+    const outDec = new StringDecoder('utf8'), errDec = new StringDecoder('utf8');
+    child.stdout.on('data', (c: Buffer) => { if (stdout.length < kResultLimit) stdout += outDec.write(c); });
+    child.stderr.on('data', (c: Buffer) => { if (stderr.length < 65536) stderr += errDec.write(c); });
+    const timer = setTimeout(() => {
+        if (child.pid !== undefined && child.pid > 0) {
+            try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+        }
+    }, timeoutMs);
+    const finish = (result: {code: number | string; stdout: string; stderr: string}) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        done(result);
+    };
+    child.on('error', e => { finish({code: 'error', stdout: '', stderr: e.message}); });
+    child.on('close', (code, signal) => {
+        stdout += outDec.end();
+        stderr += errDec.end();
+        finish({code: code ?? signal ?? 'error', stdout, stderr});
+    });
     child.stdin.on('error', () => { /* the exit reports it */ });
     child.stdin.end(body);
 });
+
+export const runBroker: BrokerRun = runBrokerOn();
 
 /** One call of `name`: the broker's result, its log line to `log` (the server's log), or an error that says why. */
 export async function callBroker(context: BrokerContext | undefined, name: string, args: unknown,

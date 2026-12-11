@@ -172,7 +172,13 @@ export function promptImages(prompt: string, cwd: string, files: ImageFiles = kN
         for (const name of names) {
             if (name.startsWith('.') || name.includes('/')) continue;
             const relative = `incoming/${hex}/${name}`;
-            const at = starts.find((s) => prompt.startsWith(relative, s));
+            const at = starts.find((s) => {
+                if (!prompt.startsWith(relative, s)) return false;
+                const next = prompt[s + relative.length];
+                if (next === undefined) return true;
+                if (next === '.') return !/[A-Za-z0-9_.-]/.test(prompt[s + relative.length + 1] ?? '');
+                return !/[A-Za-z0-9_/-]/.test(next);
+            });
             if (at !== undefined) named.push({ at, relative, parts: ['incoming', hex, name] });
         }
     }

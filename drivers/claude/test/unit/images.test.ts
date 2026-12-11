@@ -189,3 +189,19 @@ void test('a prompt with no pasted image is pushed as its text alone', async () 
     await settle();
     assert.deepEqual(host.harness.contents, ['incoming/ is a folder name, and so is this']);
 });
+
+void test('a prompt naming a longer sibling filename does not attach an un-named prefix file', () => {
+    const files = memory({
+        ...base,
+        [`/work/incoming/${kHex}/pasted-image.png.bak`]: { bytes: pngOf(2, 2) },
+        [`/work/incoming/${kHex}/shot`]: { bytes: kPng },
+        [`/work/incoming/${kHex}/shot2`]: { bytes: pngOf(3, 3) },
+    });
+    const images = promptImages(`Check incoming/${kHex}/pasted-image.png.bak and incoming/${kHex}/shot2`, '/work', files);
+    assert.deepEqual(images.attached, [
+        `incoming/${kHex}/pasted-image.png.bak`,
+        `incoming/${kHex}/shot2`,
+    ]);
+    const sentence = promptImages(`See incoming/${kHex}/pasted-image.png.`, '/work', files);
+    assert.deepEqual(sentence.attached, [`incoming/${kHex}/pasted-image.png`]);
+});
