@@ -1,5 +1,6 @@
 #include "service_validator.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -31,10 +32,51 @@ bool contains_placed_build_segment(const std::string& text) {
            text.find("nexus_app_host") != std::string::npos;
 }
 
+bool normalize_home_dir(const std::string& expected_home_dir, std::string& out_home) {
+    if (expected_home_dir.empty() || expected_home_dir[0] != '/') {
+        return false;
+    }
+    for (char ch : expected_home_dir) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7fu) {
+            return false;
+        }
+    }
+    out_home = expected_home_dir;
+    while (out_home.size() > 1 && out_home.back() == '/') {
+        out_home.pop_back();
+    }
+    return out_home.size() > 1;
+}
+
+bool has_disallowed_control_chars(const std::string& content) {
+    for (char ch : content) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c == 0u || c == 0x7fu) {
+            return true;
+        }
+        if (c < 0x20u && c != '\t' && c != '\n' && c != '\r') {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t count_occurrences(const std::string& haystack, const std::string& needle) {
+    if (needle.empty()) return 0;
+    std::size_t count = 0;
+    std::size_t pos = 0;
+    while ((pos = haystack.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    return count;
+}
+
 #if defined(__APPLE__)
 Status run_plutil_lint(const std::string& plist_path) {
     const pid_t pid = ::fork();
-    if (pid < 0) return Status{Code::os, 0, "fork failed for plutil"};
+    if (pid < 0) return Status{Code::os, errno, "fork failed for plutil"};
     if (pid == 0) {
         const char* argv[] = {"/usr/bin/plutil", "-lint", "-s", plist_path.c_str(), nullptr};
         ::execv("/usr/bin/plutil", const_cast<char* const*>(argv));
@@ -42,6 +84,9 @@ Status run_plutil_lint(const std::string& plist_path) {
     }
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return Status{Code::os, errno, "waitpid failed for plutil"};
+        }
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         return Status{};
@@ -56,11 +101,13 @@ Status validate_service_definition(
     Service kind,
     const std::string& content,
     const std::string& expected_home_dir) {
-    if (expected_home_dir.empty() || expected_home_dir[0] != '/') {
-        return refuse("service validator: expected_home_dir must be an absolute path");
+    std::string home;
+    if (!normalize_home_dir(expected_home_dir, home)) {
+        return refuse("service validator: expected_home_dir must be a valid absolute home path");
     }
-    std::string home = expected_home_dir;
-    while (home.size() > 1 && home.back() == '/') home.pop_back();
+    if (has_disallowed_control_chars(content)) {
+        return refuse("service validator: service unit contains disallowed control or NUL characters");
+    }
 
     const std::string expected_root = home + "/.nexus/core";
     const std::string expected_boot = expected_root + "/boot";
@@ -77,6 +124,11 @@ Status validate_service_definition(
                 "</string>\n\t</array>";
             if (content.find("<plist version=\"1.0\">") == std::string::npos) {
                 return refuse("launchd validator: missing plist header");
+            }
+            if (content.find("<key>Program</key>") != std::string::npos ||
+                count_occurrences(content, "<key>ProgramArguments</key>") != 1 ||
+                count_occurrences(content, "<key>Label</key>") != 1) {
+                return refuse("launchd validator: duplicate or conflicting Program/Label keys");
             }
             if (content.find("<string>" + std::string(core::boot::launchd_label) + "</string>") == std::string::npos) {
                 return refuse("launchd validator: missing or mismatched Label");
@@ -99,6 +151,10 @@ Status validate_service_definition(
                 content.find("[Install]\n") == std::string::npos) {
                 return refuse("systemd validator: missing [Unit], [Service], or [Install] section");
             }
+            if (count_occurrences(content, "[Service]\n") != 1 ||
+                count_occurrences(content, "ExecStart=") != 1) {
+                return refuse("systemd validator: duplicate [Service] section or ExecStart= line");
+            }
             if (content.find(want_exec) == std::string::npos) {
                 return refuse("systemd validator: ExecStart must point strictly at " + expected_boot +
                               " boot " + expected_root);
@@ -120,8 +176,14 @@ Status generate_and_validate_service(
     const std::string& home_dir,
     const std::string& output_file_path,
     std::string& out_content) {
-    std::string home = home_dir;
-    while (home.size() > 1 && home.back() == '/') home.pop_back();
+    out_content.clear();
+    if (core_binary_path.empty() || output_file_path.empty()) {
+        return refuse("service generator: core_binary_path and output_file_path must not be empty");
+    }
+    std::string home;
+    if (!normalize_home_dir(home_dir, home)) {
+        return refuse("service generator: home_dir must be a valid absolute home path");
+    }
     const std::string root_path = home + "/.nexus/core";
     const std::string boot_path = root_path + "/boot";
 

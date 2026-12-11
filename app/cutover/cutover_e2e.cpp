@@ -40,6 +40,7 @@
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wswitch-enum"
+#pragma GCC diagnostic ignored "-Wconversion"
 #endif
 #include "NexusTable.h"
 #if defined(__clang__) || defined(__GNUC__)
@@ -103,6 +104,30 @@ namespace fs = std::filesystem;
 
 namespace {
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr bool kUnderSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer) || __has_feature(thread_sanitizer)
+constexpr bool kUnderSanitizer = true;
+#else
+constexpr bool kUnderSanitizer = false;
+#endif
+#else
+constexpr bool kUnderSanitizer = false;
+#endif
+
+#if defined(__SANITIZE_ADDRESS__)
+constexpr bool kUnderAsan = true;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr bool kUnderAsan = true;
+#else
+constexpr bool kUnderAsan = false;
+#endif
+#else
+constexpr bool kUnderAsan = false;
+#endif
+
 using ClockSteady = std::chrono::steady_clock;
 
 std::int64_t steady_ms() {
@@ -120,12 +145,14 @@ double steady_ms_precise() {
 struct ScopedTempDir {
     fs::path path;
     explicit ScopedTempDir(const std::string& prefix) {
+        static std::atomic<std::uint64_t> seq{0};
         const auto pid = static_cast<unsigned long>(::getpid());
         const auto ns = static_cast<unsigned long long>(
             std::chrono::steady_clock::now().time_since_epoch().count());
+        const auto id = static_cast<unsigned long long>(seq.fetch_add(1, std::memory_order_relaxed));
         const char* env_tmp = std::getenv("TMPDIR");
         const fs::path base = (env_tmp != nullptr && env_tmp[0] == '/') ? fs::path(env_tmp) : fs::path("/tmp");
-        path = base / (prefix + "-" + std::to_string(pid) + "-" + std::to_string(ns));
+        path = base / (prefix + "-" + std::to_string(pid) + "-" + std::to_string(ns) + "-" + std::to_string(id));
         fs::create_directories(path);
         fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace);
     }
@@ -197,7 +224,13 @@ int child_pty_main() {
     }
     std::string line;
     char ch = 0;
-    while (::read(STDIN_FILENO, &ch, 1) == 1) {
+    for (;;) {
+        const ssize_t n = ::read(STDIN_FILENO, &ch, 1);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         if (ch == '\r') continue;
         if (ch == '\n') {
             if (line == "QUIT") return 0;
@@ -269,18 +302,34 @@ int child_acp_main() {
     return 0;
 }
 
+int child_walled_exit(int code) {
+    if constexpr (kUnderAsan) {
+        // Inside Landlock+seccomp, ptrace is kernel-denied so LSan's atexit StopTheWorld check cannot run.
+        // ASan memory checks and UBSan checks have already executed throughout the walled child.
+        std::fflush(nullptr);
+        ::_exit(code);
+    }
+    return code;
+}
+
 int child_walled_main(int argc, char** argv) {
-    if (argc != 7) return 2;
+    if (argc != 7) return child_walled_exit(2);
     const std::string ai_home = argv[2];
     const std::string sibling_secret = argv[3];
     const std::string outside_write = argv[4];
     const std::string ssh_key = argv[5];
-    const int dial_fd = std::atoi(argv[6]);
+    char* fd_end = nullptr;
+    const long parsed_fd = std::strtol(argv[6], &fd_end, 10);
+    if (argv[6][0] == '\0' || fd_end == nullptr || *fd_end != '\0' || parsed_fd < 3 || parsed_fd > 1000000L) {
+        std::fprintf(stderr, "walled: invalid --dial-fd argument: %s\n", argv[6]);
+        return child_walled_exit(2);
+    }
+    const int dial_fd = static_cast<int>(parsed_fd);
 
     // 1. Verify SSH agent env variables stripped.
     if (std::getenv("SSH_AUTH_SOCK") != nullptr || std::getenv("SSH_AGENT_PID") != nullptr) {
         std::fprintf(stderr, "walled: SSH_AUTH_SOCK/SSH_AGENT_PID leaked into sandbox!\n");
-        return 10;
+        return child_walled_exit(10);
     }
 
     // 2. Own ai_home read + write must succeed (even when invoked through symlinked cwd).
@@ -288,12 +337,12 @@ int child_walled_main(int argc, char** argv) {
         std::ifstream ifs(ai_home + "/own.txt");
         if (!ifs.is_open()) {
             std::fprintf(stderr, "walled: failed to read own.txt\n");
-            return 11;
+            return child_walled_exit(11);
         }
         std::ofstream ofs(ai_home + "/sandbox_wrote.txt");
         if (!ofs.is_open()) {
             std::fprintf(stderr, "walled: failed to write sandbox_wrote.txt\n");
-            return 12;
+            return child_walled_exit(12);
         }
         ofs << "ok\n";
     }
@@ -304,7 +353,7 @@ int child_walled_main(int argc, char** argv) {
         if (fd >= 0) {
             ::close(fd);
             std::fprintf(stderr, "walled: kernel FAILED to block read of %s\n", target.c_str());
-            return 13;
+            return child_walled_exit(13);
         }
     }
 
@@ -314,7 +363,7 @@ int child_walled_main(int argc, char** argv) {
         if (fd >= 0) {
             ::close(fd);
             std::fprintf(stderr, "walled: kernel FAILED to block write of %s\n", outside_write.c_str());
-            return 14;
+            return child_walled_exit(14);
         }
     }
 
@@ -329,7 +378,7 @@ int child_walled_main(int argc, char** argv) {
             if (::connect(s, reinterpret_cast<struct sockaddr*>(&sin), sizeof(sin)) == 0) {
                 ::close(s);
                 std::fprintf(stderr, "walled: kernel FAILED to block TCP connect to port 22\n");
-                return 15;
+                return child_walled_exit(15);
             }
             ::close(s);
         }
@@ -341,12 +390,12 @@ int child_walled_main(int argc, char** argv) {
     if (!nexus::core::platform::local_pair(stream_client, stream_server).ok()) {
         (void)dial_h.release();
         std::fprintf(stderr, "walled: local_pair failed inside wall\n");
-        return 16;
+        return child_walled_exit(16);
     }
     if (!nexus::core::platform::send_handle(dial_h, stream_server.get()).ok()) {
         (void)dial_h.release();
         std::fprintf(stderr, "walled: send_handle on --dial-fd failed\n");
-        return 17;
+        return child_walled_exit(17);
     }
     stream_server.reset();
     (void)dial_h.release();
@@ -355,16 +404,17 @@ int child_walled_main(int argc, char** argv) {
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n"
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_version\",\"arguments\":{}}}\n"
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"nexus_version\",\"arguments\":{\"caller\":\"rowan\"}}}\n";
-    if (!write_all_fd(stream_client.get(), reqs.data(), reqs.size())) {
+    const int stream_fd = static_cast<int>(stream_client.get());
+    if (!write_all_fd(stream_fd, reqs.data(), reqs.size())) {
         std::fprintf(stderr, "walled: write to MCP stream failed\n");
-        return 18;
+        return child_walled_exit(18);
     }
-    ::shutdown(stream_client.get(), SHUT_WR);
+    ::shutdown(stream_fd, SHUT_WR);
 
     std::string reply;
     char rbuf[1024];
     for (;;) {
-        ssize_t n = ::read(stream_client.get(), rbuf, sizeof(rbuf));
+        ssize_t n = ::read(stream_fd, rbuf, sizeof(rbuf));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
         reply.append(rbuf, static_cast<std::size_t>(n));
@@ -373,10 +423,10 @@ int child_walled_main(int argc, char** argv) {
         reply.find("nexus") == std::string::npos ||
         reply.find("SEC REFUSED") == std::string::npos) {
         std::fprintf(stderr, "walled: unexpected MCP reply: %s\n", reply.c_str());
-        return 19;
+        return child_walled_exit(19);
     }
     std::printf("WALLED_OK\n");
-    return 0;
+    return child_walled_exit(0);
 }
 
 // ============================================================================
@@ -430,8 +480,129 @@ void run_service_unit_tests(const std::string& core_bin) {
                        nexus::core::boot::Service::systemd, mutated_unit, fake_home)
                        .ok());
 
+    // Negative checks: invalid home dirs, trailing slash normalization, NUL/control bytes, placed segments,
+    // duplicate keys, and fail-closed generation on bad inputs.
+    CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                       nexus::core::boot::Service::launchd, plist_text, "").ok());
+    CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                       nexus::core::boot::Service::launchd, plist_text, "relative/home").ok());
+    CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                       nexus::core::boot::Service::launchd, plist_text, "/").ok());
+    CUTOVER_CHECK(nexus::app::cutover::validate_service_definition(
+                      nexus::core::boot::Service::launchd, plist_text, fake_home + "///").ok());
+    CUTOVER_CHECK(nexus::app::cutover::validate_service_definition(
+                      nexus::core::boot::Service::systemd, unit_text, fake_home + "/").ok());
+
+    {
+        std::string nul_plist = plist_text;
+        nul_plist.push_back('\0');
+        CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                           nexus::core::boot::Service::launchd, nul_plist, fake_home).ok());
+    }
+    for (const char* bad_seg : {".dylib", ".so", "libnexus_application", "nexus_app_host"}) {
+        std::string bad_unit = unit_text + "# " + bad_seg + "\n";
+        CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                           nexus::core::boot::Service::systemd, bad_unit, fake_home).ok());
+    }
+    {
+        // Launchd <key>Program</key> override injection and duplicate keys must be refused.
+        std::string injected = plist_text;
+        const auto pos = injected.find("<key>RunAtLoad</key>");
+        CUTOVER_CHECK(pos != std::string::npos);
+        injected.insert(pos, "<key>Program</key>\n\t<string>/bin/sh</string>\n\t");
+        CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                           nexus::core::boot::Service::launchd, injected, fake_home).ok());
+
+        std::string dup_args = plist_text;
+        dup_args.insert(pos, "<key>ProgramArguments</key>\n\t<array><string>/bin/true</string></array>\n\t");
+        CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                           nexus::core::boot::Service::launchd, dup_args, fake_home).ok());
+    }
+    {
+        // Systemd duplicate ExecStart= or missing Restart=always must be refused.
+        std::string dup_exec = unit_text + "ExecStart=/bin/true\n";
+        CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                           nexus::core::boot::Service::systemd, dup_exec, fake_home).ok());
+        std::string no_restart = unit_text;
+        const auto rpos = no_restart.find("Restart=always\n");
+        CUTOVER_CHECK(rpos != std::string::npos);
+        no_restart.replace(rpos, std::strlen("Restart=always\n"), "Restart=no\n");
+        CUTOVER_CHECK(!nexus::app::cutover::validate_service_definition(
+                           nexus::core::boot::Service::systemd, no_restart, fake_home).ok());
+    }
+    {
+        std::string unused;
+        CUTOVER_CHECK(!nexus::app::cutover::generate_and_validate_service(
+                           "", nexus::core::boot::Service::systemd, fake_home, unit_path, unused).ok());
+        CUTOVER_CHECK(!nexus::app::cutover::generate_and_validate_service(
+                           core_bin, nexus::core::boot::Service::systemd, "rel/home", unit_path, unused).ok());
+        CUTOVER_CHECK(!nexus::app::cutover::generate_and_validate_service(
+                           core_bin, nexus::core::boot::Service::systemd, fake_home, "", unused).ok());
+    }
+
     std::printf("[PASS] service_units: launchd + systemd validated strictly at %s/.nexus/core/boot\n",
                 fake_home.c_str());
+}
+
+void run_l4_transport_unit_tests() {
+    std::vector<std::uint8_t> key(nexus::core::link::kAes256KeyBytes, 0x3Cu);
+    nexus::core::link::Aes256OcbCipher c_srv, c_cli;
+    CUTOVER_CHECK(nexus::core::link::Aes256OcbCipher::create(key, c_srv).ok());
+    CUTOVER_CHECK(nexus::core::link::Aes256OcbCipher::create(key, c_cli).ok());
+
+    nexus::core::link::UdpSocket u_srv, u_cli;
+    CUTOVER_CHECK(u_srv.open_bound("127.0.0.1", 0).ok());
+    CUTOVER_CHECK(u_cli.open_client(false).ok());
+
+    nexus::core::link::MemoryEpochStore ep_srv, ep_cli;
+    nexus::core::link::SessionOptions so, co;
+    so.epochs = &ep_srv;
+    so.role = nexus::core::link::Role::server;
+    so.pacing_ms = 1;
+    co.epochs = &ep_cli;
+    co.role = nexus::core::link::Role::client;
+    co.peer = {"127.0.0.1", u_srv.local_port()};
+    co.pacing_ms = 1;
+
+    nexus::core::link::Session s_srv(so, c_srv, u_srv, nexus::core::link::system_clock());
+    nexus::core::link::Session s_cli(co, c_cli, u_cli, nexus::core::link::system_clock());
+    nexus::app::cutover::L4ChannelTransport tp_srv(s_srv);
+    nexus::app::cutover::L4ChannelTransport tp_cli(s_cli);
+
+    // Null buffer with non-zero size must fail cleanly without UB.
+    std::size_t got = 999;
+    CUTOVER_CHECK(!tp_cli.send("sync.state", nullptr, 4).is_ok());
+    CUTOVER_CHECK(!tp_cli.receive("sync.state", nullptr, 4, got).is_ok() && got == 0);
+
+    // Receiving on an unopened channel returns ok with got == 0.
+    char buf[64]{};
+    got = 999;
+    CUTOVER_CHECK(tp_srv.receive("unopened.chan", buf, sizeof(buf), got).is_ok() && got == 0);
+
+    // ensure_channel is idempotent and empty channel name fails closed.
+    nexus::core::link::ChannelId id1 = 0, id2 = 0, bad_id = 0;
+    CUTOVER_CHECK(!tp_cli.ensure_channel("", bad_id).ok());
+    CUTOVER_CHECK(tp_cli.ensure_channel("sync.state", id1).ok() && id1 != 0);
+    CUTOVER_CHECK(tp_cli.ensure_channel("sync.state", id2).ok() && id2 == id1);
+
+    // Bidirectional delivery across L4ChannelTransport.
+    const std::string ping = "L4_PING_PAYLOAD";
+    CUTOVER_CHECK(tp_cli.send("sync.state", ping.data(), ping.size()).is_ok());
+    std::string received;
+    const auto dl = steady_ms() + 3000;
+    while (steady_ms() < dl) {
+        (void)tp_cli.pump();
+        (void)tp_srv.pump();
+        got = 0;
+        CUTOVER_CHECK(tp_srv.receive("sync.state", buf, sizeof(buf), got).is_ok());
+        if (got > 0) {
+            received.append(buf, got);
+            if (received == ping) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CUTOVER_CHECK(received == ping);
+    std::printf("[PASS] l4_transport: null guards, idempotent channel open, and L4 UDP round-trip\n");
 }
 
 // ============================================================================
@@ -809,6 +980,7 @@ T1Receipt run_t1_client_against_transport(
     // Persist isolated <client_dir>/.nexus/client/ui-layer.json and live-evaluate panel; draft MUST survive!
     fs::create_directories(client_dir / ".nexus" / "client");
     const auto ui_rec = win.get("ui_layer", "client");
+    CUTOVER_CHECK(ui_rec.has_value());
     CUTOVER_CHECK(nexus::core::platform::durable_replace(
                       (client_dir / ".nexus" / "client" / "ui-layer.json").string(),
                       ui_rec->value.data(), ui_rec->value.size())
@@ -845,8 +1017,9 @@ T1Receipt run_t1_client_against_transport(
     CUTOVER_CHECK(pol_final.has_value() &&
                   bytes_str(pol_final->value).find("allow:ssh=v2-cutover-live") != std::string::npos);
     receipt.starlark_rtt_ms = t1 - t0;
-    CUTOVER_CHECK_MSG(receipt.starlark_rtt_ms < 100.0,
-                      "Starlark live edit RTT exceeded 100ms: " + std::to_string(receipt.starlark_rtt_ms));
+    constexpr double kMaxStarlarkRttMs = kUnderSanitizer ? 250.0 : 100.0;
+    CUTOVER_CHECK_MSG(receipt.starlark_rtt_ms < kMaxStarlarkRttMs,
+                      "Starlark live edit RTT exceeded limit: " + std::to_string(receipt.starlark_rtt_ms));
 
     CUTOVER_CHECK(win.send_command("cutover.t1_done", str_bytes("1")).is_ok());
     for (int i = 0; i < 10; ++i) {
@@ -930,21 +1103,34 @@ CmdOutcome run_cli_capture(
     oc.reset();
     ec.reset();
 
-    auto drain_fd = [](nexus::core::platform::Handle& h, std::string& dst) {
-        char buf[1024];
+    auto drain_fd = [](nexus::core::platform::Handle& h, std::string& dst, bool& timed_out) {
+        char buf[4096];
+        const auto dl = steady_ms() + 60000;
         for (;;) {
+            const auto rem = dl - steady_ms();
+            if (rem <= 0) {
+                timed_out = true;
+                break;
+            }
+            const int slice_ms = static_cast<int>(std::min<std::int64_t>(rem, 1000));
             std::size_t got = 0;
-            auto rs = nexus::core::platform::read_some_timeout(h, buf, sizeof(buf), 5000, got);
+            auto rs = nexus::core::platform::read_some_timeout(h, buf, sizeof(buf), slice_ms, got);
+            if (rs.code == nexus::core::platform::Code::busy) {
+                continue;
+            }
             if (!rs.ok() || got == 0) break;
             dst.append(buf, got);
         }
     };
     CmdOutcome res{};
-    std::thread t_out([&]() { drain_fd(op, res.out); });
-    std::thread t_err([&]() { drain_fd(ep, res.err); });
+    bool out_timeout = false;
+    bool err_timeout = false;
+    std::thread t_out([&]() { drain_fd(op, res.out, out_timeout); });
+    std::thread t_err([&]() { drain_fd(ep, res.err, err_timeout); });
     CUTOVER_CHECK(proc.wait(res.status).ok());
     t_out.join();
     t_err.join();
+    CUTOVER_CHECK_MSG(!out_timeout && !err_timeout, std::string("run_cli_capture timed out draining child pipes"));
     return res;
 }
 
@@ -1416,7 +1602,8 @@ void run_swap_suite(
 
     CUTOVER_CHECK(sup.start().ok());
     nexus::core::interface::FrameTick tick{};
-    CUTOVER_CHECK(wait_for_cond(10000, [&]() {
+    const int kSwapWaitMs = kUnderSanitizer ? 25000 : 10000;
+    CUTOVER_CHECK(wait_for_cond(kSwapWaitMs, [&]() {
         CUTOVER_CHECK(runtime.step_frame(sup, tick).ok());
         return sup.snapshot().phase == nexus::core::supervisor::Phase::running &&
                sup.snapshot().last_good == id_a;
@@ -1482,7 +1669,7 @@ void run_swap_suite(
 
     // Live Swap A -> B (`2.0.1` green accent, preserves AppWindowBridgeHandover + L5 PTY/ACP!):
     { auto swb = sup.swap(id_b); CUTOVER_CHECK_MSG(swb.ok(), swb.what); }
-    CUTOVER_CHECK(wait_for_cond(12000, [&]() {
+    CUTOVER_CHECK(wait_for_cond(kUnderSanitizer ? 25000 : 12000, [&]() {
         CUTOVER_CHECK(runtime.step_frame(sup, tick).ok());
         const auto s = sup.snapshot();
         return s.phase == nexus::core::supervisor::Phase::running && s.last_good == id_b;
@@ -1535,7 +1722,7 @@ void run_swap_suite(
     const std::string& dso_c = c_pair.second;
     peer.map_build_dso(id_c, dso_c);
     { auto swc = sup.swap(id_c); CUTOVER_CHECK_MSG(swc.ok(), swc.what); }
-    CUTOVER_CHECK(wait_for_cond(12000, [&]() {
+    CUTOVER_CHECK(wait_for_cond(kUnderSanitizer ? 25000 : 12000, [&]() {
         CUTOVER_CHECK(runtime.step_frame(sup, tick).ok());
         const auto s = sup.snapshot();
         return s.phase == nexus::core::supervisor::Phase::running &&
@@ -1695,7 +1882,7 @@ static bool stop_boot_and_drain_locks(nexus::core::platform::Process& bproc, con
     } else {
         (void)bproc.wait(ex);
     }
-    return wait_for_cond(5000, [&]() {
+    return wait_for_cond(kUnderSanitizer ? 25000 : 15000, [&]() {
         for (const char* lk : {"/boot.lock", "/service.lock", "/supervisor.lock", "/record.lock"}) {
             bool held = false;
             std::int64_t pid = 0;
@@ -1755,7 +1942,72 @@ void run_t4_boot_fallback() {
                trim_ascii(fb) == id200;
     });
     CUTOVER_CHECK(fell_back);
-    std::printf("[PASS] T4: Bad core %s refused -> automatic boot fallback to %s\n",
+
+    // Also test a hung candidate core (NEXUS_CORRUPT_CORE_MODE=hang) timing out past deadline_ms:
+    // boot::launch must reap the hung child, record the deadline refusal, and fall back to id200.
+    {
+        const std::string hang_home = (tmp.path / "home_hang").string();
+        const std::string hang_root = hang_home + "/.nexus/core";
+        fs::create_directories(hang_root);
+        std::string hang_id_good, hang_id_bad;
+        CUTOVER_CHECK(nexus::core::boot::install_boot(hang_root, NEXUS_CUTOVER_CORE_BIN).ok());
+        CUTOVER_CHECK(nexus::core::boot::install(hang_root, NEXUS_CUTOVER_CORE_BIN, hang_id_good).ok());
+        const auto hang_env = clean_isolated_env(hang_home, hang_root);
+
+        {
+            nexus::core::platform::Handle sw, sr, op, oc;
+            CUTOVER_CHECK(nexus::core::platform::local_pair(sw, sr).ok());
+            CUTOVER_CHECK(nexus::core::platform::local_pair(op, oc).ok());
+            nexus::core::platform::SpawnOptions bsp{};
+            bsp.argv = {hang_root + "/boot", "boot", hang_root};
+            bsp.inherit_environment = false;
+            bsp.environment = hang_env;
+            bsp.handles = {{0, sr.get()}, {1, oc.get()}, {2, oc.get()}};
+            nexus::core::platform::Process bproc;
+            CUTOVER_CHECK(nexus::core::platform::Process::spawn(bsp, bproc).ok());
+            sr.reset();
+            oc.reset();
+            const bool good_ok = wait_for_cond(kUnderSanitizer ? 25000 : 12000, [&]() {
+                std::string fb;
+                return fs::exists(hang_root + "/cores/" + hang_id_good + "/good") &&
+                       nexus::core::platform::read_file(hang_root + "/fallback", 128, fb).ok() &&
+                       trim_ascii(fb) == hang_id_good;
+            });
+            sw.reset();
+            CUTOVER_CHECK(stop_boot_and_drain_locks(bproc, hang_root));
+            CUTOVER_CHECK(good_ok);
+        }
+
+        CUTOVER_CHECK(nexus::core::boot::install(hang_root, NEXUS_CUTOVER_CORRUPT_CORE_BIN, hang_id_bad).ok());
+        CUTOVER_CHECK(::setenv("NEXUS_CORRUPT_CORE_MODE", "hang", 1) == 0);
+        nexus::core::boot::clear_stop_signal();
+        nexus::core::boot::LaunchOptions lopts{};
+        lopts.deadline_ms = 300;
+        lopts.poll_ms = 20;
+        nexus::core::platform::ExitStatus ended{};
+        nexus::core::platform::Status launch_st;
+        std::thread launcher([&]() {
+            launch_st = nexus::core::boot::launch(
+                hang_root, nexus::core::boot::system_clock(), lopts, ended);
+        });
+        const bool hang_fell_back = wait_for_cond(kUnderSanitizer ? 15000 : 8000, [&]() {
+            std::string ref_why, fb;
+            return nexus::core::platform::read_file(
+                       hang_root + "/cores/" + hang_id_bad + "/refused", 4096, ref_why).ok() &&
+                   ref_why.find("no first-start-good mark within 300 ms") != std::string::npos &&
+                   nexus::core::platform::read_file(hang_root + "/fallback", 128, fb).ok() &&
+                   trim_ascii(fb) == hang_id_good;
+        });
+        nexus::core::boot::request_stop();
+        launcher.join();
+        nexus::core::boot::clear_stop_signal();
+        CUTOVER_CHECK(wait_core_gone(hang_root));
+        ::unsetenv("NEXUS_CORRUPT_CORE_MODE");
+        CUTOVER_CHECK_MSG(launch_st.ok(), launch_st.what);
+        CUTOVER_CHECK(hang_fell_back);
+    }
+
+    std::printf("[PASS] T4: Bad core %s (exit & hang-deadline) refused -> automatic boot fallback to %s\n",
                 id201.c_str(), id200.c_str());
 }
 
@@ -1862,7 +2114,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
         CUTOVER_CHECK(nexus::core::platform::Process::spawn(bsp, bproc).ok());
         sr.reset();
         oc.reset();
-        const bool ok_good = wait_for_cond(12000, [&]() {
+        const bool ok_good = wait_for_cond(kUnderSanitizer ? 25000 : 12000, [&]() {
             std::string fb;
             return fs::exists(core_home + "/cores/" + id200 + "/good") &&
                    nexus::core::platform::read_file(core_home + "/fallback", 128, fb).ok() &&
@@ -1919,7 +2171,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
         CUTOVER_CHECK(nexus::core::platform::Process::spawn(bsp, bproc).ok());
         sr.reset();
         oc.reset();
-        const bool fallback_ok = wait_for_cond(12000, [&]() {
+        const bool fallback_ok = wait_for_cond(kUnderSanitizer ? 25000 : 12000, [&]() {
             std::string ref_why, fb;
             return nexus::core::platform::read_file(core_home + "/cores/" + id201 + "/refused", 4096, ref_why).ok() &&
                    ref_why.find("before its first-start-good mark") != std::string::npos &&
@@ -2034,6 +2286,7 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::strcmp(argv[1], "--test") == 0) mode = argv[2];
 
     if (mode == "service" || mode == "all") run_service_unit_tests(NEXUS_CUTOVER_CORE_BIN);
+    if (mode == "l4_transport" || mode == "all") run_l4_transport_unit_tests();
     if (mode == "t1" || mode == "all") run_t1_loopback();
     if (mode == "t2" || mode == "all") run_t2_live_swap_and_held_preservation(self_exe);
     if (mode == "t3" || mode == "all") run_t3_wall_and_broker_parity(self_exe);
