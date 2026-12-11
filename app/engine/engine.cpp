@@ -1833,11 +1833,11 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         return jl::json_escape(shared_redactor_ ? shared_redactor_->scrub(raw) : std::string(raw));
     };
     if (caller_ai.empty()) {
-        return "{"ok":false,"jsonrpc":"2.0","error":"REFUSED: missing caller identity"}";
+        return R"({"ok":false,"jsonrpc":"2.0","error":"REFUSED: missing caller identity"})";
     }
     if (is_seat_unusable(caller_ai)) {
-        return "{"ok":false,"error":"REFUSED: seat '" + caller_ai +
-               "' is unusable (failed vault load at startup)"}";
+        return R"seat({"ok":false,"error":"REFUSED: seat ')seat" + caller_ai +
+               R"seat(' is unusable (failed vault load at startup)"})seat";
     }
     if (!roster_ais_.empty()) {
         bool member = false;
@@ -1848,7 +1848,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
             }
         }
         if (!member) {
-            return "{"ok":false,"error":"REFUSED: caller is not a configured seat"}";
+            return R"({"ok":false,"error":"REFUSED: caller is not a configured seat"})";
         }
     }
     auto seat_is_admin = [&](const std::string& name) {
@@ -1900,7 +1900,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         caller.is_admin = seat_is_admin(caller_ai);
         caller.session_id = "1";
         if (!caller.is_valid()) {
-            return "{"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}}";
+            return R"({"jsonrpc":"2.0","error":{"code":-32001,"message":"REFUSED: missing or invalid server-authenticated caller"}})";
         }
         return broker_->handle_json(caller, request_json);
     }
@@ -1947,7 +1947,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(const std::string& caller_ai, 
         bus::SendRequest sreq;
         sreq.from_ai = caller_ai;
         if (!(obj.count("to") && obj.at("to").as_string()) || obj.at("to").as_string()->empty()) {
-            return "{"ok":false,"error":"REFUSED: missing recipient"}";
+            return R"({"ok":false,"error":"REFUSED: missing recipient"})";
         }
         sreq.to = *obj.at("to").as_string();
         sreq.subject = (obj.count("subject") && obj.at("subject").as_string()) ? *obj.at("subject").as_string() : "ping";
