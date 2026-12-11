@@ -5,6 +5,11 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -19,7 +24,12 @@ bool write_file(const std::filesystem::path& p, const std::string& content) {
 
 int main() {
     namespace fs = std::filesystem;
-    const fs::path tmp = fs::temp_directory_path() / "nexus_l3c_starlark_reload_test";
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    const fs::path tmp = fs::temp_directory_path() / ("nexus_l3c_starlark_reload_test_" + std::to_string(pid));
     std::error_code ec;
     fs::remove_all(tmp, ec);
     const fs::path game_root = tmp / "game_root";
