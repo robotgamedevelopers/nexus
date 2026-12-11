@@ -104,15 +104,22 @@ if(NEXUS_PRAX_PIN STREQUAL "main")
     # in its own compile (its headers are gone) rather than the whole configure failing: the prax-upstream job's
     # per-target table then says which targets compile. The fork pin has the real libraries.
     # The board's script engine moved from QuickJS (prax::html_quickjs + svg/url binds) to Prax's own lib/js
-    # (prax::html_js, V2-PORT-PLAN N5), which binds SVG and URL itself. At the main pin prax::html_quickjs stands
-    # for prax::html_js so desktop, iOS and Android board targets are written once for both pins.
+    # (prax::html_js, V2-PORT-PLAN N5), which binds SVG and URL itself.
     if(NOT TARGET prax::html_quickjs)
         add_library(nexus_prax_moved_html_quickjs INTERFACE)
         target_link_libraries(nexus_prax_moved_html_quickjs INTERFACE prax::html_js)
         add_library(prax::html_quickjs ALIAS nexus_prax_moved_html_quickjs)
     endif()
 
-    foreach(gone studio_app studio_kit studio_terminal svg_quickjs url_quickjs)
+    # nexus's own window host (src/studio_host/studio_host.cpp, V2-PORT-PLAN N1b) replaces Prax's deleted
+    # prax::studio_app on upstream primitives and needs prax::task_select and prax::text_select.
+    if(NOT TARGET prax::studio_app)
+        add_library(nexus_prax_moved_studio_app INTERFACE)
+        target_link_libraries(nexus_prax_moved_studio_app INTERFACE prax::task_select prax::text_select)
+        add_library(prax::studio_app ALIAS nexus_prax_moved_studio_app)
+    endif()
+
+    foreach(gone studio_kit studio_terminal svg_quickjs url_quickjs)
         if(NOT TARGET prax::${gone})
             add_library(nexus_prax_gone_${gone} INTERFACE)
             add_library(prax::${gone} ALIAS nexus_prax_gone_${gone})

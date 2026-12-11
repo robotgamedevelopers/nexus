@@ -185,7 +185,7 @@ function(nexus_android_window)
     # from the library (lib/app/CMakeLists.txt); android_main is src/main_android.cpp's.
     # The window's sounds, as the desktop's and iOS's (src/ui_sounds.h): the voice over an AAudio playback stream of the
     # system's own sounds (src/ui_audio_android.cpp, src/ui_audio_aaudio.h), the NDK's libaaudio.
-    add_library(nexus_android SHARED src/main_android.cpp src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_android.cpp)
+    add_library(nexus_android SHARED src/main_android.cpp src/ui_sounds.cpp src/ui_audio.cpp src/ui_audio_android.cpp src/studio_host/studio_host.cpp)
     target_compile_options(nexus_android PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_android PRIVATE nexus_android_frame nexus_android_view nexus_android_link
         nexus_android_launch nexus_sound_choices nexus_ui_audio_session nexus_ui_audio_cue nexus_ui_audio_aaudio
