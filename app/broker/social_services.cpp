@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <ctime>
 #include <atomic>
+#include <random>
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <set>
@@ -557,6 +559,102 @@ std::string base64_decode_rfc2047(std::string_view in) {
     return out;
 }
 
+
+std::string latin1_or_cp1252_to_utf8(std::string_view bytes, bool cp1252) {
+    static constexpr std::uint16_t kCp1252[32] = {
+        0x20AC, 0x003F, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x003F, 0x017D, 0x003F,
+        0x003F, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x003F, 0x017E, 0x0178,
+    };
+    auto append_cp = [](std::string& dst, std::uint32_t cp) {
+        if (cp < 0x80u) {
+            dst.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            dst.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            dst.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    };
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (unsigned char b : bytes) {
+        if (b < 0x80u) {
+            out.push_back(static_cast<char>(b));
+        } else if (cp1252 && b <= 0x9Fu) {
+            append_cp(out, kCp1252[b - 0x80u]);
+        } else {
+            append_cp(out, static_cast<std::uint32_t>(b));
+        }
+    }
+    return out;
+}
+
+std::string sanitize_utf8(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80u) {
+            out.push_back(static_cast<char>(b0));
+            ++i;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < s.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+            if (b0 >= 0xC2u && (b1 & 0xC0u) == 0x80u) {
+                out.push_back(static_cast<char>(b0));
+                out.push_back(static_cast<char>(b1));
+                i += 2;
+            } else {
+                out.push_back('?');
+                ++i;
+            }
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < s.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                out.push_back(static_cast<char>(b0));
+                out.push_back(static_cast<char>(b1));
+                out.push_back(static_cast<char>(b2));
+                i += 3;
+            } else {
+                out.push_back('?');
+                ++i;
+            }
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < s.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+            const unsigned char b3 = static_cast<unsigned char>(s[i + 3]);
+            if (b0 <= 0xF4u && (b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                out.push_back(static_cast<char>(b0));
+                out.push_back(static_cast<char>(b1));
+                out.push_back(static_cast<char>(b2));
+                out.push_back(static_cast<char>(b3));
+                i += 4;
+            } else {
+                out.push_back('?');
+                ++i;
+            }
+        } else {
+            out.push_back('?');
+            ++i;
+        }
+    }
+    return out;
+}
+
+std::string encode_rfc2047_if_non_ascii(std::string_view s) {
+    bool has_non_ascii = false;
+    for (unsigned char c : s) {
+        if (c >= 0x80u) { has_non_ascii = true; break; }
+    }
+    if (!has_non_ascii) return std::string(s);
+    return "=?UTF-8?B?" + base64_encode(s) + "?=";
+}
+
 std::string decode_rfc2047(std::string_view input) {
     std::string out;
     out.reserve(input.size());
@@ -610,6 +708,14 @@ std::string decode_rfc2047(std::string_view input) {
             }
         }
         if (ok) {
+            const std::string charset = ascii_lower_copy(input.substr(start + 2, q1 - (start + 2)));
+            if (charset == "iso-8859-1" || charset == "latin1" || charset == "latin-1") {
+                decoded = latin1_or_cp1252_to_utf8(decoded, false);
+            } else if (charset == "windows-1252" || charset == "cp1252") {
+                decoded = latin1_or_cp1252_to_utf8(decoded, true);
+            } else {
+                decoded = sanitize_utf8(decoded);
+            }
             if (!(prev_encoded && gap_ws_only)) {
                 out.append(gap.data(), gap.size());
             }
@@ -642,6 +748,10 @@ std::string rfc5322_utc_date_now() {
 
 std::string make_outbound_message_id(std::string_view address) {
     static std::atomic<std::uint64_t> seq{0};
+    static const std::uint64_t boot_rand = []() {
+        std::random_device rd;
+        return (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+    }();
     const std::uint64_t n = ++seq;
     const std::time_t now = std::time(nullptr);
     std::string domain = "nexus.local";
@@ -649,9 +759,10 @@ std::string make_outbound_message_id(std::string_view address) {
     if (at != std::string_view::npos && at + 1 < address.size()) {
         domain = std::string(address.substr(at + 1));
     }
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "<nexus-%lld-%llu@%s>",
-                  static_cast<long long>(now), static_cast<unsigned long long>(n), domain.c_str());
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "<nexus-%lld-%016llx-%llu@%s>",
+                  static_cast<long long>(now), static_cast<unsigned long long>(boot_rand),
+                  static_cast<unsigned long long>(n), domain.c_str());
     return std::string(buf);
 }
 
@@ -763,22 +874,29 @@ MailHeaders parse_rfc5322_headers(const std::vector<std::string>& lines) {
 }
 
 bool check_imap_tagged_responses(const std::vector<std::string>& resps, std::string& out_error) {
+    std::array<std::string, 4> last_status{};
     for (const std::string& raw : resps) {
         const std::string line = trim_cr_lf(raw);
-        // Match ONLY our exact sent command tags (A001..A004) at column 0 so untagged responses and
-        // fetched message headers/bodies ("Not bad at all", "Subject: no", "X-Spam-Flag: NO",
-        // "From: No Reply") are never misclassified as IMAP rejections or echoed outside the banner.
+        // Match ONLY our exact sent command tags (A001..A004) at column 0 and track the LAST status
+        // seen for each tag so untagged lines and fetched message bodies (even a body line starting
+        // with "A001 NO" before the server's final "A001 OK") never poison the response.
         if (line.size() < 7 || line[0] != 'A' || line[1] != '0' || line[2] != '0' ||
             line[3] < '1' || line[3] > '4' || line[4] != ' ') {
             continue;
         }
-        const std::string_view tag(line.data(), 4);
+        const std::size_t idx = static_cast<std::size_t>(line[3] - '1');
         const std::string_view rest = std::string_view(line).substr(5);
         const std::size_t sp2 = rest.find(' ');
         const std::string status = ascii_lower_copy(sp2 == std::string_view::npos ? rest : rest.substr(0, sp2));
-        if (status == "no" || status == "bad") {
-            const std::string upper_status = (status == "no") ? "NO" : "BAD";
-            out_error = "IMAP server rejected command: " + std::string(tag) + " " + upper_status;
+        if (status == "ok" || status == "no" || status == "bad") {
+            last_status[idx] = status;
+        }
+    }
+    for (std::size_t i = 0; i < last_status.size(); ++i) {
+        if (last_status[i] == "no" || last_status[i] == "bad") {
+            const std::string tag = "A00" + std::to_string(i + 1);
+            const std::string upper_status = (last_status[i] == "no") ? "NO" : "BAD";
+            out_error = "IMAP server rejected command: " + tag + " " + upper_status;
             return false;
         }
     }
@@ -1091,7 +1209,7 @@ BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args
                        "To: " + rcpt_joined + "\r\n"
                        "Date: " + out_date + "\r\n"
                        "Message-ID: " + out_msg_id + "\r\n"
-                       "Subject: " + subject + "\r\n"
+                       "Subject: " + encode_rfc2047_if_non_ascii(subject) + "\r\n"
                        "MIME-Version: 1.0\r\n"
                        "Content-Type: text/plain; charset=utf-8\r\n"
                        "Auto-Submitted: auto-generated\r\n"

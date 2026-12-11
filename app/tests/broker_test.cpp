@@ -2494,17 +2494,19 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         // Already ending with orig_mid does not duplicate
         CHECK(build_reply_references("<msg-1@example.org> <msg-2@example.org>", "<msg-2@example.org>") ==
               "<msg-1@example.org> <msg-2@example.org>");
-        // RFC 2047 Base64 and Q-encoded Subject decoding (including adjacent encoded-words)
+        // RFC 2047 Base64, UTF-8 Q-encoding, and ISO-8859-1 -> UTF-8 Subject decoding
         const MailHeaders h_b64 = parse_rfc5322_headers({
-            "Subject: =?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?=
-",
+            "Subject: =?UTF-8?B?SGVsbG8=?= =?UTF-8?B?V29ybGQ=?=\r\n",
         });
         CHECK(h_b64.subject == "HelloWorld");
         const MailHeaders h_q = parse_rfc5322_headers({
-            "Subject: =?utf-8?Q?Caf=C3=A9_Update?= 2026
-",
+            "Subject: =?utf-8?Q?Caf=C3=A9_Update?= 2026\r\n",
         });
-        CHECK(h_q.subject == "CafÃ© Update 2026");
+        CHECK(h_q.subject == "Caf\xc3\xa9 Update 2026");
+        const MailHeaders h_latin1 = parse_rfc5322_headers({
+            "Subject: =?ISO-8859-1?Q?caf=E9?=\r\n",
+        });
+        CHECK(h_latin1.subject == "caf\xc3\xa9");
     }
 
     // 2. Pure RFC 3501 SEARCH UID parsing + limit cap + tagged error check + SMTP 4xx/5xx check
@@ -2529,7 +2531,9 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
             "X-Spam-Flag: NO",
             "",
             "Not bad at all",
+            "A001 NO body line that looks like a tag",
             ")",
+            "A001 OK LOGIN completed",
             "A003 OK FETCH completed",
         }, err));
 
@@ -2686,6 +2690,19 @@ void test_nexus_mail_rfc_imap_smtp_and_threading() {
         }
     }
     CHECK(saw_date_and_mid);
+
+    // 3h. Non-ASCII outbound Subject is RFC 2047 UTF-8 Base64 encoded (never raw 8-bit header bytes).
+    tls.smtp_cmds.clear();
+    const std::string send_utf8 = extract_text(
+        call_tool_json(srv, emma, 53, "nexus_mail",
+                       R"({"action":"send","to":["alice@example.org"],"subject":"Re: Caf\u00e9","body":"hi"})"),
+        is_err);
+    CHECK(!is_err);
+    bool saw_encoded_subj = false;
+    for (const std::string& cmd : tls.smtp_cmds.back()) {
+        if (cmd.find("Subject: =?UTF-8?B?") != std::string::npos) saw_encoded_subj = true;
+    }
+    CHECK(saw_encoded_subj);
 }
 
 
