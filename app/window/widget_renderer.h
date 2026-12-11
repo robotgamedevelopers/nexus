@@ -335,6 +335,35 @@ struct UiAction {
     std::uint32_t diag_index = 0;
 };
 
+struct KeyBindingEntry {
+    KeyCode key = KeyCode::None;
+    bool primary_mod = false;  // Cmd on macOS, Ctrl/Alt on Linux/Windows
+    bool shift = false;
+    bool locked = false;       // Locked bindings (hide_mode_keys, ui_keys.dismiss) refuse override
+    UiActionKind kind = UiActionKind::None;
+    const char* action_id = "";
+};
+
+// Single C++ key-binding table mirroring game/views/bindings.star (`ui_keys` + locked `hide_mode_keys`).
+class KeyBindingTable {
+public:
+    static constexpr std::size_t kEntryCount = 7;
+
+    KeyBindingTable() noexcept;
+
+    // Override a non-locked action's key chord. Returns false if action_id is unknown or locked.
+    bool override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept;
+
+    // Resolve a shortcut key press through the single table.
+    bool match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept;
+
+    // True when ev matches the locked dismiss_modal binding (Escape).
+    bool matches_dismiss(const KeyEvent& ev) const noexcept;
+
+private:
+    KeyBindingEntry entries_[kEntryCount];
+};
+
 class WidgetRenderer {
 public:
     static constexpr std::size_t kGridDim = 16;
@@ -364,6 +393,8 @@ public:
     void set_focused_widget_id(std::uint32_t id) noexcept { focused_widget_id_ = id; }
     std::uint32_t prompt_widget_id() const noexcept { return prompt_widget_id_; }
     void set_prompt_widget_id(std::uint32_t id) noexcept { prompt_widget_id_ = id; }
+    KeyBindingTable& key_bindings() noexcept { return key_bindings_; }
+    const KeyBindingTable& key_bindings() const noexcept { return key_bindings_; }
     void set_active_modal_id(std::uint32_t id) noexcept { active_modal_id_ = id; }
     std::uint32_t active_modal_id() const noexcept { return active_modal_id_; }
     void set_active_menu_open(bool open) noexcept { active_menu_open_ = open; }
@@ -415,6 +446,7 @@ private:
     std::uint32_t pre_popup_focus_id_ = kInvalidNode;
     bool active_menu_open_ = false;
     bool popup_active_in_frame_ = false;
+    KeyBindingTable key_bindings_{};
 };
 
 }  // namespace nexus::app::window

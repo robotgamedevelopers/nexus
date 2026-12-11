@@ -1970,6 +1970,30 @@ int main() {
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
     test_v1044_passive_waits_out_of_credits_and_agents_table();
+    {
+        // t-v2-one-bindings: WidgetRenderer/WindowShell routes shortcuts through KeyBindingTable,
+        // allows overriding non-locked ui_keys (quick_switcher), and refuses overriding locked hide_mode/dismiss_modal.
+        WindowShell sh(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 600.0, false);
+        sh.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+        CHECK(!sh.key_bindings().override_binding("hide_mode", KeyCode::CharK, true, false));
+        CHECK(!sh.key_bindings().override_binding("dismiss_modal", KeyCode::CharK, false, false));
+        CHECK(sh.key_bindings().override_binding("quick_switcher", KeyCode::CharF, true, true));
+
+        KeyEvent ev_hide{};
+        ev_hide.key = KeyCode::CharH;
+        ev_hide.super_or_cmd = true;
+        ev_hide.mac_mode = true;
+        const UiAction a_hide = sh.key_press(ev_hide, 1.0);
+        CHECK(a_hide.kind == UiActionKind::ShortcutToggleHideMode);
+
+        KeyEvent ev_qs{};
+        ev_qs.key = KeyCode::CharF;
+        ev_qs.super_or_cmd = true;
+        ev_qs.shift = true;
+        ev_qs.mac_mode = true;
+        const UiAction a_qs = sh.key_press(ev_qs, 2.0);
+        CHECK(a_qs.kind == UiActionKind::ShortcutQuickSwitcher);
+    }
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

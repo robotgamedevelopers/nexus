@@ -656,6 +656,51 @@ UiAction WidgetRenderer::handle_pointer_click(float px, float py, const ClientLo
     return UiAction{UiActionKind::ActivateWidget, hit->widget_id, hit->action_id, 0};
 }
 
+KeyBindingTable::KeyBindingTable() noexcept
+    : entries_{
+          KeyBindingEntry{KeyCode::CharK, true, false, false, UiActionKind::ShortcutQuickSwitcher, "quick_switcher"},
+          KeyBindingEntry{KeyCode::CharT, true, true, false, UiActionKind::ShortcutUndoCloseTab, "undo_close_tab"},
+          KeyBindingEntry{KeyCode::CharT, true, false, false, UiActionKind::ShortcutNewTerminal, "new_terminal"},
+          KeyBindingEntry{KeyCode::CharW, true, false, false, UiActionKind::ShortcutCloseTab, "close_tab"},
+          KeyBindingEntry{KeyCode::CharF, true, false, false, UiActionKind::ShortcutFind, "find"},
+          KeyBindingEntry{KeyCode::CharH, true, false, true, UiActionKind::ShortcutToggleHideMode, "hide_mode"},
+          KeyBindingEntry{KeyCode::Escape, false, false, true, UiActionKind::DismissModal, "dismiss_modal"},
+      } {}
+
+bool KeyBindingTable::override_binding(std::string_view action_id, KeyCode key, bool primary_mod, bool shift) noexcept {
+    for (KeyBindingEntry& e : entries_) {
+        if (action_id == e.action_id) {
+            if (e.locked) return false;
+            e.key = key;
+            e.primary_mod = primary_mod;
+            e.shift = shift;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool KeyBindingTable::match_shortcut(const KeyEvent& ev, UiAction& out) const noexcept {
+    const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
+    for (const KeyBindingEntry& e : entries_) {
+        if (e.kind == UiActionKind::DismissModal) continue;
+        if (e.key == ev.key && e.primary_mod == cmd && e.shift == ev.shift) {
+            out = UiAction{e.kind, kInvalidNode, e.action_id, 0};
+            return true;
+        }
+    }
+    return false;
+}
+
+bool KeyBindingTable::matches_dismiss(const KeyEvent& ev) const noexcept {
+    for (const KeyBindingEntry& e : entries_) {
+        if (e.kind == UiActionKind::DismissModal) {
+            return e.key == ev.key;
+        }
+    }
+    return false;
+}
+
 UiAction WidgetRenderer::route_key(const KeyEvent& ev,
                                    const WidgetTree& tree,
                                    const ClientLock& lock,
@@ -663,16 +708,13 @@ UiAction WidgetRenderer::route_key(const KeyEvent& ev,
     if (!lock.draws_content()) {
         return UiAction{UiActionKind::BlockedWhileLocked, kInvalidNode, {}, 0};
     }
-    const bool cmd = ev.mac_mode ? ev.super_or_cmd : (ev.ctrl || ev.alt);
-    if (cmd && ev.key == KeyCode::CharK) return UiAction{UiActionKind::ShortcutQuickSwitcher, kInvalidNode, "quick_switcher", 0};
-    if (cmd && ev.key == KeyCode::CharT && ev.shift) return UiAction{UiActionKind::ShortcutUndoCloseTab, kInvalidNode, "undo_close_tab", 0};
-    if (cmd && ev.key == KeyCode::CharT && !ev.shift) return UiAction{UiActionKind::ShortcutNewTerminal, kInvalidNode, "new_terminal", 0};
-    if (cmd && ev.key == KeyCode::CharW) return UiAction{UiActionKind::ShortcutCloseTab, kInvalidNode, "close_tab", 0};
-    if (cmd && ev.key == KeyCode::CharF) return UiAction{UiActionKind::ShortcutFind, kInvalidNode, "find", 0};
-    if (cmd && ev.key == KeyCode::CharH) return UiAction{UiActionKind::ShortcutToggleHideMode, kInvalidNode, "hide_mode", 0};
+    UiAction bound_action{};
+    if (key_bindings_.match_shortcut(ev, bound_action)) {
+        return bound_action;
+    }
 
     const bool popup_active = has_open_menu_or_popup(tree);
-    if (ev.key == KeyCode::Escape && popup_active) {
+    if (key_bindings_.matches_dismiss(ev) && popup_active) {
         active_modal_id_ = kInvalidNode;
         active_menu_open_ = false;
         if (pre_popup_focus_id_ < tree.nodes().size()) {

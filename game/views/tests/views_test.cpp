@@ -789,6 +789,34 @@ void test_v2_one_bindings_single_key_table() {
               rows.result_json.find("\"action\":\"help.top\"") == std::string::npos &&
               rows.result_json.find("\"action\":\"link.dismiss\"") == std::string::npos,
           "list_binding_help_rows must reflect canonical bindings with listed filtering and platform modifier");
+
+    // 6. workspace.star::dispatch_key routes active_group and locked hide_mode_keys/model_effort_keys through bindings.star,
+    //    rejects overrides on locked groups, and normalizes modifier order (Shift+Ctrl+H == Ctrl+Shift+H).
+    CallOutcome ws_menu = host.call("game/views/workspace.star", "dispatch_key",
+                                    R"(["Up", "ai", true, false, {}, [], false, "session_menu_keys", {}])");
+    check_str(ws_menu.ok, "workspace dispatch_key session_menu_keys failed: " + ws_menu.error);
+    check(ws_menu.result_json.find("\"command\":\"menu.prev\"") != std::string::npos,
+          "workspace.star::dispatch_key must dispatch session_menu_keys via bindings.star");
+
+    CallOutcome ws_locked = host.call(
+        "game/views/workspace.star", "dispatch_key",
+        R"(["Command+H", "ai", true, false, {"Command+H": "hijack"}, [], false, "", {"hide_mode_keys": [{"key": "X", "action": "hijack"}]}])");
+    check_str(ws_locked.ok, "workspace dispatch_key locked hide_mode_keys failed: " + ws_locked.error);
+    check(ws_locked.result_json.find("\"command\":\"view.toggle_hide\"") != std::string::npos,
+          "locked hide_mode_keys must remain Command+H -> view.toggle_hide even with overrides");
+
+    CallOutcome ws_me = host.call(
+        "game/views/workspace.star", "dispatch_key",
+        R"(["Command+M", "ai", true, false, {}, [], false, "", {"model_effort_keys": [{"key": "X", "action": "hijack"}]}])");
+    check_str(ws_me.ok, "workspace dispatch_key locked model_effort_keys failed: " + ws_me.error);
+    check(ws_me.result_json.find("\"command\":\"picker.model\"") != std::string::npos,
+          "locked model_effort_keys must remain Command+M -> picker.model even with overrides");
+
+    CallOutcome ws_help = host.call("game/views/workspace.star", "workspace_binding_help_rows", R"([false, {}])");
+    check_str(ws_help.ok, "workspace_binding_help_rows failed: " + ws_help.error);
+    check(ws_help.result_json.find("\"action\":\"quick_switcher\"") != std::string::npos &&
+              ws_help.result_json.find("\"action\":\"view.toggle_hide\"") != std::string::npos,
+          "workspace_binding_help_rows must expose ui_keys and hide_mode_keys from bindings.star");
 }
 
 int main(int argc, char** argv) {

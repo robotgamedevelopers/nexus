@@ -2,6 +2,7 @@
 
 load("game/views/ui_dsl.star", "ui")
 load("game/views/theme.star", "resolve_theme")
+load("game/views/bindings.star", "resolve_binding", "list_binding_help_rows", "normalize_key")
 
 GROUP_ORDER = ["dashboards", "ais", "terminals", "apps"]
 KIND_TO_GROUP = {
@@ -92,14 +93,31 @@ def build_command_palette(surfaces = [], filter_query = "", window_cmds = DEFAUL
             filtered.append(c)
     return sorted(filtered, key = lambda c: (c.get("category", "general"), c["title"], c["id"]))
 
-def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False):
+def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False, active_group = "", config_overrides = {}):
     norm = _translate_chord(chord, mac_mode)
     if not norm:
         return {"handled": False, "reason": "empty_chord"}
     if norm == "Command+Backquote":
         return {"handled": True, "command": "window.rescue", "intent": "window.rescue", "args": {}}
-    if overlay_open and norm == "Escape":
-        return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
+    # Route active modal/menu/help/confirm/disconnected groups through the single canonical bindings table.
+    if active_group:
+        rb = resolve_binding(active_group, chord, mac_mode, config_overrides, repeat)
+        if rb["handled"]:
+            act = rb["action"]
+            if act == "noop_repeat":
+                return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
+            return {"handled": True, "command": act, "intent": act, "args": {"group": active_group}}
+    # Route locked hide_mode_keys and model_effort_keys through bindings.star before any custom_bindings.
+    for locked_grp in ["hide_mode_keys", "model_effort_keys"]:
+        rb_locked = resolve_binding(locked_grp, chord, mac_mode, config_overrides, repeat)
+        if rb_locked["handled"]:
+            if repeat:
+                return {"handled": True, "command": "ui.noop_repeat", "intent": "noop", "args": {}}
+            return {"handled": True, "command": rb_locked["action"], "intent": rb_locked["action"], "args": {"group": locked_grp}}
+    if overlay_open:
+        rb_ui = resolve_binding("ui_keys", chord, mac_mode, config_overrides, repeat)
+        if rb_ui["handled"] and rb_ui["action"] == "dismiss_modal":
+            return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
     # R165/R166: only tab_1..tab_10 and tab_prev/tab_next repeat while held.
     if norm in ["Command+ArrowUp", "Command+ArrowDown"]:
         if active_tab_kind != "ai":
@@ -128,6 +146,10 @@ def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False,
         return {"handled": True, "command": b, "intent": b, "args": {}}
 
     return {"handled": False, "reason": "unbound"}
+
+def workspace_binding_help_rows(mac_mode = True, config_overrides = {}):
+    """Return canonical /help shortcut rows directly from bindings.star."""
+    return list_binding_help_rows("", mac_mode, config_overrides)
 
 def render_workspace(state, surfaces = [], palette_open = False, palette_query = "", theme_layer = {}):
     idiom = state.get("idiom", "desktop")

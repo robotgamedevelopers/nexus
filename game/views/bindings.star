@@ -3,6 +3,7 @@
 # Canonical key-binding groups dispatched by the single shortcut path and listed by /help.
 # Each entry maps normalized chord -> {"action": str, "desc": str, "listed": bool}.
 BINDING_GROUP_ORDER = [
+    "ui_keys",
     "session_menu_keys",
     "help_scroll_keys",
     "confirm_keys",
@@ -12,6 +13,14 @@ BINDING_GROUP_ORDER = [
 ]
 
 DEFAULT_BINDING_GROUPS = {
+    "ui_keys": [
+        {"key": "Command+K", "action": "quick_switcher", "desc": "Quick switcher", "listed": True},
+        {"key": "Command+Shift+T", "action": "undo_close_tab", "desc": "Undo close tab", "listed": True},
+        {"key": "Command+T", "action": "new_terminal", "desc": "New terminal", "listed": True},
+        {"key": "Command+W", "action": "close_tab", "desc": "Close tab", "listed": True},
+        {"key": "Command+F", "action": "find", "desc": "Find in view", "listed": True},
+        {"key": "Escape", "action": "dismiss_modal", "desc": "Dismiss modal", "listed": True, "locked": True},
+    ],
     "session_menu_keys": [
         {"key": "ArrowUp", "action": "menu.prev", "desc": "Previous item", "listed": True},
         {"key": "ArrowDown", "action": "menu.next", "desc": "Next item", "listed": True},
@@ -79,7 +88,7 @@ _KEY_ALIASES = {
 _MODIFIER_ORDER = ["Command", "Ctrl", "Alt", "Shift"]
 
 # Locked groups cannot be overridden by config.json (ui-spec/01-customizing.md:246,303).
-LOCKED_BINDING_GROUPS = ["hide_mode_keys"]
+LOCKED_BINDING_GROUPS = ["hide_mode_keys", "model_effort_keys"]
 
 def normalize_key(chord, mac_mode = True):
     """Normalize a key chord string into canonical modifier+key form with stable modifier order."""
@@ -104,11 +113,22 @@ def normalize_key(chord, mac_mode = True):
     return "+".join(ordered)
 
 def _effective_group(group, config_overrides = {}):
+    base = DEFAULT_BINDING_GROUPS.get(group, [])
     if group in LOCKED_BINDING_GROUPS:
-        return DEFAULT_BINDING_GROUPS.get(group, [])
+        return base
     if config_overrides and group in config_overrides:
-        return config_overrides[group]
-    return DEFAULT_BINDING_GROUPS.get(group, [])
+        # Preserve any locked entries (e.g. ui_keys.dismiss) from the base table.
+        locked_actions = {}
+        merged = []
+        for entry in base:
+            if entry.get("locked", False):
+                locked_actions[entry["action"]] = True
+                merged.append(entry)
+        for entry in config_overrides[group]:
+            if entry.get("action", "") not in locked_actions:
+                merged.append(entry)
+        return merged
+    return base
 
 def resolve_binding(group, chord, mac_mode = True, config_overrides = {}, repeat = False):
     """Dispatch a key through the single canonical binding group table."""
