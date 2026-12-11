@@ -1054,6 +1054,13 @@ Use the real directory path. On macOS, `startup.github_ssh_alias` grants fetch a
 receive-pack protocols and runs SSH on the host with the configured alias. The sandbox receives access
 to those two sockets. Host keys must already be trusted. Grants take effect on the next driver launch.
 
+A home on another git host is granted the same way once the host is on the closed list: name it under `git_hosts`
+in the launcher profile's `config.json`, with its ssh `user`, `port`, the `host_key` name its key is pinned under in
+`known_hosts`, and under `aliases` this AI's own ssh alias for it, then set `startup.repository` to the remote
+(`git@<host>:<owner>/<repo>.git`) and keep the checkout's origin spelled the same. There is no person's login to fall
+back on for such a host: an AI with no alias of its own there gets no git grant, and the server log says why
+(`docs/policy.md`, "Git hosts").
+
 
 ### Message bus ownership
 
