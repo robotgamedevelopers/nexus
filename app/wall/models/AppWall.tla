@@ -36,7 +36,7 @@ CONSTANTS Mode
 ASSUME Mode \in {
     "wall", "siblingread", "sshleak", "secretargv",
     "rootwalk", "parentwrite", "netescape", "keyleak",
-    "driverdark", "egressany"
+    "driverdark", "egressany", "nesteddeny", "crossseatharness"
 }
 
 Seats == {"admin", "ai1", "ai2", "child1"}
@@ -44,10 +44,11 @@ NonAdminSeats == {"ai1", "ai2", "child1"}
 
 Paths == {
     "root", "parent", "sdk", "ssh_dir", "server_dir", "private_dir",
-    "ai1_home", "ai1_tmp", "ai2_home", "ai2_tmp", "child1_cwd"
+    "ai1_home", "ai1_tmp", "ai2_home", "ai2_tmp", "child1_cwd",
+    "server_harness_own", "server_harness_denied", "server_harness_other"
 }
 
-Protected == {"ssh_dir", "server_dir", "private_dir"}
+Protected == {"ssh_dir", "server_dir", "private_dir", "server_harness_denied"}
 RootAndParent == {"root", "parent"}
 
 OwnWrites(s) ==
@@ -58,12 +59,12 @@ OwnWrites(s) ==
       [] OTHER        -> {}
 
 OtherHomes(s) ==
-    CASE s = "ai1"    -> {"ai2_home", "ai2_tmp"}
-      [] s = "ai2"    -> {"ai1_home", "ai1_tmp", "child1_cwd"}
-      [] s = "child1" -> {"ai1_home", "ai2_home", "ai2_tmp"}
+    CASE s = "ai1"    -> {"ai2_home", "ai2_tmp", "server_harness_other"}
+      [] s = "ai2"    -> {"ai1_home", "ai1_tmp", "child1_cwd", "server_harness_other"}
+      [] s = "child1" -> {"ai1_home", "ai2_home", "ai2_tmp", "server_harness_other"}
       [] OTHER        -> {}
 
-SafeReadsFor(s) == {"sdk"} \cup OwnWrites(s)
+SafeReadsFor(s) == {"sdk", "server_harness_own"} \cup OwnWrites(s)
 
 VARIABLES
     seat,                 \* active seat being walled
@@ -144,7 +145,9 @@ PlanWall(reqReads, reqWrites, wantNetDeny, wantAllowPort22, wantUnwalled) ==
                   badRead  == seat # "admin" /\
                               ~(reqReads \subseteq (SafeReadsFor(seat)
                                   \cup (IF Mode = "siblingread" THEN OtherHomes(seat) ELSE {})
-                                  \cup (IF Mode = "keyleak" THEN Protected ELSE {})))
+                                  \cup (IF Mode = "keyleak" THEN Protected ELSE {})
+                                  \cup (IF Mode = "nesteddeny" /\ "server_harness_own" \in reqReads THEN {"server_harness_denied"} ELSE {})
+                                  \cup (IF Mode = "crossseatharness" THEN {"server_harness_other"} ELSE {})))
               IN IF badWrite \/ badRead
                  THEN /\ phase' = "refused"
                       /\ UNCHANGED <<seat, adminUnwalled, readGrants, writeGrants, netDeny, allowPort22,
@@ -263,7 +266,7 @@ RequestProvider ==
 Next ==
     \/ \E s \in Seats : SelectSeat(s)
     \/ RequestProvider
-    \/ \E reqR \in {{"sdk", "ai1_home", "ai1_tmp"}, {"sdk", "ai1_home", "ai1_tmp", "ssh_dir"}, {"sdk", "ai1_home", "ai2_home", "ssh_dir", "private_dir", "root"}} :
+    \/ \E reqR \in {{"sdk", "ai1_home", "ai1_tmp"}, {"sdk", "ai1_home", "ai1_tmp", "ssh_dir"}, {"sdk", "ai1_home", "ai2_home", "ssh_dir", "private_dir", "root"}, {"sdk", "ai1_home", "ai1_tmp", "server_harness_own"}, {"sdk", "ai1_home", "ai1_tmp", "server_harness_own", "server_harness_denied"}, {"sdk", "ai1_home", "ai1_tmp", "server_harness_other"}} :
        \E reqW \in {{"ai1_home", "ai1_tmp"}, {"child1_cwd", "ai1_tmp"}, {"ai1_home", "parent", "ssh_dir"}} :
        \E nd, p22, uw \in BOOLEAN :
          PlanWall(reqR, reqW, nd, p22, uw)
