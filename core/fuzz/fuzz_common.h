@@ -31,8 +31,8 @@ public:
 
     std::uint16_t u16(std::uint16_t def = 0) noexcept {
         if (remaining() < 2) return def;
-        std::uint16_t v = static_cast<std::uint16_t>(data_[pos_]) |
-                          (static_cast<std::uint16_t>(data_[pos_ + 1]) << 8);
+        std::uint16_t v = static_cast<std::uint16_t>(
+            static_cast<std::uint32_t>(data_[pos_]) | (static_cast<std::uint32_t>(data_[pos_ + 1]) << 8u));
         pos_ += 2;
         return v;
     }
@@ -50,7 +50,7 @@ public:
     std::uint64_t u64(std::uint64_t def = 0) noexcept {
         if (remaining() < 8) return def;
         std::uint64_t v = 0;
-        for (int i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(data_[pos_ + i]) << (i * 8);
+        for (std::size_t i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(data_[pos_ + i]) << (i * 8u);
         pos_ += 8;
         return v;
     }

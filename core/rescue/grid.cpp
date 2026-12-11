@@ -104,17 +104,18 @@ void Grid::tab() noexcept { if (cols_ > 0) { pending_wrap_ = false; cursor_col_ 
 void Grid::move_cursor(std::int32_t row, std::int32_t col, bool clamp_to_region) noexcept {
     if (cols_ == 0 || rows_ == 0) return;
     pending_wrap_ = false;
-    std::int32_t min_r = (origin_mode_ || clamp_to_region) ? scroll_top_ : 0, max_r = (origin_mode_ || clamp_to_region) ? scroll_bottom_ : (rows_ - 1);
-    cursor_row_ = static_cast<std::uint16_t>(clamp_val<std::int32_t>(origin_mode_ ? scroll_top_ + row : row, min_r, max_r));
-    cursor_col_ = static_cast<std::uint16_t>(clamp_val<std::int32_t>(col, 0, cols_ - 1));
+    std::int64_t min_r = (origin_mode_ || clamp_to_region) ? scroll_top_ : 0, max_r = (origin_mode_ || clamp_to_region) ? scroll_bottom_ : (rows_ - 1);
+    std::int64_t target_row = origin_mode_ ? (static_cast<std::int64_t>(scroll_top_) + row) : static_cast<std::int64_t>(row);
+    cursor_row_ = static_cast<std::uint16_t>(clamp_val<std::int64_t>(target_row, min_r, max_r));
+    cursor_col_ = static_cast<std::uint16_t>(clamp_val<std::int64_t>(col, 0, cols_ - 1));
 }
 
 void Grid::move_cursor_rel(std::int32_t drow, std::int32_t dcol) noexcept {
     if (cols_ == 0 || rows_ == 0) return;
     pending_wrap_ = false;
-    std::int32_t min_r = origin_mode_ ? scroll_top_ : 0, max_r = origin_mode_ ? scroll_bottom_ : (rows_ - 1);
-    cursor_row_ = static_cast<std::uint16_t>(clamp_val<std::int32_t>(cursor_row_ + drow, min_r, max_r));
-    cursor_col_ = static_cast<std::uint16_t>(clamp_val<std::int32_t>(cursor_col_ + dcol, 0, cols_ - 1));
+    std::int64_t min_r = origin_mode_ ? scroll_top_ : 0, max_r = origin_mode_ ? scroll_bottom_ : (rows_ - 1);
+    cursor_row_ = static_cast<std::uint16_t>(clamp_val<std::int64_t>(static_cast<std::int64_t>(cursor_row_) + drow, min_r, max_r));
+    cursor_col_ = static_cast<std::uint16_t>(clamp_val<std::int64_t>(static_cast<std::int64_t>(cursor_col_) + dcol, 0, cols_ - 1));
 }
 
 void Grid::set_scroll_region(std::uint16_t top, std::uint16_t bottom) noexcept {

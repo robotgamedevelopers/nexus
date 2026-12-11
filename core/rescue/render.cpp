@@ -1,6 +1,7 @@
 #include "rescue/rescue.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -169,7 +170,7 @@ void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&l0)[
 
 Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarget& target, bool show_cursor) noexcept {
     if (!target.pixels || target.width_px == 0 || target.height_px == 0) return {Code::invalid, 0, "render_frame: null target"};
-    if (target.stride_bytes < target.width_px * 4u) return {Code::invalid, 0, "render_frame: bad stride"};
+    if (static_cast<std::uint64_t>(target.stride_bytes) < static_cast<std::uint64_t>(target.width_px) * 4ull) return {Code::invalid, 0, "render_frame: bad stride"};
     FrameLayout ly = compute_layout(target.width_px, target.height_px, target.scale);
     if (ly.total_cols == 0 || ly.total_rows == 0) return {Code::invalid, 0, "render_frame: target below 1 cell"};
     for (std::uint32_t y = 0; y < target.height_px; ++y)
@@ -367,7 +368,14 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
         if (result.bytes_written > 0) emit("RouteInput");
         return {};
     }
-    case K::scroll: result.consumed = true; if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
+    case K::scroll: {
+        result.consumed = true;
+        if (std::isfinite(input.dy)) {
+            float clamped = std::max(-1000000.0f, std::min(1000000.0f, input.dy));
+            if (std::int32_t d = static_cast<std::int32_t>(clamped); d != 0) scroll_view(d);
+        }
+        return {};
+    }
     case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus:
         result.consumed = true; return {};
     }
@@ -398,7 +406,8 @@ platform::Status DisplayRuntime::open(const window::WindowOptions& opts, std::ui
         return {Code::invalid, 0, "rescue framebuffer dimensions out of bounds"};
     if (auto s = host ? presenter_.open_with_host(opts, std::move(host)) : presenter_.open(opts); !s.ok()) return s;
     rescue_w_ = opts.rescue_width_px; rescue_h_ = opts.rescue_height_px; restart_budget_ = restart_budget; chord_ = opts.interface_rescue;
-    scale_ = static_cast<std::uint8_t>(std::max(1.0f, std::min(4.0f, opts.initial.scale)));
+    float raw_scale = std::isfinite(opts.initial.scale) ? opts.initial.scale : 1.0f;
+    scale_ = static_cast<std::uint8_t>(std::max(1.0f, std::min(4.0f, raw_scale)));
     FrameLayout ly = compute_layout(rescue_w_, rescue_h_, scale_);
     if (Status rs = session_.init(std::max<std::uint16_t>(1, ly.total_cols), std::max<std::uint16_t>(1, ly.pty_rows)); !rs.ok()) { presenter_.close(); return {rs.code, rs.os_error, rs.what}; }
     const std::uint64_t need = static_cast<std::uint64_t>(rescue_w_) * rescue_h_ * 4ull;
