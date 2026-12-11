@@ -1275,6 +1275,7 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
     else { a2_committed_ = false; v2_health_ = "none"; }
 
     Status svc_restore_st = Status::Ok();
+    bool any_unit_restored = false;
     if (!opts.v2_root_dir.empty()) {
         (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", std::string(reason) + "\n");
         (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "rolled_back\n");
@@ -1294,7 +1295,6 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         }
 
         const std::string backup_dir = opts.v2_root_dir + "/service-backup";
-        bool any_unit_restored = false;
         auto restore_if_changed = [&](const std::string& live_path, const std::string& bak_path) {
             if (live_path.empty()) return;
             std::string bak, cur;
@@ -1308,9 +1308,9 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         restore_if_changed(opts.v1.server_service_unit_path, backup_dir + "/v1-server.unit");
         if (opts.v1.host == HostKind::MacOs)
             restore_if_changed(opts.v1.macos_client_plist_path, backup_dir + "/v1-client.plist");
-        if (any_unit_restored || force_unit_restore)
-            svc_restore_st = ctrl.restore_v1(opts, service_actions);
     }
+    if (any_unit_restored || force_unit_restore)
+        svc_restore_st = ctrl.restore_v1(opts, service_actions);
 
     bool v1_engine_intact = (v1_baseline_hash_ == 0 || v1_disk_hash_ == v1_baseline_hash_);
     if (v1_engine_intact && !v1_tree_known_dirty && !captured_manifest_.files.empty()) {
@@ -1391,7 +1391,9 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     emit("quiesce");
 
     auto abort_pre = [&](const V1World* w, Status st, std::string_view why = {}) -> HandoverReport {
-        (void)perform_rollback_internal(opts, w, false, false, false,
+        // Cutover H3 (t-v2-cutover-h3): v1 was stopped/quiesced before cutover, so any pre-activation
+        // abort MUST call ctrl.restore_v1() (force_unit_restore = true) before reporting RolledBackToV1.
+        (void)perform_rollback_internal(opts, w, false, /*force_unit_restore=*/true, false,
                                         why.empty() ? std::string_view(st.message) : why,
                                         rep.service_actions, rep.rescue_banner);
         emit("abort_pre");
