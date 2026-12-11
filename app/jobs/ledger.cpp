@@ -140,9 +140,13 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     Status ps = parse_until_spec(until_spec, now, until_unix);
     if (!ps.ok()) return ps;
 
+    const std::uint64_t prev_next_id = next_id_;
     const std::string id = "own-" + std::to_string(next_id_++);
     Status ss = store_->save_meta(next_id_);
-    if (!ss.ok()) return ss;
+    if (!ss.ok()) {
+        next_id_ = prev_next_id;
+        return ss;
+    }
 
     OwnedEntry entry;
     entry.id = id;
@@ -152,7 +156,10 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.until_unix = until_unix;
     entry.how_to_stop = how_to_stop;
     entry.past_until = (until_unix > 0 && now >= until_unix);
-    if (!(ss = store_->upsert(entry)).ok()) return ss;
+    if (!(ss = store_->upsert(entry)).ok()) {
+        next_id_ = prev_next_id;
+        return ss;
+    }
     entries_.push_back(entry);
     out = entry;
     return audit_.record(AuditKind::own_declare, owner, id, "ok", what);

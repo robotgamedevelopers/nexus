@@ -1075,12 +1075,15 @@ void m11_reserve_and_ledger_store_failure_atomicity() {
     CHECK_OK(ledger.load());
     OwnedEntry out;
     ostore.fail_upsert = true;
+    CHECK(!ledger.declare("emma", "build job", "", "kill pid", out).ok());
+    CHECK(ledger.list("emma").empty());
     CHECK(!ledger.note_ssh_job_started("emma", "b1", "job-9", "ctest", out).ok());
     CHECK(ledger.list("emma").empty());
     ostore.fail_upsert = false;
     ostore.upsert_calls = 0;
     CHECK_OK(ledger.note_ssh_job_started("emma", "b1", "job-9", "ctest", out));
     CHECK(ostore.upsert_calls == 1);
+    CHECK(out.id == "own-1");
     CHECK(out.ssh_host == "b1" && out.ssh_job == "job-9");
     CHECK(ledger.list("emma").size() == 1);
 }
