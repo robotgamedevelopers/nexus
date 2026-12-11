@@ -364,7 +364,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_github") {
         result = handle_github(caller, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else if (tool_name == "nexus_bsky") {
-        result = handle_bsky(caller, tool_args, policy, config_.directory, tls, red);
+        result = handle_bsky(caller, tool_args, policy, config_.directory, tls, red, config_.clock_ms);
     } else if (tool_name == "nexus_mail") {
         result = handle_mail(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_discord") {

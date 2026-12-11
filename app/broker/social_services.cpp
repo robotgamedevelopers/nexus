@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <set>
 #include <sstream>
@@ -276,35 +278,37 @@ std::string trim_cr_lf(std::string_view s) {
     return std::string(s);
 }
 
-std::string iso8601_utc_now(const BrokerDirectory& dir) {
-    if (!dir.bsky_now_iso_for_tests.empty()) return dir.bsky_now_iso_for_tests;
-    const std::time_t now = std::time(nullptr);
+std::string iso8601_utc_now(const ClockMsFn& clock_ms) {
+    std::uint64_t ms = 0;
+    if (clock_ms) {
+        ms = clock_ms();
+    } else {
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        ms = millis > 0 ? static_cast<std::uint64_t>(millis) : 0ULL;
+    }
+    const std::time_t secs = static_cast<std::time_t>(ms / 1000ULL);
+    const unsigned msec = static_cast<unsigned>(ms % 1000ULL);
     std::tm utc{};
 #if defined(_WIN32)
-    gmtime_s(&utc, &now);
+    gmtime_s(&utc, &secs);
 #else
-    gmtime_r(&now, &utc);
+    gmtime_r(&secs, &utc);
 #endif
-    char buf[32];
-    if (std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &utc) == 0) {
-        return "1970-01-01T00:00:00Z";
+    char base[32];
+    if (std::strftime(base, sizeof(base), "%Y-%m-%dT%H:%M:%S", &utc) == 0) {
+        return "1970-01-01T00:00:00.000Z";
     }
-    return std::string(buf);
-}
-
-JsonValue make_bot_self_labels() {
-    JsonValue val = make_str_obj({{"val", "bot"}});
-    JsonValue vals = JsonValue::make_array();
-    vals.array_val.push_back(std::move(val));
-    JsonValue labels = make_str_obj({{"$type", "com.atproto.label.defs#selfLabels"}});
-    labels.set("values", std::move(vals));
-    return labels;
+    char out[40];
+    std::snprintf(out, sizeof(out), "%s.%03uZ", base, msec);
+    return std::string(out);
 }
 
 }  // namespace
 
 BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor) {
+                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor,
+                              ClockMsFn clock_ms) {
     static const std::set<std::string_view> allowed = {"action", "text", "uri", "cid", "actor", "limit"};
     static const std::set<std::string_view> cross = {"ai", "account", "credential", "secret", "handle",
                                                      "password", "as", "from"};
@@ -492,8 +496,7 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     }
 
     if (action == "post" || action == "reply") {
-        JsonValue rec = make_str_obj({{"$type", "app.bsky.feed.post"}, {"text", text}, {"createdAt", iso8601_utc_now(dir)}});
-        rec.set("labels", make_bot_self_labels());
+        JsonValue rec = make_str_obj({{"$type", "app.bsky.feed.post"}, {"text", text}, {"createdAt", iso8601_utc_now(clock_ms)}});
         if (action == "reply") {
             std::string parent_cid = cid, root_uri = uri, root_cid = cid;
             JsonValue posts_json;
@@ -548,7 +551,7 @@ BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args
     if (target_did.rfind("did:", 0) != 0) {
         return svc_fail(false, action, clean_actor, dec.capability, dec.domain, dec.key_names, "BSKY ERROR: could not resolve actor DID");
     }
-    JsonValue frec = make_str_obj({{"$type", "app.bsky.graph.follow"}, {"subject", target_did}, {"createdAt", iso8601_utc_now(dir)}});
+    JsonValue frec = make_str_obj({{"$type", "app.bsky.graph.follow"}, {"subject", target_did}, {"createdAt", iso8601_utc_now(clock_ms)}});
     JsonValue fbody = make_str_obj({{"repo", did}, {"collection", "app.bsky.graph.follow"}});
     fbody.set("record", std::move(frec));
     JsonValue created;

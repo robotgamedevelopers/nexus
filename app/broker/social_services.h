@@ -11,7 +11,8 @@
 namespace nexus::app::broker {
 
 BrokerInfraResult handle_bsky(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
-                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor);
+                              const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor,
+                              ClockMsFn clock_ms = {});
 
 BrokerInfraResult handle_mail(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                               const BrokerDirectory& dir, PqTlsTransport& transport, SecretRedactor& redactor);

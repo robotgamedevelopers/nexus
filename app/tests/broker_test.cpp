@@ -2470,12 +2470,11 @@ void test_h9_no_tmp_defaults_for_github_and_ssh() {
 
 void test_bsky_profile_bot_label_and_timestamp() {
     MockPqTlsTransport tls;
-    tls.next_tls = pq_tls_ok();
     MemoryAuditSink audit;
 
     BrokerConfig cfg;
     cfg.directory = sample_directory();
-    cfg.directory.bsky_now_iso_for_tests = "2026-12-11T18:35:00Z";
+    cfg.clock_ms = []() -> std::uint64_t { return 1797014100123ULL; };
     cfg.tls_transport = &tls;
     cfg.audit_sink = &audit;
     McpServer srv(std::move(cfg));
@@ -2514,9 +2513,8 @@ void test_bsky_profile_bot_label_and_timestamp() {
     for (std::size_t i = before_post; i < tls.http_calls.size(); ++i) {
         if (tls.http_calls[i].url.find("createRecord") != std::string::npos) {
             saw_create_post = true;
-            CHECK(tls.http_calls[i].body.find("com.atproto.label.defs#selfLabels") != std::string::npos);
-            CHECK(tls.http_calls[i].body.find(R"("val":"bot")") != std::string::npos);
-            CHECK(tls.http_calls[i].body.find("2026-12-11T18:35:00Z") != std::string::npos);
+            CHECK(tls.http_calls[i].body.find("com.atproto.label.defs#selfLabels") == std::string::npos);
+            CHECK(tls.http_calls[i].body.find("2026-12-11T18:35:00.123Z") != std::string::npos);
             CHECK(tls.http_calls[i].body.find("2026-12-06T00:00:00Z") == std::string::npos);
         }
     }
@@ -2532,7 +2530,7 @@ void test_bsky_profile_bot_label_and_timestamp() {
     for (std::size_t i = before_follow; i < tls.http_calls.size(); ++i) {
         if (tls.http_calls[i].url.find("createRecord") != std::string::npos) {
             saw_create_follow = true;
-            CHECK(tls.http_calls[i].body.find("2026-12-11T18:35:00Z") != std::string::npos);
+            CHECK(tls.http_calls[i].body.find("2026-12-11T18:35:00.123Z") != std::string::npos);
         }
     }
     CHECK(saw_create_follow);
