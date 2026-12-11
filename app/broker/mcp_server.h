@@ -87,6 +87,7 @@ private:
     std::vector<ToolSpec> tools_;
     std::mutex id_mu_;
     std::map<std::string, SessionIdWindow> seen_ids_by_session_;
+    std::deque<std::string> window_order_;
 };
 
 std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true);

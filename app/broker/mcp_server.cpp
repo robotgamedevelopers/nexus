@@ -112,9 +112,13 @@ bool McpServer::claim_request_id(const std::string& window_key, const std::strin
     constexpr std::size_t kMaxSeenPerSession = 4096u;
     constexpr std::size_t kMaxTrackedWindows = 1024u;
     std::lock_guard<std::mutex> lock(id_mu_);
-    if (seen_ids_by_session_.find(window_key) == seen_ids_by_session_.end() &&
-        seen_ids_by_session_.size() >= kMaxTrackedWindows) {
-        seen_ids_by_session_.erase(seen_ids_by_session_.begin());
+    if (seen_ids_by_session_.find(window_key) == seen_ids_by_session_.end()) {
+        while (seen_ids_by_session_.size() >= kMaxTrackedWindows && !window_order_.empty()) {
+            const std::string oldest = std::move(window_order_.front());
+            window_order_.pop_front();
+            seen_ids_by_session_.erase(oldest);
+        }
+        window_order_.push_back(window_key);
     }
     SessionIdWindow& win = seen_ids_by_session_[window_key];
     if (!win.seen.insert(id_key).second) return false;
@@ -129,6 +133,9 @@ bool McpServer::claim_request_id(const std::string& window_key, const std::strin
 void McpServer::reset_request_id_window(const std::string& window_key) {
     std::lock_guard<std::mutex> lock(id_mu_);
     seen_ids_by_session_.erase(window_key);
+    while (!window_order_.empty() && seen_ids_by_session_.find(window_order_.front()) == seen_ids_by_session_.end()) {
+        window_order_.pop_front();
+    }
 }
 
 std::string McpServer::make_error_response(const JsonValue* id, int code, const std::string& message) const {

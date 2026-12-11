@@ -2502,6 +2502,31 @@ void test_mcp_replay_reconnect_m11_and_per_caller_isolation_l6() {
     // Rowan's window was NOT affected by Emma's reconnect (rowan replaying id=1 on tools/list still refused)
     const std::string r1_dup = srv.handle_json(rowan, R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
     CHECK(r1_dup.find("-32600") != std::string::npos && r1_dup.find("duplicate or replayed") != std::string::npos);
+
+    // 4. Distinct owners sharing ai_name + session_id are isolated
+    CallerContext emma_pat = emma;
+    emma_pat.owner = "patrick";
+    const std::string ep1 = srv.handle_json(emma_pat, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(ep1.find("\"result\"") != std::string::npos);
+
+    // 5. FIFO window eviction: churning >1024 "zzz" sessions evicts oldest "zzz" sessions, NOT a newer "aaa" session!
+    BrokerConfig fifo_cfg;
+    fifo_cfg.directory = sample_directory();
+    McpServer fifo_srv(std::move(fifo_cfg));
+    for (int i = 0; i < 600; ++i) {
+        CallerContext z{"zzz", "glenn", "mas-bandwidth", false, "z-old-" + std::to_string(i), false, {}, {}, ""};
+        (void)fifo_srv.handle_json(z, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    }
+    CallerContext aaa{"aaa", "glenn", "mas-bandwidth", false, "a-active", false, {}, {}, ""};
+    const std::string a1 = fifo_srv.handle_json(aaa, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    CHECK(a1.find("\"result\"") != std::string::npos);
+    for (int i = 0; i < 600; ++i) {
+        CallerContext z{"zzz", "glenn", "mas-bandwidth", false, "z-new-" + std::to_string(i), false, {}, {}, ""};
+        (void)fifo_srv.handle_json(z, R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})");
+    }
+    // "aaa" is newer than the first 600 "zzz" sessions, so its replay window MUST still be intact!
+    const std::string a1_dup = fifo_srv.handle_json(aaa, R"({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})");
+    CHECK(a1_dup.find("-32600") != std::string::npos && a1_dup.find("duplicate or replayed") != std::string::npos);
 }
 
 }  // namespace
