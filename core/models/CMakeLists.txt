@@ -65,10 +65,10 @@ core_tlc(core_tlc_reap_killreaped CoreReap witnesses/WReapKillreaped.cfg invaria
 core_tlc(core_tlc_reap_nowait CoreReap witnesses/WReapNowait.cfg invariant PROPERTY NoZombie NODEADLOCK)
 core_tlc(core_tlc_reap_grouponly CoreReap witnesses/WReapGrouponly.cfg invariant PROPERTY NoHang NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
-    core_tlc(core_tlc_reap_trace_${seed} CoreReapTrace CoreReapTrace.cfg pass
+    core_tlc(core_tlc_reap_trace_${seed} CoreReapTrace CoreReapTrace.cfg pass NODEADLOCK
              WALK core_reap_walk DATA CoreReapTraceData SEED ${seed} STEPS 300)
 endforeach()
-core_tlc(core_tlc_reap_trace_faulty CoreReapTrace CoreReapTrace.cfg deadlock
+core_tlc(core_tlc_reap_trace_faulty CoreReapTrace CoreReapTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_reap_walk DATA CoreReapTraceData SEED 1 STEPS 300 FAULTY killreaped)
 
 # Boot and fallback core (CoreBoot.tla, layer 2). The faulty walk runs until its planted fault and stops there (what a
@@ -258,8 +258,8 @@ core_tlc(core_tlc_rescue_oscunbounded RescueView witnesses/WRescueOscUnbounded.c
 core_tlc(core_tlc_rescue_cursoroob RescueView witnesses/WRescueCursorOob.cfg invariant PROPERTY CursorInBounds)
 core_tlc(core_tlc_rescue_stuckactive RescueView witnesses/WRescueStuckActive.cfg temporal PROPERTY CanRecover)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
-    core_tlc(core_tlc_rescue_trace_${seed} RescueViewTrace RescueViewTrace.cfg pass
+    core_tlc(core_tlc_rescue_trace_${seed} RescueViewTrace RescueViewTrace.cfg pass NODEADLOCK
              WALK core_rescue_walk DATA RescueViewTraceData SEED ${seed} STEPS 200)
 endforeach()
-core_tlc(core_tlc_rescue_trace_faulty RescueViewTrace RescueViewTrace.cfg deadlock
+core_tlc(core_tlc_rescue_trace_faulty RescueViewTrace RescueViewTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_rescue_walk DATA RescueViewTraceData SEED 1 STEPS 1 FAULTY earlyreturn)
