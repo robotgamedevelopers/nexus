@@ -174,6 +174,29 @@ func parseContext(args []string) (caller, string, error) {
 	return c, args[1], nil
 }
 
+// takeOver is every spelling of up's --take-over, which takes the coordinator's seat from the one recorded.
+var takeOver = regexp.MustCompile(`(?i)^-+take-over(=|$)`)
+
+// adminOnly refuses, for any AI but ais.json's admin, what runs plays and starts services as the server's login
+// outside the wall: up (its steps run nova-fleet's runner-packages, netwatch and services plays on every bench and
+// start the sprint's services), which nexus_fleet gives no AI but the admin (tools/nova fleetAllowed), and up's
+// --take-over, which takes the coordinator's seat (2026-12-11: "No other AIs should be able to get root.").
+func adminOnly(c caller, verb string, args []string) error {
+	if c.Admin {
+		return nil
+	}
+	if verb == "up" {
+		return errors.New("up runs nova-fleet's plays on every bench and starts the sprint's services as the server's " +
+			"login, outside the wall, so only the AI marked admin in ais.json runs it and no capability grants it; ask " +
+			"the admin AI with nexus_bus_send, naming what the sprint lacks (check names it: nexus_sprint {\"action\":\"check\"})")
+	}
+	if slices.ContainsFunc(args, takeOver.MatchString) {
+		return errors.New("--take-over takes the coordinator's seat, which only the AI marked admin in ais.json does; ask " +
+			"the admin AI with nexus_bus_send, naming why the seat should change")
+	}
+	return nil
+}
+
 // Which arguments name a host file. nova-sprint reads or writes these on the host, outside the AI's sandbox.
 var (
 	// pathFlags take a path, and every plain argument after them up to the next flag is one too (--brief-file a b).
@@ -390,6 +413,9 @@ func call(ctx context.Context, c caller, in io.Reader, l launcher, run runner) (
 		return result{}, fmt.Errorf("the request does not read: %v", err)
 	}
 	if err := r.check(); err != nil {
+		return result{}, err
+	}
+	if err := adminOnly(c, r.Verb, r.Args); err != nil {
 		return result{}, err
 	}
 	args, err := confine(c, r.Verb, r.Args)

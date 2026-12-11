@@ -181,3 +181,15 @@ func TestGuardReadsLongRanges(t *testing.T) {
 		t.Fatalf("long range: %+v %v", v, err)
 	}
 }
+
+// The project's own .git/config is the calling AI's: git here runs no program it names (fsmonitor, hooks, alternate
+// refs), because the command line, which outranks it, pins each off.
+func TestGuardGitRunsNoProgramTheProjectConfigNames(t *testing.T) {
+	cmd := guardGitCmd(t.Context(), "/w/bot", "rev-list", "HEAD")
+	args := strings.Join(cmd.Args, " ")
+	for _, want := range []string{"-c core.fsmonitor=false", "-c core.hooksPath=/dev/null", "-c core.alternateRefsCommand=", "GIT_CONFIG_NOSYSTEM=1"} {
+		if !strings.Contains(args+" "+strings.Join(cmd.Env, " "), want) {
+			t.Errorf("git %q (env %q) lacks %s", cmd.Args, cmd.Env, want)
+		}
+	}
+}

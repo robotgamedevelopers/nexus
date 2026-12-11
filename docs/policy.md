@@ -124,10 +124,25 @@ contains the selector. Arrows move immediately and Enter selects the highlighted
 the reminder and focuses the draft. Pressing Enter on the draft while signed out brings the reminder back
 and keeps the text for later.
 
-The live Nova Tools directory supplies provider display names. On Studio a login service runs
-`nova-config friend watch --output ~/.nexus/client/nova-friends.json` with the fleet’s read-only
-database connection. It publishes the current AIs and provider labels on connection and on committed
-registry edits. The client policy receives the snapshot as `config["nova_ais"]`. Set a shared
+The live Nova Tools directory supplies provider display names. On Studio a server service (`services.json`,
+`friend-directory`) runs `nova-config friend watch --output ~/.nexus/client/nova-friends.json` through
+`nexus-nova registry-exec`, which reaches the fleet's registry as `nexus_registry` does: the address from
+`nova-registry.json` in the server directory (else `postgres://nova_config@127.0.0.1:5432/nova`), the password from
+the server login's own secrets store (`NOVA_PG_CONFIG_PASSWORD`, by the packaged `nexus-secrets exec`), never a file
+or an environment an AI reads. The row's argv is
+
+```json
+["<server dir>/current/bin/nexus-nova", "registry-exec", "<server dir>", "--",
+ "<home>/.local/bin/nova-config", "friend", "watch", "--output", "<home>/.nexus/client/nova-friends.json"]
+```
+
+with no `--pg` and no `NOVA_PG_DSN` of its own. A passwordless `--pg postgres://nova_read@127.0.0.1:5432/nova` needed a
+`trust` line in the registry's `pg_hba.conf`, and a loopback `trust` line lets any process on the machine in as any
+role, a walled AI's among them, since every AI's process runs as the person's own login (2026-12-11: "No other AIs
+should be able to get root."). With this row the registry's `pg_hba.conf` keeps no `trust` line, and no `peer` or `ident`
+line that admits the person's login (the AIs' processes are that login too, so `peer` would let them in as it): every
+`local` and loopback `host` line is `scram-sha-256`. The service publishes the current AIs and provider labels on connection and
+on committed registry edits. The client policy receives the snapshot as `config["nova_ais"]`. Set a shared
 label with `nova-config harness set codex --display_name ChatGPT`. The account’s provider identifies
 the service the user will authenticate with. Each row shows the configured email, falling back to
 the account label if the roster has no email. Bind `ArrowUp` and `ArrowDown` in

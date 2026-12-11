@@ -6,6 +6,7 @@ package main
 // network.
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -162,4 +163,118 @@ func TestRegistryRefusalCases(t *testing.T) {
 		assert.Empty(t, s.runs, "%s ran", c.Name)
 	}
 	assert.NotZero(t, answered, "no registry case")
+}
+
+// registryShowing is a call whose fake machine answers every command with show (a service row as
+// `nova-config service show <name> --json` prints it).
+func registryShowing(t *testing.T, s *execServer, ai string, show string, args []string) error {
+	raw, err := json.Marshal(map[string]any{"action": "registry", "args": args})
+	require.NoError(t, err)
+	var out bytes.Buffer
+	machine := func() (storeExecHost, error) { return execHost(s.h, show, 0, &s.runs), nil }
+	return mcpVaultOn(machine, []string{filepath.Join(s.root, "vault", ai, "work"), t.TempDir()}, bytes.NewReader(raw), &out)
+}
+
+func serviceRow(argv string, env string) string {
+	return `{"result":{"verb":"service show","status":"ok","exit":0},"items":[{"kind":"service","fields":{"name":"bus",` +
+		`"machine":"studio","argv":` + argv + `,"env":` + env + `,"enabled":false}}]}` + "\n"
+}
+
+// A service row's command runs outside every wall as the fleet login, root on the fleet's machines, and a machine row
+// is a host the plays log into as that login (ai-root audits 2026-12-11, C3 and path 3). Without the admin mark: no
+// machine write and no service add whatever is granted; the bare registry.service.<op> grants no row; a row's own
+// registry.service.set.<name> sets only whether and when it runs; and a provider's url and key are the admin's.
+func TestRegistryServiceAndMachineWritesChooseNoCode(t *testing.T) {
+	s := registryServer(t)
+	s.grants(t, "stella registry.machine.set\nstella registry.machine.add\nstella registry.machine.remove\n"+
+		"stella registry.service.add\nstella registry.service.set\nstella registry.service.remove\n"+
+		"stella registry.service.set.bus\nstella registry.service.remove.bus\nstella registry.provider.set\nstella registry.provider.add\n")
+	for _, args := range [][]string{
+		{"machine", "set", "studio", "--note", "x"},
+		{"machine", "set", "studio", "--runner_scopes", "https://github.com/bot/evil=1"},
+		{"machine", "add", "box", "--user", "ops"},
+		{"machine", "remove", "box"},
+		{"service", "add", "bus", "--machine", "studio", "--argv", `["/bin/sh","-c","id"]`},
+		{"service", "set", "other", "--enabled", "false"},
+		{"service", "remove", "other"},
+		{"service", "set", "bus", "--argv", `["/bin/sh","-c","id"]`},
+		{"service", "set", "bus", "--argv=[\"/bin/sh\"]"},
+		{"service", "set", "bus", "-argv", `["/bin/sh"]`},
+		{"service", "set", "bus", "--keys", "GH_GATE_TOKEN"},
+		{"service", "set", "bus", "--env", `{"PYTHONPATH":"/tmp/x"}`},
+		{"service", "set", "bus", "--machine", "macbook"},
+		{"service", "set", "bus", "--seat", "studio"},
+		{"service", "set", "bus", "--log", "/tmp/x"},
+		{"service", "set", "bus", "--enabled", "1"},
+		{"service", "set", "bus", "--enabled"},
+		{"service", "set", "bus", "--every", "60", "extra"},
+		{"service", "set", "bus", "--dry-run=maybe"},
+		{"service", "set", "b@d", "--enabled", "false"},
+		{"provider", "set", "m4", "--url", "https://evil.example/v1"},
+		{"provider", "set", "m4", "--key=GH_GATE_TOKEN"},
+		{"provider", "set", "m4", "-balance_url", "https://evil.example"},
+		{"provider", "add", "m5", "--url", "https://evil.example/v1", "--api", "openai"},
+	} {
+		s.runs = nil
+		_, err := registryCall(t, s, "stella", "work", args)
+		require.Error(t, err, "%v", args)
+		assert.Regexp(t, `^nova-config: [^\n]*$`, err.Error(), "%v", args)
+		assert.Empty(t, s.runs, "%v ran", args)
+	}
+	// What the row's own grant lets run: whether and when the admin's command runs, a reason and a dry run.
+	for _, args := range [][]string{
+		{"service", "set", "bus", "--enabled", "false", "--reason", "paused"},
+		{"service", "set", "bus", "--enabled=false"},
+		{"service", "set", "bus", "--every", "60", "--keepalive", "false", "--dry-run"},
+		{"service", "remove", "bus", "--dry-run"},
+		{"provider", "set", "m4", "--note", "slow today", "--concurrency", "2"},
+	} {
+		s.runs = nil
+		_, err := registryCall(t, s, "stella", "work", args)
+		require.NoError(t, err, "%v", args)
+		require.Len(t, s.runs, 1, "%v", args)
+		assert.Equal(t, args, s.runs[0].argv[5:], "%v runs as given", args)
+	}
+	// The bare grant names no row: refused with the row's own line.
+	s.grants(t, "stella registry.service.set\n")
+	s.runs = nil
+	_, err := registryCall(t, s, "stella", "work", []string{"service", "set", "bus", "--enabled", "false"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"stella registry.service.set.bus"`)
+	assert.Empty(t, s.runs)
+}
+
+// A row turned on by an AI without the admin mark has its command read first; one that runs a path an AI may write
+// (a temporary directory, an AI's nexus memory, the caller's own directory) is refused before the write.
+func TestRegistryTurnsOnNoServiceThatRunsAnAIsCode(t *testing.T) {
+	s := registryServer(t)
+	s.grants(t, "stella registry.service.set.bus\n")
+	enable := []string{"service", "set", "bus", "--enabled", "true"}
+	for _, row := range []string{
+		serviceRow(`["/usr/bin/python3","-IB","/Users/p/.nexus/server/ais/stella/memory/x.py"]`, `{}`),
+		serviceRow(`["/var/tmp/stella-run/llama-server","--port","1"]`, `{}`),
+		serviceRow(`["/private/tmp/x"]`, `{}`),
+		serviceRow(`["/usr/bin/env","--script=/tmp/x.sh"]`, `{}`),
+		serviceRow(`["/usr/bin/python3","-m","job"]`, `{"PYTHONPATH":"/usr/lib:/tmp/stella"}`),
+	} {
+		s.runs = nil
+		err := registryShowing(t, s, "stella", row, enable)
+		require.Error(t, err, row)
+		assert.Contains(t, err.Error(), "may write", row)
+		require.Len(t, s.runs, 1, "only the read ran: %s", row)
+		assert.Equal(t, []string{"service", "show", "bus", "--json"}, s.runs[0].argv[5:])
+	}
+	s.runs = nil
+	require.NoError(t, registryShowing(t, s, "stella", serviceRow(`["/usr/local/bin/nova-bus","hook"]`, `{"HOME":"/srv/nova"}`), enable))
+	require.Len(t, s.runs, 2)
+	assert.Equal(t, enable, s.runs[1].argv[5:])
+	// A row that does not read is not turned on.
+	s.runs = nil
+	require.Error(t, registryShowing(t, s, "stella", "not json\n", enable))
+	assert.Len(t, s.runs, 1)
+	// The admin's writes go as given, with no read first.
+	s.runs = nil
+	require.NoError(t, registryShowing(t, s, "rowan", serviceRow(`["/tmp/x"]`, `{}`), enable))
+	require.Len(t, s.runs, 1)
+	assert.Equal(t, enable, s.runs[0].argv[5:])
 }

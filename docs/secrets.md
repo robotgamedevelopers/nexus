@@ -1116,6 +1116,23 @@ To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to
 
 The command must be under a system root (`/usr`, `/bin`, `/opt/homebrew` on macOS) or the AI's own directories. A machine where the wall cannot run refuses the command rather than running it unwalled: a server build with no `nexus-sandbox` refuses with `SECRETS EXEC REFUSED reason=wall`, and nova-sandbox refuses (exit 125, `SANDBOX REFUSED` lines) where its backend is missing (Linux below Landlock ABI 6). The admin AI's exec is unchanged: its driver runs unwalled by design ("The token wall"), so a wall around its exec would keep out nothing it cannot already reach. Named jobs the operator installs (`secrets.exec.JOB`) and the registry's nova-config are the operator's own programs and are not walled. Tested: `tools/secrets/exec_wall_test.go`, and `exec_wall_functional_test.go` with the real wall (a login token under a test home's `~/.nexus/server/accounts` is not read and `tool-grants` is not written; the AI's own directory is read and written).
 
+### Tools that run as the server's login, outside the wall
+
+Every AI but the admin is walled, but some nexus tools act for it outside the wall, as the server's login, and that
+login (the person's) may be one with `sudo`, and the fleet login it reaches is root on the fleet's machines. The owner,
+2026-12-11: "No other AIs should be able to get root." So no grant lets such a tool run a program, a file or an
+argument an AI chose, and what each tool keeps for the admin no grant gives:
+
+| Tool | For an AI that is not the admin |
+| --- | --- |
+| `nexus_fleet` | the read-only verbs; a play only with its own `<ai> fleet.run.<play>` line (the bare `fleet.run` grants none), taking only `--check`, `--diff`, `--help`, one plain argument and, after `--`, `-l`/`--limit <hosts>` and `-v`, run from `/`; never `up`, `commit-guard`, `--inventory` or another ansible-playbook argument ([driver-protocol.md](driver-protocol.md)) |
+| `nexus_registry` | reads; a write by its `registry.<kind>.<op>` line, except: no `machine` write and no `service add`; a service row only by its own `registry.service.<op>.<name>` line, setting only `--enabled`, `--every` and `--keepalive`, and never turning on a row whose command or environment names a path an AI may write; no provider `--url`, `--models_url`, `--balance_url` or `--key` |
+| `nexus_sprint` | its verbs as the AI, files confined to its own directory; never `up` (plays and services) or `--take-over` |
+| `nexus_config` | nexus's own records by `config.<kind>.<op>`; `fleet apply` only an operator profile (its plays, inventory and variables owner-only files, its hosts pinned by digest) with a `fleet.<play>.<profile>` line per play; `fleet commit-guard`'s git runs no program the project's own config names |
+| `nexus_secrets exec`, `nexus_sandbox`, `nexus_reserve` run/sandbox | inside the wall (above); named jobs `secrets.exec.JOB` are the operator's own files |
+| `nexus_go_cache_clean` | deletes old files in a directory holding the go command's own cache README, inside the wall's writes; runs nothing of the AI's |
+| `nexus_cairn`, `nexus_roadmap`, `nexus_ui` and the server's own tools | run no command |
+
 ### Starting a fleet job with a vault secret
 
 An operator can bind one process on a trusted fleet machine to one named secret in
