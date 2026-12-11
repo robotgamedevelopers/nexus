@@ -587,6 +587,68 @@ static void test_mcp() {
     err.clear();
     code = roadmap_mcp(body, out, err, "");
     CHECK(code == 2);
+
+    // Cold-review #1458 fix 1: explicitly passed empty path flags refuse (exit 2) instead of falling back to defaults.
+    {
+        const fs::path proj_path(project);
+        const fs::path empty_dir = proj_path / "empty_flags";
+        fs::create_directories(empty_dir);
+        std::string co, ce;
+        CHECK(roadmap_run(empty_dir.string(), {"example", "--out="}, co, ce) == 2);
+        CHECK(!fs::exists(empty_dir / "docs" / "roadmap.sexp"));
+        co.clear(); ce.clear();
+        CHECK(roadmap_run(project, {"render", "--file="}, co, ce) == 2);
+        co.clear(); ce.clear();
+        CHECK(roadmap_run(project, {"render", "--out="}, co, ce) == 2);
+        co.clear(); ce.clear();
+        CHECK(roadmap_run(project, {"check", "--file="}, co, ce) == 2);
+    }
+
+    // Cold-review #1458 fix 2: pagePath symlinks inside project are followed, escaping symlinks refused,
+    // and dangling in-project symlinks are treated as missing pages (not "is not a file").
+    {
+        const fs::path proj_path(project);
+        const fs::path out_path(outside);
+        // (a) In-project symlink to existing file
+        const fs::path in_target = proj_path / "docs" / "linked_target.md";
+        { std::ofstream f(in_target); f << "<!-- nova-work:wire:start -->\n<!-- nova-work:wire:end -->\n<!-- nova-work:tools:start -->\n<!-- nova-work:tools:end -->\n"; }
+        const fs::path in_link = proj_path / "in_project_page.md";
+        fs::create_symlink("docs/linked_target.md", in_link);
+        body = "{\"action\":\"render\",\"dataPath\":\"docs/roadmap.sexp\",\"pagePath\":\"in_project_page.md\",\"evidence\":{\"go.sexp\":\"" + esc(ev) + "\"}}";
+        out.clear(); err.clear();
+        CHECK_MSG(roadmap_mcp(body, out, err, project) == 0, out + " " + err);
+        body = "{\"action\":\"check\",\"dataPath\":\"docs/roadmap.sexp\",\"pagePath\":\"in_project_page.md\",\"evidence\":{\"go.sexp\":\"" + esc(ev) + "\"}}";
+        out.clear(); err.clear();
+        CHECK_MSG(roadmap_mcp(body, out, err, project) == 0, out + " " + err);
+
+        // (b) Escaping symlink refused (and outside target untouched)
+        const fs::path esc_target = out_path / "escaped_page.md";
+        { std::ofstream f(esc_target); f << "untouched\n"; }
+        const fs::path esc_link = proj_path / "escaping_page.md";
+        fs::create_symlink(esc_target, esc_link);
+        body = "{\"action\":\"render\",\"dataPath\":\"docs/roadmap.sexp\",\"pagePath\":\"escaping_page.md\",\"evidence\":{\"go.sexp\":\"" + esc(ev) + "\"}}";
+        out.clear(); err.clear();
+        CHECK_MSG(roadmap_mcp(body, out, err, project) == 2, out + " " + err);
+        {
+            std::ifstream f(esc_target);
+            std::string line;
+            CHECK(std::getline(f, line) && line == "untouched");
+        }
+
+        // (c) Dangling in-project symlink treated as missing page (not "is not a file")
+        const fs::path dangling_link = proj_path / "dangling_page.md";
+        fs::create_symlink("docs/dangling_target.md", dangling_link);
+        body = "{\"action\":\"check\",\"dataPath\":\"docs/roadmap.sexp\",\"pagePath\":\"dangling_page.md\",\"evidence\":{\"go.sexp\":\"" + esc(ev) + "\"}}";
+        out.clear(); err.clear();
+        code = roadmap_mcp(body, out, err, project);
+        CHECK_MSG(code == 2 && err.find("missing") != std::string::npos, "dangling check should report missing page (exit 2), got " + std::to_string(code) + ": " + out + " " + err);
+        CHECK_MSG(out.find("is not a file") == std::string::npos && err.find("is not a file") == std::string::npos, out + " " + err);
+        body = "{\"action\":\"render\",\"dataPath\":\"docs/roadmap.sexp\",\"pagePath\":\"dangling_page.md\",\"evidence\":{\"go.sexp\":\"" + esc(ev) + "\"}}";
+        out.clear(); err.clear();
+        CHECK_MSG(roadmap_mcp(body, out, err, project) == 0, out + " " + err);
+        CHECK(fs::is_regular_file(proj_path / "docs" / "dangling_target.md"));
+    }
+
     fs::remove_all(project);
     fs::remove_all(outside);
 }

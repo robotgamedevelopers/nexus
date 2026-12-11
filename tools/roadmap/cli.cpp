@@ -238,6 +238,29 @@ struct ReadIn {
     bool missing = false;
 };
 
+// Resolve symlinks on `full` (including dangling symlinks whose target does not exist yet)
+// while verifying that every hop stays strictly inside `root`.
+bool resolve_in_project(const fs::path& root, const fs::path& full, fs::path& out) {
+    fs::path cur = full;
+    std::error_code ec;
+    for (int hop = 0; hop < 32; ++hop) {
+        const fs::path parent = fs::weakly_canonical(cur.parent_path(), ec);
+        if (ec || !within_root(root, parent)) return false;
+        const fs::path candidate = parent / cur.filename();
+        if (!within_root(root, candidate)) return false;
+        const fs::file_status lst = fs::symlink_status(candidate, ec);
+        if (ec || lst.type() != fs::file_type::symlink) {
+            out = candidate;
+            return true;
+        }
+        const fs::path link_target = fs::read_symlink(candidate, ec);
+        if (ec) return false;
+        cur = link_target.is_absolute() ? link_target : (parent / link_target);
+        cur = cur.lexically_normal();
+    }
+    return false;
+}
+
 ReadIn read_in(const fs::path& root, const std::string& name) {
     if (auto e = in_project(name); !e.empty()) return {{}, e, false};
     const fs::path full = root / fs::path(name);
@@ -246,11 +269,15 @@ ReadIn read_in(const fs::path& root, const std::string& name) {
     if (ec || lst.type() == fs::file_type::not_found) {
         return {{}, name + " is not in your project: file does not exist", true};
     }
-    const fs::path canon = fs::weakly_canonical(full, ec);
-    if (ec || !within_root(root, canon)) {
+    fs::path canon;
+    if (!resolve_in_project(root, full, canon)) {
         return {{}, name + ": cannot read it in your project (path escapes from parent)", false};
     }
-    if (!fs::is_regular_file(canon)) return {{}, name + " is not a file", false};
+    const fs::file_status cst = fs::status(canon, ec);
+    if (ec || cst.type() == fs::file_type::not_found) {
+        return {{}, name + " is not in your project: file does not exist", true};
+    }
+    if (cst.type() != fs::file_type::regular) return {{}, name + " is not a file", false};
     const auto sz = fs::file_size(canon, ec);
     if (ec) return {{}, name + ": " + ec.message(), false};
     if (sz > kPathLimit) return {{}, name + " exceeds 1 MiB", false};
@@ -264,15 +291,11 @@ ReadIn read_in(const fs::path& root, const std::string& name) {
 
 std::string write_in(const fs::path& root, const std::string& name, const std::string& text) {
     const fs::path full = root / fs::path(name);
-    std::error_code ec;
-    const fs::file_status lst = fs::symlink_status(full, ec);
-    if (!ec && lst.type() == fs::file_type::symlink) {
-        const fs::path canon = fs::weakly_canonical(full, ec);
-        if (ec || !within_root(root, canon)) return name + ": cannot write it in your project (path escapes from parent)";
+    fs::path target;
+    if (!resolve_in_project(root, full, target)) {
+        return name + ": cannot write it in your project (path escapes from parent)";
     }
-    const fs::path parent = fs::weakly_canonical(full.parent_path(), ec);
-    if (ec || !within_root(root, parent)) return name + ": cannot write it in your project (path escapes from parent)";
-    const int fd = ::open(full.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    const int fd = ::open(target.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0) return name + ": cannot write it in your project (" + std::strerror(errno) + ")";
     std::size_t off = 0;
     while (off < text.size()) {
@@ -395,6 +418,7 @@ namespace {
 
 struct Flags {
     std::map<std::string, std::string> str;
+    std::map<std::string, bool> given;
     std::map<std::string, bool> boolean;
     std::string error;
     bool help = false;
@@ -485,6 +509,7 @@ Parsed parse_args(const std::vector<std::string>& spec_str, const std::vector<st
                 value = args[++i];
             }
             p.flags.str[name] = value;
+            p.flags.given[name] = true;
         }
     }
     p.rest = std::move(rest);
@@ -538,7 +563,9 @@ int help_cmd(const App& a, const std::vector<std::string>& args) {
 int example_cmd(const App& a, const std::vector<std::string>& args) {
     Parsed p;
     if (const int code = with_flags(a, "example", {"out"}, {"dry-run"}, args, p); code >= 0) return code;
-    const std::string flag_out = p.flags.str["out"].empty() ? "docs/roadmap.sexp" : p.flags.str["out"];
+    const bool out_given = p.flags.given["out"];
+    if (out_given && p.flags.str["out"].empty()) return a.refuse("example: --out cannot be empty");
+    const std::string flag_out = out_given ? p.flags.str["out"] : "docs/roadmap.sexp";
     const std::string path = app_path(a, flag_out);
     std::error_code ec;
     const auto st = fs::symlink_status(path, ec);
@@ -581,12 +608,12 @@ int render_cmd(const App& a, const std::vector<std::string>& args, bool check) {
     if (!check) bools.push_back("dry-run");
     Parsed p;
     if (const int code = with_flags(a, verb, {"file", "out", "evidence"}, bools, args, p); code >= 0) return code;
-    auto flag_or = [&](const char* name, const char* def) {
-        const auto& v = p.flags.str[name];
-        return v.empty() ? std::string(def) : v;
-    };
-    const std::string file_flag = flag_or("file", "docs/roadmap.sexp");
-    const std::string out_flag = flag_or("out", "ROADMAP.md");
+    const bool file_given = p.flags.given["file"];
+    const bool out_given = p.flags.given["out"];
+    if (file_given && p.flags.str["file"].empty()) return a.refuse(verb + ": --file cannot be empty");
+    if (out_given && p.flags.str["out"].empty()) return a.refuse(verb + ": --out cannot be empty");
+    const std::string file_flag = file_given ? p.flags.str["file"] : "docs/roadmap.sexp";
+    const std::string out_flag = out_given ? p.flags.str["out"] : "ROADMAP.md";
     const std::string evidence_flag = p.flags.str["evidence"];
     std::string ev = evidence_flag;
     if (!ev.empty()) ev = app_path(a, ev);
