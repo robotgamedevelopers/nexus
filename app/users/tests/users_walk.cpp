@@ -6,9 +6,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <map>
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
-#include <map>
+#endif
 #include <set>
 #include <string>
 #include <vector>
@@ -144,14 +149,21 @@ struct Recorder : public UserObserver {
     void init_dirs() {
         namespace fs = std::filesystem;
         std::error_code ec;
-        walk_base = (fs::temp_directory_path() / ("nexus_a4_walk_" + std::to_string(::getpid()))).string();
+#if defined(_WIN32)
+        const int pid = ::_getpid();
+#else
+        const int pid = static_cast<int>(::getpid());
+#endif
+        walk_base = (fs::temp_directory_path() / ("nexus_a4_walk_" + std::to_string(pid))).string();
         walk_sdk = walk_base + "/sdk";
         fs::remove_all(walk_base, ec);
         fs::create_directories(walk_sdk, ec);
-        if (std::FILE* tf = std::fopen((walk_sdk + "/tool").c_str(), "wb")) {
-            std::fputs("#!/bin/sh\necho ok\n", tf);
-            std::fclose(tf);
+        if (std::ofstream tf(walk_sdk + "/tool", std::ios::binary); tf) {
+            tf << "#!/bin/sh\necho ok\n";
+            tf.close();
+#if !defined(_WIN32)
             ::chmod((walk_sdk + "/tool").c_str(), 0700);
+#endif
         }
         seats = {
             {"admin_glenn", "glenn", "glenn", walk_base + "/admin_h", walk_base + "/admin_t"},
