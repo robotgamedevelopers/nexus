@@ -18,6 +18,8 @@ def decide_reserve(req, ledger, capacity = 8, is_child = False):
         return {"ok": True, "action": "release", "ledger": new_l}
     if action != "acquire" and action != "renew":
         return {"ok": False, "reason": "unknown reserve action '" + action + "'"}
+    if action == "renew" and (not lease_id or lease_id not in ledger):
+        return {"ok": False, "reason": "unknown lease '" + lease_id + "'"}
 
     if slots < 1 or slots > capacity:
         return {"ok": False, "reason": "slots must be 1.." + str(capacity)}
@@ -27,7 +29,15 @@ def decide_reserve(req, ledger, capacity = 8, is_child = False):
         return {"ok": False, "reason": "child subagents capped at 2 slots and never exclusive"}
 
     used = 0
+    max_seq = 0
     for lid, item in ledger.items():
+        seq = int(item.get("seq", 0))
+        if seq > max_seq:
+            max_seq = seq
+        if lid.startswith("lease-") and lid[6:].isdigit():
+            n = int(lid[6:])
+            if n > max_seq:
+                max_seq = n
         if action == "renew" and lid == lease_id:
             continue
         used += capacity if item["exclusive"] else max(1, item["slots"])
@@ -36,9 +46,14 @@ def decide_reserve(req, ledger, capacity = 8, is_child = False):
     if used + need > capacity:
         return {"ok": False, "code": 75, "reason": "no slot: want " + str(need) + " of " + str(capacity) + ", " + str(capacity - used) + " free"}
 
-    token = lease_id if action == "renew" and lease_id in ledger else ("lease-" + str(len(ledger) + 1))
+    if action == "renew":
+        token = lease_id
+        seq_val = int(ledger[lease_id].get("seq", max_seq))
+    else:
+        seq_val = max_seq + 1
+        token = "lease-" + str(seq_val)
     new_l = dict(ledger)
-    new_l[token] = {"lease": token, "slots": need, "exclusive": exclusive, "minutes": minutes}
+    new_l[token] = {"lease": token, "seq": seq_val, "slots": need, "exclusive": exclusive, "minutes": minutes}
     return {"ok": True, "lease": new_l[token], "ledger": new_l}
 
 def test_reserve_policy_tool():
@@ -57,3 +72,16 @@ def test_reserve_policy_tool():
     r_ex2 = decide_reserve({"action": "acquire", "exclusive": True, "minutes": 30}, r_rel["ledger"], 8, False)
     if not r_ex2["ok"] or r_ex2["lease"]["slots"] != 8:
         fail("exclusive after release must take full capacity")
+
+    # game.md L6: releasing lease-1 while lease-2 is active must NOT reuse lease-2!
+    la = decide_reserve({"action": "acquire", "slots": 1, "minutes": 10}, {}, 8, False)
+    lb = decide_reserve({"action": "acquire", "slots": 1, "minutes": 10}, la["ledger"], 8, False)
+    l_rel = decide_reserve({"action": "release", "lease": la["lease"]["lease"]}, lb["ledger"], 8, False)
+    lc = decide_reserve({"action": "acquire", "slots": 1, "minutes": 10}, l_rel["ledger"], 8, False)
+    if not lc["ok"] or lc["lease"]["lease"] == lb["lease"]["lease"] or len(lc["ledger"]) != 2:
+        fail("acquire after releasing earlier lease must never collide with or overwrite active lease")
+
+    # renew on unknown lease must fail closed
+    r_unk = decide_reserve({"action": "renew", "lease": "lease-999", "slots": 1, "minutes": 10}, lc["ledger"], 8, False)
+    if r_unk["ok"]:
+        fail("renew on unknown lease must be refused")
