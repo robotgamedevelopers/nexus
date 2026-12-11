@@ -1003,6 +1003,110 @@ void wall_plan_channel_never_drained() {
 }
 #endif
 
+
+void m11_reserve_and_ledger_store_failure_atomicity() {
+    struct FaultyReserveStore final : ReserveStore {
+        MemoryReserveStore inner;
+        bool fail_save = false;
+        Status load(int& cap, std::vector<ReserveLease>& leases) override { return inner.load(cap, leases); }
+        Status save(int cap, const std::vector<ReserveLease>& leases) override {
+            if (fail_save) return Status{Code::os, 5, "injected save failure"};
+            return inner.save(cap, leases);
+        }
+    };
+    struct CountingOwnedStore final : OwnedStore {
+        MemoryOwnedStore inner;
+        int upsert_calls = 0;
+        bool fail_upsert = false;
+        Status load(std::uint64_t& next_id, std::vector<OwnedEntry>& entries) override {
+            return inner.load(next_id, entries);
+        }
+        Status save_meta(std::uint64_t next_id) override { return inner.save_meta(next_id); }
+        Status upsert(const OwnedEntry& entry) override {
+            ++upsert_calls;
+            if (fail_upsert) return Status{Code::os, 5, "injected upsert failure"};
+            return inner.upsert(entry);
+        }
+        Status remove(const std::string& owner, const std::string& id) override { return inner.remove(owner, id); }
+    };
+
+    ManualClock clk(1700000000);
+    AuditLog audit(clk);
+
+    // 1. ReservePool rolls back in-memory mutations when store->save() fails.
+    FaultyReserveStore rstore;
+    PolicyCaps caps;
+    caps.grants.insert({"emma", "reserve.set"});
+    ReservePool pool(clk, audit, &rstore, &caps);
+    CHECK_OK(pool.load());
+
+    ReserveRequest set_req;
+    set_req.action = "set";
+    set_req.principal = "emma";
+    set_req.slots = 4;
+    set_req.has_slots = true;
+    ReserveReply rep;
+    rstore.fail_save = true;
+    CHECK(!pool.execute(set_req, rep).ok());
+    CHECK(pool.capacity() == 1);
+    rstore.fail_save = false;
+    CHECK_OK(pool.execute(set_req, rep));
+    CHECK(pool.capacity() == 4);
+
+    ReserveRequest acq;
+    acq.action = "acquire";
+    acq.owner = "worker-a";
+    acq.slots = 2;
+    acq.has_slots = true;
+    rstore.fail_save = true;
+    CHECK(!pool.execute(acq, rep).ok());
+    CHECK(pool.active_leases().empty());
+    rstore.fail_save = false;
+    CHECK_OK(pool.execute(acq, rep));
+    CHECK(pool.active_leases().size() == 1);
+    const std::string tok = rep.your_lease.token;
+    const std::int64_t orig_exp = rep.your_lease.expires_unix;
+
+    clk.advance(120);
+    ReserveRequest ren;
+    ren.action = "renew";
+    ren.owner = "worker-a";
+    ren.lease = tok;
+    ren.minutes = 20;
+    ren.has_minutes = true;
+    rstore.fail_save = true;
+    CHECK(!pool.execute(ren, rep).ok());
+    CHECK(pool.active_leases().size() == 1 && pool.active_leases()[0].expires_unix == orig_exp);
+
+    ReserveRequest rel;
+    rel.action = "release";
+    rel.owner = "worker-a";
+    rel.lease = tok;
+    CHECK(!pool.execute(rel, rep).ok());
+    CHECK(pool.active_leases().size() == 1);
+    rstore.fail_save = false;
+    CHECK_OK(pool.execute(rel, rep));
+    CHECK(pool.active_leases().empty());
+
+    // 2. OwnedLedger::note_ssh_job_started performs a single atomic upsert with ssh_host + ssh_job.
+    CountingOwnedStore ostore;
+    OwnedLedger ledger(clk, audit, &ostore);
+    CHECK_OK(ledger.load());
+    OwnedEntry out;
+    ostore.fail_upsert = true;
+    CHECK(!ledger.declare("emma", "build job", "", "kill pid", out).ok());
+    CHECK(ledger.list("emma").empty());
+    CHECK(!ledger.note_ssh_job_started("emma", "b1", "job-9", "ctest", out).ok());
+    CHECK(ledger.list("emma").empty());
+    ostore.fail_upsert = false;
+    ostore.upsert_calls = 0;
+    CHECK_OK(ledger.note_ssh_job_started("emma", "b1", "job-9", "ctest", out));
+    CHECK(ostore.upsert_calls == 1);
+    CHECK(out.id == "own-1");
+    CHECK(out.ssh_host == "b1" && out.ssh_job == "job-9");
+    CHECK(ledger.list("emma").size() == 1);
+}
+
 int main(int argc, char** argv) {
     int ch = children::run(argc, argv);
     if (ch >= 0) return ch;
@@ -1026,6 +1130,7 @@ int main(int argc, char** argv) {
     timers_cadence_replace_coalesce();
     owned_ledger_and_ssh_hooks();
     reserve_pool_capacity_exclusive_cap();
+    m11_reserve_and_ledger_store_failure_atomicity();
     housekeeping_safe_posix_and_bug10();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
