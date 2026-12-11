@@ -11,29 +11,61 @@
 #include "tests/check.h"
 
 #include <string>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <vector>
 #if !defined(_WIN32)
 #include <sys/stat.h>
 #endif
 
 namespace engine = nexus::app::engine;
-namespace link = nexus::core::link;
+namespace core_link = nexus::core::link;
 namespace platform = nexus::core::platform;
 
 namespace {
 
+
+namespace {
+std::string unique_test_suffix() {
+#if defined(_WIN32)
+    const auto pid = static_cast<unsigned long>(::_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(::getpid());
+#endif
+    static std::atomic<unsigned long long> seq{0};
+    const auto tick = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    return "-" + std::to_string(pid) + "-" + std::to_string(tick) + "-" +
+           std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
+}
+struct ScopedDirCleanup {
+    std::filesystem::path dir;
+    ~ScopedDirCleanup() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+}  // namespace
+
 void test_key_made_once_kept_0600() {
-    const std::string dir = "link-key";
+    const std::string dir = "link-key" + unique_test_suffix();
+    ScopedDirCleanup dir_guard{dir};
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
     std::vector<std::uint8_t> k1, k2, other;
     bool made = false;
     CHECK(engine::load_or_create_link_key(dir + "/link.key", k1, &made).ok());
-    CHECK(k1.size() == link::kAes256KeyBytes && made);
+    CHECK(k1.size() == core_link::kAes256KeyBytes && made);
     CHECK(engine::load_or_create_link_key(dir + "/link.key", k2, &made).ok());
     CHECK(k1 == k2 && !made);  // the same key on every later start, not a new one (the epoch store relies on it)
     CHECK(engine::load_or_create_link_key(dir + "/other.key", other).ok());
-    CHECK(other.size() == link::kAes256KeyBytes && other != k1);  // random, not derived
+    CHECK(other.size() == core_link::kAes256KeyBytes && other != k1);  // random, not derived
 #if !defined(_WIN32)
     struct stat st {};
     CHECK(::stat((dir + "/link.key").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
@@ -52,18 +84,19 @@ void test_key_made_once_kept_0600() {
 }
 
 void test_connect_file() {
-    const std::string dir = "connect-file";
+    const std::string dir = "connect-file" + unique_test_suffix();
+    ScopedDirCleanup dir_guard{dir};
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
     const std::vector<std::uint8_t> key(32, 0x61);
-    const std::string line = link::format_connect_line(60123, key);
+    const std::string line = core_link::format_connect_line(60123, key);
     CHECK(platform::durable_replace(dir + "/ready", line.data(), line.size()).ok());
-    link::ConnectInfo ci;
+    core_link::ConnectInfo ci;
     CHECK(engine::read_connect_file(dir + "/ready", ci).ok());
     CHECK(ci.port == 60123 && ci.key == key);
 #if !defined(_WIN32)
     CHECK(::chmod((dir + "/ready").c_str(), 0640) == 0);
-    link::ConnectInfo refused;
+    core_link::ConnectInfo refused;
     CHECK(!engine::read_connect_file(dir + "/ready", refused).ok() && refused.key.empty());
 #endif
     CHECK(!engine::read_connect_file(dir + "/missing", ci).ok());
@@ -71,14 +104,15 @@ void test_connect_file() {
 }
 
 void test_client_epoch_store() {
-    const std::string dir = "client-epochs";
+    const std::string dir = "client-epochs" + unique_test_suffix();
+    ScopedDirCleanup dir_guard{dir};
     (void)platform::remove_tree(dir);
     CHECK(platform::durable_make_directory(dir).ok());
     const std::vector<std::uint8_t> key(32, 0x62), other(32, 0x63);
     const std::string epochs = dir + "/link-client.epochs", adopted = dir + "/link-client.adopted";
     std::uint64_t e = 0;
     {
-        link::FileEpochStore st;  // first adoption: the record and the epoch file are made together
+        core_link::FileEpochStore st;  // first adoption: the record and the epoch file are made together
         CHECK(engine::open_client_epoch_store(dir, key, st).ok());
         CHECK(st.next_epoch(e).ok() && e == 1);
     }
@@ -90,19 +124,19 @@ void test_client_epoch_store() {
     CHECK(::stat(adopted.c_str(), &sb) == 0 && (sb.st_mode & 0777) == 0600);
 #endif
     {
-        link::FileEpochStore st;  // a later start goes on from the store
+        core_link::FileEpochStore st;  // a later start goes on from the store
         CHECK(engine::open_client_epoch_store(dir, key, st).ok());
         CHECK(st.next_epoch(e).ok() && e == 2);
     }
     CHECK(platform::remove_file(epochs).ok());
     {
-        link::FileEpochStore st;  // the epoch file deleted, the record kept: refused, not restarted at 1
+        core_link::FileEpochStore st;  // the epoch file deleted, the record kept: refused, not restarted at 1
         const auto s = engine::open_client_epoch_store(dir, key, st);
         CHECK(!s.ok() && s.what.find("never reset") != std::string::npos);
     }
     CHECK(!platform::read_file(epochs, 4096, text).ok());  // and nothing was made in its place
     {
-        link::FileEpochStore st;  // a record of another key: refused, like a key change on the server
+        core_link::FileEpochStore st;  // a record of another key: refused, like a key change on the server
         CHECK(!engine::open_client_epoch_store(dir, other, st).ok());
     }
     CHECK(platform::read_file(adopted, 4096, text).ok() && text == record);
