@@ -111,7 +111,7 @@ jobs:
   models:
     name: app-bus (models)
     runs-on: [self-hosted, nexus-pr, Linux, X64]
-    timeout-minutes: 2
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -156,7 +156,7 @@ jobs:
           eval "$v2env"
           dir="$V2_BUILD"
           cmake -S app/bus -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DNEXUS_APP_BUS_TESTS=ON -DNEXUS_APP_BUS_MODELS=ON
+            -DNEXUS_APP_BUS_TESTS=ON -DNEXUS_APP_BUS_MODELS=ON -DNEXUS_TLC_UNCAPPED=ON
           cmake --build "$dir" --parallel "$JOBS"
       - name: app/bus unit and TLC tests
         run: |
