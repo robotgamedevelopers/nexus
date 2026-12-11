@@ -30,6 +30,7 @@ wall_tlc(app_wall_tlc_netescape AppWall witnesses/WAppWallNetEscape.cfg invarian
 wall_tlc(app_wall_tlc_keyleak AppWall witnesses/WAppWallKeyLeak.cfg invariant PROPERTY ProtectedHidden)
 wall_tlc(app_wall_tlc_driverdark AppWall witnesses/WAppWallDriverDark.cfg invariant PROPERTY ProviderReachable)
 wall_tlc(app_wall_tlc_egressany AppWall witnesses/WAppWallEgressAny.cfg invariant PROPERTY EgressConfined)
+wall_tlc(app_wall_tlc_nesteddeny AppWall witnesses/WAppWallNestedDeny.cfg invariant PROPERTY ProtectedHidden)
 
 foreach(seed 1 2 3)
     wall_tlc(app_wall_tlc_trace_${seed} AppWallTrace AppWallTrace.cfg pass
