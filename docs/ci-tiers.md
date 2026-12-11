@@ -62,12 +62,12 @@ native bus send and with the legacy one, and the bus tool's own server, `bus_too
 Muse and Antigravity; and the Claude driver's MCP server (`drivers/claude/test/dump-tools.ts`), shown to Claude. Each
 schema must pass:
 
-- `tools/schemacheck` (Go): the JSON Schema 2020-12 metaschema; the Go MCP SDK's own schema package
-  (`github.com/google/jsonschema-go`, read and resolved, as a Go harness does); every `pattern` and
-  `patternProperties` key under Go's `regexp`, which is RE2 (no lookaround, backreference, atomic group or possessive
+- `tools/schemacheck` (C++): the JSON Schema 2020-12 metaschema; the Go MCP SDK's read and resolve rules
+  (what `github.com/google/jsonschema-go` checked, patterns compiled as Go's `regexp` does); every `pattern` and
+  `patternProperties` key under RE2 (no lookaround, backreference, atomic group or possessive
   quantifier); a top-level `"type": "object"`; every `required` name among the properties; a name of 1 to 46
   letters, digits, `_` or `-` (Antigravity shows `mcp_nexus_project_<name>`, at most 64); no name twice in a listing;
-  and only the keywords in `portable` in `tools/schemacheck/check.go`. That subset is the keywords the drivers listed
+  and only the keywords in `portable` in `tools/schemacheck/check.cpp`. That subset is the keywords the drivers listed
   while all five harnesses ran: none of them documents what it takes, so a keyword new to the list is tried on each
   harness shown it before it is added. `$schema` and `propertyNames`, which the Claude Agent SDK writes, are allowed
   in Claude's schemas alone.

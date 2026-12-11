@@ -1,0 +1,32 @@
+# Standalone schemacheck. The tool-schemas job builds this; the nexus tree does not.
+cmake_minimum_required(VERSION 3.20)
+project(schemacheck LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+foreach(cfg DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${cfg} "${CMAKE_BINARY_DIR}")
+endforeach()
+
+if(MSVC)
+    set(schemacheck_warnings /W4 /WX /permissive- /utf-8)
+else()
+    set(schemacheck_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_library(schemacheck_lib STATIC check.cpp json_value.cpp re2_syntax.cpp)
+target_include_directories(schemacheck_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(schemacheck_lib PRIVATE ${schemacheck_warnings})
+
+add_executable(schemacheck main.cpp)
+target_link_libraries(schemacheck PRIVATE schemacheck_lib)
+target_compile_options(schemacheck PRIVATE ${schemacheck_warnings})
+
+add_executable(schemacheck_test tests/check_test.cpp)
+target_link_libraries(schemacheck_test PRIVATE schemacheck_lib)
+target_compile_options(schemacheck_test PRIVATE ${schemacheck_warnings})
+target_compile_definitions(schemacheck_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
