@@ -390,7 +390,7 @@ Status parse_cat_file_batch(const std::vector<std::string>& shas, std::string_vi
         std::size_t size = 0;
         for (char ch : size_s) size = size * 10 + static_cast<std::size_t>(ch - '0');
         const std::size_t body_at = nl + 1;
-        if (stream.size() < body_at || stream.size() - body_at < size + 1 || stream[body_at + size] != '\n') {
+        if (stream.size() < body_at || size > stream.size() - body_at || stream.size() - body_at - size < 1 || stream[body_at + size] != '\n') {
             return refuse(want + " is cut short in the cat-file answer");
         }
         CommitIdentity ci;

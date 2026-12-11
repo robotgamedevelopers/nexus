@@ -136,6 +136,7 @@ int main() {
         "{\"number\":-1e100}",
         "[{\"number\":1},{\"number\":2}]",
         "{\"check_runs\":[{\"name\":\"ci\",\"status\":\"completed\",\"conclusion\":\"success\"}]}",
+        "{\"check_runs\":[{\"name\":\"ci\",\"status\":\"completed\",\"conclusion\":\"success\"}],\"total_count\":1e100}",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa*a*a*a*a*a*a*a*a*a*a*a*a*b",
         "../../../../etc/passwd",
         "-bad-git-ref",

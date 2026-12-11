@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1820,6 +1821,7 @@ public:
     int fail_page = 0;            // this page answers HTTP 502
     int garbage_page = 0;         // this page answers unparseable JSON
     long long total_override = -1;  // total_count reported, when not the true count
+    std::string raw_checks_override;
     int merges = 0;
     std::vector<std::string> check_urls;
 
@@ -1864,6 +1866,10 @@ protected:
             }
             if (page == garbage_page) {
                 resp.body = "{\"total_count\": 7, \"check_runs\": [";
+                return Status{};
+            }
+            if (!raw_checks_override.empty()) {
+                resp.body = raw_checks_override;
                 return Status{};
             }
             const long long total = total_override >= 0 ? total_override : static_cast<long long>(runs.size());
@@ -2014,6 +2020,17 @@ void forge_ci_status_reads_every_page() {
         CHECK(!ci.all_passed);
         CHECK(merge_refused(http));
     }
+
+    // 8. Huge JSON total_count (>= 2^63) fails closed without UBSan float-cast-overflow.
+    {
+        PagedChecksHttp http;
+        http.raw_checks_override = "{\"total_count\":1e100,\"check_runs\":[{\"name\":\"ci\",\"status\":\"completed\",\"conclusion\":\"success\"}]}";
+        ForgeClient forge(http, creds, audit);
+        CiStatusReport ci;
+        CHECK(!forge.ci_status(emma, repo, http.sha, ci).ok());
+        CHECK(ci.overall_state == "unreadable" && !ci.all_passed);
+        CHECK(merge_refused(http));
+    }
 }
 
 void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
@@ -2152,6 +2169,15 @@ void headless_bench_worker_reserve_wall_and_paths(const std::string& git_bin) {
     cmd_fail.branch = "deal/fail";
     cmd_fail.command_argv = {self_exe, "bench-card-fail"};
     CHECK_OK(worker.run_deal(cmd_fail, res));
+    CHECK(res.verdict == Verdict::fail && res.exit_code == 2);
+    CHECK(reserve.active_leases().empty());
+
+    // 7. Huge deadline_seconds clamps cleanly without signed overflow or negative reserve minutes.
+    WorkDealRequest max_dl = cmd_fail;
+    max_dl.deal_id = "d-maxdl";
+    max_dl.branch = "deal/maxdl";
+    max_dl.deadline_seconds = std::numeric_limits<std::int64_t>::max();
+    CHECK_OK(worker.run_deal(max_dl, res));
     CHECK(res.verdict == Verdict::fail && res.exit_code == 2);
     CHECK(reserve.active_leases().empty());
 
@@ -2335,6 +2361,19 @@ void runner_deadline_and_stderr_flood() {
         CHECK(cr.output.find("PLAN-BYTES-42") == std::string::npos);
     }
 #endif
+
+    // 4. Negative-start clock jump and huge deadline_seconds trigger no signed overflow UB.
+    {
+        struct NegJumpClock final : public Clock {
+            int calls = 0;
+            std::int64_t now_seconds() override { return (++calls <= 2) ? (std::numeric_limits<std::int64_t>::min() + 5) : 100; }
+        } neg_clock;
+        CommandResult cr;
+        Status s = run_walled_command(jobs, neg_clock, "emma", "neg-clock-timeout", "s-c12-4",
+                                      {self_exe, "sleep-hang"}, "", ws, {}, 50, nullptr, cr);
+        CHECK_OK(s);
+        CHECK(cr.timed_out);
+    }
 }
 
 int main(int argc, char** argv) {

@@ -431,15 +431,19 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
 
     const std::int64_t start = clock.now_seconds();
     const auto steady_start = std::chrono::steady_clock::now();
+    constexpr std::int64_t kMaxSteadyDeltaSecs = std::int64_t{365} * 86400 * 100;
+    const std::int64_t steady_delta = deadline_seconds > 0 ? std::min(deadline_seconds, kMaxSteadyDeltaSecs) : 0;
     const auto wall_deadline =
-        deadline_seconds > 0 ? (steady_start + std::chrono::seconds(deadline_seconds))
+        deadline_seconds > 0 ? (steady_start + std::chrono::seconds(steady_delta))
                              : std::chrono::steady_clock::time_point::max();
 
     auto deadline_expired = [&]() -> bool {
         if (deadline_seconds <= 0) {
             return false;
         }
-        if ((clock.now_seconds() - start) >= deadline_seconds) {
+        const std::int64_t now_s = clock.now_seconds();
+        if (now_s >= start && static_cast<std::uint64_t>(now_s) - static_cast<std::uint64_t>(start) >=
+                                  static_cast<std::uint64_t>(deadline_seconds)) {
             return true;
         }
         return std::chrono::steady_clock::now() >= wall_deadline;
