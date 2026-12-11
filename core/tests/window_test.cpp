@@ -20,6 +20,7 @@
 #include "check.h"
 #include "window/internal.h"
 #include "window/window.h"
+#include "window/win32_keys.h"
 
 namespace iface = nexus::core::interface;
 namespace platform = nexus::core::platform;
@@ -818,6 +819,104 @@ void test_slice1_surface_bounds_and_last_frame_preservation() {
     }
 }
 
+void test_win32_keysym_and_utf16_surrogates() {
+    phase("test_win32_keysym_and_utf16_surrogates");
+    // 1. VK_ESCAPE MUST remain 27 so default rescue chord (Ctrl+Alt+Shift+Esc, key_sym == 27) works on Windows!
+    const std::uint32_t rescue_mods = iface::mod::control | iface::mod::alt | iface::mod::shift;
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kEscape, 0u) == 27u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kEscape, rescue_mods) == 27u);
+
+    // 2. Navigation, editing, and A..Z shift normalization
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kReturn, 0u) == 0xFF0Du);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kTab, 0u) == 0xFF09u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kBack, 0u) == 0xFF08u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kLeft, 0u) == 0xFF51u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kUp, 0u) == 0xFF52u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kRight, 0u) == 0xFF53u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kDown, 0u) == 0xFF54u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kHome, 0u) == 0xFF50u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kEnd, 0u) == 0xFF57u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kPrior, 0u) == 0xFF55u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kNext, 0u) == 0xFF56u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kInsert, 0u) == 0xFF63u);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kDelete, 0u) == 0xFFFFu);
+    CHECK(win::win32_vk_to_keysym(static_cast<std::uint32_t>('A'), 0u) == static_cast<std::uint32_t>('a'));
+    CHECK(win::win32_vk_to_keysym(static_cast<std::uint32_t>('Z'), 0u) == static_cast<std::uint32_t>('z'));
+    CHECK(win::win32_vk_to_keysym(static_cast<std::uint32_t>('A'), iface::mod::shift) == static_cast<std::uint32_t>('A'));
+
+    // 3. Function keys F1..F24 — specifically VK_F16 (0x7F) MUST map to XK_F16 (0xFFCD), NEVER 0x7F!
+    for (std::uint32_t i = 0u; i < 24u; ++i) {
+        const std::uint32_t sym = win::win32_vk_to_keysym(win::win32_vk::kF1 + i, 0u);
+        CHECK(sym == 0xFFBEu + i);
+        CHECK(sym != 0x7Fu);
+    }
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kF16, 0u) == 0xFFCDu);
+    CHECK(win::win32_vk_to_keysym(win::win32_vk::kF24, 0u) == 0xFFD5u);
+
+    // 4. UTF-16 -> UTF-8 decoder: BMP 1/2/3-byte, non-BMP surrogate pairs (emoji), and lone surrogates!
+    win::Win32Utf16Decoder dec;
+    char buf[4]{};
+
+    // Controls / DEL dropped
+    CHECK(dec.feed(0x00u, buf) == 0u);
+    CHECK(dec.feed(0x1Fu, buf) == 0u);
+    CHECK(dec.feed(0x7Fu, buf) == 0u);
+
+    // 1-byte ASCII
+    CHECK(dec.feed(static_cast<std::uint32_t>('Q'), buf) == 1u);
+    CHECK(buf[0] == 'Q');
+
+    // 2-byte BMP: U+00E9 ('é') -> C3 A9
+    CHECK(dec.feed(0x00E9u, buf) == 2u);
+    CHECK(static_cast<unsigned char>(buf[0]) == 0xC3u);
+    CHECK(static_cast<unsigned char>(buf[1]) == 0xA9u);
+
+    // 3-byte BMP: U+20AC ('€') -> E2 82 AC
+    CHECK(dec.feed(0x20ACu, buf) == 3u);
+    CHECK(static_cast<unsigned char>(buf[0]) == 0xE2u);
+    CHECK(static_cast<unsigned char>(buf[1]) == 0x82u);
+    CHECK(static_cast<unsigned char>(buf[2]) == 0xACu);
+
+    // 4-byte non-BMP surrogate pair: U+1F600 (😀) = D83D DE00 -> F0 9F 98 80
+    CHECK(dec.feed(0xD83Du, buf) == 0u);
+    CHECK(dec.feed(0xDE00u, buf) == 4u);
+    CHECK(static_cast<unsigned char>(buf[0]) == 0xF0u);
+    CHECK(static_cast<unsigned char>(buf[1]) == 0x9Fu);
+    CHECK(static_cast<unsigned char>(buf[2]) == 0x98u);
+    CHECK(static_cast<unsigned char>(buf[3]) == 0x80u);
+
+    // 4-byte non-BMP surrogate pair: U+1F680 (🚀) = D83D DE80 -> F0 9F 9A 80
+    CHECK(dec.feed(0xD83Du, buf) == 0u);
+    CHECK(dec.feed(0xDE80u, buf) == 4u);
+    CHECK(static_cast<unsigned char>(buf[0]) == 0xF0u);
+    CHECK(static_cast<unsigned char>(buf[1]) == 0x9Fu);
+    CHECK(static_cast<unsigned char>(buf[2]) == 0x9Au);
+    CHECK(static_cast<unsigned char>(buf[3]) == 0x80u);
+
+    // Lone low surrogate -> 0 bytes (never emits invalid UTF-8)
+    CHECK(dec.feed(0xDC00u, buf) == 0u);
+
+    // Unpaired high surrogate followed by BMP ASCII -> drops high, emits ASCII cleanly
+    CHECK(dec.feed(0xD83Du, buf) == 0u);
+    CHECK(dec.feed(static_cast<std::uint32_t>('x'), buf) == 1u);
+    CHECK(buf[0] == 'x');
+    CHECK(dec.feed(0xDE00u, buf) == 0u);  // stale low after BMP is lone -> dropped
+
+    // Two consecutive high surrogates followed by low -> drops first high, pairs second high + low
+    CHECK(dec.feed(0xD800u, buf) == 0u);
+    CHECK(dec.feed(0xD83Du, buf) == 0u);
+    CHECK(dec.feed(0xDE00u, buf) == 4u);
+    CHECK(static_cast<unsigned char>(buf[0]) == 0xF0u);
+    CHECK(static_cast<unsigned char>(buf[1]) == 0x9Fu);
+    CHECK(static_cast<unsigned char>(buf[2]) == 0x98u);
+    CHECK(static_cast<unsigned char>(buf[3]) == 0x80u);
+
+    // reset() clears pending high surrogate
+    CHECK(dec.feed(0xD83Du, buf) == 0u);
+    dec.reset();
+    CHECK(dec.feed(0xDE00u, buf) == 0u);
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -829,5 +928,6 @@ int main() {
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     test_slice1_surface_bounds_and_last_frame_preservation();
+    test_win32_keysym_and_utf16_surrogates();
     return check::finish("window");
 }
