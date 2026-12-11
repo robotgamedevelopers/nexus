@@ -231,6 +231,7 @@ void preallocate_basics() {
 
 void remove_tree_nofollow() {
     // core.md M8: remove_tree uses fd-anchored openat(O_NOFOLLOW | O_DIRECTORY) + unlinkat and never follows symlinks.
+    CHECK_OK(durable_make_directory("work/rt_tree"));
     CHECK_OK(durable_make_directory("work/rt_tree/sub"));
     CHECK_OK(durable_replace("work/rt_tree/sub/a.txt", "hi", 2));
     CHECK_OK(durable_make_directory("work/rt_outside"));
