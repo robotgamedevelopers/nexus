@@ -105,8 +105,8 @@ struct NexusStudioWindowDesc {
 struct NexusStudioAppDesc {
     PrFontSet* fonts = nullptr;
     const PrAppOptions* options = nullptr;
-    PrCompressCodec* compress = nullptr;
-    PrImageCodec* images = nullptr;
+    PrCompressCodecSet* compress = nullptr;
+    PrImageCodecSet* images = nullptr;
     const NexusStudioWindowDesc* window = nullptr;
     NexusStudioAppLastWindow lastWindow = NexusStudioAppLastWindow_Stop;
     bool (*start)(void* context, NexusStudioApp* app) = nullptr;
