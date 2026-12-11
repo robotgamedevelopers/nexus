@@ -1,8 +1,10 @@
 // nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
 #include "app/engine/engine.h"
 #include "app/runtime/loader.h"
+#include "nexus/vault/cli.h"
 
 #include <cstdio>
+#include <iostream>
 #include <filesystem>
 #include <cstdlib>
 #include <cstring>
@@ -30,11 +32,19 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|self-check> [options]\n");
+                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|vault|self-check> [options]\n");
         return 2;
     }
 
     const std::string mode = argv[1];
+    if (mode == "vault") {
+        std::vector<std::string> vault_args;
+        for (int i = 2; i < argc; ++i) {
+            vault_args.emplace_back(argv[i]);
+        }
+        nexus::app::vault::CliIo io{&std::cin, &std::cout, &std::cerr};
+        return nexus::app::vault::run_vault_cli(vault_args, io);
+    }
     EngineConfig cfg;
     std::string module_path;
     std::string bind_host = "127.0.0.1";  // loopback unless --bind names the tailnet address; never a wildcard
