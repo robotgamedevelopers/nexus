@@ -1,30 +1,45 @@
 ------------------------ MODULE AppClientLockTrace -------------------------
-EXTENDS Sequences, Integers, TLC, AppClientLockTraceData
+(* Real model-stepping trace binding for AppClientLock (app/window/tests/window_walk.cpp).
+   Every recorded C++ step advances AppClientLock's actual state machine (no silent-skip
+   IF ENABLED traps), and Matches compares AppClientLock's state variables against the
+   real observed state of ClientLock, WidgetRenderer, and UiAudioEngine. *)
+EXTENDS AppClientLock, Sequences, AppClientLockTraceData
 
-VARIABLES cursor, stepValid
+VARIABLE cursor
 
-vars == <<cursor, stepValid>>
+allVars == <<cursor, vars>>
 
-ValidRecord(r) ==
-    /\ r.state \in {"locked", "prompting", "unlocked"}
-    /\ (r.state # "unlocked") => (~r.frameDrew /\ ~r.audioPlayed /\ ~r.inputDelivered)
-    /\ (r.op = "starlark") => r.refused
-    /\ (r.op = "unlock") => (r.state = "unlocked")
-    /\ (r.op = "relock" \/ r.op = "idle") => (r.state = "locked" /\ ~r.frameDrew)
+Step(r) ==
+    CASE r.op = "prompt"   -> Prompt
+      [] r.op = "answer"   -> Answer(r.n, r.ans)
+      [] r.op = "relock"   -> Relock(r.reason)
+      [] r.op = "tick"     -> Tick(r.dt)
+      [] r.op = "input"    -> Input
+      [] r.op = "frame"    -> Frame
+      [] r.op = "starlark" -> StarlarkAttempt
+      [] OTHER             -> FALSE
 
-Init ==
-    /\ cursor = 1
-    /\ stepValid = (Len(Trace) >= 1 /\ ValidRecord(Trace[1]))
+TraceInit ==
+    /\ Init
+    /\ cursor = 0
 
 TraceNext ==
     IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
-         /\ stepValid' = ValidRecord(Trace[cursor'])
-    ELSE UNCHANGED vars
+         /\ Step(Trace[cursor'])
+    ELSE UNCHANGED allVars
 
-TraceSpec == Init /\ [][TraceNext]_vars
+TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
-Matches ==
-    /\ stepValid
-    /\ ValidRecord(Trace[cursor])
+Matches == cursor > 0 =>
+    LET r == Trace[cursor] IN
+    /\ state = r.state
+    /\ attempt = r.attempt
+    /\ frameDrew = r.frameDrew
+    /\ inputDelivered = r.inputDelivered
+    /\ starlarkRefused = r.starlarkRefused
+    /\ (~r.audioPlayed \/ state = "unlocked")
+
+ObservedContentOnlyUnlocked == cursor > 0 =>
+    (Trace[cursor].frameDrew => Trace[cursor].state = "unlocked")
 =============================================================================
