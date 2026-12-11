@@ -474,8 +474,8 @@ void walled_job_runner_and_swap_adoption() {
 
 void submit_writes_starting_row_before_spawn() {
     phase("submit_writes_starting_row_before_spawn");
-    std::string self;
-    CHECK_OK(nexus::core::platform::self_path(self));
+    std::string self_exe;
+    CHECK_OK(nexus::core::platform::self_path(self_exe));
     ManualClock clock{1700000500};
     MemoryAuditSink sink;
     AuditLog audit(clock, &sink);
@@ -512,7 +512,7 @@ void submit_writes_starting_row_before_spawn() {
     JobSpec spec;
     spec.principal = "emma";
     spec.name = "write-first-job";
-    spec.argv = {self, "child", "exit", "0"};
+    spec.argv = {self_exe, "child", "exit", "0"};
     spec.wall.profile_id = "sandbox-default";
     JobRecord out;
     CHECK_OK(mgr.submit(spec, out));
@@ -548,7 +548,7 @@ void submit_writes_starting_row_before_spawn() {
     // without matching OS start time + NEXUS_CORE_HELD token!
     {
         nexus::core::platform::SpawnOptions usp;
-        usp.argv = {self, "child", "sleep"};
+        usp.argv = {self_exe, "child", "sleep"};
         nexus::core::platform::Process unrelated;
         CHECK_OK(nexus::core::platform::Process::spawn(usp, unrelated));
         const std::int64_t upid = unrelated.pid();
@@ -604,7 +604,7 @@ void submit_writes_starting_row_before_spawn() {
     // Verified matching orphan (real start time + NEXUS_CORE_HELD=<token>) IS terminated by adopt_swap().
     {
         nexus::core::platform::SpawnOptions osp;
-        osp.argv = {self, "child", "sleep"};
+        osp.argv = {self_exe, "child", "sleep"};
         osp.inherit_environment = false;
         osp.environment = {"NEXUS_CORE_HELD=tok-verified-orphan"};
         nexus::core::platform::Process orphan;
@@ -869,9 +869,9 @@ void housekeeping_safe_posix_and_bug10() {
     CHECK(!is_mdworker_program_path("/usr/bin/clang++"));
 
     // BUG-10 PID + start-time verification.
+#if !defined(_WIN32)
     std::string reason;
     std::int64_t my_start = 0;
-#if !defined(_WIN32)
     CHECK(process_start_unix_seconds(static_cast<std::int64_t>(::getpid()), my_start) && my_start > 0);
     CHECK(verify_housekeep_adopt({::getpid(), my_start, "timer"}, true, true, my_start, reason));
     CHECK(!verify_housekeep_adopt({::getpid(), my_start - 300, "timer"}, true, true, my_start, reason));

@@ -73,8 +73,16 @@ inline int run(int argc, char** argv) {
         sleep_forever();
     }
     if (mode == "env") {
+#if defined(_WIN32)
+        char* value = nullptr;
+        std::size_t len = 0;
+        const bool ok = (_dupenv_s(&value, &len, arg.c_str()) == 0 && value != nullptr);
+        say(ok ? value : "<unset>");
+        std::free(value);
+#else
         const char* value = std::getenv(arg.c_str());
         say(value != nullptr ? value : "<unset>");
+#endif
         return 0;
     }
     if (mode == "cwd") {
