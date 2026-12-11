@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <set>
 #include <cstring>
 #include <utility>
@@ -221,7 +222,9 @@ PendingDashPattern compute_pending_dash_pattern(float size_x,
                                                 float gap_units,
                                                 unsigned step) noexcept {
     PendingDashPattern out{};
-    if (!(stroke_width > 0.0f) || !(size_x > stroke_width) || !(size_y > stroke_width) || !(dash_units > 0.0f)) {
+    if (!std::isfinite(stroke_width) || !std::isfinite(size_x) || !std::isfinite(size_y) ||
+        !std::isfinite(outer_radius) || !std::isfinite(dash_units) ||
+        !(stroke_width > 0.0f) || !(size_x > stroke_width) || !(size_y > stroke_width) || !(dash_units > 0.0f)) {
         return out;
     }
     const float inset = stroke_width * 0.5f;
@@ -238,7 +241,7 @@ PendingDashPattern compute_pending_dash_pattern(float size_x,
     out.radius = r;
     out.perimeter = perimeter;
 
-    if (!(gap_units > 0.0f)) return out;
+    if (!std::isfinite(gap_units) || !(gap_units > 0.0f)) return out;
     const float dash0 = dash_units * stroke_width;
     const float gap0 = gap_units * stroke_width;
     const float nominal_period = dash0 + gap0;
@@ -720,7 +723,10 @@ std::pair<float, float> fit_image_poster_bounds(std::uint32_t img_w,
                                                 float max_col_width_pt,
                                                 float display_scale,
                                                 float zoom_k) noexcept {
-    if (img_w == 0 || img_h == 0 || max_col_width_pt <= 0.0f) return {0.0f, 0.0f};
+    if (img_w == 0 || img_h == 0 || !std::isfinite(max_col_width_pt) || max_col_width_pt <= 0.0f ||
+        !std::isfinite(display_scale) || !std::isfinite(zoom_k) || zoom_k <= 0.0f) {
+        return {0.0f, 0.0f};
+    }
     const float dpr = std::max(1.0f, display_scale);
     const float native_w = static_cast<float>(img_w) / dpr;
     const float native_h = static_cast<float>(img_h) / dpr;
@@ -942,7 +948,12 @@ std::string format_antigravity_usage(const sync::SessionMeter& meter) {
     }
     out += "\nContext: " + std::to_string(meter.context_used) + " / " + std::to_string(meter.context_size);
     if (meter.context_size > 0) {
-        const std::uint64_t pct = (meter.context_used * 100u) / meter.context_size;
+        const std::uint64_t pct =
+            (meter.context_used <= std::numeric_limits<std::uint64_t>::max() / 100u)
+                ? (meter.context_used * 100u) / meter.context_size
+                : static_cast<std::uint64_t>(
+                      (static_cast<long double>(meter.context_used) / static_cast<long double>(meter.context_size)) *
+                      100.0L);
         out += " (" + std::to_string(pct) + "%)";
     }
     const std::uint64_t cached = meter.total_cached_tokens();
@@ -1375,19 +1386,24 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                                               float person_max_percent) noexcept {
     KnightRiderLayout lay;
     lay.requested_agents = std::clamp<std::uint32_t>(requested_agents, 1u, kMaxActiveAgents);
-    const float cw = std::max(1.0f, cell_width_pt);
-    const float gp = std::max(0.0f, gap_pt);
+    const float cw = std::isfinite(cell_width_pt) ? std::max(1.0f, cell_width_pt) : 1.0f;
+    const float gp = std::isfinite(gap_pt) ? std::max(0.0f, gap_pt) : 0.0f;
     const float pitch = cw + gp;
     const auto fits_in = [&](float width) noexcept -> std::uint32_t {
-        const float fits = pitch > 0.0f
-                               ? std::floor((std::max(0.0f, width) + gp + 0.01f) / pitch)
+        if (!std::isfinite(width) || width <= 0.0f) return 1u;
+        const float fits = (std::isfinite(pitch) && pitch > 0.0f)
+                               ? std::floor((width + gp + 0.01f) / pitch)
                                : static_cast<float>(lay.requested_agents);
-        const auto capped = static_cast<std::uint32_t>(std::min(fits, static_cast<float>(kMaxActiveAgents)));
+        if (!std::isfinite(fits) || fits <= 1.0f) return 1u;
+        const float max_f = static_cast<float>(kMaxActiveAgents);
+        const auto capped = (fits >= max_f) ? kMaxActiveAgents : static_cast<std::uint32_t>(fits);
         return std::clamp<std::uint32_t>(capped, 1u, lay.requested_agents);
     };
-    if (row_width_pt > 0.0f) {
-        const float share = std::clamp(share_percent, 1.0f, 100.0f) / 100.0f;
-        const float beside = std::clamp(100.0f - person_max_percent, 0.0f, 100.0f) / 100.0f;
+    if (std::isfinite(row_width_pt) && row_width_pt > 0.0f) {
+        const float safe_share = std::isfinite(share_percent) ? std::clamp(share_percent, 1.0f, 100.0f) : 100.0f;
+        const float safe_person = std::isfinite(person_max_percent) ? std::clamp(person_max_percent, 0.0f, 100.0f) : 50.0f;
+        const float share = safe_share / 100.0f;
+        const float beside = (100.0f - safe_person) / 100.0f;
         lay.max_bar_width_pt = row_width_pt * share;
         const float beside_room = row_width_pt * beside;
         const std::uint32_t unclipped = fits_in(lay.max_bar_width_pt);
@@ -1399,7 +1415,7 @@ KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
             lay.above = lay.drawn_width_pt > beside_room + 0.01f;
             return lay;
         }
-        const float badge_room = badge_width_pt > 0.0f ? (badge_width_pt + gp) : 0.0f;
+        const float badge_room = (std::isfinite(badge_width_pt) && badge_width_pt > 0.0f) ? (badge_width_pt + gp) : 0.0f;
         lay.rendered_lamps = fits_in(std::max(0.0f, lay.max_bar_width_pt - badge_room));
         lay.clipped = true;
         lay.overflow_count = lay.requested_agents - lay.rendered_lamps;
@@ -1520,7 +1536,7 @@ bool KnightRiderBar::on_nudge(bool has_queued_prompts) noexcept {
 }
 
 void KnightRiderBar::tick(double dt_sec, const AnimationPolicy& anim) {
-    if (dt_sec < 0.0) dt_sec = 0.0;
+    if (!std::isfinite(dt_sec) || dt_sec < 0.0) dt_sec = 0.0;
     const bool blue_pulse = (state_.look == sync::CursorLook::Pulse);
     const std::uint32_t count = std::max<std::uint32_t>(1, state_.lamp_count);
     state_.lamp_levels.assign(count, 0.0f);
