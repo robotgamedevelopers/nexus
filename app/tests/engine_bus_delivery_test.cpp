@@ -37,13 +37,28 @@ void test_live_and_offline_bus_delivery() {
     using namespace nexus::app;
     const auto dir = make_temp_dir("nexus_engine_bus_delivery_test_1");
 
+    bus::ManualClock manual_clock;
+    drivers::MockProcessHost mock_host;
+
     engine::EngineConfig cfg;
     cfg.state_dir = dir.string();
     cfg.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
     cfg.repo_root.clear();
+    cfg.clock_override = &manual_clock;
+    cfg.driver_process_host_override = &mock_host;
 
     engine::UnifiedServerEngine eng(cfg);
     CHECK(eng.open().ok());
+
+    // The engine links the shipped drivers library, which starts a Mock driver (never walled)
+    // only for an admin AI seat (#1334). Bus delivery does not depend on the seat.
+    auto register_mock_ai = [&](const char* name) {
+        vault::PqIdentity id;
+        CHECK(eng.vault().create_seat_identity(name, name, vault::Owner::glenn, id, /*is_admin=*/true, /*is_server=*/false).ok());
+    };
+    register_mock_ai("beta");
+    register_mock_ai("gamma");
+    register_mock_ai("delta");
 
     // Register two AIs (alpha and beta) and open bus sessions for both.
     CHECK(eng.bus().add_ai("alpha").ok);
@@ -150,7 +165,7 @@ void test_live_and_offline_bus_delivery() {
     CHECK(dsnap_before != nullptr && dsnap_before->open_turn == 0);
 
     // Advance bus clock past 2m and tick_bus() -> wake fires and delivers to delta's driver session!
-    eng.bus_clock().advance(130'000ULL);
+    manual_clock.advance(130'000ULL);
     CHECK(eng.tick_bus() >= 1);
     const auto* dsnap_after = eng.drivers().session(dcfg.session_id);
     CHECK(dsnap_after != nullptr);
