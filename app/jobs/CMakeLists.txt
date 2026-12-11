@@ -144,6 +144,8 @@ if(NEXUS_APP_JOBS_MODELS)
         jobs_tlc(app_tlc_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
                  WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)
     endforeach()
-    jobs_tlc(app_tlc_jobs_trace_faulty AppJobsTrace AppJobsTrace.cfg deadlock
-             WALK app_jobs_walk DATA AppJobsTraceData SEED 1 STEPS 1 FAULTY overcapacity)
+    jobs_tlc(app_tlc_jobs_trace_faulty AppJobsTrace witnesses/WAppJobsTraceOvercapacity.cfg invariant PROPERTY ReserveWithinCapacity NODEADLOCK
+             WALK app_jobs_walk DATA AppJobsTraceData SEED 1 STEPS 250 FAULTY overcapacity)
+    jobs_tlc(app_tlc_jobs_trace_faulty_auditdrop AppJobsTrace AppJobsTrace.cfg invariant PROPERTY Matches
+             WALK app_jobs_walk DATA AppJobsTraceData SEED 1 STEPS 250 FAULTY auditdrop)
 endif()

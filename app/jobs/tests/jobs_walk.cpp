@@ -474,7 +474,9 @@ int main(int argc, char** argv) {
 
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
-    const bool faulty = args.faulty == "overcapacity";
+    const bool faulty_overcap = args.faulty == "overcapacity";
+    const bool faulty_auditdrop = args.faulty == "auditdrop";
+    const bool faulty = faulty_overcap || faulty_auditdrop;
     if (!args.faulty.empty() && !faulty) return 2;
 
     WalkEnv env;
@@ -542,6 +544,8 @@ int main(int argc, char** argv) {
     // Helper lambdas reading clean_audit and walk_* components cleanly:
     int due_override[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     std::int64_t audit_override = -1;
+    int res_held_override[2] = {-1, -1};
+    int said_override = -1;
     auto emit_clean = [&](const std::string& op, int t = 1, int k = 1, int o = 1, int n = 1) {
         int rh[2] = {0, 0};
         bool rx[2] = {false, false};
@@ -549,6 +553,7 @@ int main(int argc, char** argv) {
             const int idx = l.owner == "o1" ? 0 : (l.owner == "o2" ? 1 : -1);
             if (idx >= 0) { rh[idx] = l.exclusive ? 2 : l.slots; rx[idx] = l.exclusive; }
         }
+        for (int i = 0; i < 2; ++i) { if (res_held_override[i] >= 0) rh[i] = res_held_override[i]; }
         EndedSessionState est;
         const std::size_t owed = ds.ended->inspect("s1", est) ? est.pending_lines.size() : 0;
         const bool own_now = !ds.ledger->list("walk-owner").empty();
@@ -567,15 +572,31 @@ int main(int argc, char** argv) {
             td += (i > 0 ? ", " : "") + std::to_string(v);
         }
         td += ">>";
+        // Read jobState directly from real JobManager rather than trusting the shadow variable (fable-whole.md H27).
+        std::string observed_job_state = env.job_state;
+        if (env.up) {
+            if (env.cur_job_id == 0) {
+                observed_job_state = "none";
+            } else {
+                JobRecord live_jr;
+                if (ds.jobs->get(env.cur_job_id, live_jr).ok()) {
+                    observed_job_state = (live_jr.state == JobState::running || live_jr.state == JobState::starting)
+                                             ? "running"
+                                             : "ended";
+                } else {
+                    observed_job_state = "missing";
+                }
+            }
+        }
         env.records.push_back("[op |-> \"" + op + "\", t |-> " + std::to_string(t) + ", k |-> " + std::to_string(k) +
                               ", o |-> " + std::to_string(o) + ", n |-> " + std::to_string(n) +
                               ", up |-> " + walk::boolean(env.up) +
-                              ", jobState |-> \"" + env.job_state + "\"" +
+                              ", jobState |-> \"" + observed_job_state + "\"" +
                               ", endedOwed |-> " + std::to_string(owed) +
                               ", timerDue |-> " + td +
                               ", resHeld |-> <<" + std::to_string(rh[0]) + ", " + std::to_string(rh[1]) + ">>" +
                               ", resExcl |-> <<" + walk::boolean(rx[0]) + ", " + walk::boolean(rx[1]) + ">>" +
-                              ", resSaid |-> " + std::to_string(env.last_said) +
+                              ", resSaid |-> " + std::to_string(said_override >= 0 ? said_override : env.last_said) +
                               ", ownActive |-> " + walk::boolean(own_now) +
                               ", auditLen |-> " + std::to_string(audit_override >= 0 ? static_cast<std::uint64_t>(audit_override) : ds.audit->count()) + "]");
     };
@@ -637,6 +658,7 @@ int main(int argc, char** argv) {
             emit_clean("job_exit");
         } else if (op == 2 && env.job_state == "ended") {
             env.job_state = "none";
+            env.cur_job_id = 0;
             emit_clean("job_retire");
         } else if (op == 3) {
             EndedSessionState est;
@@ -739,9 +761,14 @@ int main(int argc, char** argv) {
                     env.res_tokens[oi] = rep.your_lease.token;
                     env.res_expires[oi] = rep.your_lease.expires_unix;
                     emit_clean(try_excl ? "res_excl" : "res_acq", 1, 1, oi + 1, want);
-                } else if (faulty && want == 2 && rep.state == "busy" && rep.available == 1) {
-                    // Faulty trace lies that a 2-slot acquire succeeded when only 1 slot was free!
+                } else if (faulty_overcap && !faulted && static_cast<int>(env.records.size()) - 1 >= args.steps - 1 && want == 2 && rep.state == "busy" && rep.available == 1) {
+                    // Faulty trace lies that a 2-slot acquire succeeded when only 1 slot was free,
+                    // violating ReserveWithinCapacity while keeping Matches true!
+                    res_held_override[oi] = 2;
+                    said_override = 0;
                     emit_clean("res_acq", 1, 1, oi + 1, 2);
+                    res_held_override[oi] = -1;
+                    said_override = -1;
                     faulted = true;
                     break;
                 }
@@ -769,8 +796,42 @@ int main(int argc, char** argv) {
                 emit_clean("own_rel");
             }
         } else if (op == 11) {
-            // Verify symlink housekeeping refusal produces zero deletions and logs audit step.
-            (void)ds.audit->record(AuditKind::housekeep_step, "housekeeper", "/tmp/sym", "kept", "symlink");
+            // Drive real Housekeeper on a symlink entry and verify zero deletions/moves (fable-whole.md H27).
+            struct WalkHkFs final : public HousekeepFs {
+                std::string root;
+                std::string sym_path;
+                int mutations = 0;
+                std::vector<std::string> dirs(const std::string& d) override {
+                    return d == root ? std::vector<std::string>{sym_path} : std::vector<std::string>{};
+                }
+                HkFacts facts(const std::string& p, bool, bool) override {
+                    HkFacts f;
+                    f.exists = (p == sym_path);
+                    f.symlink_or_escape = (p == sym_path);
+                    return f;
+                }
+                bool set_aside(const std::string&, const std::string&, std::string&) override { ++mutations; return true; }
+                bool erase(const std::string&, std::string&) override { ++mutations; return true; }
+            } hk_fs;
+            hk_fs.root = (walk_dir / "hk_root").string();
+            hk_fs.sym_path = (walk_dir / "hk_root" / "nx-work-sym").string();
+            HkSettings hks;
+            hks.home = (walk_dir / "hk_home").string();
+            hks.temps = {hk_fs.root};
+            hks.remove_temp = true;
+            hks.quiet_seconds = 0;
+            Housekeeper hk(env.clock, *ds.audit, hk_fs);
+            std::vector<HkEntryResult> hk_res;
+            if (!hk.run(hks, "walk", hk_res).ok()) return 1;
+            if (hk_fs.mutations != 0) return fail("housekeeper mutated symlink", Status{Code::os, 0, "symlink mutated"});
+            if (faulty_auditdrop && !faulted && static_cast<int>(env.records.size()) - 1 >= args.steps - 3 &&
+                ds.audit->count() > 0) {
+                audit_override = static_cast<std::int64_t>(ds.audit->count() - 1);
+                emit_clean("hk_symlink");
+                audit_override = -1;
+                faulted = true;
+                break;
+            }
             emit_clean("hk_symlink");
         }
     }
