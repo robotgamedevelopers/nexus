@@ -249,7 +249,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     std::string out;
     redactor_.scrub_into_with(*tbl, slice, scratch, out);
     if (opens_pem) {
-        pem_.enter();
+        pem_.enter(!slice.empty() && slice.back() == '\r');
     } else if (forced && out == slice) {
         std::size_t ts = slice.size();
         while (ts > 0 && is_token_char(static_cast<unsigned char>(slice[ts - 1]))) --ts;

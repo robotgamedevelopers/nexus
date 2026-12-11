@@ -264,7 +264,7 @@ private:
             const bool opens_pem = (pb != std::string_view::npos &&
                 pem_scan::scan_pem_span(slice, pb, pem_closed) == slice.size() - pb && !pem_closed);
             std::string out = structural_scan::scrub_structural(slice, opts);
-            if (opens_pem) pem_.enter();
+            if (opens_pem) pem_.enter(!slice.empty() && slice.back() == '\r');
             buf_.erase(0, emit_len);
             return out;
         }
