@@ -7,6 +7,7 @@ allVars == <<cursor, lastAudit, vars>>
 Step(r) ==
     CASE r.op = "git_clone"     -> GitClone(r.c, r.r, r.m, r.pq)
       [] r.op = "git_push"      -> GitPush(r.c, r.r, r.g, r.pq)
+      [] r.op = "git_fetch"     -> GitFetch(r.c, r.r, r.pq)
       [] r.op = "forge_create"  -> ForgeCreatePr(r.h, r.pq)
       [] r.op = "forge_ci"      -> ForgeCheckCi(r.h, r.gr, r.pq)
       [] r.op = "forge_head"    -> ForgeUpdateHead(r.h)

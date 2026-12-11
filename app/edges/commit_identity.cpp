@@ -1,4 +1,5 @@
 #include "edges/commit_identity.h"
+#include "edges/audit_gate.h"
 
 #include <algorithm>
 #include <array>
@@ -427,7 +428,11 @@ Status run_git_to_file(const CommitIdentityRunner& r, const std::string& store_d
     CommandResult cr;
     Status rs = run_walled_command(*r.jobs, *r.clock, r.principal, "git-identity-" + op, r.session_id, argv, store_dir,
                                    wall, r.env, r.deadline_seconds, nullptr, cr);
-    if (!rs.ok()) return rs;
+    // A read that ran and exited 0 answered, whatever its job's exit record did (audit_gate.h): the push it guards
+    // keeps its own intent and outcome records.
+    if (!rs.ok() && !(audit_gate::is_done_unrecorded(rs) && !cr.timed_out && !cr.signaled && cr.exit_code == 0)) {
+        return rs;
+    }
     if (cr.timed_out || cr.signaled || cr.exit_code != 0) {
         return Status{Code::os, cr.exit_code, "commit identity: git " + op + " failed: " + cr.output};
     }

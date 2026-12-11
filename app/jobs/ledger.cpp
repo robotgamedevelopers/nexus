@@ -1,5 +1,7 @@
 #include "jobs/jobs.h"
 
+#include "jobs/audit_gate.h"
+
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -153,9 +155,13 @@ Status OwnedLedger::declare(const std::string& owner, const std::string& what, c
     entry.how_to_stop = how_to_stop;
     entry.past_until = (until_unix > 0 && now >= until_unix);
     if (!(ss = store_->upsert(entry)).ok()) return ss;
+    if (Status as = audit_.record(AuditKind::own_declare, owner, id, "ok", what); !as.ok()) {
+        // Fail closed: a declaration the log does not hold is taken back out of the store.
+        return audit_gate::undone("nexus_own declare", as, store_->remove(owner, id));
+    }
     entries_.push_back(entry);
     out = entry;
-    return audit_.record(AuditKind::own_declare, owner, id, "ok", what);
+    return Status{};
 }
 
 Status OwnedLedger::release(const std::string& owner, const std::string& id) {
@@ -164,7 +170,9 @@ Status OwnedLedger::release(const std::string& owner, const std::string& id) {
             Status ss = store_->remove(owner, id);
             if (!ss.ok()) return ss;
             entries_.erase(it);
-            return audit_.record(AuditKind::own_release, owner, id, "ok");
+            // A release is never held back by the audit log (audit_gate.h); a failed record is told to the caller.
+            Status as = audit_.record(AuditKind::own_release, owner, id, "ok");
+            return as.ok() ? as : audit_gate::done_unrecorded("nexus_own release", as);
         }
     }
     return Status{Code::not_found, 0, "nexus_own release: unknown declaration " + id};

@@ -40,6 +40,7 @@ add_library(nexus_app_edges STATIC
     commit_identity.cpp
     forge.cpp
     bench_worker.cpp
+    audit_gate.h
     plays_runner.cpp
 )
 target_include_directories(nexus_app_edges PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -87,6 +88,17 @@ if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
                  WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_identity_diff")
         set_tests_properties(app_edges_identity_diff_100k PROPERTIES TIMEOUT 3600 LABELS nightly)
     endif()
+
+    # Audited edges fail closed (audit_gate.h): a sink that refuses a record stops the clone, fetch, push, forge
+    # write or bench command it was for, and a refusal whose record is refused still refuses.
+    add_executable(app_edges_audit_fail_test tests/edges_audit_fail_test.cpp)
+    target_link_libraries(app_edges_audit_fail_test PRIVATE nexus_app_edges)
+    target_include_directories(app_edges_audit_fail_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_edges_audit_fail_test PRIVATE ${edges_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_audit_fail_test")
+    add_test(NAME app_edges_audit_fail_test COMMAND app_edges_audit_fail_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_audit_fail_test")
+    set_tests_properties(app_edges_audit_fail_test PROPERTIES TIMEOUT 60 LABELS unit)
 
     add_executable(app_edges_walk tests/edges_walk.cpp)
     target_link_libraries(app_edges_walk PRIVATE nexus_app_edges)
@@ -150,6 +162,7 @@ if(NEXUS_APP_EDGES_MODELS)
     edges_tlc(app_tlc_edges_unreservedbench AppEdges witnesses/WAppEdgesUnreservedBench.cfg invariant PROPERTY BenchRequiresReserve NODEADLOCK)
     edges_tlc(app_tlc_edges_bypasspushguard AppEdges witnesses/WAppEdgesBypassPushGuard.cfg invariant PROPERTY PushGuardEnforced NODEADLOCK)
     edges_tlc(app_tlc_edges_doubleplayrun AppEdges witnesses/WAppEdgesDoublePlayRun.cfg invariant PROPERTY NoDoublePlayRun NODEADLOCK)
+    edges_tlc(app_tlc_edges_unauditedaction AppEdges witnesses/WAppEdgesUnauditedAction.cfg invariant PROPERTY GuardedActionsAudited NODEADLOCK)
     # The push guard's object-store layout (AppEdgesPushGuard.tla): the shipped design and a reused copy hold
     # PushedSubsetChecked; each earlier design breaks it; a clean push is reachable.
     edges_tlc(app_tlc_edges_pushguard AppEdgesPushGuard AppEdgesPushGuard.cfg pass NODEADLOCK)

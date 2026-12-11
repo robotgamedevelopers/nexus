@@ -1,6 +1,9 @@
 #include "edges/edges.h"
+#include "edges/audit_gate.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 
 namespace nexus::app::edges {
 
@@ -46,6 +49,25 @@ BenchWorker::BenchWorker(GitEngine& git, JobManager& jobs, ReservePool& reserve,
     : git_(git), jobs_(jobs), reserve_(reserve), clock_(clock), audit_(audit), cfg_(std::move(cfg)),
       redactor_(redactor != nullptr ? redactor : &owned_redactor_) {}
 
+// Removes the deal's worktree. Removing what the bench itself made is a stop, never held back by the audit log
+// (audit_gate.h): when git cannot run it (its job's intent record refused), the directory is removed without git, and
+// create_worktree prunes the stale registration on the next add at that path, so a retry of the deal works.
+namespace {
+Status remove_deal_worktree(GitEngine& git, const WorkDealRequest& req, const std::string& worktree) {
+    const Status gs = git.remove_worktree(req.caller, req.source_repo_dir, worktree);
+    if (gs.ok() || audit_gate::is_done_unrecorded(gs)) return Status{};
+    std::error_code ec;
+    std::filesystem::remove_all(worktree, ec);
+    if (ec || std::filesystem::exists(worktree, ec)) {
+        return Status{Code::os, ec.value(),
+                      "bench " + req.deal_id + ": worktree not removed (" + gs.what + "): " + worktree};
+    }
+    // Removed without git: when the audit log is why, the caller is told (the removal stands).
+    if (audit_gate::is_audit_failure(gs)) return audit_gate::done_unrecorded("bench " + req.deal_id + " cleanup", gs);
+    return Status{};
+}
+}  // namespace
+
 Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     out = WorkDealResult{};
     out.deal_id = req.deal_id;
@@ -82,9 +104,11 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     if (!validate_pq_tls_handshake(req.channel_tls, cfg_.channel_tls_policy, tls_why)) {
         out.verdict = Verdict::refused;
         out.reason = tls_why;
-        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:pq-tls:" + req.deal_id,
-                      "refused", tls_why);
-        return Status{Code::invalid, 0, tls_why};
+        const Status au = audit_.record(AuditKind::capability_refused, req.caller.principal,
+                                        "bench:pq-tls:" + req.deal_id, "refused", tls_why);
+        const Status refusal = audit_gate::refused(Status{Code::invalid, 0, tls_why}, au);
+        out.reason = refusal.what;
+        return refusal;
     }
 
     // 2. Domain & mirror authorization MUST succeed before claiming slots or cloning.
@@ -100,9 +124,11 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     if (cfg_.worker_wall.admin_unwalled || cfg_.worker_wall.profile_id.empty()) {
         out.verdict = Verdict::refused;
         out.reason = "bench: worker requires non-admin WallSpec.profile_id";
-        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:wall:" + req.deal_id,
-                      "refused", out.reason);
-        return Status{Code::invalid, 0, out.reason};
+        const Status au = audit_.record(AuditKind::capability_refused, req.caller.principal,
+                                        "bench:wall:" + req.deal_id, "refused", out.reason);
+        const Status refusal = audit_gate::refused(Status{Code::invalid, 0, out.reason}, au);
+        out.reason = refusal.what;
+        return refusal;
     }
 
     // 4. Acquire A6 ReservePool slots before spawning any work.
@@ -141,15 +167,31 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
 
     ReserveGuard lease_guard{reserve_, req.caller.principal, acq_rep.your_lease.token};
 
+    // The deal's command is not undone once it has run, so its record is written before anything is staged for it,
+    // and a record that cannot be written stops it with nothing made: only the slot, released by the guard
+    // (audit_gate.h).
+    const std::string subject = "edge:bench:" + req.deal_id;
+    const Status intent = audit_.record(AuditKind::job_exit, req.caller.principal, subject, "intent",
+                                        "card=" + req.card_id + ",branch=" + req.branch);
+    if (!intent.ok()) {
+        const Status refusal = audit_gate::not_done("bench " + req.deal_id, intent);
+        out.verdict = Verdict::refused;
+        out.reason = refusal.what;
+        return refusal;
+    }
+
     // 5. Stage isolated per-deal worktree with domain-only read-only mirror mount.
     Status mk = core::platform::durable_make_directory(req.work_root);
     if (!mk.ok()) return mk;
     const std::string worktree = req.work_root + "/deal-" + req.deal_id;
     Status ws = git_.create_worktree(req.caller, req.source_repo_dir, worktree, req.branch, req.base_ref, req.mirror_path);
-    if (!ws.ok()) {
+    const Status staged_unrecorded = audit_gate::is_done_unrecorded(ws) ? ws : Status{};
+    if (!ws.ok() && staged_unrecorded.ok()) {
+        const Status au = audit_.record(AuditKind::job_exit, req.caller.principal, subject, "refused", "worktree");
+        const Status refusal = audit_gate::refused(ws, au);
         out.verdict = Verdict::refused;
-        out.reason = ws.what;
-        return ws;
+        out.reason = refusal.what;
+        return refusal;
     }
 
     // 6. Execute deal command inside A5/A6 wall (zero ambient env/SSH keys, zero ungranted network).
@@ -172,8 +214,10 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
                                        redactor_, cr);
     out.exit_code = cr.exit_code;
     out.log_tail = cr.output;
-    if (!exec_s.ok()) {
-        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+    // A command that ran and whose job record was not written is judged by its exit as it is (audit_gate.h).
+    const bool ran = (exec_s.ok() || audit_gate::is_done_unrecorded(exec_s)) && cr.job_id != 0;
+    if (!ran) {
+        (void)remove_deal_worktree(git_, req, worktree);
         out.verdict = Verdict::refused;
         out.reason = exec_s.what;
         return exec_s;
@@ -182,7 +226,8 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     // 7. Capture exact 40-hex HEAD SHA and enforce PATHS confinement.
     std::string head40;
     Status hs = git_.head_sha(req.caller, worktree, head40);
-    if (hs.ok()) out.head_sha = head40;
+    const auto ran_ok = [](const Status& r) { return r.ok() || audit_gate::is_done_unrecorded(r); };
+    if (ran_ok(hs)) out.head_sha = head40;
 
     std::vector<std::string> diff_list;
     std::vector<std::string> dirty_list;
@@ -191,35 +236,60 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     append_unique(out.touched_files, diff_list);
     append_unique(out.touched_files, dirty_list);
 
+    Status paths_audit;
     for (const std::string& rel : out.touched_files) {
         if (!path_matches_allowed_patterns(rel, req.allowed_paths)) {
             out.violated_paths.push_back(rel);
         }
     }
 
-    (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+    const Status cleanup = remove_deal_worktree(git_, req, worktree);
 
-    if (cr.timed_out) {
+    // A read above that ran with its job record unwritten answered as it is; a read the audit log refused to run
+    // leaves the verdict unknown, never FAIL on a read that did not run (audit_gate.h).
+    Status read_refused;
+    Status read_unrecorded;
+    for (const Status* r : {&hs, &ds_diff, &ds_dirty}) {
+        if (audit_gate::is_done_unrecorded(*r)) {
+            read_unrecorded = audit_gate::first_failure(read_unrecorded, *r);
+        } else if (audit_gate::is_audit_failure(*r)) {
+            read_refused = audit_gate::first_failure(read_refused, *r);
+        }
+    }
+    if (!read_refused.ok() && !cr.timed_out && !cr.signaled && cr.exit_code == 0) {
+        out.verdict = Verdict::refused;
+        out.reason = "bench: verdict unknown, a read after the command was not run: " + read_refused.what;
+    } else if (cr.timed_out) {
         out.verdict = Verdict::fail;
         out.reason = "bench: job timed out past deadline";
     } else if (cr.signaled || cr.exit_code != 0) {
         out.verdict = Verdict::fail;
         out.reason = "bench: command exited non-zero";
-    } else if (!hs.ok() || !ds_diff.ok() || !ds_dirty.ok() || !is_hex40(out.head_sha)) {
+    } else if (!ran_ok(hs) || !ran_ok(ds_diff) || !ran_ok(ds_dirty) || !is_hex40(out.head_sha)) {
         out.verdict = Verdict::fail;
         out.reason = "bench: missing or invalid 40-hex Head SHA";
     } else if (!out.violated_paths.empty()) {
         out.verdict = Verdict::fail;
         out.reason = "bench: PATHS escape detected (" + out.violated_paths[0] + ")";
-        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:paths:" + req.deal_id,
-                      "refused", out.violated_paths[0]);
+        const Status au = audit_.record(AuditKind::capability_refused, req.caller.principal,
+                                        "bench:paths:" + req.deal_id, "refused", out.violated_paths[0]);
+        if (!au.ok()) paths_audit = au;
+        out.reason = audit_gate::refused(Status{Code::invalid, 0, out.reason}, au).what;
     } else {
         out.verdict = Verdict::pass;
         out.reason = "ok";
     }
 
-    (void)audit_.record(AuditKind::job_exit, req.caller.principal, "edge:bench:" + req.deal_id,
-                  verdict_name(out.verdict), "head=" + out.head_sha);
+    // The command has run: an outcome record (or the PATHS refusal's) that is not written is the caller's error, with
+    // the verdict still in out; the intent record stands for the run.
+    const Status au = audit_.record(AuditKind::job_exit, req.caller.principal, subject, verdict_name(out.verdict),
+                                    "head=" + out.head_sha);
+    if (!au.ok()) return audit_gate::done_unrecorded("bench " + req.deal_id, au);
+    if (!paths_audit.ok()) return audit_gate::done_unrecorded("bench " + req.deal_id, paths_audit);
+    if (!exec_s.ok()) return exec_s;
+    for (const Status& note : {read_refused, read_unrecorded, staged_unrecorded, cleanup}) {
+        if (!note.ok()) return note;
+    }
     return Status{};
 }
 

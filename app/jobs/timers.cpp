@@ -1,5 +1,7 @@
 #include "jobs/jobs.h"
 
+#include "jobs/audit_gate.h"
+
 #include <limits>
 
 namespace nexus::app::jobs {
@@ -91,9 +93,11 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
     }
 
     // Key-based replacement: a new post with the same key replaces any active pending timer cleanly, never stacks.
+    std::vector<std::pair<std::uint64_t, std::int64_t>> replaced;  // (id, its due time), to undo on a failed audit
     if (!spec.key.empty()) {
         for (TimerEntry& prev : timers_) {
             if (!prev.cancelled && prev.next_due_unix != 0 && prev.owner == spec.owner && prev.key == spec.key) {
+                replaced.emplace_back(prev.id, prev.next_due_unix);
                 prev.next_due_unix = 0;
                 prev.replaced = true;
                 Status ps = store_->upsert_timer(prev);
@@ -116,9 +120,26 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
     entry.period_seconds = spec.every_seconds;
     entry.next_due_unix = first_due;
     if (!(s = store_->upsert_timer(entry)).ok()) return s;
+    if (Status as = audit_.record(AuditKind::timer_post, spec.owner, "timer-" + std::to_string(id), "ok", spec.key);
+        !as.ok()) {
+        // Fail closed: the new timer is cancelled (the store keeps no deletes) and the timers it replaced stand again.
+        entry.cancelled = true;
+        entry.next_due_unix = 0;
+        Status undo = store_->upsert_timer(entry);
+        timers_.push_back(entry);
+        for (const auto& r : replaced) {
+            for (TimerEntry& prev : timers_) {
+                if (prev.id != r.first) continue;
+                prev.next_due_unix = r.second;
+                prev.replaced = false;
+                undo = audit_gate::first_failure(undo, store_->upsert_timer(prev));
+            }
+        }
+        return audit_gate::undone("timer post", as, undo);
+    }
     timers_.push_back(entry);
     out = entry;
-    return audit_.record(AuditKind::timer_post, spec.owner, "timer-" + std::to_string(id), "ok", spec.key);
+    return Status{};
 }
 
 Status TimerWheel::cancel(std::uint64_t id) {
@@ -131,7 +152,9 @@ Status TimerWheel::cancel(std::uint64_t id) {
             t.next_due_unix = 0;
             Status s = store_->upsert_timer(t);
             if (!s.ok()) return s;
-            return audit_.record(AuditKind::timer_cancel, t.owner, "timer-" + std::to_string(id), "ok", t.key);
+            // A stop is never held back by the audit log (audit_gate.h); a failed record is told to the caller.
+            Status as = audit_.record(AuditKind::timer_cancel, t.owner, "timer-" + std::to_string(id), "ok", t.key);
+            return as.ok() ? as : audit_gate::done_unrecorded("timer cancel", as);
         }
     }
     return Status{Code::not_found, 0, "timer cancel: not found"};
@@ -147,7 +170,7 @@ Status TimerWheel::cancel_key(const std::string& owner, const std::string& key) 
             Status s = store_->upsert_timer(t);
             if (!s.ok()) return s;
             Status as = audit_.record(AuditKind::timer_cancel, owner, "timer-" + std::to_string(t.id), "ok", key);
-            if (!as.ok()) return as;
+            if (!as.ok()) return audit_gate::done_unrecorded("timer cancel", as);
             found = true;
         }
     }
@@ -156,6 +179,7 @@ Status TimerWheel::cancel_key(const std::string& owner, const std::string& key) 
 
 Status TimerWheel::step(const std::string& owner, bool turn_open, std::vector<TimerEntry>& delivered) {
     delivered.clear();
+    Status unrecorded;
     const std::int64_t now = clock_.now_seconds();
     for (TimerEntry& t : timers_) {
         if (t.owner != owner || t.cancelled || t.replaced || t.next_due_unix == 0 || t.next_due_unix > now) continue;
@@ -164,6 +188,16 @@ Status TimerWheel::step(const std::string& owner, bool turn_open, std::vector<Ti
         if (!already_fired && turn_open) {
             // RepeatWakes NoMidTurn: wait until the open turn ends rather than delivering mid-turn.
             continue;
+        }
+        if (!already_fired) {
+            // Fail closed: the fire is recorded before its receipt, so a wake the log does not hold is never given;
+            // the timer stays due and fires on a later step. The wakes already in delivered were recorded and stand.
+            if (Status as = audit_.record(AuditKind::timer_fire, owner, "timer-" + std::to_string(t.id), "ok",
+                                          "slot=" + std::to_string(slot));
+                !as.ok()) {
+                if (unrecorded.ok()) unrecorded = audit_gate::not_done("timer fire", as);
+                continue;
+            }
         }
         t.next_due_unix = t.period_seconds > 0 ? next_timer_due(t.start_unix, t.period_seconds, now) : 0;
         if (!already_fired) {
@@ -174,16 +208,13 @@ Status TimerWheel::step(const std::string& owner, bool turn_open, std::vector<Ti
             Status us = store_->upsert_timer(t);
             if (!us.ok()) return us;
             delivered.push_back(t);
-            Status as = audit_.record(AuditKind::timer_fire, owner, "timer-" + std::to_string(t.id), "ok",
-                                      "slot=" + std::to_string(slot));
-            if (!as.ok()) return as;
         } else {
             // Receipt already recorded before crash: advance past due slot without re-delivering.
             Status us = store_->upsert_timer(t);
             if (!us.ok()) return us;
         }
     }
-    return Status{};
+    return unrecorded;
 }
 
 std::vector<TimerEntry> TimerWheel::list(const std::string& owner) const {

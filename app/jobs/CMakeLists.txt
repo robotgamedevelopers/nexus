@@ -31,6 +31,7 @@ endif()
 
 add_library(nexus_app_jobs STATIC
     jobs.h
+    audit_gate.h
     audit.cpp
     runner.cpp
     timers.cpp
@@ -68,6 +69,17 @@ if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
     add_test(NAME app_jobs_drain_unit_test COMMAND app_jobs_drain_unit_test
              WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_drain_unit_test")
     set_tests_properties(app_jobs_drain_unit_test PROPERTIES LABELS unit TIMEOUT 30)
+
+    # Audited jobs actions fail closed (audit_gate.h): a sink that refuses a record keeps the job, timer,
+    # declaration, notice or removal from happening, or undoes it.
+    add_executable(app_jobs_audit_fail_test tests/jobs_audit_fail_test.cpp)
+    target_link_libraries(app_jobs_audit_fail_test PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_audit_fail_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_audit_fail_test PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_audit_fail_test")
+    add_test(NAME app_jobs_audit_fail_test COMMAND app_jobs_audit_fail_test
+             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_audit_fail_test")
+    set_tests_properties(app_jobs_audit_fail_test PROPERTIES LABELS unit TIMEOUT 60)
 
     add_executable(app_jobs_walk tests/jobs_walk.cpp)
     target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
@@ -138,6 +150,7 @@ if(NEXUS_APP_JOBS_MODELS)
     jobs_tlc(app_tlc_jobs_symlinkescape AppJobs witnesses/WAppJobsSymlinkEscape.cfg invariant PROPERTY HousekeepNoEscape NODEADLOCK)
     jobs_tlc(app_tlc_jobs_unwalledjob AppJobs witnesses/WAppJobsUnwalledJob.cfg invariant PROPERTY AllNonAdminJobsWalled NODEADLOCK)
     jobs_tlc(app_tlc_jobs_drainplan AppJobs witnesses/WAppJobsDrainPlan.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_unauditedaction AppJobs witnesses/WAppJobsUnauditedAction.cfg invariant PROPERTY GuardedActionsAudited NODEADLOCK)
     jobs_tlc(app_tlc_jobs_drainfirst3 AppJobs witnesses/WAppJobsDrainFirst3.cfg invariant PROPERTY PlanNeverDrained NODEADLOCK)
     jobs_tlc(app_tlc_jobs_loseonrestart AppJobs witnesses/WAppJobsLoseOnRestart.cfg invariant PROPERTY CommittedJobSurvivesRestart NODEADLOCK)
     foreach(seed 1 2 3)

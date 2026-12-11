@@ -1,4 +1,5 @@
 #include "edges/edges.h"
+#include "edges/audit_gate.h"
 #include "common/structural_scan.h"
 
 #include <algorithm>
@@ -413,9 +414,16 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
     js.directory = directory;
     js.wall = wall;
 
+    // A job that ran and whose exit (or spawn) record was not written keeps its exit code and output: the audit
+    // failure is passed on beside them, as this call's answer, never in their place (audit_gate.h).
+    Status unrecorded;
     JobRecord rec;
     Status s = jobs.submit(js, rec);
-    if (!s.ok()) return s;
+    if (audit_gate::is_done_unrecorded(s) && rec.state != JobState::running) {
+        unrecorded = s;
+    } else if (!s.ok()) {
+        return s;
+    }
     out.job_id = rec.id;
 
     // Drain stdout and stderr pipes simultaneously inside the deadline loop using non-blocking
@@ -451,7 +459,9 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
             out.timed_out = true;
             JobRecord canceled;
             Status cs = jobs.cancel(rec.id, canceled);
-            if (!cs.ok()) {
+            if (audit_gate::is_done_unrecorded(cs)) {
+                unrecorded = audit_gate::first_failure(unrecorded, cs);
+            } else if (!cs.ok()) {
                 return cs;
             }
             rec = canceled;
@@ -483,7 +493,9 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         }
 
         Status ps = jobs.poll(rec.id, rec);
-        if (!ps.ok()) {
+        if (audit_gate::is_done_unrecorded(ps) && rec.state != JobState::running) {
+            unrecorded = audit_gate::first_failure(unrecorded, ps);
+        } else if (!ps.ok()) {
             return ps;
         }
         if (rec.state != JobState::running) {
@@ -553,7 +565,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         out.signaled = rec.exit_status.signaled;
         out.exit_code = rec.exit_status.code;
     }
-    return Status{};
+    return unrecorded;
 }
 
 }  // namespace nexus::app::edges
