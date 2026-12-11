@@ -12,6 +12,7 @@
 #include "boot/boot.h"
 #include "check.h"
 #include "rescue/rescue.h"
+#include "rescue/terminal.h"
 #include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
 #include "window/internal.h"
@@ -69,7 +70,7 @@ public:
 };
 
 // A terminal that prints a prompt when started and keeps what is typed.
-class FakeTerminal : public supervisor::RescueTerminal {
+class FakeTerminal : public rescue::RescueTerminal {
 public:
     int starts = 0;
     bool alive = false;
@@ -166,7 +167,7 @@ struct Rig {
         return o;
     }
 
-    supervisor::Daemon daemon(supervisor::RescueTerminal* terminal = nullptr) {
+    supervisor::Daemon daemon(rescue::RescueTerminal* terminal = nullptr) {
         supervisor::DaemonOptions d;
         d.root = root;
         d.core_id = core_id;

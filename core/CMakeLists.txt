@@ -231,7 +231,7 @@ endif()
 
 # ---- Layer 9: minimal bare-metal rescue view (VT parser, cell grid, banner, 8x16 rasterizer) ----
 
-add_library(nexus_core_rescue STATIC rescue/rescue.h rescue/grid.cpp rescue/vt.cpp rescue/render.cpp)
+add_library(nexus_core_rescue STATIC rescue/rescue.h rescue/terminal.h rescue/grid.cpp rescue/vt.cpp rescue/render.cpp rescue/terminal.cpp)
 target_link_libraries(nexus_core_rescue PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue_font)
 target_compile_options(nexus_core_rescue PRIVATE ${core_warnings})
 if(MSVC)

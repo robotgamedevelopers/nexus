@@ -10,6 +10,7 @@
 #include "boot/boot.h"
 #include "held/held.h"
 #include "rescue/rescue.h"
+#include "rescue/terminal.h"
 #include "supervisor/daemon.h"
 #include "supervisor/peer.h"
 #include "supervisor/supervisor.h"
@@ -160,7 +161,7 @@ int run_daemon(int argc, char** argv) {
     supervisor::DaemonOptions dopts;
     dopts.root = root;
     dopts.core_id = id;
-    supervisor::ShellTerminal shell(root, id);
+    rescue::ShellTerminal shell(root, id);
     supervisor::Daemon daemon(dopts, sup, peer, runtime, boot::system_clock(), stderr, nullptr, &shell);
     daemon.start();
     supervisor::ControlChannel control;
