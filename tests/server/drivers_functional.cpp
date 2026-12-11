@@ -1103,12 +1103,16 @@ void account(Server& s, const std::string& dir, const std::string& fake) {
     const std::string actual = s.sup().driverAccount();
     CHECK(!s.drivers->retireForSignOut(actual).empty());
     CHECK(s.drivers->retireForSignOut("unrelated").empty());
-    // the turn open runs on under the account it started with
-    CHECK(s.drivers->pid(kAda) == before && s.sup().gathering());
+    // the turn open runs on under the account it started with. The switch notice is a mid-turn notice: the text the
+    // turn streamed so far is sealed above it first (Hub::commitNoticeOrdered, Supervisor::flushOpen; v1.0.37's
+    // mid-turn order, sync_test mid_turn_commands_render_below_growing_text), so nothing is gathering now, and the
+    // turn's text stands before the notice in the transcript.
+    CHECK(s.drivers->pid(kAda) == before && s.sup().state().openTurn != 0 && s.sup().continuing() &&
+          !s.sup().gathering());
     CHECK(s.hub->apply(s.action(sync::ActionKind::Stop, "")));
     CHECK(s.serveUntil([&] { return none(s) && s.driver().openTurn == 0; }, 10));
     CHECK(s.sup().failedStarts() == 0);
-    CHECK((s.transcript() == std::vector<std::string>{"P first", "N Switched to play", "F one"}));
+    CHECK((s.transcript() == std::vector<std::string>{"P first", "F one", "N Switched to play"}));
     s.send("second");
     CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 3; }, 10));
     CHECK(s.drivers->pid(kAda) != before && s.drivers->pid(kAda) > 0);
