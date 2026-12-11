@@ -348,17 +348,21 @@ void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq
 Status ServerSync::start() {
     std::lock_guard<std::mutex> g(mu_);
     if (started_) return Status::ok();
-    {
-        std::lock_guard<std::mutex> kg(kinds_mu_);
-        for (const auto& [k, v] : store_.disk_kinds()) {
-            (void)v;
-            if (k != kSyncDedupKind) known_kinds_.insert(k);
-        }
+    const auto disk_kinds = store_.disk_kinds();
+    auto ks = std::make_shared<KindsState>();
+    for (const auto& [k, v] : disk_kinds) {
+        (void)v;
+        if (k != kSyncDedupKind) ks->known.insert(k);
     }
-    watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
-        std::lock_guard<std::mutex> kg(kinds_mu_);
+    kinds_ = ks;
+    std::weak_ptr<KindsState> wk = ks;
+    watcher_id_ = store_.watch(store::WatchFilter{}, [wk](const store::WatchBatch& batch) {
+        auto k = wk.lock();
+        if (!k) return;
+        std::lock_guard<std::mutex> kg(k->mu);
+        if (k->stopped) return;
         for (const auto& ev : batch.events) {
-            if (ev.kind != kSyncDedupKind) known_kinds_.insert(ev.kind);
+            if (ev.kind != kSyncDedupKind) k->known.insert(ev.kind);
         }
     });
     load_durable_dedup_unlocked();
@@ -368,14 +372,20 @@ Status ServerSync::start() {
 
 void ServerSync::stop() {
     store::WatcherId wid = 0;
+    std::shared_ptr<KindsState> ks;
     {
         std::lock_guard<std::mutex> g(mu_);
         if (!started_) return;
         wid = watcher_id_;
         watcher_id_ = 0;
         started_ = false;
+        ks = kinds_;
         conn_to_client_.clear();
         live_client_to_conn_.clear();
+    }
+    if (ks) {
+        std::lock_guard<std::mutex> kg(ks->mu);
+        ks->stopped = true;
     }
     if (wid != 0) store_.unwatch(wid);
 }
@@ -410,9 +420,9 @@ Status ServerSync::send_snapshot(ClientSession& client) {
     for (int attempt = 0; attempt < 4; ++attempt) {
         snap_seq = store_.seq();
         std::set<std::string> kinds_to_scan;
-        {
-            std::lock_guard<std::mutex> kg(kinds_mu_);
-            kinds_to_scan = known_kinds_;
+        if (kinds_) {
+            std::lock_guard<std::mutex> kg(kinds_->mu);
+            kinds_to_scan = kinds_->known;
         }
         for (const auto& [k, v] : store_.disk_kinds()) {
             if (k == kSyncDedupKind) continue;
@@ -553,9 +563,9 @@ Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_s
         for (std::size_t k = i; k < j; ++k) {
             const auto& ev = events[k];
             if (ev.kind == kSyncDedupKind) continue;
-            {
-                std::lock_guard<std::mutex> kg(kinds_mu_);
-                known_kinds_.insert(ev.kind);
+            if (kinds_) {
+                std::lock_guard<std::mutex> kg(kinds_->mu);
+                kinds_->known.insert(ev.kind);
             }
             w.u8(static_cast<std::uint8_t>(ev.op));
             w.str(ev.kind);

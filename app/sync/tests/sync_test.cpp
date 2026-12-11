@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace sync_ns = nexus::app::sync;
@@ -2831,6 +2832,98 @@ void review_r5_outbox_past_cap_drops_link() {
     r.srv->stop();
 }
 
+void test_concurrent_server_sync_and_window_tsan() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store_ptr;
+    CHECK(store_ns::Store::open(fs, "tsan_sync", store_ns::OpenOptions{}, store_ptr).is_ok());
+    store_ns::Store& store = *store_ptr;
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync server(store, ch.server_side());
+    server.set_command_handler([](const sync_ns::SyncCommand& cmd, store_ns::Transaction& tx, sync_ns::CommandResult& res) {
+        res.accepted = true;
+        return tx.put("items", "k-" + std::to_string(cmd.cmd_seq),
+                      store_ns::Bytes(cmd.payload.begin(), cmd.payload.end()));
+    });
+    CHECK(server.start().is_ok());
+
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+
+    // Thread 1: server ticks & puts blobs; Thread 2: window ticks, sends commands, watches & reads;
+    // Thread 3: concurrent ServerSync start/stop/destroy while store commits fire watches!
+    std::atomic<bool> done{false};
+    std::thread t_srv([&]() {
+        for (int i = 0; i < 80; ++i) {
+            CHECK(server.tick().is_ok());
+            if (i % 10 == 0) {
+                store_ns::Bytes b{1, 2, 3, static_cast<std::uint8_t>(i)};
+                (void)server.put_blob("blob-" + std::to_string(i), b);
+            }
+        }
+        done.store(true);
+    });
+    std::thread t_win([&]() {
+        auto wid = win.watch(store_ns::WatchFilter{}, [](const store_ns::WatchBatch&) {});
+        for (int i = 0; i < 80; ++i) {
+            if (i < 20) {
+                store_ns::Bytes p{static_cast<std::uint8_t>(i)};
+                (void)win.send_command("put", p);
+            }
+            CHECK(win.tick().is_ok());
+            (void)win.get("items", "k-1");
+            (void)win.kinds();
+        }
+        win.unwatch(wid);
+    });
+    t_srv.join();
+    t_win.join();
+
+    // Concurrent watch dispatch vs ServerSync::stop() / ~ServerSync()
+    std::atomic<bool> stop_committer{false};
+    std::thread t_commit([&]() {
+        for (int i = 0; i < 300 && !stop_committer.load(); ++i) {
+            (void)store.transact([&](store_ns::Transaction& tx) {
+                return tx.put("kind_" + std::to_string(i % 17), "key", store_ns::Bytes{1});
+            });
+        }
+    });
+    for (int i = 0; i < 150; ++i) {
+        sync_ns::MemoryChannelPair tmp_ch;
+        sync_ns::ServerSync tmp_srv(store, tmp_ch.server_side());
+        CHECK(tmp_srv.start().is_ok());
+    }
+    stop_committer.store(true);
+    t_commit.join();
+    server.stop();
+
+    // Concurrent SessionCursorEngine and SessionTranscriptSequencer stress
+    sync_ns::SessionCursorEngine cursors(store);
+    CHECK(cursors.open(true).is_ok());
+    CHECK(cursors.register_session("emma", 1, true).is_ok());
+    sync_ns::SessionTranscriptSequencer seq(store);
+    std::thread tc1([&]() {
+        for (int i = 0; i < 40; ++i) {
+            sync_ns::SessionActivityInputs in;
+            in.session_id = 1;
+            in.ai = "emma";
+            in.open_turn = (i % 2 == 0);
+            (void)cursors.set_session_state(in);
+            (void)seq.append_streaming_ai(1, static_cast<std::uint64_t>(i / 10 + 1), "chunk ");
+        }
+    });
+    std::thread tc2([&]() {
+        for (int i = 0; i < 40; ++i) {
+            (void)cursors.cursor_for(1, sync_ns::LinkPhase::Connected, 0);
+            (void)cursors.record_for(1);
+            (void)seq.seal_growing_text_before_command(1, "cmd");
+            (void)seq.entries_for(1);
+        }
+    });
+    tc1.join();
+    tc2.join();
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -2839,6 +2932,7 @@ int main(int argc, char** argv) {
         else if (a == "--functional") do_unit = false;
     }
     if (do_unit) {
+        test_concurrent_server_sync_and_window_tsan();
         test_initial_snapshot_chunking_and_live_deltas();
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();

@@ -216,6 +216,7 @@ BusState BusEngine::load_unlocked() const {
 
 Status BusEngine::migrate_legacy() {
     if (!store_.supports_keyed()) return Status::Ok();
+    std::lock_guard<std::mutex> lock(mu_);
     for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
         KeyedSnapshot snap;
         if (const Status ls = store_.load_keyed(snap); !ls.ok) return ls;

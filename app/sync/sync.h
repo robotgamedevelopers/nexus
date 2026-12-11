@@ -13,6 +13,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -330,8 +331,12 @@ private:
     mutable std::mutex mu_;
     bool started_ = false;
     store::WatcherId watcher_id_ = 0;
-    mutable std::mutex kinds_mu_;
-    std::set<std::string> known_kinds_;
+    struct KindsState {
+        std::mutex mu;
+        std::set<std::string> known;
+        bool stopped = false;
+    };
+    std::shared_ptr<KindsState> kinds_ = std::make_shared<KindsState>();
     std::map<std::string, ClientSession> clients_;
     std::map<std::pair<std::string, std::uint64_t>, ClientSession> durable_dedup_;
     std::set<std::pair<std::string, std::uint64_t>> corrupt_dedup_;
