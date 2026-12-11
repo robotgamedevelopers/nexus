@@ -55,7 +55,7 @@ void test_eval_ui_rejects_embedded_nul() {
          "def render(ctx):\n"
          "    return {\"kind\": \"text\", \"text\": str(ctx)}\n"},
     };
-    ReloadResult r = host.reload(mods);
+    ReloadResult r = host.load_modules(mods);
     CHECK(r.ok);
 
     std::vector<uint8_t> arena;
