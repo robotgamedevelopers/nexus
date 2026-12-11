@@ -461,6 +461,7 @@ Status GitEngine::prepare_env(const CallerIdentity& caller, const DomainDecision
     out_env.push_back("PATH=/usr/bin:/bin");
     out_env.push_back("GIT_TERMINAL_PROMPT=0");
     out_env.push_back("GIT_CONFIG_NOSYSTEM=1");
+    out_env.push_back("GIT_NO_REPLACE_OBJECTS=1");
     if (!policy_.git_home_dir.empty()) {
         out_env.push_back("HOME=" + policy_.git_home_dir);
     }
@@ -1068,9 +1069,11 @@ Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo
     CommandResult cr;
     // HEAD must name a commit itself: a detached HEAD at an annotated tag (or any non-commit) is refused, not peeled,
     // so the SHA the push pins, ingests, guards and sends is one object, and that object is a commit.
+    // --no-replace-objects defeats refs/replace/* tampering in the untrusted worktree.
     Status rs = run_git(caller, "rev-parse", repo_dir,
-                        {"-C", repo_dir, "rev-parse", "HEAD", "HEAD^{commit}"}, {}, {repo_dir},
-                        nullptr, {}, false, cr);
+                        {"-C", repo_dir, "--no-replace-objects", "-c", "core.commitGraph=false", "rev-parse", "HEAD",
+                         "HEAD^{commit}"},
+                        {}, {repo_dir}, nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     const auto lines = split_lines(cr.output);
     if (lines.size() != 2 || !is_hex40(lines[0]) || !is_hex40(lines[1])) {
@@ -1090,9 +1093,12 @@ Status GitEngine::diff_names(const CallerIdentity& caller, const std::string& re
         return Status{Code::invalid, 0, "git diff_names: unsafe ref"};
     }
     CommandResult cr;
+    // --no-replace-objects defeats `git replace HEAD HEAD^`; --no-renames reports deletions on `git mv` rather than
+    // collapsing them into the destination path.
     Status rs = run_git(caller, "diff-names", repo_dir,
-                        {"-C", repo_dir, "diff", "--name-only", base_ref + ".." + head_ref}, {}, {repo_dir}, nullptr,
-                        {}, false, cr);
+                        {"-C", repo_dir, "--no-replace-objects", "-c", "core.commitGraph=false", "diff",
+                         "--no-renames", "--name-only", base_ref + ".." + head_ref, "--"},
+                        {}, {repo_dir}, nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     out_files = split_lines(cr.output);
     return Status{};
@@ -1103,15 +1109,22 @@ Status GitEngine::dirty_files(const CallerIdentity& caller, const std::string& r
     out_files.clear();
     CommandResult cr;
     Status rs = run_git(caller, "status-porcelain", repo_dir,
-                        {"-C", repo_dir, "status", "--porcelain", "--untracked-files=all"}, {}, {repo_dir}, nullptr,
-                        {}, false, cr);
+                        {"-C", repo_dir, "--no-replace-objects", "-c", "core.commitGraph=false", "status",
+                         "--porcelain", "--no-renames", "--untracked-files=all"},
+                        {}, {repo_dir}, nullptr, {}, false, cr);
     if (!rs.ok()) return rs;
     for (const std::string& line : split_lines(cr.output)) {
         if (line.size() > 3) {
             std::string p = line.substr(3);
             const std::size_t arrow = p.find(" -> ");
-            if (arrow != std::string::npos) p = p.substr(arrow + 4);
-            if (!p.empty()) out_files.push_back(std::move(p));
+            if (arrow != std::string::npos) {
+                std::string src = p.substr(0, arrow);
+                std::string dst = p.substr(arrow + 4);
+                if (!src.empty()) out_files.push_back(std::move(src));
+                if (!dst.empty()) out_files.push_back(std::move(dst));
+            } else if (!p.empty()) {
+                out_files.push_back(std::move(p));
+            }
         }
     }
     return Status{};

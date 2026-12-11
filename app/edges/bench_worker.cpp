@@ -1,6 +1,7 @@
 #include "edges/edges.h"
 
 #include <algorithm>
+#include <filesystem>
 
 namespace nexus::app::edges {
 
@@ -46,12 +47,48 @@ std::string strip_trailing_slashes(std::string_view p) {
     return std::string(p);
 }
 
-bool path_under_root(std::string_view candidate, std::string_view root) {
-    const std::string c = strip_trailing_slashes(candidate);
-    const std::string r = strip_trailing_slashes(root);
-    if (c.empty() || r.empty()) return false;
-    if (c == r) return true;
-    if (c.size() > r.size() && c.compare(0, r.size(), r) == 0 && (c[r.size()] == '/' || c[r.size()] == '\\')) {
+bool has_dotdot_component(std::string_view p) noexcept {
+    std::size_t i = 0;
+    while (i <= p.size()) {
+        std::size_t sep = p.find_first_of("/\\", i);
+        if (sep == std::string_view::npos) sep = p.size();
+        if (p.substr(i, sep - i) == "..") return true;
+        if (sep == p.size()) break;
+        i = sep + 1;
+    }
+    return false;
+}
+
+bool canonical_existing_dir(std::string_view raw, std::string& out) {
+    out.clear();
+    if (raw.empty() || has_dotdot_component(raw)) return false;
+    const std::string trimmed = strip_trailing_slashes(raw);
+    if (!is_absolute_executable_path(trimmed)) return false;
+
+    std::error_code ec;
+    const std::filesystem::path raw_path(trimmed);
+    const std::filesystem::file_status lst = std::filesystem::symlink_status(raw_path, ec);
+    if (ec || lst.type() == std::filesystem::file_type::symlink) return false;
+
+    const std::filesystem::path canon = std::filesystem::canonical(raw_path, ec);
+    if (ec || canon.empty()) return false;
+    if (!std::filesystem::is_directory(canon, ec) || ec) return false;
+
+    out = strip_trailing_slashes(canon.generic_string());
+    return !out.empty();
+}
+
+bool path_under_root(std::string_view candidate_raw, std::string_view root_raw, std::string& out_canonical_candidate) {
+    out_canonical_candidate.clear();
+    std::string c;
+    std::string r;
+    if (!canonical_existing_dir(candidate_raw, c) || !canonical_existing_dir(root_raw, r)) {
+        return false;
+    }
+    if (r == "/") return false;
+    if (c == r ||
+        (c.size() > r.size() && c.compare(0, r.size(), r) == 0 && c[r.size()] == '/')) {
+        out_canonical_candidate = std::move(c);
         return true;
     }
     return false;
@@ -123,25 +160,27 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         return ds;
     }
 
-    // security.md H11: bind source_repo_dir to the authorized target domain when repo roots are configured.
-    if (!cfg_.allowed_repo_roots.empty() || cfg_.require_repo_root_binding) {
-        bool root_ok = false;
+    // security.md H11: bind source_repo_dir to the authorized target domain (fail closed by default).
+    std::string source_repo_dir = req.source_repo_dir;
+    if (cfg_.require_repo_root_binding || !cfg_.allowed_repo_roots.empty()) {
+        std::string canonical_repo;
         const auto it = cfg_.allowed_repo_roots.find(dom.repo_domain);
         if (it != cfg_.allowed_repo_roots.end()) {
             for (const std::string& root : it->second) {
-                if (is_absolute_executable_path(root) && path_under_root(req.source_repo_dir, root)) {
-                    root_ok = true;
+                if (path_under_root(req.source_repo_dir, root, canonical_repo)) {
                     break;
                 }
+                canonical_repo.clear();
             }
         }
-        if (!root_ok) {
+        if (canonical_repo.empty()) {
             out.verdict = Verdict::refused;
             out.reason = "bench: source_repo_dir is outside allowed roots for target domain";
             (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:repo-root:" + req.deal_id,
                           "refused", req.source_repo_dir);
             return Status{Code::invalid, 0, out.reason};
         }
+        source_repo_dir = std::move(canonical_repo);
     }
 
     // 3. Enforce non-admin wall profile.
@@ -193,7 +232,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     Status mk = core::platform::durable_make_directory(req.work_root);
     if (!mk.ok()) return mk;
     const std::string worktree = req.work_root + "/deal-" + req.deal_id;
-    Status ws = git_.create_worktree(req.caller, req.source_repo_dir, worktree, req.branch, req.base_ref, req.mirror_path);
+    Status ws = git_.create_worktree(req.caller, source_repo_dir, worktree, req.branch, req.base_ref, req.mirror_path);
     if (!ws.ok()) {
         out.verdict = Verdict::refused;
         out.reason = ws.what;
@@ -205,7 +244,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     std::string base_sha;
     Status base_hs = git_.head_sha(req.caller, worktree, base_sha);
     if (!base_hs.ok() || !is_hex40(base_sha)) {
-        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        (void)git_.remove_worktree(req.caller, source_repo_dir, worktree);
         out.verdict = Verdict::refused;
         out.reason = "bench: could not resolve immutable 40-hex base_sha before spawn";
         return Status{Code::invalid, 0, out.reason};
@@ -232,7 +271,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     out.exit_code = cr.exit_code;
     out.log_tail = cr.output;
     if (!exec_s.ok()) {
-        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        (void)git_.remove_worktree(req.caller, source_repo_dir, worktree);
         out.verdict = Verdict::refused;
         out.reason = exec_s.what;
         return exec_s;
@@ -256,7 +295,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         }
     }
 
-    (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+    (void)git_.remove_worktree(req.caller, source_repo_dir, worktree);
 
     if (cr.timed_out) {
         out.verdict = Verdict::fail;

@@ -463,11 +463,12 @@ struct BenchConfig {
     WallSpec worker_wall;
     PqTlsPolicy channel_tls_policy;
     std::int64_t default_deadline_seconds = 600;
-    // security.md H11: authoritative per-domain source_repo_dir roots. When non-empty or
-    // require_repo_root_binding is true, req.source_repo_dir MUST lie strictly inside an allowed
-    // root for the authorized target domain (preventing cross-domain source_repo_dir spoofing).
+    // security.md H11: authoritative per-domain source_repo_dir roots. Fail closed by default
+    // (`require_repo_root_binding = true`): req.source_repo_dir MUST lie strictly inside a
+    // canonicalized allowed root for the authorized target domain (preventing cross-domain
+    // source_repo_dir spoofing, `..` traversal, and symlink escapes).
     std::map<AccessDomain, std::vector<std::string>> allowed_repo_roots = {};
-    bool require_repo_root_binding = false;
+    bool require_repo_root_binding = true;
 };
 
 struct WorkDealRequest {
