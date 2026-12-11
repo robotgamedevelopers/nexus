@@ -123,7 +123,7 @@ Status RecordHeldTable::save_meta(held::HeldId next_id, held::Epoch core_epoch) 
 
 Status RecordHeldTable::upsert(const held::HeldRecord& r) { record::HeldProcess hp{std::to_string(r.id), r.kind.empty() ? "held" : r.kind, r.token,
                            r.pid > 0 ? static_cast<std::uint64_t>(r.pid) : 0ull, pack_held_state(r), r.core_epoch, {}};
-    return record::update(root_, [&](record::CoreRecord& rec) { return record::upsert_held(rec, hp); }); }
+    return record::update(root_, [&](record::CoreRecord& rec) { return record::upsert_held(rec, hp, record::max_record_bytes); }); }
 
 Status RecordHeldTable::remove(held::HeldId id) { return record::update(root_, [&](record::CoreRecord& rec) { Status s = record::remove_held(rec, std::to_string(id));
         return s.code == Code::not_found ? Status{} : s; }); }
@@ -289,6 +289,7 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
         if (!st.slots_present && !(is = init_survival()).ok()) return is;
     }
     record::WriteOptions opts;
+    if (!init_slots_ && survival_.slot_bytes != record::default_slot_bytes) opts.slot_bytes = survival_.slot_bytes;
     std::set<std::string> committed_shuns;
     Status s = record::update(root_, [&](record::CoreRecord& cur) {
         record::CoreRecord next = to_core_record(root_, record, &cur);
@@ -302,7 +303,7 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
                     it = (it->id == dsh.id && dsh.id != next.last_good.id) ? next.good_ring.erase(it) : std::next(it);
             }
         }
-        if (Status vs = record::validate(next); !vs.ok()) return vs;
+        if (Status vs = record::validate_fields(next); !vs.ok()) return vs;
         committed_shuns.clear();
         for (const auto& sh : next.shun) committed_shuns.insert(sh.id);
         cur = std::move(next);

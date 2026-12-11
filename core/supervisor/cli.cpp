@@ -179,16 +179,16 @@ int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE
     std::string chosen;
     Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status { chosen = req_target;
         Status st;
-        if (chosen.empty()) { if (rec.probation.active && !rec.last_good.id.empty()) { st = record::rollback_probation(rec, "cli rollback", 0);
+        if (chosen.empty()) { if (rec.probation.active && !rec.last_good.id.empty()) { st = record::rollback_probation(rec, "cli rollback", 0, record::max_record_bytes);
                 if (st.ok()) chosen = rec.last_good.id;
             } else if (rec.good_ring.size() >= 2 && rec.good_ring[0].id == rec.last_good.id) { chosen = rec.good_ring[1].id;
                 if (!fs_store.is_placed(chosen)) { chosen.clear(); return {Code::not_found, 0, "target build missing on disk"}; }
-                st = record::step_back_good_ring(rec, "cli rollback", 0);
+                st = record::step_back_good_ring(rec, "cli rollback", 0, record::max_record_bytes);
             } else if (!rec.good_ring.empty()) chosen = rec.good_ring[0].id;
             else chosen = rec.last_good.id;
-        } else { if (rec.probation.active) (void)record::rollback_probation(rec, "cli rollback superseded", 0);
+        } else { if (rec.probation.active) (void)record::rollback_probation(rec, "cli rollback superseded", 0, record::max_record_bytes);
             (void)record::unshun_build(rec, chosen);
-            st = record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}); }
+            st = record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}, record::max_record_bytes); }
         if (!st.ok() || chosen.empty()) return !st.ok() ? st : Status{Code::not_found, 0, "empty good_ring"};
         rec.rescue_build.clear(); rec.rescue_reason.clear();
         return Status{};
@@ -216,10 +216,10 @@ int cmd_last_good(const std::vector<std::string>& args, std::FILE* out, std::FIL
         if (usable(rec.last_good.id)) chosen = rec.last_good.id;
         else for (const auto& g : rec.good_ring) if (usable(g.id)) { chosen = g.id; break; }
         if (chosen.empty()) return {Code::not_found, 0, "no verified usable build in good_ring"};
-        if (rec.probation.active) (void)record::rollback_probation(rec, "cli last-good recovery", 0);
+        if (rec.probation.active) (void)record::rollback_probation(rec, "cli last-good recovery", 0, record::max_record_bytes);
         rec.rescue_build.clear(); rec.rescue_reason.clear();
         if (rec.last_good.id != chosen) { ManifestInfo mf{}; (void)fs_store.read_manifest_info(chosen, mf);
-            return record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}); } return Status{};
+            return record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}, record::max_record_bytes); } return Status{};
     });
     if (!s.ok()) return cli_err(err, "nexus core last-good", s);
     std::fprintf(out, "last_good=%s\n", chosen.c_str());
@@ -248,9 +248,9 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
         return rc;
     }
     Status s = update_record_locked(root, [&](record::CoreRecord& rec) {
-        if (rec.probation.active && rec.probation.candidate.id == id) return record::rollback_probation(rec, reason, 0);
-        if (rec.last_good.id == id) return record::step_back_good_ring(rec, reason, 0);
-        return record::shun_build(rec, id, reason, 0);
+        if (rec.probation.active && rec.probation.candidate.id == id) return record::rollback_probation(rec, reason, 0, record::max_record_bytes);
+        if (rec.last_good.id == id) return record::step_back_good_ring(rec, reason, 0, record::max_record_bytes);
+        return record::shun_build(rec, id, reason, 0, record::max_record_bytes);
     });
     if (!s.ok()) return cli_err(err, "nexus core shun", s);
     std::fprintf(out, "shunned %s\n", id.c_str());

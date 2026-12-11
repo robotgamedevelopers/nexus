@@ -66,7 +66,7 @@ inline void fuzz_core_record_one(const std::uint8_t* data, std::size_t size) {
         CoreRecord out;
         LoadInfo info;
         if (decode(raw, out, &info).ok()) {
-            FUZZ_CHECK(validate(out).ok());
+            FUZZ_CHECK(validate_fields(out).ok());
             std::string re;
             if (encode(out, re).ok()) {
                 CoreRecord out2;
@@ -83,7 +83,7 @@ inline void fuzz_core_record_one(const std::uint8_t* data, std::size_t size) {
         CoreRecord out;
         LoadInfo info;
         if (decode(framed, out, &info).ok()) {
-            FUZZ_CHECK(validate(out).ok());
+            FUZZ_CHECK(validate_fields(out).ok());
             exercise_record_mutators(std::move(out), data, size);
         }
     }
@@ -96,7 +96,7 @@ inline void fuzz_core_record_one(const std::uint8_t* data, std::size_t size) {
         CoreRecord out;
         LoadInfo info;
         if (decode(framed, out, &info).ok()) {
-            FUZZ_CHECK(validate(out).ok());
+            FUZZ_CHECK(validate_fields(out).ok());
             std::string re;
             if (encode(out, re).ok()) {
                 CoreRecord out2;

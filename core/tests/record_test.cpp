@@ -12,6 +12,7 @@
 #pragma warning(disable : 4305)
 #endif
 #include "CoreRecordNextTable.h"
+#include "CoreRecordTable.h"
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -701,6 +702,171 @@ void slice1_corrupt_zero_legacy_and_locked_ballast(const std::string& base) {
     CHECK(rel2 && fs::file_size(dir + "/ballast") == 0);
 }
 
+record::CoreRecord make_exact_slot_record(std::uint64_t slot_bytes, bool overflow_by_one, std::string& out_wire) {
+    record::CoreRecord rec;
+    rec.last_good = {"b1", "apps/b1", 1, 0, 1, 1};
+    rec.good_ring = {rec.last_good};
+    rec.has_handover = true;
+    const std::size_t target_enc = static_cast<std::size_t>(slot_bytes - 32 + (overflow_by_one ? 1 : 0));
+    std::size_t ho_len = 0;
+    if (slot_bytes > record::max_handover_bytes + 64) {
+        rec.held_processes.push_back({"h1", "ai", "w1", 10, 11, 1,
+                                      std::vector<std::uint8_t>(record::max_handover_bytes, 0x33)});
+    }
+    std::string base_wire;
+    CHECK_OK(record::encode_for_slot(rec, base_wire, record::max_record_bytes));
+    CHECK(base_wire.size() <= target_enc);
+    ho_len = target_enc - base_wire.size();
+    for (int iter = 0; iter < 64; ++iter) {
+        rec.handover.assign(ho_len, 0x42);
+        std::string cur;
+        CHECK_OK(record::encode_for_slot(rec, cur, record::max_record_bytes));
+        if (cur.size() == target_enc) {
+            out_wire = std::move(cur);
+            return rec;
+        }
+        if (cur.size() < target_enc) {
+            ho_len += (target_enc - cur.size());
+        } else {
+            const std::size_t diff = cur.size() - target_enc;
+            CHECK(ho_len >= diff);
+            ho_len -= diff;
+        }
+    }
+    CHECK(false);
+    return rec;
+}
+
+void slot_budget_boundaries_and_legacy_oversized(const std::string& base) {
+    phase("slot_budget_boundaries_and_legacy_oversized");
+
+    // 1. Exact-boundary tests for 4 KiB, 8 KiB, 64 KiB, and 4 MiB (> default 3 MiB).
+    for (std::uint64_t cap : {std::uint64_t(4096), std::uint64_t(8192), std::uint64_t(65536),
+                              std::uint64_t(4) << 20}) {
+        std::string exact_wire, over_wire;
+        const record::CoreRecord exact = make_exact_slot_record(cap, false, exact_wire);
+        const record::CoreRecord over = make_exact_slot_record(cap, true, over_wire);
+        CHECK(32 + exact_wire.size() == cap);
+        CHECK(32 + over_wire.size() == cap + 1);
+
+        CHECK_OK(record::validate_for_slot(exact, cap));
+        CHECK_REFUSED(record::validate_for_slot(over, cap), Code::too_long);
+        std::string enc;
+        CHECK_OK(record::encode_for_slot(exact, enc, cap));
+        CHECK(enc == exact_wire);
+        CHECK_REFUSED(record::encode_for_slot(over, enc, cap), Code::too_long);
+
+        const std::string sdir = base + "-exact-" + std::to_string(cap);
+        fs::remove_all(sdir);
+        CHECK_OK(record::init_survival_storage(sdir, {0, cap}));
+        CHECK_OK(record::save(sdir, exact));
+        record::CoreRecord loaded;
+        CHECK_OK(record::load(sdir, loaded));
+        CHECK(same_record(exact, loaded));
+
+        // 1 byte over real slot capacity is refused atomically without clobbering exact.
+        CHECK_REFUSED(record::save(sdir, over), Code::too_long);
+        CHECK_REFUSED(record::update(sdir, [&](record::CoreRecord& r) {
+            r.handover = over.handover;
+            return Status{};
+        }), Code::too_long);
+        CHECK_OK(record::load(sdir, loaded));
+        CHECK(same_record(exact, loaded));
+
+        // Explicit WriteOptions::slot_bytes also enforces a tighter budget on save/update.
+        if (cap > record::min_slot_bytes) {
+            record::WriteOptions tight;
+            tight.slot_bytes = cap - 1024;
+            CHECK_REFUSED(record::save(sdir, exact, tight), Code::too_long);
+            CHECK_OK(record::load(sdir, loaded));
+            CHECK(same_record(exact, loaded));
+        }
+        fs::remove_all(sdir);
+    }
+
+    // 2. Real slot size > 3 MiB: default validate()/encode() refuse at 3 MiB, while real 4 MiB slots + mutators pass.
+    record::CoreRecord big;
+    const std::vector<std::uint8_t> chunk(std::size_t(1600) << 10, 0x55);
+    CHECK_OK(record::upsert_held(big, {"h1", "ai", "w1", 10, 11, 1, chunk}, std::uint64_t(4) << 20));
+    CHECK_OK(record::upsert_held(big, {"h2", "ai", "w2", 12, 13, 1, chunk}, std::uint64_t(4) << 20));
+    CHECK_REFUSED(record::validate(big), Code::too_long);
+    std::string dummy_enc;
+    CHECK_REFUSED(record::encode(big, dummy_enc), Code::too_long);
+    CHECK_OK(record::validate_for_slot(big, std::uint64_t(4) << 20));
+
+    const std::string dir4m = base + "-4mib";
+    fs::remove_all(dir4m);
+    CHECK_OK(record::init_survival_storage(dir4m, {0, std::uint64_t(4) << 20}));
+    CHECK_OK(record::save(dir4m, big));
+    record::CoreRecord loaded4m;
+    CHECK_OK(record::load(dir4m, loaded4m));
+    CHECK(same_record(big, loaded4m));
+    CHECK_OK(record::update(dir4m, [&](record::CoreRecord& r) {
+        return record::set_handover(r, std::vector<std::uint8_t>(std::size_t(512) << 10, 0x77),
+                                    std::uint64_t(4) << 20);
+    }));
+    CHECK_OK(record::load(dir4m, loaded4m));
+    CHECK(loaded4m.held_processes.size() == 2 && loaded4m.handover.size() == (std::size_t(512) << 10));
+    fs::remove_all(dir4m);
+
+    // 3. Legacy oversized decode/load (> 3 MiB): decode(), load(), load_snapshot(), load_all_recoverable() all succeed.
+    std::string legacy_wire;
+    CHECK_OK(record::encode_for_slot(big, legacy_wire, std::uint64_t(4) << 20));
+    CHECK(legacy_wire.size() > record::default_slot_bytes);
+    record::CoreRecord dec;
+    record::LoadInfo dec_info;
+    CHECK_OK(record::decode(legacy_wire, dec, &dec_info));
+    CHECK(dec_info.found && same_record(big, dec));
+
+    const std::string ldir = base + "-legacy-oversized";
+    fs::remove_all(ldir);
+    fs::create_directories(ldir);
+    write_raw(ldir + "/record", legacy_wire);
+    record::CoreRecord lrec, srec;
+    CHECK_OK(record::load(ldir, lrec, &dec_info));
+    CHECK(dec_info.found && same_record(big, lrec));
+    CHECK_OK(record::load_snapshot(ldir, srec, &dec_info));
+    CHECK(dec_info.found && same_record(big, srec));
+    std::vector<record::CoreRecord> all_rec;
+    CHECK_OK(record::load_all_recoverable(ldir, all_rec));
+    CHECK(all_rec.size() == 1 && same_record(big, all_rec[0]));
+
+    // Decode still enforces field validation (without write budget) on > 3 MiB payloads.
+    {
+        namespace wire = nexuscorerecord;
+        wire::CoreRecordBuilder b;
+        auto* r = b.GetRoot();
+        CHECK(r != nullptr);
+        for (int i = 0; i < 2; ++i) {
+            auto* sh = wire::CoreRecordShunAdd(b.main, r->shun);
+            CHECK(sh != nullptr);
+            wire::TableStringEmplace(b.main, sh->id, "dup-id", 6);
+        }
+        auto* hp1 = wire::CoreRecordHeldProcessesAdd(b.main, r->held_processes);
+        auto* hp2 = wire::CoreRecordHeldProcessesAdd(b.main, r->held_processes);
+        CHECK(hp1 != nullptr && hp2 != nullptr);
+        wire::TableStringEmplace(b.main, hp1->id, "h1", 2);
+        wire::TableStringEmplace(b.main, hp2->id, "h2", 2);
+        std::memcpy(wire::TableBytesEmplace(b.main, hp1->metadata, static_cast<std::int64_t>(chunk.size())),
+                    chunk.data(), chunk.size());
+        std::memcpy(wire::TableBytesEmplace(b.main, hp2->metadata, static_cast<std::int64_t>(chunk.size())),
+                    chunk.data(), chunk.size());
+        CHECK(b.Lock());
+        const std::int64_t n = wire::CoreRecordMeasure(b);
+        CHECK(n > static_cast<std::int64_t>(record::default_slot_bytes));
+        std::string bad_wire(16 + static_cast<std::size_t>(n), '\0');
+        auto* p = reinterpret_cast<std::uint8_t*>(bad_wire.data());
+        std::memcpy(p, "NXCR", 4);
+        p[4] = 1; p[5] = 0; p[6] = 0; p[7] = 0;
+        wire::TableFixedPut32(p + 8, static_cast<std::uint32_t>(n));
+        wire::TableFixedPut32(p + 12, wire::schema_crc32c(p, 12));
+        CHECK(wire::CoreRecordSave(b, p + 16, n) == n);
+        record::CoreRecord bad_out;
+        CHECK_REFUSED(record::decode(bad_wire, bad_out), Code::invalid);
+    }
+    fs::remove_all(ldir);
+}
+
 }  // namespace
 
 // A fresh install whose first write is torn by a power loss is not bricked; an unreadable record is reset by hand,
@@ -836,5 +1002,6 @@ int main() {
     good_ring_and_ping_pong_slots(root);
     slice1_corrupt_zero_legacy_and_locked_ballast(root);
     torn_first_write_reset_and_ballast(root);
+    slot_budget_boundaries_and_legacy_oversized(root);
     return check::finish("core_record_test");
 }

@@ -1283,5 +1283,45 @@ int main() {
             CHECK(fsup.snapshot().last_good == fb2);
         }
     }
+
+    // Real slot size in FileRecordStore + RecordHeldTable: 4 KiB rejects oversized save; 4 MiB slots with > 3 MiB record
+    // succeed even when opened via default FileRecordStore(root).
+    {
+        const std::string s4k = fs::absolute("sup_slot_4k").string();
+        fs::remove_all(s4k);
+        supervisor::FileRecordStore store4k(s4k, {0, record::min_slot_bytes}, true);
+        supervisor::SupervisorRecord rec;
+        rec.last_good = "build-a";
+        rec.good_ring = {"build-a"};
+        rec.handover.assign(5000, 0x22);
+        CHECK_REFUSED(store4k.save(rec), Code::too_long);
+        fs::remove_all(s4k);
+
+        const std::string s4m = fs::absolute("sup_slot_4m").string();
+        fs::remove_all(s4m);
+        CHECK_OK(record::init_survival_storage(s4m, {0, std::uint64_t(4) << 20}));
+        record::CoreRecord seed;
+        const std::vector<std::uint8_t> chunk(std::size_t(1600) << 10, 0x66);
+        CHECK_OK(record::set_last_good(seed, {"b1", s4m + "/apps/b1", 1, 0, 1, 1}, std::uint64_t(4) << 20));
+        CHECK_OK(record::upsert_held(seed, {"1", "held", "tok1", 101, 11, 1, chunk}, std::uint64_t(4) << 20));
+        CHECK_OK(record::upsert_held(seed, {"2", "held", "tok2", 102, 12, 1, chunk}, std::uint64_t(4) << 20));
+        CHECK_OK(record::save(s4m, seed));
+
+        supervisor::FileRecordStore store_default(s4m);
+        supervisor::SupervisorRecord srec;
+        CHECK_OK(store_default.load(srec));
+        CHECK(srec.last_good == "b1" && srec.held_ids.size() == 2);
+        srec.shun.push_back({"b0", "bad", 50});
+        CHECK_OK(store_default.save(srec));
+
+        supervisor::RecordHeldTable held_tbl(s4m);
+        held::HeldRecord hr;
+        hr.id = 3; hr.kind = "pty"; hr.token = "tok3"; hr.pid = 103; hr.core_epoch = 2;
+        CHECK_OK(held_tbl.upsert(hr));
+        record::CoreRecord reloaded;
+        CHECK_OK(record::load(s4m, reloaded));
+        CHECK(reloaded.held_processes.size() == 3 && reloaded.shun.size() == 1);
+        fs::remove_all(s4m);
+    }
     return check::finish("core_supervisor_test");
 }
