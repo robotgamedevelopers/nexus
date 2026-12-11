@@ -2,7 +2,7 @@
 // against app/store/models/AppStoreTrace.tla.
 //
 // Usage:
-//   app_store_walk SEED STEPS OUT.tla [--faulty-watchbefore|--faulty-ignoremid]
+//   app_store_walk SEED STEPS OUT.tla [--faulty-watchbefore|--faulty-ignoremid|--faulty-skiplock]
 
 #include "store.h"
 
@@ -79,6 +79,7 @@ public:
         return inner_.adopt_lock(dir, descriptor, out);
     }
 
+    std::function<void()> on_append;
     std::function<void()> on_sync_fail;
     std::function<void(const std::string&, const std::string&)> on_rename_;
 
@@ -87,6 +88,9 @@ private:
     public:
         WalkAppend(WalkFs& wfs, std::unique_ptr<AppendFile> base) : wfs_(wfs), base_(std::move(base)) {}
         Status append(ByteSpan data) override {
+            if (wfs_.on_append) {
+                wfs_.on_append();
+            }
             Status s = base_->append(data);
             if (s.is_ok() && wfs_.crash_kind_ == 1) {
                 wfs_.crash_kind_ = 0;
@@ -145,9 +149,9 @@ struct TraceWriter {
     std::vector<std::string> records;
 
     void push(const std::string& op, const std::string& p, bool observed, std::uint64_t mem_seq,
-              const std::string& st, const std::string& open_p, bool refused, const std::string& lock_p,
+              const std::string& st, const std::string& open_p, bool failed, bool refused, const std::string& lock_p,
               std::size_t watch_count, std::uint64_t seq = 0, const std::string& ops = "[k1 |-> -1, k2 |-> -1]",
-              int min_maj = 1, int minor = 0, bool watch_early = false, bool torn = false) {
+              int min_maj = 1, int minor = 0, bool torn = false) {
         std::ostringstream os;
         os << "[op |-> \"" << op << "\", "
            << "p |-> \"" << p << "\", "
@@ -155,6 +159,7 @@ struct TraceWriter {
            << "memSeq |-> " << mem_seq << ", "
            << "state |-> " << st << ", "
            << "open |-> \"" << open_p << "\", "
+           << "failed |-> " << (failed ? "TRUE" : "FALSE") << ", "
            << "refused |-> " << (refused ? "TRUE" : "FALSE") << ", "
            << "lock |-> \"" << lock_p << "\", "
            << "watches |-> " << watch_count << ", "
@@ -162,7 +167,6 @@ struct TraceWriter {
            << "ops |-> " << ops << ", "
            << "minMaj |-> " << min_maj << ", "
            << "minor |-> " << minor << ", "
-           << "watchEarly |-> " << (watch_early ? "TRUE" : "FALSE") << ", "
            << "torn |-> " << (torn ? "TRUE" : "FALSE") << "]";
         records.push_back(os.str());
     }
@@ -193,10 +197,10 @@ int main(int argc, char** argv) {
     std::string open_p = "none";
     std::unique_ptr<Store> store;
     const std::string empty_state = state_record(nullptr);
-    tw.push("start", "none", true, 0, empty_state, "none", false, "none", 0);
+    tw.push("start", "none", true, 0, empty_state, "none", false, false, "none", 0);
 
     auto open_proc = [&](const std::string& p) -> bool {
-        tw.push("lock", p, false, 0, empty_state, "none", false, p, watches_seen);
+        tw.push("lock", p, false, 0, empty_state, "none", false, false, p, watches_seen);
         lock_p = p;
 
         OpenOptions opts;
@@ -209,8 +213,8 @@ int main(int argc, char** argv) {
         }
         Status s = Store::open(wfs, kDir, opts, store);
         if (!s.is_ok()) {
-            tw.push("open", p, true, 0, empty_state, "none", true, p, watches_seen);
-            tw.push("unlock", p, true, 0, empty_state, "none", true, "none", watches_seen);
+            tw.push("open", p, true, 0, empty_state, "none", false, true, p, watches_seen);
+            tw.push("unlock", p, true, 0, empty_state, "none", false, true, "none", watches_seen);
             lock_p = "none";
             open_p = "none";
             store.reset();
@@ -218,7 +222,7 @@ int main(int argc, char** argv) {
         }
         open_p = p;
         store->watch(WatchFilter{}, [&](const WatchBatch&) { ++watches_seen; });
-        tw.push("open", p, true, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
+        tw.push("open", p, true, store->seq(), state_record(store.get()), open_p, store->failed(), false, lock_p, watches_seen);
         return true;
     };
 
@@ -231,7 +235,7 @@ int main(int argc, char** argv) {
         }
         lock_p = "none";
         open_p = "none";
-        tw.push("unlock", p, true, 0, empty_state, "none", false, "none", watches_seen);
+        tw.push("unlock", p, true, 0, empty_state, "none", false, false, "none", watches_seen);
     };
 
     bool mid_corrupt_injected = false;
@@ -256,9 +260,25 @@ int main(int argc, char** argv) {
             close_proc();
             mem.corrupt_durable(std::string(kDir) + "/log", 33, 0x5Au);
             mid_corrupt_injected = true;
-            tw.push("midcorrupt", "none", true, 0, empty_state, "none", false, "none", watches_seen);
+            tw.push("midcorrupt", "none", true, 0, empty_state, "none", false, false, "none", watches_seen);
             (void)open_proc("p1");
             continue;
+        }
+
+        if (faulty == "skiplock" && static_cast<int>(tw.records.size() - 1) >= min_steps - 1) {
+            const std::string other = (open_p == "p1") ? "p2" : "p1";
+            OpenOptions bad_opts;
+            bad_opts.max_history_entries = 10000;
+            bad_opts.auto_compact_bytes = 0;
+            bad_opts.fault_skip_lock = true;
+            std::unique_ptr<Store> intruder;
+            Status is = Store::open(wfs, kDir, bad_opts, intruder);
+            if (is.is_ok()) {
+                tw.push("open", other, true, intruder->seq(), state_record(intruder.get()), other,
+                        intruder->failed(), false, lock_p, watches_seen);
+                (void)intruder->close();
+                break;
+            }
         }
 
         const std::uint64_t choice = rng.below(100);
@@ -286,10 +306,12 @@ int main(int argc, char** argv) {
                 wfs.on_sync_fail = [&]() {};
             }
 
-            // Record begin before sync
-            const bool watch_early = (faulty == "watchbefore");
-            tw.push("begin", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                    watches_seen, next_seq, ops_s, 1, 0, watch_early);
+            // Observe real pre-sync state (including any premature watch fired before append/sync).
+            const std::uint64_t pre_seq = store->seq();
+            const std::string pre_state = state_record(store.get());
+            const bool pre_failed = store->failed();
+            std::size_t watches_before_sync = watches_seen;
+            wfs.on_append = [&]() { watches_before_sync = watches_seen; };
 
             auto tx = store->begin();
             if (v1 == 0) (void)tx->erase("t", "k1");
@@ -298,8 +320,12 @@ int main(int argc, char** argv) {
             else (void)tx->put("t", "k2", {static_cast<std::uint8_t>(v2)});
 
             Status cs = tx->commit();
+            wfs.on_append = nullptr;
             wfs.clear_crash();
             mem.clear_faults();
+
+            tw.push("begin", open_p, true, pre_seq, pre_state, open_p, pre_failed, false, lock_p,
+                    watches_before_sync, next_seq, ops_s, 1, 0);
 
             if (wfs.crashed_this_op()) {
                 wfs.reset_crashed();
@@ -308,16 +334,16 @@ int main(int argc, char** argv) {
                 store.reset();
                 lock_p = "none";
                 open_p = "none";
-                tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen,
-                        0, "[k1 |-> -1, k2 |-> -1]", 1, 0, false, true);
+                tw.push("crash", "none", true, 0, empty_state, "none", false, false, "none", watches_seen,
+                        0, "[k1 |-> -1, k2 |-> -1]", 1, 0, true);
             } else if (!cs.is_ok()) {
                 // SyncFail: store failed in-memory, log trimmed to durable bytes
-                tw.push("syncfail", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                        watches_seen);
+                tw.push("syncfail", open_p, true, store->seq(), state_record(store.get()), open_p, store->failed(),
+                        false, lock_p, watches_seen);
                 close_proc();
             } else {
-                tw.push("sync", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p,
-                        watches_seen);
+                tw.push("sync", open_p, true, store->seq(), state_record(store.get()), open_p, store->failed(),
+                        false, lock_p, watches_seen);
                 did_compact_this_round = false;
             }
         } else if (choice < 72 && store->seq() > 0 && !did_compact_this_round && store->log_bytes() > 0 &&
@@ -343,19 +369,19 @@ int main(int argc, char** argv) {
 
             if (wfs.crashed_this_op()) {
                 wfs.reset_crashed();
-                tw.push("compact_write", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
-                tw.push("compact_rename", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
+                tw.push("compact_write", open_p, false, store->seq(), state_record(store.get()), open_p, store->failed(), false, lock_p, watches_seen);
+                tw.push("compact_rename", open_p, false, store->seq(), state_record(store.get()), open_p, store->failed(), false, lock_p, watches_seen);
                 store->abandon_lock_for_test();
                 store.reset();
                 lock_p = "none";
                 open_p = "none";
-                tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen);
+                tw.push("crash", "none", true, 0, empty_state, "none", false, false, "none", watches_seen);
             } else if (cs.is_ok()) {
                 (void)wrote_snap;
                 (void)renamed_snap;
-                tw.push("compact_write", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
-                tw.push("compact_rename", open_p, false, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
-                tw.push("compact_swap", open_p, true, store->seq(), state_record(store.get()), open_p, false, lock_p, watches_seen);
+                tw.push("compact_write", open_p, false, store->seq(), state_record(store.get()), open_p, store->failed(), false, lock_p, watches_seen);
+                tw.push("compact_rename", open_p, false, store->seq(), state_record(store.get()), open_p, store->failed(), false, lock_p, watches_seen);
+                tw.push("compact_swap", open_p, true, store->seq(), state_record(store.get()), open_p, store->failed(), false, lock_p, watches_seen);
                 did_compact_this_round = true;
             }
         } else {
@@ -368,7 +394,7 @@ int main(int argc, char** argv) {
                 mem.clean_reboot();
                 lock_p = "none";
                 open_p = "none";
-                tw.push("crash", "none", true, 0, empty_state, "none", false, "none", watches_seen);
+                tw.push("crash", "none", true, 0, empty_state, "none", false, false, "none", watches_seen);
             }
         }
     }

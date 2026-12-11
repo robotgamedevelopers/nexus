@@ -1,6 +1,8 @@
 --------------------------- MODULE AppStoreTrace ---------------------------
 (* Trace validation: binds AppStore.tla to a seeded run of the real C++
-   nexus::app::store::Store in app/store/tests/store_walk.cpp. *)
+   nexus::app::store::Store in app/store/tests/store_walk.cpp.
+   Every Step(r) arm delegates directly to an AppStore.tla transition with
+   zero copied transitions and zero synthetic fault flags. *)
 EXTENDS AppStore, AppStoreTraceData, TLC
 
 VARIABLE cursor
@@ -10,17 +12,11 @@ Step(r) ==
     CASE r.op = "lock"           -> AcquireLock(r.p)
       [] r.op = "unlock"         -> ReleaseLock(r.p)
       [] r.op = "open"           -> OpenStore(r.p)
-      [] r.op = "begin"          -> /\ openProc = r.p
-                                    /\ ~failed
-                                    /\ ~pendingTx.present
-                                    /\ memSeq' = memSeq
-                                    /\ pendingTx' = MakeTx(r.seq, r.ops, r.minMaj, r.minor)
-                                    /\ logMem' = Append(logMem, Slot(r.seq, r.ops, r.minMaj, r.minor, TRUE))
-                                    /\ watches' = IF r.watchEarly
-                                                  THEN Append(watches, [seq |-> r.seq, ops |-> r.ops, durableWhenFired |-> (r.seq \in DurableSeqs)])
-                                                  ELSE watches
-                                    /\ UNCHANGED <<lockHolder, openProc, failed, refused, diskCorrupted, openedWithMidCorrupt, memState, memHistory,
-                                                 logDur, snapTmp, snapDur, acked, truthTx, crashes, compactions>>
+      [] r.op = "begin"          -> /\ BeginTx(r.p)
+                                    /\ pendingTx'.seq = r.seq
+                                    /\ pendingTx'.ops = r.ops
+                                    /\ pendingTx'.minMaj = r.minMaj
+                                    /\ pendingTx'.minor = r.minor
       [] r.op = "sync"           -> SyncLog(r.p)
       [] r.op = "syncfail"       -> SyncFail(r.p)
       [] r.op = "compact_write"  -> CompactWriteSnap(r.p)
@@ -42,6 +38,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.memSeq = memSeq
         /\ r.state = memState
         /\ r.open = openProc
+        /\ r.failed = failed
         /\ r.refused = refused
         /\ r.lock = lockHolder
         /\ r.watches = Len(watches)

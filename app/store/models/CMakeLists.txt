@@ -44,7 +44,9 @@ foreach(seed 1 2 3)
                   WALK app_store_walk DATA AppStoreTraceData SEED ${seed} STEPS 120)
 endforeach()
 
-app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg invariant PROPERTY WatchDurable NODEADLOCK
+app_store_tlc(app_store_tlc_trace_faulty_watch AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY watchbefore)
 app_store_tlc(app_store_tlc_trace_faulty_ignoremid AppStoreTrace AppStoreTrace.cfg invariant PROPERTY Matches NODEADLOCK
               WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY ignoremid)
+app_store_tlc(app_store_tlc_trace_faulty_skiplock AppStoreTrace AppStoreTrace.cfg deadlock
+              WALK app_store_walk DATA AppStoreTraceData SEED 1 STEPS 80 FAULTY skiplock)
