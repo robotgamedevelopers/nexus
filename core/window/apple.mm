@@ -199,6 +199,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                 in_out_geom.safe_area = {static_cast<float>(ins.top), static_cast<float>(ins.left), static_cast<float>(ins.bottom), static_cast<float>(ins.right)};
             }
             while (out_count < cap) {
+                // Leave room for a key_down + text pair so a printable key's text event is never silently dropped.
+                if (cap >= 2 && out_count + 2 > cap) break;
                 NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!ev) break;
                 WindowEvent we{}; const NSEventType t = ev.type;
@@ -207,7 +209,16 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                     we.modifiers = map_ns_modifiers(ev.modifierFlags); we.key_code = static_cast<std::uint32_t>(ev.keyCode); we.repeated = ev.isARepeat != NO;
                     if (ev.charactersIgnoringModifiers.length > 0) we.key_sym = static_cast<std::uint32_t>([ev.charactersIgnoringModifiers characterAtIndex:0]);
                     out[out_count++] = we;
-                    if (t == NSEventTypeKeyDown && ev.characters.length > 0 && out_count < cap) {
+                    // core.md M11: emit InputKind::text only for real printable text, never for rescue chords,
+                    // Control/Command chords, ASCII control keys (Return/Tab/Backspace/Esc), or AppKit PUA function keys.
+                    const bool is_chord = is_platform_rescue_chord(we) ||
+                                          (we.modifiers & (interface::mod::control | interface::mod::super)) != 0;
+                    bool emit_text = (t == NSEventTypeKeyDown && !is_chord && ev.characters.length > 0 && out_count < cap);
+                    if (emit_text && ev.characters.length == 1) {
+                        const unichar uc = [ev.characters characterAtIndex:0];
+                        if (uc < 0x20u || uc == 0x7Fu || (uc >= 0xF700u && uc <= 0xF8FFu)) emit_text = false;
+                    }
+                    if (emit_text) {
                         const char* utf8 = ev.characters.UTF8String;
                         if (utf8 && utf8[0] != '\0') {
                             WindowEvent tev{}; tev.kind = interface::InputKind::text; tev.modifiers = we.modifiers;
