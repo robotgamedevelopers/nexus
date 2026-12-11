@@ -14,7 +14,8 @@
 # Every build runs core's own check, a target of its ALL: build_unit_core_inputs (what core links, and what the
 # probe that calls all of core loads, each on the platform's allowed list; Prax refused first). The cross toolchains come from the machine's
 # nexus-ci cache (.github/core-toolchains.sh, .github/android-ndk.sh; cache-warm.yml -f only=core fetches them). The
-# core-everywhere job passes only when every build job passed: one skipped, cancelled or failed fails it.
+# core-everywhere job passes only when every build job passed: one that failed makes it red; one that timed out, did
+# not run or was cancelled leaves it not verified (its title says so), never passed and never red.
 #
 # Core's TLA+ checks (core/models: each model, its reversed witnesses, and the code's trace checks with their reversed
 # trace witnesses) run in no job here: no pull request starts TLC (Glenn, 2026-12-04: "There is no need to run TLC in
@@ -139,10 +140,16 @@ jobs:
           & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
-  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
-  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
-  core-everywhere:
-    name: core-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+  # The verdict on every leg of this run (.github/everywhere.py, its cases in .github/everywhere_test.py). A timeout
+  # is never a failure: this check is red only when a leg finished on its own and was red (or NEEDS is unreadable). A
+  # leg that did not finish (timed out, did not run, cancelled, did not finish, missing) is named by its true cause in
+  # the title, the warnings, the step summary and the per-leg table, and leaves the check not verified: its title
+  # carries the marker " (not verified: 1 timed out at 2m, 2 did not run)", to be run again, never read as red and
+  # never as passed; merge tools refuse it. A leg may be excused only by naming it in OPTIONAL here; none is.
+  # Two jobs, since a job's title is fixed before it runs: the -legs job judges the legs and gives the marker; the
+  # check merge tools read takes its title from it, and is not verified when the -legs job gave no verdict.
+  core-everywhere-legs:
+    name: core-everywhere-legs
     needs: [build, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
@@ -150,6 +157,11 @@ jobs:
     permissions:
       actions: read
       contents: read
+    outputs:
+      state: ${{ steps.verdict.outputs.state }}
+      marker: ${{ steps.verdict.outputs.marker }}
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      summary: ${{ steps.verdict.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -157,7 +169,35 @@ jobs:
           sparse-checkout: |
             .github
       - name: Every leg, by name
+        id: verdict
         env:
-          RESULTS: ${{ needs.build.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
+          NEEDS: ${{ toJSON(needs) }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 .github/everywhere.py core-everywhere 2m
+        run: python3 -I .github/everywhere.py core-everywhere 2m
+
+  core-everywhere:
+    # Its title: the marker, or " (not verified: the verdict did not run)" when the -legs job gave no state.
+    name: >-
+      core-everywhere${{ needs.core-everywhere-legs.outputs.marker != '' && format(' ({0})', needs.core-everywhere-legs.outputs.marker)
+      || ((needs.core-everywhere-legs.outputs.state != 'passed' && needs.core-everywhere-legs.outputs.state != 'red')
+      && ' (not verified: the verdict did not run)' || '') }}
+    needs: [core-everywhere-legs]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: The verdict
+        env:
+          RESULT: ${{ needs.core-everywhere-legs.result }}
+          STATE: ${{ needs.core-everywhere-legs.outputs.state }}
+          MARKER: ${{ needs.core-everywhere-legs.outputs.marker }}
+          VERDICT: ${{ needs.core-everywhere-legs.outputs.verdict }}
+          SUMMARY: ${{ needs.core-everywhere-legs.outputs.summary }}
+        run: |
+          if [ -n "$SUMMARY" ]; then printf '%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"; fi
+          echo "${VERDICT:-core-everywhere: not verified: core-everywhere-legs ended $RESULT with no verdict, to be run again}"
+          if [ "$STATE" = red ]; then echo "::error title=core-everywhere::$VERDICT"; exit 1; fi
+          if [ "$STATE" != passed ]; then
+            echo "::warning title=core-everywhere (${MARKER:-not verified: the verdict did not run})::to be run again"
+          fi
