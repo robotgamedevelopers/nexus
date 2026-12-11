@@ -64,7 +64,7 @@ Fields == {"phase", "stage", "open", "prompt", "next", "waiting", "queue", "sess
            "failed", "blocked", "nocred", "down", "procs", "written", "stops", "fx", "resumed", "setting", "told",
            "account", "drv", "retiring", "crashed", "unconf", "dir", "here", "ddir", "sdir", "owner", "summary", "lim", "dlim",
            "absent", "refusing", "errored", "owe", "owework", "rec", "agents", "busy", "astop", "cont", "pend", "exh", "stale", "reports", "hold",
-           "sh", "rl"}
+           "sh", "rl", "re"}
 
 Matches(k) ==
     LET r == Trace[k] IN
@@ -179,7 +179,8 @@ StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 SignInHeldIsHeld == L!SignInHeldIsHeld
 AdminNeverPastSignIn == L!AdminNeverPastSignIn
 AdminStartMends == L!AdminStartMends
-RestartNeverCutsWork == L!RestartNeverCutsWork
+RestartKeepsPrompts == L!RestartKeepsPrompts
+RestartStartsUnlessItCannot == L!RestartStartsUnlessItCannot
 RestartOwedOnlyByStart == L!RestartOwedOnlyByStart
 
 =============================================================================
