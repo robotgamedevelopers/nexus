@@ -312,6 +312,10 @@ void test_no_slot_line_and_usage() {
     int pgid = 0;
     std::string werr;
     CHECK(nexus::reserve::watch_invocation(4, wargv, ppid, pgid, werr) == 2);
+    char bad_ppid[] = "10";
+    char bad_pgid[] = "1";
+    char* wbad[] = {w0, w1, bad_ppid, bad_pgid};
+    CHECK(nexus::reserve::watch_invocation(4, wbad, ppid, pgid, werr) == 2);
     char ok2[] = "10";
     char ok3[] = "2";
     char* okargv[] = {w0, w1, ok2, ok3};
@@ -410,6 +414,12 @@ void test_run_needs_no_grant() {
         CHECK(!st.ok());
         CHECK(st.error == "packaged sandbox unavailable");
     }
+    std::string out;
+    nexus::reserve::Reply reply;
+    const auto nul = invoke(ctx, "{\"action\":\"run\",\"argv\":[\"true\\u0000arg\"]}", out, reply,
+                            {"aurora", project.path}, seq);
+    CHECK(!nul.ok());
+    CHECK(nul.error == "supply argv for a project job");
 }
 
 void test_concurrent_capacity() {

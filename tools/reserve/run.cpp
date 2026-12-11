@@ -3,6 +3,7 @@
 #include "reserve.h"
 
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -260,7 +261,9 @@ CallStatus landlock_abi(const std::string& wall) {
         int v = 0;
         for (char c : num) {
             if (c < '0' || c > '9') return;
-            v = v * 10 + (c - '0');
+            const int d = c - '0';
+            if (v > (INT_MAX - d) / 10) return;
+            v = v * 10 + d;
         }
         if (!num.empty()) abi = v;
     };
@@ -440,6 +443,11 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
     if (req.argv.empty() || req.argv.size() > 256 || req.argv[0].empty() || !req.lease.empty() || req.minutes) {
         return CallStatus{"supply argv for a project job", false};
     }
+    for (const std::string& arg : req.argv) {
+        if (arg.find('\0') != std::string::npos) {
+            return CallStatus{"supply argv for a project job", false};
+        }
+    }
     if (req.action == "sandbox" && (req.exclusive || req.slots || req.wait_seconds)) {
         return CallStatus{"reservation options require run", false};
     }
@@ -579,7 +587,8 @@ CallStatus run_project(const std::string& dir, const std::string& owner, const s
             }
             if (!reason.empty() && child.pid > 0) ::kill(-child.pid, SIGKILL);
         }
-        if (!eof) sleep_ms(250);
+        // Sleep briefly even after pipe EOF so a quiet child does not busy-spin waitpid.
+        sleep_ms(eof ? 10 : 250);
     }
     if (child.pid > 0) ::kill(-child.pid, SIGKILL);
     if (!reaped && child.pid > 0) {
