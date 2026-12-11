@@ -408,7 +408,7 @@ private:
 
 bool json_get_string(const JsonValue& obj, std::string_view key, std::string& out, bool required) {
     const JsonValue* v = obj.get(key);
-    if (v == nullptr) return !required;
+    if (v == nullptr || v->kind == JsonValue::Kind::Null) return !required;
     if (v->kind != JsonValue::Kind::String) return false;
     out = v->str_val;
     return true;
@@ -417,7 +417,7 @@ bool json_get_string(const JsonValue& obj, std::string_view key, std::string& ou
 bool json_get_string_array(const JsonValue& obj, std::string_view key, std::vector<std::string>& out, bool required) {
     out.clear();
     const JsonValue* v = obj.get(key);
-    if (v == nullptr) return !required;
+    if (v == nullptr || v->kind == JsonValue::Kind::Null) return !required;
     if (v->kind != JsonValue::Kind::Array) return false;
     out.reserve(v->arr_val.size());
     for (const auto& elem : v->arr_val) {
@@ -429,7 +429,7 @@ bool json_get_string_array(const JsonValue& obj, std::string_view key, std::vect
 
 bool json_get_int(const JsonValue& obj, std::string_view key, int& out) {
     const JsonValue* v = obj.get(key);
-    if (v == nullptr) return true;
+    if (v == nullptr || v->kind == JsonValue::Kind::Null) return true;
     if (v->kind != JsonValue::Kind::Int) return false;
     if (v->int_val < -1000000 || v->int_val > 1000000) return false;
     out = static_cast<int>(v->int_val);
@@ -856,7 +856,10 @@ int cmd_init(const std::vector<std::string>& args, CliContext& ctx) {
 }
 
 int cmd_seat(const std::vector<std::string>& args, CliContext& ctx) {
-    if (args.size() < 2 || args[1] == "-h" || args[1] == "--help") {
+    if (args.size() < 2) {
+        return refuse(*ctx.err, "SEAT", "other", "seat requires subcommand: add, list, or remove");
+    }
+    if (args[1] == "-h" || args[1] == "--help") {
         *ctx.out << usage_text("seat");
         return kExitOk;
     }
@@ -1775,14 +1778,33 @@ int cmd_mcp_call(const std::vector<std::string>& args, CliContext& ctx) {
     if (ctx.in == nullptr) {
         return refuse(*ctx.err, "MCP", "other", "no stdin available");
     }
-    std::ostringstream ss;
-    ss << ctx.in->rdbuf();
-    const std::string req = ss.str();
+    constexpr std::size_t kMaxMcpRequestBytes = 65536;
+    std::string req;
+    req.reserve(1024);
+    char buf[4096];
+    while (ctx.in->good() && req.size() <= kMaxMcpRequestBytes) {
+        ctx.in->read(buf, sizeof(buf));
+        const std::streamsize got = ctx.in->gcount();
+        if (got <= 0) break;
+        const std::size_t take =
+            std::min<std::size_t>(static_cast<std::size_t>(got), kMaxMcpRequestBytes + 1 - req.size());
+        req.append(buf, take);
+    }
+    if (req.size() > kMaxMcpRequestBytes) {
+        return refuse(*ctx.err, "MCP", "other", "mcp-call request exceeds 65536 bytes");
+    }
 
     JsonValue root;
     JsonParser parser(req);
     if (!parser.parse(root) || root.kind != JsonValue::Kind::Object) {
         return refuse(*ctx.err, "MCP", "other", "invalid JSON request object");
+    }
+    for (const auto& kv : root.obj_val) {
+        const std::string& k = kv.first;
+        if (k != "action" && k != "args" && k != "command" && k != "cwd" &&
+            k != "only" && k != "passwordSecret" && k != "timeoutSeconds") {
+            return refuse(*ctx.err, "MCP", "other", "unknown field in mcp-call request");
+        }
     }
     std::string action;
     if (!json_get_string(root, "action", action, true) || action.empty()) {
@@ -1796,7 +1818,7 @@ int cmd_mcp_call(const std::vector<std::string>& args, CliContext& ctx) {
     if (const vault::Status st = store.load(); !st.ok()) {
         return refuse(*ctx.err, "MCP", "other", st.format());
     }
-    if (action == "seat_list") {
+    if (action == "seat_list" || action == "seat list") {
         *ctx.out << "{\"ok\":true,\"seats\":[";
         const auto seats = store.list_seats();
         for (std::size_t i = 0; i < seats.size(); ++i) {
@@ -1817,7 +1839,9 @@ int cmd_mcp_call(const std::vector<std::string>& args, CliContext& ctx) {
         }
         std::string pg_dsn = env_or(ctx.env, "NOVA_PG_DSN");
         std::string password_secret = "NOVA_PG_PASSWORD";
-        (void)json_get_string(root, "passwordSecret", password_secret, false);
+        if (!json_get_string(root, "passwordSecret", password_secret, false)) {
+            return refuse(*ctx.err, "MCP", "other", "invalid passwordSecret");
+        }
         return run_registry_helper(store, store_dir, seat, key_file, pg_dsn, {}, password_secret,
                                    timeout_seconds, rargs, ctx, true);
     }
@@ -2005,13 +2029,60 @@ std::string usage_text(std::string_view verb) {
     return out.empty() ? whole : out;
 }
 
-int run_cli(const std::vector<std::string>& args, CliContext& ctx) {
+std::vector<std::string> expand_eq_flags(const std::vector<std::string>& raw_args) {
+    std::vector<std::string> out;
+    out.reserve(raw_args.size());
+    bool after_dashdash = false;
+    for (const std::string& arg : raw_args) {
+        if (after_dashdash) {
+            out.push_back(arg);
+            continue;
+        }
+        if (arg == "--") {
+            after_dashdash = true;
+            out.push_back(arg);
+            continue;
+        }
+        if (arg.size() > 3 && arg[0] == '-' && arg[1] == '-') {
+            const std::size_t eq = arg.find('=', 2);
+            if (eq != std::string::npos) {
+                out.push_back(arg.substr(0, eq));
+                out.push_back(arg.substr(eq + 1));
+                continue;
+            }
+        }
+        out.push_back(arg);
+    }
+    return out;
+}
+
+int run_cli(const std::vector<std::string>& raw_args, CliContext& ctx) {
     std::ostringstream sink_out, sink_err;
     if (ctx.out == nullptr) ctx.out = &sink_out;
     if (ctx.err == nullptr) ctx.err = &sink_err;
-    if (args.empty() || args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+    const std::vector<std::string> args = expand_eq_flags(raw_args);
+    if (args.empty() || args[0] == "-h" || args[0] == "--help") {
         *ctx.out << usage_text();
         return kExitOk;
+    }
+    if (args[0] == "help") {
+        if (args.size() == 1) {
+            *ctx.out << usage_text();
+            return kExitOk;
+        }
+        std::string topic;
+        for (std::size_t i = 1; i < args.size(); ++i) {
+            if (i > 1) topic += ' ';
+            topic += args[i];
+        }
+        if (topic == "init" || topic == "seat" || topic == "seat add" || topic == "seat list" ||
+            topic == "seat remove" || topic == "set" || topic == "grant" || topic == "names" ||
+            topic == "exec" || topic == "rekey" || topic == "registry" || topic == "import" ||
+            topic == "mcp-call") {
+            *ctx.out << usage_text(topic);
+            return kExitOk;
+        }
+        return refuse(*ctx.err, "CLI", "other", "unknown help topic");
     }
     const std::string& verb = args[0];
     if (verb == "init") return cmd_init(args, ctx);

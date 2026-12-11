@@ -391,7 +391,7 @@ int main() {
         // Crafted payload with embedded "\"action\":\"seat_list\"" inside a string field BEFORE real top-level "action":"names"
         const RunRes smuggle = run_with(
             {"mcp-call", "--store", store_dir, "--as", "emma"},
-            R"({"note":"{\"action\":\"seat_list\"}","action":"names"})");
+            R"({"cwd":"{\"action\":\"seat_list\"}","action":"names"})");
         CHECK(smuggle.rc == sec::kExitOk);
         CHECK(smuggle.out.find("\"names\"") != std::string::npos);
         CHECK(smuggle.out.find("\"seats\"") == std::string::npos);
@@ -601,6 +601,81 @@ int main() {
         });
         CHECK(names_after.rc == sec::kExitOk);
         CHECK(names_after.out.find("GH_TOKEN\n") != std::string::npos);
+    }
+
+    // 13. Go-vs-C++ parity: help <unknown>, bare seat, --flag=value, mcp-call strict JSON/cap/null/seat list
+    {
+        // help <valid> exits 0; help <unknown> exits 2
+        const RunRes h_exec = run_with({"help", "exec"});
+        CHECK(h_exec.rc == sec::kExitOk);
+        CHECK(h_exec.out.find("nexus-secrets exec") != std::string::npos);
+
+        const RunRes h_bad = run_with({"help", "bogus"});
+        CHECK(h_bad.rc == sec::kExitRefused);
+
+        // bare `seat` exits 2; `seat -h` exits 0
+        const RunRes seat_bare = run_with({"seat"});
+        CHECK(seat_bare.rc == sec::kExitRefused);
+        const RunRes seat_help = run_with({"seat", "-h"});
+        CHECK(seat_help.rc == sec::kExitOk);
+
+        // --flag=value syntax works before `--` and does NOT split child flags after `--`
+        const std::string new_key_path = (root / "emma_new.nxkey").string();
+        const RunRes eq_names = run_with({
+            "names", "--store=" + store_dir, "--as=emma", "--key=" + new_key_path,
+        });
+        CHECK(eq_names.rc == sec::kExitOk);
+        CHECK(eq_names.out.find("GH_TOKEN\n") != std::string::npos);
+
+        std::vector<std::string> seen_argv;
+        const RunRes eq_exec = run_with(
+            {"exec", "--only=GH_TOKEN", "--store=" + store_dir, "--as=emma", "--key=" + new_key_path,
+             "--", "/bin/echo", "--keep=together"},
+            {}, {},
+            [&](const sec::ExecInvocation& inv) {
+                seen_argv = inv.argv;
+                sec::ExecOutcome o;
+                o.exit_code = 0;
+                return o;
+            });
+        CHECK(eq_exec.rc == sec::kExitOk);
+        CHECK(seen_argv.size() == 2 && seen_argv[1] == "--keep=together");
+
+        // mcp-call accepts "seat list" (space) alongside "seat_list"
+        const RunRes mcp_sl = run_with(
+            {"mcp-call", "--store=" + store_dir, "--as=emma", "--key=" + new_key_path},
+            "{\"action\":\"seat list\"}");
+        CHECK(mcp_sl.rc == sec::kExitOk);
+        CHECK(mcp_sl.out.find("\"emma\"") != std::string::npos);
+
+        // mcp-call rejects unknown JSON fields (DisallowUnknownFields)
+        const RunRes mcp_unk = run_with(
+            {"mcp-call", "--store=" + store_dir, "--as=emma", "--key=" + new_key_path},
+            "{\"action\":\"seat_list\",\"bogus_unknown\":123}");
+        CHECK(mcp_unk.rc == sec::kExitRefused);
+
+        // mcp-call treats null optional fields as unset
+        const RunRes mcp_null = run_with(
+            {"mcp-call", "--store=" + store_dir, "--as=emma", "--key=" + new_key_path},
+            "{\"action\":\"exec\",\"only\":[\"GH_TOKEN\"],\"command\":[\"/bin/echo\",\"ok\"],"
+            "\"cwd\":null,\"timeoutSeconds\":null}",
+            {},
+            [](const sec::ExecInvocation&) {
+                sec::ExecOutcome o;
+                o.exit_code = 0;
+                o.captured_stdout = "ok";
+                return o;
+            });
+        CHECK(mcp_null.rc == sec::kExitOk);
+        CHECK(mcp_null.out.find("\"ok\":true") != std::string::npos);
+
+        // mcp-call caps stdin at 65536 bytes (fail closed on 65537+ bytes)
+        const std::string huge = "{\"action\":\"seat_list\",\"cwd\":\"" + std::string(65536, 'a') + "\"}";
+        const RunRes mcp_huge = run_with(
+            {"mcp-call", "--store=" + store_dir, "--as=emma", "--key=" + new_key_path},
+            huge);
+        CHECK(mcp_huge.rc == sec::kExitRefused);
+        CHECK(mcp_huge.err.find("65536") != std::string::npos);
     }
 
     fs::remove_all(root, ec);
