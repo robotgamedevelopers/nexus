@@ -92,13 +92,28 @@ void testFixed() {
 }
 
 void testRe2() {
-    const char* bad[] = {"(?<=a)b", "(?<!a)b", "(?>a+)b", "(a)\\1", "a++b", "(?=a)",
-                         "{2}", "{1,2}", "{1001}", "a|{2}", "(?i)*", "(?i-)", "(?-)", "(?--i)"};
+    const char* bad[] = {
+        "(?<=a)b", "(?<!a)b", "(?>a+)b", "(a)\\1", "a++b", "(?=a)",
+        "{2}", "{1,2}", "{1001}", "a|{2}", "(?i)*", "(?i-)", "(?-)", "(?--i)",
+        "\\\xc3\xa9", ("a\\\xc3\xa9" "b"), "[\\\xc3\xa9]", "\\x\xc3\xa9", "\\x4\xc3\xa9", "(?\xc3\xa9)",
+        "[\\b]", "[\\1]", "[\\2]", "[\\7]", "\\1", "\\7",
+        "\\Q\\E*", "\\Q\\E+", "\\Q\\E?", "\\Q\\E{2}",
+        "a{1,999999}", "((a{0}){600}){2}", "[a-\\w]", "[a-\\p{L}]",
+        "[[::]]", "[[:foo:]]", "\\p{Old_Hungarian}", "\\p{^}", "(?P<>a)",
+    };
     for (const char* pattern : bad) {
         if (nexus::schemacheck::re2Refusal(pattern).empty()) fail(__FILE__, __LINE__, std::string("RE2 took ") + pattern);
     }
-    const char* good[] = {R"json(^\d+-\d+$)json", R"json(^[A-Za-z0-9._-]{1,64}$)json", "(?i)abc", "^(?:a|b)$",
-                          R"json((?P<verb>[a-z]+))json", R"json(\p{Ll})json", "{", "{foo}", "(?i-m:a)", "(?i-i)"};
+    const char* good[] = {
+        R"json(^\d+-\d+$)json", R"json(^[A-Za-z0-9._-]{1,64}$)json", "(?i)abc", "^(?:a|b)$",
+        R"json((?P<verb>[a-z]+))json", R"json(\p{Ll})json", "{", "{foo}", "(?i-m:a)", "(?i-i)",
+        "\xc3\xa9", "[\\w-.]", "[\\d-z]", "[[:alpha:]-z]", "[\\p{L}-z]",
+        "\\p{Thai}", "\\p{^Greek}", "\\P{^Greek}", "\\p{Lowercase_Letter}", "\\p{lowercase-letter}",
+        "\\p{ASCII}", "\\p{Assigned}", "\\p{Any}", "\\p{LC}", "\\pl",
+        "x(?i)*", "a*(?i)*", "a\\Q\\E*", "\\Qa\\E*", "\\Qab\\E*",
+        "(?)", "\\12", "[\\12]", "(?P<1a>x)", "(?<1a>x)",
+        "\\x{0000041}", "\\x{0000000041}", "a{01}{2}", "((a{600}){0}){2}",
+    };
     for (const char* pattern : good) {
         const std::string why = nexus::schemacheck::re2Refusal(pattern);
         if (!why.empty()) fail(__FILE__, __LINE__, std::string("RE2 refused ") + pattern + ": " + why);
@@ -127,9 +142,23 @@ void testMeta() {
         R"json({"type":"object","required":"action"})json",
         R"json({"type":"object","properties":{"a":{"type":"strng"}}})json",
         R"json({"type":"object","properties":{"a":{"minLength":-1}}})json",
+        R"json({"type":"object","properties":{"a":{"enum":"not-array"}}})json",
     };
     for (const char* schema : schemas) {
         oneProblem(nexus::schemacheck::checkSchema("rpc", schema), {"2020-12 metaschema"});
+    }
+    const char* good_enums[] = {
+        R"json({"type":"object","properties":{"a":{"type":"string","enum":[]}}})json",
+        R"json({"type":"object","properties":{"a":{"type":"string","enum":["x","x"]}}})json",
+        R"json({"type":"object","properties":{"a":{"type":"integer","enum":[1,1]}}})json",
+    };
+    for (const char* schema : good_enums) {
+        const auto problems = nexus::schemacheck::checkSchema("rpc", schema);
+        if (!problems.empty()) {
+            std::string all;
+            for (const auto& problem : problems) all += problem + "\n";
+            fail(__FILE__, __LINE__, "2020-12 enum refused:\n" + all);
+        }
     }
 }
 
@@ -252,12 +281,57 @@ int main() {
     testSubset();
     testShape();
     {
-        std::string deep(600, '[');
-        deep.append(600, ']');
+        std::string ok600(600, '[');
+        ok600.append(600, ']');
         nexus::schemacheck::Json parsed;
         std::string err;
-        CHECK(!nexus::schemacheck::parseJson(deep, parsed, err));
+        CHECK(nexus::schemacheck::parseJson(ok600, parsed, err));
+
+        std::string ok10000(10000, '[');
+        ok10000.append(10000, ']');
+        CHECK(nexus::schemacheck::parseJson(ok10000, parsed, err));
+
+        std::string too_deep(10001, '[');
+        too_deep.append(10001, ']');
+        CHECK(!nexus::schemacheck::parseJson(too_deep, parsed, err));
         CHECK(err.find("deep") != std::string::npos);
+    }
+    {
+        char tmpl[] = "/tmp/schemacheck-edge-XXXXXX";
+        if (mkdtemp(tmpl) == nullptr) {
+            fail(__FILE__, __LINE__, "mkdtemp failed");
+        } else {
+            const std::string dir = tmpl;
+            const std::string deep_dump = dir + "/deep.json";
+            const std::string ovf_dump = dir + "/ovf.json";
+            const std::string under_dump = dir + "/under.json";
+            // Valid schema nested >512 JSON levels deep inside the dump wrapper.
+            std::string deep_items = R"json({"type":"string"})json";
+            for (int d = 0; d < 255; ++d) {
+                deep_items = std::string(R"json({"type":"array","items":)json") + deep_items + "}";
+            }
+            const std::string deep_valid_dump =
+                std::string(R"json({"tools":[{"source":"rpc","listing":"l","name":"deep_tool","inputSchema":{"type":"object","properties":{"a":)json") +
+                deep_items + R"json(}}}]})json";
+            writeFile(deep_dump, deep_valid_dump);
+            writeFile(ovf_dump,
+                      R"json({"tools":[{"source":"rpc","listing":"l","name":"bad_num","inputSchema":{"type":"object","properties":{"a":{"type":"number","minimum":1e400}}}}]})json");
+            writeFile(under_dump,
+                      R"json({"tools":[{"source":"rpc","listing":"l","name":"small_num","inputSchema":{"type":"object","properties":{"a":{"type":"number","minimum":1e-400}}}}]})json");
+
+            std::string out, err;
+            CHECK(nexus::schemacheck::run({deep_dump}, out, err) == 0);
+            out.clear(); err.clear();
+            CHECK(nexus::schemacheck::run({ovf_dump}, out, err) == 1);
+            CHECK(err.find("rpc bad_num") != std::string::npos);
+            out.clear(); err.clear();
+            CHECK(nexus::schemacheck::run({under_dump}, out, err) == 0);
+
+            std::remove(deep_dump.c_str());
+            std::remove(ovf_dump.c_str());
+            std::remove(under_dump.c_str());
+            rmdir(dir.c_str());
+        }
     }
     testRun();
     testRealSchemas();

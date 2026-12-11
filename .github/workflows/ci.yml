@@ -380,8 +380,9 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S tools/schemacheck -B "$RUNNER_TEMP/schemacheck-build" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$RUNNER_TEMP/schemacheck-build" --target schemacheck_test --parallel
+          cmake --build "$RUNNER_TEMP/schemacheck-build" --target schemacheck_test schemacheck_re2_probe --parallel
           "$RUNNER_TEMP/schemacheck-build/schemacheck_test"
+          bash tools/schemacheck/tests/re2_diff.sh "$RUNNER_TEMP/schemacheck-build/schemacheck_re2_probe"
       - name: The drivers' listings
         shell: bash
         run: |

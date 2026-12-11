@@ -87,28 +87,16 @@ std::string shown(const Json* value) {
     return "object";
 }
 
-bool sameJson(const Json& a, const Json& b) {
-    if (a.kind != b.kind) return false;
-    switch (a.kind) {
-        case JsonKind::Null: return true;
-        case JsonKind::Bool: return a.boolean == b.boolean;
-        case JsonKind::Number: return a.number == b.number;
-        case JsonKind::String: return a.text == b.text;
-        case JsonKind::Array:
-            if (a.array.size() != b.array.size()) return false;
-            for (std::size_t i = 0; i < a.array.size(); ++i) {
-                if (!sameJson(a.array[i], b.array[i])) return false;
-            }
-            return true;
-        case JsonKind::Object:
-            if (a.object.size() != b.object.size()) return false;
-            for (const auto& entry : a.object) {
-                const Json* other = b.field(entry.first);
-                if (other == nullptr || !sameJson(entry.second, *other)) return false;
-            }
-            return true;
+const Json* firstOverflowNumber(const Json& root) {
+    std::vector<const Json*> stack{&root};
+    while (!stack.empty()) {
+        const Json* cur = stack.back();
+        stack.pop_back();
+        if (cur->kind == JsonKind::Number && cur->number_overflow) return cur;
+        for (auto it = cur->array.rbegin(); it != cur->array.rend(); ++it) stack.push_back(&*it);
+        for (auto it = cur->object.rbegin(); it != cur->object.rend(); ++it) stack.push_back(&it->second);
     }
-    return false;
+    return nullptr;
 }
 
 bool integerValue(const Json& value, long& out) {
@@ -223,27 +211,22 @@ void metaCheck(const Json& schema, const std::string& path, std::vector<std::str
             }
             continue;
         }
-        if (kind == Meta::Strings || kind == Meta::Enum) {
-            if (value.kind != JsonKind::Array || (kind == Meta::Enum && value.array.empty())) {
-                errors.push_back(at + (kind == Meta::Enum ? " must be a non-empty array" : " must be an array of strings"));
+        if (kind == Meta::Enum) {
+            if (value.kind != JsonKind::Array) errors.push_back(at + " must be an array");
+            continue;
+        }
+        if (kind == Meta::Strings) {
+            if (value.kind != JsonKind::Array) {
+                errors.push_back(at + " must be an array of strings");
                 continue;
             }
             std::set<std::string> seen;
-            for (std::size_t i = 0; i < value.array.size(); ++i) {
-                if (kind == Meta::Strings) {
-                    if (value.array[i].kind != JsonKind::String) {
-                        errors.push_back(at + " must be an array of strings");
-                        break;
-                    }
-                    if (!seen.insert(value.array[i].text).second) errors.push_back(at + " has a duplicate");
-                } else {
-                    for (std::size_t j = 0; j < i; ++j) {
-                        if (sameJson(value.array[i], value.array[j])) {
-                            errors.push_back(at + " has a duplicate");
-                            break;
-                        }
-                    }
+            for (const Json& item : value.array) {
+                if (item.kind != JsonKind::String) {
+                    errors.push_back(at + " must be an array of strings");
+                    break;
                 }
+                if (!seen.insert(item.text).second) errors.push_back(at + " has a duplicate");
             }
             continue;
         }
@@ -769,6 +752,9 @@ std::vector<std::string> checkSchema(std::string_view source, std::string_view r
     Json root;
     std::string error;
     if (!parseJson(raw, root, error)) return {"inputSchema is not JSON: " + error};
+    if (const Json* bad = firstOverflowNumber(root)) {
+        return {"inputSchema is not JSON: cannot unmarshal number " + bad->text + " into float64"};
+    }
     if (root.kind != JsonKind::Object) return {"inputSchema is not an object"};
     std::vector<std::string> problems;
     const Json* type = root.field("type");

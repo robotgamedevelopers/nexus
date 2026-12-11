@@ -30,3 +30,7 @@ add_executable(schemacheck_test tests/check_test.cpp)
 target_link_libraries(schemacheck_test PRIVATE schemacheck_lib)
 target_compile_options(schemacheck_test PRIVATE ${schemacheck_warnings})
 target_compile_definitions(schemacheck_test PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../..")
+
+add_executable(schemacheck_re2_probe tests/re2_probe.cpp)
+target_link_libraries(schemacheck_re2_probe PRIVATE schemacheck_lib)
+target_compile_options(schemacheck_re2_probe PRIVATE ${schemacheck_warnings})

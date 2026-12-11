@@ -14,6 +14,7 @@ struct JsonMember;
 struct Json {
     JsonKind kind = JsonKind::Null;
     bool boolean = false;
+    bool number_overflow = false;
     double number = 0;
     std::string text;  // string contents, or the number literal
     std::string raw;

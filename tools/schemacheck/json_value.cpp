@@ -7,10 +7,60 @@
 namespace nexus::schemacheck {
 namespace {
 
+constexpr int kMaxJsonDepth = 10000;
+
+bool isOverflowMagnitude(std::string_view lit) {
+    std::size_t k = 0;
+    if (k < lit.size() && lit[k] == '-') ++k;
+    long long lead_exp = 0;
+    bool found_nonzero = false;
+    bool seen_dot = false;
+    long long frac_zeros = 0;
+    while (k < lit.size() && lit[k] != 'e' && lit[k] != 'E') {
+        const char ch = lit[k++];
+        if (ch == '.') {
+            seen_dot = true;
+            continue;
+        }
+        if (!found_nonzero) {
+            if (ch == '0') {
+                if (seen_dot) ++frac_zeros;
+            } else {
+                found_nonzero = true;
+                if (seen_dot) lead_exp = -(frac_zeros + 1);
+            }
+        } else if (!seen_dot) {
+            if (lead_exp < 1000000) ++lead_exp;
+        }
+    }
+    if (!found_nonzero) return false;
+    long long exp_val = 0;
+    if (k < lit.size() && (lit[k] == 'e' || lit[k] == 'E')) {
+        ++k;
+        bool neg = false;
+        if (k < lit.size() && (lit[k] == '+' || lit[k] == '-')) {
+            neg = (lit[k] == '-');
+            ++k;
+        }
+        while (k < lit.size() && lit[k] >= '0' && lit[k] <= '9') {
+            if (exp_val < 100000000) exp_val = exp_val * 10 + (lit[k] - '0');
+            ++k;
+        }
+        if (neg) exp_val = -exp_val;
+    }
+    return (lead_exp + exp_val) >= 0;
+}
+
+struct Container {
+    Json node;
+    std::size_t start = 0;
+    bool is_object = false;
+    std::string key;
+};
+
 struct Parser {
     std::string_view s;
     std::size_t i = 0;
-    int depth = 0;
     std::string error;
 
     bool fail(std::string message) {
@@ -20,28 +70,6 @@ struct Parser {
 
     void skip() {
         while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
-    }
-
-    bool parse(Json& out) {
-        skip();
-        const std::size_t start = i;
-        if (!value(out)) return false;
-        out.raw.assign(s.data() + start, i - start);
-        return true;
-    }
-
-    bool value(Json& out) {
-        skip();
-        if (i >= s.size()) return fail("unexpected end");
-        const char c = s[i];
-        if (c == 'n') return literal("null", JsonKind::Null, out);
-        if (c == 't') return literal("true", JsonKind::Bool, out);
-        if (c == 'f') return literal("false", JsonKind::Bool, out);
-        if (c == '"') return string(out);
-        if (c == '[') return array(out);
-        if (c == '{') return object(out);
-        if (c == '-' || (c >= '0' && c <= '9')) return number(out);
-        return fail(std::string("invalid character at ") + std::to_string(i));
     }
 
     bool literal(std::string_view word, JsonKind kind, Json& out) {
@@ -160,109 +188,174 @@ struct Parser {
         const auto* b = literal.data();
         const auto* e = b + literal.size();
         const auto res = std::from_chars(b, e, n);
-        if (res.ec != std::errc{} || res.ptr != e || !std::isfinite(n)) return fail("bad number");
+        bool overflow = false;
+        if (res.ptr != e) return fail("bad number");
+        if (res.ec == std::errc::result_out_of_range) {
+            if (isOverflowMagnitude(literal)) {
+                overflow = true;
+                n = 0;
+            } else {
+                n = (!literal.empty() && literal[0] == '-') ? -0.0 : 0.0;
+            }
+        } else if (res.ec != std::errc{} || !std::isfinite(n)) {
+            return fail("bad number");
+        }
         out = Json{};
         out.kind = JsonKind::Number;
+        out.number_overflow = overflow;
         out.number = n;
         out.text = literal;
         return true;
     }
 
-    bool array(Json& out) {
-        if (++depth > 512) return fail("json nests too deeply");
-        ++i;
-        out = Json{};
-        out.kind = JsonKind::Array;
+    bool readObjectKey(Container& obj) {
         skip();
-        if (i < s.size() && s[i] == ']') {
-            ++i;
-            --depth;
-            return true;
-        }
-        while (i < s.size()) {
-            Json elem;
-            if (!parse(elem)) {
-                --depth;
-                return false;
-            }
-            out.array.push_back(std::move(elem));
-            skip();
-            if (i < s.size() && s[i] == ',') {
-                ++i;
-                continue;
-            }
-            if (i < s.size() && s[i] == ']') {
-                ++i;
-                --depth;
-                return true;
-            }
-            --depth;
-            return fail("bad array");
-        }
-        --depth;
-        return fail("unterminated array");
+        if (i >= s.size() || s[i] != '"') return fail("object key is not a string");
+        Json key;
+        if (!string(key)) return false;
+        skip();
+        if (i >= s.size() || s[i] != ':') return fail("expected colon");
+        ++i;
+        obj.key = std::move(key.text);
+        return true;
     }
 
-    bool object(Json& out) {
-        if (++depth > 512) return fail("json nests too deeply");
-        ++i;
-        out = Json{};
-        out.kind = JsonKind::Object;
-        skip();
-        if (i < s.size() && s[i] == '}') {
-            ++i;
-            --depth;
-            return true;
+    static void attach(Container& parent, Json&& val) {
+        if (!parent.is_object) {
+            parent.node.array.push_back(std::move(val));
+            return;
         }
-        while (i < s.size()) {
-            skip();
-            Json key;
-            if (!value(key) || key.kind != JsonKind::String) {
-                --depth;
-                return fail("object key is not a string");
+        for (auto& entry : parent.node.object) {
+            if (entry.first == parent.key) {
+                entry.second = std::move(val);
+                parent.key.clear();
+                return;
             }
-            skip();
-            if (i >= s.size() || s[i] != ':') {
-                --depth;
-                return fail("expected colon");
+        }
+        parent.node.object.push_back(JsonMember{std::move(parent.key), std::move(val)});
+        parent.key.clear();
+    }
+
+    bool parse(Json& out) {
+        std::vector<Container> stack;
+        while (true) {
+            // Parse the next value (either root or inside stack.back()).
+            Json completed;
+            while (true) {
+                skip();
+                if (i >= s.size()) return fail("unexpected end");
+                const std::size_t start = i;
+                const char c = s[i];
+                if (c == '[' || c == '{') {
+                    if (stack.size() + 1 > static_cast<std::size_t>(kMaxJsonDepth)) {
+                        return fail("json nests too deeply");
+                    }
+                    Container frame;
+                    frame.start = start;
+                    frame.is_object = (c == '{');
+                    frame.node.kind = frame.is_object ? JsonKind::Object : JsonKind::Array;
+                    ++i;
+                    skip();
+                    if (!frame.is_object && i < s.size() && s[i] == ']') {
+                        ++i;
+                        frame.node.raw.assign(s.data() + start, i - start);
+                        completed = std::move(frame.node);
+                        break;
+                    }
+                    if (frame.is_object && i < s.size() && s[i] == '}') {
+                        ++i;
+                        frame.node.raw.assign(s.data() + start, i - start);
+                        completed = std::move(frame.node);
+                        break;
+                    }
+                    if (frame.is_object && !readObjectKey(frame)) return false;
+                    stack.push_back(std::move(frame));
+                    continue;
+                }
+                if (c == 'n') {
+                    if (!literal("null", JsonKind::Null, completed)) return false;
+                } else if (c == 't') {
+                    if (!literal("true", JsonKind::Bool, completed)) return false;
+                } else if (c == 'f') {
+                    if (!literal("false", JsonKind::Bool, completed)) return false;
+                } else if (c == '"') {
+                    if (!string(completed)) return false;
+                } else if (c == '-' || (c >= '0' && c <= '9')) {
+                    if (!number(completed)) return false;
+                } else {
+                    return fail(std::string("invalid character at ") + std::to_string(i));
+                }
+                completed.raw.assign(s.data() + start, i - start);
+                break;
             }
-            ++i;
-            Json val;
-            if (!parse(val)) {
-                --depth;
-                return false;
-            }
-            bool replaced = false;
-            for (auto& entry : out.object) {
-                if (entry.first == key.text) {
-                    entry.second = std::move(val);
-                    replaced = true;
+
+            // Attach completed value and close any finished containers.
+            while (true) {
+                if (stack.empty()) {
+                    out = std::move(completed);
+                    return true;
+                }
+                attach(stack.back(), std::move(completed));
+                skip();
+                Container& top = stack.back();
+                if (i >= s.size()) return fail(top.is_object ? "unterminated object" : "unterminated array");
+                if (!top.is_object) {
+                    if (s[i] == ',') {
+                        ++i;
+                        break;
+                    }
+                    if (s[i] == ']') {
+                        ++i;
+                        top.node.raw.assign(s.data() + top.start, i - top.start);
+                        completed = std::move(top.node);
+                        stack.pop_back();
+                        continue;
+                    }
+                    return fail("bad array");
+                }
+                if (s[i] == ',') {
+                    ++i;
+                    if (!readObjectKey(top)) return false;
                     break;
                 }
+                if (s[i] == '}') {
+                    ++i;
+                    top.node.raw.assign(s.data() + top.start, i - top.start);
+                    completed = std::move(top.node);
+                    stack.pop_back();
+                    continue;
+                }
+                return fail("bad object");
             }
-            if (!replaced) out.object.push_back(JsonMember{key.text, std::move(val)});
-            skip();
-            if (i < s.size() && s[i] == ',') {
-                ++i;
-                continue;
-            }
-            if (i < s.size() && s[i] == '}') {
-                ++i;
-                --depth;
-                return true;
-            }
-            --depth;
-            return fail("bad object");
         }
-        --depth;
-        return fail("unterminated object");
     }
 };
 
 }  // namespace
 
 Json::Json() = default;
-Json::~Json() = default;
+
+Json::~Json() {
+    if (array.empty() && object.empty()) return;
+    std::vector<Json> stack;
+    auto drain = [&](Json& node) {
+        for (auto& el : node.array) {
+            if (!el.array.empty() || !el.object.empty()) stack.push_back(std::move(el));
+        }
+        node.array.clear();
+        for (auto& kv : node.object) {
+            if (!kv.second.array.empty() || !kv.second.object.empty()) stack.push_back(std::move(kv.second));
+        }
+        node.object.clear();
+    };
+    drain(*this);
+    while (!stack.empty()) {
+        Json cur = std::move(stack.back());
+        stack.pop_back();
+        drain(cur);
+    }
+}
+
 Json::Json(const Json&) = default;
 Json::Json(Json&&) noexcept = default;
 Json& Json::operator=(const Json&) = default;
