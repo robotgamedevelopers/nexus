@@ -1,6 +1,9 @@
 // Unit tests of durable_replace and read_file (core/platform): every outcome, every crash point and every refusal, in
 // the test's own working directory.
 #include <filesystem>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 #include <fstream>
 
 #include "check.h"
@@ -239,12 +242,30 @@ void remove_tree_nofollow() {
 #if !defined(_WIN32)
     fs::create_directory_symlink(fs::absolute("work/rt_outside"), "work/rt_tree/sub/escape");
     fs::create_directory_symlink(fs::absolute("work/rt_outside"), "work/rt_root_link");
-    // Removing a symlink root removes only the symlink, preserving target directory contents.
+    // Removing a symlink root (with or without trailing slash) removes only the symlink, preserving target.
     CHECK_OK(remove_tree("work/rt_root_link"));
     CHECK(fs::symlink_status("work/rt_root_link").type() == fs::file_type::not_found);
+    fs::create_directory_symlink(fs::absolute("work/rt_outside"), "work/rt_root_link_slash");
+    CHECK_OK(remove_tree("work/rt_root_link_slash/"));
+    CHECK(fs::symlink_status("work/rt_root_link_slash").type() == fs::file_type::not_found);
+    // Dangling symlinks (at root and nested) are unlinked cleanly without error.
+    fs::create_symlink("work/rt_missing_target", "work/rt_dangling_root");
+    CHECK_OK(remove_tree("work/rt_dangling_root"));
+    CHECK(fs::symlink_status("work/rt_dangling_root").type() == fs::file_type::not_found);
+    fs::create_symlink("work/rt_missing_target", "work/rt_tree/sub/dangling");
+    // FIFO is unlinked without blocking on open.
+    CHECK(::mkfifo("work/rt_fifo", 0600) == 0);
+    CHECK_OK(remove_tree("work/rt_fifo"));
+    CHECK(fs::symlink_status("work/rt_fifo").type() == fs::file_type::not_found);
     CHECK(fs::exists("work/rt_outside/keep.txt"));
     CHECK(read("work/rt_outside/keep.txt") == "safe");
 #endif
+    // Multiple-slash root and dot-component paths are refused fail-closed.
+    CHECK(remove_tree("/").code == Code::invalid);
+    CHECK(remove_tree("///").code == Code::invalid);
+    CHECK(remove_tree(".").code == Code::invalid);
+    CHECK(remove_tree("work/.").code == Code::invalid);
+    CHECK(remove_tree("work/..").code == Code::invalid);
     // Removing a tree containing a nested symlink removes the tree and symlink, preserving target directory contents.
     CHECK_OK(remove_tree("work/rt_tree"));
     CHECK(!fs::exists("work/rt_tree"));
