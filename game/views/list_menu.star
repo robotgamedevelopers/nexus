@@ -23,8 +23,11 @@ def make_list_menu(menu_id, rows, placement = "anchored", mode = "click", select
     idx = selected_index
     if len(rows) == 0:
         idx = -1
-    elif idx < 0 or idx >= len(rows):
-        idx = 0
+    else:
+        if idx < 0 or idx >= len(rows):
+            idx = 0
+        if rows[idx].get("disabled", False):
+            idx = _step_enabled_index(rows, idx, 1)
     return {
         "kind": "list_menu",
         "menu_id": str(menu_id),
@@ -81,11 +84,14 @@ def _step_enabled_index(rows, cur, delta):
     n = len(rows)
     if n == 0:
         return -1
+    start = cur
+    if start < 0 or start >= n:
+        start = n - 1 if delta > 0 else 0
     for step in range(1, n + 1):
-        cand = (cur + delta * step) % n
+        cand = (start + delta * step) % n
         if not rows[cand].get("disabled", False):
             return cand
-    return cur
+    return -1
 
 def step_list_menu(state, event):
     """Deterministic reducer for both click-mode (arrows + enter/escape) and hold-mode (hover + lift)."""
@@ -151,3 +157,13 @@ def test_list_menu():
     h2 = step_list_menu(h1["state"], {"type": "lift"})
     if not h2["closed"] or h2["chosen_action"] != "tab.select:t2":
         fail("hold-mode lift select failed")
+    h_out = step_list_menu(pm, {"type": "hover", "index": -1})
+    h_prev = step_list_menu(h_out["state"], {"type": "menu.prev"})
+    if h_prev["state"]["selected_index"] != 1:
+        fail("menu.prev after outside hover must land on last enabled row")
+    all_dis = make_list_menu("empty", [menu_row("d1", "Off", disabled = True)])
+    if all_dis["selected_index"] != -1:
+        fail("all-disabled menu must have selected_index == -1")
+    d_sel = step_list_menu(all_dis, {"type": "menu.select"})
+    if d_sel["chosen_action"] != "":
+        fail("selecting all-disabled menu must return empty action")
