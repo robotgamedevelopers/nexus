@@ -545,7 +545,6 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
     }
 
     // 3. Line has an in-progress JSON secret-env pair ("VAR_NAME": "val...)
-    if (line.back() == '"') return 1u;
     for (std::size_t q = line.rfind('"'); q != std::string_view::npos; ) {
         if (q + 1 < line.size() && line[q + 1] >= 'A' && line[q + 1] <= 'Z') {
             std::size_t k_end = q + 1;
@@ -586,6 +585,7 @@ inline std::size_t env_tail_holdback_len(std::string_view tail) noexcept {
         if (q == 0) break;
         q = line.rfind('"', q - 1);
     }
+    if (line.back() == '"') return 1u;
     return 0;
 }
 
